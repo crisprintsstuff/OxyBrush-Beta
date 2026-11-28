@@ -373,10 +373,16 @@ fn presentation_actions(ui: &mut Ui, ed: &mut Editor) {
 fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizontal: bool, tab: Option<MaterialsTab>) {
     match panel {
         Panel::Brushes => {
+            let show_pickers = !horizontal || !ed.workspace.is_open(Panel::StrokeControls);
             ui.horizontal_wrapped(|ui| {
-                current_tiles(ui, ed, ed.narrow_shelf && !horizontal);
-                poly_mode_buttons(ui, ed, ed.narrow_shelf && !horizontal);
-                selection_tile(ui, ed);
+                let stacked = ed.narrow_shelf && !horizontal;
+                if show_pickers {
+                    current_tiles(ui, ed, stacked);
+                }
+                poly_mode_buttons(ui, ed, stacked);
+                if show_pickers {
+                    selection_tile(ui, ed);
+                }
             });
             if horizontal {
                 egui::ScrollArea::horizontal().id_salt("brushes_along_dock").show(ui, |ui| brush_shelf(ui, ed, true));

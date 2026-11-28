@@ -149,7 +149,7 @@ pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
             ed.retopo_keep_level();
         }
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let can = !in_place && !has_levels && counts.is_some_and(|c| c.0 + c.1 > 0) && ed.job.is_none();
         let mut levels = ed.retopo.as_ref().map_or(3, |r| r.project_levels);
         ui.add(crate::widgets::Bar(egui::Slider::new(&mut levels, 1..=5).text("levels")));

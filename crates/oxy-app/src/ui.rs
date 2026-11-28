@@ -10489,6 +10489,7 @@ mod tests {
         let mut ed = Editor::default();
         ed.layout = UiLayout::Workspaces;
         ed.show_welcome = false;
+        ed.favorite_brushes = vec![BrushKind::Inflate];
         let ctx = egui::Context::default();
 
         assert!(widgets_labelled(&mut ed, &ctx, "Brush shelf").is_empty());
@@ -10506,7 +10507,8 @@ mod tests {
         let bottom_title = widgets_labelled(&mut ed, &ctx, "Brush shelf")[0].center();
         assert!(bottom_title.y > title.y);
         let bottom_brushes = widgets_labelled(&mut ed, &ctx, "Clay");
-        assert!(bottom_brushes.iter().any(|rect| rect.center().y > bottom_title.y));
+        assert!(bottom_brushes.iter().any(|rect| rect.top() > bottom_title.y && rect.bottom() < 875.0));
+        assert_eq!(widgets_labelled(&mut ed, &ctx, SELECTION_PICKER_TIP).len(), 1);
 
         ed.workspace.selected = Workspace::Paint;
         assert_eq!(brushes(&ed), Dock::Left);
