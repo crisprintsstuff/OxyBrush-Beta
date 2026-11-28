@@ -10549,6 +10549,75 @@ mod tests {
     }
 
     #[test]
+    fn workspace_inspector_tabs_switch_content_and_remember_each_workflow() {
+        use crate::workspace::{Panel, Workspace};
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let tab = |ed: &mut Editor, label| {
+            widgets_labelled(ed, &ctx, label)
+                .into_iter()
+                .find(|rect| rect.center().x > 1000.0)
+                .unwrap_or_else(|| panic!("missing inspector tab {label}"))
+                .center()
+        };
+
+        assert!(widgets_labelled(&mut ed, &ctx, "Turn on Living strokes").is_empty());
+        let layers = tab(&mut ed, "Layers");
+        click_at(&mut ed, &ctx, layers);
+        assert!(!ed.workspace.is_open(Panel::Pieces));
+        assert!(!widgets_labelled(&mut ed, &ctx, "Turn on Living strokes").is_empty());
+
+        let alpha = tab(&mut ed, "Alpha");
+        click_at(&mut ed, &ctx, alpha);
+        assert!(ed.workspace.is_open(Panel::Alpha));
+        assert!(!ed.workspace.is_open(Panel::Brush));
+        assert!(!widgets_labelled(&mut ed, &ctx, "Load image…").is_empty());
+
+        ed.workspace.selected = Workspace::Paint;
+        assert!(ed.workspace.is_open(Panel::Pieces));
+        assert!(ed.workspace.is_open(Panel::Brush));
+        assert!(widgets_labelled(&mut ed, &ctx, "Turn on Living strokes").is_empty());
+        ed.workspace.selected = Workspace::Sculpt;
+        assert!(ed.workspace.is_open(Panel::Layers));
+        assert!(ed.workspace.is_open(Panel::Alpha));
+    }
+
+    #[test]
+    fn workspace_inspector_tab_can_reorder_and_detach() {
+        use crate::workspace::{Dock, Panel};
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let tab = |ed: &mut Editor, label| {
+            widgets_labelled(ed, &ctx, label)
+                .into_iter()
+                .find(|rect| rect.center().x > 1000.0)
+                .unwrap_or_else(|| panic!("missing inspector tab {label}"))
+        };
+        let layers = tab(&mut ed, "Layers");
+        click_at(&mut ed, &ctx, layers.center());
+        let instances = tab(&mut ed, "Instances");
+        drag(&mut ed, &ctx, layers.center(), egui::pos2(instances.right() - 4.0, instances.center().y));
+        assert!(
+            ed.workspace
+                .placements()
+                .windows(2)
+                .any(|entries| entries[0].panel == Panel::Instances && entries[1].panel == Panel::Layers)
+        );
+
+        let layers = tab(&mut ed, "Layers");
+        drag(&mut ed, &ctx, layers.center(), egui::pos2(43.0, 450.0));
+        assert!(ed.workspace.placements().iter().any(|entry| entry.panel == Panel::Layers && entry.dock == Dock::Left));
+        assert!(
+            widgets_labelled(&mut ed, &ctx, "Turn on Living strokes").iter().any(|rect| rect.center().x < 300.0),
+            "the active panel keeps its controls in the new dock"
+        );
+    }
+
+    #[test]
     fn workspace_panel_drag_reorders_within_a_dock_and_cancels_in_the_canvas() {
         use crate::workspace::{Dock, Panel};
         let mut ed = Editor::default();
@@ -10562,7 +10631,7 @@ mod tests {
             .into_iter()
             .find(|rect| rect.center().x > 1000.0 && rect.top() > 50.0)
             .expect("the docked Pieces heading below the menu bar");
-        drag(&mut ed, &ctx, from, egui::pos2(to.center().x, to.top() + 1.0));
+        drag(&mut ed, &ctx, from, egui::pos2(to.left() + 4.0, to.center().y));
         let order = ed.workspace.placements();
         let right_order: Vec<_> =
             order.iter().filter(|entry| entry.dock == Dock::Right).map(|entry| entry.panel).collect();

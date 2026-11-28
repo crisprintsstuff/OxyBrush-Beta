@@ -15,6 +15,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Beta inspector tabs.** Side docks group Pieces, Layers, and Instances and group Brush, Stroke, Alpha, and Symmetry. Tabs can move independently and each workspace remembers its selection.
 - **Desktop workspace redesign (Beta).** Underlined workflow tabs, a compact tool strip with brush favorites and selection shapes, a dedicated brush shelf toggle, and a narrow viewport toolbar. Retopology, Materials, and Presentation get their own tool shortcuts. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 - The brush shelf has a dedicated Selection picker for masking, visibility, and cutter shapes. The shelf stays in place when you hold Ctrl or Ctrl+Shift.
 
