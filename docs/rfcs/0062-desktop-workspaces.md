@@ -8,11 +8,16 @@
 Choose **Workspaces** in Preferences > Appearance > Layout & Scale. Sculpt, Retopology, Paint,
 Materials, and Presentation share the current project and undo history.
 Each starts with its relevant panels open. When multiple projects are open,
-the project tabs appear above the workspace row.
+the compact project row appears above the workflow tabs. Long filenames
+fit within each tab and show in full on hover. **Projects** lists every
+open file, and the strip brings the active tab into view after a switch.
 
 The workflow row underlines the active tab. The Graphite theme uses a
 blue-charcoal palette in Workspaces and keeps your accent, tint and
-brightness settings. **Find command** opens the same palette as Ctrl+K.
+brightness settings. **Find command** opens an anchored command palette
+from the right side of the menu bar. A narrow window can show a magnifier
+in its place, and systems with a native menu bar put it on the workflow row.
+The key hint follows the assigned shortcut.
 Use **Scene** for mirror axes, subdivision levels, and linked-project actions.
 
 The Sculpt and Paint strips keep the current brush picker, alpha, material,
@@ -70,4 +75,6 @@ its first launch, so switching editions preserves each edition's preferences.
 - Switching workspaces and restarting restore the corresponding arrangement.
 - Existing sliders and commands keep their behavior, including Retopology,
   Masking, Face Groups, Visibility, and the Materials glass preview.
-- Project tabs can still be selected, reordered, and closed independently.
+- Project tabs can be selected, reordered, and closed independently.
+- Choose a project from the overflow list and see its tab scroll into view.
+- Open Find command and run a command with the keyboard.

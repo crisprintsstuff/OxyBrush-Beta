@@ -20,10 +20,41 @@ pub(super) fn palette() -> Palette {
     }
 }
 
-pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor) {
-    if tips::button_km(ui, &ed.keymap, "Find command…", Cmd::Palette).clicked() {
-        ed.palette = Some(crate::palette::Palette::new(crate::palette::PaletteMode::Everything));
+pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
+    let available = ui.available_width() - reserve;
+    if available < 28.0 {
+        return false;
     }
+    let compact = available < 176.0;
+    let width = if compact { 28.0 } else { available.min(228.0) };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    let label = "Find command";
+    let style = ui.visuals();
+    let hot = response.hovered() || response.has_focus();
+    let ink = if hot { style.text_color() } else { style.weak_text_color() };
+    let fill = if hot { style.widgets.hovered.weak_bg_fill } else { style.faint_bg_color };
+    let border = if hot { style.selection.stroke.color } else { style.window_stroke.color };
+    let painter = ui.painter();
+    painter.rect(rect, widgets::rounding(4.0), fill, EStroke::new(1.0, border), StrokeKind::Inside);
+    let icon_center = if compact { rect.center() } else { rect.left_center() + egui::vec2(14.0, 0.0) };
+    widgets::paint_icon(painter, Rect::from_center_size(icon_center, egui::Vec2::splat(16.0)), Icon::Zoom, ink);
+    if !compact {
+        let text_at = rect.left_center() + egui::vec2(27.0, 0.0);
+        let label_rect =
+            painter.text(text_at, Align2::LEFT_CENTER, label, egui::TextStyle::Button.resolve(ui.style()), ink);
+        let shortcut = Cmd::Palette.shortcut_in(&ed.keymap);
+        let hint =
+            painter.layout_no_wrap(shortcut, egui::TextStyle::Small.resolve(ui.style()), style.weak_text_color());
+        let hint_x = rect.right() - 8.0 - hint.size().x;
+        if hint_x > label_rect.right() + 8.0 {
+            painter.galley(egui::pos2(hint_x, rect.center().y - hint.size().y * 0.5), hint, style.weak_text_color());
+        }
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if tips::hover(response, Cmd::Palette.tip_in(&ed.keymap)).clicked() {
+        ed.palette = Some(crate::palette::Palette::new(crate::palette::PaletteMode::Everything).below(rect));
+    }
+    true
 }
 
 fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Response {
@@ -39,56 +70,60 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Res
     tab
 }
 
-pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor) {
+pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
     egui::Panel::top("workspaces_toolbar").show(ui, |ui| {
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for workspace in Workspace::ALL {
-                    let active = ed.workspace.selected == workspace;
-                    if tab_button(ui, workspace.label(), active, Sense::click()).clicked() {
-                        ed.workspace.selected = workspace;
-                        DragAndDrop::clear_payload(ui.ctx());
-                    }
-                    ui.add_space(4.0);
-                }
-                ui.separator();
-                if ed.native_menu_bar {
-                    find_command(ui, ed);
-                }
-                history_controls(ui, ed);
-                ui.menu_button("Scene", |ui| {
-                    ui.horizontal(|ui| scene_controls(ui, ed));
-                    ui.separator();
-                    ui.horizontal(|ui| scene_status(ui, ed));
-                });
-                let shelf_open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
-                if ui
-                    .selectable_label(shelf_open, "Brushes")
-                    .on_hover_text("Show or hide the full brush shelf")
-                    .clicked()
-                {
-                    ed.show_panels = true;
-                    ed.workspace.set_open(Panel::Brushes, !shelf_open);
-                }
-                ui.menu_button("Layout", |ui| {
-                    if ui.button("Show stroke controls").clicked() {
-                        ed.show_panels = true;
-                        ed.workspace.set_open(Panel::StrokeControls, true);
-                        ui.close();
-                    }
-                    if ui.button("Show viewport tools").clicked() {
-                        ed.show_panels = true;
-                        ed.workspace.set_open(Panel::Viewport, true);
-                        ui.close();
-                    }
-                    if ui
-                        .button("Reset this workspace")
-                        .on_hover_text("Restore its default docks and open panels.")
-                        .clicked()
-                    {
-                        ed.workspace.reset();
-                        ui.close();
-                    }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if show_search {
+                find_command(ui, ed, 330.0);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for workspace in Workspace::ALL {
+                            let active = ed.workspace.selected == workspace;
+                            if tab_button(ui, workspace.label(), active, Sense::click()).clicked() {
+                                ed.workspace.selected = workspace;
+                                DragAndDrop::clear_payload(ui.ctx());
+                            }
+                            ui.add_space(4.0);
+                        }
+                        ui.separator();
+                        history_controls(ui, ed);
+                        ui.menu_button("Scene", |ui| {
+                            ui.horizontal(|ui| scene_controls(ui, ed));
+                            ui.separator();
+                            ui.horizontal(|ui| scene_status(ui, ed));
+                        });
+                        let shelf_open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
+                        if ui
+                            .selectable_label(shelf_open, "Brushes")
+                            .on_hover_text("Show or hide the full brush shelf")
+                            .clicked()
+                        {
+                            ed.show_panels = true;
+                            ed.workspace.set_open(Panel::Brushes, !shelf_open);
+                        }
+                        ui.menu_button("Layout", |ui| {
+                            if ui.button("Show stroke controls").clicked() {
+                                ed.show_panels = true;
+                                ed.workspace.set_open(Panel::StrokeControls, true);
+                                ui.close();
+                            }
+                            if ui.button("Show viewport tools").clicked() {
+                                ed.show_panels = true;
+                                ed.workspace.set_open(Panel::Viewport, true);
+                                ui.close();
+                            }
+                            if ui
+                                .button("Reset this workspace")
+                                .on_hover_text("Restore its default docks and open panels.")
+                                .clicked()
+                            {
+                                ed.workspace.reset();
+                                ui.close();
+                            }
+                        });
+                    });
                 });
             });
         });
