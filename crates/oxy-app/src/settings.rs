@@ -96,11 +96,19 @@ pub enum UiLayout {
     Workstation,
     /// Sculpt focus: Pieces + Brush in the settings panel; other sections stay in menus / palette.
     Focus,
+    /// Desktop workspaces with a contextual toolbar and dock.
+    Workspaces,
 }
 
 impl UiLayout {
-    pub const ALL: [UiLayout; 5] =
-        [UiLayout::Standard, UiLayout::Compact, UiLayout::Touch, UiLayout::Workstation, UiLayout::Focus];
+    pub const ALL: [UiLayout; 6] = [
+        UiLayout::Standard,
+        UiLayout::Compact,
+        UiLayout::Touch,
+        UiLayout::Workstation,
+        UiLayout::Focus,
+        UiLayout::Workspaces,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -109,6 +117,7 @@ impl UiLayout {
             UiLayout::Touch => "Touch friendly",
             UiLayout::Workstation => "Workstation",
             UiLayout::Focus => "Focus",
+            UiLayout::Workspaces => "Workspaces",
         }
     }
 
@@ -123,6 +132,7 @@ impl UiLayout {
             UiLayout::Focus => {
                 "Sculpt focus: Pieces and Brush in the settings panel; Topology and the rest stay in menus and the command palette."
             }
+            UiLayout::Workspaces => "Sculpt, Retopology, Paint, Materials and Presentation share a scene and dock.",
         }
     }
 
@@ -133,6 +143,7 @@ impl UiLayout {
             UiLayout::Touch => "touch",
             UiLayout::Workstation => "workstation",
             UiLayout::Focus => "focus",
+            UiLayout::Workspaces => "workspaces",
         }
     }
 }
@@ -342,6 +353,7 @@ pub fn parse_brush_subset(v: &str) -> Vec<BrushKind> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub layout: UiLayout,
+    pub workspace: crate::workspace::WorkspaceSettings,
     pub ui_scale: f32,
     pub high_contrast: bool,
     /// Show the welcome window every time OxyBrush starts (it always shows
@@ -1147,6 +1159,7 @@ impl Default for Settings {
         let view = ViewSettings::default();
         Self {
             layout: UiLayout::Standard,
+            workspace: Default::default(),
             ui_scale: 1.0,
             high_contrast: false,
             welcome_at_startup: false,
@@ -1305,7 +1318,7 @@ impl Settings {
     /// Default location of the settings file.
     pub fn default_path() -> Option<PathBuf> {
         let app = if cfg!(windows) { "OxyBrush" } else { "oxybrush" };
-        Some(dirs::config_dir()?.join(app).join("settings.txt"))
+        Some(dirs::config_dir()?.join(app).join("settings-beta.txt"))
     }
 
     /// Serialize as `key = value` lines.
@@ -1370,6 +1383,11 @@ impl Settings {
                 oxy_topo::RemeshEngine::Vdb => "vdb",
                 oxy_topo::RemeshEngine::RegularGrid => "regular_grid",
             },
+        ) + &format!(
+            "workspace = {}\nworkspace_panels = {}\n{}",
+            self.workspace.selected.label(),
+            self.workspace.panel_flags(),
+            self.workspace.placement_lines()
         ) + &format!("boolean_blend = {}\n", self.boolean_blend)
             + &format!(
                 "pressure_shape_size = {}, {}, {}, {}\n",
@@ -1558,6 +1576,13 @@ impl Settings {
                 "panels" => s.panels = PanelSide::from_key(v).unwrap_or(s.panels),
                 "quick_bar" => s.quick_bar = QuickBar::from_key(v).unwrap_or(s.quick_bar),
                 "brush_order" => s.brush_order = parse_brush_order(v),
+                "workspace" => {
+                    if let Some(workspace) = crate::workspace::Workspace::from_label(v) {
+                        s.workspace.selected = workspace;
+                    }
+                }
+                "workspace_panels" => s.workspace.read_panel_flags(v),
+                "workspace_docks" => s.workspace.read_placements(v),
                 "favorite_brushes" => s.favorite_brushes = parse_brush_subset(v),
                 "favorite_preset" => {
                     if !v.is_empty() && !s.favorite_presets.iter().any(|n| n == v) {
@@ -2073,6 +2098,7 @@ mod tests {
     #[test]
     fn roundtrip_and_tolerant_parsing() {
         let s = Settings {
+            workspace: Default::default(),
             layout: UiLayout::Touch,
             ui_scale: 1.5,
             high_contrast: true,

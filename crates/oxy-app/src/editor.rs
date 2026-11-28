@@ -814,6 +814,7 @@ pub enum SelectAction {
 pub enum Drag {
     None,
     OxyMorphPaint,
+    FurComb(Box<crate::fur::CombStroke>),
     /// A Paint Groups stroke: painting face group `group` on `piece`, whose
     /// groups were `before` when it started (for undo or Escape). `last`
     /// is the previous dab, to fill the path between pointer events.
@@ -1157,6 +1158,11 @@ pub enum JobResult {
         coat: Arc<oxy_mesh::fur::Coat>,
         source: [u64; 3],
     },
+    FurGuides {
+        groom: oxy_mesh::fur::Groom,
+        coat: Arc<oxy_mesh::fur::Coat>,
+        source: [u64; 3],
+    },
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
     /// New pieces to add after the target (e.g. a LOD chain), as (name, mesh).
@@ -1338,6 +1344,7 @@ pub struct Editor {
     pub request_load_alpha: bool,
     /// Ask the app for a file to export the selected alpha to.
     pub request_export_alpha: bool,
+    pub(crate) screenshot_options: Option<crate::snapshot::Options>,
     pub view: ViewSettings,
     /// Keep the brush and its settings for the next session (Preferences).
     pub remember_brushes: bool,
@@ -1429,6 +1436,7 @@ pub struct Editor {
     pub show_welcome: bool,
     /// Interface layout (Standard / Compact / Touch).
     pub layout: crate::settings::UiLayout,
+    pub workspace: crate::workspace::WorkspaceSettings,
     /// Show the welcome window at every start (remembered setting).
     pub welcome_at_startup: bool,
     /// On-screen Smooth / Mask / Invert toggles (touch layout); combined
@@ -1777,6 +1785,7 @@ impl Default for Editor {
             select_curve: None,
             request_load_alpha: false,
             request_export_alpha: false,
+            screenshot_options: None,
             view: ViewSettings::default(),
             remember_brushes: false,
             settings_per_brush: true,
@@ -1822,6 +1831,7 @@ impl Default for Editor {
             settings_tab: SettingsTab::default(),
             show_welcome: true,
             layout: crate::settings::UiLayout::Standard,
+            workspace: Default::default(),
             welcome_at_startup: false,
             touch_modifiers: Modifiers::default(),
             level_job_triangles: LEVEL_JOB_TRIANGLES,
@@ -2181,6 +2191,7 @@ impl Editor {
                 | Drag::ShapeCut { .. }
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
+                | Drag::FurComb(_)
         )
     }
 
@@ -2195,6 +2206,7 @@ impl Editor {
                 | Drag::ShapeCut { .. }
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
+                | Drag::FurComb(_)
                 | Drag::Gizmo(_)
                 | Drag::Deferred { .. }
                 | Drag::CurveDraw { .. }
@@ -2273,6 +2285,7 @@ impl Editor {
         };
         crate::settings::Settings {
             layout: self.layout,
+            workspace: self.workspace.clone(),
             ui_scale: self.ui_scale,
             high_contrast: self.high_contrast,
             welcome_at_startup: self.welcome_at_startup,
@@ -2597,6 +2610,7 @@ impl Editor {
     /// Apply saved preferences.
     pub fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.layout = s.layout;
+        self.workspace = s.workspace.clone();
         self.ui_scale = s.ui_scale;
         self.high_contrast = s.high_contrast;
         self.welcome_at_startup = s.welcome_at_startup;
@@ -2890,7 +2904,7 @@ impl Editor {
 
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
-        if matches!(self.drag, Drag::OxyMorphPaint) {
+        if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_)) {
             self.pointer_up();
         }
         let comparison = self.oxymorph_comparison().is_some();
@@ -2972,6 +2986,17 @@ impl Editor {
             return;
         }
         if !comparison && self.tube_pointer_down(p) {
+            return;
+        }
+        if self.fur_comb_active() {
+            let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
+            self.drag = if action.is_none()
+                && let Some(stroke) = self.start_fur_comb(p)
+            {
+                Drag::FurComb(Box::new(stroke))
+            } else {
+                self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
+            };
             return;
         }
         // Nothing to sculpt: a press orbits (or pans, if the keymap says so).
@@ -4159,6 +4184,10 @@ impl Editor {
             | Drag::PolyEdit(_)
             | Drag::PolyPaintPick { .. }
             | Drag::PolyGizmo(_) => true,
+            Drag::FurComb(_) => {
+                self.move_fur_comb(pos);
+                true
+            }
             Drag::OxyMorphPaint => {
                 self.oxymorph_paint_move(pos);
                 true
@@ -4584,6 +4613,10 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if matches!(self.drag, Drag::FurComb(_)) {
+            self.finish_fur_comb(false);
+            return;
+        }
         if matches!(self.drag, Drag::OxyMorphPaint) {
             self.drag = Drag::None;
             self.oxymorph_paint_end(false);
@@ -4783,6 +4816,15 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
+        if matches!(self.drag, Drag::FurComb(_)) {
+            self.finish_fur_comb(true);
+            return;
+        }
+        if self.fur_comb_active() && matches!(self.drag, Drag::None) {
+            self.fur_comb = None;
+            self.status = "Done combing".into();
+            return;
+        }
         if matches!(self.drag, Drag::OxyMorphPaint) {
             self.drag = Drag::None;
             self.oxymorph_paint_end(true);
@@ -4980,7 +5022,7 @@ impl Editor {
             BrushKind::LineSplit => {
                 let mesh = &self.scene.active().mesh;
                 let new_group = mesh.next_free_group();
-                let mut any = false;
+                let mut count = 0;
                 let groups: Vec<u32> = mesh
                     .triangles
                     .iter()
@@ -4991,19 +5033,22 @@ impl Editor {
                         }
                         let c = t.iter().map(|&i| mesh.positions[i as usize]).sum::<Vec3>() / 3.0;
                         if in_region(c) {
-                            any = true;
+                            count += 1;
                             new_group
                         } else {
                             mesh.groups()[ti]
                         }
                     })
                     .collect();
-                if !any {
+                if count == 0 {
                     self.status = "No faces in that shape".into();
                     return;
                 }
                 self.edit_faces(kind.label(), |m| m.set_groups(groups));
-                self.status = format!("New polygroup for faces {region}");
+                // Shaped splits edit face groups, so the wireframe alone
+                // cannot show the result.
+                self.view.show_groups = true;
+                self.status = format!("Grouped {count} faces {region}");
             }
             BrushKind::CutAway => {
                 let mesh = &self.scene.active().mesh;
@@ -6799,7 +6844,7 @@ impl Editor {
 
     /// Save document at `doc_idx` to `path`.
     pub fn save_doc(&mut self, doc_idx: usize, path: &Path) -> bool {
-        if doc_idx == self.active_document && matches!(self.drag, Drag::OxyMorphPaint) {
+        if doc_idx == self.active_document && matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_)) {
             self.pointer_up();
         }
         let Some(doc) = self.documents.get(doc_idx) else { return false };
@@ -6920,7 +6965,10 @@ impl Editor {
         }
     }
 
-    /// Export visible pieces combined into one mesh file.
+    pub(crate) fn open_screenshot_export(&mut self) {
+        self.screenshot_options.get_or_insert_with(Default::default);
+    }
+
     /// Export the visible pieces (hidden faces left out). glTF/GLB and OBJ
     /// keep pieces as separate objects; STL and PLY merge them.
     ///
@@ -9664,6 +9712,21 @@ impl Editor {
                     st
                 }
             }
+            Ok(JobResult::FurGuides { groom, coat, source }) => {
+                let doc = &mut self.documents[doc_idx];
+                let Some(piece) = doc.scene.get_mut(job.target) else {
+                    return "Preparing fur guides cancelled because the piece was removed".into();
+                };
+                if crate::fur::versions(&piece.mesh) != source
+                    || !piece.fur.as_ref().is_some_and(|current| Arc::ptr_eq(current, &coat))
+                {
+                    return "Preparing fur guides cancelled because the coat changed".into();
+                }
+                let mut updated = (*coat).clone();
+                updated.groom = Some(groom);
+                piece.fur = Some(Arc::new(updated));
+                "Drag on the surface to comb the coat".into()
+            }
             Ok(JobResult::Fur { coat, source }) => {
                 let doc = &mut self.documents[doc_idx];
                 let Some(piece) = doc.scene.get_mut(job.target) else {
@@ -11480,6 +11543,19 @@ mod tests {
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e
+    }
+
+    #[test]
+    fn opening_screenshot_export_keeps_the_scene_and_view() {
+        use crate::snapshot::{Area, Format, Options};
+        let mut e = editor();
+        let before = e.camera;
+        e.open_screenshot_export();
+        assert_eq!(e.screenshot_options, Some(Options { area: Area::Viewport, format: Format::Png }));
+        assert!(!e.is_modified());
+        assert!(!e.can_undo());
+        assert_eq!(e.camera.eye(), before.eye());
+        assert_eq!(e.camera.target, before.target);
     }
 
     fn center(e: &mut Editor) {
@@ -14998,6 +15074,43 @@ mod tests {
         e.max_triangles = before.triangle_count() + 10;
         e.subdivide_masked();
         assert!(e.status.contains("limit"), "{}", e.status);
+    }
+
+    #[test]
+    fn comb_routes_pointer_drags_to_groom_and_undo_as_one_step() {
+        use oxy_mesh::fur::{Coat, Settings};
+        let mut e = editor();
+        let mesh = &e.scene.active().mesh;
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        let before = Arc::new(coat);
+        e.scene.active_mut().fur = Some(Arc::clone(&before));
+        let geometry = e.scene.active().mesh.positions.clone();
+        let pixel = Vec2::new(e.canvas[0] + e.canvas[2] * 0.5, e.canvas[1] + e.canvas[3] * 0.5);
+        e.toggle_fur_comb();
+        assert!(e.fur_comb_active());
+        e.pointer = Some(pixel);
+        e.pointer_down(PointerButton::Primary);
+        assert!(matches!(e.drag, Drag::FurComb(_)));
+        e.pointer_moved(pixel + Vec2::X * 16.0);
+        e.pointer_moved(pixel + Vec2::X * 32.0);
+        e.pointer_up();
+        let after = e.scene.active().fur.clone().unwrap();
+        assert!(after.groom.as_ref().unwrap().is_combed());
+        assert_eq!(after.roots, before.roots);
+        assert_eq!(e.scene.active().mesh.positions, geometry);
+
+        e.undo();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+        e.pointer = Some(pixel);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(pixel + Vec2::Y * 20.0);
+        e.cancel_drag();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+        e.redo();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&after));
+        e.cancel_drag();
+        assert!(!e.fur_comb_active());
     }
 
     #[test]
@@ -19248,6 +19361,8 @@ Connections: {
         e.canvas = [0.0, 0.0, 800.0, 600.0];
         e.brush_kind = BrushKind::LineSplit;
         e.cut_shape = CutterShape::Shape(SelectShape::Circle);
+        e.view.wireframe = true;
+        e.view.show_groups = false;
         let orig_tcount = e.scene.active().mesh.triangle_count();
         let orig_groups = e.scene.active().mesh.groups().iter().copied().collect::<std::collections::HashSet<_>>();
         assert_eq!(orig_groups.len(), 1);
@@ -19262,6 +19377,8 @@ Connections: {
         assert_eq!(e.scene.active().mesh.triangle_count(), orig_tcount, "Line Split shape keeps topology");
         let groups: std::collections::HashSet<u32> = e.scene.active().mesh.groups().iter().copied().collect();
         assert!(groups.len() >= 2, "faces inside the circle get a new polygroup");
+        assert!(e.view.wireframe && e.view.show_groups, "the new group is visible in a wireframe-only view");
+        assert!(e.status.contains("Grouped"), "{}", e.status);
 
         e.undo();
         assert_eq!(e.scene.active().mesh.groups().iter().copied().collect::<std::collections::HashSet<_>>().len(), 1);

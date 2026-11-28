@@ -22,9 +22,35 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
     if ed.retopo.is_none() {
         return;
     }
-    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    finish_on_escape(ctx, ed);
+    if ed.retopo.is_none() {
+        return;
+    }
+    let screen = ctx.content_rect();
+    egui::Window::new("Retopology")
+        .collapsible(true)
+        .resizable(false)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .default_pos(egui::pos2(screen.right() - 340.0, screen.bottom() - 40.0))
+        .default_open(true)
+        .show(ctx, |ui| {
+            ui.set_max_width(340.0);
+            controls(ui, ed, true);
+        });
+}
+
+pub fn finish_on_escape(ctx: &egui::Context, ed: &mut Editor) {
+    if ed.retopo.is_some()
+        && !matches!(ed.drag, Drag::Retopo(_))
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        ed.finish_retopo();
+    }
+}
+
+pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
     let mut unpin_all = false;
-    let mut done = esc && !matches!(ed.drag, Drag::Retopo(_)) && !ctx.egui_wants_keyboard_input();
     let surface = ed.retopo.as_ref().map(|r| r.surface);
     let surface_name =
         surface.and_then(|s| ed.scene.index_of(s)).map(|i| ed.scene.pieces[i].name.clone()).unwrap_or_default();
@@ -37,100 +63,103 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
         .is_some_and(|p| p.multires.is_some());
     let counts = ed.retopo_cage().map(|c| (c.quad_count(), c.triangle_count(), c.dot_count()));
     let pinned = ed.retopo_cage().map_or(0, |c| c.pinned_count());
-    let screen = ctx.content_rect();
-    egui::Window::new("Retopology")
-        .collapsible(true)
-        .resizable(false)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
-        .default_pos(egui::pos2(screen.right() - 340.0, screen.bottom() - 40.0))
-        .default_open(true)
-        .show(ctx, |ui| {
-            ui.set_max_width(340.0);
-            let action = if in_place { "Editing" } else { "Drawing on" };
-            ui.label(RichText::new(format!("{action} {surface_name}")).strong());
-            if !in_place && ui.button("Edit active mesh").on_hover_text("Work directly on the selected piece, up to 100,000 polygons").clicked() {
-                ed.retopo_edit_active();
+    let action = if in_place { "Editing" } else { "Drawing on" };
+    ui.label(RichText::new(format!("{action} {surface_name}")).strong());
+    if !in_place
+        && ui
+            .button("Edit active mesh")
+            .on_hover_text("Work directly on the selected piece, up to 100,000 polygons")
+            .clicked()
+    {
+        ed.retopo_edit_active();
+    }
+    if let Some((q, t, d)) = counts {
+        ui.label(RichText::new(format!("{q} quads, {t} triangles, {d} loose points")).weak().small());
+    }
+    ui.add_space(4.0);
+    let help = |ui: &mut egui::Ui| {
+        egui::Grid::new("retopo_help").num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
+            for (k, what) in HELP {
+                ui.label(RichText::new(*k).monospace().small());
+                ui.label(RichText::new(*what).small());
+                ui.end_row();
             }
-            if let Some((q, t, d)) = counts {
-                ui.label(RichText::new(format!("{q} quads, {t} triangles, {d} loose points")).weak().small());
-            }
-            ui.add_space(4.0);
-            egui::Grid::new("retopo_help").num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
-                for (k, what) in HELP {
-                    ui.label(RichText::new(*k).monospace().small());
-                    ui.label(RichText::new(*what).small());
-                    ui.end_row();
-                }
-            });
-            ui.add_space(4.0);
-            if let Some(r) = ed.retopo.as_mut() {
-                ui.horizontal(|ui| {
-                    ui.toggle_value(&mut r.contour_mode, "Contour")
-                        .on_hover_text("Drag across a limb, with the line's midpoint on the source. A second cut creates a quad strip between the rings.");
-                    if r.contour_mode {
-                        let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
-                        let new_strip = ui.button("New strip").clicked();
-                        if changed || new_strip {
-                            r.contour_anchor = None;
-                        }
-                    }
-                });
-                egui::Grid::new("retopo_relax").num_columns(2).show(ui, |ui| {
-                    ui.label("Relax strength");
-                    ui.add(crate::widgets::Bar(egui::Slider::new(&mut r.relax_strength, 0.05..=1.0)));
-                    ui.end_row();
-                    ui.label("Relax radius");
-                    ui.add(crate::widgets::Bar(egui::Slider::new(&mut r.relax_radius_pt, 10.0..=200.0).suffix(" pt")));
-                    ui.end_row();
-                    ui.label("Pinned");
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{pinned} points"));
-                        if ui
-                            .add_enabled(pinned > 0, egui::Button::new("Unpin all"))
-                            .on_hover_text("Let relax move every point again (Alt+click pins or unpins points)")
-                            .clicked()
-                        {
-                            unpin_all = true;
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Symmetry");
-                    ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
-                        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour follows the section you draw.",
-                    );
-                    ui.end_row();
-                });
-            }
-            ui.add_space(4.0);
-            ui.separator();
-            ui.label(RichText::new("Detail").strong());
-            if has_levels {
-                ui.label("Move or relax points at this level. Keep this level only to change topology.");
-                if ui.add_enabled(ed.job.is_none(), egui::Button::new("Keep this level only"))
-                    .on_hover_text("Remove the other subdivision levels in one undo step.")
-                    .clicked()
-                {
-                    ed.retopo_keep_level();
-                }
-            }
-            ui.horizontal(|ui| {
-                let can = !in_place && !has_levels && counts.is_some_and(|c| c.0 + c.1 > 0) && ed.job.is_none();
-                let mut levels = ed.retopo.as_ref().map_or(3, |r| r.project_levels);
-                ui.add(crate::widgets::Bar(egui::Slider::new(&mut levels, 1..=5).text("levels")));
-                if let Some(r) = ed.retopo.as_mut() {
-                    r.project_levels = levels;
-                }
-                if ui
-                    .add_enabled(can, egui::Button::new("Subdivide and project"))
-                    .on_hover_text("Add subdivision levels to the retopology mesh, each moved onto the sculpt, so the top level carries its detail and level 1 stays your quads. One undo step.")
-                    .clicked()
-                {
-                    ed.retopo_project_detail(levels);
-                }
-            });
-            ui.add_space(4.0);
-            done |= ui.button("Done").on_hover_text("Close the tool; the new mesh stays as a piece (Esc)").clicked();
         });
+    };
+    if show_help {
+        help(ui);
+    } else {
+        ui.collapsing("Gestures", help);
+    }
+    ui.add_space(4.0);
+    if let Some(r) = ed.retopo.as_mut() {
+        ui.horizontal(|ui| {
+            ui.toggle_value(&mut r.contour_mode, "Contour")
+                .on_hover_text("Drag across a limb, with the line's midpoint on the source. A second cut creates a quad strip between the rings.");
+            if r.contour_mode {
+                let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
+                let new_strip = ui.button("New strip").clicked();
+                if changed || new_strip {
+                    r.contour_anchor = None;
+                }
+            }
+        });
+        egui::Grid::new("retopo_relax").num_columns(2).show(ui, |ui| {
+            ui.label("Relax strength");
+            ui.add(crate::widgets::Bar(egui::Slider::new(&mut r.relax_strength, 0.05..=1.0)));
+            ui.end_row();
+            ui.label("Relax radius");
+            ui.add(crate::widgets::Bar(egui::Slider::new(&mut r.relax_radius_pt, 10.0..=200.0).suffix(" pt")));
+            ui.end_row();
+            ui.label("Pinned");
+            ui.horizontal(|ui| {
+                ui.label(format!("{pinned} points"));
+                if ui
+                    .add_enabled(pinned > 0, egui::Button::new("Unpin all"))
+                    .on_hover_text("Let relax move every point again (Alt+click pins or unpins points)")
+                    .clicked()
+                {
+                    unpin_all = true;
+                }
+            });
+            ui.end_row();
+            ui.label("Symmetry");
+            ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
+                "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour follows the section you draw.",
+            );
+            ui.end_row();
+        });
+    }
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(RichText::new("Detail").strong());
+    if has_levels {
+        ui.label("Move or relax points at this level. Keep this level only to change topology.");
+        if ui
+            .add_enabled(ed.job.is_none(), egui::Button::new("Keep this level only"))
+            .on_hover_text("Remove the other subdivision levels in one undo step.")
+            .clicked()
+        {
+            ed.retopo_keep_level();
+        }
+    }
+    ui.horizontal(|ui| {
+        let can = !in_place && !has_levels && counts.is_some_and(|c| c.0 + c.1 > 0) && ed.job.is_none();
+        let mut levels = ed.retopo.as_ref().map_or(3, |r| r.project_levels);
+        ui.add(crate::widgets::Bar(egui::Slider::new(&mut levels, 1..=5).text("levels")));
+        if let Some(r) = ed.retopo.as_mut() {
+            r.project_levels = levels;
+        }
+        if ui
+            .add_enabled(can, egui::Button::new("Subdivide and project"))
+            .on_hover_text("Add subdivision levels to the retopology mesh, each moved onto the sculpt, so the top level carries its detail and level 1 stays your quads. One undo step.")
+            .clicked()
+        {
+            ed.retopo_project_detail(levels);
+        }
+    });
+    ui.add_space(4.0);
+    let done = ui.button("Done").on_hover_text("Close the tool; the new mesh stays as a piece (Esc)").clicked();
     if unpin_all {
         ed.retopo_unpin_all();
     }

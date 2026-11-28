@@ -14,6 +14,9 @@ use oxy_mesh::Mesh;
 use oxy_render::{BackgroundStyle, FOCAL_MM_MAX, FOCAL_MM_MIN, FOCAL_PRESETS_MM, MatcapPreset};
 use oxy_sculpt::{Axis, BrushKind, Falloff};
 
+#[path = "workspace_ui.rs"]
+mod workspaces;
+
 /// Actions that need the platform layer (file dialogs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -22,6 +25,7 @@ pub enum UiAction {
     Save,
     SaveAs,
     Export,
+    ExportScreenshot(crate::snapshot::Options),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
     SaveThenContinue,
     /// Load a grayscale image as a brush alpha.
@@ -73,7 +77,7 @@ pub fn metrics(layout: UiLayout) -> Metrics {
             inspector_width: 290.0,
             strip_width: 46.0,
         },
-        UiLayout::Compact => Metrics {
+        UiLayout::Compact | UiLayout::Workspaces => Metrics {
             item_spacing: egui::vec2(5.0, 3.0),
             button_padding: egui::vec2(5.0, 2.0),
             interact_height: 20.0,
@@ -747,6 +751,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
                 })
                 .response
                 .on_hover_text("How .glb and .gltf exports are compressed. Also in Preferences > General.");
+                if ui.button("Export screenshot…").clicked() {
+                    ed.open_screenshot_export();
+                }
                 ui.separator();
                 if tips::button(ui, "Run Python script…", Cmd::RunScript).clicked() {
                     ed.request_run_script = true;
@@ -890,33 +897,11 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
                     ui.checkbox(&mut ed.hide_cursor_during_stroke, "Hide circle during stroke")
                         .on_hover_text("Hides the circular brush radius outline while actively sculpting so the mesh deformation is clearly visible.");
                 });
-                tips::menu(ui, "Material", "Matcaps and transmissive viewport materials", |ui| {
-                    material_target(ui, ed);
-                    lit_material_controls(ui, ed);
-                    for m in MatcapPreset::ALL {
-                        let resp = tips::hover(ui.radio(ed.is_chosen_matcap(m), m.label()), tips::matcap_tip(m));
-                        if resp.hovered() {
-                            ed.preview_choice(m);
-                        }
-                        if resp.clicked() {
-                            ed.choose_matcap(m);
-                        }
-                    }
-                    for i in 0..ed.custom_matcaps.len() {
-                        let name = ed.custom_matcaps[i].name.clone();
-                        let tip = format!("{name}. A material you loaded.");
-                        let resp = tips::hover(ui.radio(ed.is_chosen_custom_matcap(i), name), tip);
-                        if resp.hovered() {
-                            ed.preview_custom_choice(i);
-                        }
-                        if resp.clicked() {
-                            ed.choose_custom_matcap(i);
-                        }
-                    }
-                    if tips::button(ui, "Load matcap…", Cmd::LoadMatcap).clicked() {
-                        ed.request_load_matcap = true;
-                    }
-                });
+                if ui.button("Materials panel…").clicked() {
+                    show_materials_panel(ui.ctx(), ed);
+                    ui.close();
+                }
+                view_material_menu(ui, ed);
                 ui.separator();
                 if tips::button(ui, "Theme…", Cmd::ThemeWindow).clicked() {
                     ed.open_theme(crate::editor::ThemeTab::Themes);
@@ -931,6 +916,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
             });
             tips::menu(ui, "Plugins", plain::PLUGINS_MENU, |ui| crate::wasm_plugins::plugins_menu(ui, ed));
             tips::menu(ui, "Help", plain::HELP, |ui| help_menu(ui, ed));
+            if ed.layout == UiLayout::Workspaces {
+                workspaces::find_command(ui, ed);
+            }
             if own_bar {
                 // The project name over empty bar that moves the window,
                 // then the window buttons (RFC 0028).
@@ -950,11 +938,19 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
 
     apply_arrangement(ui.ctx(), ed);
-    tab_bar(ui, ed, &mut action);
+    let workspace_layout = ed.layout == UiLayout::Workspaces;
+    if !workspace_layout || ed.documents.len() > 1 {
+        tab_bar(ui, ed, &mut action);
+    }
+    if workspace_layout {
+        workspaces::toolbar(ui, ed);
+    }
     toolbar(ui, ed);
     status_bar(ui, ed);
 
-    if ed.show_panels {
+    if ed.show_panels && workspace_layout {
+        workspaces::docks(ui, ed, busy);
+    } else if ed.show_panels {
         let m = metrics(ed.layout);
         // Panel ids include the layout and position so each arrangement
         // starts at its own default size.
@@ -966,11 +962,11 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
                 let height = if ed.layout == UiLayout::Touch { 160.0 } else { 104.0 };
                 egui::Panel::bottom(format!("shelf_{key}")).resizable(false).exact_size(height).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        current_tiles(ui, ed);
+                        current_tiles(ui, ed, false);
                         if ed.poly_edit.is_some() {
-                            ui.vertical(|ui| poly_mode_buttons(ui, ed));
+                            ui.vertical(|ui| poly_mode_buttons(ui, ed, false));
                         }
-                        selection_shape_buttons(ui, ed);
+                        selection_picker(ui, ed);
                         if ed.layout == UiLayout::Touch {
                             ui.vertical(|ui| touch_modifier_buttons(ui, ed, 92.0));
                         }
@@ -993,9 +989,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
                 };
                 panel.resizable(false).show(ui, |ui| {
                     ui.add_space(6.0);
-                    current_tiles(ui, ed);
-                    poly_mode_buttons(ui, ed);
-                    selection_shape_buttons(ui, ed);
+                    current_tiles(ui, ed, ed.narrow_shelf);
+                    poly_mode_buttons(ui, ed, ed.narrow_shelf);
+                    selection_picker(ui, ed);
                     ui.add_space(4.0);
                     if ed.layout == UiLayout::Touch {
                         // Always visible: there are no modifier keys on a tablet.
@@ -1078,7 +1074,11 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::wasm_plugins::panels(ui.ctx(), ed);
     crate::tube_ui::window(ui.ctx(), ed);
     crate::oxyspheres_ui::window(ui.ctx(), ed);
-    crate::retopo_ui::window(ui.ctx(), ed);
+    if workspace_layout && workspaces::retopo_is_docked(ed) {
+        crate::retopo_ui::finish_on_escape(ui.ctx(), ed);
+    } else {
+        crate::retopo_ui::window(ui.ctx(), ed);
+    }
     crate::polyedit_ui::window(ui.ctx(), ed);
     crate::primitive_ui::window(ui.ctx(), ed);
     settings_window(ui.ctx(), ed);
@@ -1108,7 +1108,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         if ed.show_panels {
             orientation_gizmo(ui.ctx(), ed, canvas);
         }
-        if ed.quick_bar != QuickBar::Toolbar && ed.layout != UiLayout::Workstation {
+        if ed.quick_bar != QuickBar::Toolbar && !matches!(ed.layout, UiLayout::Workstation | UiLayout::Workspaces) {
             floating_quick_bar(ui.ctx(), ed, canvas);
         }
         crate::parts_ui::show_parts_bin_drawer(ui.ctx(), ed, canvas);
@@ -1138,7 +1138,44 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     draw_poly_area_outline(ui, ed, canvas);
     remesh_density_overlay(ui, ed, canvas);
     tips::show_pinned(ui.ctx());
+    if let Some(options) = screenshot_dialog(ui.ctx(), ed) {
+        action = Some(UiAction::ExportScreenshot(options));
+    }
     (action, canvas)
+}
+
+fn screenshot_dialog(ctx: &egui::Context, ed: &mut Editor) -> Option<crate::snapshot::Options> {
+    use crate::snapshot::{Area, Format};
+    let options = ed.screenshot_options.as_mut()?;
+    let mut save = false;
+    let mut cancel = false;
+    let modal = egui::Modal::new(egui::Id::unique("export_screenshot")).show(ctx, |ui| {
+        ui.heading("Export screenshot");
+        ui.horizontal(|ui| {
+            ui.label("Capture");
+            ui.selectable_value(&mut options.area, Area::Viewport, "Viewport");
+            ui.selectable_value(&mut options.area, Area::Window, "Full window");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Format");
+            for format in [Format::Png, Format::Jpeg, Format::WebP] {
+                ui.selectable_value(&mut options.format, format, format.label());
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            save = ui.button("Save image…").clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+    });
+    if save {
+        ed.screenshot_options.take()
+    } else {
+        if cancel || modal.should_close() {
+            ed.screenshot_options = None;
+        }
+        None
+    }
 }
 
 /// Accent rim on the active pane and a drag strip on the divider.
@@ -2944,7 +2981,9 @@ fn toolbar(ui: &mut Ui, ed: &mut Editor) {
             }
             ui.separator();
 
-            if ed.quick_bar == QuickBar::Toolbar || ed.layout == UiLayout::Workstation {
+            if (ed.quick_bar == QuickBar::Toolbar && ed.layout != UiLayout::Workspaces)
+                || ed.layout == UiLayout::Workstation
+            {
                 ui.spacing_mut().slider_width = 110.0;
                 quick_controls(ui, ed);
                 ui.separator();
@@ -3075,6 +3114,8 @@ fn brush_shelf(ui: &mut Ui, ed: &mut Editor, horizontal: bool) {
             }
             (UiLayout::Standard, false) => widgets::brush_row(ui, k, selected, key),
             (UiLayout::Compact, _) => widgets::brush_icon_button(ui, k, selected, 38.0, key),
+            (UiLayout::Workspaces, false) if ed.show_brush_names => widgets::brush_row(ui, k, selected, key),
+            (UiLayout::Workspaces, _) => widgets::brush_icon_button(ui, k, selected, 38.0, key),
             (UiLayout::Workstation, _) => widgets::brush_icon_button(ui, k, selected, 36.0, key),
             (layout, _) => {
                 // The same size as the current-brush tile beside the shelf.
@@ -3159,7 +3200,7 @@ fn brush_shelf(ui: &mut Ui, ed: &mut Editor, horizontal: bool) {
                     }
                 });
             }
-            UiLayout::Standard if ed.show_brush_names => {
+            UiLayout::Standard | UiLayout::Workspaces if ed.show_brush_names => {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, k) in order.iter().enumerate() {
                     item(ui, Some(i), *k, ed, true);
@@ -3167,7 +3208,7 @@ fn brush_shelf(ui: &mut Ui, ed: &mut Editor, horizontal: bool) {
             }
             layout => {
                 let (cols, gap) = match layout {
-                    UiLayout::Compact => (4, 3.0),
+                    UiLayout::Compact | UiLayout::Workspaces => (4, 3.0),
                     UiLayout::Workstation => (2, 3.0),
                     // Names off: as many icons across as fit.
                     UiLayout::Standard => {
@@ -3284,10 +3325,16 @@ struct Arrangement {
     shelf: ShelfPosition,
     panels: PanelSide,
     quick_bar: QuickBar,
+    workspace_layout: bool,
 }
 
 fn ed_layout_snapshot(ed: &Editor) -> Arrangement {
-    Arrangement { shelf: ed.shelf, panels: ed.panels, quick_bar: ed.quick_bar }
+    Arrangement {
+        shelf: ed.shelf,
+        panels: ed.panels,
+        quick_bar: ed.quick_bar,
+        workspace_layout: ed.layout == UiLayout::Workspaces,
+    }
 }
 
 /// Arrangement choices; the chosen values are stored for the next frame
@@ -3317,17 +3364,21 @@ fn brush_key_prompt(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
 
 fn arrange_menu(ui: &mut Ui, current: Arrangement) {
     let mut a = current;
-    ui.label(RichText::new("Brush shelf").strong());
-    for c in ShelfPosition::ALL {
-        tips::hover(ui.radio_value(&mut a.shelf, *c, c.label()), tips::shelf_tip(*c));
-    }
-    ui.label(RichText::new("Settings panel").strong());
-    for c in PanelSide::ALL {
-        tips::hover(ui.radio_value(&mut a.panels, *c, c.label()), tips::panel_tip(*c));
-    }
-    ui.label(RichText::new("Size & strength").strong());
-    for c in QuickBar::ALL {
-        tips::hover(ui.radio_value(&mut a.quick_bar, *c, c.label()), tips::quick_bar_tip(*c));
+    if current.workspace_layout {
+        ui.label("Drag panel headings to arrange this workspace.");
+    } else {
+        ui.label(RichText::new("Brush shelf").strong());
+        for c in ShelfPosition::ALL {
+            tips::hover(ui.radio_value(&mut a.shelf, *c, c.label()), tips::shelf_tip(*c));
+        }
+        ui.label(RichText::new("Settings panel").strong());
+        for c in PanelSide::ALL {
+            tips::hover(ui.radio_value(&mut a.panels, *c, c.label()), tips::panel_tip(*c));
+        }
+        ui.label(RichText::new("Size & strength").strong());
+        for c in QuickBar::ALL {
+            tips::hover(ui.radio_value(&mut a.quick_bar, *c, c.label()), tips::quick_bar_tip(*c));
+        }
     }
     let reset = tips::hover(ui.button("Reset brush order"), plain::RESET_ORDER).clicked();
     if ui
@@ -3651,10 +3702,9 @@ fn narrow_shelf_width(layout: UiLayout) -> f32 {
 
 /// While Poly Edit is open: buttons for what it works on, under the
 /// current tiles at the top of the shelf (#275). The same as keys 1-4.
-fn poly_mode_buttons(ui: &mut Ui, ed: &mut Editor) {
+fn poly_mode_buttons(ui: &mut Ui, ed: &mut Editor, stacked: bool) {
     use crate::polyedit::ElementMode;
     let Some(mode) = ed.poly_edit.as_ref().map(|pe| pe.mode) else { return };
-    let stacked = ed.narrow_shelf && ed.shelf != ShelfPosition::Bottom;
     let mut buttons = |ui: &mut Ui| {
         for m in ElementMode::ALL {
             let icon = match m {
@@ -3691,62 +3741,73 @@ fn selection_shapes() -> [(crate::editor::SelectShape, &'static str); 5] {
     ]
 }
 
-fn selection_shape_buttons(ui: &mut Ui, ed: &mut Editor) {
-    // Shown while masking (Ctrl) or while a cut brush is active so the
-    // same shapes can act as cutters (#492). L also cycles them.
-    let cut_brush = ed.brush_kind.is_curve_cut();
-    if (!ed.brush_roles().ctrl && !cut_brush) || ed.poly_edit.is_some() || ed.retopo.is_some() || ed.spheres.is_some() {
-        return;
-    }
-    use crate::editor::CutterShape;
-    let shapes = selection_shapes();
-    let mut buttons = |ui: &mut Ui, shapes: &[(crate::editor::SelectShape, &str)], line: bool| {
-        if line
-            && widgets::icon_button(
-                ui,
-                Icon::CutLine,
-                ed.cut_shape == CutterShape::Line,
-                true,
-                "Line: Drag a straight cutting line. Hold Alt to flip the side.",
-            )
-            .clicked()
-        {
-            ed.cut_shape = CutterShape::Line;
-            ed.select_curve = None;
-        }
-        for &(shape, description) in shapes {
-            let tip = format!("{}: {description}", shape.label());
-            let selected =
-                if cut_brush { ed.cut_shape == CutterShape::Shape(shape) } else { ed.selection_shape == shape };
-            if widgets::icon_button(ui, Icon::Selection(shape), selected, true, &tip).clicked() {
-                if cut_brush {
-                    ed.cut_shape = CutterShape::Shape(shape);
-                } else {
-                    ed.selection_shape = shape;
-                }
-                ed.select_curve = None;
-            }
-        }
-    };
-    if ed.shelf == ShelfPosition::Bottom {
-        // Three full-sized buttons fit the height of the bottom shelf,
-        // including in Touch. Fill down before starting the next column.
-        let split = 3 - usize::from(cut_brush);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| buttons(ui, &shapes[..split], cut_brush));
-            ui.vertical(|ui| buttons(ui, &shapes[split..], false));
-        });
-    } else if ed.narrow_shelf {
-        ui.vertical_centered(|ui| buttons(ui, &shapes, cut_brush));
+fn selection_picker(ui: &mut Ui, ed: &mut Editor) {
+    if ed.narrow_shelf && ed.shelf != ShelfPosition::Bottom {
+        ui.vertical_centered(|ui| selection_tile(ui, ed));
     } else {
-        ui.horizontal_wrapped(|ui| buttons(ui, &shapes, cut_brush));
+        selection_tile(ui, ed);
     }
 }
 
-fn current_tiles(ui: &mut Ui, ed: &mut Editor) {
+const SELECTION_PICKER_TIP: &str = "Selection shape for masking, visibility, or the active cutter";
+
+fn selection_tile(ui: &mut Ui, ed: &mut Editor) {
+    use crate::editor::CutterShape;
+    let cutter = ed.brush_kind.is_curve_cut();
+    // Modifier keys choose the gesture without changing the shelf layout.
+    let active = if cutter { ed.cut_shape } else { CutterShape::Shape(ed.selection_shape) };
+    let (icon, label) = match active {
+        CutterShape::Line => (Icon::CutLine, "Line"),
+        CutterShape::Shape(shape) => (Icon::Selection(shape), shape.label()),
+    };
+    let tile = widgets::tile(ui, widgets::TilePreview::Icon(icon), label, SELECTION_PICKER_TIP, CURRENT_TILE);
+    egui::Popup::from_toggle_button_response(&tile).show(|ui| {
+        ui.label(RichText::new(if cutter { "Cutter shape" } else { "Selection" }).strong());
+        let mut picked = None;
+        let mut option = |ui: &mut Ui, shape: CutterShape, icon, label, tip: &str| {
+            // A labeled row presents the icon and text as one click target.
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(136.0, ui.spacing().interact_size.y), egui::Sense::click());
+            let selected = active == shape;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+            let visuals = ui.style().interact_selectable(&response, selected);
+            ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+            let icon_rect =
+                egui::Rect::from_center_size(rect.left_center() + egui::vec2(15.0, 0.0), egui::Vec2::splat(16.0));
+            widgets::paint_icon(ui.painter(), icon_rect, icon, visuals.fg_stroke.color);
+            ui.painter().text(
+                rect.left_center() + egui::vec2(29.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::TextStyle::Button.resolve(ui.style()),
+                visuals.fg_stroke.color,
+            );
+            let response = tips::hover(response, tip);
+            if response.clicked() {
+                picked = Some(shape);
+            }
+        };
+        if cutter {
+            option(ui, CutterShape::Line, Icon::CutLine, "Line", "Drag a straight cut. Hold Alt to flip the side.");
+        }
+        for (shape, tip) in selection_shapes() {
+            option(ui, CutterShape::Shape(shape), Icon::Selection(shape), shape.label(), tip);
+        }
+        if let Some(shape) = picked {
+            if cutter {
+                ed.cut_shape = shape;
+            } else if let CutterShape::Shape(selection) = shape {
+                ed.selection_shape = selection;
+            }
+            ed.select_curve = None;
+            ui.close();
+        }
+    });
+}
+
+fn current_tiles(ui: &mut Ui, ed: &mut Editor, stacked: bool) {
     let ctx = ui.ctx().clone();
     // Side by side, or stacked in the narrow shelf.
-    let stacked = ed.narrow_shelf && ed.shelf != ShelfPosition::Bottom;
     let layout = if stacked {
         egui::Layout::top_down(egui::Align::Center)
     } else {
@@ -3767,19 +3828,7 @@ fn current_tiles(ui: &mut Ui, ed: &mut Editor) {
             size,
         );
         egui::Popup::from_toggle_button_response(&r).show(|ui| {
-            ui.label(RichText::new("Brushes").strong());
-            egui::Grid::new("brush_picker").spacing([6.0, 6.0]).show(ui, |ui| {
-                for (i, k) in BrushKind::ALL.into_iter().enumerate() {
-                    let t = widgets::brush_texture(&ctx, k);
-                    let tip = tips::brush_tip(k, ed.number_key(k).as_deref());
-                    if widgets::thumb(ui, Some(&t), k.label(), ed.brush_kind == k, &tip).clicked() {
-                        ed.brush_kind = k;
-                    }
-                    if i % 4 == 3 {
-                        ui.end_row();
-                    }
-                }
-            });
+            brush_picker(ui, ed);
         });
 
         let alpha = ed.alpha.and_then(|i| ed.alphas.get(i)).cloned();
@@ -3837,54 +3886,214 @@ fn current_tiles(ui: &mut Ui, ed: &mut Editor) {
         };
         let r = widgets::tile(ui, preview, &label, plain::MATERIAL_TILE, size);
         egui::Popup::from_toggle_button_response(&r)
-            // Stays open for the Whole scene / piece choice; click outside to close.
+            // Keep the picker open while comparing materials.
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.label(RichText::new("Materials").strong());
-                material_target(ui, ed);
-                lit_material_controls(ui, ed);
                 ui.horizontal(|ui| {
-                    for m in MatcapPreset::ALL {
-                        let t = widgets::material_texture(&ctx, m);
-                        let resp = widgets::thumb(ui, Some(&t), m.label(), ed.is_chosen_matcap(m), tips::matcap_tip(m));
-                        if resp.hovered() {
-                            ed.preview_choice(m);
-                        }
-                        if resp.clicked() {
-                            ed.choose_matcap(m);
-                        }
+                    ui.label(RichText::new("Materials").strong());
+                    if ui.small_button("Close").clicked() {
+                        ui.close();
                     }
                 });
-                if !ed.custom_matcaps.is_empty() {
-                    ui.label(RichText::new("Yours (right-click to remove)").weak().small());
-                    let mut remove = None;
-                    ui.horizontal_wrapped(|ui| {
-                        for i in 0..ed.custom_matcaps.len() {
-                            let m = &ed.custom_matcaps[i];
-                            let t = custom_matcap_texture(&ctx, m);
-                            let tip = format!("{}. A material you loaded. Right-click to remove it.", m.name);
-                            let r = widgets::thumb(ui, Some(&t), &m.name, ed.is_chosen_custom_matcap(i), &tip);
-                            if r.hovered() {
-                                ed.preview_custom_choice(i);
-                            }
-                            if r.clicked() {
-                                ed.choose_custom_matcap(i);
-                            }
-                            r.context_menu(|ui| {
-                                if tips::hover(ui.button("Remove"), plain::REMOVE_MATCAP).clicked() {
-                                    remove = Some(i);
-                                }
-                            });
-                        }
-                    });
-                    if let Some(i) = remove {
-                        ed.remove_custom_matcap(i);
-                    }
-                }
-                if tips::button(ui, "Load matcap…", Cmd::LoadMatcap).clicked() {
-                    ed.request_load_matcap = true;
+                quick_material_target(ui, ed);
+                lit_material_controls(ui, ed);
+                matcap_swatches(ui, ed, false);
+                if ui.button("Open Materials panel…").clicked() {
+                    show_materials_panel(ui.ctx(), ed);
+                    ui.close();
                 }
             });
+    });
+}
+
+fn view_material_menu(ui: &mut Ui, ed: &mut Editor) {
+    let height = (ui.ctx().content_rect().height() - 48.0).max(160.0);
+    let config = egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (response, _) = egui::menu::SubMenuButton::new("Material").config(config).ui(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            quick_material_target(ui, ed);
+            lit_material_controls(ui, ed);
+            for m in MatcapPreset::ALL {
+                let resp = tips::hover(ui.radio(ed.is_chosen_matcap(m), m.label()), tips::matcap_tip(m));
+                if resp.hovered() {
+                    ed.preview_choice(m);
+                }
+                if resp.clicked() {
+                    ed.choose_matcap(m);
+                }
+            }
+            for i in 0..ed.custom_matcaps.len() {
+                let name = ed.custom_matcaps[i].name.clone();
+                let tip = format!("{name}. A material you loaded.");
+                let resp = tips::hover(ui.radio(ed.is_chosen_custom_matcap(i), name), tip);
+                if resp.hovered() {
+                    ed.preview_custom_choice(i);
+                }
+                if resp.clicked() {
+                    ed.choose_custom_matcap(i);
+                }
+            }
+            if tips::button(ui, "Load matcap…", Cmd::LoadMatcap).clicked() {
+                ed.request_load_matcap = true;
+                ui.close();
+            }
+        });
+    });
+    tips::hover(response, "Matcaps and transmissive viewport materials");
+}
+
+fn matcap_swatches(ui: &mut Ui, ed: &mut Editor, wrap: bool) {
+    let ctx = ui.ctx().clone();
+    let draw_presets = |ui: &mut Ui| {
+        for m in MatcapPreset::ALL {
+            let t = widgets::material_texture(&ctx, m);
+            let resp = widgets::thumb(ui, Some(&t), m.label(), ed.is_chosen_matcap(m), tips::matcap_tip(m));
+            if resp.hovered() {
+                ed.preview_choice(m);
+            }
+            if resp.clicked() {
+                ed.choose_matcap(m);
+            }
+        }
+    };
+    if wrap {
+        ui.horizontal_wrapped(draw_presets);
+    } else {
+        ui.horizontal(draw_presets);
+    }
+    if !ed.custom_matcaps.is_empty() {
+        ui.label(RichText::new("Yours (right-click to remove)").weak().small());
+        let mut remove = None;
+        ui.horizontal_wrapped(|ui| {
+            for i in 0..ed.custom_matcaps.len() {
+                let m = &ed.custom_matcaps[i];
+                let t = custom_matcap_texture(&ctx, m);
+                let tip = format!("{}. A material you loaded. Right-click to remove it.", m.name);
+                let r = widgets::thumb(ui, Some(&t), &m.name, ed.is_chosen_custom_matcap(i), &tip);
+                if r.hovered() {
+                    ed.preview_custom_choice(i);
+                }
+                if r.clicked() {
+                    ed.choose_custom_matcap(i);
+                }
+                r.context_menu(|ui| {
+                    if tips::hover(ui.button("Remove"), plain::REMOVE_MATCAP).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(i) = remove {
+            ed.remove_custom_matcap(i);
+        }
+    }
+    if tips::button(ui, "Load matcap…", Cmd::LoadMatcap).clicked() {
+        ed.request_load_matcap = true;
+    }
+}
+
+const MATERIALS_ID: &str = "materials_inspector";
+const REVEAL_MATERIALS: &str = "reveal_materials_inspector";
+
+pub(crate) fn show_materials_panel(ctx: &egui::Context, ed: &mut Editor) {
+    reveal_materials(ctx, ed, None);
+}
+
+fn reveal_materials(ctx: &egui::Context, ed: &mut Editor, tab: Option<MaterialsTab>) {
+    ed.show_panels = true;
+    ed.show_inspector = true;
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(REVEAL_MATERIALS), tab));
+    ctx.request_repaint();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaterialsTab {
+    Matcaps,
+    Glass,
+    Fur,
+}
+
+fn materials_panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    let reveal = ui.ctx().data_mut(|data| data.remove_temp::<Option<MaterialsTab>>(egui::Id::unique(REVEAL_MATERIALS)));
+    if reveal.is_some() {
+        ui.scroll_to_cursor(Some(egui::Align::Center));
+    }
+    let has_fur = ed.scene.try_active().is_some_and(|piece| piece.fur.is_some());
+    widgets::section_with_id(
+        ui,
+        MATERIALS_ID,
+        "Materials",
+        "Matcaps, viewport glass and fur coats.",
+        has_fur,
+        reveal.map(|_| true),
+        |ui| materials_contents(ui, ed, busy, reveal.flatten()),
+    );
+}
+
+fn materials_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, tab: Option<MaterialsTab>) {
+    let has_fur = ed.scene.try_active().is_some_and(|piece| piece.fur.is_some());
+    let id = egui::Id::unique("materials_tab");
+    let default_tab = if has_fur {
+        MaterialsTab::Fur
+    } else if ed
+        .scene
+        .try_active()
+        .and_then(|p| p.material.as_deref())
+        .and_then(oxy_render::GlassMaterial::from_key)
+        .is_some()
+    {
+        MaterialsTab::Glass
+    } else {
+        MaterialsTab::Matcaps
+    };
+    let mut tab = tab.or_else(|| ui.data(|data| data.get_temp::<MaterialsTab>(id))).unwrap_or(default_tab);
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut tab, MaterialsTab::Matcaps, "Matcaps");
+        ui.selectable_value(&mut tab, MaterialsTab::Glass, "Glass");
+        ui.selectable_value(&mut tab, MaterialsTab::Fur, "Fur");
+    });
+    ui.data_mut(|data| data.insert_temp(id, tab));
+    match tab {
+        MaterialsTab::Matcaps => {
+            material_target(ui, ed);
+            lit_material_controls(ui, ed);
+            matcap_swatches(ui, ed, true);
+        }
+        MaterialsTab::Glass | MaterialsTab::Fur => {
+            let Some(piece) = ed.scene.try_active() else {
+                ui.label("Select a piece.");
+                return;
+            };
+            ui.label(egui::RichText::new(&piece.name).small().strong());
+            if tab == MaterialsTab::Glass {
+                use_scene_material(ui, ed);
+                glass_presets(ui, ed);
+                glass_controls(ui, ed);
+            } else {
+                crate::fur::section(ui, ed, busy);
+            }
+        }
+    }
+}
+
+fn brush_picker(ui: &mut Ui, ed: &mut Editor) {
+    let ctx = ui.ctx().clone();
+    ui.label(RichText::new("Brushes").strong());
+    let height = (ctx.content_rect().height() * 0.55).max(100.0);
+    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        egui::Grid::new("brush_picker").spacing([6.0, 6.0]).show(ui, |ui| {
+            for (i, k) in BrushKind::ALL.into_iter().enumerate() {
+                let t = widgets::brush_texture(&ctx, k);
+                let tip = tips::brush_tip(k, ed.number_key(k).as_deref());
+                if widgets::thumb(ui, Some(&t), k.label(), ed.brush_kind == k, &tip).clicked() {
+                    ed.brush_kind = k;
+                    ui.close();
+                }
+                if i % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
     });
 }
 
@@ -3977,8 +4186,25 @@ fn material_target(ui: &mut Ui, ed: &mut Editor) {
             ed.material_for_piece = true;
         }
     });
-    if ed.material_for_piece
-        && ed.scene.try_active().is_some_and(|p| p.material.is_some())
+    if ed.material_for_piece {
+        use_scene_material(ui, ed);
+    }
+}
+
+fn quick_material_target(ui: &mut Ui, ed: &mut Editor) {
+    material_target(ui, ed);
+    if ed.material_for_piece && ed.scene.try_active().is_some() {
+        glass_presets(ui, ed);
+        if ui.button("Glass settings…").clicked() {
+            reveal_materials(ui.ctx(), ed, Some(MaterialsTab::Glass));
+            ui.close();
+        }
+        ui.separator();
+    }
+}
+
+fn use_scene_material(ui: &mut Ui, ed: &mut Editor) {
+    if ed.scene.try_active().is_some_and(|p| p.material.is_some())
         && ui
             .small_button("Use the scene's material")
             .on_hover_text("The active piece goes back to showing the scene's material.")
@@ -3986,17 +4212,12 @@ fn material_target(ui: &mut Ui, ed: &mut Editor) {
     {
         ed.set_piece_material(None);
     }
-    if ed.material_for_piece {
-        glass_controls(ui, ed);
-    }
 }
 
-fn glass_controls(ui: &mut Ui, ed: &mut Editor) {
+fn glass_presets(ui: &mut Ui, ed: &mut Editor) {
     use oxy_render::GlassMaterial;
 
-    let Some(piece) = ed.scene.try_active() else { return };
-    let piece_id = piece.id;
-    let stored = piece.material.as_deref().and_then(GlassMaterial::from_key);
+    let stored = ed.scene.try_active().and_then(|piece| piece.material.as_deref()).and_then(GlassMaterial::from_key);
     ui.horizontal(|ui| {
         for preset in [GlassMaterial::CLEAR, GlassMaterial::FROSTED] {
             if ui
@@ -4007,8 +4228,16 @@ fn glass_controls(ui: &mut Ui, ed: &mut Editor) {
             }
         }
     });
+}
+
+fn glass_controls(ui: &mut Ui, ed: &mut Editor) {
+    use oxy_render::GlassMaterial;
+
+    let Some(piece) = ed.scene.try_active() else { return };
+    let piece_id = piece.id;
+    let stored = piece.material.as_deref().and_then(GlassMaterial::from_key);
     let Some(stored) = stored else { return };
-    let id = ui.scope_id().with(("glass_draft", ed.id, piece_id));
+    let id = egui::Id::unique(("glass_draft", ed.id, piece_id));
     let mut draft = ui
         .data_mut(|d| d.get_temp::<(GlassMaterial, GlassMaterial)>(id))
         .filter(|(original, _)| *original == stored)
@@ -4260,107 +4489,109 @@ fn view_strip(ui: &mut Ui, ed: &mut Editor) {
         ui.add_space(6.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            // Hide or show the settings panel beside the strip (#260). It's at
-            // the top so it stays in the same place either way.
-            let icon = if ed.panels == PanelSide::Right { Icon::PanelRight } else { Icon::PanelLeft };
-            let tip = Cmd::SettingsPanel.tip_in(&ed.keymap);
-            if widgets::icon_button(ui, icon, ed.show_inspector, true, &tip).clicked() {
-                ed.toggle_settings_panel();
-            }
-            ui.separator();
-            if ed.layout == UiLayout::Touch {
-                // Undo/redo within thumb reach (no keyboard on a tablet).
-                if widgets::icon_button(ui, Icon::Undo, false, ed.can_undo(), &Cmd::Undo.tip()).clicked() {
-                    ed.undo();
-                }
-                if widgets::icon_button(ui, Icon::Redo, false, ed.can_redo(), &Cmd::Redo.tip()).clicked() {
-                    ed.redo();
-                }
-                ui.separator();
-            }
-            if widgets::icon_button(ui, Icon::Frame, false, true, &Cmd::Frame.tip_in(&ed.keymap)).clicked() {
-                ed.frame();
-            }
-            let ppp = ed.pixels_per_point;
-            let r = widgets::drag_button(ui, Icon::Orbit, plain::ORBIT);
-            if r.dragged() {
-                let d = r.drag_delta() * ppp;
-                ed.orbit_by(Vec2::new(d.x, d.y));
-            }
-            let r = widgets::drag_button(ui, Icon::Pan, plain::PAN);
-            if r.dragged() {
-                let d = r.drag_delta() * ppp;
-                let h = ed.canvas[3];
-                ed.camera.pan(Vec2::new(d.x, d.y), h);
-            }
-            let r = widgets::drag_button(ui, Icon::Zoom, plain::ZOOM);
-            if r.dragged() {
-                ed.zoom_camera(-r.drag_delta().y * 0.05);
-            }
-            ui.separator();
-            let ortho = ed.camera.orthographic;
-            if widgets::icon_button(ui, Icon::Ortho, ortho, true, &Cmd::Ortho.tip_in(&ed.keymap)).clicked() {
-                ed.camera.orthographic = !ortho;
-            }
-            if widgets::icon_button(ui, Icon::Lens, ed.show_focal_length, true, plain::LENS_STRIP).clicked() {
-                ed.show_focal_length = !ed.show_focal_length;
-            }
-            let mask = ed.view.show_mask;
-            if widgets::icon_button(ui, Icon::Mask, mask, true, &Cmd::ShowMask.tip_in(&ed.keymap)).clicked() {
-                ed.view.show_mask = !mask;
-            }
-            let groups = ed.view.show_groups;
-            if widgets::icon_button(ui, Icon::Groups, groups, true, &Cmd::GroupColors.tip_in(&ed.keymap)).clicked() {
-                ed.view.show_groups = !groups;
-            }
-            let shading = ed.shading_on();
-            if widgets::icon_button(ui, Icon::Shading, shading, true, &Cmd::Shading.tip()).clicked() {
-                ed.toggle_shading();
-            }
-            let xray = widgets::icon_button(
-                ui,
-                Icon::Xray,
-                ed.view.xray,
-                true,
-                "X-ray · Fade meshes to see geometry behind them
-Right-click for X-ray settings",
-            );
-            if xray.clicked() {
-                ed.view.xray = !ed.view.xray;
-            }
-            xray.context_menu(|ui| {
-                ui.set_min_width(320.0);
-                xray_controls(ui, ed);
-            });
-            let wireframe = ed.view.wireframe;
-            let tip = format!("{}\nRight-click for wireframe settings", Cmd::Wireframe.tip_in(&ed.keymap));
-            let btn = widgets::icon_button(ui, Icon::Wireframe, wireframe, true, &tip);
-            if btn.clicked() {
-                ed.view.wireframe = !wireframe;
-            }
-            if btn.secondary_clicked() {
-                ed.show_wireframe = true;
-            }
-            let floor = ed.floor_grid;
-            if widgets::icon_button(ui, Icon::Floor, floor, true, &Cmd::FloorGrid.tip_in(&ed.keymap)).clicked() {
-                ed.floor_grid = !floor;
-            }
-            let on = ed.gizmo.is_some();
-            if widgets::icon_button(ui, Icon::Transform, on, true, &Cmd::GizmoMove.tip_in(&ed.keymap)).clicked() {
-                if on {
-                    ed.gizmo = None;
-                } else {
-                    ed.toggle_gizmo(GizmoMode::Move);
-                }
-            }
-            let solo = ed.scene.is_solo();
-            if widgets::icon_button(ui, Icon::Solo, solo, ed.scene.pieces.len() > 1, &Cmd::Solo.tip_in(&ed.keymap))
-                .clicked()
-            {
-                ed.solo_active();
-            }
+            view_buttons(ui, ed);
         });
     });
+}
+
+fn view_buttons(ui: &mut Ui, ed: &mut Editor) {
+    // Hide or show the settings panel beside the strip (#260). It's at
+    // the top so it stays in the same place either way.
+    let icon = if ed.panels == PanelSide::Right { Icon::PanelRight } else { Icon::PanelLeft };
+    let tip = Cmd::SettingsPanel.tip_in(&ed.keymap);
+    if widgets::icon_button(ui, icon, ed.show_inspector, true, &tip).clicked() {
+        ed.toggle_settings_panel();
+    }
+    ui.separator();
+    if ed.layout == UiLayout::Touch {
+        // Undo/redo within thumb reach (no keyboard on a tablet).
+        if widgets::icon_button(ui, Icon::Undo, false, ed.can_undo(), &Cmd::Undo.tip()).clicked() {
+            ed.undo();
+        }
+        if widgets::icon_button(ui, Icon::Redo, false, ed.can_redo(), &Cmd::Redo.tip()).clicked() {
+            ed.redo();
+        }
+        ui.separator();
+    }
+    if widgets::icon_button(ui, Icon::Frame, false, true, &Cmd::Frame.tip_in(&ed.keymap)).clicked() {
+        ed.frame();
+    }
+    let ppp = ed.pixels_per_point;
+    let r = widgets::drag_button(ui, Icon::Orbit, plain::ORBIT);
+    if r.dragged() {
+        let d = r.drag_delta() * ppp;
+        ed.orbit_by(Vec2::new(d.x, d.y));
+    }
+    let r = widgets::drag_button(ui, Icon::Pan, plain::PAN);
+    if r.dragged() {
+        let d = r.drag_delta() * ppp;
+        let h = ed.canvas[3];
+        ed.camera.pan(Vec2::new(d.x, d.y), h);
+    }
+    let r = widgets::drag_button(ui, Icon::Zoom, plain::ZOOM);
+    if r.dragged() {
+        ed.zoom_camera(-r.drag_delta().y * 0.05);
+    }
+    ui.separator();
+    let ortho = ed.camera.orthographic;
+    if widgets::icon_button(ui, Icon::Ortho, ortho, true, &Cmd::Ortho.tip_in(&ed.keymap)).clicked() {
+        ed.camera.orthographic = !ortho;
+    }
+    if widgets::icon_button(ui, Icon::Lens, ed.show_focal_length, true, plain::LENS_STRIP).clicked() {
+        ed.show_focal_length = !ed.show_focal_length;
+    }
+    let mask = ed.view.show_mask;
+    if widgets::icon_button(ui, Icon::Mask, mask, true, &Cmd::ShowMask.tip_in(&ed.keymap)).clicked() {
+        ed.view.show_mask = !mask;
+    }
+    let groups = ed.view.show_groups;
+    if widgets::icon_button(ui, Icon::Groups, groups, true, &Cmd::GroupColors.tip_in(&ed.keymap)).clicked() {
+        ed.view.show_groups = !groups;
+    }
+    let shading = ed.shading_on();
+    if widgets::icon_button(ui, Icon::Shading, shading, true, &Cmd::Shading.tip()).clicked() {
+        ed.toggle_shading();
+    }
+    let xray = widgets::icon_button(
+        ui,
+        Icon::Xray,
+        ed.view.xray,
+        true,
+        "X-ray · Fade meshes to see geometry behind them
+    Right-click for X-ray settings",
+    );
+    if xray.clicked() {
+        ed.view.xray = !ed.view.xray;
+    }
+    xray.context_menu(|ui| {
+        ui.set_min_width(320.0);
+        xray_controls(ui, ed);
+    });
+    let wireframe = ed.view.wireframe;
+    let tip = format!("{}\nRight-click for wireframe settings", Cmd::Wireframe.tip_in(&ed.keymap));
+    let btn = widgets::icon_button(ui, Icon::Wireframe, wireframe, true, &tip);
+    if btn.clicked() {
+        ed.view.wireframe = !wireframe;
+    }
+    if btn.secondary_clicked() {
+        ed.show_wireframe = true;
+    }
+    let floor = ed.floor_grid;
+    if widgets::icon_button(ui, Icon::Floor, floor, true, &Cmd::FloorGrid.tip_in(&ed.keymap)).clicked() {
+        ed.floor_grid = !floor;
+    }
+    let on = ed.gizmo.is_some();
+    if widgets::icon_button(ui, Icon::Transform, on, true, &Cmd::GizmoMove.tip_in(&ed.keymap)).clicked() {
+        if on {
+            ed.gizmo = None;
+        } else {
+            ed.toggle_gizmo(GizmoMode::Move);
+        }
+    }
+    let solo = ed.scene.is_solo();
+    if widgets::icon_button(ui, Icon::Solo, solo, ed.scene.pieces.len() > 1, &Cmd::Solo.tip_in(&ed.keymap)).clicked() {
+        ed.solo_active();
+    }
 }
 
 const AXIS_COLORS: [Color32; 3] =
@@ -5441,6 +5672,12 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
 }
 
 fn group_actions(ui: &mut Ui, ed: &mut Editor) {
+    face_group_actions(ui, ed);
+    ui.separator();
+    visibility_actions(ui, ed);
+}
+
+fn face_group_actions(ui: &mut Ui, ed: &mut Editor) {
     if tips::button_km(ui, &ed.keymap, "Group visible", Cmd::GroupVisible).clicked() {
         ed.edit_faces("Group visible", Mesh::group_visible);
     }
@@ -5453,7 +5690,9 @@ fn group_actions(ui: &mut Ui, ed: &mut Editor) {
     if tips::button(ui, "Clear groups", Cmd::ClearGroups).clicked() {
         ed.edit_faces("Clear groups", |m| m.set_groups(vec![0; m.triangle_count()]));
     }
-    ui.separator();
+}
+
+fn visibility_actions(ui: &mut Ui, ed: &mut Editor) {
     let show_all_label = format!("Show all  ({}+{}+click empty)", ed.keymap.mask.label(), ed.keymap.smooth.label());
     if tips::hover(ui.button(show_all_label), Cmd::ShowAll.tip_in(&ed.keymap)).clicked() {
         ed.edit_faces("Show all", Mesh::show_all);
@@ -5823,6 +6062,7 @@ fn inspector(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     // Mode-aware defaults: keep the panel short while sculpting; hide brush
     // stacks during Poly Edit / Retopo / OxySpheres / Tube.
     widgets::section(ui, "Pieces", plain::SECTION_PIECES, true, |ui| pieces_section(ui, ed, busy));
+    materials_panel(ui, ed, busy || modeling);
     if !focus {
         let layers_open = ed.living.enabled;
         widgets::section(ui, "Layers", plain::SECTION_LAYERS, layers_open, |ui| {
@@ -5834,10 +6074,6 @@ fn inspector(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         });
     }
     if !modeling {
-        let has_fur = ed.scene.try_active().is_some_and(|piece| piece.fur.is_some());
-        widgets::section(ui, "Fur coat", "Grow short strands that follow the surface of this piece.", has_fur, |ui| {
-            crate::fur::section(ui, ed, busy)
-        });
         let brush_title = format!("{} brush", ed.brush_kind.label());
         widgets::section(ui, &brush_title, plain::SECTION_BRUSH, true, |ui| brush_section(ui, ed));
         if !focus {
@@ -5846,7 +6082,7 @@ fn inspector(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 Some(a) => format!("Alpha: {}", a.name),
                 None => "Alpha".into(),
             };
-            widgets::section_with_id(ui, "Alpha", &alpha_title, plain::SECTION_ALPHA, false, |ui| {
+            widgets::section_with_id(ui, "Alpha", &alpha_title, plain::SECTION_ALPHA, false, None, |ui| {
                 alpha_section(ui, ed)
             });
         }
@@ -9725,66 +9961,97 @@ mod tests {
     }
 
     #[test]
-    fn mask_modifier_exposes_direct_selection_shapes() {
-        use crate::editor::SelectShape;
-        let mut ed = Editor::default();
-        ed.show_welcome = false;
-        let ctx = egui::Context::default();
-        let lasso = format!("{}: {}", SelectShape::Lasso.label(), plain::SELECTION_LASSO);
-        assert!(widgets_labelled(&mut ed, &ctx, &lasso).is_empty());
-        for shift in [false, true] {
-            ed.touch_modifiers.ctrl = true;
-            ed.touch_modifiers.shift = shift;
-            ed.selection_shape = SelectShape::Rectangle;
-            let lasso_button = widgets_labelled(&mut ed, &ctx, &lasso)[0].center();
-            click_at(&mut ed, &ctx, lasso_button);
-            assert_eq!(ed.selection_shape, SelectShape::Lasso);
+    fn selection_picker_and_brushes_stay_put_when_modifiers_change() {
+        for shelf in [ShelfPosition::Left, ShelfPosition::Right, ShelfPosition::Bottom] {
+            let mut ed = Editor::default();
+            ed.show_welcome = false;
+            ed.shelf = shelf;
+            let ctx = egui::Context::default();
+            let picker = widgets_labelled(&mut ed, &ctx, SELECTION_PICKER_TIP);
+            let brushes = widgets_labelled(&mut ed, &ctx, "Clay");
+            assert_eq!(picker.len(), 1);
+            assert!(!brushes.is_empty());
+            assert!(widgets_labelled(&mut ed, &ctx, "Lasso").is_empty());
+            ed.modifiers.ctrl = true;
+            for shift in [false, true] {
+                ed.modifiers.shift = shift;
+                assert_eq!(widgets_labelled(&mut ed, &ctx, SELECTION_PICKER_TIP), picker);
+                assert_eq!(widgets_labelled(&mut ed, &ctx, "Clay"), brushes);
+            }
         }
     }
 
     #[test]
-    fn bottom_shelf_shapes_fit_in_vertical_columns() {
-        for layout in UiLayout::ALL {
-            let mut ed = Editor::default();
-            ed.show_welcome = false;
-            ed.shelf = ShelfPosition::Bottom;
-            ed.layout = layout;
-            ed.touch_modifiers.ctrl = true;
-            let ctx = egui::Context::default();
-            test_apply_theme(&ctx, false, 1.0, layout);
-            for (shift, brush) in [(false, BrushKind::Draw), (true, BrushKind::Draw), (false, BrushKind::PlaneClip)] {
-                ed.touch_modifiers.shift = shift;
-                ed.brush_kind = brush;
-                ed.selection_shape = crate::editor::SelectShape::Rectangle;
-                ed.cut_shape = crate::editor::CutterShape::Line;
-                let mut rects = Vec::new();
-                if brush.is_curve_cut() {
-                    rects.extend(widgets_labelled(
-                        &mut ed,
-                        &ctx,
-                        "Line: Drag a straight cutting line. Hold Alt to flip the side.",
-                    ));
-                }
-                for (shape, description) in selection_shapes() {
-                    let label = format!("{}: {description}", shape.label());
-                    let matches = widgets_labelled(&mut ed, &ctx, &label);
-                    assert_eq!(matches.len(), 1, "{layout:?} {label}");
-                    rects.push(matches[0]);
-                }
-                assert!((rects[0].left() - rects[2].left()).abs() < 0.1);
-                assert!(rects[0].bottom() <= rects[1].top() && rects[1].bottom() <= rects[2].top());
-                assert!(rects[0].right() <= rects[3].left());
-                assert!((rects[0].top() - rects[3].top()).abs() < 0.1);
-                assert!(rects.iter().all(|rect| rect.bottom() < 900.0), "{layout:?}: {rects:?}");
+    fn selection_picker_switches_shapes_without_modifiers_and_keeps_line_for_cutters() {
+        use crate::editor::{CutterShape, SelectShape};
+        let mut ed = Editor::default();
+        ed.show_welcome = false;
+        ed.shelf = ShelfPosition::Bottom;
+        let ctx = egui::Context::default();
+        let tile = widgets_labelled(&mut ed, &ctx, SELECTION_PICKER_TIP)[0].center();
+        click_at(&mut ed, &ctx, tile);
+        assert!(widgets_labelled(&mut ed, &ctx, "Line").is_empty());
+        let lasso = widgets_labelled(&mut ed, &ctx, "Lasso")[0].center();
+        click_at(&mut ed, &ctx, lasso);
+        assert_eq!(ed.selection_shape, SelectShape::Lasso);
+        assert!(widgets_labelled(&mut ed, &ctx, "Lasso").is_empty());
 
-                click_at(&mut ed, &ctx, rects.last().unwrap().center());
-                if brush.is_curve_cut() {
-                    assert_eq!(ed.cut_shape, crate::editor::CutterShape::Shape(crate::editor::SelectShape::Curve));
-                } else {
-                    assert_eq!(ed.selection_shape, crate::editor::SelectShape::Curve);
-                }
-            }
+        ed.brush_kind = BrushKind::LineSplit;
+        click_at(&mut ed, &ctx, tile);
+        assert_eq!(widgets_labelled(&mut ed, &ctx, "Line").len(), 1);
+        let ellipse = widgets_labelled(&mut ed, &ctx, "Ellipse")[0].center();
+        click_at(&mut ed, &ctx, ellipse);
+        assert_eq!(ed.cut_shape, CutterShape::Shape(SelectShape::Ellipse));
+        assert_eq!(ed.selection_shape, SelectShape::Lasso);
+    }
+
+    #[test]
+    fn view_material_menu_stays_open_for_multiple_choices() {
+        let mut ed = Editor::default();
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let view = widgets_labelled(&mut ed, &ctx, "View")[0].center();
+        click_at(&mut ed, &ctx, view);
+        let material = widgets_labelled(&mut ed, &ctx, "Material")[0].center();
+        frames_with(&mut ed, &ctx, vec![vec![egui::Event::PointerMoved(material)]]);
+        let bronze = widgets_labelled(&mut ed, &ctx, MatcapPreset::Bronze.label())[0].center();
+        click_at(&mut ed, &ctx, bronze);
+        assert_eq!(ed.matcap, MatcapPreset::Bronze);
+        let jade = widgets_labelled(&mut ed, &ctx, MatcapPreset::Jade.label())[0].center();
+        click_at(&mut ed, &ctx, jade);
+        assert_eq!(ed.matcap, MatcapPreset::Jade);
+        click_at(&mut ed, &ctx, egui::pos2(800.0, 700.0));
+        assert!(widgets_labelled(&mut ed, &ctx, MatcapPreset::Jade.label()).is_empty());
+    }
+
+    #[test]
+    fn shelf_materials_switch_glass_and_open_the_docked_controls() {
+        use oxy_render::GlassMaterial;
+
+        let mut ed = Editor::default();
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        ed.material_for_piece = true;
+        let ctx = egui::Context::default();
+        let tile = widgets_labelled(&mut ed, &ctx, plain::MATERIAL_TILE)[0].center();
+        click_at(&mut ed, &ctx, tile);
+        for preset in [GlassMaterial::CLEAR, GlassMaterial::FROSTED, GlassMaterial::CLEAR] {
+            let swatch = widgets_labelled(&mut ed, &ctx, preset.label())[0].center();
+            click_at(&mut ed, &ctx, swatch);
+            assert_eq!(ed.scene.active().material.as_deref(), Some(preset.key().as_str()));
         }
+        let settings = widgets_labelled(&mut ed, &ctx, "Glass settings…")[0].center();
+        click_at(&mut ed, &ctx, settings);
+        assert!(ed.show_inspector);
+        assert!(widgets_labelled(&mut ed, &ctx, "Glass settings…").is_empty());
+        let exit = widgets_labelled(&mut ed, &ctx, "Exit refraction")[0].center();
+        click_at(&mut ed, &ctx, exit);
+        let preview = ed.preview_piece_material.as_deref().and_then(GlassMaterial::from_key).unwrap();
+        assert!(preview.exit_refraction);
+        assert_eq!(ed.scene.active().material.as_deref(), Some(GlassMaterial::CLEAR.key().as_str()));
+        let apply = widgets_labelled(&mut ed, &ctx, "Apply glass settings")[0].center();
+        click_at(&mut ed, &ctx, apply);
+        assert_eq!(ed.scene.active().material.as_deref(), Some(preview.key().as_str()));
     }
 
     #[test]
@@ -10162,17 +10429,67 @@ mod tests {
         let ctx = egui::Context::default();
         test_apply_theme(&ctx, false, 1.0, ed.layout);
         click_at(&mut ed, &ctx, egui::pos2(700.0, 450.0));
-        // Find the rows from the layout: Draw is the first row, Pinch the seventh.
         let row = |ed: &Editor, k: BrushKind| ed.brush_order.iter().position(|b| *b == k).unwrap();
         assert_eq!(row(&ed, BrushKind::Draw), 0);
-        // Rows are 46 pt tall plus 2 pt spacing; the first starts below the previews.
-        let first = 234.0;
-        let y = |i: usize| first + 48.0 * i as f32;
         // Drag Draw down onto the upper half of the fourth row (Smooth).
-        drag(&mut ed, &ctx, egui::pos2(100.0, y(0)), egui::pos2(100.0, y(3) - 8.0));
+        let draw = widgets_labelled(&mut ed, &ctx, "Draw")[0].center();
+        let smooth = widgets_labelled(&mut ed, &ctx, "Smooth")[0].center();
+        drag(&mut ed, &ctx, draw, smooth - egui::vec2(0.0, 8.0));
         assert_eq!(row(&ed, BrushKind::Draw), 2, "order: {:?}", ed.brush_order);
         assert_eq!(ed.brush_order[0], BrushKind::Clay);
         assert_eq!(ed.number_key(BrushKind::Draw).as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_workspace_brush_shelf_can_move_to_an_empty_bottom_dock() {
+        use crate::workspace::{Dock, Panel, Workspace};
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+
+        let title = widgets_labelled(&mut ed, &ctx, "Brush shelf")[0].center();
+        drag(&mut ed, &ctx, title, egui::pos2(700.0, 849.0));
+        let brushes = |ed: &Editor| {
+            ed.workspace.placements().into_iter().find(|entry| entry.panel == Panel::Brushes).unwrap().dock
+        };
+        assert_eq!(brushes(&ed), Dock::Bottom);
+        let bottom_title = widgets_labelled(&mut ed, &ctx, "Brush shelf")[0].center();
+        assert!(bottom_title.y > title.y);
+        let bottom_brushes = widgets_labelled(&mut ed, &ctx, "Clay");
+        assert!(bottom_brushes.iter().any(|rect| rect.center().y > bottom_title.y));
+
+        ed.workspace.selected = Workspace::Paint;
+        assert_eq!(brushes(&ed), Dock::Left);
+        ed.workspace.selected = Workspace::Sculpt;
+        assert_eq!(brushes(&ed), Dock::Bottom);
+    }
+
+    #[test]
+    fn workspace_panel_drag_reorders_within_a_dock_and_cancels_in_the_canvas() {
+        use crate::workspace::{Dock, Panel};
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.workspace.set_open(Panel::Pieces, false);
+        ed.workspace.set_open(Panel::Brush, false);
+        let ctx = egui::Context::default();
+        let from = widgets_labelled(&mut ed, &ctx, "Visibility")[0].center();
+        let to = widgets_labelled(&mut ed, &ctx, "Pieces")
+            .into_iter()
+            .find(|rect| rect.top() > 100.0)
+            .expect("the docked Pieces heading below the menu bar");
+        drag(&mut ed, &ctx, from, egui::pos2(to.center().x, to.top() + 1.0));
+        let order = ed.workspace.placements();
+        let right_order: Vec<_> =
+            order.iter().filter(|entry| entry.dock == Dock::Right).map(|entry| entry.panel).collect();
+        assert!(
+            right_order.windows(2).any(|pair| pair == [Panel::Visibility, Panel::Pieces]),
+            "dragged from {from:?} onto {to:?}, dock order {right_order:?}"
+        );
+        let from = widgets_labelled(&mut ed, &ctx, "Visibility")[0].center();
+        drag(&mut ed, &ctx, from, egui::pos2(701.0, 460.0));
+        assert_eq!(ed.workspace.placements(), order);
     }
 
     #[test]

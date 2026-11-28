@@ -25,6 +25,7 @@ pub enum MenuId {
     Recent(usize),
     ClearRecent,
     ExportFormat(ExportFormat),
+    ExportScreenshot,
     Gltf(oxy_io::GltfCompression),
     /// Send back to the linked app; `true` also closes the document.
     SendBackLink(bool),
@@ -50,6 +51,7 @@ pub enum MenuId {
     CustomMatcap(usize),
     /// The Shading window: the sliders of View > Shading and Inactive pieces.
     ShadingWindow,
+    MaterialsPanel,
     ReferencesWindow,
     Xray,
     XrayScope(oxy_render::XrayScope),
@@ -202,7 +204,11 @@ fn file_menu(ed: &Editor) -> Vec<Node> {
             .map(|&c| check(MenuId::Gltf(c), c.label(), ed.gltf_compression == c))
             .collect(),
     ));
-    v.extend([Node::Separator, cmd(Cmd::RunScript, "Run Python script…")]);
+    v.extend([
+        item(MenuId::ExportScreenshot, "Export screenshot…"),
+        Node::Separator,
+        cmd(Cmd::RunScript, "Run Python script…"),
+    ]);
     // Quit is in the application menu on macOS.
     v
 }
@@ -530,6 +536,7 @@ fn view_menu(ed: &Editor) -> Vec<Node> {
                 check(MenuId::HideCursorInStroke, "Hide circle during stroke", ed.hide_cursor_during_stroke),
             ],
         ),
+        item(MenuId::MaterialsPanel, "Materials panel…"),
         sub("Material", material),
         Node::Separator,
         cmd(Cmd::ThemeWindow, "Theme…"),
@@ -615,6 +622,7 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
         }
         MenuId::ClearRecent => ed.recent_files.clear(),
         MenuId::ExportFormat(f) => ed.export_format = f,
+        MenuId::ExportScreenshot => ed.open_screenshot_export(),
         MenuId::Gltf(c) => ed.gltf_compression = c,
         MenuId::SendBackLink(close) => ed.send_back_link(close),
         MenuId::UndoScene => ed.undo_scene(),
@@ -647,6 +655,7 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
         MenuId::XrayScope(scope) => ed.view.xray_scope = scope,
         MenuId::ReferencesWindow => ed.show_references = true,
         MenuId::ShadingWindow => ed.show_shading = true,
+        MenuId::MaterialsPanel => crate::ui::show_materials_panel(ctx, ed),
         MenuId::RecipeBox => ed.show_parts_bin = !ed.show_parts_bin,
         MenuId::Plugin(i, k) => ed.run_wasm_plugin(i, k),
         MenuId::StopPlugin(i) => ed.stop_wasm_plugin(i),

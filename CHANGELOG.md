@@ -6,7 +6,22 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
-- **Fur coat.** Grow a short preview coat on a piece, a masked region, or a face group. Roots follow sculpt edits and save with the project. Growing, resizing, and removing a coat support Undo. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+- **Rearrangeable desktop workspaces (Beta).** Move the brush shelf, viewport tools, stroke controls, and each settings panel by dragging its heading. Use any edge and reorder panels within a dock. Each workspace remembers its own arrangement. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
+
+- **Fur coat.** Grow a short preview coat on a piece, a masked region, or a face group. Roots follow sculpt edits and save with the project. Comb strokes lean the strands as you drag. Growing, resizing, grooming, and removing a coat support Undo. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+- **Materials panel.** Open the inspector’s Matcaps, Glass, and Fur tabs from **View > Materials panel…** or from the shelf material picker.
+
+- **Screenshot export.** Save the current viewport or the full OxyBrush window as PNG, JPEG, or WebP from **File > Export screenshot…**. [RFC 0060](docs/rfcs/0060-screenshot-export.md)
+
+### Changed
+
+- The brush shelf has a dedicated Selection picker for masking, visibility, and cutter shapes. The shelf stays in place when you hold Ctrl or Ctrl+Shift.
+
+### Fixed
+
+- Line Split reveals the new face group after a successful rectangle, lasso, circle, ellipse, or Curve stroke. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654)
+- The shelf material picker stays open when switching between Clear Glass and Frosted Glass. **Glass settings…** opens the controls in the right inspector for live adjustments with the viewport clear of menus.
+- **View > Material** stays open when choosing matcaps. On macOS, **View > Materials panel…** opens the docked inspector for repeated comparisons.
 
 ## [4.2.0] - 2026-11-28
 
