@@ -1121,8 +1121,16 @@ impl App {
             ..ed.view
         };
         let pane_cams = ed.pane_cameras();
+        let shot = ed.shot_render(ed.canvas_full);
+        if shot.is_some() {
+            view_settings.show_mask = false;
+            view_settings.show_groups = false;
+            view_settings.xray = false;
+        }
         let compare_floor = (ed.floor_grid && compare.is_some()).then(|| ed.floor(&ed.camera));
-        let pane_rects = if compare.is_some() {
+        let pane_rects = if let Some((_, gate)) = shot {
+            vec![gate]
+        } else if compare.is_some() {
             crate::oxymorph::ComparePane::ALL.map(|pane| pane.rect(ed.canvas_full)).to_vec()
         } else if ed.split.is_split() {
             crate::split_view::pane_rects(ed.split, ed.canvas_full, ed.split_ratio).to_vec()
@@ -1136,17 +1144,24 @@ impl App {
                 encoder =
                     g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("split pane") });
             }
-            let (camera, draw_items) = if compare.is_some() {
+            let (camera, draw_items) = if let Some((camera, _)) = &shot {
+                (camera, items.as_slice())
+            } else if compare.is_some() {
                 (&ed.camera, compare_items[i].as_slice())
             } else {
                 (pane_cams[i], items.as_slice())
             };
-            view_settings.floor = compare_floor.unwrap_or_else(|| ed.floor_grid.then(|| ed.floor(camera)).flatten());
-            g.viewport.set_reference_planes(
-                &g.device,
-                &g.queue,
-                crate::references::planes(&self.egui_ctx, ed, camera, *rect),
-            );
+            view_settings.floor =
+                compare_floor.unwrap_or_else(|| (ed.floor_grid && shot.is_none()).then(|| ed.floor(camera)).flatten());
+            if shot.is_some() {
+                g.viewport.set_reference_planes(&g.device, &g.queue, std::iter::empty());
+            } else {
+                g.viewport.set_reference_planes(
+                    &g.device,
+                    &g.queue,
+                    crate::references::planes(&self.egui_ctx, ed, camera, *rect),
+                );
+            }
             g.viewport.render(
                 &g.device,
                 &g.queue,
@@ -1798,6 +1813,14 @@ impl App {
         }
         let key = key?;
         let chord = self.chord(key);
+        if key == KeyId::Escape && !chord.ctrl && !chord.shift && !chord.alt && self.editor.viewing_shot().is_some() {
+            if self.editor.shot_focus_pick {
+                self.editor.shot_focus_pick = false;
+            } else {
+                self.editor.set_shot_view(false);
+            }
+            return None;
+        }
         // The macOS menu bar handles its own shortcuts.
         #[cfg(target_os = "macos")]
         if self.native_menu.as_ref().is_some_and(|m| m.takes(chord)) {

@@ -49,6 +49,7 @@ fn main() {
         active: 0,
         alphas: Vec::new(),
         references: Vec::new(),
+        cameras: Default::default(),
         oxymorph: None,
     };
     oxy_doc::format::save(&scene, std::path::Path::new(out)).expect("save");

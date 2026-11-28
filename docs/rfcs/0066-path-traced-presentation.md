@@ -1,6 +1,6 @@
 # RFC 0066 — Path-traced presentation
 
-- **Status:** Proposed for OxyBrush Beta
+- **Status:** Camera and raster framing pass implemented for OxyBrush Beta. Path tracing remains proposed.
 - **Scope:** Saved cameras, framing, focus, depth of field, exposure, and physically based materials for still images
 - **Builds on:** [Desktop workspaces](0062-desktop-workspaces.md), [viewport materials](0058-transmissive-materials.md), and [screenshot export](0060-screenshot-export.md)
 
@@ -13,6 +13,12 @@ Choose an aspect ratio or enter output dimensions. Offer **Frame piece**,
 **Match viewport**, and a lock for moving the camera with viewport gestures.
 Camera edits support Undo. Leaving camera view returns to the previous sculpt
 view. A project can hold several shots of the same sculpture.
+
+The first pass uses a locked camera view. **Frame piece**, **Match
+viewport**, and the camera position fields adjust the shot. Press **Esc** or
+choose **Back to sculpt view** to return to the sculpt view. Focus picking
+uses the displayed frame. The first pass saves aperture and exposure for
+the tracer.
 
 Set the lens focal length or orthographic size and frame the subject with
 the existing navigation gestures. Enter a focus distance or use **Pick focus**
@@ -78,7 +84,7 @@ sheets. Strand fur follows separately.
 
 | Phase | Deliverable |
 |---|---|
-| 1. Cameras | Saved cameras and per-shot controls in Presentation. Match viewport, framing, focus picking, and a render gate. Exercise the camera math and project round trip before adding tracing. |
+| 1. Cameras | Saved cameras and per-shot controls in Presentation. Match viewport, framing, focus picking, and a raster render gate. Moving the camera with unlocked viewport gestures is follow-up work. |
 | 2. First render | Local CPU reference tracer with a triangle BVH, progressive tiles, area lights and environment lighting. Include direct light sampling, multiple importance sampling with scattering samples, indirect bounces, thin-lens rays, exposure, and opaque per-piece PBR materials. Export PNG through the existing image encoder and safe file-writing path. |
 | 3. Interactive preview | Port the validated tracer to portable wgpu compute. Check the adapter's buffer and texture limits, use tiled work and bounded accumulation storage, and retain the CPU path for smaller renders. Measure build time, preview latency, and peak memory on representative sculpts. |
 | 4. Material expansion | Add clear and frosted transmission, thickness absorption, texture channels and HDR image output. Evaluate fur integration and denoising after the opaque and glass fixtures pass. |

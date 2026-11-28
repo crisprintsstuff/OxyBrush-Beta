@@ -652,6 +652,9 @@ fn busy_job(ed: &mut Editor) -> bool {
 
 /// Draw all panels. Returns a UI action and the remaining canvas rect (points).
 pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
+    if !ui.input(|input| input.pointer.primary_down()) {
+        ed.finish_shot_edit();
+    }
     let mut action = None;
     let busy = ed.job.is_some();
     ed.preview_matcap = None;
@@ -1113,8 +1116,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     } else {
         split_view_overlay(ui, ed, canvas);
     }
+    let viewing_shot = ed.viewing_shot().is_some();
     // Overlays: keep them out of the way of the welcome window.
-    if !ed.show_welcome {
+    if !ed.show_welcome && !viewing_shot {
         if ed.show_panels {
             orientation_gizmo(ui.ctx(), ed, canvas);
         }
@@ -1129,13 +1133,17 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     quick_menu(ui.ctx(), ed);
     brush_key_prompt(ui.ctx(), ed, canvas);
     pointer_slider(ui.ctx(), ed);
-    if !ed.show_welcome {
+    if !ed.show_welcome && !viewing_shot {
         transform_gizmo(ui.ctx(), ed, canvas);
     }
     crate::references::alignment_overlay(ui, ed, canvas);
     draw_curve(ui, ed, canvas);
-    draw_symmetry_planes(ui, ed, canvas);
-    draw_brush_cursor(ui, ed, canvas);
+    if viewing_shot {
+        crate::shot_camera::overlay(ui, ed, canvas);
+    } else {
+        draw_symmetry_planes(ui, ed, canvas);
+        draw_brush_cursor(ui, ed, canvas);
+    }
     draw_select_curve(ui, ed, canvas);
     crate::lights_ui::markers(ui, ed, canvas);
     ed.update_plugin_overlays();
@@ -11496,6 +11504,17 @@ mod tests {
         );
         let v = ctx.global_style().visuals.clone();
         assert!(v.panel_fill.b() > v.panel_fill.r());
+    }
+
+    #[test]
+    fn presentation_camera_inspector_draws_with_an_active_shot() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.workspace.selected = crate::workspace::Workspace::Presentation;
+        ed.show_welcome = false;
+        ed.create_shot(false);
+        let ctx = egui::Context::default();
+        assert!(!widgets_labelled(&mut ed, &ctx, "Pick focus").is_empty());
     }
 
     #[test]

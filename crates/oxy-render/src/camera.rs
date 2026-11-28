@@ -74,6 +74,8 @@ pub struct Camera {
     pub yaw: f32,
     /// Radians above the horizon.
     pub pitch: f32,
+    /// Radians about the forward axis.
+    pub roll: f32,
     /// Vertical field of view, radians. Perspective only; orthographic
     /// size is kept stable when this changes (see `set_fov_y_keeping_framing`).
     pub fov_y: f32,
@@ -82,7 +84,15 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { target: Vec3::ZERO, distance: 4.0, yaw: 0.0, pitch: 0.0, fov_y: DEFAULT_FOV_Y, orthographic: false }
+        Self {
+            target: Vec3::ZERO,
+            distance: 4.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_y: DEFAULT_FOV_Y,
+            orthographic: false,
+        }
     }
 }
 
@@ -110,7 +120,8 @@ impl Camera {
         } else {
             right.normalize()
         };
-        right.cross(f).normalize()
+        let up = right.cross(f).normalize();
+        if self.roll == 0.0 { up } else { glam::Quat::from_axis_angle(f, self.roll) * up }
     }
 
     pub fn view(&self) -> Mat4 {

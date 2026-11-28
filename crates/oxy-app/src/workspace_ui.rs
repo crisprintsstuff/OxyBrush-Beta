@@ -526,7 +526,10 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 }
             }
         }
-        Workspace::Presentation => presentation_actions(ui, ed),
+        Workspace::Presentation => {
+            crate::shot_camera::view_button(ui, ed);
+            presentation_actions(ui, ed);
+        }
     }
     ui.separator();
     ui.menu_button("Brush controls", |ui| {
@@ -608,6 +611,8 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
         Panel::Topology => topology_section(ui, ed, busy),
         Panel::History => history_section(ui, ed),
         Panel::Presentation => {
+            crate::shot_camera::controls(ui, ed);
+            ui.separator();
             ui.horizontal_wrapped(|ui| presentation_actions(ui, ed));
             shading_controls(ui, ed);
         }

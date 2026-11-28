@@ -319,6 +319,7 @@ impl Editor {
             distance: c.distance,
             yaw: c.yaw,
             pitch: c.pitch,
+            roll: 0.0,
             fov_y: c.fov_y,
             orthographic: c.orthographic,
         };

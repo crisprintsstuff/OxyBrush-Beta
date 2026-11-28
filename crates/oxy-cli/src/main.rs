@@ -336,6 +336,7 @@ fn save(pieces: &[Piece], out: &Path, input: &Path, opts: oxy_io::ExportOptions)
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            cameras: Default::default(),
             oxymorph: None,
         };
         format::save(&scene, out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -376,6 +377,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            cameras: Default::default(),
             oxymorph: None,
         };
         format::save(&scene, &dir.join("in.oxb")).unwrap();
