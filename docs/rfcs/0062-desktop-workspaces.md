@@ -63,9 +63,9 @@ the boundary with the viewport.
 Each workspace stores dock positions, panel order, and expanded sections in
 application preferences. **Layout > Open panel** reveals a panel where it
 is docked and selects its inspector tab. **Layout > Reset this workspace**
-restores the defaults. Layout, Brushes, and Scene stay in view when the
-workflow tabs scroll. Selecting a workspace from a menu brings its tab
-into view.
+restores the defaults. When the workflow tabs run out of room, the workflow
+picker names the active workspace and lists the built-in and installed
+workspaces. Layout, Brushes, and Scene stay visible.
 Beta saves to `settings-beta.txt` and uses existing OxyBrush preferences on
 its first launch, so switching editions preserves each edition's preferences.
 

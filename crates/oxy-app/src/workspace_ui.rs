@@ -58,14 +58,23 @@ pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
 }
 
 fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Response {
+    let background = ui.painter().add(egui::Shape::Noop);
     let label_text = RichText::new(label);
     let label_text = if active { label_text.strong() } else { label_text.weak() };
     let tab = ui.add(egui::Button::new(label_text).frame(false).min_size(egui::vec2(0.0, 27.0)).sense(sense));
     tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+    let visuals = ui.visuals();
+    let rect = tab.rect.shrink2(egui::vec2(0.0, 2.0));
+    if tab.hovered() || tab.has_focus() || active {
+        let fill = if tab.hovered() { visuals.widgets.hovered.weak_bg_fill } else { visuals.faint_bg_color };
+        ui.painter().set(background, egui::Shape::rect_filled(rect, widgets::rounding(4.0), fill));
+    }
+    if tab.has_focus() {
+        ui.painter().rect_stroke(rect, widgets::rounding(4.0), visuals.selection.stroke, StrokeKind::Inside);
+    }
     if active {
-        let rect = tab.rect.shrink(2.0);
-        let accent = ui.visuals().selection.stroke.color;
-        ui.painter().hline(rect.x_range(), rect.bottom(), EStroke::new(2.0, accent));
+        let underline = rect.shrink2(egui::vec2(4.0, 0.0));
+        ui.painter().hline(underline.x_range(), rect.bottom(), EStroke::new(2.0, visuals.selection.stroke.color));
     }
     tab
 }
@@ -98,54 +107,83 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
             );
             ui.separator();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                egui::ScrollArea::horizontal().show(ui, |ui| workflow_tabs(ui, ed));
+                workflow_navigation(ui, ed);
             });
         });
     });
 }
 
-fn workflow_tabs(ui: &mut Ui, ed: &mut Editor) {
-    let current = (ed.workspace.selected, ed.workspace.addon().map(str::to_owned));
-    let selection = ui.scope_id().with("selected_workflow");
-    let changed = ui.data_mut(|data| {
-        if data.get_temp::<(Workspace, Option<String>)>(selection).as_ref() == Some(&current) {
-            false
+fn workflow_navigation(ui: &mut Ui, ed: &mut Editor) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let padding = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x + 4.0;
+    let labels = Workspace::ALL.map(Workspace::label).into_iter();
+    let addon_labels = ed.wasm_plugins.iter().filter_map(|plugin| plugin.workspace.as_deref());
+    let width: f32 = labels
+        .chain(addon_labels)
+        .map(|label| {
+            ui.painter().layout_no_wrap(label.into(), font.clone(), ui.visuals().text_color()).size().x + padding
+        })
+        .sum();
+    let available = ui.available_width();
+    if width <= available {
+        ui.horizontal(|ui| workflow_choices(ui, ed, false));
+    } else {
+        let active = ed
+            .wasm_plugins
+            .iter()
+            .find(|plugin| ed.workspace.addon() == Some(&plugin.key))
+            .and_then(|plugin| plugin.workspace.as_deref())
+            .unwrap_or(ed.workspace.selected.label())
+            .to_owned();
+        let picker = egui::ComboBox::from_id_salt("workflow_picker")
+            .selected_text(&active)
+            .truncate()
+            .width(available.min(148.0))
+            .show_ui(ui, |ui| workflow_choices(ui, ed, true));
+        picker.response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Switch workspace");
+            info.current_text_value = Some(active.clone());
+            info
+        });
+        picker.response.on_hover_text("Switch workspace");
+    }
+}
+
+fn workflow_choices(ui: &mut Ui, ed: &mut Editor, menu: bool) {
+    let choice = |ui: &mut Ui, label: &str, active| {
+        if menu {
+            ui.selectable_label(active, label)
         } else {
-            data.insert_temp(selection, current);
-            true
-        }
-    });
-    ui.horizontal(|ui| {
-        for workspace in Workspace::ALL {
-            let active = ed.workspace.addon().is_none() && ed.workspace.selected == workspace;
-            let tab = tab_button(ui, workspace.label(), active, Sense::click());
-            if active && changed {
-                tab.scroll_to_me(None);
-            }
-            if tab.clicked() {
-                ed.workspace.selected = workspace;
-                ed.workspace.select_addon(None);
-                DragAndDrop::clear_payload(ui.ctx());
-            }
+            let tab = tab_button(ui, label, active, Sense::click());
             ui.add_space(4.0);
+            tab
         }
-        for plugin in &ed.wasm_plugins {
-            let Some(label) = &plugin.workspace else { continue };
-            let active = ed.workspace.addon() == Some(&plugin.key);
-            let tab =
-                ui.push_id(("addon_workspace", &plugin.key), |ui| tab_button(ui, label, active, Sense::click())).inner;
-            if active && changed {
-                tab.scroll_to_me(None);
+    };
+    for workspace in Workspace::ALL {
+        let active = ed.workspace.addon().is_none() && ed.workspace.selected == workspace;
+        if choice(ui, workspace.label(), active).clicked() {
+            ed.workspace.selected = workspace;
+            ed.workspace.select_addon(None);
+            DragAndDrop::clear_payload(ui.ctx());
+            if menu {
+                ui.close();
             }
-            if tab.on_hover_text(&plugin.name).clicked() {
-                ed.workspace.select_addon(Some(&plugin.key));
-                ed.show_panels = true;
-                ed.show_inspector = true;
-                DragAndDrop::clear_payload(ui.ctx());
-            }
-            ui.add_space(4.0);
         }
-    });
+    }
+    for plugin in &ed.wasm_plugins {
+        let Some(label) = &plugin.workspace else { continue };
+        let active = ed.workspace.addon() == Some(&plugin.key);
+        let tab = ui.push_id(("addon_workspace", &plugin.key), |ui| choice(ui, label, active)).inner;
+        if tab.on_hover_text(&plugin.name).clicked() {
+            ed.workspace.select_addon(Some(&plugin.key));
+            ed.show_panels = true;
+            ed.show_inspector = true;
+            DragAndDrop::clear_payload(ui.ctx());
+            if menu {
+                ui.close();
+            }
+        }
+    }
 }
 
 fn panel_available(panel: Panel, addon: bool) -> bool {
@@ -444,28 +482,42 @@ fn draw_entry(
 fn panel_heading(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock, compact: bool) -> egui::Response {
     let open = ed.workspace.is_open(panel);
     let tip = "Click to collapse or expand. Drag to another dock or reorder. Right-click for placement commands.";
-    let title = if compact {
-        let handle = widgets::drag_handle(ui, tip);
-        if handle.clicked() {
-            ed.workspace.set_open(panel, !open);
-        }
-        handle
-    } else {
-        ui.horizontal(|ui| {
-            let fold = widgets::fold_chevron(ui, open, if open { "Collapse panel" } else { "Expand panel" });
-            let title = ui.add(
-                egui::Button::new(RichText::new(panel.label()).strong()).frame(false).sense(Sense::click_and_drag()),
-            );
-            if fold.clicked() || title.clicked() {
-                ed.workspace.set_open(panel, !open);
-            }
-            tips::hover(title.on_hover_cursor(egui::CursorIcon::Grab), tip)
-        })
-        .inner
-    };
+    let title = if compact { widgets::drag_handle(ui, tip) } else { dock_heading(ui, panel.label(), open, tip) };
+    if title.clicked() {
+        ed.workspace.set_open(panel, !open);
+    }
     title.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, panel.label()));
     panel_placement(&title, ed, panel, dock);
     title
+}
+
+fn dock_heading(ui: &mut Ui, label: &str, open: bool, tip: &str) -> egui::Response {
+    let width = ui.available_width().min(ui.clip_rect().width()).max(64.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 25.0), Sense::click_and_drag());
+    let visuals = ui.visuals();
+    let hot = response.hovered() || response.dragged() || response.has_focus();
+    if hot || open {
+        let fill = if hot { visuals.widgets.hovered.weak_bg_fill } else { visuals.faint_bg_color };
+        ui.painter().rect_filled(rect, widgets::rounding(4.0), fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, widgets::rounding(4.0), visuals.selection.stroke, StrokeKind::Inside);
+    }
+    let icon_at = |x| Rect::from_center_size(egui::pos2(x, rect.center().y), egui::Vec2::splat(14.0));
+    let ink = if hot || open { visuals.text_color() } else { visuals.weak_text_color() };
+    let fold = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    widgets::paint_icon(ui.painter(), icon_at(rect.left() + 11.0), fold, ink);
+    widgets::paint_icon(ui.painter(), icon_at(rect.right() - 11.0), Icon::Grip, visuals.weak_text_color());
+    let title_area = rect.shrink2(egui::vec2(23.0, 0.0));
+    ui.painter_at(title_area).text(
+        title_area.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        egui::TextStyle::Button.resolve(ui.style()),
+        ink,
+    );
+    let cursor = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
+    tips::hover(response.on_hover_cursor(cursor), tip)
 }
 
 fn panel_placement(response: &egui::Response, ed: &mut Editor, panel: Panel, dock: Dock) {

@@ -10013,7 +10013,11 @@ mod tests {
 
     /// Run frames with a click at `at` (points) in the second frame.
     fn click_at(ed: &mut Editor, ctx: &egui::Context, at: egui::Pos2) {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        click_at_size(ed, ctx, at, egui::vec2(1440.0, 900.0));
+    }
+
+    fn click_at_size(ed: &mut Editor, ctx: &egui::Context, at: egui::Pos2, size: egui::Vec2) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let frames = [
             vec![egui::Event::PointerMoved(at)],
             vec![egui::Event::PointerButton {
@@ -10042,7 +10046,16 @@ mod tests {
     /// Lay the UI out with accessibility on and return the screen rects of
     /// the widgets whose accessible label is `label`, in drawing order.
     fn widgets_labelled(ed: &mut Editor, ctx: &egui::Context, label: &str) -> Vec<egui::Rect> {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        widgets_labelled_at_size(ed, ctx, label, egui::vec2(1440.0, 900.0))
+    }
+
+    fn widgets_labelled_at_size(
+        ed: &mut Editor,
+        ctx: &egui::Context,
+        label: &str,
+        size: egui::Vec2,
+    ) -> Vec<egui::Rect> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         ctx.enable_accesskit();
         // Panels size themselves over the first frames: measure once the
         // layout has settled.
@@ -11532,6 +11545,23 @@ mod tests {
         });
         assert!(ed.palette.is_none());
         assert_eq!(ed.brush_kind, BrushKind::Clay);
+    }
+
+    #[test]
+    fn narrow_workspace_picker_switches_workflows_and_keeps_layout_visible() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(495.0, 640.0);
+        let picker = widgets_labelled_at_size(&mut ed, &ctx, "Switch workspace", size);
+        assert_eq!(picker.len(), 1);
+        assert!(widgets_labelled_at_size(&mut ed, &ctx, "Layout", size)[0].right() <= size.x);
+        click_at_size(&mut ed, &ctx, picker[0].center(), size);
+        let paint = widgets_labelled_at_size(&mut ed, &ctx, "Paint", size);
+        assert_eq!(paint.len(), 1);
+        click_at_size(&mut ed, &ctx, paint[0].center(), size);
+        assert_eq!(ed.workspace.selected, crate::workspace::Workspace::Paint);
     }
 
     #[test]
