@@ -112,7 +112,7 @@ fn button_size(ed: &Editor) -> egui::Vec2 {
 /// The right side of the menu bar: the project title, centred on the
 /// window when there's room, over empty bar that moves the window, and the
 /// window buttons. Call last inside the menu bar.
-pub fn title_and_buttons(ui: &mut Ui, ed: &mut Editor, title: &str) {
+pub fn title_and_buttons(ui: &mut Ui, ed: &mut Editor, title: &str, accessory: impl FnOnce(&mut Ui, &mut Editor)) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let size = button_size(ed);
@@ -125,6 +125,7 @@ pub fn title_and_buttons(ui: &mut Ui, ed: &mut Editor, title: &str) {
                 });
             }
         }
+        accessory(ui, ed);
         // Painted, not a label, so the bar under it stays a drag area. Left
         // out when it doesn't fit.
         let space = ui.available_rect_before_wrap();

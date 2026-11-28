@@ -665,6 +665,8 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
 
     let own_bar = ed.own_title_bar;
+    let workspace_layout = ed.layout == UiLayout::Workspaces;
+    let mut command_in_menu = false;
     // On macOS the menus are in the menu bar at the top of the screen.
     if !ed.native_menu_bar {
         egui::Panel::top("menu").show(ui, |ui| {
@@ -920,14 +922,17 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
             });
             tips::menu(ui, "Plugins", plain::PLUGINS_MENU, |ui| crate::wasm_plugins::plugins_menu(ui, ed));
             tips::menu(ui, "Help", plain::HELP, |ui| help_menu(ui, ed));
-            if ed.layout == UiLayout::Workspaces {
-                workspaces::find_command(ui, ed);
-            }
             if own_bar {
-                // The project name over empty bar that moves the window,
-                // then the window buttons (RFC 0028).
                 let title = ed.title();
-                crate::title_bar::title_and_buttons(ui, ed, &title);
+                crate::title_bar::title_and_buttons(ui, ed, &title, |ui, ed| {
+                    if workspace_layout {
+                        command_in_menu = workspaces::find_command(ui, ed, crate::title_bar::MIN_DRAG);
+                    }
+                });
+            } else if workspace_layout {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    command_in_menu = workspaces::find_command(ui, ed, 0.0);
+                });
             }
         });
         })
@@ -944,10 +949,10 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     apply_arrangement(ui.ctx(), ed);
     let workspace_layout = ed.layout == UiLayout::Workspaces;
     if !workspace_layout || ed.documents.len() > 1 {
-        tab_bar(ui, ed, &mut action);
+        tab_bar(ui, ed);
     }
     if workspace_layout {
-        workspaces::toolbar(ui, ed);
+        workspaces::toolbar(ui, ed, !command_in_menu);
     } else {
         toolbar(ui, ed);
     }
@@ -2762,28 +2767,45 @@ fn edit_linear_color(ui: &mut Ui, color: &mut [f64; 3]) -> egui::Response {
 }
 
 /// Tab bar showing open project documents across the top of the viewport.
-fn tab_bar(ui: &mut Ui, ed: &mut Editor, _action: &mut Option<UiAction>) {
-    let frame = egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin {
+fn tab_bar(ui: &mut Ui, ed: &mut Editor) {
+    let compact = ed.layout == UiLayout::Workspaces;
+    let fill = if compact { ui.visuals().panel_fill } else { ui.visuals().window_fill };
+    let frame = egui::Frame::new().fill(fill).inner_margin(egui::Margin {
         left: 8,
         right: 8,
         top: 2,
-        bottom: 0,
+        bottom: if compact { 2 } else { 0 },
     });
 
     egui::Panel::top("tab_bar").frame(frame).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 68.0).max(80.0);
-            tab_strip(ui, ed, width);
+            let reserved = if compact { 108.0 } else { 68.0 };
+            let width = (ui.available_width() - reserved).max(80.0);
+            tab_strip(ui, ed, width, compact);
         });
     });
 }
 
+/// Project tabs carry a document ID so a drag over another toolbar cannot reorder its items.
+#[derive(Clone, Copy)]
+struct ProjectTabDrag(u64);
+
 /// The tabs, the list of open tabs and the new-tab button, laid out left
 /// to right in `ui`. The tabs scroll sideways past `scroll_max_w` points.
-fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32) {
+fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
     ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
 
     let doc_count = ed.documents.len();
+    let reveal_active = compact
+        && ui.data_mut(|data| {
+            let key = ui.scope_id().with("active_project_tab");
+            let current = ed.documents[ed.active_document].id;
+            if data.get_temp::<u64>(key) == Some(current) {
+                return false;
+            }
+            data.insert_temp(key, current);
+            true
+        });
     let mut switch_to = None;
     let mut close_tab = None;
     let mut moved_tab = None;
@@ -2851,14 +2873,24 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32) {
                     tooltip.push_str(&format!("\n{jl}…"));
                 }
 
-                let bg =
-                    if is_active { ui.visuals().widgets.active.bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
+                let visuals = ui.visuals();
+                let bg = match (compact, is_active) {
+                    (true, true) => visuals.widgets.active.weak_bg_fill,
+                    (true, false) => visuals.faint_bg_color,
+                    (false, true) => visuals.widgets.active.bg_fill,
+                    (false, false) => visuals.widgets.inactive.bg_fill,
+                };
 
                 ui.push_id(doc_id, |ui| {
                     let frame_resp = egui::Frame::new()
                         .fill(bg)
                         .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
-                        .inner_margin(egui::Margin { left: 8, right: 4, top: 4, bottom: 4 })
+                        .inner_margin(egui::Margin {
+                            left: 8,
+                            right: 4,
+                            top: if compact { 2 } else { 4 },
+                            bottom: if compact { 2 } else { 4 },
+                        })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
@@ -2871,9 +2903,25 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32) {
                                 if is_active {
                                     rt = rt.strong();
                                 }
-                                ui.add(egui::Label::new(rt));
+                                if compact {
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(156.0);
+                                        ui.add(egui::Label::new(rt).truncate().selectable(false));
+                                    });
+                                } else {
+                                    ui.add(egui::Label::new(rt));
+                                }
 
                                 let close_resp = ui.small_button("×").on_hover_text("Close this project");
+                                if compact {
+                                    close_resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            format!("Close {title_text}"),
+                                        )
+                                    });
+                                }
                                 if close_resp.clicked() || close_resp.middle_clicked() {
                                     close_tab = Some(i);
                                 }
@@ -2891,14 +2939,28 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32) {
                         .interact(body_rect, ui.make_persistent_id(("tab_body", doc_id)), egui::Sense::click_and_drag())
                         .on_hover_text(tooltip);
 
+                    if compact {
+                        tab_interact.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, is_active, title_text.as_str())
+                        });
+                        if is_active {
+                            let stroke = EStroke::new(2.0, ui.visuals().selection.stroke.color);
+                            ui.painter().vline(tab_rect.left() + 1.0, tab_rect.shrink(3.0).y_range(), stroke);
+                            if reveal_active {
+                                tab_interact.scroll_to_me(None);
+                            }
+                        }
+                    }
+
                     if tab_interact.dragged() {
-                        tab_interact.dnd_set_drag_payload(i);
+                        tab_interact.dnd_set_drag_payload(ProjectTabDrag(doc_id));
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                     }
 
-                    if let Some(from) = egui::DragAndDrop::payload::<usize>(ui.ctx())
-                        && *from != i
+                    if let Some(drag) = egui::DragAndDrop::payload::<ProjectTabDrag>(ui.ctx())
+                        && drag.0 != doc_id
                         && ui.rect_contains_pointer(tab_rect)
+                        && let Some(from) = ed.documents.iter().position(|doc| doc.id == drag.0)
                     {
                         let pointer = ui.ctx().pointer_interact_pos();
                         let after = pointer.is_some_and(|p| p.x > tab_rect.center().x);
@@ -2907,11 +2969,11 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32) {
                         ui.painter().vline(x, tab_rect.y_range(), stroke);
                         if ui.ctx().input(|inp| inp.pointer.any_released()) {
                             let mut to = if after { i + 1 } else { i };
-                            if *from < to {
+                            if from < to {
                                 to -= 1;
                             }
-                            if *from != to {
-                                moved_tab = Some((*from, to));
+                            if from != to {
+                                moved_tab = Some((from, to));
                             }
                         }
                     }
@@ -2932,7 +2994,7 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32) {
 
     // Tab overflow menu when multiple tabs exist, pinned to the right of the scroll area
     if doc_count > 1 {
-        ui.menu_button("»", |ui| {
+        ui.menu_button(if compact { "Projects" } else { "»" }, |ui| {
             for (idx, title) in titles.iter().enumerate() {
                 let is_active = idx == ed.active_document;
                 let is_dirty = ed.documents[idx].is_dirty();
@@ -10585,6 +10647,29 @@ mod tests {
     }
 
     #[test]
+    fn workspace_layout_menu_reopens_an_inspector_tab_in_its_dock() {
+        use crate::workspace::{Dock, Panel};
+
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        ed.workspace.place(Panel::Brush, Dock::Left, None);
+        ed.workspace.place(Panel::Alpha, Dock::Left, None);
+        let ctx = egui::Context::default();
+
+        for label in ["Layout", "Open panel", "Alpha"] {
+            let rects = widgets_labelled(&mut ed, &ctx, label);
+            assert_eq!(rects.len(), 1, "expected one {label} control");
+            click_at(&mut ed, &ctx, rects[0].center());
+        }
+
+        assert!(ed.show_inspector);
+        assert_eq!(ed.workspace.active_tab(&[Panel::Brush, Panel::Alpha]), Some(Panel::Alpha));
+        assert!(ed.workspace.placements().iter().any(|entry| entry.panel == Panel::Alpha && entry.dock == Dock::Left));
+    }
+
+    #[test]
     fn workspace_inspector_tab_can_reorder_and_detach() {
         use crate::workspace::{Dock, Panel};
         let mut ed = Editor::default();
@@ -11411,6 +11496,81 @@ mod tests {
         );
         let v = ctx.global_style().visuals.clone();
         assert!(v.panel_fill.b() > v.panel_fill.r());
+    }
+
+    #[test]
+    fn workspace_command_search_enters_a_fresh_query_and_runs_it() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.own_title_bar = true;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+
+        let search = widgets_labelled(&mut ed, &ctx, "Find command");
+        assert_eq!(search.len(), 1);
+        assert!(search[0].center().x > 1100.0);
+        click_at(&mut ed, &ctx, search[0].center());
+        assert!(ed.palette.is_some());
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))),
+            events: vec![
+                egui::Event::Text("brush clay".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            draw(ui, &mut ed);
+        });
+        assert!(ed.palette.is_none());
+        assert_eq!(ed.brush_kind, BrushKind::Clay);
+    }
+
+    #[test]
+    fn workspace_project_row_stays_compact_and_reveals_the_active_tab() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("tab_bar_test_tabs");
+        assert!(widgets_labelled(&mut ed, &ctx, "Projects").is_empty());
+        assert!(ctx.data(|d| d.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).is_none());
+
+        for n in 0..10 {
+            ed.add_tab("sphere");
+            ed.documents[ed.active_document].path =
+                Some(format!("Long sculpt project filename {n} with more detail than fits a tab.oxb").into());
+        }
+        let tabs = |ed: &mut Editor| {
+            for _ in 0..4 {
+                widgets_labelled(ed, &ctx, "Projects");
+            }
+            ctx.data(|d| d.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).unwrap()
+        };
+        let last = tabs(&mut ed);
+        assert_eq!(last.len(), 11);
+        assert!((0.0..1440.0).contains(&last[10].0.center().x));
+        assert!(last[10].1.right() < 1440.0);
+        assert!(last[10].0.width() < 180.0);
+
+        ed.switch_tab(0);
+        let first = tabs(&mut ed);
+        assert!((0.0..1440.0).contains(&first[0].0.center().x));
+        assert!(first[10].0.left() > 1440.0);
+
+        let active = ed.documents[0].id;
+        let second = first[1].0;
+        drag(&mut ed, &ctx, first[0].0.center(), egui::pos2(second.right() - 4.0, second.center().y));
+        assert_eq!(ed.active_document, 1);
+        assert_eq!(ed.documents[1].id, active);
     }
 
     #[test]

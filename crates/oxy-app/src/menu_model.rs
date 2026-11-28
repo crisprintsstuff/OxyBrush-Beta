@@ -60,6 +60,7 @@ pub enum MenuId {
     Plugin(usize, usize),
     StopPlugin(usize),
     PluginPanel(usize),
+    PluginWorkspace(usize),
     PythonPlugin(usize),
     InstallAddon,
     OpenPluginsFolder,
@@ -549,7 +550,7 @@ fn view_menu(ed: &Editor) -> Vec<Node> {
 fn plugins_menu(ed: &Editor, busy: bool) -> Vec<Node> {
     let mut v = Vec::new();
     for (i, p) in ed.wasm_plugins.iter().enumerate() {
-        let items = match &p.plugin {
+        let mut items = match &p.plugin {
             None => vec![item(MenuId::StopPlugin(i), "Stop (running…)")],
             Some(pl) => {
                 let mut items: Vec<Node> = pl
@@ -567,6 +568,9 @@ fn plugins_menu(ed: &Editor, busy: bool) -> Vec<Node> {
                 items
             }
         };
+        if p.workspace.is_some() {
+            items.insert(0, item(MenuId::PluginWorkspace(i), "Open workspace"));
+        }
         v.push(sub(p.name.clone(), items));
     }
     if !ed.plugins.is_empty() {
@@ -664,6 +668,7 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
                 p.show_panel = !p.show_panel;
             }
         }
+        MenuId::PluginWorkspace(i) => ed.open_addon_workspace(i),
         MenuId::PythonPlugin(i) => ed.request_run_plugin = ed.plugins.get(i).map(|p| p.path.clone()),
         MenuId::InstallAddon => ed.request_install_addon = true,
         MenuId::OpenPluginsFolder => ed.request_open_plugins_dir = true,

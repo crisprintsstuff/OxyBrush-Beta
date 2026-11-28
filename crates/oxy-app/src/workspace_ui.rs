@@ -20,10 +20,41 @@ pub(super) fn palette() -> Palette {
     }
 }
 
-pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor) {
-    if tips::button_km(ui, &ed.keymap, "Find command…", Cmd::Palette).clicked() {
-        ed.palette = Some(crate::palette::Palette::new(crate::palette::PaletteMode::Everything));
+pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
+    let available = ui.available_width() - reserve;
+    if available < 28.0 {
+        return false;
     }
+    let compact = available < 176.0;
+    let width = if compact { 28.0 } else { available.min(228.0) };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    let label = "Find command";
+    let style = ui.visuals();
+    let hot = response.hovered() || response.has_focus();
+    let ink = if hot { style.text_color() } else { style.weak_text_color() };
+    let fill = if hot { style.widgets.hovered.weak_bg_fill } else { style.faint_bg_color };
+    let border = if hot { style.selection.stroke.color } else { style.window_stroke.color };
+    let painter = ui.painter();
+    painter.rect(rect, widgets::rounding(4.0), fill, EStroke::new(1.0, border), StrokeKind::Inside);
+    let icon_center = if compact { rect.center() } else { rect.left_center() + egui::vec2(14.0, 0.0) };
+    widgets::paint_icon(painter, Rect::from_center_size(icon_center, egui::Vec2::splat(16.0)), Icon::Zoom, ink);
+    if !compact {
+        let text_at = rect.left_center() + egui::vec2(27.0, 0.0);
+        let label_rect =
+            painter.text(text_at, Align2::LEFT_CENTER, label, egui::TextStyle::Button.resolve(ui.style()), ink);
+        let shortcut = Cmd::Palette.shortcut_in(&ed.keymap);
+        let hint =
+            painter.layout_no_wrap(shortcut, egui::TextStyle::Small.resolve(ui.style()), style.weak_text_color());
+        let hint_x = rect.right() - 8.0 - hint.size().x;
+        if hint_x > label_rect.right() + 8.0 {
+            painter.galley(egui::pos2(hint_x, rect.center().y - hint.size().y * 0.5), hint, style.weak_text_color());
+        }
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if tips::hover(response, Cmd::Palette.tip_in(&ed.keymap)).clicked() {
+        ed.palette = Some(crate::palette::Palette::new(crate::palette::PaletteMode::Everything).below(rect));
+    }
+    true
 }
 
 fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Response {
@@ -39,77 +70,115 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Res
     tab
 }
 
-pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor) {
+pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
     if !ed.wasm_loaded {
         ed.load_wasm_plugins();
     }
     egui::Panel::top("workspaces_toolbar").show(ui, |ui| {
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for workspace in Workspace::ALL {
-                    let active = ed.workspace.addon().is_none() && ed.workspace.selected == workspace;
-                    if tab_button(ui, workspace.label(), active, Sense::click()).clicked() {
-                        ed.workspace.selected = workspace;
-                        ed.workspace.select_addon(None);
-                        DragAndDrop::clear_payload(ui.ctx());
-                    }
-                    ui.add_space(4.0);
-                }
-                for plugin in &ed.wasm_plugins {
-                    let Some(label) = &plugin.workspace else { continue };
-                    let active = ed.workspace.addon() == Some(&plugin.key);
-                    let tab = ui
-                        .push_id(("addon_workspace", &plugin.key), |ui| tab_button(ui, label, active, Sense::click()))
-                        .inner;
-                    if tab.on_hover_text(&plugin.name).clicked() {
-                        ed.workspace.select_addon(Some(&plugin.key));
-                        ed.show_panels = true;
-                        ed.show_inspector = true;
-                        DragAndDrop::clear_payload(ui.ctx());
-                    }
-                    ui.add_space(4.0);
-                }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if show_search {
+                find_command(ui, ed, 330.0);
+            }
+            layout_menu(ui, ed);
+            let shelf_open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
+            if ui.selectable_label(shelf_open, "Brushes").on_hover_text("Show or hide the full brush shelf").clicked() {
+                ed.show_panels = true;
+                ed.workspace.set_open(Panel::Brushes, !shelf_open);
+            }
+            ui.menu_button("Scene", |ui| {
+                ui.horizontal(|ui| scene_controls(ui, ed));
                 ui.separator();
-                if ed.native_menu_bar {
-                    find_command(ui, ed);
-                }
-                history_controls(ui, ed);
-                ui.menu_button("Scene", |ui| {
-                    ui.horizontal(|ui| scene_controls(ui, ed));
-                    ui.separator();
-                    ui.horizontal(|ui| scene_status(ui, ed));
-                });
-                let shelf_open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
-                if ui
-                    .selectable_label(shelf_open, "Brushes")
-                    .on_hover_text("Show or hide the full brush shelf")
-                    .clicked()
-                {
-                    ed.show_panels = true;
-                    ed.workspace.set_open(Panel::Brushes, !shelf_open);
-                }
-                ui.menu_button("Layout", |ui| {
-                    if ui.button("Show stroke controls").clicked() {
-                        ed.show_panels = true;
-                        ed.workspace.set_open(Panel::StrokeControls, true);
-                        ui.close();
-                    }
-                    if ui.button("Show viewport tools").clicked() {
-                        ed.show_panels = true;
-                        ed.workspace.set_open(Panel::Viewport, true);
-                        ui.close();
-                    }
-                    if ui
-                        .button("Reset this workspace")
-                        .on_hover_text("Restore its default docks and open panels.")
-                        .clicked()
-                    {
-                        ed.workspace.reset();
-                        ui.close();
-                    }
-                });
+                ui.horizontal(|ui| scene_status(ui, ed));
+            });
+            let icon_size = ui.spacing().interact_size.y.max(26.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(2.0 * icon_size + ui.spacing().item_spacing.x, icon_size),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| history_controls(ui, ed),
+            );
+            ui.separator();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| workflow_tabs(ui, ed));
             });
         });
+    });
+}
+
+fn workflow_tabs(ui: &mut Ui, ed: &mut Editor) {
+    let current = (ed.workspace.selected, ed.workspace.addon().map(str::to_owned));
+    let selection = ui.scope_id().with("selected_workflow");
+    let changed = ui.data_mut(|data| {
+        if data.get_temp::<(Workspace, Option<String>)>(selection).as_ref() == Some(&current) {
+            false
+        } else {
+            data.insert_temp(selection, current);
+            true
+        }
+    });
+    ui.horizontal(|ui| {
+        for workspace in Workspace::ALL {
+            let active = ed.workspace.addon().is_none() && ed.workspace.selected == workspace;
+            let tab = tab_button(ui, workspace.label(), active, Sense::click());
+            if active && changed {
+                tab.scroll_to_me(None);
+            }
+            if tab.clicked() {
+                ed.workspace.selected = workspace;
+                ed.workspace.select_addon(None);
+                DragAndDrop::clear_payload(ui.ctx());
+            }
+            ui.add_space(4.0);
+        }
+        for plugin in &ed.wasm_plugins {
+            let Some(label) = &plugin.workspace else { continue };
+            let active = ed.workspace.addon() == Some(&plugin.key);
+            let tab =
+                ui.push_id(("addon_workspace", &plugin.key), |ui| tab_button(ui, label, active, Sense::click())).inner;
+            if active && changed {
+                tab.scroll_to_me(None);
+            }
+            if tab.on_hover_text(&plugin.name).clicked() {
+                ed.workspace.select_addon(Some(&plugin.key));
+                ed.show_panels = true;
+                ed.show_inspector = true;
+                DragAndDrop::clear_payload(ui.ctx());
+            }
+            ui.add_space(4.0);
+        }
+    });
+}
+
+fn panel_available(panel: Panel, addon: bool) -> bool {
+    if addon {
+        matches!(
+            panel,
+            Panel::Addon | Panel::Pieces | Panel::Viewport | Panel::Brushes | Panel::StrokeControls | Panel::Materials
+        )
+    } else {
+        panel != Panel::Addon
+    }
+}
+
+const REVEAL_PANEL: &str = "workspace_reveal_panel";
+
+fn layout_menu(ui: &mut Ui, ed: &mut Editor) {
+    ui.menu_button("Layout", |ui| {
+        ui.menu_button("Open panel", |ui| {
+            let addon = ed.workspace.addon().is_some();
+            for entry in ed.workspace.placements().iter().filter(|entry| panel_available(entry.panel, addon)) {
+                let panel = entry.panel;
+                if ui.button(panel.label()).on_hover_text(entry.dock.label()).clicked() {
+                    ed.show_panels = true;
+                    ed.show_inspector |= panel.is_inspector();
+                    ui.data_mut(|data| data.insert_temp(Id::unique(REVEAL_PANEL), Some(panel)));
+                    ui.close_kind(egui::UiKind::Menu);
+                }
+            }
+        });
+        if ui.button("Reset this workspace").on_hover_text("Restore its default docks and open panels.").clicked() {
+            ed.workspace.reset();
+            ui.close();
+        }
     });
 }
 
@@ -130,6 +199,10 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if reveal_materials.is_some() {
         ed.workspace.set_open(Panel::Materials, true);
     }
+    let reveal_panel = ui.data_mut(|data| data.remove_temp::<Option<Panel>>(Id::unique(REVEAL_PANEL)).flatten());
+    if let Some(panel) = reveal_panel {
+        ed.workspace.set_open(panel, true);
+    }
     let placements = ed.workspace.placements();
     let show_inspector = ed.show_inspector;
     let shelf_open = ed.workspace.is_open(Panel::Brushes);
@@ -137,14 +210,11 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let stroke_open = ed.workspace.is_open(Panel::StrokeControls);
     let materials_open = ed.workspace.is_open(Panel::Materials);
     let visible = |panel: Panel| {
-        let in_workspace = if addon {
-            matches!(panel, Panel::Addon | Panel::Pieces | Panel::Viewport | Panel::Brushes)
-                || (panel == Panel::StrokeControls && stroke_open)
-                || (panel == Panel::Materials && materials_open)
-        } else {
-            panel != Panel::Addon
-        };
-        in_workspace && (show_inspector || !panel.is_inspector()) && (shelf_open || panel != Panel::Brushes)
+        panel_available(panel, addon)
+            && (!addon || panel != Panel::StrokeControls || stroke_open)
+            && (!addon || panel != Panel::Materials || materials_open)
+            && (show_inspector || !panel.is_inspector())
+            && (shelf_open || panel != Panel::Brushes)
     };
     let has_dock = Dock::ALL.map(|dock| placements.iter().any(|entry| entry.dock == dock && visible(entry.panel)));
     let mut geometry: [Option<DockGeometry>; 4] = Default::default();
@@ -228,6 +298,9 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                                             .show(ui, |ui| draw_entry(ui, ed, busy, entry, dock, reveal_materials));
                                     },
                                 );
+                                if reveal_panel == Some(entry) {
+                                    column.response.scroll_to_me(Some(egui::Align::Min));
+                                }
                                 let rect = column.response.rect.intersect(ui.clip_rect());
                                 if collecting_targets && rect.is_positive() {
                                     entries.push((entry, rect));
@@ -241,11 +314,18 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 } else {
                     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                         for group in panels.chunk_by(|a, b| a.shares_tab_group(*b)) {
+                            let reveal = reveal_panel.filter(|panel| group.contains(panel));
+                            if reveal.is_some() && group.len() > 1 {
+                                ed.workspace.select_tab(group, reveal);
+                            }
                             let rect = if let [panel] = group {
                                 draw_entry(ui, ed, busy, *panel, dock, reveal_materials)
                             } else {
                                 draw_inspector_tabs(ui, ed, busy, group, dock, collecting_targets.then_some(&mut tabs))
                             };
+                            if reveal.is_some() {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Min));
+                            }
                             let rect = rect.intersect(ui.clip_rect());
                             if collecting_targets && rect.is_positive() {
                                 entries.push((group[0], rect));
@@ -458,7 +538,12 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
 fn brush_controls(ui: &mut Ui, ed: &mut Editor) {
     current_pickers(ui, ed, false, true);
     selection_control(ui, ed, true);
-    ui.separator();
+    // Leave a full row for the sliders when the pickers take most of the width.
+    if ui.available_size_before_wrap().x < 500.0 {
+        ui.end_row();
+    } else {
+        ui.separator();
+    }
     ui.spacing_mut().slider_width = 76.0;
     quick_controls(ui, ed);
 }

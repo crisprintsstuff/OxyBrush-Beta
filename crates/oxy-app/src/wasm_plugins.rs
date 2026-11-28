@@ -2,6 +2,8 @@
 //! background jobs, applying their edits through undo, panels and overlays.
 
 use crate::editor::{Editor, JobResult};
+use crate::settings::UiLayout;
+use crate::workspace::Panel;
 use egui::{Color32, RichText, Stroke, Ui};
 use glam::Vec3;
 use oxy_mesh::{Mesh, MeshData};
@@ -180,8 +182,19 @@ pub fn is_bundled(path: &Path) -> bool {
 }
 
 impl Editor {
+    /// Reveal the workspace in any layout without running an add-on command.
+    pub fn open_addon_workspace(&mut self, slot: usize) {
+        let Some(p) = self.wasm_plugins.get(slot) else { return };
+        let Some(label) = p.workspace.as_deref() else { return };
+        self.layout = UiLayout::Workspaces;
+        self.workspace.select_addon(Some(&p.key));
+        self.workspace.set_open(Panel::Addon, true);
+        self.show_panels = true;
+        self.show_inspector = true;
+        self.status = format!("Opened the {label} workspace");
+    }
+
     fn workspace_plugin_slot(&self) -> Option<usize> {
-        use crate::{settings::UiLayout, workspace::Panel};
         let key = self.workspace.addon()?;
         if self.layout != UiLayout::Workspaces
             || !self.show_panels
@@ -759,7 +772,7 @@ impl Editor {
                         errors.push(e);
                         p.show_panel = false;
                         if docked == Some(i) {
-                            self.workspace.set_open(crate::workspace::Panel::Addon, false);
+                            self.workspace.set_open(Panel::Addon, false);
                         }
                     }
                 }
@@ -811,6 +824,10 @@ pub fn settings_section(ui: &mut Ui, ed: &mut Editor) {
                     let label = if p.show_panel { "Hide panel" } else { "Open panel" };
                     if ui.add_enabled(!busy || p.show_panel, egui::Button::new(label)).clicked() {
                         p.show_panel = !p.show_panel;
+                    }
+                    if p.workspace.is_some() && ui.button("Open workspace").clicked() {
+                        ed.open_addon_workspace(i);
+                        ui.close_kind(egui::UiKind::Window);
                     }
                 });
             });
@@ -870,6 +887,7 @@ pub fn plugins_menu(ui: &mut Ui, ed: &mut Editor) {
     let busy = ed.job.is_some();
     let mut run = None;
     let mut stop = None;
+    let mut workspace = None;
     if ed.wasm_plugins.is_empty() {
         ui.label(RichText::new("No in-app plugins").weak());
     }
@@ -882,6 +900,10 @@ pub fn plugins_menu(ui: &mut Ui, ed: &mut Editor) {
             if !description.is_empty() {
                 ui.label(RichText::new(&description).weak().small());
                 ui.separator();
+            }
+            if p.workspace.is_some() && ui.button("Open workspace").clicked() {
+                workspace = Some(i);
+                ui.close();
             }
             match &p.plugin {
                 None => {
@@ -962,6 +984,9 @@ pub fn plugins_menu(ui: &mut Ui, ed: &mut Editor) {
     }
     if let Some(i) = stop {
         ed.stop_wasm_plugin(i);
+    }
+    if let Some(i) = workspace {
+        ed.open_addon_workspace(i);
     }
 }
 
