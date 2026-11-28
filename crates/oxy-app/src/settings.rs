@@ -1384,7 +1384,7 @@ impl Settings {
                 oxy_topo::RemeshEngine::RegularGrid => "regular_grid",
             },
         ) + &format!(
-            "workspace = {}\nworkspace_panels = {}\n{}",
+            "workspace = {}\nworkspace_panels = {}\nworkspace_dock_version = 2\n{}",
             self.workspace.selected.label(),
             self.workspace.panel_flags(),
             self.workspace.placement_lines()
@@ -1535,6 +1535,7 @@ impl Settings {
     /// Parse; anything missing, unknown or invalid keeps its default.
     pub fn from_text(text: &str) -> Settings {
         let mut s = Settings::default();
+        let mut workspace_dock_version = 1;
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -1583,6 +1584,7 @@ impl Settings {
                 }
                 "workspace_panels" => s.workspace.read_panel_flags(v),
                 "workspace_docks" => s.workspace.read_placements(v),
+                "workspace_dock_version" => workspace_dock_version = v.parse().unwrap_or(1),
                 "favorite_brushes" => s.favorite_brushes = parse_brush_subset(v),
                 "favorite_preset" => {
                     if !v.is_empty() && !s.favorite_presets.iter().any(|n| n == v) {
@@ -1914,6 +1916,9 @@ impl Settings {
                 }
                 _ => {}
             }
+        }
+        if workspace_dock_version < 2 {
+            s.workspace.upgrade_inspector_docks();
         }
         s
     }

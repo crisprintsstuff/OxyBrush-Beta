@@ -77,9 +77,7 @@ pub enum Panel {
 }
 
 impl Panel {
-    const DEFAULT_ORDER: [Self; 18] = [
-        Self::Brushes,
-        Self::StrokeControls,
+    const LEGACY_RIGHT_ORDER: [Self; 16] = [
         Self::Viewport,
         Self::Pieces,
         Self::Brush,
@@ -97,6 +95,44 @@ impl Panel {
         Self::Presentation,
         Self::History,
     ];
+
+    const DEFAULT_ORDER: [Self; 18] = [
+        Self::Brushes,
+        Self::StrokeControls,
+        Self::Viewport,
+        Self::Pieces,
+        Self::Layers,
+        Self::Instances,
+        Self::Brush,
+        Self::Stroke,
+        Self::Alpha,
+        Self::Symmetry,
+        Self::Masking,
+        Self::FaceGroups,
+        Self::Visibility,
+        Self::Materials,
+        Self::Retopology,
+        Self::Topology,
+        Self::Presentation,
+        Self::History,
+    ];
+
+    /// Adjacent tabs in a side dock share a row when they belong to the same group.
+    pub fn shares_tab_group(self, other: Self) -> bool {
+        match self {
+            Self::Pieces | Self::Layers | Self::Instances => {
+                matches!(other, Self::Pieces | Self::Layers | Self::Instances)
+            }
+            Self::Brush | Self::Stroke | Self::Alpha | Self::Symmetry => {
+                matches!(other, Self::Brush | Self::Stroke | Self::Alpha | Self::Symmetry)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn tab_label(self) -> &'static str {
+        if self == Self::Brush { "Brush" } else { self.label() }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -185,6 +221,30 @@ impl WorkspaceSettings {
             *bits |= panel.bit();
         } else {
             *bits &= !panel.bit();
+        }
+    }
+
+    pub fn active_tab(&self, tabs: &[Panel]) -> Option<Panel> {
+        tabs.iter().copied().find(|&panel| self.is_open(panel))
+    }
+
+    pub fn select_tab(&mut self, tabs: &[Panel], selected: Option<Panel>) {
+        for &panel in tabs {
+            self.set_open(panel, Some(panel) == selected);
+        }
+    }
+
+    /// Group untouched side docks from earlier Beta builds. Custom placement
+    /// survives, including a brush shelf moved to another edge.
+    pub fn upgrade_inspector_docks(&mut self) {
+        for placements in &mut self.placements {
+            let right = placements.iter().filter(|entry| entry.dock == Dock::Right).map(|entry| entry.panel);
+            if right.eq(Panel::LEGACY_RIGHT_ORDER) {
+                let panels = Panel::DEFAULT_ORDER.into_iter().filter(|panel| panel.default_dock() == Dock::Right);
+                for (entry, panel) in placements.iter_mut().filter(|entry| entry.dock == Dock::Right).zip(panels) {
+                    entry.panel = panel;
+                }
+            }
         }
     }
 
@@ -297,6 +357,33 @@ mod tests {
         restored.selected = Workspace::Sculpt;
         assert_eq!(restored.placements(), sculpt);
         assert!(restored.is_open(Panel::Masking));
+    }
+
+    #[test]
+    fn old_default_inspector_groups_without_moving_the_brush_shelf_or_custom_docks() {
+        let settings_text = |panels: &[Panel]| {
+            let right = panels.iter().map(|panel| format!("Right:{}", panel.label())).collect::<Vec<_>>().join("|");
+            format!("workspace_docks = Sculpt|Bottom:Brush shelf|Top:Stroke controls|{right}\n")
+        };
+        let saved = Settings::from_text(&settings_text(&Panel::LEGACY_RIGHT_ORDER));
+        let right = |settings: &Settings| {
+            settings
+                .workspace
+                .placements()
+                .into_iter()
+                .filter(|entry| entry.dock == Dock::Right)
+                .map(|e| e.panel)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(right(&saved), right(&Settings::default()));
+        assert_eq!(saved.workspace.placements()[0], Placement { panel: Panel::Brushes, dock: Dock::Bottom });
+
+        let mut custom = Panel::LEGACY_RIGHT_ORDER;
+        custom.swap(2, 3);
+        let custom = Settings::from_text(&settings_text(&custom));
+        assert_eq!(right(&custom)[2], Panel::Materials);
+        assert_eq!(right(&custom)[3], Panel::Brush);
+        assert_eq!(Settings::from_text(&custom.to_text()).workspace, custom.workspace);
     }
 
     #[test]

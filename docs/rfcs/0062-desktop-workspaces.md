@@ -25,6 +25,20 @@ Done are available in the strip. The Retopology panel includes Relax, pins,
 and Subdivide and Project. Materials shortcuts open the matching inspector
 tab. Presentation provides shortcuts to References and screenshot export.
 
+## Inspector tabs
+
+The default side inspector groups **Pieces**, **Layers**, and **Instances**
+in one row. **Brush**, **Stroke**, **Alpha**, and **Symmetry** share another.
+Click a tab to see its controls. The arrow collapses the row, and each
+workspace remembers the selected tab. **Masking**, **Face Groups**, and
+**Visibility** have separate headings.
+
+Adjacent members of a group share tabs in a side dock. Drag a tab to reorder
+it in the row, or drop it elsewhere to move it like any panel. It gets a
+regular heading on its own or in a top or bottom dock. Older Beta layouts
+with the original right dock order upgrade to the new groups. Customized
+dock arrangements keep their order.
+
 ## Arrange your workspace
 
 Drag a panel's heading. Drop it on a highlighted edge or between panels in
@@ -51,7 +65,8 @@ its first launch, so switching editions preserves each edition's preferences.
 
 - Toggle the full brush shelf, drag it to an empty bottom dock, and keep choosing brushes.
 - Start and finish Retopology from its workflow strip.
-- Reorder a panel in its current dock or move it to another edge.
+- Reorder a panel or tab in its current dock or move it to another edge.
+- Switch an inspector tab, change workspaces, and return to the same inspector tab.
 - Switching workspaces and restarting restore the corresponding arrangement.
 - Existing sliders and commands keep their behavior, including Retopology,
   Masking, Face Groups, Visibility, and the Materials glass preview.
