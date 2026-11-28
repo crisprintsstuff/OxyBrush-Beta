@@ -85,3 +85,11 @@ and cloud AI services. A local MCP server ([RFC 0003](rfcs/0003-mcp.md)) can
 let a program on this machine drive OxyBrush; it does not call out to a
 model or any other host. The only other network code is the opt-in updater
 ([RFC 0002](rfcs/0002-updates.md)).
+
+## Add-on asset provenance
+
+The OxyCharacter example uses only the CC0 mesh data from MakeHuman’s pinned
+[`base.obj`](https://github.com/makehumancommunity/makehuman/blob/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/3dobjs/base.obj).
+The package keeps the body group, triangulates it, scales it to unit height,
+and includes the upstream license and credits. The add-on is built with
+OxyBrush’s documented WebAssembly API.

@@ -50,6 +50,22 @@ fn manifest_parses_and_rejects_bad_ones() {
 }
 
 #[test]
+fn workspace_labels_are_optional_and_fit_a_tab() {
+    assert!(Manifest::parse(BASIC).unwrap().workspace.is_none());
+    let json = r#"{"name":"OxyCharacter","api":4,"workspace":" Character "}"#;
+    assert_eq!(Manifest::parse(json).unwrap().workspace.as_deref(), Some("Character"));
+    for label in [
+        serde_json::json!(42),
+        serde_json::json!("  "),
+        serde_json::json!("See\nyou"),
+        serde_json::json!("x".repeat(25)),
+    ] {
+        let invalid = serde_json::json!({"name": "Example", "api": 4, "workspace": label});
+        assert!(Manifest::parse(&invalid.to_string()).unwrap_err().contains("workspace"));
+    }
+}
+
+#[test]
 fn squash_example_edits_only_through_its_result() {
     let mut p = plugin(SQUASH_JSON, SQUASH_WAT).unwrap();
     p.params[0] = 0.5;

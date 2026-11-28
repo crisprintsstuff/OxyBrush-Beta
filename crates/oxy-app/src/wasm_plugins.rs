@@ -15,6 +15,7 @@ pub struct WasmPlugin {
     pub description: String,
     /// Its folder name: the key its remembered settings are saved under.
     pub key: String,
+    pub workspace: Option<String>,
     /// None while one of its commands is running on a worker thread.
     pub plugin: Option<Box<Plugin>>,
     pub show_panel: bool,
@@ -179,6 +180,19 @@ pub fn is_bundled(path: &Path) -> bool {
 }
 
 impl Editor {
+    fn workspace_plugin_slot(&self) -> Option<usize> {
+        use crate::{settings::UiLayout, workspace::Panel};
+        let key = self.workspace.addon()?;
+        if self.layout != UiLayout::Workspaces
+            || !self.show_panels
+            || !self.show_inspector
+            || !self.workspace.is_open(Panel::Addon)
+        {
+            return None;
+        }
+        self.wasm_plugins.iter().position(|p| p.key == key && p.workspace.is_some())
+    }
+
     /// (Re)load the WebAssembly plugins from the plugins folder.
     pub fn load_wasm_plugins(&mut self) {
         let Some(dir) = crate::plugins::plugins_dir() else { return };
@@ -201,6 +215,7 @@ impl Editor {
                     self.wasm_plugins.push(WasmPlugin {
                         name: p.manifest.name.clone(),
                         description: p.manifest.description.clone(),
+                        workspace: p.manifest.workspace.clone(),
                         key,
                         plugin: Some(Box::new(p)),
                         show_panel: false,
@@ -214,6 +229,13 @@ impl Editor {
                     self.wasm_plugin_errors.push(e);
                 }
             }
+        }
+        if self
+            .workspace
+            .addon()
+            .is_some_and(|key| !self.wasm_plugins.iter().any(|p| p.key == key && p.workspace.is_some()))
+        {
+            self.workspace.select_addon(None);
         }
         self.wasm_loaded = true;
     }
@@ -243,8 +265,9 @@ impl Editor {
         };
         let doc_id = self.documents[self.active_document].id;
         let revision = self.history.revision();
+        let docked = self.workspace_plugin_slot() == Some(slot);
         let Some(p) = self.wasm_plugins.get_mut(slot) else { return };
-        p.show_panel = true;
+        p.show_panel |= !docked;
         p.preview = Some(Preview {
             doc_id,
             command,
@@ -271,10 +294,11 @@ impl Editor {
             return;
         };
         let revision = self.history.revision();
+        let docked = self.workspace_plugin_slot();
         let mut rerun = None;
         for (i, p) in self.wasm_plugins.iter_mut().enumerate() {
             let Some(pv) = &p.preview else { continue };
-            if !p.show_panel {
+            if !p.show_panel && docked != Some(i) {
                 p.preview = None;
                 continue;
             }
@@ -722,9 +746,10 @@ impl Editor {
     /// Ask each open panel's plugin for this frame's overlay lines.
     pub fn update_plugin_overlays(&mut self) {
         let mut errors = Vec::new();
-        for p in &mut self.wasm_plugins {
+        let docked = self.workspace_plugin_slot();
+        for (i, p) in self.wasm_plugins.iter_mut().enumerate() {
             p.lines.clear();
-            if !p.show_panel {
+            if !p.show_panel && docked != Some(i) {
                 continue;
             }
             if let Some(plugin) = p.plugin.as_mut().filter(|pl| pl.has_overlay()) {
@@ -733,6 +758,9 @@ impl Editor {
                     Err(e) => {
                         errors.push(e);
                         p.show_panel = false;
+                        if docked == Some(i) {
+                            self.workspace.set_open(crate::workspace::Panel::Addon, false);
+                        }
                     }
                 }
             }
@@ -1009,98 +1037,28 @@ fn param_widget(ui: &mut Ui, param: &oxy_plugin::Param, value: &mut f32, color: 
     }
 }
 
-/// A floating panel per plugin whose panel is open: its params, commands,
-/// a running command's progress, and a preview's Accept and Cancel.
+/// A floating panel per plugin whose panel is open.
 pub fn panels(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.documents.iter().any(|d| d.job.is_some());
     let active_doc = ed.documents[ed.active_document].id;
+    let docked = ed.workspace_plugin_slot();
     let mut action = None;
     let mut changed = Vec::new();
-    for i in 0..ed.wasm_plugins.len() {
-        let p = &mut ed.wasm_plugins[i];
-        if !p.show_panel {
+    for (i, p) in ed.wasm_plugins.iter_mut().enumerate() {
+        if !p.show_panel || docked == Some(i) {
             continue;
         }
         let mut open = true;
-        let other_tab_preview = p.preview.as_ref().is_some_and(|pv| pv.doc_id != active_doc);
-        let previewing =
-            p.preview.as_ref().filter(|pv| pv.doc_id == active_doc).map(|pv| (pv.command, pv.result.is_some()));
-        let running = p.running.clone();
-        egui::Window::new(format!("Plugin: {}", p.name)).open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.set_max_width(360.0);
-            if !p.description.is_empty() {
-                ui.label(RichText::new(&p.description).weak().small());
-                ui.add_space(4.0);
-            }
-            let Some(plugin) = p.plugin.as_mut() else {
-                // Running: its progress, if it reports any, and Stop.
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    let what = if previewing.is_some() { "Updating the preview…" } else { "Running…" };
-                    ui.label(what);
-                    if ui.button("Stop").on_hover_text("Stop it; nothing it did is applied").clicked() {
-                        action = Some(PanelAction::Stop(i));
-                    }
-                });
-                if let Some(f) = running.as_ref().and_then(|r| r.fraction()) {
-                    ui.add(egui::ProgressBar::new(f).show_percentage());
-                }
-                return;
-            };
-            let params = plugin.manifest.params.clone();
-            let before = (plugin.params.clone(), plugin.param_colors.clone());
-            if !params.is_empty() {
-                egui::Grid::new(("wasm_params", i)).num_columns(2).show(ui, |ui| {
-                    for (k, param) in params.iter().enumerate() {
-                        if let ParamKind::Label(text) = &param.kind {
-                            ui.label(RichText::new(text).weak().small());
-                            ui.end_row();
-                            continue;
-                        }
-                        let l = ui.label(&param.label);
-                        if !param.help.is_empty() {
-                            l.on_hover_text(&param.help);
-                        }
-                        param_widget(ui, param, &mut plugin.params[k], &mut plugin.param_colors[k]);
-                        ui.end_row();
-                    }
-                });
-                if ui.small_button("Reset").on_hover_text("Put the settings back to the plugin's defaults").clicked() {
-                    plugin.reset_params();
-                }
-                ui.add_space(4.0);
-            }
-            if (plugin.params.clone(), plugin.param_colors.clone()) != before {
-                changed.push(i);
-            }
-            ui.horizontal_wrapped(|ui| {
-                for (k, c) in plugin.manifest.commands.iter().enumerate() {
-                    let shown = previewing.is_some_and(|(cmd, _)| cmd == k);
-                    let tip = if c.preview { "Show the result first; Accept applies it" } else { "Apply to the scene" };
-                    if ui.add_enabled(!busy, egui::Button::selectable(shown, &c.label)).on_hover_text(tip).clicked() {
-                        action = Some(PanelAction::Run(i, k));
-                    }
+        egui::Window::new(format!("Plugin: {}", p.name))
+            .id(egui::Id::unique(("plugin_window", &p.key)))
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                if panel_contents(ui, p, i, busy, active_doc, &mut action) {
+                    changed.push(i);
                 }
             });
-            if other_tab_preview {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Preview open on another tab").weak().small());
-            } else if let Some((_, ready)) = previewing {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let accept = ui.add_enabled(ready && !busy, egui::Button::new("Accept"));
-                    if accept.on_hover_text("Apply the result shown (one undo step)").clicked() {
-                        action = Some(PanelAction::Accept(i));
-                    }
-                    if ui.button("Cancel").on_hover_text("Leave the piece as it was").clicked() {
-                        action = Some(PanelAction::Cancel(i));
-                    }
-                    if !ready {
-                        ui.spinner();
-                    }
-                });
-            }
-        });
         if !open {
             p.show_panel = false;
             p.preview = None;
@@ -1109,6 +1067,109 @@ pub fn panels(ctx: &egui::Context, ed: &mut Editor) {
     for i in changed {
         ed.remember_plugin_params(i);
     }
+    apply_panel_action(ed, action);
+}
+
+pub fn workspace_panel(ui: &mut Ui, ed: &mut Editor) {
+    let Some(i) = ed.workspace_plugin_slot() else { return };
+    let busy = ed.documents.iter().any(|d| d.job.is_some());
+    let active_doc = ed.documents[ed.active_document].id;
+    let mut action = None;
+    if panel_contents(ui, &mut ed.wasm_plugins[i], i, busy, active_doc, &mut action) {
+        ed.remember_plugin_params(i);
+    }
+    apply_panel_action(ed, action);
+}
+
+fn panel_contents(
+    ui: &mut Ui,
+    p: &mut WasmPlugin,
+    i: usize,
+    busy: bool,
+    active_doc: u64,
+    action: &mut Option<PanelAction>,
+) -> bool {
+    let other_tab_preview = p.preview.as_ref().is_some_and(|pv| pv.doc_id != active_doc);
+    let previewing =
+        p.preview.as_ref().filter(|pv| pv.doc_id == active_doc).map(|pv| (pv.command, pv.result.is_some()));
+    let running = p.running.clone();
+    let mut changed = false;
+    if !p.description.is_empty() {
+        ui.label(RichText::new(&p.description).weak().small());
+        ui.add_space(4.0);
+    }
+    let Some(plugin) = p.plugin.as_mut() else {
+        // Running: its progress, if it reports any, and Stop.
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let what = if previewing.is_some() { "Updating the preview…" } else { "Running…" };
+            ui.label(what);
+            if ui.button("Stop").on_hover_text("Stop it; nothing it did is applied").clicked() {
+                *action = Some(PanelAction::Stop(i));
+            }
+        });
+        if let Some(f) = running.as_ref().and_then(|r| r.fraction()) {
+            ui.add(egui::ProgressBar::new(f).show_percentage());
+        }
+        return false;
+    };
+    let params = plugin.manifest.params.clone();
+    let before = (plugin.params.clone(), plugin.param_colors.clone());
+    if !params.is_empty() {
+        egui::Grid::new(("wasm_params", i)).num_columns(2).show(ui, |ui| {
+            for (k, param) in params.iter().enumerate() {
+                if let ParamKind::Label(text) = &param.kind {
+                    ui.label(RichText::new(text).weak().small());
+                    ui.end_row();
+                    continue;
+                }
+                let l = ui.label(&param.label);
+                if !param.help.is_empty() {
+                    l.on_hover_text(&param.help);
+                }
+                param_widget(ui, param, &mut plugin.params[k], &mut plugin.param_colors[k]);
+                ui.end_row();
+            }
+        });
+        if ui.small_button("Reset").on_hover_text("Put the settings back to the plugin's defaults").clicked() {
+            plugin.reset_params();
+        }
+        ui.add_space(4.0);
+    }
+    if (plugin.params.clone(), plugin.param_colors.clone()) != before {
+        changed = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (k, c) in plugin.manifest.commands.iter().enumerate() {
+            let shown = previewing.is_some_and(|(cmd, _)| cmd == k);
+            let tip = if c.preview { "Show the result first; Accept applies it" } else { "Apply to the scene" };
+            if ui.add_enabled(!busy, egui::Button::selectable(shown, &c.label)).on_hover_text(tip).clicked() {
+                *action = Some(PanelAction::Run(i, k));
+            }
+        }
+    });
+    if other_tab_preview {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Preview open on another tab").weak().small());
+    } else if let Some((_, ready)) = previewing {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let accept = ui.add_enabled(ready && !busy, egui::Button::new("Accept"));
+            if accept.on_hover_text("Apply the result shown (one undo step)").clicked() {
+                *action = Some(PanelAction::Accept(i));
+            }
+            if ui.button("Cancel").on_hover_text("Leave the piece as it was").clicked() {
+                *action = Some(PanelAction::Cancel(i));
+            }
+            if !ready {
+                ui.spinner();
+            }
+        });
+    }
+    changed
+}
+
+fn apply_panel_action(ed: &mut Editor, action: Option<PanelAction>) {
     match action {
         Some(PanelAction::Run(i, k)) => ed.run_wasm_plugin(i, k),
         Some(PanelAction::Accept(i)) => ed.accept_plugin_preview(i),

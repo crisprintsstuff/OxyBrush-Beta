@@ -40,13 +40,31 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Res
 }
 
 pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor) {
+    if !ed.wasm_loaded {
+        ed.load_wasm_plugins();
+    }
     egui::Panel::top("workspaces_toolbar").show(ui, |ui| {
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
                 for workspace in Workspace::ALL {
-                    let active = ed.workspace.selected == workspace;
+                    let active = ed.workspace.addon().is_none() && ed.workspace.selected == workspace;
                     if tab_button(ui, workspace.label(), active, Sense::click()).clicked() {
                         ed.workspace.selected = workspace;
+                        ed.workspace.select_addon(None);
+                        DragAndDrop::clear_payload(ui.ctx());
+                    }
+                    ui.add_space(4.0);
+                }
+                for plugin in &ed.wasm_plugins {
+                    let Some(label) = &plugin.workspace else { continue };
+                    let active = ed.workspace.addon() == Some(&plugin.key);
+                    let tab = ui
+                        .push_id(("addon_workspace", &plugin.key), |ui| tab_button(ui, label, active, Sense::click()))
+                        .inner;
+                    if tab.on_hover_text(&plugin.name).clicked() {
+                        ed.workspace.select_addon(Some(&plugin.key));
+                        ed.show_panels = true;
+                        ed.show_inspector = true;
                         DragAndDrop::clear_payload(ui.ctx());
                     }
                     ui.add_space(4.0);
@@ -115,7 +133,19 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let placements = ed.workspace.placements();
     let show_inspector = ed.show_inspector;
     let shelf_open = ed.workspace.is_open(Panel::Brushes);
-    let visible = |panel: Panel| (show_inspector || !panel.is_inspector()) && (shelf_open || panel != Panel::Brushes);
+    let addon = ed.workspace.addon().is_some();
+    let stroke_open = ed.workspace.is_open(Panel::StrokeControls);
+    let materials_open = ed.workspace.is_open(Panel::Materials);
+    let visible = |panel: Panel| {
+        let in_workspace = if addon {
+            matches!(panel, Panel::Addon | Panel::Pieces | Panel::Viewport | Panel::Brushes)
+                || (panel == Panel::StrokeControls && stroke_open)
+                || (panel == Panel::Materials && materials_open)
+        } else {
+            panel != Panel::Addon
+        };
+        in_workspace && (show_inspector || !panel.is_inspector()) && (shelf_open || panel != Panel::Brushes)
+    };
     let has_dock = Dock::ALL.map(|dock| placements.iter().any(|entry| entry.dock == dock && visible(entry.panel)));
     let mut geometry: [Option<DockGeometry>; 4] = Default::default();
     let collecting_targets = DragAndDrop::has_payload_of_type::<Panel>(ui.ctx());
@@ -140,7 +170,10 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             .filter(|(edge, exists)| **exists && edge.horizontal() == horizontal)
             .count() as f32;
         let room = ui.available_size_before_wrap();
-        let id = ("workspace_dock", ed.workspace.selected as usize, dock as usize);
+        let id = match ed.workspace.addon() {
+            Some(key) => Id::unique(("addon_dock", key, dock as usize)),
+            None => Id::unique(("workspace_dock", ed.workspace.selected as usize, dock as usize)),
+        };
         let panel = match dock {
             Dock::Left => egui::Panel::left(id),
             Dock::Right => egui::Panel::right(id),
@@ -382,6 +415,10 @@ fn panel_placement(response: &egui::Response, ed: &mut Editor, panel: Panel, doc
 }
 
 fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    if ed.workspace.addon().is_some() {
+        brush_controls(ui, ed);
+        return;
+    }
     match ed.workspace.selected {
         Workspace::Sculpt | Workspace::Paint => {
             brush_controls(ui, ed);
@@ -437,6 +474,7 @@ fn presentation_actions(ui: &mut Ui, ed: &mut Editor) {
 
 fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizontal: bool, tab: Option<MaterialsTab>) {
     match panel {
+        Panel::Addon => crate::wasm_plugins::workspace_panel(ui, ed),
         Panel::Brushes => {
             let show_pickers = !horizontal || !ed.workspace.is_open(Panel::StrokeControls);
             ui.horizontal_wrapped(|ui| {

@@ -231,6 +231,8 @@ impl ParamKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     pub name: String,
+    /// Optional top-level tab label when hosted by a workspace-aware editor.
+    pub workspace: Option<String>,
     pub version: String,
     pub description: String,
     pub capabilities: Capabilities,
@@ -245,6 +247,19 @@ impl Manifest {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("plugin.json: {e}"))?;
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
         let name = s("name").filter(|n| !n.trim().is_empty()).ok_or("plugin.json: missing \"name\"")?;
+        let workspace = v
+            .get("workspace")
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|label| {
+                        !label.is_empty() && label.chars().count() <= 24 && !label.chars().any(char::is_control)
+                    })
+                    .map(str::to_owned)
+                    .ok_or("plugin.json: \"workspace\" must be a tab label of 1–24 characters")
+            })
+            .transpose()?;
         let api = v.get("api").and_then(|x| x.as_u64()).ok_or("plugin.json: missing \"api\"")?;
         if !(API_MIN as u64..=API_VERSION as u64).contains(&api) {
             return Err(format!("{name}: needs plugin API {api}, this OxyBrush runs {API_MIN} to {API_VERSION}"));
@@ -352,6 +367,7 @@ impl Manifest {
             version: s("version").unwrap_or_default(),
             description: s("description").unwrap_or_default(),
             name,
+            workspace,
             capabilities: caps,
             commands,
             params,
