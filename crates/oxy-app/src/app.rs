@@ -190,7 +190,12 @@ impl App {
             keymap.apply_navigation_preset(preset);
         }
         let saved_keymap = keymap.to_text();
-        let loaded = settings_path.as_deref().and_then(crate::settings::Settings::load);
+        // Seed Beta from existing preferences once. The public app can
+        // rewrite its settings without dropping Beta's workspace layout.
+        let loaded = settings_path.as_deref().and_then(|path| {
+            crate::settings::Settings::load(path)
+                .or_else(|| crate::settings::Settings::load(&path.with_file_name("settings.txt")))
+        });
         let first_start = settings_path.is_some() && loaded.is_none();
         let settings = loaded.unwrap_or_default();
         let pending_session = if settings.restore_session

@@ -1436,6 +1436,7 @@ pub struct Editor {
     pub show_welcome: bool,
     /// Interface layout (Standard / Compact / Touch).
     pub layout: crate::settings::UiLayout,
+    pub workspace: crate::workspace::WorkspaceSettings,
     /// Show the welcome window at every start (remembered setting).
     pub welcome_at_startup: bool,
     /// On-screen Smooth / Mask / Invert toggles (touch layout); combined
@@ -1830,6 +1831,7 @@ impl Default for Editor {
             settings_tab: SettingsTab::default(),
             show_welcome: true,
             layout: crate::settings::UiLayout::Standard,
+            workspace: Default::default(),
             welcome_at_startup: false,
             touch_modifiers: Modifiers::default(),
             level_job_triangles: LEVEL_JOB_TRIANGLES,
@@ -2283,6 +2285,7 @@ impl Editor {
         };
         crate::settings::Settings {
             layout: self.layout,
+            workspace: self.workspace.clone(),
             ui_scale: self.ui_scale,
             high_contrast: self.high_contrast,
             welcome_at_startup: self.welcome_at_startup,
@@ -2607,6 +2610,7 @@ impl Editor {
     /// Apply saved preferences.
     pub fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.layout = s.layout;
+        self.workspace = s.workspace.clone();
         self.ui_scale = s.ui_scale;
         self.high_contrast = s.high_contrast;
         self.welcome_at_startup = s.welcome_at_startup;

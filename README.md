@@ -86,6 +86,7 @@ The first time OxyBrush starts, a welcome window helps you pick a starting shape
 
 ![The touch-friendly layout: brush tiles, on-screen Smooth / Mask / Invert, and larger controls](docs/images/layout-touch.png)
 
+- **Rearrange a workspace in Beta.** Choose **Workspaces** in **Preferences > Appearance > Layout & Scale**. Drag the heading of the brush shelf, viewport tools, stroke controls, or any settings panel to a highlighted edge or into a different position in its dock. Each workspace saves its arrangement. Right-click a heading for placement commands or use **Layout > Reset this workspace**. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 - **Arrange the panels** (Preferences > General, or right-click the brush shelf or the size/strength bar): put the brush shelf left, bottom or right; the settings panel left or right; and size, strength, focal shift and Raise/Carve floating at the top or bottom of the viewport, or in the toolbar. **Drag brushes** in the shelf to reorder them; the number keys follow your order. **Right-click a brush > Set hotkey** gives it a key of its own.
 - **Fit more in the shelf:** turn off **Show brush names** (Preferences > Interface) for an icon grid, or use **Narrow brush shelf** for a single column.
 - **Selection shapes** are in a dedicated picker on the brush shelf. Pick a shape before holding **Ctrl** or **Ctrl+Shift**.
