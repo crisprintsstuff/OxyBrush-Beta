@@ -31,6 +31,8 @@
 | **Selection and cutting** | A persistent shelf picker exposes masking, visibility, and cutter shapes. Shaped Line Split strokes reveal their new face group. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654) |
 | **Supported platforms** | Windows 10/11, Linux (X11/Wayland), macOS 11+ (Apple Silicon and Intel; new in 0.1.0, untested on real Macs so far). iPadOS planned (Phase 3.7–3.10). |
 
+- **Proposed for Beta.** Saved cameras, framing and focus controls, physically based materials, and progressive still rendering in Presentation. [RFC 0066](rfcs/0066-path-traced-presentation.md)
+
 Legend: ✅ done · 🚧 in progress · ⏳ planned · 🔬 research
 
 ---
