@@ -16,6 +16,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Beta workspace navigation.** Active tabs and dock headings have clearer states. Full-width panel headings show a drag grip. Narrow windows use a workflow picker when the tabs no longer fit.
 - **Beta layout controls.** Layout, Brushes, and Scene stay in reach when workflow tabs overflow. **Layout > Open panel** opens a panel in its current dock and selects its inspector tab.
 - **Beta project navigation.** Compact project tabs keep long filenames in tooltips and scroll the selected project into view. Find command opens the palette beside the search button.
 - **Beta inspector tabs.** Side docks group Pieces, Layers, and Instances and group Brush, Stroke, Alpha, and Symmetry. Tabs can move independently and each workspace remembers its selection.
