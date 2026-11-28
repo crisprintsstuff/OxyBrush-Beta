@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.1] - 2026-11-28
+
 ### Added
 
 - **Updater channels.** Choose Beta or Stable in Preferences → Updates. This edition defaults to the OxyBrush-Beta releases feed. [RFC 0002](docs/rfcs/0002-updates.md)
@@ -1372,7 +1374,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...HEAD
+[5.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v4.2.0...v5.0.0-beta.1
 [4.2.0]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.4...v4.2.0
 [4.1.4]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.3...v4.1.4
 [4.1.3]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.2...v4.1.3

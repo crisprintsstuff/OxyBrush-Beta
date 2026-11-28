@@ -4,32 +4,32 @@
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush/releases"><img alt="release" src="https://img.shields.io/github/v/release/crisprintsstuff/OxyBrush?include_prereleases&logo=github&label=release"></a>
-  <a href="https://github.com/crisprintsstuff/OxyBrush/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/crisprintsstuff/OxyBrush/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white"></a>
-  <img alt="stage" src="https://img.shields.io/badge/stage-stable-brightgreen">
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases"><img alt="release" src="https://img.shields.io/github/v/release/crisprintsstuff/OxyBrush-Beta?include_prereleases&logo=github&label=release"></a>
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/crisprintsstuff/OxyBrush-Beta/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white"></a>
+  <img alt="stage" src="https://img.shields.io/badge/stage-beta-orange">
   <a href="rust-toolchain.toml"><img alt="language" src="https://img.shields.io/badge/language-Rust%201.99-dea584?logo=rust"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4">
   <a href="#license"><img alt="license" src="https://img.shields.io/badge/license-MIT%2FApache--2.0-4c1"></a>
-  <a href="https://github.com/crisprintsstuff/OxyBrush/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/crisprintsstuff/OxyBrush/total?label=downloads"></a>
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/crisprintsstuff/OxyBrush-Beta/total?label=downloads"></a>
 </p>
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush/releases/tag/v4.2.0"><b>Download</b></a> ·
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.1"><b>Download</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="docs/PLANNED_FEATURES.md">Coming next</a> ·
-  <a href="https://github.com/crisprintsstuff/OxyBrush/issues/new?template=bug_report.yml">Report a bug</a>
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/issues/new?template=bug_report.yml">Report a bug</a>
 </p>
 
-![OxyBrush with two pieces: a sculpted sphere and a cube, with the brush shelf on the left, the toolbar on top and the settings panel on the right](docs/images/screenshot.png)
+![The Beta Workspaces layout with two projects, an installed Character tab, brush favorites, viewport tools, and a tabbed inspector](docs/images/beta-workspaces.png)
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **Stable:** OxyBrush **4.2.0** adds OxyMorph (Beta) for sculpting and blending variants, plus Clear Glass and Frosted Glass viewport materials. [4.2.0 release notes](docs/releases/v4.2.0.md)
+> **OxyBrush Beta 5.0.0-beta.1** is the first public test build of the redesigned desktop workspaces, add-on tabs, and Presentation camera previews. [Beta release notes](docs/releases/v5.0.0-beta.1.md) · [Stable releases](https://github.com/crisprintsstuff/OxyBrush/releases)
 
 **Highlights**
 
@@ -40,12 +40,12 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 - **Poly Edit:** model a low-polygon piece by its faces, edges and points: extrude, inset, bevel, bridge, insert and slide edge loops, close holes, weld points, round picked geometry with **To Circle**, and cut new edges across faces with the **Knife**. Pick with click/paint or **Box** / **Lasso** / **Ellipse** area tools. Area tools select through the piece. Enable **Front only** for visible elements. Close a Knife loop inside a face to create an inset surrounded by quads or larger polygons.
 - **3D printing:** real-world size, volume and weight estimates, a wall-thickness check, hollowing with drain holes, and split-with-pins.
 - **Vertex color and posing:** paint with masks and symmetry; pose with a mask and the transform gizmo or the Curve Move brush.
-- **Your way of working:** four layouts, themes, a full keymap editor, tablet and touch support, and plugins in WebAssembly or Python.
+- **Your way of working:** six layouts, themes, a full keymap editor, tablet and touch support, and plugins in WebAssembly or Python.
 - **Open files:** projects in `.oxb`; import glTF/GLB, OBJ, STL, PLY, FBX and ZBrush `.ztl`/`.zpr` (OBJ, PLY and glTF/GLB with their vertex colors, shown in the viewport over the material; View > Shading > **Show vertex color** hides them); export glTF/GLB (optionally compressed, quantized or meshopt, down to about a quarter of the size: File > glTF compression), OBJ, STL, PLY and 3MF (separate pieces in millimetres for slicers). UVs from OBJ and glTF/GLB are kept through subdivision levels and exported with the active level.
 
 ## Download and install
 
-Get **[OxyBrush v4.2.0](https://github.com/crisprintsstuff/OxyBrush/releases/tag/v4.2.0)** or browse [all releases](https://github.com/crisprintsstuff/OxyBrush/releases).
+Get **[OxyBrush Beta v5.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.1)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
 
 | Platform | File | How |
 |---|---|---|
@@ -55,7 +55,7 @@ Get **[OxyBrush v4.2.0](https://github.com/crisprintsstuff/OxyBrush/releases/tag
 | **Linux** (Flatpak) | `…-linux-x86_64.flatpak` | `flatpak install --user OxyBrush-*.flatpak`, then launch from your app menu. Needs the Flathub remote for the runtime. |
 | Linux, portable | `…-linux-x86_64.tar.gz` | Unpack and run `./oxybrush`. Needs a Vulkan or OpenGL driver and glibc ≥ 2.35. |
 
-Each release has `SHA256SUMS.txt` for verifying downloads.
+Each release has `SHA256SUMS.txt` for verifying downloads. To test beside Stable, extract the portable archive to a separate directory on Windows or Linux, or copy the Beta app to a separate folder on macOS. Beta keeps its preferences in a separate file. The Windows installer and Flatpak share their installation identity with Stable.
 
 ## Getting started
 
@@ -109,7 +109,7 @@ OxyBrush remembers your window, layout, arrangement, brush order, theme, materia
 Testers are the most useful contribution right now, especially with **pen tablets**, **varied GPUs** and **3D printing workflows**.
 
 1. Follow the [testing guide](docs/TESTING_GUIDE.md) (about 20 minutes).
-2. Report problems with **Help > Report a bug…** in the app. It opens a GitHub issue form with your version, OS and GPU filled in. Attach the log from **Help > Open log folder**.
+2. Report Beta-specific problems in [OxyBrush-Beta issues](https://github.com/crisprintsstuff/OxyBrush-Beta/issues). Include **Help > Copy system info** and attach the log from **Help > Open log folder**. The in-app **Help > Report a bug…** opens a prefilled form in the shared OxyBrush tracker.
 3. See what's coming in [Coming next](docs/PLANNED_FEATURES.md) and tell us what you'd want first.
 4. Share impressions with **Help > Send feedback…**, or chat with other testers on [Discord](https://discord.gg/Vfm7Km7xvG): what felt good, what was frustrating, what you missed.
 
@@ -278,7 +278,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 0 | Foundations: workspace, CI, renderer, mesh core | ✅ |
 | 1 | Sculpt core: brushes, symmetry, undo, pressure | ✅ (tablet pressure still being verified) |
 | 2 | Pieces, voxel remesh, decimation, face groups, `.oxb` projects, autosave | ✅ first pass |
-| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v4.2.0 |
+| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v5.0.0-beta.1 |
 | 3 | **Sculpting depth and iPad:** stabilizer & stroke types ✅, masking/selection ✅, alphas ✅, more brushes & Kelvinlets ✅, subdivision levels ✅, rebuild lower level ✅, touch layout ✅, performance first pass ✅ · 10M-triangle performance, iPad app with Apple Pencil ⏳ | 🚧 |
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |
