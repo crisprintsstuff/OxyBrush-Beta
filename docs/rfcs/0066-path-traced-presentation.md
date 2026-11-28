@@ -1,6 +1,6 @@
 # RFC 0066 — Path-traced presentation
 
-- **Status:** Camera and raster framing pass implemented for OxyBrush Beta. Path tracing remains proposed.
+- **Status:** Saved cameras and an opaque CPU render preview are implemented for OxyBrush Beta. Full-resolution rendering and render material controls remain proposed.
 - **Scope:** Saved cameras, framing, focus, depth of field, exposure, and physically based materials for still images
 - **Builds on:** [Desktop workspaces](0062-desktop-workspaces.md), [viewport materials](0058-transmissive-materials.md), and [screenshot export](0060-screenshot-export.md)
 
@@ -17,8 +17,7 @@ view. A project can hold several shots of the same sculpture.
 The first pass uses a locked camera view. **Frame piece**, **Match
 viewport**, and the camera position fields adjust the shot. Press **Esc** or
 choose **Back to sculpt view** to return to the sculpt view. Focus picking
-uses the displayed frame. The first pass saves aperture and exposure for
-the tracer.
+uses the displayed frame. Preview applies the saved aperture and exposure.
 
 Set the lens focal length or orthographic size and frame the subject with
 the existing navigation gestures. Enter a focus distance or use **Pick focus**
@@ -33,6 +32,15 @@ of the framing. **Render preview** starts progressive path tracing.
 **Render image** uses the chosen output dimensions and sample limit, and
 offers **Save image** when a result is available. The File menu keeps
 **Export screenshot** for capturing the viewport or the entire window.
+
+The first CPU preview traces visible geometry at the active subdivision
+levels with diffuse surfaces, vertex paint, a studio environment, and up to
+four ray segments per sample. **Render preview** uses 32 samples per pixel
+and scales the saved output frame to at most 512 pixels on its longest side.
+**Save PNG** exports that result. Exposure can update the existing film.
+Camera or mesh edits clear the preview and a new render can be started.
+The preview accepts up to one million input vertices and triangles.
+Glass renders opaque. Fur and surface instances are omitted.
 
 ## 2. Camera and film
 
@@ -121,6 +129,7 @@ material. Older readers can open the sculpt while skipping the render data.
 ## References
 
 - [Physically Based Rendering, fourth edition, Projective Camera Models](https://pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models)
+- [Physically Based Rendering, fourth edition, A Simple Path Tracer](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Simple_Path_Tracer)
 - [Physically Based Rendering, fourth edition, A Better Path Tracer](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer)
 - [Khronos glTF 2.0, Metallic-Roughness Material](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material)
 - [Khronos KHR_materials_volume](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_volume)

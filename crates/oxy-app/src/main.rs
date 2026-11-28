@@ -50,6 +50,7 @@ mod scale_cover_ui;
 mod select_shapes;
 mod settings;
 mod shot_camera;
+mod shot_preview;
 mod snapshot;
 mod split_view;
 mod support;
