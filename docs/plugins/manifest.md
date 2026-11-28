@@ -31,9 +31,14 @@ or more than it asked for.
 | `api` | yes | The host API version it was written for: 1 to 5 |
 | `version` | no | Your plugin's own version (for you and people sharing it) |
 | `description` | no | One or two sentences, shown in menus and the panel |
+| `workspace` | no | Tab label in OxyBrush Beta’s Workspaces layout (1–24 characters). It uses the plugin’s existing panel and commands. |
 | `capabilities` | no | What it may do (below); none by default |
 | `commands` | no | Its buttons (below) |
 | `params` | no | Its panel settings (below) |
+
+`workspace` applies to in-app WebAssembly plugins. The tab is added when the
+plugin loads and removed when it is uninstalled. Its layout is saved by
+installed folder ID. Declaring a tab grants no additional capabilities.
 
 ## Capabilities
 

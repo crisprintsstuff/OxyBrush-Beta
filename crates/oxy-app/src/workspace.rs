@@ -1,5 +1,7 @@
 //! Workspace layout preferences, stored independently of the active project.
 
+use std::collections::BTreeMap;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Workspace {
     #[default]
@@ -74,6 +76,7 @@ pub enum Panel {
     Brushes,
     StrokeControls,
     Viewport,
+    Addon,
 }
 
 impl Panel {
@@ -96,7 +99,7 @@ impl Panel {
         Self::History,
     ];
 
-    const DEFAULT_ORDER: [Self; 18] = [
+    const DEFAULT_ORDER: [Self; 19] = [
         Self::Brushes,
         Self::StrokeControls,
         Self::Viewport,
@@ -115,6 +118,7 @@ impl Panel {
         Self::Topology,
         Self::Presentation,
         Self::History,
+        Self::Addon,
     ];
 
     /// Adjacent tabs in a side dock share a row when they belong to the same group.
@@ -154,6 +158,7 @@ impl Panel {
             Self::Brushes => "Brush shelf",
             Self::StrokeControls => "Stroke controls",
             Self::Viewport => "Viewport tools",
+            Self::Addon => "Add-on tools",
         }
     }
 
@@ -181,6 +186,7 @@ pub struct Placement {
 }
 
 pub type Placements = [Placement; Panel::DEFAULT_ORDER.len()];
+const BUILTIN_PANEL_COUNT: usize = Panel::DEFAULT_ORDER.len() - 1;
 
 fn default_placements() -> Placements {
     Panel::DEFAULT_ORDER.map(|panel| Placement { panel, dock: panel.default_dock() })
@@ -191,6 +197,22 @@ pub struct WorkspaceSettings {
     pub selected: Workspace,
     panels: [u32; Workspace::ALL.len()],
     placements: [Placements; Workspace::ALL.len()],
+    addon: Option<String>,
+    addon_layouts: BTreeMap<String, AddonLayout>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AddonLayout {
+    panels: u32,
+    placements: Placements,
+}
+
+impl Default for AddonLayout {
+    fn default() -> Self {
+        let mut placements = default_placements();
+        WorkspaceSettings::move_panel(&mut placements, Panel::Addon, Dock::Right, Some(Panel::Pieces));
+        Self { panels: Panel::Addon.bit() | Panel::Pieces.bit() | Panel::Viewport.bit(), placements }
+    }
 }
 
 impl Default for WorkspaceSettings {
@@ -206,17 +228,35 @@ impl Default for WorkspaceSettings {
                 shared | Panel::Presentation.bit(),
             ],
             placements: [default_placements(); Workspace::ALL.len()],
+            addon: None,
+            addon_layouts: BTreeMap::new(),
         }
     }
 }
 
 impl WorkspaceSettings {
+    pub fn addon(&self) -> Option<&str> {
+        self.addon.as_deref()
+    }
+
+    pub fn select_addon(&mut self, key: Option<&str>) {
+        self.addon = key.map(str::to_owned);
+        if let Some(key) = key {
+            self.addon_layouts.entry(key.to_owned()).or_default();
+        }
+    }
+
     pub fn is_open(&self, panel: Panel) -> bool {
-        self.panels[self.selected as usize] & panel.bit() != 0
+        let bits = self.addon().map_or(self.panels[self.selected as usize], |key| self.addon_layouts[key].panels);
+        bits & panel.bit() != 0
     }
 
     pub fn set_open(&mut self, panel: Panel, open: bool) {
-        let bits = &mut self.panels[self.selected as usize];
+        let bits = if let Some(key) = &self.addon {
+            &mut self.addon_layouts.get_mut(key).expect("selected add-on layout").panels
+        } else {
+            &mut self.panels[self.selected as usize]
+        };
         if open {
             *bits |= panel.bit();
         } else {
@@ -238,10 +278,19 @@ impl WorkspaceSettings {
     /// survives, including a brush shelf moved to another edge.
     pub fn upgrade_inspector_docks(&mut self) {
         for placements in &mut self.placements {
-            let right = placements.iter().filter(|entry| entry.dock == Dock::Right).map(|entry| entry.panel);
+            let right = placements
+                .iter()
+                .filter(|entry| entry.dock == Dock::Right && entry.panel != Panel::Addon)
+                .map(|entry| entry.panel);
             if right.eq(Panel::LEGACY_RIGHT_ORDER) {
-                let panels = Panel::DEFAULT_ORDER.into_iter().filter(|panel| panel.default_dock() == Dock::Right);
-                for (entry, panel) in placements.iter_mut().filter(|entry| entry.dock == Dock::Right).zip(panels) {
+                let panels = Panel::DEFAULT_ORDER
+                    .into_iter()
+                    .filter(|panel| *panel != Panel::Addon && panel.default_dock() == Dock::Right);
+                for (entry, panel) in placements
+                    .iter_mut()
+                    .filter(|entry| entry.dock == Dock::Right && entry.panel != Panel::Addon)
+                    .zip(panels)
+                {
                     entry.panel = panel;
                 }
             }
@@ -249,14 +298,20 @@ impl WorkspaceSettings {
     }
 
     pub fn placements(&self) -> Placements {
-        self.placements[self.selected as usize]
+        self.addon().map_or(self.placements[self.selected as usize], |key| self.addon_layouts[key].placements)
     }
 
     pub fn place(&mut self, panel: Panel, dock: Dock, before: Option<Panel>) {
-        Self::move_panel(&mut self.placements[self.selected as usize], panel, dock, before);
+        if let Some(key) = &self.addon {
+            let placements = &mut self.addon_layouts.get_mut(key).expect("selected add-on layout").placements;
+            Self::move_panel(placements, panel, dock, before);
+        } else if panel != Panel::Addon {
+            let placements = &mut self.placements[self.selected as usize][..BUILTIN_PANEL_COUNT];
+            Self::move_panel(placements, panel, dock, before);
+        }
     }
 
-    fn move_panel(placements: &mut Placements, panel: Panel, dock: Dock, before: Option<Panel>) {
+    fn move_panel(placements: &mut [Placement], panel: Panel, dock: Dock, before: Option<Panel>) {
         if before == Some(panel) {
             return;
         }
@@ -276,6 +331,10 @@ impl WorkspaceSettings {
     }
 
     pub fn reset(&mut self) {
+        if let Some(key) = &self.addon {
+            self.addon_layouts.insert(key.clone(), AddonLayout::default());
+            return;
+        }
         let defaults = Self::default();
         let slot = self.selected as usize;
         self.placements[slot] = defaults.placements[slot];
@@ -299,10 +358,20 @@ impl WorkspaceSettings {
         use std::fmt::Write;
         for (workspace, placements) in Workspace::ALL.into_iter().zip(self.placements) {
             let _ = write!(lines, "workspace_docks = {}", workspace.label());
-            for entry in placements {
+            for entry in placements.into_iter().filter(|entry| entry.panel != Panel::Addon) {
                 let _ = write!(lines, "|{}:{}", entry.dock.label(), entry.panel.label());
             }
             lines.push('\n');
+        }
+        for (key, layout) in &self.addon_layouts {
+            let docks = layout
+                .placements
+                .iter()
+                .map(|entry| format!("{}:{}", entry.dock.label(), entry.panel.label()))
+                .collect::<Vec<_>>()
+                .join("|");
+            let json = serde_json::json!([key, layout.panels, docks]);
+            let _ = writeln!(lines, "workspace_addon_layout = {json}");
         }
         lines
     }
@@ -310,12 +379,23 @@ impl WorkspaceSettings {
     pub fn read_placements(&mut self, value: &str) {
         let mut entries = value.split('|');
         let Some(workspace) = entries.next().and_then(Workspace::from_label) else { return };
-        let placements = &mut self.placements[workspace as usize];
+        Self::read_entries(&mut self.placements[workspace as usize][..BUILTIN_PANEL_COUNT], entries);
+    }
+
+    pub fn read_addon_layout(&mut self, value: &str) {
+        if let Ok((key, panels, docks)) = serde_json::from_str::<(String, u32, String)>(value) {
+            let mut layout = AddonLayout { panels, ..Default::default() };
+            Self::read_entries(&mut layout.placements, docks.split('|'));
+            self.addon_layouts.insert(key, layout);
+        }
+    }
+
+    fn read_entries<'a>(placements: &mut [Placement], entries: impl Iterator<Item = &'a str>) {
         let mut read = Vec::with_capacity(placements.len());
         for (panel, dock) in entries.filter_map(|entry| {
             let (dock, panel) = entry.split_once(':')?;
             let dock = Dock::ALL.into_iter().find(|candidate| candidate.label() == dock)?;
-            let panel = Panel::DEFAULT_ORDER.into_iter().find(|candidate| candidate.label() == panel)?;
+            let panel = placements.iter().map(|entry| entry.panel).find(|candidate| candidate.label() == panel)?;
             Some((panel, dock))
         }) {
             if !read.iter().any(|entry: &Placement| entry.panel == panel) {
@@ -357,6 +437,34 @@ mod tests {
         restored.selected = Workspace::Sculpt;
         assert_eq!(restored.placements(), sculpt);
         assert!(restored.is_open(Panel::Masking));
+    }
+
+    #[test]
+    fn addon_docks_and_visibility_are_remembered_without_reopening_the_addon() {
+        let mut settings = Settings::default();
+        let layout = &mut settings.workspace;
+        layout.selected = Workspace::Paint;
+        let paint = layout.placements();
+        layout.select_addon(Some("character"));
+        assert!(layout.is_open(Panel::Addon));
+        assert!(!layout.is_open(Panel::Brush));
+        layout.place(Panel::Addon, Dock::Bottom, None);
+        layout.set_open(Panel::Pieces, false);
+        let character = layout.placements();
+        layout.select_addon(Some("other"));
+        assert_ne!(layout.placements(), character);
+        assert!(layout.is_open(Panel::Pieces));
+
+        let mut restored = Settings::from_text(&settings.to_text()).workspace;
+        assert_eq!(restored.addon(), None);
+        assert_eq!(restored.selected, Workspace::Paint);
+        assert_eq!(restored.placements(), paint);
+        restored.select_addon(Some("character"));
+        assert_eq!(restored.placements(), character);
+        assert!(!restored.is_open(Panel::Pieces));
+        restored.reset();
+        assert_ne!(restored.placements(), character);
+        assert!(restored.is_open(Panel::Pieces));
     }
 
     #[test]

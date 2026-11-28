@@ -1584,6 +1584,7 @@ impl Settings {
                 }
                 "workspace_panels" => s.workspace.read_panel_flags(v),
                 "workspace_docks" => s.workspace.read_placements(v),
+                "workspace_addon_layout" => s.workspace.read_addon_layout(v),
                 "workspace_dock_version" => workspace_dock_version = v.parse().unwrap_or(1),
                 "favorite_brushes" => s.favorite_brushes = parse_brush_subset(v),
                 "favorite_preset" => {

@@ -12105,6 +12105,60 @@ mod tests {
     }
 
     #[test]
+    fn addon_workspace_creates_undoable_geometry_in_the_open_project() {
+        let dir = std::env::temp_dir().join(format!("oxy-app-workspace-addon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = oxy_plugin::addon::write_archive(&[
+            (
+                "plugin.json".into(),
+                br#"{"id":"character","name":"Character Test","workspace":"Character","api":2,
+                    "capabilities":["add_pieces"],"commands":[{"id":"create","label":"Create body"}]}"#
+                    .to_vec(),
+            ),
+            (
+                "plugin.wat".into(),
+                br#"(module
+                  (import "oxybrush" "add_piece" (func $add (param i32 i32 i32 i32 i32 i32) (result i32)))
+                  (memory (export "memory") 1)
+                  (data (i32.const 0) "Body")
+                  (data (i32.const 28) "\00\00\80\3f")
+                  (data (i32.const 44) "\00\00\80\3f")
+                  (data (i32.const 68) "\01\00\00\00\02\00\00\00")
+                  (func (export "run") (param i32)
+                    (drop (call $add (i32.const 0) (i32.const 4) (i32.const 16)
+                      (i32.const 3) (i32.const 64) (i32.const 1)))))"#
+                    .to_vec(),
+            ),
+        ]);
+        let addon = dir.join("character.oxyaddon");
+        let plugins = dir.join("plugins");
+        std::fs::write(&addon, archive).unwrap();
+        let mut e = editor();
+        e.workspace.selected = crate::workspace::Workspace::Paint;
+        e.install_addon_into(&addon, &plugins);
+        assert!(e.wasm_plugin_errors.is_empty(), "{:?}", e.wasm_plugin_errors);
+        let slot = e.wasm_plugins.iter().position(|p| p.workspace.as_deref() == Some("Character")).unwrap();
+        let key = e.wasm_plugins[slot].key.clone();
+        e.workspace.select_addon(Some(&key));
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.run_wasm_plugin(slot, 0);
+        assert_eq!(e.wasm_plugins[slot].workspace.as_deref(), Some("Character"), "tab stays while the plugin runs");
+        wait_job(&mut e);
+        assert_eq!(e.scene.active().name, "Body", "{}", e.status);
+        assert_eq!(e.scene.active().mesh.triangle_count(), 1);
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.redo();
+        assert_eq!(e.scene.active().name, "Body");
+        assert!(e.remove_plugin_in(&plugins.join(key), &plugins), "{}", e.status);
+        assert_eq!(e.workspace.addon(), None);
+        assert_eq!(e.workspace.selected, crate::workspace::Workspace::Paint);
+        assert_eq!(e.scene.active().name, "Body");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn wasm_plugin_runs_in_the_background_and_undoes() {
         let dir = std::env::temp_dir().join(format!("oxy-app-wasm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

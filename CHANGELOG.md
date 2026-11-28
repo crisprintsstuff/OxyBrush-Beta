@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Add-on workspaces (Beta).** In-app add-ons can add a workflow tab with its own dock layout. The OxyCharacter example creates an editable base body in the current project. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
 - **Rearrangeable desktop workspaces (Beta).** Move the brush shelf, viewport tools, stroke controls, and each settings panel by dragging its heading. Use any edge and reorder panels within a dock. Each workspace remembers its own arrangement. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 
 - **Fur coat.** Grow a short preview coat on a piece, a masked region, or a face group. Roots follow sculpt edits and save with the project. Comb strokes lean the strands as you drag. Growing, resizing, grooming, and removing a coat support Undo. [RFC 0059](docs/rfcs/0059-surface-fur.md)

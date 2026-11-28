@@ -44,6 +44,10 @@ grouped Undo, and temporary desktop render previews. [Python SDK guide](../../py
   plugins** picks up changes.
 - **The command palette** lists every plugin command as
   `Plugin: <name> — <command>`.
+- **Workspaces** in OxyBrush Beta shows a dedicated tab for in-app plugins
+  with a `workspace` label in their manifest. The tab docks the plugin panel
+  beside the existing project viewport. See the [OxyCharacter
+  add-on](../../examples/plugins/oxycharacter/README.md) for a package example.
 
 ### Live preview (API 3)
 
