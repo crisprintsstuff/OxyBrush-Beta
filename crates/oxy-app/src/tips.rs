@@ -133,7 +133,7 @@ commands! {
     RebuildLowerLevel => "Rebuild lower level", "", "Recover a Catmull–Clark level beneath the lowest quad level or a compatible imported quad mesh. Repeat while the base can be reconstructed. The viewed level and sculpted detail stay in place.";
     Remesh => "Voxel remesh", "Ctrl+R", "Rebuild the active piece with clean, even triangles. Removes subdivision levels.";
     OxyRemesh => "OxyRemesh", "", "Rebuild the active piece as a lighter pure-quad mesh aligned to its shape (field-aligned remesh). Keeps paint, mask and face groups. Adaptivity, anisotropy, last-stroke guide and mask pole attractor are under Topology > OxyRemesh options. Removes subdivision levels. Runs in the background.";
-    ProjectDetail => "Project detail", "", "Move every vertex of the active piece onto the closest point of the other visible pieces, so a clean remesh or retopo cage picks up the sculpt's surface. Topology stays the same; subdivision levels are removed. Runs in the background; one undo step. For one source, use Mesh > Project onto…";
+    ProjectDetail => "Project detail", "", "Project the active piece onto the other visible pieces. Masked areas stay put and a soft mask reduces movement. Enable Mesh > Transfer vertex color to carry paint. Topology stays the same and subdivision levels are removed. Runs in the background with one undo step. For one source, use Mesh > Project onto…";
     Decimate => "Decimate", "", "Reduce the triangle count while keeping the shape.";
     DeleteHidden => "Delete hidden faces", "", "Remove hidden faces from the mesh.";
     CaptureAlpha => "Capture alpha from view", "", "Make an alpha from what the viewport shows: the depth of the model in the middle of the view, nearest parts white, at the size chosen next to it (up to 4096 px). It is added to the alphas and selected; use it with Stamp strokes to copy that shape onto a surface.";
@@ -222,7 +222,7 @@ commands! {
     Strength => "Brush strength", "- and =", "How strong each dab is.";
     Raise => "Raise", "", "Brushes add clay. Hold Alt to carve for one stroke.";
     Carve => "Carve", "", "Brushes remove clay. Hold Alt to raise for one stroke.";
-    Lasso => "Selection shape", "L", "Switch the selection shape: rectangle, lasso, circle, ellipse, curve.";
+    Lasso => "Selection shape", "L", "Cycle the active tool’s selection shape. Paint Groups also offers Freehand.";
     MaskGroup => "Mask face group", "Ctrl+M", "Mask the face group under the pointer.";
     QuickMenu => "Quick menu", "Q", "Hold Q, or right-click the view, for size, strength, focal shift and Raise or Carve next to the cursor.";
     ClearGroups => "Clear groups", "", "Put every face back in the same group.";
@@ -898,7 +898,8 @@ pub mod plain {
     pub const REVERT_CONFIRM: &str =
         "Reload the saved file now. The changes since you saved are dropped, and Undo can't bring them back.";
     pub const BOOLEAN_MENU: &str = "Combine the active piece with another one through a voxel remesh: subtract it, add it, or keep only where they overlap. Also in the Pieces panel.";
-    pub const PROJECT_ONTO: &str = "Project the active piece onto this piece only: every vertex moves to the closest point on its surface. The source piece stays; the active piece's topology stays; subdivision levels are removed. One undo step. Project detail uses every other visible piece instead.";
+    pub const PROJECT_ONTO: &str = "Project the active piece onto this piece only. The active piece's mask holds vertices in place. Enable Transfer vertex color to carry paint. The active piece keeps its topology and loses its subdivision levels. One undo step.";
+    pub const PROJECT_COLOR: &str = "Copy paint from the surface sampled by Project detail or Project onto…. The active piece's mask limits color transfer. An unpainted source leaves the existing color in place.";
     pub const BOOLEAN_WITH: &str = "What to do with this piece and the active one. The result replaces the active piece and this piece is used up; Undo brings both back.";
     pub const BOOLEAN_PICK: &str =
         "The piece to combine with the active one. It is used up by the Boolean; Undo brings it back.";

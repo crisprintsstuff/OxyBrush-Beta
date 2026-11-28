@@ -3,8 +3,9 @@
 //! with these transforms without adding pieces to the scene.
 
 use crate::instances::{self, Orient, ScatterOpts};
-use crate::{Mesh, MeshData};
-use glam::{IVec3, Mat4, Vec2, Vec3};
+use crate::{Mesh, MeshData, raycast::RaycastIndex};
+use glam::{IVec3, Mat4, Quat, Vec2, Vec3};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -51,6 +52,27 @@ pub struct Coat {
     pub topology: u64,
     pub roots: Arc<[Root]>,
     pub groom: Option<Groom>,
+    pub rebind_source: Option<Arc<[RebindSample]>>,
+}
+
+/// A saved root in the last compatible surface pose. Heading is in world
+/// space for guide roots. A zero normal marks an unavailable root frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RebindSample {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub heading: Vec3,
+}
+
+impl RebindSample {
+    pub fn valid(self) -> bool {
+        let length = self.normal.length_squared();
+        self.point.is_finite()
+            && self.normal.is_finite()
+            && (length == 0.0 || (length - 1.0).abs() <= 0.001)
+            && self.heading.is_finite()
+            && self.heading.length_squared() <= 1.001
+    }
 }
 
 /// Three weighted guides for a strand. The binding is fixed while the host
@@ -142,11 +164,92 @@ impl Coat {
             topology: topology_signature(mesh.positions.len(), &mesh.triangles),
             roots: roots.into(),
             groom: None,
+            rebind_source: None,
         }
     }
 
     pub fn fits(&self, mesh: &Mesh) -> bool {
         self.topology == topology_signature(mesh.vertex_count(), &mesh.triangles)
+    }
+
+    /// Save samples before replacing a compatible mesh, so a paused
+    /// coat can be rebound without keeping a copy of that mesh.
+    pub fn remember_surface(&mut self, mesh: &Mesh) {
+        let poses: Vec<_> =
+            self.roots.iter().map(|root| frame(root, &mesh.positions, &mesh.normals, &mesh.triangles)).collect();
+        let mut samples: Vec<_> = poses
+            .iter()
+            .map(|pose| {
+                pose.map_or_else(RebindSample::default, |pose| RebindSample {
+                    point: pose.point,
+                    normal: pose.normal,
+                    heading: Vec3::ZERO,
+                })
+            })
+            .collect();
+        if let Some(groom) = &self.groom {
+            for (&root, &heading) in groom.guide_roots.iter().zip(&groom.directions) {
+                if let Some(pose) = poses[root as usize] {
+                    samples[root as usize].heading = pose.world(heading);
+                }
+            }
+        }
+        self.rebind_source = Some(samples.into());
+    }
+
+    /// Project the saved roots along their original normals. Keep root order
+    /// and random keys. Carry the guide headings to the new tangent frames.
+    pub fn rebind(&self, mesh: &Mesh) -> Option<Self> {
+        let samples = self.rebind_source.as_deref()?;
+        let reach = (3.0 * self.settings.spacing).min(0.05 * mesh.bounds().extent().max_element());
+        if samples.len() != self.roots.len() || mesh.triangles.is_empty() || reach <= 0.0 || !reach.is_finite() {
+            return None;
+        }
+        let index = RaycastIndex::new(mesh);
+        let accepts_face = |face: u32| {
+            let face = face as usize;
+            match self.settings.region {
+                Region::Whole => true,
+                Region::Group(group) => mesh.groups()[face] == group,
+                Region::Masked => mesh.triangles[face].iter().map(|&v| mesh.mask[v as usize]).sum::<f32>() >= 1.5,
+            }
+        };
+        let hits: Vec<_> = self
+            .roots
+            .par_iter()
+            .zip(samples)
+            .map(|(root, sample)| {
+                if !sample.valid() || sample.normal == Vec3::ZERO {
+                    return None;
+                }
+                let (triangle, weights) =
+                    index.project_normal(mesh, sample.point, sample.normal, reach, accepts_face)?;
+                let root = Root { triangle, weights, key: root.key };
+                let pose = frame(&root, &mesh.positions, &mesh.normals, &mesh.triangles)?;
+                (pose.normal.dot(sample.normal) >= 0.5).then_some((root, pose))
+            })
+            .collect();
+        let mut roots = Vec::new();
+        let mapped: Vec<_> = hits
+            .iter()
+            .map(|hit| {
+                let (root, pose) = (*hit)?;
+                let id = roots.len() as u32;
+                roots.push(root);
+                Some((id, pose))
+            })
+            .collect();
+        if roots.is_empty() {
+            return None;
+        }
+        let groom = self.groom.as_ref().and_then(|groom| rebind_groom(groom, &mapped, samples));
+        Some(Self {
+            settings: self.settings,
+            topology: topology_signature(mesh.vertex_count(), &mesh.triangles),
+            roots: roots.into(),
+            groom,
+            rebind_source: None,
+        })
     }
 
     /// Rebind saved face indices after Mesh::from_data packs triangles
@@ -324,9 +427,106 @@ impl Coat {
     }
 }
 
+fn rebind_groom(groom: &Groom, mapped: &[Option<(u32, Frame)>], samples: &[RebindSample]) -> Option<Groom> {
+    let mut roots = Vec::new();
+    let mut directions = Vec::new();
+    let guides: Vec<_> = groom
+        .guide_roots
+        .iter()
+        .map(|&old| {
+            let (root, pose) = mapped[old as usize]?;
+            let sample = samples[old as usize];
+            let world = Quat::from_rotation_arc(sample.normal, pose.normal) * sample.heading;
+            let direction = Vec2::new(world.dot(pose.tangent), world.dot(pose.bitangent()));
+            let guide = roots.len() as u16;
+            roots.push(root);
+            directions.push(direction / direction.length().max(1.0));
+            Some(guide)
+        })
+        .collect();
+    if roots.is_empty() {
+        return None;
+    }
+    let influences = groom
+        .influences
+        .iter()
+        .zip(mapped)
+        .filter_map(|(influence, root)| {
+            root.as_ref()?;
+            let found = influence.guides.map(|guide| guides[guide as usize]);
+            let mut weights = std::array::from_fn(|i| found[i].map_or(0.0, |_| influence.weights[i]));
+            let sum = weights.iter().sum::<f32>();
+            if sum > 0.0 && weights != influence.weights {
+                weights = weights.map(|w| w / sum);
+            }
+            Some(Influence { guides: found.map(|g| g.unwrap_or(0)), weights })
+        })
+        .collect::<Vec<_>>();
+    Some(Groom { guide_roots: roots.into(), influences: influences.into(), directions })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebind_projects_roots_and_preserves_the_groom_across_new_triangle_frames() {
+        let original = crate::primitives::plane(8, 2.0);
+        let mut coat = Coat::generate(&original.to_data(), Settings::for_span(2.0));
+        coat.groom = coat.bind_groom(&original.positions, &original.normals, &original.triangles);
+        assert!(coat.comb(&original, -Vec3::X * 0.35, Vec3::X * 0.35, Vec3::Y, 0.35, 1.0));
+        coat.remember_surface(&original);
+        let before = coat.transforms(&original);
+
+        let mut target = crate::primitives::plane(13, 2.0);
+        let shift = Vec3::Y * 0.02;
+        target.replace_positions(target.positions.iter().map(|&p| p + shift).collect());
+        let rebound = coat.rebind(&target).unwrap();
+        assert!(rebound.fits(&target));
+        assert!(rebound.rebind_source.is_none());
+        assert_eq!(rebound.roots.len(), coat.roots.len());
+        assert!(rebound.roots.iter().zip(&*coat.roots).all(|(new, old)| new.key == old.key));
+        for (old, new) in before.iter().zip(rebound.transforms(&target)) {
+            assert!((old.w_axis.truncate() + shift).distance(new.w_axis.truncate()) < 1e-5);
+            assert!((old.y_axis - new.y_axis).length() < 1e-5);
+        }
+        target.replace_positions(target.positions.iter().map(|&p| p + Vec3::Y).collect());
+        assert!(coat.rebind(&target).is_none());
+    }
+
+    #[test]
+    fn rebind_respects_visibility_and_the_coat_region_after_a_partial_match() {
+        let mut original = crate::primitives::plane(8, 2.0);
+        original.set_groups(vec![4; original.triangle_count()]);
+        let settings = Settings { region: Region::Group(4), ..Settings::for_span(2.0) };
+        let mut coat = Coat::generate(&original.to_data(), settings);
+        coat.groom = coat.bind_groom(&original.positions, &original.normals, &original.triangles);
+        coat.remember_surface(&original);
+
+        let mut target = crate::primitives::plane(13, 2.0);
+        let (groups, hidden): (Vec<_>, Vec<_>) = target
+            .triangles
+            .iter()
+            .map(|triangle| {
+                let p = triangle.iter().map(|&v| target.positions[v as usize]).sum::<Vec3>();
+                (if p.x > 0.0 { 4 } else { 5 }, p.z < 0.0)
+            })
+            .unzip();
+        target.set_groups(groups);
+        target.set_hidden(hidden);
+        let rebound = coat.rebind(&target).unwrap();
+        assert!(rebound.roots.len() < coat.roots.len());
+        assert!(rebound.roots.iter().all(|root| {
+            let face = root.triangle as usize;
+            !target.hidden()[face] && target.groups()[face] == 4
+        }));
+        assert_eq!(rebound.groom.as_ref().unwrap().influences.len(), rebound.roots.len());
+        let mut inside_out = target.to_data();
+        for triangle in &mut inside_out.triangles {
+            triangle.swap(1, 2);
+        }
+        assert!(coat.rebind(&Mesh::from_data(inside_out)).is_none());
+    }
 
     #[test]
     fn a_comb_stroke_changes_local_guides_and_keeps_root_positions() {

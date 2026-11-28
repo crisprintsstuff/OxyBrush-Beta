@@ -1,6 +1,6 @@
 # RFC 0030: Imported alpha library
 
-Status: Proposed for issue #425
+Status: Implemented in 4.0.0-beta.23.2 for issue #425
 
 ## Summary
 

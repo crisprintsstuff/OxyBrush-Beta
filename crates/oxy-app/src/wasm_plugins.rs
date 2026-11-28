@@ -564,7 +564,7 @@ impl Editor {
                     continue;
                 };
                 let piece = &mut self.scene.pieces[i];
-                let previous = std::mem::replace(&mut piece.mesh, new);
+                let previous = piece.replace_mesh(new);
                 let levels = piece.multires.take();
                 self.history.record_topology(label, id, previous, levels);
                 applied += 1;

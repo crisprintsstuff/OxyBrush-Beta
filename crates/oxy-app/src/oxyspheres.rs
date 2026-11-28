@@ -474,7 +474,7 @@ impl Editor {
                 steps.push(Step::Visible { piece: piece.id, previous: false });
                 piece.visible = true;
             }
-            let previous = std::mem::replace(&mut piece.mesh, mesh);
+            let previous = piece.replace_mesh(mesh);
             steps.push(Step::Topology { piece: piece.id, previous, previous_multires: None });
             self.scene.set_active(i);
             self.history.record_compound(format!("OxySpheres: update {name}"), steps);

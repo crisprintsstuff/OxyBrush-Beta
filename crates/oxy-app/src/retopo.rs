@@ -646,7 +646,7 @@ impl Editor {
                         oxy_topo::transfer_attributes(&[source], &mut mesh);
                         mesh.set_groups(groups);
                     }
-                    let prev = std::mem::replace(&mut p.mesh, mesh);
+                    let prev = p.replace_mesh(mesh);
                     p.cage = Some(cage);
                     self.history.record_cage(label, id, before.mesh.unwrap_or(prev), Some(before.cage));
                 } else {

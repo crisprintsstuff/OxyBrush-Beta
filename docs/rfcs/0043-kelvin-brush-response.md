@@ -1,6 +1,6 @@
 # RFC 0043 — Kelvin brush response
 
-**Status:** Grab blending and the Twist and Scale gesture changes are implemented. Pending hands-on sculpting across model scales and input devices.
+**Status:** Adaptive and fixed Grab modes and the Twist and Scale gestures are implemented. Pending hands-on sculpting across model scales and input devices.
 
 ## Brush behavior
 
@@ -27,11 +27,22 @@ exponential scale factor. These controls match the affine fields to
 first order and keep a large drag from introducing radial stretch in
 a single twist or reversing a scale through zero.
 
-The published bi-scale and tri-scale Grab fields give tighter response
-through cancellation of the distant terms. Blender's user manual exposes
-these as separate locality choices, along with a volume preservation
-control. The tuned Grab uses the Bi-scale field for short drags. Tri-scale and a separate volume control remain follow-ups. Time-dependent waves from Dynamic Kelvinlets belong to a
-different workflow.
+Kelvin Grab exposes four modes in the brush inspector.
+
+| Mode | Response |
+|---|---|
+| Adaptive (default) | Blends in 55% Bi-Scale on short pulls, then transitions to Single-Scale as the pull grows. |
+| Grab | Single-scale Kelvinlet for the broadest elastic response. |
+| Bi-Scale Grab | Two radii cancel the leading 1/r term. |
+| Tri-Scale Grab | Three radii cancel the 1/r and 1/r³ terms for the tightest response. |
+
+The fixed modes share the capture taper and long-drag anisotropy damping.
+The Tri-Scale kernel uses radii of 1, 1.1, and 1.2 times the brush radius,
+with the normalized weights from equations 10 and 11. On the horn fixture
+a one-radius pull moved the torso by 0.1802 units with Grab, 0.0688 with
+Bi-Scale, and 0.0326 with Tri-Scale. Brush presets and new editable stroke
+recipes preserve the chosen mode. Existing presets and recipes use Adaptive.
+A separate volume control remains a follow-up.
 
 ## Bi-scale Grab prototype
 

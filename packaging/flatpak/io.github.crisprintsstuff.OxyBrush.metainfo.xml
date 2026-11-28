@@ -52,6 +52,28 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.0.0~beta.1" date="2026-11-28" type="development">
+      <description>
+        <p>Rearrange desktop workspace panels and keep a separate layout for each workflow.</p>
+        <p>Install add-ons that open their own workspace tabs.</p>
+        <p>Save named cameras and export CPU-rendered previews of the scene as PNG.</p>
+        <p>Includes the sculpting, fur, and topology improvements in OxyBrush Stable 4.2.2.</p>
+      </description>
+    </release>
+    <release version="4.2.2" date="2026-11-28" type="stable">
+      <description>
+        <p>Choose Stable or Beta updates, and shape broader or tighter pulls with Kelvin Grab modes.</p>
+        <p>Rebind a groom after remeshing and bake fur into solid, exportable tufts.</p>
+        <p>Improves OxyRemesh, transfers vertex paint in Project Detail, and adds Paint Groups in Poly Edit.</p>
+      </description>
+    </release>
+    <release version="4.2.1" date="2026-11-28" type="stable">
+      <description>
+        <p>Grow and comb fur previews on a sculpt, and save the groom with the project.</p>
+        <p>Dock Materials and tool menus beside the viewport, and export viewport or full-window screenshots.</p>
+        <p>Pick shapes from the brush shelf and see the face groups created by shaped Line Split strokes.</p>
+      </description>
+    </release>
     <release version="4.2.0" date="2026-11-28" type="stable">
       <description>
         <p>Sculpt two versions of a piece in OxyMorph Beta, paint the blend, and save an unfinished mix.</p>

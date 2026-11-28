@@ -1,6 +1,6 @@
 //! Acceleration for repeated rays against an unchanged mesh.
 
-use crate::{Aabb, Mesh, RayHit, Vec3, line_triangle};
+use crate::{Aabb, Mesh, RayHit, Vec3, line_triangle, line_triangle_coordinates};
 use rayon::prelude::*;
 
 const LEAF_TRIANGLES: usize = 32;
@@ -44,15 +44,52 @@ impl RaycastIndex {
     /// Closest visible hit in either direction. The returned `t` is signed.
     /// Pass the same unchanged mesh used to build the index.
     pub fn nearest_on_line(&self, mesh: &Mesh, origin: Vec3, direction: Vec3) -> Option<RayHit> {
-        let ray = Ray { origin, direction, inverse: direction.recip(), parallel: direction.cmpeq(Vec3::ZERO) };
+        self.nearest_matching(mesh, origin, direction, f32::INFINITY, |hit| hit.t != 0.0)
+    }
+
+    /// Project onto a nearby, similarly oriented visible triangle. Unlike
+    /// brush rays, reprojection includes hits exactly on the source point.
+    pub(crate) fn project_normal(
+        &self,
+        mesh: &Mesh,
+        origin: Vec3,
+        normal: Vec3,
+        reach: f32,
+        accepts_face: impl Fn(u32) -> bool,
+    ) -> Option<(u32, [f32; 3])> {
+        let hit = self.nearest_matching(mesh, origin, normal, reach, |hit| {
+            hit.normal.dot(normal) >= 0.5 && accepts_face(hit.triangle)
+        })?;
+        let [a, b, c] = mesh.triangles[hit.triangle as usize].map(|v| mesh.positions[v as usize]);
+        let (_, weights) = line_triangle_coordinates(origin, normal, a, b, c)?;
+        Some((hit.triangle, weights))
+    }
+
+    fn nearest_matching(
+        &self,
+        mesh: &Mesh,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f32,
+        accept: impl Fn(&RayHit) -> bool,
+    ) -> Option<RayHit> {
+        let ray = Ray { origin, direction, inverse: direction.recip(), parallel: direction.cmpeq(Vec3::ZERO), reach };
         let entry = ray.entry(self.nodes[1])?;
         let mut hit = None;
-        self.visit(mesh, 1, entry, &ray, &mut hit);
+        self.visit(mesh, 1, entry, &ray, &accept, &mut hit);
         hit
     }
 
-    fn visit(&self, mesh: &Mesh, node: usize, entry: f32, ray: &Ray, hit: &mut Option<RayHit>) {
-        if hit.is_some_and(|best| entry > best.t.abs()) {
+    fn visit(
+        &self,
+        mesh: &Mesh,
+        node: usize,
+        entry: f32,
+        ray: &Ray,
+        accept: &impl Fn(&RayHit) -> bool,
+        hit: &mut Option<RayHit>,
+    ) {
+        if entry > hit.map_or(ray.reach, |best| best.t.abs()) {
             return;
         }
         if node >= self.leaf_start {
@@ -65,19 +102,22 @@ impl RaycastIndex {
                 let [a, b, c] = mesh.triangles[t].map(|v| mesh.positions[v as usize]);
                 if let Some(distance) = line_triangle(ray.origin, ray.direction, a, b, c)
                     && distance.is_finite()
-                    && distance != 0.0
+                    && distance.abs() <= ray.reach
                     && hit.is_none_or(|best| {
                         // Favor the forward direction at equal distance,
                         // then make shared-edge hits deterministic.
                         (distance.abs(), distance < 0.0, t as u32) < (best.t.abs(), best.t < 0.0, best.triangle)
                     })
                 {
-                    *hit = Some(RayHit {
+                    let candidate = RayHit {
                         t: distance,
                         point: ray.origin + ray.direction * distance,
                         triangle: t as u32,
                         normal: (b - a).cross(c - a).normalize_or_zero(),
-                    });
+                    };
+                    if accept(&candidate) {
+                        *hit = Some(candidate);
+                    }
                 }
             }
             return;
@@ -87,15 +127,15 @@ impl RaycastIndex {
         let right = left + 1;
         match (ray.entry(self.nodes[left]), ray.entry(self.nodes[right])) {
             (Some(a), Some(b)) if a <= b => {
-                self.visit(mesh, left, a, ray, hit);
-                self.visit(mesh, right, b, ray, hit);
+                self.visit(mesh, left, a, ray, accept, hit);
+                self.visit(mesh, right, b, ray, accept, hit);
             }
             (Some(a), Some(b)) => {
-                self.visit(mesh, right, b, ray, hit);
-                self.visit(mesh, left, a, ray, hit);
+                self.visit(mesh, right, b, ray, accept, hit);
+                self.visit(mesh, left, a, ray, accept, hit);
             }
-            (Some(a), None) => self.visit(mesh, left, a, ray, hit),
-            (None, Some(b)) => self.visit(mesh, right, b, ray, hit),
+            (Some(a), None) => self.visit(mesh, left, a, ray, accept, hit),
+            (None, Some(b)) => self.visit(mesh, right, b, ray, accept, hit),
             (None, None) => {}
         }
     }
@@ -106,6 +146,7 @@ struct Ray {
     direction: Vec3,
     inverse: Vec3,
     parallel: glam::BVec3,
+    reach: f32,
 }
 
 impl Ray {

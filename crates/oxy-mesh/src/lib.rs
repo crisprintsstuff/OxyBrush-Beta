@@ -21,6 +21,7 @@ pub mod knife;
 pub mod morph;
 pub mod multires;
 pub mod scale_plates;
+pub mod screen_cut;
 pub mod surface_noise;
 pub mod unsubdivide;
 
@@ -2312,6 +2313,11 @@ fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
 
 #[inline]
 fn line_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    line_triangle_coordinates(o, d, a, b, c).map(|(t, _)| t)
+}
+
+#[inline]
+fn line_triangle_coordinates(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, [f32; 3])> {
     let e1 = b - a;
     let e2 = c - a;
     let p = d.cross(e2);
@@ -2330,7 +2336,7 @@ fn line_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     if v < 0.0 || u + v > 1.0 {
         return None;
     }
-    Some(e2.dot(q) * inv)
+    Some((e2.dot(q) * inv, [1.0 - (u + v), u, v]))
 }
 
 fn morton3(n: Vec3) -> u32 {

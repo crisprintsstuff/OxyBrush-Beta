@@ -4,32 +4,32 @@
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush/releases"><img alt="release" src="https://img.shields.io/github/v/release/crisprintsstuff/OxyBrush?include_prereleases&logo=github&label=release"></a>
-  <a href="https://github.com/crisprintsstuff/OxyBrush/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/crisprintsstuff/OxyBrush/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white"></a>
-  <img alt="stage" src="https://img.shields.io/badge/stage-stable-brightgreen">
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases"><img alt="release" src="https://img.shields.io/github/v/release/crisprintsstuff/OxyBrush-Beta?include_prereleases&logo=github&label=release"></a>
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/crisprintsstuff/OxyBrush-Beta/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white"></a>
+  <img alt="stage" src="https://img.shields.io/badge/stage-beta-orange">
   <a href="rust-toolchain.toml"><img alt="language" src="https://img.shields.io/badge/language-Rust%201.99-dea584?logo=rust"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4">
   <a href="#license"><img alt="license" src="https://img.shields.io/badge/license-MIT%2FApache--2.0-4c1"></a>
-  <a href="https://github.com/crisprintsstuff/OxyBrush/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/crisprintsstuff/OxyBrush/total?label=downloads"></a>
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/crisprintsstuff/OxyBrush-Beta/total?label=downloads"></a>
 </p>
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush/releases/tag/v4.2.0"><b>Download</b></a> ·
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.1"><b>Download</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="docs/PLANNED_FEATURES.md">Coming next</a> ·
-  <a href="https://github.com/crisprintsstuff/OxyBrush/issues/new?template=bug_report.yml">Report a bug</a>
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/issues/new?template=bug_report.yml">Report a bug</a>
 </p>
 
-![OxyBrush with two pieces: a sculpted sphere and a cube, with the brush shelf on the left, the toolbar on top and the settings panel on the right](docs/images/screenshot.png)
+![The Beta Workspaces layout with two projects, an installed Character tab, brush favorites, viewport tools, and a tabbed inspector](docs/images/beta-workspaces.png)
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **Stable:** OxyBrush **4.2.0** adds OxyMorph (Beta) for sculpting and blending variants, plus Clear Glass and Frosted Glass viewport materials. [4.2.0 release notes](docs/releases/v4.2.0.md)
+> **OxyBrush Beta 5.0.0-beta.1** is the first public test build of the redesigned desktop workspaces, add-on tabs, and Presentation camera previews. It includes the fixes and features through Stable 4.2.2. [Beta release notes](docs/releases/v5.0.0-beta.1.md) · [Stable releases](https://github.com/crisprintsstuff/OxyBrush/releases)
 
 **Highlights**
 
@@ -40,12 +40,12 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 - **Poly Edit:** model a low-polygon piece by its faces, edges and points: extrude, inset, bevel, bridge, insert and slide edge loops, close holes, weld points, round picked geometry with **To Circle**, and cut new edges across faces with the **Knife**. Pick with click/paint or **Box** / **Lasso** / **Ellipse** area tools. Area tools select through the piece. Enable **Front only** for visible elements. Close a Knife loop inside a face to create an inset surrounded by quads or larger polygons.
 - **3D printing:** real-world size, volume and weight estimates, a wall-thickness check, hollowing with drain holes, and split-with-pins.
 - **Vertex color and posing:** paint with masks and symmetry; pose with a mask and the transform gizmo or the Curve Move brush.
-- **Your way of working:** four layouts, themes, a full keymap editor, tablet and touch support, and plugins in WebAssembly or Python.
+- **Your way of working:** six layouts, themes, a full keymap editor, tablet and touch support, and plugins in WebAssembly or Python.
 - **Open files:** projects in `.oxb`; import glTF/GLB, OBJ, STL, PLY, FBX and ZBrush `.ztl`/`.zpr` (OBJ, PLY and glTF/GLB with their vertex colors, shown in the viewport over the material; View > Shading > **Show vertex color** hides them); export glTF/GLB (optionally compressed, quantized or meshopt, down to about a quarter of the size: File > glTF compression), OBJ, STL, PLY and 3MF (separate pieces in millimetres for slicers). UVs from OBJ and glTF/GLB are kept through subdivision levels and exported with the active level.
 
 ## Download and install
 
-Get **[OxyBrush v4.2.0](https://github.com/crisprintsstuff/OxyBrush/releases/tag/v4.2.0)** or browse [all releases](https://github.com/crisprintsstuff/OxyBrush/releases).
+Get **[OxyBrush Beta v5.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.1)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
 
 | Platform | File | How |
 |---|---|---|
@@ -55,7 +55,7 @@ Get **[OxyBrush v4.2.0](https://github.com/crisprintsstuff/OxyBrush/releases/tag
 | **Linux** (Flatpak) | `…-linux-x86_64.flatpak` | `flatpak install --user OxyBrush-*.flatpak`, then launch from your app menu. Needs the Flathub remote for the runtime. |
 | Linux, portable | `…-linux-x86_64.tar.gz` | Unpack and run `./oxybrush`. Needs a Vulkan or OpenGL driver and glibc ≥ 2.35. |
 
-Each release has `SHA256SUMS.txt` for verifying downloads.
+Each release has `SHA256SUMS.txt` for verifying downloads. To test beside Stable, extract the portable archive to a separate directory on Windows or Linux, or copy the Beta app to a separate folder on macOS. Beta keeps its preferences in a separate file. The Windows installer and Flatpak share their installation identity with Stable.
 
 ## Getting started
 
@@ -91,7 +91,8 @@ The first time OxyBrush starts, a welcome window helps you pick a starting shape
 - **Add-on workspaces (Beta).** Install a compatible `.oxyaddon` from **Plugins > Install add-on…** to add its own workflow tab. Choose **Open workspace** in the add-on’s Plugins submenu to reach it from any layout. The [OxyCharacter example](examples/plugins/oxycharacter/README.md) creates an editable body you can sculpt in the same project.
 - **Arrange the panels** (Preferences > General, or right-click the brush shelf or the size/strength bar): put the brush shelf left, bottom or right; the settings panel left or right; and size, strength, focal shift and Raise/Carve floating at the top or bottom of the viewport, or in the toolbar. **Drag brushes** in the shelf to reorder them; the number keys follow your order. **Right-click a brush > Set hotkey** gives it a key of its own.
 - **Fit more in the shelf:** turn off **Show brush names** (Preferences > Interface) for an icon grid, or use **Narrow brush shelf** for a single column.
-- **Selection shapes** are in a dedicated picker on the brush shelf. Pick a shape before holding **Ctrl** or **Ctrl+Shift**.
+- **Dock a menu** by dragging its heading to the left or right side of the window. **Dock left** and **Dock right** also work by click or keyboard. Materials, Pieces, Mesh, Tools, Groups, Mask, and View can stay open beside the viewport. Move or undock them from their own sections.
+- **Selection shapes** are in a dedicated picker on the brush shelf. Pick a shape before holding **Ctrl** or **Ctrl+Shift**, or select **Paint Groups** to assign face groups with a shape.
 - **Change the look** in **Preferences > Appearance**: themes (including Sculptor and Midnight), a **Mix** that takes the colors, the controls (sliders and tiles) and the shadows each from any theme, accent and button colors, brush icon colors, UI tint hue and intensity, chrome brightness, the viewport background, interface scale, corners and slider thickness.
 
 ![Brushes in a strip along the bottom, with size and strength centered at the top of the viewport](docs/images/arrange-bottom.png)
@@ -109,7 +110,7 @@ OxyBrush remembers your window, layout, arrangement, brush order, theme, materia
 Testers are the most useful contribution right now, especially with **pen tablets**, **varied GPUs** and **3D printing workflows**.
 
 1. Follow the [testing guide](docs/TESTING_GUIDE.md) (about 20 minutes).
-2. Report problems with **Help > Report a bug…** in the app. It opens a GitHub issue form with your version, OS and GPU filled in. Attach the log from **Help > Open log folder**.
+2. Report Beta-specific problems in [OxyBrush-Beta issues](https://github.com/crisprintsstuff/OxyBrush-Beta/issues). Include **Help > Copy system info** and attach the log from **Help > Open log folder**. The in-app **Help > Report a bug…** opens a prefilled form in the shared OxyBrush tracker.
 3. See what's coming in [Coming next](docs/PLANNED_FEATURES.md) and tell us what you'd want first.
 4. Share impressions with **Help > Send feedback…**, or chat with other testers on [Discord](https://discord.gg/Vfm7Km7xvG): what felt good, what was frustrating, what you missed.
 
@@ -119,7 +120,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 
 - **21 sculpting brushes, plus 8 tools in the same shelf:**
   - **Shape:** Draw, Clay, Clay Strips, Smooth, Inflate, Flatten, Amplify (exaggerates existing bumps and recesses; Alt reduces that contrast), Scene Project (projects onto other visible pieces; Alt along the surface normal; large Stamp previews update in the background), Pinch, Crease (with a Pinch setting for how tight the groove is), Sharp Crease (a crisp V along the stroke, for hard folds and panel lines), Layer, Polish, Planar Trim, Noise.
-  - **Move:** Grab, Snake Hook, Topological Move, Curve Move, and the elastic brushes Kelvin Grab, Kelvin Twist (drag sideways), and Kelvin Scale (drag vertically). Kelvin Grab localizes short pulls and broadens the response as the drag grows. Alt constrains Kelvin Grab to the surface normal and reverses Kelvin Twist or Kelvin Scale.
+  - **Move:** Grab, Snake Hook, Topological Move, Curve Move, and the elastic brushes Kelvin Grab, Kelvin Twist (drag sideways), and Kelvin Scale (drag vertically). Kelvin Grab defaults to Adaptive and broadens the response on long pulls. In its brush settings, **Grab mode** also offers **Grab** (single scale), **Bi-Scale Grab**, and **Tri-Scale Grab**, in order of increasing locality. Alt constrains Kelvin Grab to the surface normal and reverses Kelvin Twist or Kelvin Scale.
   - **Tools:** Mask, Paint (vertex color), Paint Groups (face groups), Insert Primitives (sphere, quad sphere, UV sphere, cube, cylinder, cone, torus or plane that grows as you drag), Tube, and the cutting tools Plane Clip, Line Split and Cut Away (straight Line, multi-point Curve, rectangle, lasso, circle or ellipse cutters, with Alt to choose the other side), which follow symmetry. Plane Clip moves vertices to the drawn Curve or closed outline at their original view depth.
 
   Each sculpting brush has falloff curves, spacing, auto-smooth and pen-pressure options. **Shift** smooths, and holding it while dragging changes the smoothing strength on the fly. Smoothing follows the polygon edges on OBJ, modern FBX, and linked Blender meshes that retain their quads or n-gons.
@@ -128,7 +129,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 - **Deform window** (Tools > Deform…): whole-piece deformers that respect the mask: move, rotate, scale, bend, S-bend, skew, S-skew, three kinds of flatten, twist, taper, squeeze, perspective and sag; noise, inflate and spherize; and smooth, polish (plain, keeping detail, group edges or sharp edges) and relax. Drag a bar to see the result live and let go to apply it (on very large pieces the model catches up in the background while the bar follows the pointer, and a quick flick still applies); repeat it on this piece or on all others. Also Fit to standard size, Mirror and Symmetrize ([RFC 0016](docs/rfcs/0016-deform-window.md)).
 - **Surface Noise** (Tools > Surface Noise…): displace the whole piece along its normals with procedural noise — scale, strength, octaves, seed, and Smooth / Turbulent / Cellular patterns. Preview updates live; Apply bakes one undo step. Masked parts stay put unless Use mask is off ([RFC 0045](docs/rfcs/0045-surface-noise.md)).
 - **Scale cover** (Tools > Scale cover…, “Dino mode”): place overlapping scale plates on the active piece with surface instances — built-in teardrop, diamond, round, plate, ridge and spike, or any piece as the source; scatter, mask or face-group placement. Edit source and Make real as with Instances ([RFC 0046](docs/rfcs/0046-scale-cover.md)).
-- **Fur coat.** In **Materials > Fur**, grow short viewport strands on a piece, a masked region, or a face group. Adjust spacing, length, width, and seed, then **Comb** the coat by dragging on the surface. Roots and grooming follow sculpt edits and save with the piece. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+- **Fur coat.** In **Materials > Fur**, grow short viewport strands on **Visible faces**, a masked region, or a face group. Each region respects hidden faces. Adjust spacing, length, width, and seed, then **Comb** the coat by dragging on the surface. Roots and grooming follow sculpt edits and save with the piece. After remeshing, use **Rebind coat** to transfer the saved groom to nearby faces. Distant previews draw fewer strands and show full detail up close. Use **Print bake > Bake for print** to fuse thick tufts into a separate solid piece for STL or 3MF export. [RFC 0059](docs/rfcs/0059-surface-fur.md)
 - **OxyMorph (Beta)** (Tools > OxyMorph (Beta)): fork an editable B variant from the active piece A. Choose **Compare A / Mix / B** to sculpt either variant while the center mix updates. Orbit, pan and zoom in any pane to move all three views together. Paint **Keep A** or **Keep B** in the center to retain parts of either sculpt. **Erase** returns those areas to the mix slider. **Preview mix** also works in a single view, and **Create piece from mix** adds a result with one Undo step. Save with the panel open to resume an unfinished mix. The tool works on matching topology up to 200,000 triangles at the displayed level. [RFC 0056](docs/rfcs/0056-sculpt-variants.md)
 - **Curve Move:** draw a curve along an arm or a tail, then drag its points. The part bends and stretches to follow, like a simple rig; masks protect what shouldn't move, and symmetry moves both sides ([RFC 0005](docs/rfcs/0005-curve-move.md)).
 - **OxySpheres:** block out a figure or creature with a tree of spheres (Pieces > + Add > OxySpheres…), then make it one smooth mesh to sculpt ([RFC 0034](docs/rfcs/0034-oxyspheres.md)). Drag from a sphere to pull out a new one, Shift+drag to move one, Ctrl+drag to resize it, click a link to add a sphere on it, and Alt+click or Delete to remove one with the spheres below it. Mirror across X keeps both sides in step. **Resolution** and **Blend** set how fine the mesh is and how round the joins are. The spheres are a piece of their own: **Make mesh** (Enter) adds a new piece made from them and keeps them, so you can change them and make another mesh any time (it updates the last piece it generated, even after you save and reopen, while that piece is unchanged, and adds a new one after you edit it); Voxel skin makes thin limbs finer automatically. **Keep spheres** saves them without making a mesh. Click the spheres piece (or Pieces > Edit OxySpheres…) to open it again.
@@ -150,8 +151,8 @@ Testers are the most useful contribution right now, especially with **pen tablet
 - **Edge loop at mask border** (Mask and Mesh menus): adds support loops along the edge of the mask, on one or both sides, at a width you choose, in a face group of their own, so a hard edge stays crisp when you subdivide or smooth. **Group the masked area** (on by default) also gives the triangles inside the mask a face group, so that area can be isolated; the outside keeps its groups and hidden faces stay out. Mask a face group (Ctrl+M) to put the loop exactly around it.
 - **Dynamic detail:** turn it on in the Topology section and brushes add triangles where they need more detail and remove ones that became too small, so you can build a shape from a plain sphere without remeshing. Works best up to a few hundred thousand triangles ([RFC 0006](docs/rfcs/0006-dynamic-detail.md)). It is off on pieces with subdivision levels; **Keep this level only** turns the level you see into the piece's mesh so it works again.
 - **Voxel remesh:** rebuilds a piece with even triangles, on a sparse voxel grid that reaches 1024+ voxels across with little memory. Parts that overlap, or a surface sculpted through itself, come out as one solid, and holes are patched first. **Shell** makes a wall of a chosen thickness instead (outward, both sides or inward): a sheet gets a thickness, a closed model comes out hollow. An **Adaptivity** slider uses fewer triangles on flat areas, and quad output exports as quads in OBJ. Topology **Show remesh density** draws a preview grid of the current voxel / OxyRemesh cell size on the active piece before you rebuild ([RFC 0050](docs/rfcs/0050-remesh-density-preview.md)).
-- **OxyRemesh:** Mesh > OxyRemesh rebuilds the active piece as a lighter pure-quad mesh with edges that follow the surface (field-aligned remesh from Instant Meshes research, pure Rust). Carries paint, mask and face groups. Adaptivity / anisotropy, optional guide from the last freehand stroke, and optional poles toward the mask. Runs in the background; one undo. The fitted-chart path uses isolines when it passes coverage and topology checks. Closed inputs require closed output, with a voxel fallback if the field extraction cannot close. Manual Retopology (below) is still available when you want to draw quads by hand ([RFC 0044](docs/rfcs/0044-auto-retopology.md)).
-- **Project detail:** Mesh > Project detail (also Rebuild and the command palette) moves every vertex of the active piece onto the closest point of the other visible pieces, so a clean remesh or cage picks up a high-detail sculpt without changing its triangles. Mesh > Project onto… picks one source. Runs in the background; one undo ([RFC 0051](docs/rfcs/0051-detail-reproject.md), [#516](https://github.com/crisprintsstuff/OxyBrush/issues/516)).
+- **OxyRemesh:** Mesh > OxyRemesh rebuilds the active piece into a lighter field-aligned mesh (Instant Meshes research, pure Rust). The field path produces quads by default. OxyRemesh snaps to the original sculpt and carries its paint, mask and face groups. Adaptivity / anisotropy, optional guide from the last freehand stroke, and optional poles toward the mask. Runs in the background; one undo. The fitted-chart path uses isolines when it passes coverage and topology checks. Closed inputs require closed output, with a voxel fallback if the field extraction cannot close. Manual Retopology (below) is still available when you want to draw quads by hand ([RFC 0044](docs/rfcs/0044-auto-retopology.md)).
+- **Project detail:** Use Mesh > Project detail or the command palette to project the active piece onto the other visible pieces. Mesh > Project onto… picks one source. Mask areas to hold them in place. Enable Mesh > Transfer vertex color to pick up paint from the source surface. Projection keeps the triangles and removes subdivision levels when it changes the piece. Undo restores the original in one step. [RFC 0051](docs/rfcs/0051-detail-reproject.md)
 - **Recipe Box:** View > Recipe Box opens a movable window of reusable sculpted details (close with ×; remembered). Drag a recipe onto a model; click a slot to rename it, assign a category, choose a variation, or change its order.
 - **Surface instances** (the right panel's **Instances** section): copy a piece onto faces, points, a face group, or the masked surface, or scatter copies with a minimum spacing. Copies follow the surface as you sculpt. **Edit source** changes all of them at once; choose which way they face, their size, lift and random variation; **Make real** turns them into ordinary mesh ([RFC 0022](docs/rfcs/0022-surface-instances.md)).
 - **Booleans** (the Pieces panel's Boolean row, or Mesh > Boolean): subtract another piece from the active one, add it, or keep only the overlap, on voxel volumes, robust to self-intersecting or non-manifold input. **Seam blend** rounds the seam over a few voxels so it comes out smooth, and the rest of the piece keeps its shape.
@@ -180,7 +181,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 - **Grid:** the viewport grid faces the camera in snapped front, side, and top orthographic views.
 - **X-ray:** click the X-ray button on the viewport toolbar or open **View > X-ray**. Right-click the toolbar button to change mesh opacity or fade only the active piece, inactive pieces, or all visible pieces. The scope defaults to inactive pieces and is remembered across launches. Sculpting, selection and retopology still pick the same mesh surfaces.
 - **Reference images:** open **View > References** to import a PNG or JPEG. Choose Front, Back, Right, Left, Top, or Bottom, preview the position, width, opacity, quarter-turns, and flips as you adjust them, then click Apply. Use the matching view button to line up the image. Enable X-ray to see an image through the sculpt, or choose Draw over mesh. Use **Align to landmarks** to match two image points to two sculpt points. Review the fit and repick any landmark before choosing **Use fit**. The project embeds the images and their placements.
-- **Selection shapes:** click the shape tile beside the current brush, alpha, and material to pick Rectangle, Lasso, Circle, Ellipse, or Curve. Hold Ctrl to mask or Ctrl+Shift to change visibility. With Plane Clip, Line Split, or Cut Away selected, the tile shows the cutter shape and offers a straight Line option. **L** cycles shapes. Shaped Line Split strokes turn on face group colors so you can see the new group. **G** toggles those colors.
+- **Selection shapes:** click the shape tile beside the current brush, alpha, and material to pick Rectangle, Lasso, Circle, Ellipse, or Curve. Hold Ctrl to mask or Ctrl+Shift to change visibility. With Plane Clip, Line Split, or Cut Away selected, the tile shows the cutter shape and offers a straight Line option. With **Paint Groups**, pick Freehand or draw a shape to assign its faces to one group. **L** cycles the active tool’s shapes. Line Split adds edges along the outline and turns on face group colors so you can see the new group. The cut is one Undo step. **G** toggles group colors.
 - **Lights and shadows:** switch the viewport to up to four lights (sun, point, spot or **area**) with soft shadows, in **View > Shading > Light the viewport** and **Lights…** ([RFC 0008](docs/rfcs/0008-viewport-lights.md)). An **area** light has a size: its shadows are sharp where things touch and softer further away. With viewport lights on, **Materials > Lit surface** lets you choose **Matcap** or a scene-wide **Custom** color and adjust roughness and specular. Picking a matcap switches the lit surface to Matcap. In the **Lights** window, **Softness** makes each light fade gently where the surface turns away ([RFC 0024](docs/rfcs/0024-area-lights-and-lit-matcap.md)).
 - **Wireframe and floor grid:** a wireframe overlay (Shift+W) in a color of your choice, and a floor grid that follows the model's size and position.
 - **Inactive pieces** (View > Inactive pieces): greyed out, darkened, tinted with a color you choose, or shown in their true materials.
@@ -236,7 +237,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 | Ctrl+drag on empty space | Mask a rectangle or lasso, mirrored when symmetry is on (Ctrl+Alt: unmask; a box around nothing clears the mask; Ctrl+click: invert the mask) |
 | Ctrl+Shift+drag | Show only the selection (Ctrl+Shift+Alt: hide it; a box around none of the model inverts visibility) |
 | Space (hold, while drawing a box or lasso) | Move the box or lasso |
-| `L` | Selection shape for masking and visibility: rectangle, lasso, circle (drag from the centre), ellipse (corner to corner) or curve (drag and release, or click points and press Enter; tap Alt while drawing for a curve point, twice for a corner; it takes the side on your right, Alt held the other) |
+| `L` | Cycle the active tool’s selection shape: freehand (Paint Groups), rectangle, lasso, circle (drag from the centre), ellipse (corner to corner) or curve (drag and release, or click points and press Enter; tap Alt while drawing for a curve point, twice for a corner; it takes the side on your right, Alt held the other) |
 | Ctrl+click on the model | Blur the mask (Ctrl+Alt+click: sharpen it); dragging paints the mask as before |
 | Ctrl+M | Mask the face group under the cursor |
 | Ctrl+Shift+W | Group from mask: the masked faces become a new face group (with nothing masked, the visible faces do) |
@@ -278,7 +279,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 0 | Foundations: workspace, CI, renderer, mesh core | ✅ |
 | 1 | Sculpt core: brushes, symmetry, undo, pressure | ✅ (tablet pressure still being verified) |
 | 2 | Pieces, voxel remesh, decimation, face groups, `.oxb` projects, autosave | ✅ first pass |
-| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v4.2.0 |
+| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v5.0.0-beta.1 |
 | 3 | **Sculpting depth and iPad:** stabilizer & stroke types ✅, masking/selection ✅, alphas ✅, more brushes & Kelvinlets ✅, subdivision levels ✅, rebuild lower level ✅, touch layout ✅, performance first pass ✅ · 10M-triangle performance, iPad app with Apple Pencil ⏳ | 🚧 |
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |

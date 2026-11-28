@@ -35,6 +35,10 @@ cargo fmt --all
 cargo run -- --demo --screenshot out.png
 ```
 
+## Stable changes in Beta
+
+Roll every merged change in [OxyBrush Stable](https://github.com/crisprintsstuff/OxyBrush) into this repository. Use a Beta pull request to merge Stable history, resolve conflicts for the Beta workspace, and verify both layouts. Retain the merge history when merging the PR so the next sync starts from the last integrated Stable commit. Keep Beta’s version, downloads, and updater defaults when both branches update release metadata.
+
 ## Sign-off (DCO)
 
 Every commit must be signed off, which certifies the [Developer Certificate of Origin](https://developercertificate.org/):

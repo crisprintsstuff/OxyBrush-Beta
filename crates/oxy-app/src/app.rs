@@ -1043,6 +1043,8 @@ impl App {
         // divisions are visible while adjusting (#568). Other previews follow
         // the global wireframe toggle. Compute before borrowing the mesh.
         let force_preview_wire = ed.preview_forces_wireframe();
+        let poly_preview_version = ed.poly_overlay_preview_version();
+        let mut poly_preview_draw = None;
         if let Some([a, _]) = compare
             && let Some(preview) = ed.oxymorph_preview_mesh_mut()
         {
@@ -1061,8 +1063,11 @@ impl App {
         }
         if let Some(preview) = ed.preview_mesh_mut() {
             let preview_id = if single_mix { MIX_ID } else { PREVIEW_ID };
-            let preview_wire =
-                (all_wires || force_preview_wire) && preview.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
+            if Some(preview.topology_version()) == poly_preview_version {
+                poly_preview_draw = Some(preview_id);
+            }
+            let preview_wire = ((all_wires && poly_preview_draw.is_none()) || force_preview_wire)
+                && preview.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
             g.viewport.sync(&g.device, &g.queue, preview_id, preview, hard_edge_angle, preview_wire);
             // A piece shown in place (a curve stroke) keeps its material.
             let material = curve_piece.map_or(0, slot_of);
@@ -1086,6 +1091,8 @@ impl App {
                 items.push(item);
             }
         }
+
+        ed.sync_poly_overlay(&mut g.viewport, &g.device, poly_preview_draw);
 
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -1152,6 +1159,11 @@ impl App {
             } else {
                 (pane_cams[i], items.as_slice())
             };
+            if compare.is_none() {
+                for (key, limit) in self.fur_preview.draw_limits(i, camera, rect[3]) {
+                    g.viewport.set_instance_draw_limit(key, limit);
+                }
+            }
             view_settings.floor =
                 compare_floor.unwrap_or_else(|| (ed.floor_grid && shot.is_none()).then(|| ed.floor(camera)).flatten());
             if shot.is_some() {

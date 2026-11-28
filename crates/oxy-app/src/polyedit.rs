@@ -34,17 +34,19 @@ pub enum FaceAction {
     Move,
     Bridge,
     Equalize,
+    PaintGroup,
     Delete,
 }
 
 impl FaceAction {
-    pub const ALL: [FaceAction; 7] = [
+    pub const ALL: [FaceAction; 8] = [
         FaceAction::Extrude,
         FaceAction::Inset,
         FaceAction::Bevel,
         FaceAction::Move,
         FaceAction::Bridge,
         FaceAction::Equalize,
+        FaceAction::PaintGroup,
         FaceAction::Delete,
     ];
 
@@ -56,6 +58,7 @@ impl FaceAction {
             FaceAction::Move => "Move",
             FaceAction::Bridge => "Bridge",
             FaceAction::Equalize => "Equalize",
+            FaceAction::PaintGroup => "Paint Groups",
             FaceAction::Delete => "Delete",
         }
     }
@@ -77,6 +80,9 @@ impl FaceAction {
             }
             FaceAction::Equalize => {
                 "Click to even out the spacing of the faces' points, keeping them on the surface. Click again for more."
+            }
+            FaceAction::PaintGroup => {
+                "Click or drag over polygons to make a group. Hold Alt when starting on a face to grow its group. Start on a picked face to include the whole pick."
             }
             FaceAction::Delete => "Click to delete the faces, leaving a hole.",
         }
@@ -355,7 +361,10 @@ pub struct PolyEdit {
     pub loop_pair: bool,
     /// The mesh's face version the polygons last took face groups from.
     pub groups_seen: u64,
+    /// Polygon owner of every packed triangle, cached by mesh topology.
+    group_faces: Option<(u64, Vec<Option<usize>>)>,
     smooth: Option<(Cage, Mesh)>,
+    smooth_edges: Vec<oxy_render::ModelingEdge>,
     /// Levels the preview shows (fewer than asked on big cages).
     pub smooth_shown: u32,
     /// Levels for Subdivide (smooth) and Smooth and sculpt.
@@ -483,6 +492,15 @@ pub struct PolyDrag {
     click_keeps: bool,
     before_mesh: Mesh,
     before_cage: Option<Cage>,
+}
+
+/// Polygons visited in one Paint Groups gesture. Colours are applied on release.
+pub struct PolyGroupStroke {
+    piece: u64,
+    topology: u64,
+    group: u32,
+    last: Vec2,
+    pub(crate) faces: HashSet<usize>,
 }
 
 /// Screen distance (logical points) within which the pointer picks a
@@ -616,6 +634,7 @@ impl Editor {
             bevel_profile: 0.5,
             smooth_preview: 0,
             smooth: None,
+            smooth_edges: Vec::new(),
             smooth_shown: 0,
             subdivide_levels: 1,
             soft: false,
@@ -630,6 +649,7 @@ impl Editor {
             pick_redo: Vec::new(),
             loop_pair: false,
             groups_seen: 0,
+            group_faces: None,
             last_pick: None,
             pivot: None,
             normal_axes: false,
@@ -670,7 +690,7 @@ impl Editor {
 
     /// Close the tool.
     pub fn finish_poly_edit(&mut self) {
-        if matches!(self.drag, Drag::PolyEdit(_)) {
+        if matches!(self.drag, Drag::PolyEdit(_) | Drag::PolyGroupPaint(_)) {
             self.poly_pointer_up();
         }
         if self.poly_edit.take().is_some() {
@@ -715,6 +735,9 @@ impl Editor {
                 // Another tool changed its faces (remesh, a boolean): start
                 // again from the mesh as it is now.
                 p.cage = Some(cage_from_mesh(&p.mesh));
+                if let Some(pe) = doc.poly_edit.as_mut() {
+                    pe.group_faces = None;
+                }
             } else {
                 self.poly_edit = None;
                 self.status = "Poly Edit closed: the piece is no longer low-polygon".into();
@@ -1256,7 +1279,13 @@ impl Editor {
         let Some(pe) = self.poly_edit.as_ref() else { return Preview::default() };
         match self.poly_element_at(p) {
             Some(Element::Face(f, e)) => {
-                Preview { faces: self.poly_faces(f, e), deletes: pe.action == FaceAction::Delete, ..Default::default() }
+                let faces = if pe.action == FaceAction::PaintGroup {
+                    let picked = self.poly_selection();
+                    if picked.contains(&f) { picked.to_vec() } else { vec![f] }
+                } else {
+                    self.poly_faces(f, e)
+                };
+                Preview { faces, deletes: pe.action == FaceAction::Delete, ..Default::default() }
             }
             Some(Element::Edge(a, b, _)) => {
                 let edges = self.poly_edges(a, b);
@@ -1514,9 +1543,106 @@ impl Editor {
         }
     }
 
+    fn start_poly_group_paint(&mut self, p: Vec2) {
+        let Some(i) = self.poly_piece_index() else { return };
+        let piece = &self.scene.pieces[i];
+        let id = piece.id;
+        if self.job_blocks_piece(id) {
+            self.status = "Wait for the running operation before painting groups".into();
+            return;
+        }
+        let topology = piece.mesh.topology_version();
+        if self.poly_edit.as_ref().and_then(|pe| pe.group_faces.as_ref()).is_none_or(|(seen, _)| *seen != topology) {
+            let Some(cage) = &piece.cage else { return };
+            let mut owners = vec![None; piece.mesh.triangle_count()];
+            for face in 0..cage.faces.len() {
+                for t in cage.mesh_face_triangles(&piece.mesh, face) {
+                    owners[t as usize] = Some(face);
+                }
+            }
+            self.poly_edit.as_mut().expect("editing this piece").group_faces = Some((topology, owners));
+        }
+        let Some(face) = self.poly_group_face_at(p) else { return };
+        let piece = &self.scene.pieces[i];
+        let group = if self.modifiers.alt {
+            piece.cage.as_ref().expect("hit a cage face").faces[face].group
+        } else {
+            crate::group_paint::new_group(piece.mesh.groups())
+        };
+        let picked = self.poly_selection();
+        let faces = if picked.contains(&face) { picked.iter().copied().collect() } else { HashSet::from([face]) };
+        self.drag = Drag::PolyGroupPaint(PolyGroupStroke { piece: id, topology, group, last: p, faces });
+    }
+
+    fn poly_group_face_at(&self, p: Vec2) -> Option<usize> {
+        let piece = &self.scene.pieces[self.poly_piece_index()?];
+        if !piece.visible {
+            return None;
+        }
+        let (topology, owners) = self.poly_edit.as_ref()?.group_faces.as_ref()?;
+        if piece.mesh.topology_version() != *topology {
+            return None;
+        }
+        let (o, d) = self.camera.ray(self.canvas_local(p), self.canvas_size());
+        let hit = piece.mesh.raycast(o, d)?;
+        let face = owners.get(hit.triangle as usize).copied().flatten()?;
+        let tris = piece.cage.as_ref()?.mesh_face_triangles(&piece.mesh, face);
+        (!tris.is_empty() && tris.iter().all(|&t| !piece.mesh.hidden()[t as usize])).then_some(face)
+    }
+
+    fn finish_poly_group_paint(&mut self, stroke: PolyGroupStroke) {
+        let Some(i) = self.poly_piece_index() else { return };
+        let piece = &self.scene.pieces[i];
+        if piece.id != stroke.piece
+            || piece.mesh.topology_version() != stroke.topology
+            || self.job_blocks_piece(piece.id)
+        {
+            return;
+        }
+        let Some(cage) = &piece.cage else { return };
+        let mut faces: Vec<usize> = stroke.faces.into_iter().collect();
+        if let Some((x, tol)) = self.poly_mirror() {
+            faces = polyedit::with_mirror(cage, &faces, x, tol);
+        }
+        let before = piece.mesh.groups().to_vec();
+        let mut groups = before.clone();
+        faces.retain(|&face| {
+            let tris = cage.mesh_face_triangles(&piece.mesh, face);
+            if tris.is_empty() || tris.iter().any(|&t| piece.mesh.hidden()[t as usize]) {
+                return false;
+            }
+            if tris.iter().all(|&t| groups[t as usize] == stroke.group) {
+                return false;
+            }
+            for t in tris {
+                groups[t as usize] = stroke.group;
+            }
+            true
+        });
+        if faces.is_empty() {
+            return;
+        }
+        let piece = &mut self.scene.pieces[i];
+        let hidden = piece.mesh.hidden().to_vec();
+        piece.mesh.set_groups(groups);
+        let cage = piece.cage.as_mut().expect("checked cage");
+        for &face in &faces {
+            cage.faces[face].group = stroke.group;
+        }
+        let face_version = piece.mesh.face_version();
+        self.poly_edit.as_mut().expect("editing this piece").groups_seen = face_version;
+        self.history.record_faces("Poly Edit: paint groups", stroke.piece, before, hidden);
+        self.view.show_groups = true;
+        self.status = format!("Painted {} polygon(s) into group {}", faces.len(), stroke.group);
+    }
+
     fn poly_face_down(&mut self, p: Vec2, face: usize, edge: [u32; 2]) {
         let Some(pe) = self.poly_edit.as_ref() else { return };
         let (action, each) = (pe.action, pe.each);
+        if action == FaceAction::PaintGroup {
+            self.start_poly_group_paint(p);
+            return;
+        }
         let faces = self.poly_faces(face, edge);
         let Some((i, before_mesh, before_cage)) = self.poly_before() else { return };
         let Some(mut cage) = before_cage.clone() else { return };
@@ -1943,6 +2069,12 @@ impl Editor {
         }
         self.poly_sync();
         let kind = match self.poly_element_at(p) {
+            Some(Element::Face(..))
+                if self.poly_edit.as_ref().is_some_and(|pe| pe.action == FaceAction::PaintGroup) =>
+            {
+                self.status = "Paint Groups: click or drag over faces".into();
+                return;
+            }
             Some(Element::Face(..)) => 0,
             Some(Element::Edge(..)) => 1,
             Some(Element::Point(..)) => 2,
@@ -1979,6 +2111,19 @@ impl Editor {
 
     /// Pointer moved: move the dragged points. True if handled.
     pub(crate) fn poly_pointer_moved(&mut self, pos: Vec2) -> bool {
+        if let Drag::PolyGroupPaint(stroke) = &self.drag {
+            let start = stroke.last;
+            // Sample between events so a quick drag still paints intervening polygons.
+            let step = 3.0 * self.pixels_per_point.max(0.5);
+            let n = (start.distance(pos) / step).ceil().clamp(1.0, 64.0) as usize;
+            let hits: Vec<_> =
+                (1..=n).filter_map(|i| self.poly_group_face_at(start.lerp(pos, i as f32 / n as f32))).collect();
+            if let Drag::PolyGroupPaint(stroke) = &mut self.drag {
+                stroke.faces.extend(hits);
+                stroke.last = pos;
+            }
+            return true;
+        }
         if let Drag::PolyPaintPick { adding } = self.drag {
             if let Some(el) = self.poly_element_at(pos) {
                 self.poly_paint_pick(el, adding);
@@ -2052,6 +2197,11 @@ impl Editor {
     /// Let go: keep what the drag did as one undo step. A press without a
     /// drag changes nothing (except an inserted loop, which stays).
     pub(crate) fn poly_pointer_up(&mut self) -> bool {
+        if matches!(self.drag, Drag::PolyGroupPaint(_)) {
+            let Drag::PolyGroupPaint(stroke) = std::mem::replace(&mut self.drag, Drag::None) else { unreachable!() };
+            self.finish_poly_group_paint(stroke);
+            return true;
+        }
         if matches!(self.drag, Drag::PolyPaintPick { .. }) {
             self.drag = Drag::None;
             return true;
@@ -2121,6 +2271,7 @@ impl Editor {
         self.poly_remember_pick_before_edit();
         let piece = &mut self.scene.pieces[i];
         piece.mesh.tighten_bounds();
+        piece.preserve_fur_source(&d.before_mesh);
         let id = piece.id;
         self.history.record_cage(format!("Poly Edit: {}", d.what), id, d.before_mesh, d.before_cage);
         self.status = if d.free.is_some() { d.what } else { format!("{} by {:+.3}", d.what, d.amount) };
@@ -2142,6 +2293,11 @@ impl Editor {
 
     /// Escape during a drag: put everything back.
     pub(crate) fn poly_cancel_drag(&mut self) {
+        if matches!(self.drag, Drag::PolyGroupPaint(_)) {
+            self.drag = Drag::None;
+            self.status = "Poly Edit: group paint cancelled".into();
+            return;
+        }
         if matches!(self.drag, Drag::PolyAreaSelect { .. }) {
             self.drag = Drag::None;
             self.status = "Poly Edit: area select cancelled".into();
@@ -2695,6 +2851,7 @@ impl Editor {
         self.poly_remember_pick_before_edit();
         let piece = &mut self.scene.pieces[i];
         piece.mesh = mesh;
+        piece.preserve_fur_source(&before_mesh);
         piece.cage = Some(cage);
         let id = piece.id;
         self.history.record_cage(label, id, before_mesh, before_cage);
@@ -2753,6 +2910,7 @@ impl Editor {
         let Some(cage) = cage.filter(|_| levels > 0) else {
             if let Some(pe) = self.poly_edit.as_mut() {
                 pe.smooth = None;
+                pe.smooth_edges.clear();
             }
             return;
         };
@@ -2764,9 +2922,18 @@ impl Editor {
             return;
         }
         let snapshot = cage.clone();
-        let mesh = oxy_mesh::catmull_clark::subdivide_levels(&snapshot, levels).build_mesh();
+        let (mut preview, edges) = oxy_mesh::catmull_clark::preview_edges(&snapshot, levels);
+        let lines = edges
+            .into_iter()
+            .map(|(vertices, crease)| oxy_render::ModelingEdge {
+                ends: vertices.map(|v| preview.positions[v as usize]),
+                crease,
+            })
+            .collect();
+        let mesh = preview.build_mesh();
         if let (Some(pe), Some(mesh)) = (self.poly_edit.as_mut(), mesh) {
             pe.smooth = Some((snapshot, mesh));
+            pe.smooth_edges = lines;
             pe.smooth_shown = levels;
         }
     }
@@ -2879,6 +3046,53 @@ impl Editor {
         self.dyn_smooth.as_ref().map(|(id, _, _)| *id)
     }
 
+    pub(crate) fn poly_overlay_preview_version(&self) -> Option<u64> {
+        let (_, mesh) = self.poly_edit.as_ref()?.smooth.as_ref()?;
+        Some(mesh.topology_version())
+    }
+
+    pub(crate) fn sync_poly_overlay(
+        &self,
+        viewport: &mut oxy_render::ViewportRenderer,
+        device: &wgpu::Device,
+        preview_draw: Option<u64>,
+    ) {
+        let Some(pe) = &self.poly_edit else {
+            viewport.sync_modeling_edges(device, None, Vec::new);
+            return;
+        };
+        if let (Some(id), Some((_, mesh))) = (preview_draw, &pe.smooth) {
+            let key = (id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]);
+            viewport.sync_modeling_edges(device, Some(key), || pe.smooth_edges.clone());
+            return;
+        }
+        let Some(piece) = self.scene.get(pe.piece).filter(|piece| piece.visible) else {
+            viewport.sync_modeling_edges(device, None, Vec::new);
+            return;
+        };
+        let Some(cage) = piece.cage.as_ref().filter(|cage| !cage.creases.is_empty() && cage.is_linked_to(&piece.mesh))
+        else {
+            viewport.sync_modeling_edges(device, None, Vec::new);
+            return;
+        };
+        let mesh = &piece.mesh;
+        let key = (piece.id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]);
+        viewport.sync_modeling_edges(device, Some(key), || {
+            cage.live_creases()
+                .into_iter()
+                .filter(|&([a, b], _)| {
+                    mesh.vertex_triangles(a)
+                        .iter()
+                        .any(|&t| !mesh.hidden()[t as usize] && mesh.triangles[t as usize].contains(&b))
+                })
+                .map(|(vertices, crease)| oxy_render::ModelingEdge {
+                    ends: vertices.map(|v| mesh.positions[v as usize]),
+                    crease,
+                })
+                .collect()
+        });
+    }
+
     pub fn poly_smooth_mesh_mut(&mut self) -> Option<&mut Mesh> {
         if self.poly_edit.as_ref().is_some_and(|pe| pe.smooth.is_some()) {
             return self.poly_edit.as_mut()?.smooth.as_mut().map(|(_, m)| m);
@@ -2939,6 +3153,7 @@ impl Editor {
         };
         let p = &mut self.scene.pieces[i];
         p.mesh = mesh;
+        p.preserve_fur_source(&before_mesh);
         p.cage = Some(smooth);
         p.multires = None;
         self.history.record_cage("Subdivide (smooth)", id, before_mesh, before_cage);

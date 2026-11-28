@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.1] - 2026-11-28
+
+Includes all [OxyBrush Stable 4.2.2](docs/releases/v4.2.2.md) changes and Beta workspaces, add-on tabs, and Presentation.
+
 ### Added
 
 - **Updater channels.** Choose Beta or Stable in Preferences → Updates. This edition defaults to the OxyBrush-Beta releases feed. [RFC 0002](docs/rfcs/0002-updates.md)
@@ -14,6 +18,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Fur coat.** Grow a short preview coat on a piece, a masked region, or a face group. Roots follow sculpt edits and save with the project. Comb strokes lean the strands as you drag. Growing, resizing, grooming, and removing a coat support Undo. [RFC 0059](docs/rfcs/0059-surface-fur.md)
 - **Materials panel.** Open the inspector’s Matcaps, Glass, and Fur tabs from **View > Materials panel…** or from the shelf material picker.
 
+- **Dockable menus.** Drag the Materials, Pieces, Mesh, Tools, Groups, Mask, or View heading to either sidebar. Docked menus also work alongside the Workspaces layout. [RFC 0061](docs/rfcs/0061-dockable-menus.md)
 - **Screenshot export.** Save the current viewport or the full OxyBrush window as PNG, JPEG, or WebP from **File > Export screenshot…**. [RFC 0060](docs/rfcs/0060-screenshot-export.md)
 
 ### Changed
@@ -22,6 +27,54 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Beta project navigation.** Compact project tabs keep long filenames in tooltips and scroll the selected project into view. Find command opens the palette beside the search button.
 - **Beta inspector tabs.** Side docks group Pieces, Layers, and Instances and group Brush, Stroke, Alpha, and Symmetry. Tabs can move independently and each workspace remembers its selection.
 - **Desktop workspace redesign (Beta).** Underlined workflow tabs, a compact tool strip with brush favorites and selection shapes, a dedicated brush shelf toggle, and a narrow viewport toolbar. Retopology, Materials, and Presentation get their own tool shortcuts. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
+- The brush shelf has a dedicated Selection picker for masking, visibility, and cutter shapes. The shelf stays in place when you hold Ctrl or Ctrl+Shift.
+
+### Fixed
+
+- Line Split inserts real edges and reveals the new face group after a successful rectangle, lasso, circle, ellipse, or Curve stroke. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654)
+- The shelf material picker stays open when switching between Clear Glass and Frosted Glass. **Glass settings…** opens the controls in the right inspector for live adjustments with the viewport clear of menus.
+- **View > Material** stays open when choosing matcaps. On macOS, **View > Materials panel…** opens the docked inspector for repeated comparisons.
+
+## [4.2.2] - 2026-11-28
+
+### Added
+
+- **Updater channels.** Choose Stable or Beta in Preferences → Updates. Beta checks the OxyBrush-Beta releases feed and reports when the feed is empty. [RFC 0002](docs/rfcs/0002-updates.md)
+- **Kelvin Grab modes.** Choose Grab, Bi-Scale Grab, or Tri-Scale Grab for progressively tighter pulls. Adaptive keeps the existing response and remains the default. Brush presets and editable strokes store the selected mode. [RFC 0043](docs/rfcs/0043-kelvin-brush-response.md)
+- **Project detail** and **Project onto…** respect the destination mask and can transfer vertex color from the sampled surface. Enable **Mesh > Transfer vertex color** to carry paint. [RFC 0051](docs/rfcs/0051-detail-reproject.md)
+- **Paint Groups in Poly Edit.** Click or brush across whole polygons to create a face group. Alt extends the starting group. Mirror and Undo work with the face action. [#634](https://github.com/crisprintsstuff/OxyBrush/issues/634)
+- **Paint Groups selection shapes.** Choose Rectangle, Lasso, Circle, Ellipse, or Curve in the brush shelf to group faces. Freehand is the default. [#666](https://github.com/crisprintsstuff/OxyBrush/issues/666)
+- **Bake for print** fuses thick groomed tufts into a separate solid piece you can export as STL or 3MF. Undo restores the editable groomed source. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+- **Rebind coat** transfers a paused fur coat and its groom after remeshing. The saved project keeps the transfer source so you can rebind after reopening. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+
+### Changed
+
+- The Lasso icon shows a curved loop and tail in the shape picker. [#667](https://github.com/crisprintsstuff/OxyBrush/issues/667)
+- Fur previews draw fewer strands at a distance and restore full density when you zoom in. The project keeps the full groom. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+
+### Fixed
+
+- Poly Edit hides occluded crease lines. Smooth Preview traces the original polygon edges on the subdivided surface. [#633](https://github.com/crisprintsstuff/OxyBrush/issues/633)
+- OxyRemesh rejects field results that close around only part of a connected sculpt. Low face targets can use a reduced voxel fallback that preserves the full shape, paint, and mask.
+- Line Split inserts edges along Rectangle, Lasso, Circle, Ellipse, and Curve cuts. [#660](https://github.com/crisprintsstuff/OxyBrush/issues/660)
+- The Fur panel labels the default growth region **Visible faces** to match how it respects face visibility.
+- OxyRemesh snaps the final mesh and transfers paint, masks, and face groups directly from the original sculpt. When a denser resample yields no usable field mesh, it retries against the original. A closed, connected sculpt can use a voxel fallback sized from the face target if the field solve still fails. Explicit quads survive saving and reopening the project.
+
+### Documentation
+
+- [RFC 0065](docs/rfcs/0065-cloth-sculpting.md) proposes a Cloth filter and brush.
+
+## [4.2.1] - 2026-11-28
+
+### Added
+
+- **Dockable menus.** Drag the Materials, Pieces, Mesh, Tools, Groups, Mask, or View header to either sidebar, or use **Dock left** and **Dock right**. Use **Undock** to remove it. Placements are remembered. [RFC 0061](docs/rfcs/0061-dockable-menus.md)
+- **Fur coat.** Grow a short preview coat on a single-level piece, a masked region, or a face group. Roots follow sculpt edits and save with the project. Comb strokes lean the strands as you drag. Growing, resizing, grooming, and removing a coat support Undo. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+- **Materials panel.** Open the inspector’s Matcaps, Glass, and Fur tabs from **View > Materials panel…** or from the shelf material picker.
+- **Screenshot export.** Save the current viewport or the full OxyBrush window as PNG, JPEG, or WebP from **File > Export screenshot…**. [RFC 0060](docs/rfcs/0060-screenshot-export.md)
+
+### Changed
+
 - The brush shelf has a dedicated Selection picker for masking, visibility, and cutter shapes. The shelf stays in place when you hold Ctrl or Ctrl+Shift.
 
 ### Fixed
@@ -1372,7 +1425,10 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...HEAD
+[5.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v4.2.0...v5.0.0-beta.1
+[4.2.2]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.1...v4.2.2
+[4.2.1]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.4...v4.2.0
 [4.1.4]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.3...v4.1.4
 [4.1.3]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.2...v4.1.3

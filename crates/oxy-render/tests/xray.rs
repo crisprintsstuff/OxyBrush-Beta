@@ -1,5 +1,7 @@
 use glam::{Mat4, Vec3};
-use oxy_render::{Camera, DrawItem, ReferencePlane, RenderTarget, ViewSettings, ViewportRenderer, XrayScope};
+use oxy_render::{
+    Camera, DrawItem, ModelingEdge, ReferencePlane, RenderTarget, ViewSettings, ViewportRenderer, XrayScope,
+};
 
 #[test]
 #[ignore = "requires a wgpu adapter"]
@@ -29,6 +31,7 @@ fn xray_and_glass_respect_opaque_depth() {
     let view = texture.create_view(&Default::default());
     let target = RenderTarget { view: &view, size: (SIDE, SIDE), viewport: [4.0, 4.0, 56.0, 56.0], clear: true };
     let next_view = std::cell::Cell::new(None);
+    let modeling_depth = std::cell::Cell::<Option<f32>>::new(None);
     let mut viewport = ViewportRenderer::new(&device, &queue, format);
     let mut front = oxy_mesh::primitives::icosphere(3, 0.85);
     let mut back = front.to_data();
@@ -70,6 +73,13 @@ fn xray_and_glass_respect_opaque_depth() {
     let settings = ViewSettings { ambient_occlusion: 0.0, cavity: 0.0, ..Default::default() };
     let mut render = |settings: &ViewSettings, items: &[DrawItem], plane: Option<ReferencePlane>| -> Vec<u8> {
         viewport.set_reference_planes(&device, &queue, plane.into_iter());
+        let depth = modeling_depth.get();
+        viewport.sync_modeling_edges(&device, depth.map(|z| (item.id, [u64::from(z.to_bits()), 0, 0])), || {
+            depth
+                .map(|z| ModelingEdge { ends: [Vec3::new(-0.3, 0.0, z), Vec3::new(0.3, 0.0, z)], crease: 1.0 })
+                .into_iter()
+                .collect()
+        });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: u64::from(SIDE * SIDE * 4),
@@ -101,6 +111,13 @@ fn xray_and_glass_respect_opaque_depth() {
     }
     let bg = render(&settings, &[], None);
     let solid = render(&settings, &[item], None);
+    modeling_depth.set(Some(-0.8));
+    assert_eq!(render(&settings, &[item], None), solid, "a back-side crease is occluded");
+    modeling_depth.set(Some(0.85));
+    assert_ne!(render(&settings, &[item], None), solid, "a front-side crease stays visible");
+    let hidden = ViewSettings { xray: true, xray_opacity: 0.0, xray_scope: XrayScope::AllVisible, ..settings };
+    assert_eq!(render(&hidden, &[item], None), bg, "a fully transparent piece has no floating crease");
+    modeling_depth.set(None);
     let mut xray = ViewSettings { xray: true, xray_scope: XrayScope::AllVisible, ..settings };
     let ghost = render(&xray, &[item], None);
     let center = |frame: &[u8]| sample(frame, SIDE / 2, SIDE / 2).to_vec();

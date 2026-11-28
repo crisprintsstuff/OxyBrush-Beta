@@ -326,6 +326,25 @@ impl Piece {
         }
     }
 
+    /// Swap in new topology and save the bound coat's root frames before
+    /// its face indices stop applying. Later replacements keep that source.
+    pub fn replace_mesh(&mut self, mesh: Mesh) -> Mesh {
+        let previous = std::mem::replace(&mut self.mesh, mesh);
+        self.preserve_fur_source(&previous);
+        previous
+    }
+
+    /// Retain the coat's source when an interactive topology edit commits.
+    pub fn preserve_fur_source(&mut self, previous: &Mesh) {
+        if let Some(coat) = &mut self.fur
+            && self.mesh.topology_version() != previous.topology_version()
+            && coat.fits(previous)
+            && !coat.fits(&self.mesh)
+        {
+            Arc::make_mut(coat).remember_surface(previous);
+        }
+    }
+
     /// The vertex origin map, if it still describes the mesh (topology
     /// unchanged since load, and no subdivision levels).
     pub fn current_origin(&self) -> Option<&[u32]> {

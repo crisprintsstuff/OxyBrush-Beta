@@ -43,7 +43,7 @@ const LIFT: f32 = 0.006;
 // sight, so it lands on the same pixel. A fixed nudge in depth-buffer units
 // (as before) grows with the square of the distance: at the back of a model
 // it put hidden edges in front of faces seen at a glancing angle (#417).
-fn toward_camera(p: vec3<f32>) -> vec3<f32> {
+fn toward_camera(p: vec3<f32>, lift: f32) -> vec3<f32> {
     // The camera position and forward direction from the view matrix.
     let r0 = u.view[0].xyz;
     let r1 = u.view[1].xyz;
@@ -57,15 +57,15 @@ fn toward_camera(p: vec3<f32>) -> vec3<f32> {
     // Orthographic: every line of sight is `forward`. Perspective: through the eye.
     let ortho = abs((u.view_proj * vec4<f32>(eye, 1.0)).w) > 0.5;
     if ortho {
-        return p - forward * (depth * LIFT);
+        return p - forward * (depth * lift);
     }
-    return eye + (p - eye) * (1.0 - LIFT);
+    return eye + (p - eye) * (1.0 - lift);
 }
 
 @vertex
 fn vs_wireframe(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.clip = u.view_proj * vec4<f32>(toward_camera(v.position), 1.0);
+    o.clip = u.view_proj * vec4<f32>(toward_camera(v.position, LIFT), 1.0);
     return o;
 }
 
@@ -74,7 +74,7 @@ fn vs_wireframe(v: VsIn) -> VsOut {
 fn vs_wireframe_instanced(v: VsIn, inst: InstIn) -> VsOut {
     var o: VsOut;
     let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
-    o.clip = u.view_proj * vec4<f32>(toward_camera((model * vec4<f32>(v.position, 1.0)).xyz), 1.0);
+    o.clip = u.view_proj * vec4<f32>(toward_camera((model * vec4<f32>(v.position, 1.0)).xyz, LIFT), 1.0);
     return o;
 }
 
@@ -90,4 +90,23 @@ fn fs_wireframe() -> FsOut {
         vec4<f32>(u.wireframe_color.rgb, opacity),
         vec4<f32>(0.0, 0.0, 0.0, 0.0),
     );
+}
+
+struct ModelingOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) crease: f32,
+};
+
+@vertex
+fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) crease: f32) -> ModelingOut {
+    let clip = u.view_proj * vec4<f32>(toward_camera(position, 0.0005), 1.0);
+    return ModelingOut(clip, crease);
+}
+
+@fragment
+fn fs_modeling_edge(v: ModelingOut) -> @location(0) vec4<f32> {
+    if v.crease > 0.0 {
+        return vec4<f32>(0.58, 0.22, 1.0, mix(0.5, 1.0, v.crease));
+    }
+    return vec4<f32>(u.wireframe_color.rgb, 0.8);
 }

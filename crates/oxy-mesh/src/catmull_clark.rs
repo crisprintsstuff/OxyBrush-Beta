@@ -51,6 +51,10 @@ fn weight(sharpness: f32) -> f32 {
 /// group, pinned points stay pinned, and creases carry on to the two halves
 /// of each edge with one level less sharpness.
 pub fn subdivide(c: &Cage) -> Cage {
+    subdivide_tracked(c, None)
+}
+
+fn subdivide_tracked(c: &Cage, tracked: Option<&mut Vec<([u32; 2], f32)>>) -> Cage {
     let n = c.positions.len();
     let pos = &c.positions;
     // Edges in first-seen order, with their faces.
@@ -135,6 +139,15 @@ pub fn subdivide(c: &Cage) -> Cage {
     let face_base = positions.len() as u32;
     positions.extend(&face_point);
     let ep = |a: u32, b: u32| edge_base + edge_index[&edge_key(a, b)] as u32;
+    if let Some(tracked) = tracked {
+        *tracked = tracked
+            .iter()
+            .flat_map(|&([a, b], crease)| {
+                let mid = ep(a, b);
+                [([a, mid], crease), ([mid, b], crease)]
+            })
+            .collect();
+    }
     let mut faces = Vec::with_capacity(c.faces.iter().map(|f| f.len()).sum());
     for (f, face) in c.faces.iter().enumerate() {
         let k = corners(face);
@@ -170,6 +183,18 @@ pub fn subdivide_levels(c: &Cage, levels: u32) -> Cage {
     out
 }
 
+/// Preview subdivision with only descendants of the original polygon edges.
+/// Each segment retains its original edge's crease weight for display.
+pub fn preview_edges(c: &Cage, levels: u32) -> (Cage, Vec<([u32; 2], f32)>) {
+    let mut edges = c.edges().into_iter().map(|[a, b]| ([a, b], c.crease(a, b))).collect();
+    let mut out = c.clone();
+    out.linked = None;
+    for _ in 0..levels {
+        out = subdivide_tracked(&out, Some(&mut edges));
+    }
+    (out, edges)
+}
+
 /// How many faces `levels` levels of subdivision make from `c`.
 pub fn face_count(c: &Cage, levels: u32) -> usize {
     let first: usize = c.faces.iter().map(|f| f.len()).sum();
@@ -202,6 +227,19 @@ mod tests {
 
     fn euler(c: &Cage) -> i64 {
         c.used().iter().filter(|u| **u).count() as i64 - c.edges().len() as i64 + c.faces.len() as i64
+    }
+
+    #[test]
+    fn preview_edges_follow_subdivided_boundaries_and_keep_crease_weight() {
+        let mut c = cube();
+        c.set_crease(0, 1, 0.5);
+        let (smooth, edges) = preview_edges(&c, 3);
+        assert_eq!(smooth, subdivide_levels(&c, 3));
+        assert_eq!(edges.len(), c.edges().len() * 8);
+        assert_eq!(edges.iter().filter(|(_, w)| *w == 0.5).count(), 8);
+        let boundaries: std::collections::HashSet<_> = smooth.edges().into_iter().collect();
+        assert!(edges.iter().all(|&([a, b], _)| boundaries.contains(&edge_key(a, b))));
+        assert!(edges.len() < boundaries.len());
     }
 
     #[test]

@@ -46,6 +46,8 @@
 //!   triangle order. Older readers open the piece without the coat.
 //! - `FGR1` (optional, follows `FUR1`): guide roots and tangent headings,
 //!   followed by three weighted guide indices for each `FUR1` root.
+//! - `FRB1` (optional, follows `FUR1`): the prior surface point, normal,
+//!   and world guide heading of each paused coat root.
 //! - `INST` (optional, since 4.0.0-beta.12): surface instances on the
 //!   **preceding** `PIEC` (RFC 0022): `count:u32` then per instancer
 //!   `source:u32` (the source piece's place among the file's pieces, from
@@ -404,6 +406,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             sections.push((*b"FUR1", encode_fur(coat)));
             if let Some(groom) = coat.groom.as_ref().filter(|groom| groom.is_combed()) {
                 sections.push((*b"FGR1", encode_groom(groom)));
+            }
+            if let Some(source) = &coat.rebind_source {
+                sections.push((*b"FRB1", encode_fur_rebind(coat.topology, source)));
             }
         }
         if p.instancers.iter().any(|ins| ins.settings.place.needs_ins3()) {
@@ -1228,6 +1233,14 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     match decode_groom(&raw, coat.roots.len()) {
                         Ok(groom) => std::sync::Arc::make_mut(coat).groom = Some(groom),
                         Err(e) => log::warn!("ignoring a damaged fur groom: {e}"),
+                    }
+                }
+            }
+            b"FRB1" => {
+                if let Some(coat) = scene.pieces.last_mut().and_then(|piece| piece.fur.as_mut()) {
+                    match decode_fur_rebind(&raw, coat) {
+                        Ok(source) => std::sync::Arc::make_mut(coat).rebind_source = Some(source.into()),
+                        Err(e) => log::warn!("ignoring damaged fur rebind samples: {e}"),
                     }
                 }
             }
@@ -2062,7 +2075,35 @@ fn decode_fur(raw: &[u8]) -> Result<oxy_mesh::fur::Coat> {
         }
         roots.push(Root { triangle, weights, key: r.u32()? });
     }
-    Ok(Coat { settings, topology, roots: roots.into(), groom: None })
+    Ok(Coat { settings, topology, roots: roots.into(), groom: None, rebind_source: None })
+}
+
+/// The coat's topology signature followed by three f32 vectors per root.
+fn encode_fur_rebind(topology: u64, source: &[oxy_mesh::fur::RebindSample]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8 + source.len() * 36);
+    bytes.extend_from_slice(&topology.to_le_bytes());
+    for sample in source {
+        for v in [sample.point, sample.normal, sample.heading] {
+            for component in v.to_array() {
+                bytes.extend_from_slice(&component.to_le_bytes());
+            }
+        }
+    }
+    bytes
+}
+
+fn decode_fur_rebind(raw: &[u8], coat: &oxy_mesh::fur::Coat) -> Result<Vec<oxy_mesh::fur::RebindSample>> {
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u64()? != coat.topology || r.remaining() != coat.roots.len() * 36 {
+        return Err(Error::Corrupt("invalid fur rebind sample count or topology".into()));
+    }
+    (0..coat.roots.len())
+        .map(|_| {
+            let mut vec = || Ok::<_, Error>(glam::Vec3::new(r.f32()?, r.f32()?, r.f32()?));
+            let sample = oxy_mesh::fur::RebindSample { point: vec()?, normal: vec()?, heading: vec()? };
+            if sample.valid() { Ok(sample) } else { Err(Error::Corrupt("invalid fur rebind sample".into())) }
+        })
+        .collect()
 }
 
 fn encode_groom(groom: &oxy_mesh::fur::Groom) -> Vec<u8> {

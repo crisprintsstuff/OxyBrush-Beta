@@ -1,13 +1,15 @@
 # RFC 0059 — Surface fur
 
-- **Status:** Viewport coats and guide combing implemented
+- **Status:** Viewport coats, guide combing, adaptive preview density, rebinding, and print baking implemented
 - **Scope:** Short groomable coats on sculpt pieces.
 
 ## Workflow
 
-Select a sculpt piece and open **Materials > Fur** in the inspector. Choose the
-whole piece, masked surface, or a face group. Set **Spacing**, **Length**, **Width**,
-and **Seed**, then click **Grow fur**. Smaller spacing makes a denser coat.
+Select a sculpt piece and open **Materials > Fur** in the inspector. Choose
+**Visible faces**, **Masked**, or **Face group**. All three respect faces hidden
+with the Visibility tools. **Visible faces** includes every unhidden face on the
+piece, including those facing away from the camera. Set **Spacing**, **Length**,
+**Width**, and **Seed**, then click **Grow fur**. Smaller spacing makes a denser coat.
 **Remove coat** clears the preview. Growing, resizing, and removing a coat
 each support Undo and Redo. Click **Comb** and drag on the surface to groom the
 coat. The current brush size and strength set its reach and influence. Release
@@ -15,9 +17,9 @@ to record one undo step. Escape cancels a drag or leaves Comb when idle.
 
 The piece owns its coat. Roots follow position edits and appear only on visible
 faces. Save and reopen the project to continue with the same roots. After a
-topology change the coat stays saved and the preview pauses. Restore the
-original topology with Undo, or choose **Grow fur** to bind a new coat.
-The first slice grows fur on single-level sculpt meshes.
+topology change the coat stays saved and the preview pauses. Use **Rebind coat**
+to transfer the saved groom to the new mesh, **Grow fur** for a fresh coat, or
+Undo to restore the original mesh. Fur is available on single-level sculpt meshes.
 
 ## Surface binding and preview
 
@@ -53,12 +55,57 @@ The optional `FGR1` section stores the guide headings and strand weights
 with the coat. Binding indices refer to the saved root order, so the
 mesh's triangle packing during load leaves the groom intact.
 
-## Follow-up
+## Preview density
 
-Profile grooming and viewport frame time on dense sculpts and add
-screen-space density tiers for distant coats. A later rebind can project
-edited guides onto a new surface. Printing calls for a separate bake
-that thickens and fuses tufts.
+Each viewport pane uses the projected strand spacing and width near the front
+of the coat to choose full, half, quarter, or eighth density. Each pane keeps
+at least 256 strands when the coat has that many. Each tier draws a prefix of the same
+seeded root order. A margin between entering and leaving a tier reduces
+flicker during zoom. The renderer keeps one instance buffer per coat and
+changes the draw count per pane. Camera motion leaves the root data, guide
+directions, and instance buffer intact.
+
+## Profiling
+
+A Linux software Vulkan run (Mesa llvmpipe) used a 327,680-triangle sphere
+with 20,000 strands and a 1152 × 720 viewport. At the same distant camera,
+the frame average across 96 samples fell from 109.6 ms at full density to
+89.3 ms with 2,500 strands. The groom took 194 ms to bind on the worker.
+A comb update averaged 1.0 ms, a full groomed transform rebuild 2.5 ms,
+and collecting the root bounds during that rebuild added 0.07 ms.
+
+## Rebind after topology changes
+
+Before replacing the coat's mesh, record one position and normal per root
+and the world-space heading for each guide root. A paused coat keeps these
+samples in the optional `FRB1` project section. Older readers can skip it.
+A coat saved while already paused before this feature has no transfer samples.
+
+**Rebind coat** projects roots along their saved normals on a worker. Candidate
+faces must be nearby, face the same way, and belong to the coat's saved region.
+The transfer keeps each matched strand's random key and rotates the guide
+headings into the new surface planes. It reports how many roots transferred.
+If none match, the existing coat stays paused. Undo restores the paused coat
+in one step, and the groom and its topology can be restored separately.
+
+## Print bake
+
+On a single closed, outward-facing sculpt with a bound coat, open
+**Materials > Fur > Print bake**. Set **Tuft diameter** in scene units and
+**Resolution**, then click **Bake for print**. The bake unions the thickened
+tufts with the full sculpt, including any faces hidden in the viewport.
+Only roots on unhidden faces contribute tufts. The bake adds a solid
+piece, hides the groomed source, and selects the result. Undo restores the
+source. Export the visible bake with **File > Export** as STL or 3MF.
+
+The worker uses the full groomed strand transforms. It takes one root per
+spatial cell, up to 4,096 tufts, and follows each tuft's curved centerline
+with tapering round cones. Roots extend into the sculpt and share its
+sparse voxel field. A base diameter of at least four voxels keeps the
+thickened tufts resolvable. Resolution ranges from 64 to 256 across the
+longest side. The worker checks the output for a closed, connected surface
+before it adds the piece. Check the exported scale and tuft thickness in
+the slicer for the printer and material you use.
 
 ## Acceptance
 
@@ -70,5 +117,11 @@ that thickens and fuses tufts.
 - Saving and reopening preserves root placement after the mesh has been
   sculpted and packed into chunks again.
 - A topology change pauses the old coat. Undo restores it with the surface.
+- Remesh, save, and reopen a piece with a groomed coat. Rebind it and check
+  that the groom returns. Undo and Redo switch between paused and rebound.
 - Comb changes local guide headings and leaves the roots and sculpt geometry
   attached to the same surface. Undo, Redo, and reopening preserve the groom.
+- Zooming away reduces the number of drawn strands. Zooming back restores the
+  same coat, and split panes choose density independently.
+- Baking a groomed coat adds one closed piece with solid tufts. It exports
+  as a closed STL, and Undo restores the editable groom and its visibility.
