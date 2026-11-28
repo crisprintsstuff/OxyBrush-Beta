@@ -26,6 +26,7 @@ pub enum UiAction {
     SaveAs,
     Export,
     ExportScreenshot(crate::snapshot::Options),
+    SaveRenderPreview,
     /// Save, then perform the pending action (from the unsaved-changes prompt).
     SaveThenContinue,
     /// Load a grayscale image as a brush alpha.
@@ -1116,6 +1117,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     } else {
         split_view_overlay(ui, ed, canvas);
     }
+    crate::shot_preview::tick(ui.ctx(), ed);
     let viewing_shot = ed.viewing_shot().is_some();
     // Overlays: keep them out of the way of the welcome window.
     if !ed.show_welcome && !viewing_shot {
@@ -1158,6 +1160,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     tips::show_pinned(ui.ctx());
     if let Some(options) = screenshot_dialog(ui.ctx(), ed) {
         action = Some(UiAction::ExportScreenshot(options));
+    }
+    if std::mem::take(&mut ed.shot_preview.save_requested) && action.is_none() {
+        action = Some(UiAction::SaveRenderPreview);
     }
     (action, canvas)
 }

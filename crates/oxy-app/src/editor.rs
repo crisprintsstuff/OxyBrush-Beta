@@ -1323,6 +1323,7 @@ pub struct Editor {
     pub pen_seen: bool,
     /// A stamp drag moved since the last frame; `flush_stamp` redraws it once.
     pub(crate) viewport_image: Option<crate::viewport_image::ViewportImage>,
+    pub(crate) shot_preview: crate::shot_preview::Preview,
     stamp_queued: bool,
     finishing_stamp: Option<scene_stamp::FinishingPreview>,
     /// Pen pressure that already counts as full (0.3..1).
@@ -1775,6 +1776,7 @@ impl Default for Editor {
             pressure_min: 0.0,
             pen_seen: false,
             viewport_image: None,
+            shot_preview: Default::default(),
             stamp_queued: false,
             finishing_stamp: None,
             pressure_full: 1.0,

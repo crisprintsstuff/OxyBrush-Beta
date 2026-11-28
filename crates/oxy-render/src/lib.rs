@@ -13,6 +13,7 @@ pub mod lighting;
 mod reference;
 pub use reference::ReferencePlane;
 pub mod matcap;
+pub mod path_trace;
 
 pub use camera::{
     Camera, DEFAULT_FOV_Y, FOCAL_MM_MAX, FOCAL_MM_MIN, FOCAL_PRESETS_MM, clamp_focal_mm, default_focal_mm,

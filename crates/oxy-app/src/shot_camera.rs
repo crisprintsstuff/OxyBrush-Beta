@@ -8,7 +8,7 @@ use oxy_doc::cameras::{MAX_OUTPUT_SIDE, MAX_SHOTS, Shot};
 use oxy_history::Step;
 use oxy_render::Camera;
 
-fn raster_camera(shot: &Shot) -> Camera {
+pub(crate) fn raster_camera(shot: &Shot) -> Camera {
     let fov_y = if shot.orthographic { 2.0 * (shot.ortho_height / (2.0 * shot.distance)).atan() } else { shot.fov_y() };
     Camera {
         target: shot.target,
@@ -38,7 +38,7 @@ impl Editor {
         (self.shot_view && self.can_view_shot()).then(|| self.scene.cameras.active()).flatten()
     }
 
-    fn can_view_shot(&self) -> bool {
+    pub(crate) fn can_view_shot(&self) -> bool {
         self.layout == UiLayout::Workspaces
             && self.workspace.selected == Workspace::Presentation
             && self.workspace.addon().is_none()
@@ -51,6 +51,7 @@ impl Editor {
     }
 
     pub(crate) fn set_shot_view(&mut self, enabled: bool) {
+        self.shot_preview.clear();
         self.finish_shot_edit();
         self.pointer_up();
         self.shot_view = enabled && self.can_view_shot() && self.scene.cameras.active().is_some();
@@ -278,9 +279,9 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         number(ui, "Aperture f-number", &mut shot.f_number, 0.5..=64.0, 0.07);
     }
     number(ui, "Exposure (stops)", &mut shot.exposure, -12.0..=12.0, 0.04);
-    ui.small("Aperture and exposure are saved for the renderer.");
     let dragging = ui.ctx().dragged_id().is_some();
     ed.change_shot(shot, dragging);
+    crate::shot_preview::controls(ui, ed);
 }
 
 fn number(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, speed: f32) {
@@ -312,9 +313,10 @@ pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     ] {
         painter.rect_filled(outside, 0.0, matte);
     }
+    let preview = ed.shot_preview.paint(&painter, gate);
     let accent = ui.visuals().selection.stroke.color;
     painter.rect_stroke(gate, 0.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
-    if let Some((id, point)) = ed.shot_focus_marker {
+    if !preview && let Some((id, point)) = ed.shot_focus_marker {
         let camera = raster_camera(shot);
         let depth = (point - camera.eye()).dot(camera.forward());
         if id == shot.id

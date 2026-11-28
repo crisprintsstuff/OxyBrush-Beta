@@ -160,7 +160,7 @@ fn unpack_rgb(bytes: &[u8], width: u32, height: u32, padded_row: u32, bgra: bool
     rgb
 }
 
-fn encode_image(width: u32, height: u32, rgb: &[u8], format: Format) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_image(width: u32, height: u32, rgb: &[u8], format: Format) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     match format {
         Format::Png => {

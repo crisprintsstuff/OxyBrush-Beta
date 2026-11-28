@@ -143,6 +143,7 @@ enum DialogReply {
     ExportKeymap(Option<PathBuf>),
     Export(Option<PathBuf>),
     ExportScreenshot { options: crate::snapshot::Options, path: Option<PathBuf> },
+    SavedRenderPreview(Option<Result<PathBuf, String>>),
     RunScript(Option<PathBuf>),
     InstallAddon(Option<PathBuf>),
 }
@@ -1612,6 +1613,31 @@ impl App {
                 }
                 self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportScreenshot { options, path });
             }
+            UiAction::SaveRenderPreview => {
+                if self.dialog_active {
+                    ed.status = "Wait for the current file operation to finish".into();
+                    return;
+                }
+                let Some(image) = ed.shot_preview.image() else { return };
+                let name = ed.path.as_ref().and_then(|p| p.file_stem()).unwrap_or_else(|| "sculpt".as_ref());
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Save render preview")
+                    .add_filter("PNG", &["png"])
+                    .set_file_name(format!("{}-preview.png", name.to_string_lossy()));
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.save_file(), move |path| {
+                    DialogReply::SavedRenderPreview(path.map(|path| {
+                        use crate::snapshot::Format;
+                        let path = Format::Png.export_path(path)?;
+                        let [width, height] = image.size;
+                        let bytes = crate::snapshot::encode_image(width, height, &image.rgb, Format::Png)?;
+                        oxy_io::write_atomic(&path, &bytes).map_err(|error| error.to_string())?;
+                        Ok(path)
+                    }))
+                });
+            }
             UiAction::RunScript => {
                 if self.dialog_active {
                     return;
@@ -1740,6 +1766,12 @@ impl App {
                     Ok(path) => self.screenshot_request = Some(crate::snapshot::Request { path, options }),
                     Err(e) => self.editor.status = e,
                 },
+                DialogReply::SavedRenderPreview(Some(result)) => {
+                    self.editor.status = match result {
+                        Ok(path) => format!("Saved render preview to {}", path.display()),
+                        Err(error) => format!("Could not save render preview: {error}"),
+                    };
+                }
                 DialogReply::RunScript(Some(p)) => {
                     self.run_python_script(&p);
                 }
