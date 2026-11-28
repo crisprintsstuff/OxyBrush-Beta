@@ -1209,6 +1209,7 @@ mod tests {
         let camera = Camera {
             yaw: 0.4,
             pitch: -0.2,
+            roll: 0.0,
             distance: 3.5,
             target: glam::Vec3::new(0.2, -0.1, 0.4),
             fov_y: 35f32.to_radians(),

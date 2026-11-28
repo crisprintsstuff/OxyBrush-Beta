@@ -6,6 +6,7 @@
 //! [`autosave`]).
 
 pub mod autosave;
+pub mod cameras;
 pub mod format;
 
 use glam::{Mat4, Vec3};
@@ -819,6 +820,7 @@ pub struct SceneData {
     /// from an image), in the order they appear in the alpha list.
     pub alphas: Vec<AlphaData>,
     pub references: Vec<ReferenceImage>,
+    pub cameras: cameras::ShotCameras,
     pub oxymorph: Option<SavedMorph>,
 }
 
@@ -873,19 +875,32 @@ pub struct AlphaData {
 pub struct Scene {
     pub pieces: Vec<Piece>,
     pub references: Vec<ReferenceImage>,
+    pub cameras: cameras::ShotCameras,
     active: usize,
     solo_visibility: Option<std::collections::HashMap<u64, bool>>,
 }
 
 impl Scene {
     pub fn new(first: Piece) -> Self {
-        Self { pieces: vec![first], active: 0, references: Vec::new(), solo_visibility: None }
+        Self {
+            pieces: vec![first],
+            active: 0,
+            references: Vec::new(),
+            cameras: Default::default(),
+            solo_visibility: None,
+        }
     }
 
     /// A scene with no pieces. File > New > Empty scene starts here, and a
     /// saved empty project opens as one.
     pub fn empty() -> Self {
-        Self { pieces: Vec::new(), active: 0, references: Vec::new(), solo_visibility: None }
+        Self {
+            pieces: Vec::new(),
+            active: 0,
+            references: Vec::new(),
+            cameras: Default::default(),
+            solo_visibility: None,
+        }
     }
 
     pub fn active_index(&self) -> usize {
@@ -1065,6 +1080,7 @@ impl Scene {
             active: self.active_index(),
             alphas: Vec::new(),
             references: self.references.clone(),
+            cameras: self.cameras.clone(),
             oxymorph: None,
         }
     }
@@ -1072,7 +1088,7 @@ impl Scene {
     /// An empty piece list is an empty scene (File > New > Empty scene).
     pub fn from_data(mut data: SceneData) -> Option<Self> {
         if data.pieces.is_empty() {
-            return Some(Self { references: data.references, ..Self::empty() });
+            return Some(Self { references: data.references, cameras: data.cameras, ..Self::empty() });
         }
         let saved_instancers: Vec<Vec<SavedInstancer>> =
             data.pieces.iter_mut().map(|p| std::mem::take(&mut p.instancers)).collect();
@@ -1141,7 +1157,8 @@ impl Scene {
             }
         }
         // Break any cycles that might exist from corrupt files:
-        let temp_scene = Scene { pieces, active: 0, references: Vec::new(), solo_visibility: None };
+        let temp_scene =
+            Scene { pieces, active: 0, references: Vec::new(), cameras: Default::default(), solo_visibility: None };
         let mut safe_parents = Vec::new();
         for p in &temp_scene.pieces {
             let mut ok_parent = p.parent;
@@ -1158,7 +1175,7 @@ impl Scene {
             p.parent = parent;
         }
         let active = data.active.min(pieces.len() - 1);
-        Some(Self { pieces, active, references: data.references, solo_visibility: None })
+        Some(Self { pieces, active, references: data.references, cameras: data.cameras, solo_visibility: None })
     }
 }
 
