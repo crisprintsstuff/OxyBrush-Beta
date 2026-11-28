@@ -7,26 +7,94 @@
 /// How far a Shift dab moves border points toward a smooth line, per dab.
 const SMOOTH_STRENGTH: f32 = 0.5;
 
-use crate::editor::{Drag, Editor};
-use glam::Vec3;
+use crate::editor::{CurveSelectionTarget, Drag, Editor, SelectAction, SelectShape};
+use glam::{Vec2, Vec3};
 use oxy_mesh::RayHit;
+use rayon::prelude::*;
 
 /// Dabs along the path, as a share of the brush radius, so a fast stroke
 /// leaves no gaps between pointer events.
 const SPACING: f32 = 0.3;
 
+pub(crate) fn new_group(groups: &[u32]) -> u32 {
+    groups.iter().copied().max().map_or(1, |group| group.saturating_add(1))
+}
+
 impl Editor {
+    pub(crate) fn start_group_selection(&mut self, point: Vec2, shape: SelectShape, group: Option<u32>) {
+        if let Some(original) = self.active_link_source() {
+            self.status = format!("This is a linked copy of {original}: sculpt {original}, or Unlink this copy first");
+            self.drag = Drag::Orbit;
+            return;
+        }
+        let action = SelectAction::PaintGroup { piece: self.scene.active().id, group };
+        if shape == SelectShape::Curve {
+            self.start_select_curve(CurveSelectionTarget::Selection(action), point);
+        } else {
+            self.drag = Drag::Select { action, points: vec![point], shape, click_group: None, pan_from: None };
+        }
+    }
+
+    /// Fill one group from the projected centres of visible faces.
+    pub(crate) fn paint_group_region(&mut self, id: u64, group: Option<u32>, inside: impl Fn(Vec2) -> bool + Sync) {
+        let Some(piece) = self.scene.try_active().filter(|piece| piece.id == id && piece.visible) else { return };
+        if self.job_blocks_active() || self.active_link_source().is_some() {
+            self.status = "The active piece cannot be group painted right now".into();
+            return;
+        }
+        let mesh = &piece.mesh;
+        let mut groups = mesh.groups().to_vec();
+        let group = group.unwrap_or_else(|| new_group(&groups));
+        let camera = self.camera;
+        let size = self.canvas_size();
+        let project = camera.view_projection(size.x / size.y);
+        let eye = camera.eye();
+        let forward = camera.forward();
+        let front = self.front_faces_only;
+        let center = self.symmetry_center();
+        let transforms = self.symmetry.transforms();
+        let count: usize = groups
+            .par_iter_mut()
+            .enumerate()
+            .map(|(i, current)| {
+                if mesh.hidden()[i] || *current == group {
+                    return 0;
+                }
+                let [a, b, c] = mesh.triangles[i].map(|v| mesh.positions[v as usize]);
+                let midpoint = (a + b + c) / 3.0;
+                let normal = if front { (b - a).cross(c - a) } else { Vec3::ZERO };
+                let selected = transforms.iter().any(|t| {
+                    let p = center + *t * (midpoint - center);
+                    let direction = if camera.orthographic { forward } else { p - eye };
+                    if front && (*t * normal).dot(direction) >= 0.0 {
+                        return false;
+                    }
+                    let clip = project * p.extend(1.0);
+                    if clip.w <= 0.0 {
+                        return false;
+                    }
+                    let ndc = clip.truncate() / clip.w;
+                    inside((Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * size * 0.5)
+                });
+                if selected {
+                    *current = group;
+                }
+                usize::from(selected)
+            })
+            .sum();
+        if count != 0 {
+            self.edit_faces("Paint groups", |mesh| mesh.set_groups(groups));
+            self.view.show_groups = true;
+        }
+    }
+
     /// Start a Paint Groups stroke at `hit` (ray direction `d`). `grow`
     /// (Alt) paints the group of the face under the pointer instead of a
     /// new one.
     pub(crate) fn start_group_paint(&mut self, hit: RayHit, d: Vec3, grow: bool) {
         let mesh = &self.scene.active().mesh;
         let before = mesh.groups().to_vec();
-        let group = if grow {
-            before.get(hit.triangle as usize).copied().unwrap_or(0)
-        } else {
-            before.iter().copied().max().map_or(1, |m| m.saturating_add(1))
-        };
+        let group = if grow { before.get(hit.triangle as usize).copied().unwrap_or(0) } else { new_group(&before) };
         let piece = self.scene.active().id;
         if !self.view.show_groups {
             self.view.show_groups = true;

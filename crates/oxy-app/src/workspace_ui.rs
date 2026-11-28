@@ -195,7 +195,8 @@ struct DockGeometry {
 
 pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     // Menus and the shelf can reveal the same Materials panel wherever it lives.
-    let reveal_materials = ui.data_mut(|data| data.remove_temp::<Option<MaterialsTab>>(Id::unique(REVEAL_MATERIALS)));
+    let materials_docked = ed.menu_docks[super::DockMenu::Materials as usize].is_some();
+    let reveal_materials = if materials_docked { None } else { super::take_materials_reveal(ui) };
     if reveal_materials.is_some() {
         ed.workspace.set_open(Panel::Materials, true);
     }
@@ -211,6 +212,7 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let materials_open = ed.workspace.is_open(Panel::Materials);
     let visible = |panel: Panel| {
         panel_available(panel, addon)
+            && (panel != Panel::Materials || !materials_docked)
             && (!addon || panel != Panel::StrokeControls || stroke_open)
             && (!addon || panel != Panel::Materials || materials_open)
             && (show_inspector || !panel.is_inspector())

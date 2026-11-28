@@ -106,6 +106,10 @@ pub struct SurfaceProjector<'a> {
     grid: Grid<'a>,
 }
 
+fn sample(values: &[Vec3], [a, b, c]: [u32; 3], weights: Vec3) -> Vec3 {
+    values[a as usize] * weights.x + values[b as usize] * weights.y + values[c as usize] * weights.z
+}
+
 impl<'a> SurfaceProjector<'a> {
     pub fn new(sources: &'a [&'a Mesh]) -> Self {
         SurfaceProjector { grid: Grid::new(sources) }
@@ -116,8 +120,7 @@ impl<'a> SurfaceProjector<'a> {
     pub fn closest_point(&self, p: Vec3) -> Option<Vec3> {
         let (mi, ti, bary) = self.grid.closest(p)?;
         let m = self.grid.sources[mi];
-        let t = m.triangles[ti];
-        Some(t.iter().zip(bary.to_array()).map(|(&v, w)| m.positions[v as usize] * w).sum())
+        Some(sample(&m.positions, m.triangles[ti], bary))
     }
 
     /// Move every vertex of `mesh` onto the surfaces.
@@ -125,6 +128,47 @@ impl<'a> SurfaceProjector<'a> {
         let moved: Vec<Vec3> = mesh.positions.par_iter().map(|&p| self.closest_point(p).unwrap_or(p)).collect();
         mesh.positions = moved;
         mesh.refresh_all();
+    }
+
+    /// Project with the destination mask, optionally sampling paint at the
+    /// same source point. Returns whether positions and color changed.
+    pub fn project_detail(&self, mesh: &mut Mesh, transfer_color: bool) -> (bool, bool) {
+        let painted: Vec<bool> = self.grid.sources.iter().map(|m| transfer_color && m.is_painted()).collect();
+        let (moved, recolored) = mesh
+            .positions
+            .par_iter_mut()
+            .zip(&mut mesh.color)
+            .zip(&mesh.mask)
+            .map(|((position, color), &mask)| {
+                let weight = (1.0 - mask).clamp(0.0, 1.0);
+                if weight == 0.0 {
+                    return (false, false);
+                }
+                let Some((mi, ti, bary)) = self.grid.closest(*position) else {
+                    return (false, false);
+                };
+                let source = self.grid.sources[mi];
+                let triangle = source.triangles[ti];
+                let next = position.lerp(sample(&source.positions, triangle, bary), weight);
+                let moved = next != *position;
+                *position = next;
+                let recolored = if painted[mi] {
+                    let next = color.lerp(sample(&source.color, triangle, bary), weight);
+                    let changed = next != *color;
+                    *color = next;
+                    changed
+                } else {
+                    false
+                };
+                (moved, recolored)
+            })
+            .reduce(|| (false, false), |a, b| (a.0 || b.0, a.1 || b.1));
+        if moved {
+            mesh.refresh_all();
+        } else if recolored {
+            mesh.mark_all_dirty();
+        }
+        (moved, recolored)
     }
 }
 
@@ -162,7 +206,7 @@ pub fn transfer_attributes(sources: &[&Mesh], target: &mut Mesh) {
                 let (mi, ti, bary) = grid.closest(p)?;
                 let m = sources[mi];
                 let t = m.triangles[ti].map(|i| i as usize);
-                let color = t.iter().zip(bary.to_array()).map(|(&v, w)| m.color[v] * w).sum::<Vec3>();
+                let color = sample(&m.color, m.triangles[ti], bary);
                 let mask = t.iter().zip(bary.to_array()).map(|(&v, w)| m.mask[v] * w).sum::<f32>();
                 Some((color, mask))
             })
@@ -196,6 +240,35 @@ pub fn transfer_attributes(sources: &[&Mesh], target: &mut Mesh) {
 mod tests {
     use super::*;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn project_detail_blends_paint_at_the_sample_and_holds_masked_vertices() {
+        let mut source = Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![[0, 1, 2]]);
+        source.color.copy_from_slice(&[Vec3::X, Vec3::Y, Vec3::Z]);
+        let plain = Mesh::new(source.positions.iter().map(|p| p + Vec3::X * 10.0).collect(), vec![[0, 1, 2]]);
+        let mut target = Mesh::new(
+            vec![
+                Vec3::new(0.25, 0.25, 1.0),
+                Vec3::new(0.50, 0.25, 1.0),
+                Vec3::new(0.25, 0.50, 1.0),
+                Vec3::new(10.25, 0.25, 1.0),
+            ],
+            vec![[0, 1, 2], [1, 3, 2]],
+        );
+        target.mask.copy_from_slice(&[0.0, 0.5, 1.0, 0.0]);
+        target.color.fill(Vec3::splat(0.5));
+        let before = target.positions.clone();
+        let sources = [&source, &plain];
+        let projector = SurfaceProjector::new(&sources);
+        assert_eq!(projector.project_detail(&mut target, true), (true, true));
+        assert_eq!(target.positions[0], before[0] - Vec3::Z);
+        assert_eq!(target.positions[1], before[1] - Vec3::Z * 0.5);
+        assert_eq!(target.positions[2], before[2]);
+        assert_eq!(target.positions[3], before[3] - Vec3::Z);
+        assert_eq!(target.color[0], Vec3::new(0.5, 0.25, 0.25));
+        assert_eq!(target.color[1], Vec3::new(0.375, 0.5, 0.375));
+        assert_eq!(target.color[2..], [Vec3::splat(0.5); 2]);
+    }
 
     #[test]
     fn color_mask_and_groups_carry_over_to_a_remesh() {

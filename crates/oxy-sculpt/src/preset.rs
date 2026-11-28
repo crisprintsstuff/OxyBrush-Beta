@@ -14,7 +14,7 @@
 //! resolves only if an image of that name is loaded, otherwise the preset
 //! applies without an alpha.
 
-use crate::{BrushKind, Falloff, PaintJitter};
+use crate::{BrushKind, Falloff, KelvinGrabMode, PaintJitter};
 
 /// Prefix of a brush code (bump the digit if the encoding ever changes).
 pub const CODE_PREFIX: &str = "oxyb1:";
@@ -40,6 +40,7 @@ pub struct BrushPreset {
     pub pressure_curves: [Option<[f32; 4]>; 2],
     pub front_faces_only: bool,
     pub accumulate: bool,
+    pub kelvin_grab_mode: KelvinGrabMode,
     /// Lay vertex color while sculpting (Also paint).
     pub also_paint: bool,
     pub rgb_strength: Option<f32>,
@@ -88,6 +89,7 @@ impl BrushPreset {
             pressure_curves: [None; 2],
             front_faces_only: false,
             accumulate: kind.default_accumulate(),
+            kelvin_grab_mode: KelvinGrabMode::default(),
             also_paint: false,
             rgb_strength: None,
             paint_jitter: PaintJitter::default(),
@@ -142,6 +144,9 @@ impl BrushPreset {
         if !self.accumulate {
             kv("accumulate", "false".into());
         }
+        if self.kind == BrushKind::KelvinGrab && self.kelvin_grab_mode != KelvinGrabMode::Adaptive {
+            kv("kelvin_grab_mode", self.kelvin_grab_mode.key().into());
+        }
         if self.also_paint {
             kv("also_paint", "true".into());
         }
@@ -192,6 +197,9 @@ impl BrushPreset {
             get(key).and_then(|v| v.parse::<f32>().ok()).filter(|x| range.contains(x))
         };
         let flag = |key: &str| get(key).and_then(|v| v.parse::<bool>().ok());
+        if kind == BrushKind::KelvinGrab {
+            p.kelvin_grab_mode = get("kelvin_grab_mode").and_then(KelvinGrabMode::from_key).unwrap_or_default();
+        }
         p.pressure_curves = PRESSURE_CURVE_KEYS.map(|key| get(key).and_then(parse_pressure_shape));
         if let Some(x) = num("radius_pt", 1.0..=1000.0) {
             p.radius_pt = x;

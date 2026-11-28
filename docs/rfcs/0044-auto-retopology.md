@@ -119,6 +119,22 @@ are unfolded. Closed inputs require a boundary-free candidate. Existing
 extraction paths handle rejected candidates. Joint integer optimization and
 coverage on curved sculpts remain open.
 
+The voxel resample supplies geometry for the field solve. When a denser
+resample yields no usable field mesh, the solver retries on the lighter
+original mesh. After selecting and repairing the result, OxyRemesh snaps it
+to the original surface and transfers paint, mask, and face groups directly
+from that surface. If field extraction fails on a closed, connected source,
+voxelize the original at a resolution estimated from the face target. Accept
+the fallback only if it is closed, connected, and within the face budget.
+Check that a closed, connected candidate reaches both ends of each axis
+of the source bounds before and after projection. An extraction that closes
+around only part of the original sculpt can fall back to voxels. Reduce an
+oversized voxel result before quad conversion so low face targets can use
+the fallback too.
+In pure-quad mode, split the voxel triangles into quads and account for the
+split when estimating voxel spacing. Save explicit quad boundaries with the
+existing OXB polygon section.
+
 ## Verification
 
 - `cargo test -p oxy-topo auto_retopo`

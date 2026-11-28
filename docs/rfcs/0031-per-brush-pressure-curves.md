@@ -1,6 +1,6 @@
 # RFC 0031: Per-brush pressure curves
 
-Status: Proposed for issue #426
+Status: Implemented in 4.0.0-beta.23.2 for issue #426
 
 ## Summary
 

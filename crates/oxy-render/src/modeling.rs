@@ -1,0 +1,110 @@
+//! Depth-tested polygon guide lines for the modeling tools.
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+
+#[derive(Clone, Copy)]
+pub struct ModelingEdge {
+    pub ends: [Vec3; 2],
+    /// Zero for a polygon boundary, positive for a crease.
+    pub crease: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    crease: f32,
+}
+
+pub(super) struct ModelingPass {
+    pipeline: wgpu::RenderPipeline,
+    key: Option<(u64, [u64; 3])>,
+    lines: Option<(wgpu::Buffer, u32)>,
+}
+
+impl ModelingPass {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("oxy modeling edges"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_modeling_edge"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: super::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                bias: Default::default(),
+                stencil: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_modeling_edge"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline, key: None, lines: None }
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        key: Option<(u64, [u64; 3])>,
+        edges: impl FnOnce() -> Vec<ModelingEdge>,
+    ) {
+        if self.key == key {
+            return;
+        }
+        self.key = key;
+        self.lines = key.and_then(|_| {
+            let vertices: Vec<Vertex> = edges()
+                .into_iter()
+                .flat_map(|e| e.ends.map(|position| Vertex { position: position.to_array(), crease: e.crease }))
+                .collect();
+            if vertices.is_empty() {
+                return None;
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("oxy modeling edge vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            Some((buffer, vertices.len() as u32))
+        });
+    }
+
+    pub(super) fn shown<'a>(&self, mut items: impl Iterator<Item = &'a super::DrawItem>) -> bool {
+        self.lines.is_some() && self.key.is_some_and(|(id, _)| items.any(|item| item.id == id))
+    }
+
+    pub(super) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if let Some((buffer, count)) = &self.lines {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..*count, 0..1);
+        }
+    }
+}

@@ -265,7 +265,7 @@ impl Editor {
             data.positions.iter_mut().for_each(|p| *p = t.apply(pivot, *p));
             data.flip_winding();
             let id = piece.id;
-            let prev = std::mem::replace(&mut piece.mesh, oxy_mesh::Mesh::from_data(data));
+            let prev = piece.replace_mesh(oxy_mesh::Mesh::from_data(data));
             let prev_multires = piece.multires.take();
             self.history.record_topology(label, id, prev, prev_multires);
         } else {

@@ -206,9 +206,16 @@ impl Grid {
 /// Vertex color, mask and face groups carry over from `meshes` (see
 /// [`crate::transfer_attributes`]).
 pub fn voxel_remesh(meshes: &[&Mesh], opts: RemeshOptions) -> Result<Mesh, RemeshError> {
+    let mut out = voxel_remesh_geometry(meshes, opts)?;
+    crate::transfer_attributes(meshes, &mut out);
+    Ok(out)
+}
+
+/// Rebuild just the geometry for callers that still need to process the result.
+pub(crate) fn voxel_remesh_geometry(meshes: &[&Mesh], opts: RemeshOptions) -> Result<Mesh, RemeshError> {
     let copies = patched(meshes, opts.shell)?;
     let filled: Vec<&Mesh> = meshes.iter().zip(&copies).map(|(m, c)| c.as_ref().unwrap_or(m)).collect();
-    let mut out = match opts.engine {
+    match opts.engine {
         RemeshEngine::Vdb => vdb_remesh(
             &filled,
             VdbRemeshOptions {
@@ -222,9 +229,7 @@ pub fn voxel_remesh(meshes: &[&Mesh], opts: RemeshOptions) -> Result<Mesh, Remes
             },
         ),
         RemeshEngine::RegularGrid => regular_grid_remesh(&filled, opts),
-    }?;
-    crate::transfer_attributes(meshes, &mut out);
-    Ok(out)
+    }
 }
 
 /// Calls `f` with the sign override for one mesh.
@@ -319,7 +324,11 @@ fn fold_shell(grid: &mut oxy_vdb::VdbFloatGrid, shell: Shell) {
 /// The union of `meshes` as one narrow-band level set. Without a shell,
 /// open meshes have their holes closed; with one, the band is wide enough
 /// for the wall.
-fn union_level_set(meshes: &[&Mesh], h: f32, shell: Option<Shell>) -> Result<oxy_vdb::VdbFloatGrid, RemeshError> {
+pub(crate) fn union_level_set(
+    meshes: &[&Mesh],
+    h: f32,
+    shell: Option<Shell>,
+) -> Result<oxy_vdb::VdbFloatGrid, RemeshError> {
     union_level_set_band(meshes, h, shell, 3.5)
 }
 

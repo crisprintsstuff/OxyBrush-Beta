@@ -6,12 +6,16 @@ use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
 use oxy_mesh::fur::{Coat, Region, Settings};
-use oxy_mesh::{Mesh, RayHit};
+use oxy_mesh::{Aabb, Mesh, RayHit};
+use oxy_render::Camera;
+use oxy_topo::fur_bake;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 const STRAND_FLAG: u64 = 1 << 61;
 const INSTANCE_FLAG: u64 = 1 << 63;
+const MIN_PREVIEW_STRANDS: u32 = 256;
+const DENSITY_THRESHOLDS: [f32; 3] = [2.0, 1.0, 0.5];
 
 pub fn strand_host(id: u64) -> Option<u64> {
     (id >> 61 == 1).then_some(id & !STRAND_FLAG)
@@ -34,6 +38,17 @@ struct DrawCache {
     bound: bool,
     transforms: Arc<Vec<Mat4>>,
     generation: u64,
+    roots: Aabb,
+    // A pane keeps its previous tier to avoid flicker near a threshold.
+    tiers: [usize; 2],
+}
+
+fn density_tier(spacing_px: f32, previous: usize) -> usize {
+    DENSITY_THRESHOLDS
+        .iter()
+        .enumerate()
+        .take_while(|&(tier, threshold)| spacing_px < threshold * if tier < previous { 1.1 } else { 0.9 })
+        .count()
 }
 
 #[derive(Default)]
@@ -60,6 +75,8 @@ impl Preview {
                     .filter(|old| old.versions[0] == versions[0] && old.coat.topology == coat.topology)
                     .map_or_else(|| coat.fits(&host.mesh), |old| old.bound);
                 let transforms = if bound { coat.transforms(&host.mesh) } else { Vec::new() };
+                let roots = Aabb::from_points(transforms.iter().map(|m| m.w_axis.truncate()));
+                let tiers = old.map_or([0; 2], |cached| cached.tiers);
                 self.generation = self.generation.wrapping_add(1);
                 self.cache.insert(
                     host.id,
@@ -69,6 +86,8 @@ impl Preview {
                         bound,
                         transforms: Arc::new(transforms),
                         generation: self.generation,
+                        roots,
+                        tiers,
                     },
                 );
             }
@@ -84,6 +103,27 @@ impl Preview {
             }
         }
         draws
+    }
+
+    pub fn draw_limits(&mut self, pane: usize, camera: &Camera, height_px: f32) -> impl Iterator<Item = (u64, u32)> {
+        let forward = camera.forward();
+        self.cache.iter_mut().filter_map(move |(&host, cached)| {
+            let count = cached.transforms.len() as u32;
+            if count == 0 {
+                return None;
+            }
+            let settings = cached.coat.settings;
+            // Use the near side of the coat so a large foreground patch
+            // retains detail even when the middle of the piece is distant.
+            let radius = 0.5 * cached.roots.extent().length() + 1.4 * settings.length;
+            let near = cached.roots.center() - forward * radius;
+            let spacing_px = settings.spacing.max(2.0 * settings.width) / camera.world_per_pixel(near, height_px);
+            let tier = &mut cached.tiers[pane];
+            *tier = density_tier(spacing_px, *tier);
+            // Scatter emits roots in a seeded, area-weighted order. Prefixes
+            // of that order keep the same strands across zoom transitions.
+            Some((INSTANCE_FLAG | host, count.div_ceil(1 << *tier).max(MIN_PREVIEW_STRANDS).min(count)))
+        })
     }
 }
 
@@ -258,7 +298,45 @@ impl Editor {
             if coat.roots.is_empty() {
                 return Err("The fur region has no visible surface".into());
             }
-            Ok(JobResult::Fur { coat: Arc::new(coat), source })
+            Ok(JobResult::Fur { coat: Arc::new(coat), source, rebind: None })
+        });
+    }
+
+    pub fn rebind_fur(&mut self) {
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active() else { return };
+        let Some(coat) = &piece.fur else { return };
+        if piece.is_spheres() || piece.multires.is_some() || piece.link.is_some() || coat.fits(&piece.mesh) {
+            return;
+        }
+        if coat.rebind_source.is_none() {
+            self.status = "The paused coat has no saved surface to rebind from".into();
+            return;
+        }
+        let source = versions(&piece.mesh);
+        let mesh = piece.mesh.clone();
+        let previous = Arc::clone(coat);
+        self.start_job("Rebind fur coat".into(), Vec::new(), move || {
+            let coat =
+                previous.rebind(&mesh).ok_or("No strands could reach a nearby visible face in the coat's region")?;
+            Ok(JobResult::Fur { coat: Arc::new(coat), source, rebind: Some(previous) })
+        });
+    }
+
+    pub fn bake_fur(&mut self, options: fur_bake::Options) {
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active() else { return };
+        let Some(coat) = &piece.fur else { return };
+        if piece.is_spheres() || piece.multires.is_some() || piece.link.is_some() {
+            self.status = "Bake fur on a sculpt piece at a single subdivision level".into();
+            return;
+        }
+        let source = versions(&piece.mesh);
+        let mesh = piece.mesh.clone();
+        let coat = Arc::clone(coat);
+        self.start_job("Bake fur for print".into(), Vec::new(), move || {
+            let bake = fur_bake::bake(&mesh, &coat, options)?;
+            Ok(JobResult::FurBake { bake: Box::new(bake), coat, source })
         });
     }
 
@@ -275,6 +353,7 @@ impl Editor {
 }
 
 pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
+    const VISIBLE_FACES: &str = "Visible faces";
     let Some(piece) = ed.scene.try_active() else { return };
     let stored = piece.fur.as_ref().map(|coat| coat.settings);
     let editable = !piece.is_spheres() && piece.multires.is_none() && piece.link.is_none();
@@ -307,19 +386,24 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
         })
     });
     let count = piece.fur.as_ref().map_or(0, |coat| coat.roots.len());
+    let rebindable = coat_needs_binding && editable && piece.fur.as_ref().is_some_and(|c| c.rebind_source.is_some());
     ui.add_enabled_ui(!busy && editable, |ui| {
         let selected = match draft.region {
-            Region::Whole => "Whole piece",
+            Region::Whole => VISIBLE_FACES,
             Region::Masked => "Masked",
             Region::Group(_) => "Face group",
         };
-        egui::ComboBox::from_id_salt("fur_region").selected_text(selected).show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.region, Region::Whole, "Whole piece");
-            ui.selectable_value(&mut draft.region, Region::Masked, "Masked");
-            if ui.selectable_label(matches!(draft.region, Region::Group(_)), "Face group").clicked() {
-                draft.region = Region::Group(1);
-            }
-        });
+        egui::ComboBox::from_id_salt("fur_region")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.region, Region::Whole, VISIBLE_FACES);
+                ui.selectable_value(&mut draft.region, Region::Masked, "Masked");
+                if ui.selectable_label(matches!(draft.region, Region::Group(_)), "Face group").clicked() {
+                    draft.region = Region::Group(1);
+                }
+            })
+            .response
+            .on_hover_text("Each region respects faces hidden with the Visibility tools. Unhidden faces on the far side of the piece are eligible.");
         if let Region::Group(group) = &mut draft.region {
             ui.horizontal(|ui| {
                 ui.label("Face group");
@@ -340,7 +424,11 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
         });
     });
     if coat_needs_binding {
-        ui.label("The saved coat is paused until its surface is restored or you grow it again.");
+        ui.label(if rebindable {
+            "The saved coat is paused. Rebind it to the current surface to keep its groom."
+        } else {
+            "The saved coat is paused until its surface is restored or you grow it again."
+        });
     } else if stored.is_some() {
         ui.label(format!("{count} strands"));
     }
@@ -357,7 +445,10 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
             ui.label("Drag on the surface to groom. Brush size and strength control the comb.");
         }
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        if rebindable && ui.add_enabled(!busy, egui::Button::new("Rebind coat")).clicked() {
+            ed.rebind_fur();
+        }
         if ui.add_enabled(!busy && editable, egui::Button::new("Grow fur")).clicked() {
             ed.generate_fur(draft);
         }
@@ -365,5 +456,78 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
             ed.remove_fur();
         }
     });
+    if stored.is_some() {
+        ui.collapsing("Print bake", |ui| {
+            ui.label("Creates a solid piece and hides the groomed source.");
+            ui.add_enabled_ui(!busy && editable && !coat_needs_binding, |ui| {
+                let bake_key = key.with("print_bake");
+                let mut options = ui.data_mut(|data| {
+                    data.get_temp::<fur_bake::Options>(bake_key).unwrap_or(fur_bake::Options {
+                        diameter: span * 0.025,
+                        resolution: fur_bake::DEFAULT_RESOLUTION,
+                    })
+                });
+                ui.add(crate::widgets::Bar(
+                    egui::Slider::new(&mut options.diameter, span * 0.005..=span * 0.12).text("Tuft diameter"),
+                ))
+                .on_hover_text("In scene units. The bake can thicken tufts to match its voxel resolution.");
+                ui.add(crate::widgets::Bar(
+                    egui::Slider::new(&mut options.resolution, fur_bake::RESOLUTION_RANGE).text("Resolution"),
+                ));
+                if ui.button("Bake for print").clicked() {
+                    ed.bake_fur(options);
+                }
+                ui.data_mut(|data| data.insert_temp(bake_key, options));
+            });
+        });
+    }
     ui.data_mut(|data| data.insert_temp(key, (stored, draft)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn density_thresholds_have_hysteresis() {
+        assert_eq!(density_tier(2.3, 3), 0);
+        assert_eq!(density_tier(2.0, 0), 0);
+        assert_eq!(density_tier(1.7, 0), 1);
+        assert_eq!(density_tier(2.0, 1), 1);
+        assert_eq!(density_tier(0.8, 1), 2);
+        assert_eq!(density_tier(0.4, 2), 3);
+    }
+
+    #[test]
+    fn pane_density_reuses_the_full_coat_through_zoom_and_visibility_changes() {
+        let mesh = Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![[0, 1, 2]]);
+        let mut host = Piece::new("Coat", mesh);
+        let settings = Settings { spacing: 0.01, width: 0.001, length: 0.01, ..Settings::for_span(1.0) };
+        host.fur = Some(Arc::new(Coat::generate(&host.mesh.to_data(), settings)));
+        let mut preview = Preview::default();
+        let full = preview.draws(&[&host]).pop().unwrap();
+        let count = full.transforms.len() as u32;
+        assert!(count > MIN_PREVIEW_STRANDS);
+        for orthographic in [false, true] {
+            let near = Camera { orthographic, ..Camera::default() };
+            let far = Camera { distance: 40.0, ..near };
+            for (pane, camera, expected) in [
+                (0, &near, count),
+                (1, &far, count.div_ceil(8).max(MIN_PREVIEW_STRANDS)),
+                (0, &near, count),
+                (1, &near, count),
+            ] {
+                assert_eq!(preview.draw_limits(pane, camera, 600.0).next(), Some((full.key, expected)));
+            }
+        }
+        let next = preview.draws(&[&host]).pop().unwrap();
+        assert_eq!(next.generation, full.generation);
+        assert!(Arc::ptr_eq(&next.transforms, &full.transforms));
+
+        host.mesh.set_hidden(vec![true]);
+        assert!(preview.draws(&[&host]).is_empty());
+        assert!(preview.draw_limits(0, &Camera::default(), 600.0).next().is_none());
+        host.mesh.set_hidden(vec![false]);
+        assert_eq!(preview.draws(&[&host])[0].transforms.as_slice(), full.transforms.as_slice());
+    }
 }

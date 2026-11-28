@@ -571,7 +571,7 @@ impl HeadlessSession {
     fn replace_active(&mut self, label: &str, mesh: Mesh) {
         let piece = self.scene.active_mut();
         let id = piece.id;
-        let previous = std::mem::replace(&mut piece.mesh, mesh);
+        let previous = piece.replace_mesh(mesh);
         let previous_levels = piece.multires.take();
         self.history.record_topology(label, id, previous, previous_levels);
     }

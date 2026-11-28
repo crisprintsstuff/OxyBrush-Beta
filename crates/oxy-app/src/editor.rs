@@ -9,7 +9,11 @@ use crate::pose::{self, GizmoMode, Handle};
 use glam::{Mat3, Vec2, Vec3};
 use oxy_doc::{Piece, Scene, autosave, format};
 use oxy_history::Step;
-use oxy_mesh::{Mesh, MeshData, primitives, topo};
+use oxy_mesh::{
+    Mesh, MeshData, primitives,
+    screen_cut::{self, OutlineSplit},
+    topo,
+};
 use oxy_render::{BackgroundStyle, Camera, MatcapPreset, ViewSettings, default_focal_mm, quantize_focal_mm};
 use oxy_sculpt::{
     Alpha, AlphaStamp, Axis, BrushKind, BrushSettings, BuiltinAlpha, Falloff, StoredChange, Stroke, StrokeRecipe,
@@ -809,6 +813,11 @@ pub enum SelectAction {
     #[default]
     Mask,
     Unmask,
+    /// Change face groups on the starting piece. Alt picks an existing group.
+    PaintGroup {
+        piece: u64,
+        group: Option<u32>,
+    },
 }
 
 pub enum Drag {
@@ -913,6 +922,7 @@ pub enum Drag {
     Retopo(Box<crate::retopo::RetopoDrag>),
     /// A drag in the Poly Edit tool (RFC 0018).
     PolyEdit(Box<crate::polyedit::PolyDrag>),
+    PolyGroupPaint(crate::polyedit::PolyGroupStroke),
     /// Ctrl/Cmd+drag in Poly Edit: paint the pick (#442), adding what the
     /// pointer passes over (`adding`) or, when the press took its element
     /// out of the pick, taking it out.
@@ -1157,6 +1167,12 @@ pub enum JobResult {
     Fur {
         coat: Arc<oxy_mesh::fur::Coat>,
         source: [u64; 3],
+        rebind: Option<Arc<oxy_mesh::fur::Coat>>,
+    },
+    FurBake {
+        bake: Box<oxy_topo::fur_bake::Bake>,
+        coat: Arc<oxy_mesh::fur::Coat>,
+        source: [u64; 3],
     },
     FurGuides {
         groom: oxy_mesh::fur::Groom,
@@ -1165,6 +1181,16 @@ pub enum JobResult {
     },
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
+    ProjectedDetail {
+        mesh: Mesh,
+        source: [u64; 3],
+        recolored: bool,
+    },
+    /// A shaped Line Split, checked against the mesh that was cut.
+    OutlineSplit {
+        cut: Option<OutlineSplit>,
+        source: [u64; 3],
+    },
     /// New pieces to add after the target (e.g. a LOD chain), as (name, mesh).
     NewPieces(Vec<(String, Mesh)>),
     /// A new primitive piece (Add > Cylinder, Cone), added and made active.
@@ -1335,6 +1361,8 @@ pub struct Editor {
     pub pressure_shape_size: [f32; 4],
     /// The shape masking and visibility selections draw.
     pub selection_shape: SelectShape,
+    /// None uses the ordinary Paint Groups brush stroke.
+    pub group_paint_shape: Option<SelectShape>,
     /// Cutter shape for Plane Clip / Line Split / Cut Away (#492). Defaults
     /// to Curve (the two-point cutting line); closed shapes flatten, group
     /// or trim the region they enclose.
@@ -1392,6 +1420,8 @@ pub struct Editor {
     /// When dragging empty panel space scrolls it (Preferences > Pen & tablet).
     pub panel_drag_scroll: crate::settings::PanelDragScroll,
     pub decimate_percent: f32,
+    /// Opt in to color transfer for both Project Detail commands this session.
+    pub project_detail_color: bool,
     pub ui_scale: f32,
     /// The interface scale before it was last changed, until the
     /// Preferences window has been moved back to the same screen position.
@@ -1478,6 +1508,7 @@ pub struct Editor {
     /// Where the brush shelf, the settings panel and the size/strength bar go.
     pub shelf: crate::settings::ShelfPosition,
     pub panels: crate::settings::PanelSide,
+    pub menu_docks: crate::menu_dock::MenuDocks,
     pub quick_bar: crate::settings::QuickBar,
     /// Brush order in the shelf (user-arranged); number keys follow it.
     pub brush_order: Vec<BrushKind>,
@@ -1783,6 +1814,7 @@ impl Default for Editor {
             pressure_shape: LINEAR_PRESSURE_SHAPE,
             pressure_shape_size: LINEAR_PRESSURE_SHAPE,
             selection_shape: SelectShape::Rectangle,
+            group_paint_shape: None,
             cut_shape: CutterShape::Line,
             select_curve: None,
             request_load_alpha: false,
@@ -1808,6 +1840,7 @@ impl Default for Editor {
             narrow_shelf: false,
             panel_drag_scroll: crate::settings::PanelDragScroll::Pen,
             decimate_percent: 25.0,
+            project_detail_color: false,
             ui_scale: 1.0,
             ui_scale_from: None,
             save_error: None,
@@ -1855,6 +1888,7 @@ impl Default for Editor {
             request_import_part: false,
             shelf: Default::default(),
             panels: Default::default(),
+            menu_docks: Default::default(),
             quick_bar: Default::default(),
             brush_order: BrushKind::ALL.to_vec(),
             favorite_brushes: Vec::new(),
@@ -2295,6 +2329,7 @@ impl Editor {
             matcap: self.matcap,
             shelf: self.shelf,
             panels: self.panels,
+            menu_docks: self.menu_docks,
             quick_bar: self.quick_bar,
             brush_order: self.brush_order.clone(),
             favorite_brushes: self.favorite_brushes.clone(),
@@ -2625,6 +2660,7 @@ impl Editor {
         self.matcap = s.matcap;
         self.shelf = s.shelf;
         self.panels = s.panels;
+        self.menu_docks = s.menu_docks;
         self.quick_bar = s.quick_bar;
         self.brush_order = s.brush_order.clone();
         self.favorite_brushes = s.favorite_brushes.clone();
@@ -3039,9 +3075,10 @@ impl Editor {
             }
             return;
         }
-        let (kind, _invert) = self.effective_brush();
+        let (kind, invert) = self.effective_brush();
         if comparison
             && (kind.is_curve_cut()
+                || (kind == BrushKind::PaintGroups && self.group_paint_shape.is_some())
                 || matches!(kind, BrushKind::InsertPrimitive | BrushKind::Tube | BrushKind::CurveMove))
         {
             self.status = "Turn off OxyMorph comparison to use this tool".into();
@@ -3182,10 +3219,22 @@ impl Editor {
             return;
         }
 
-        if active_hit.is_some() && self.job_blocks_active() {
+        let group_shape = self.group_paint_shape.filter(|_| kind == BrushKind::PaintGroups);
+        let draw_group_shape = group_shape.filter(|_| {
+            active_visible
+                && (active_hit.is_some()
+                    || (!invert && self.keymap.nav_action(NavButton::Left, self.active_modifiers()).is_none()))
+        });
+        if (active_hit.is_some() || draw_group_shape.is_some()) && self.job_blocks_active() {
             let label = self.job.as_ref().map_or(String::new(), |j| j.label.clone());
             self.status = format!("Wait for \"{label}\" to finish before editing this piece");
             self.drag = Drag::Orbit;
+            return;
+        }
+        if let Some(shape) = draw_group_shape {
+            let group =
+                active_hit.filter(|_| invert).map(|hit| self.scene.active().mesh.groups()[hit.triangle as usize]);
+            self.start_group_selection(p, shape, group);
             return;
         }
         if let Some(hit) = active_hit {
@@ -3194,7 +3243,7 @@ impl Editor {
             self.drag = self.drag_for_nav(Some(action), PointerButton::Primary);
         } else if self.keymap.mask_empty == keymap::MaskEmpty::Box && m.alt {
             self.drag = Drag::Pan;
-        } else if self.stroke_from_empty && active_visible && !self.job_blocks_active() {
+        } else if self.stroke_from_empty && group_shape.is_none() && active_visible && !self.job_blocks_active() {
             // The stroke starts once the pointer reaches the model.
             self.drag = Drag::PendingStroke;
         } else {
@@ -3456,7 +3505,12 @@ impl Editor {
         // ownership of the other.
         let for_last = hold.is_some().then(|| recipe.clone()).flatten();
         match dyn_topo {
-            Some(d) if d.changed => self.history.record_topology(d.label, d.piece, d.before, None),
+            Some(d) if d.changed => {
+                if let Some(piece) = self.scene.get_mut(d.piece) {
+                    piece.preserve_fur_source(&d.before);
+                }
+                self.history.record_topology(d.label, d.piece, d.before, None);
+            }
             _ => {
                 self.history.commit();
                 if self.history.revision() != before {
@@ -3688,6 +3742,7 @@ impl Editor {
             pressure_radius: self.pressure_radius,
             front_faces_only: self.front_faces_only,
             accumulate: self.brush_accumulates(kind),
+            kelvin_grab_mode: self.kelvin_grab_mode(kind),
             smooth_paint: kind == BrushKind::Paint && self.brush_roles().shift,
             also_paint: self.brush_also_paints(kind),
             rgb_strength: self.brush_rgb_override(kind).filter(|_| self.brush_also_paints(kind)),
@@ -3802,6 +3857,7 @@ impl Editor {
             pressure_curves: self.brush_pressure_overrides(k),
             front_faces_only: self.front_faces_only,
             accumulate: self.brush_accumulates(k),
+            kelvin_grab_mode: self.kelvin_grab_mode(k),
             also_paint: self.brush_also_paints(k),
             rgb_strength: self.brush_rgb_override(k),
             paint_jitter: self.paint_jitter(k),
@@ -4219,6 +4275,7 @@ impl Editor {
             | Drag::SphereSize { .. }
             | Drag::Retopo(_)
             | Drag::PolyEdit(_)
+            | Drag::PolyGroupPaint(_)
             | Drag::PolyPaintPick { .. }
             | Drag::PolyGizmo(_) => true,
             Drag::FurComb(_) => {
@@ -4888,7 +4945,10 @@ impl Editor {
             self.retopo_cancel_drag();
             return;
         }
-        if matches!(self.drag, Drag::PolyEdit(_) | Drag::PolyGizmo(_) | Drag::PolyAreaSelect { .. }) {
+        if matches!(
+            self.drag,
+            Drag::PolyEdit(_) | Drag::PolyGizmo(_) | Drag::PolyAreaSelect { .. } | Drag::PolyGroupPaint(_)
+        ) {
             self.poly_cancel_drag();
             return;
         }
@@ -5056,37 +5116,7 @@ impl Editor {
                     self.status = format!("Clipped {} vertices {region}", moved.len());
                 }
             }
-            BrushKind::LineSplit => {
-                let mesh = &self.scene.active().mesh;
-                let new_group = mesh.next_free_group();
-                let mut count = 0;
-                let groups: Vec<u32> = mesh
-                    .triangles
-                    .iter()
-                    .enumerate()
-                    .map(|(ti, t)| {
-                        if mesh.hidden().get(ti).copied().unwrap_or(false) {
-                            return mesh.groups()[ti];
-                        }
-                        let c = t.iter().map(|&i| mesh.positions[i as usize]).sum::<Vec3>() / 3.0;
-                        if in_region(c) {
-                            count += 1;
-                            new_group
-                        } else {
-                            mesh.groups()[ti]
-                        }
-                    })
-                    .collect();
-                if count == 0 {
-                    self.status = "No faces in that shape".into();
-                    return;
-                }
-                self.edit_faces(kind.label(), |m| m.set_groups(groups));
-                // Shaped splits edit face groups, so the wireframe alone
-                // cannot show the result.
-                self.view.show_groups = true;
-                self.status = format!("Grouped {count} faces {region}");
-            }
+            BrushKind::LineSplit => self.split_outline(outline, opposite, curve),
             BrushKind::CutAway => {
                 let mesh = &self.scene.active().mesh;
                 let keep = |ti: usize| {
@@ -5123,6 +5153,43 @@ impl Editor {
             }
             _ => {}
         }
+    }
+
+    fn split_outline(&mut self, outline: &[Vec2], opposite: bool, curve: bool) {
+        let mesh = self.scene.active().mesh.clone();
+        let source = repair_source(&mesh);
+        let outline = outline.to_vec();
+        let size = self.canvas_size();
+        let projection = self.camera.view_projection(size.x / size.y);
+        let center = self.symmetry_center();
+        let transforms = self.symmetry.transforms();
+        self.start_job(BrushKind::LineSplit.label().into(), Vec::new(), move || {
+            let project = |copy: usize, point: Vec3| {
+                let p = center + transforms[copy] * (point - center);
+                let clip = projection * p.extend(1.0);
+                if clip.w <= 0.0 || !clip.is_finite() {
+                    return None;
+                }
+                let ndc = clip.truncate() / clip.w;
+                let pixel = Vec2::new((ndc.x + 1.0) * 0.5 * size.x, (1.0 - ndc.y) * 0.5 * size.y);
+                pixel.is_finite().then_some((pixel, clip.w))
+            };
+            let selected = |p| {
+                let hit = (0..transforms.len()).any(|copy| {
+                    project(copy, p).is_some_and(|(pixel, _)| {
+                        if curve {
+                            crate::select_shapes::curve_side(&outline, pixel)
+                        } else {
+                            point_in_polygon(pixel, &outline)
+                        }
+                    })
+                });
+                hit != opposite
+            };
+            let cut = screen_cut::line_split(&mesh, &outline, curve, transforms.len(), project, selected)
+                .map_err(|error| error.to_string())?;
+            Ok(JobResult::OutlineSplit { cut, source })
+        });
     }
 
     fn finish_curve_cut(&mut self, kind: BrushKind, p0: Vec2, p1: Vec2) {
@@ -5349,13 +5416,21 @@ impl Editor {
                 // A click on empty space inverts the mask (with no mask,
                 // that masks everything).
                 (SelectAction::Mask | SelectAction::Unmask, _) => self.invert_mask(),
+                (SelectAction::PaintGroup { .. }, _) => {}
             }
             return;
         }
         let origin = Vec2::new(self.canvas[0], self.canvas[1]);
         let local: Vec<Vec2> = points.iter().map(|p| *p - origin).collect();
         let poly = crate::select_shapes::select_outline(shape, &local);
-        self.select_region(action, move |s| point_in_polygon(s, &poly), outside, true);
+        let min = poly.iter().copied().reduce(Vec2::min).unwrap_or_default();
+        let max = poly.iter().copied().reduce(Vec2::max).unwrap_or_default();
+        self.select_region(
+            action,
+            move |s| s.cmpge(min).all() && s.cmple(max).all() && point_in_polygon(s, &poly),
+            outside,
+            true,
+        );
     }
 
     /// Apply a masking or visibility selection: `inside` says whether a
@@ -5366,14 +5441,15 @@ impl Editor {
     pub(crate) fn select_region(
         &mut self,
         action: SelectAction,
-        inside: impl Fn(Vec2) -> bool + Clone,
+        inside: impl Fn(Vec2) -> bool + Sync,
         outside: bool,
         empty_special: bool,
     ) {
         let camera = self.camera;
         let size = self.canvas_size();
-        let inside = move |p: Vec3| camera.project(p, size).is_some_and(&inside);
+        let projected = |p: Vec3| camera.project(p, size).is_some_and(&inside);
         match action {
+            SelectAction::PaintGroup { piece, group } => self.paint_group_region(piece, group, inside),
             SelectAction::Mask | SelectAction::Unmask => {
                 // Masking follows symmetry like a stroke: a vertex is picked
                 // when it or any of its mirror or radial copies is inside.
@@ -5382,7 +5458,7 @@ impl Editor {
                 // mirrored box.
                 let center = self.symmetry_center();
                 let transforms = self.symmetry.transforms();
-                let inside = move |p: Vec3| transforms.iter().any(|t| inside(center + *t * (p - center))) != outside;
+                let inside = move |p: Vec3| transforms.iter().any(|t| projected(center + *t * (p - center))) != outside;
                 // A mask box drawn around none of the model clears the mask.
                 let mesh = &self.scene.active().mesh;
                 let any =
@@ -5415,11 +5491,10 @@ impl Editor {
                 // A box or lasso drawn around none of the visible model
                 // (dragged on empty space) inverts visibility (#329).
                 let mesh = &self.scene.active().mesh;
-                let any = mesh
-                    .triangles
-                    .iter()
-                    .zip(mesh.hidden())
-                    .any(|(t, &h)| !h && inside(t.iter().map(|&i| mesh.positions[i as usize]).sum::<Vec3>() / 3.0));
+                let any =
+                    mesh.triangles.iter().zip(mesh.hidden()).any(|(t, &h)| {
+                        !h && projected(t.iter().map(|&i| mesh.positions[i as usize]).sum::<Vec3>() / 3.0)
+                    });
                 if !any {
                     if empty_special {
                         self.edit_faces("Invert visibility", Mesh::invert_visibility);
@@ -5436,7 +5511,7 @@ impl Editor {
                         .zip(mesh.hidden())
                         .map(|(t, &h)| {
                             let c = t.iter().map(|&i| mesh.positions[i as usize]).sum::<Vec3>() / 3.0;
-                            let sel = inside(c);
+                            let sel = projected(c);
                             if action == SelectAction::ShowOnly { h || !sel } else { h || sel }
                         })
                         .collect();
@@ -8394,7 +8469,7 @@ impl Editor {
         self.pointer_up();
         let piece = self.scene.active_mut();
         let id = piece.id;
-        let prev = std::mem::replace(&mut piece.mesh, mesh);
+        let prev = piece.replace_mesh(mesh);
         let prev_levels = piece.multires.take();
         self.history.record_topology(label, id, prev, prev_levels);
     }
@@ -8539,7 +8614,7 @@ impl Editor {
             Some(data) => {
                 let mesh = Mesh::from_data(data);
                 mr.bind(&mesh);
-                std::mem::replace(&mut piece.mesh, mesh)
+                piece.replace_mesh(mesh)
             }
             None => piece.mesh.clone(),
         };
@@ -8726,7 +8801,7 @@ impl Editor {
     ) -> String {
         let piece = &mut doc.scene.pieces[index];
         let (active, count, triangles) = (multires.active() + 1, multires.level_count(), mesh.triangle_count());
-        let prev_mesh = std::mem::replace(&mut piece.mesh, mesh);
+        let prev_mesh = piece.replace_mesh(mesh);
         let prev_levels = piece.multires.replace(multires);
         doc.history.record_topology(label, piece.id, prev_mesh, prev_levels);
         format!("{label}: level {active} of {count}, {triangles} triangles")
@@ -9040,19 +9115,24 @@ impl Editor {
         });
     }
 
-    /// Project the active piece onto other pieces (RFC 0051 Phase 1).
+    /// Project the active piece onto other pieces (RFC 0051).
     ///
     /// When `source` is `None`, every other **visible** piece is a source
     /// (same default as the Scene Project brush). When `Some(id)`, only that
     /// piece is used, whether or not it is visible. Closest-point projection
-    /// via [`oxy_topo::SurfaceProjector`]; topology stays; subdivision levels
-    /// are dropped. Background job; one undo step.
+    /// via [`oxy_topo::SurfaceProjector`] respects the target mask and can
+    /// carry source paint. Subdivision levels are removed on a changed mesh.
     pub fn project_detail_onto(&mut self, source: Option<u64>) {
         if !self.need_piece() {
             return;
         }
         if self.job_blocks_active() {
             self.status = "Wait for the running operation to finish first".into();
+            return;
+        }
+        self.pointer_up();
+        if self.scene.active().mesh.mask.iter().all(|&mask| mask >= 1.0) {
+            self.status = "Project detail: the target is fully masked".into();
             return;
         }
         let active_id = self.scene.active().id;
@@ -9088,6 +9168,8 @@ impl Editor {
             }
         };
         let mut mesh = self.scene.active().mesh.clone();
+        let stamp = repair_source(&mesh);
+        let transfer_color = self.project_detail_color;
         let label = match source {
             Some(id) => {
                 let name = self.scene.get(id).map(|p| p.name.as_str()).unwrap_or("piece");
@@ -9097,8 +9179,11 @@ impl Editor {
         };
         self.start_job(label, Vec::new(), move || {
             let refs: Vec<&Mesh> = sources.iter().collect();
-            oxy_topo::SurfaceProjector::new(&refs).project(&mut mesh);
-            Ok(JobResult::Mesh(mesh))
+            let (moved, recolored) = oxy_topo::SurfaceProjector::new(&refs).project_detail(&mut mesh, transfer_color);
+            if !moved && !recolored {
+                return Err("No vertices changed".into());
+            }
+            Ok(JobResult::ProjectedDetail { mesh, source: stamp, recolored })
         });
     }
 
@@ -9709,7 +9794,7 @@ impl Editor {
                 }
                 let level = multires.as_ref().map(|m| (m.active(), m.level_count()));
                 let tris = mesh.triangle_count();
-                let prev_mesh = std::mem::replace(&mut piece.mesh, mesh);
+                let prev_mesh = piece.replace_mesh(mesh);
                 piece.multires = multires;
                 doc.history.record_topology(&job.label, job.target, prev_mesh, previous);
                 if let Some((_, _, records)) = strokes
@@ -9770,18 +9855,52 @@ impl Editor {
                 piece.fur = Some(Arc::new(updated));
                 "Drag on the surface to comb the coat".into()
             }
-            Ok(JobResult::Fur { coat, source }) => {
+            Ok(JobResult::Fur { coat, source, rebind }) => {
                 let doc = &mut self.documents[doc_idx];
                 let Some(piece) = doc.scene.get_mut(job.target) else {
-                    return "Fur generation cancelled because the piece was removed".into();
+                    return format!("{} cancelled because the piece was removed", job.label);
                 };
-                if crate::fur::versions(&piece.mesh) != source {
-                    return "Fur generation cancelled because the surface changed".into();
+                if crate::fur::versions(&piece.mesh) != source || piece.multires.is_some() {
+                    return format!("{} cancelled because the surface changed", job.label);
+                }
+                if let Some(before) = &rebind
+                    && !piece.fur.as_ref().is_some_and(|current| Arc::ptr_eq(current, before))
+                {
+                    return "Fur rebind cancelled because the coat changed".into();
                 }
                 let strands = coat.roots.len();
                 let previous = piece.fur.replace(coat);
-                doc.history.record("Grow fur coat", Step::Fur { piece: piece.id, previous });
-                format!("Grew a fur coat with {strands} strands")
+                doc.history.record(&job.label, Step::Fur { piece: piece.id, previous });
+                match rebind {
+                    Some(before) => format!("Rebound {strands} of {} strands", before.roots.len()),
+                    None => format!("Grew a fur coat with {strands} strands"),
+                }
+            }
+            Ok(JobResult::FurBake { bake, coat, source }) => {
+                let doc = &mut self.documents[doc_idx];
+                let Some(index) = doc.scene.index_of(job.target) else {
+                    return "Fur bake cancelled because the piece was removed".into();
+                };
+                let piece = &doc.scene.pieces[index];
+                if crate::fur::versions(&piece.mesh) != source
+                    || !piece.fur.as_ref().is_some_and(|current| Arc::ptr_eq(current, &coat))
+                {
+                    return "Fur bake cancelled because the surface or coat changed".into();
+                }
+                let name = doc.scene.unique_name(&format!("{} fur bake", piece.name));
+                let mut baked = Piece::new(name, bake.mesh);
+                baked.material = piece.material.clone();
+                baked.symmetry_center = piece.symmetry_center;
+                let mut steps = Vec::new();
+                if piece.visible {
+                    steps.push(Step::Visible { piece: piece.id, previous: true });
+                    doc.scene.pieces[index].visible = false;
+                }
+                doc.scene.pieces.insert(index + 1, baked);
+                doc.scene.set_active(index + 1);
+                steps.push(Step::Inserted { index: index + 1 });
+                doc.history.record_compound(&job.label, steps);
+                format!("Baked {} tufts at {:.4} diameter", bake.tufts, bake.diameter)
             }
             Ok(JobResult::MadeReal(name, mesh, copies)) => {
                 let doc = &mut self.documents[doc_idx];
@@ -9839,10 +9958,43 @@ impl Editor {
                 doc.history.record_compound(job.label.clone(), steps);
                 format!("{}: {count} pieces added in {secs:.1} s", job.label)
             }
-            Ok(JobResult::Mesh(mesh)) => {
+            Ok(result @ (JobResult::Mesh(_) | JobResult::OutlineSplit { .. } | JobResult::ProjectedDetail { .. })) => {
                 let doc = &mut self.documents[doc_idx];
                 let Some(target_index) = doc.scene.index_of(job.target) else {
                     return format!("{}: the piece was deleted meanwhile", job.label);
+                };
+                let mesh = match result {
+                    JobResult::Mesh(mesh) => mesh,
+                    JobResult::ProjectedDetail { mesh, source, recolored } => {
+                        if repair_source(&doc.scene.pieces[target_index].mesh) != source {
+                            return "Project detail cancelled because the target changed".into();
+                        }
+                        if is_active && recolored {
+                            self.view.show_vertex_color = true;
+                        }
+                        mesh
+                    }
+                    JobResult::OutlineSplit { cut, source } => {
+                        let piece = &mut doc.scene.pieces[target_index];
+                        if repair_source(&piece.mesh) != source {
+                            return "Line Split cancelled because the piece changed".into();
+                        }
+                        let Some(cut) = cut else { return "No faces in that shape".into() };
+                        if is_active {
+                            self.view.show_groups = true;
+                        }
+                        match cut {
+                            OutlineSplit::Topology(mesh) => *mesh,
+                            OutlineSplit::Groups(groups) => {
+                                let previous = piece.mesh.groups().to_vec();
+                                let hidden = piece.mesh.hidden().to_vec();
+                                piece.mesh.set_groups(groups);
+                                doc.history.record_faces(&job.label, piece.id, previous, hidden);
+                                return "Line Split: added a face group".into();
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
                 };
                 let tris = mesh.triangle_count();
                 let mut steps = Vec::new();
@@ -9854,7 +10006,7 @@ impl Editor {
                 }
                 let target_index = doc.scene.index_of(job.target).unwrap_or(target_index);
                 let target_piece = &mut doc.scene.pieces[target_index];
-                let prev = std::mem::replace(&mut target_piece.mesh, mesh);
+                let prev = target_piece.replace_mesh(mesh);
                 let prev_levels = target_piece.multires.take();
                 steps.push(Step::Topology { piece: job.target, previous: prev, previous_multires: prev_levels });
                 doc.scene.set_active(target_index);
@@ -9871,7 +10023,7 @@ impl Editor {
                     return "Import repair cancelled because the piece changed".into();
                 }
                 if let Some(mesh) = repair.mesh {
-                    let previous = std::mem::replace(&mut piece.mesh, mesh);
+                    let previous = piece.replace_mesh(mesh);
                     doc.history.record_topology(&job.label, id, previous, None);
                 }
                 if let Some(finding) = doc.import_findings.iter_mut().find(|finding| finding.matches(id)) {
@@ -10033,7 +10185,7 @@ impl Editor {
 
         let piece = self.scene.active_mut();
         let id = piece.id;
-        let prev_mesh = std::mem::replace(&mut piece.mesh, new_mesh);
+        let prev_mesh = piece.replace_mesh(new_mesh);
         let prev_multires = piece.multires.take();
         self.history.record_topology("Duplicate geometry", id, prev_mesh, prev_multires);
         self.forget_followed_pivot();
@@ -10114,7 +10266,7 @@ impl Editor {
 
         let piece = self.scene.active_mut();
         let id = piece.id;
-        let prev_mesh = std::mem::replace(&mut piece.mesh, new_mesh);
+        let prev_mesh = piece.replace_mesh(new_mesh);
         let prev_multires = piece.multires.take();
         self.history.record_topology(format!("Insert {}", shape.label()), id, prev_mesh, prev_multires);
         self.forget_followed_pivot();
@@ -10803,6 +10955,15 @@ impl Editor {
                     self.cut_shape = self.cut_shape.next();
                     self.select_curve = None;
                     self.status = format!("Cutter: {}", self.cut_shape.label().to_lowercase());
+                } else if self.brush_kind == BrushKind::PaintGroups {
+                    self.group_paint_shape = match self.group_paint_shape {
+                        None => Some(SelectShape::Rectangle),
+                        Some(SelectShape::Curve) => None,
+                        Some(shape) => Some(shape.next()),
+                    };
+                    self.select_curve = None;
+                    self.status =
+                        format!("Paint Groups: {}", self.group_paint_shape.map_or("Freehand", SelectShape::label));
                 } else {
                     self.selection_shape = self.selection_shape.next();
                     self.select_curve = None;
@@ -12752,6 +12913,7 @@ mod tests {
         let mut e = editor();
         // High-detail sphere stays as the source; a smaller cube is the target.
         let source_id = e.scene.active().id;
+        e.scene.active_mut().mesh.color.fill(Vec3::X);
         e.add_piece(Piece::new("Cage", primitives::cube(2, 0.6)), "Add Cage");
         let cage_i = e.scene.pieces.iter().position(|p| p.name == "Cage").unwrap();
         e.scene.set_active(cage_i);
@@ -12765,6 +12927,7 @@ mod tests {
         for v in after {
             assert!((v.length() - 1.0).abs() < 0.08, "on the unit sphere: {}", v.length());
         }
+        assert!(!e.scene.active().mesh.is_painted(), "color transfer is off by default");
         e.undo();
         assert_eq!(e.scene.active().mesh.positions, before, "one undo step");
         // Hidden sources are skipped for Project detail; Project onto still works.
@@ -12772,11 +12935,38 @@ mod tests {
         e.project_detail();
         assert!(e.job.is_none());
         assert!(e.status.starts_with("Show another piece"), "{}", e.status);
+        e.project_detail_color = true;
+        e.view.show_vertex_color = false;
+        e.scene.active_mut().mesh.mask[0] = 1.0;
+        let before = e.scene.active().mesh.to_data();
         e.project_detail_onto(Some(source_id));
         wait_job(&mut e);
-        for v in &e.scene.active().mesh.positions {
+        let after = e.scene.active().mesh.to_data();
+        assert_eq!(after.positions[0], before.positions[0]);
+        assert_eq!(after.color[0], Vec3::ONE);
+        assert_eq!(after.mask, before.mask);
+        assert_eq!(after.triangles, before.triangles);
+        assert_eq!(after.groups, before.groups);
+        for v in &after.positions[1..] {
             assert!((v.length() - 1.0).abs() < 0.08, "{}", v.length());
         }
+        assert!(after.color[1..].iter().all(|v| v.distance(Vec3::X) < 1e-5));
+        assert!(e.view.show_vertex_color);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.to_data().positions, before.positions);
+        assert!(!e.scene.active().mesh.is_painted());
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data().color, after.color);
+
+        e.add_level();
+        wait_job(&mut e);
+        e.scene.active_mut().mesh.mask.fill(1.0);
+        let revision = e.history.revision();
+        e.project_detail_onto(Some(source_id));
+        assert!(e.job.is_none());
+        assert!(e.status.contains("fully masked"));
+        assert!(e.scene.active().multires.is_some());
+        assert_eq!(e.history.revision(), revision);
     }
 
     #[test]
@@ -15255,6 +15445,9 @@ mod tests {
     fn grow_fur_is_undoable_and_preserves_roots_across_save_and_reopen() {
         let mut e = editor();
         use oxy_mesh::fur::Settings;
+        let mesh = &mut e.scene.active_mut().mesh;
+        let hidden: Vec<_> = (0..mesh.triangle_count()).map(|index| index % 2 == 0).collect();
+        mesh.set_hidden(hidden.clone());
         let settings = Settings { spacing: 0.15, ..Settings::for_span(2.0) };
         e.generate_fur(settings);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -15265,6 +15458,7 @@ mod tests {
         assert_eq!(e.scene.pieces.len(), 1);
         let coat = e.scene.active().fur.clone().expect("the worker grows a coat");
         assert!(!coat.roots.is_empty());
+        assert!(coat.roots.iter().all(|root| !hidden[root.triangle as usize]));
         e.undo();
         assert!(e.scene.active().fur.is_none());
         e.redo();
@@ -15285,6 +15479,82 @@ mod tests {
         for (before, after) in before.iter().zip(after) {
             assert!((before.w_axis - after.w_axis).length() < 1e-5);
         }
+    }
+
+    #[test]
+    fn paused_fur_rebinds_after_remesh_save_and_reopen_and_undoes_once() {
+        use oxy_mesh::fur::{Coat, Settings};
+        let mut e = editor();
+        let mesh = &e.scene.active().mesh;
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        assert!(coat.comb(mesh, Vec3::new(-0.25, 0.0, 1.0), Vec3::new(0.25, 0.0, 1.0), Vec3::Z, 0.35, 1.0));
+        e.scene.active_mut().fur = Some(Arc::new(coat));
+        e.remesh_active();
+        wait_job(&mut e);
+        let paused = e.scene.active().fur.as_ref().unwrap();
+        assert!(!paused.fits(&e.scene.active().mesh));
+        assert!(paused.rebind_source.is_some());
+        let data = format::decode(&format::encode(&e.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.scene = Scene::from_data(data).unwrap();
+        let piece = reopened.scene.active();
+        let paused = Arc::clone(piece.fur.as_ref().unwrap());
+        assert!(!paused.fits(&piece.mesh));
+        let triangles = piece.mesh.triangles.clone();
+        reopened.rebind_fur();
+        assert!(reopened.job.is_some());
+        wait_job(&mut reopened);
+        let piece = reopened.scene.active();
+        let rebound = piece.fur.as_ref().unwrap().clone();
+        assert!(rebound.fits(&piece.mesh), "{}", reopened.status);
+        assert!(rebound.groom.as_ref().unwrap().is_combed());
+        assert!(rebound.roots.len() >= paused.roots.len() * 9 / 10);
+        assert_eq!(piece.mesh.triangles, triangles);
+        reopened.undo();
+        assert_eq!(reopened.scene.active().fur.as_ref(), Some(&paused));
+        reopened.redo();
+        assert_eq!(reopened.scene.active().fur.as_ref(), Some(&rebound));
+    }
+
+    #[test]
+    fn fur_print_bake_adds_an_exportable_copy_and_undo_restores_the_groomed_source() {
+        use oxy_mesh::fur::{Coat, Settings};
+        use oxy_topo::fur_bake;
+        let mut e = editor();
+        let piece = e.scene.active_mut();
+        let source_id = piece.id;
+        let geometry = piece.mesh.to_data();
+        let settings = Settings { spacing: 0.3, length: 0.13, ..Settings::for_span(2.0) };
+        let coat = Arc::new(Coat::generate(&geometry, settings));
+        piece.fur = Some(Arc::clone(&coat));
+        e.bake_fur(fur_bake::Options { diameter: 0.10, resolution: 64 });
+        wait_job(&mut e);
+        assert_eq!(e.scene.pieces.len(), 2, "{}", e.status);
+        let baked = e.scene.active();
+        assert!(baked.visible && baked.fur.is_none());
+        assert!(oxy_topo::check_watertight(&baked.mesh));
+        let baked_id = baked.id;
+        let triangles = baked.mesh.triangle_count();
+        let source = e.scene.get(source_id).unwrap();
+        assert!(!source.visible);
+        assert_eq!(source.mesh.to_data(), geometry);
+        assert!(Arc::ptr_eq(source.fur.as_ref().unwrap(), &coat));
+        let path = std::env::temp_dir().join(format!("oxy-fur-bake-{}.stl", std::process::id()));
+        e.export(&path);
+        assert!(e.status.starts_with("Exported"), "{}", e.status);
+        let exported = oxy_io::import(&path).unwrap();
+        std::fs::remove_file(path).ok();
+        assert_eq!(exported.triangle_count(), triangles);
+        assert!(oxy_topo::check_watertight(&exported));
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert_eq!(e.scene.active().id, source_id);
+        assert!(e.scene.active().visible);
+        e.redo();
+        assert_eq!(e.scene.pieces.len(), 2);
+        assert!(e.scene.get(baked_id).unwrap().visible);
+        assert!(!e.scene.get(source_id).unwrap().visible);
     }
 
     #[test]
@@ -19455,6 +19725,9 @@ Connections: {
             assert_eq!(e.scene.active().mesh.positions, before.positions);
 
             e.select_curve_apply(false);
+            if kind == BrushKind::LineSplit {
+                wait_job(&mut e);
+            }
             let mesh = &e.scene.active().mesh;
             match kind {
                 BrushKind::PlaneClip => {
@@ -19472,6 +19745,8 @@ Connections: {
                     }
                 }
                 BrushKind::LineSplit => {
+                    assert!(mesh.triangle_count() > before.triangle_count(), "{}", e.status);
+                    assert!(oxy_topo::check_watertight(mesh));
                     let project = |p| e.camera.project(p, e.canvas_size()).unwrap();
                     let curve_side = |p| crate::select_shapes::curve_side(&points, p);
                     let straight = [points[0], points[2]];
@@ -19496,32 +19771,45 @@ Connections: {
     }
 
     #[test]
-    fn shape_cut_circle_line_split_new_polygroup() {
-        let mut e = editor();
-        e.canvas = [0.0, 0.0, 800.0, 600.0];
-        e.brush_kind = BrushKind::LineSplit;
-        e.cut_shape = CutterShape::Shape(SelectShape::Circle);
-        e.view.wireframe = true;
-        e.view.show_groups = false;
-        let orig_tcount = e.scene.active().mesh.triangle_count();
-        let orig_groups = e.scene.active().mesh.groups().iter().copied().collect::<std::collections::HashSet<_>>();
-        assert_eq!(orig_groups.len(), 1);
+    fn closed_line_split_shapes_insert_edges_reveal_groups_and_undo() {
+        let lo = Vec2::new(330.0, 240.0);
+        let hi = Vec2::new(470.0, 360.0);
+        let rect = [lo, hi];
+        let lasso = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
+        let circle = [Vec2::new(400.0, 300.0), Vec2::new(470.0, 300.0)];
+        for (shape, points) in [
+            (SelectShape::Rectangle, rect.as_slice()),
+            (SelectShape::Lasso, lasso.as_slice()),
+            (SelectShape::Circle, circle.as_slice()),
+            (SelectShape::Ellipse, rect.as_slice()),
+        ] {
+            let mut e = editor();
+            e.canvas = [0.0, 0.0, 800.0, 600.0];
+            e.symmetry = Symmetry::default();
+            e.brush_kind = BrushKind::LineSplit;
+            e.cut_shape = CutterShape::Shape(shape);
+            e.view.wireframe = true;
+            e.view.show_groups = false;
+            let before = e.scene.active().mesh.to_data();
+            e.pointer = Some(points[0]);
+            e.pointer_down(PointerButton::Primary);
+            assert!(matches!(e.drag, Drag::ShapeCut { shape: actual, .. } if actual == shape));
+            for &point in &points[1..] {
+                e.pointer_moved(point);
+            }
+            e.pointer_up();
+            assert!(e.job.is_some());
+            wait_job(&mut e);
 
-        // Circle centred on the sphere, large enough to catch some faces.
-        e.pointer = Some(Vec2::new(400.0, 300.0));
-        e.pointer_down(PointerButton::Primary);
-        assert!(matches!(e.drag, Drag::ShapeCut { shape: SelectShape::Circle, .. }));
-        e.pointer_moved(Vec2::new(520.0, 300.0));
-        e.pointer_up();
-
-        assert_eq!(e.scene.active().mesh.triangle_count(), orig_tcount, "Line Split shape keeps topology");
-        let groups: std::collections::HashSet<u32> = e.scene.active().mesh.groups().iter().copied().collect();
-        assert!(groups.len() >= 2, "faces inside the circle get a new polygroup");
-        assert!(e.view.wireframe && e.view.show_groups, "the new group is visible in a wireframe-only view");
-        assert!(e.status.contains("Grouped"), "{}", e.status);
-
-        e.undo();
-        assert_eq!(e.scene.active().mesh.groups().iter().copied().collect::<std::collections::HashSet<_>>().len(), 1);
+            let mesh = &e.scene.active().mesh;
+            assert!(mesh.triangle_count() > before.triangles.len(), "{shape:?}: {}", e.status);
+            assert!(oxy_topo::check_watertight(mesh), "{shape:?}");
+            let groups = mesh.groups().iter().copied().collect::<std::collections::HashSet<_>>();
+            assert_eq!(groups.len(), 2, "{shape:?}");
+            assert!(e.view.wireframe && e.view.show_groups, "the new group is visible");
+            e.undo();
+            assert_eq!(e.scene.active().mesh.to_data(), before);
+        }
     }
 
     #[test]
@@ -20046,6 +20334,91 @@ Connections: {
         assert_eq!(e.history.undo_labels().count(), 0);
     }
 
+    #[test]
+    fn poly_edit_paints_whole_polygons_as_one_undo_without_touching_geometry() {
+        use crate::polyedit::{ElementMode, FaceAction};
+        use oxy_mesh::retopo::{Cage, Face};
+        let mut cage = Cage::default();
+        for x in [-1.5, -0.5, 0.5, 1.5] {
+            cage.positions.extend([Vec3::new(x, -0.5, 0.0), Vec3::new(x, 0.5, 0.0)]);
+        }
+        for i in 0..3 {
+            let left = i * 2;
+            cage.faces.push(Face::with_group(vec![left, left + 2, left + 3, left + 1], if i == 0 { 4 } else { 0 }));
+        }
+        let mut mesh = cage.build_mesh().unwrap();
+        let mut hidden = mesh.hidden().to_vec();
+        hidden[cage.mesh_face_triangles(&mesh, 2)[0] as usize] = true;
+        mesh.set_hidden(hidden.clone());
+        mesh.mask[0] = 0.4;
+        let positions = mesh.positions.clone();
+        let triangles = mesh.triangles.clone();
+        let mut e = editor();
+        let mut piece = Piece::new("Strip", mesh);
+        piece.cage = Some(cage);
+        e.scene = Scene::new(piece);
+        let bounds = e.scene.bounds();
+        e.camera.frame(bounds);
+        e.start_poly_edit();
+        e.set_poly_mode(ElementMode::Faces);
+        let pe = e.poly_edit.as_mut().unwrap();
+        pe.action = FaceAction::PaintGroup;
+        pe.mirror = false;
+        let left = e.camera.project(Vec3::NEG_X, e.canvas_size()).unwrap();
+        let middle = e.camera.project(Vec3::ZERO, e.canvas_size()).unwrap();
+        let right = e.camera.project(Vec3::X, e.canvas_size()).unwrap();
+
+        e.pointer = Some(left);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(middle);
+        assert!(matches!(&e.drag, Drag::PolyGroupPaint(stroke) if stroke.faces.len() == 2));
+        e.cancel_drag();
+        assert_eq!(e.history.undo_labels().count(), 0);
+        assert_eq!(group_count(&e, 4), 2);
+
+        drag(&mut e, left, right);
+        assert!(e.view.show_groups);
+        assert_eq!(group_count(&e, 5), 4, "both triangles of each visible polygon");
+        let mesh = &e.scene.active().mesh;
+        assert_eq!(mesh.positions, positions);
+        assert_eq!(mesh.triangles, triangles);
+        assert_eq!(mesh.hidden(), hidden);
+        assert_eq!(mesh.mask[0], 0.4);
+        assert_eq!(e.poly_cage().unwrap().faces.iter().map(|f| f.group).collect::<Vec<_>>(), vec![5, 5, 0]);
+        assert_eq!(e.history.undo_labels().collect::<Vec<_>>(), vec!["Poly Edit: paint groups"]);
+        e.undo();
+        e.poly_sync();
+        assert_eq!(e.poly_cage().unwrap().faces[0].group, 4);
+        assert_eq!(group_count(&e, 5), 0);
+        e.redo();
+        e.poly_sync();
+        assert_eq!(e.poly_cage().unwrap().faces[0].group, 5);
+        assert_eq!(group_count(&e, 5), 4);
+
+        e.undo();
+        e.modifiers.alt = true;
+        e.poly_edit.as_mut().unwrap().mirror = true;
+        e.scene.active_mut().mesh.set_hidden(vec![false; triangles.len()]);
+        drag(&mut e, left, middle);
+        assert_eq!(group_count(&e, 4), triangles.len(), "Alt grows the starting group across Mirror");
+
+        e.undo();
+        e.modifiers.alt = false;
+        e.modifiers.ctrl = true;
+        e.poly_edit.as_mut().unwrap().mirror = false;
+        for p in [left, right] {
+            e.pointer = Some(p);
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_up();
+        }
+        e.modifiers.ctrl = false;
+        e.pointer = Some(left);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        assert_eq!(group_count(&e, 5), 4, "clicking a picked face groups the whole pick");
+        assert_eq!(e.poly_cage().unwrap().faces[1].group, 0);
+    }
+
     /// Groups of the active piece's triangles, and how many have `g`.
     fn group_count(e: &Editor, g: u32) -> usize {
         e.scene.active().mesh.groups().iter().filter(|&&x| x == g).count()
@@ -20072,6 +20445,85 @@ Connections: {
         assert_eq!(group_count(&e, 1), painted, "one undo step per stroke");
         e.undo();
         assert_eq!(group_count(&e, 0), tris);
+    }
+
+    #[test]
+    fn paint_groups_accepts_each_selection_shape_as_one_face_edit() {
+        let start = Vec2::new(420.0, 270.0);
+        let end = Vec2::new(475.0, 335.0);
+        for shape in SelectShape::ALL {
+            let mut e = editor();
+            e.symmetry.x = false;
+            e.front_faces_only = true;
+            e.brush_kind = BrushKind::PaintGroups;
+            e.group_paint_shape = Some(shape);
+            let mesh = &mut e.scene.active_mut().mesh;
+            let positions = mesh.positions.clone();
+            let hidden: Vec<_> = (0..mesh.triangle_count()).map(|i| i % 3 == 0).collect();
+            mesh.set_hidden(hidden.clone());
+            e.pointer = Some(start);
+            e.pointer_down(PointerButton::Primary);
+            if shape == SelectShape::Lasso {
+                e.pointer_moved(Vec2::new(end.x, start.y));
+                e.pointer_moved(end);
+                e.pointer_moved(Vec2::new(start.x, end.y));
+            } else {
+                e.pointer_moved(end);
+            }
+            e.pointer_up();
+
+            let mesh = &e.scene.active().mesh;
+            let painted = group_count(&e, 1);
+            assert!(painted > 0, "{shape:?}");
+            assert_eq!(mesh.positions, positions);
+            assert_eq!(mesh.hidden(), hidden);
+            for (i, (&group, &hidden)) in mesh.groups().iter().zip(&hidden).enumerate() {
+                if group == 1 {
+                    let [a, b, c] = mesh.triangles[i].map(|v| mesh.positions[v as usize]);
+                    let view_ray = (a + b + c) / 3.0 - e.camera.eye();
+                    assert!(!hidden && (b - a).cross(c - a).dot(view_ray) < 0.0);
+                }
+            }
+            assert!(e.view.show_groups);
+            assert_eq!(e.history.undo_labels().count(), 1);
+            e.undo();
+            assert_eq!(group_count(&e, 1), 0);
+            e.redo();
+            assert_eq!(group_count(&e, 1), painted);
+        }
+    }
+
+    #[test]
+    fn paint_groups_shape_grows_the_starting_group_and_mirrors_selection() {
+        let mut e = editor();
+        e.symmetry.x = true;
+        e.brush_kind = BrushKind::PaintGroups;
+        e.group_paint_shape = Some(SelectShape::Rectangle);
+        let from = Vec2::new(437.0, 267.0);
+        let to = Vec2::new(487.0, 333.0);
+        let (o, d) = e.camera.ray(from, e.canvas_size());
+        let mesh = &mut e.scene.active_mut().mesh;
+        let first = mesh.raycast(o, d).unwrap().triangle as usize;
+        let mut groups = mesh.groups().to_vec();
+        groups[first] = 7;
+        mesh.set_groups(groups);
+
+        e.modifiers.alt = true;
+        drag(&mut e, from, to);
+        assert!(group_count(&e, 7) > 1);
+        assert_eq!(group_count(&e, 8), 0);
+        let mesh = &e.scene.active().mesh;
+        let left = mesh
+            .triangles
+            .iter()
+            .zip(mesh.groups())
+            .any(|(t, &group)| group == 7 && t.iter().all(|&v| mesh.positions[v as usize].x < 0.0));
+        assert!(left, "the drag on the right also filled the mirrored left side");
+        e.undo();
+        assert_eq!(group_count(&e, 7), 1);
+        e.modifiers.alt = false;
+        drag(&mut e, Vec2::new(30.0, 30.0), Vec2::new(55.0, 55.0));
+        assert_eq!(e.history.undo_labels().count(), 0, "an empty region does nothing");
     }
 
     #[test]
@@ -20458,6 +20910,44 @@ Connections: {
         assert_eq!(again.positions, mesh.positions);
         assert_eq!(again.color, mesh.color);
         assert_eq!(again.mask, mesh.mask);
+    }
+
+    #[test]
+    fn kelvin_grab_mode_survives_switching_brushes_and_reopening_preferences() {
+        use oxy_sculpt::{BrushPreset, KelvinGrabMode};
+
+        let mut e = with_living();
+        e.remember_brushes = true;
+        e.brush_kind = BrushKind::KelvinGrab;
+        e.sync_brush_look();
+        e.set_kelvin_grab_mode(KelvinGrabMode::TriScale);
+        let preset = BrushPreset::from_code(&e.capture_preset("Local grab").to_code()).unwrap();
+        assert_eq!(preset.kelvin_grab_mode, KelvinGrabMode::TriScale);
+        e.brush_kind = BrushKind::Draw;
+        e.sync_brush_look();
+
+        let prefs = crate::settings::Settings::from_text(&e.settings().to_text());
+        let mut restored = with_living();
+        // Restoring the split-view preference lays out the canvas from this rect.
+        restored.canvas_full = restored.canvas;
+        restored.apply_settings(&prefs);
+        restored.brush_kind = BrushKind::KelvinGrab;
+        restored.sync_brush_look();
+        assert_eq!(restored.kelvin_grab_mode(BrushKind::KelvinGrab), KelvinGrabMode::TriScale);
+        restored.apply_preset(&BrushPreset::new("Default", BrushKind::KelvinGrab));
+        assert_eq!(restored.kelvin_grab_mode(BrushKind::KelvinGrab), KelvinGrabMode::Adaptive);
+        restored.apply_preset(&preset);
+
+        restored.brush_radius_pt = 80.0;
+        assert!(restored.living.enabled);
+        let base = restored.scene.active().mesh.clone();
+        drag(&mut restored, Vec2::new(400.0, 280.0), Vec2::new(460.0, 340.0));
+        assert_ne!(restored.scene.active().mesh.positions, base.positions);
+        let recipe = restored.living.strokes.last().expect("a living stroke").recipe.as_ref().expect("a grab recipe");
+        assert_eq!(recipe.settings.kelvin_grab_mode, KelvinGrabMode::TriScale);
+        replay_matches(&restored, &base);
+        restored.undo();
+        assert_eq!(restored.scene.active().mesh.positions, base.positions);
     }
 
     #[test]

@@ -86,7 +86,8 @@ const MAGIC: &[u8; 4] = b"OXSR";
 /// flag bit 6 to disable buildup. 6 adds Paint jitter and its seed.
 /// 7 smooth paint. 8 alpha tile / roll / rotate jitter (+ seed).
 /// 11 delays the initial directional dab and uses continuous alpha repeats.
-const VERSION: u8 = 11;
+/// 12 records the Kelvin Grab mode.
+const VERSION: u8 = 12;
 /// Most events a saved recipe may claim (a sanity bound for damaged files).
 const MAX_EVENTS: usize = 4_000_000;
 
@@ -146,6 +147,7 @@ impl StrokeRecipe {
     ///               8 invert, 16 grab_through, 32 has alpha, 64 no accumulation (version 5), 128 smooth paint (version 7)
     /// [version 9+: also_paint:u8]
     /// [version 10: rgb_strength:f32; version 11+: has_rgb_strength:u8, optional rgb_strength:f32]
+    /// [version 12+: kelvin_grab_mode:text]
     /// symmetry:u8   1 x, 2 y, 4 z, 8 polygon smoothing;  radial:u32  radial_axis:u8 (0 x, 1 y, 2 z)
     /// center:f32*3  view:f32*3  paint:f32*3
     /// [version 4+: strength_curve:f32*4 size_curve:f32*4]
@@ -162,9 +164,12 @@ impl StrokeRecipe {
     /// Version 1's `id` is a sample of the raw sample bits, matched with
     /// the name ([`AlphaLookup::Legacy`]).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let version = if !self.legacy_alpha && self.alpha.as_ref().is_some_and(|a| a.follow_stroke || a.roll || a.tile)
+        let version = if self.settings.kind == crate::BrushKind::KelvinGrab
+            && self.settings.kelvin_grab_mode != crate::KelvinGrabMode::Adaptive
         {
-            VERSION
+            12
+        } else if !self.legacy_alpha && self.alpha.as_ref().is_some_and(|a| a.follow_stroke || a.roll || a.tile) {
+            11
         } else if self.settings.also_paint && self.settings.rgb_strength.is_some() {
             10
         } else if self.settings.also_paint {
@@ -225,6 +230,9 @@ impl StrokeRecipe {
             }
         } else if version == 10 {
             put_f32(&mut b, s.rgb_strength.unwrap_or(s.strength));
+        }
+        if version >= 12 {
+            put_text(&mut b, s.kelvin_grab_mode.key());
         }
         let y = &self.symmetry;
         // Older writers left bit 3 clear and readers mask the mirror bits.
@@ -333,6 +341,11 @@ impl StrokeRecipe {
         let also_paint = version >= 9 && r.u8()? != 0;
         let has_rgb_strength = version == 10 || (version >= 11 && r.u8()? != 0);
         let rgb_strength = if has_rgb_strength { Some(r.f32()?.clamp(0.0, 1.0)) } else { None };
+        let kelvin_grab_mode = if version >= 12 {
+            crate::KelvinGrabMode::from_key(&r.text()?).ok_or("unknown Kelvin Grab mode")?
+        } else {
+            crate::KelvinGrabMode::Adaptive
+        };
         let sym = r.u8()?;
         let mut settings = BrushSettings {
             kind,
@@ -345,6 +358,7 @@ impl StrokeRecipe {
             pressure_radius: flags & 2 != 0,
             front_faces_only: flags & 4 != 0,
             accumulate: version < 5 || flags & 64 == 0,
+            kelvin_grab_mode,
             smooth_paint: version >= 7 && flags & 128 != 0,
             also_paint,
             rgb_strength,
@@ -807,6 +821,42 @@ mod tests {
         older.replay(&mut legacy, &mut |_, _| {});
         assert_eq!(current.positions, mesh.positions);
         assert_eq!(current.positions, legacy.positions, "a stationary click keeps its former orientation");
+    }
+
+    #[test]
+    fn kelvin_grab_recipes_keep_the_mode_and_old_recipes_use_adaptive() {
+        use crate::KelvinGrabMode;
+
+        let base = primitives::icosphere(3, 1.0);
+        for mode in KelvinGrabMode::ALL {
+            let settings = BrushSettings {
+                kind: BrushKind::KelvinGrab,
+                kelvin_grab_mode: mode,
+                radius: 0.5,
+                strength: 1.0,
+                ..Default::default()
+            };
+            let mut original = base.clone();
+            let mut stroke = Stroke::new(settings, Symmetry::default(), false).with_recording();
+            for position in [Vec3::Z, Vec3::new(0.15, 0.07, 1.0)] {
+                stroke.add_sample(
+                    &mut original,
+                    StrokeSample { position, normal: Vec3::Z, pressure: 1.0 },
+                    &mut |_, _| {},
+                );
+            }
+            let recipe = stroke.take_recipe().unwrap();
+            let bytes = recipe.to_bytes();
+            assert_eq!(bytes[4], if mode == KelvinGrabMode::Adaptive { 4 } else { 12 });
+            let decoded = StrokeRecipe::from_bytes(&bytes, &|_| None).unwrap();
+            assert_eq!(decoded.settings.kelvin_grab_mode, mode);
+            let mut replay = base.clone();
+            decoded.replay(&mut replay, &mut |_, _| {});
+            assert_ne!(original.positions, base.positions);
+            assert_eq!(replay.positions, original.positions);
+            let legacy = StrokeRecipe::from_bytes(&recipe.encode(11), &|_| None).unwrap();
+            assert_eq!(legacy.settings.kelvin_grab_mode, KelvinGrabMode::Adaptive);
+        }
     }
 
     #[test]

@@ -356,6 +356,43 @@ pub const GRAVITY_DOWN: Vec3 = Vec3::NEG_Y;
 /// weak next to another app's gravity at half. 2.0 tore the surface at 1.
 const GRAVITY_PER_PASS: f32 = 1.0;
 
+/// Spatial response of Kelvin Grab. Fixed modes use the same kernel for
+/// the entire stroke. Adaptive blends between two kernels as the drag grows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum KelvinGrabMode {
+    #[default]
+    Adaptive,
+    SingleScale,
+    BiScale,
+    TriScale,
+}
+
+impl KelvinGrabMode {
+    pub const ALL: [Self; 4] = [Self::Adaptive, Self::SingleScale, Self::BiScale, Self::TriScale];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Adaptive => "Adaptive",
+            Self::SingleScale => "Grab",
+            Self::BiScale => "Bi-Scale Grab",
+            Self::TriScale => "Tri-Scale Grab",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Adaptive => "adaptive",
+            Self::SingleScale => "single_scale",
+            Self::BiScale => "bi_scale",
+            Self::TriScale => "tri_scale",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrushSettings {
     pub kind: BrushKind,
@@ -377,6 +414,7 @@ pub struct BrushSettings {
     pub front_faces_only: bool,
     /// Allow successive dabs to build on each other within one stroke.
     pub accumulate: bool,
+    pub kelvin_grab_mode: KelvinGrabMode,
     /// Average neighboring vertex colors for the Paint brush.
     pub smooth_paint: bool,
     /// Also lay vertex color with this sculpt stroke (same falloff as the dab).
@@ -444,6 +482,7 @@ impl Default for BrushSettings {
             pressure_radius: false,
             front_faces_only: false,
             accumulate: true,
+            kelvin_grab_mode: KelvinGrabMode::default(),
             smooth_paint: false,
             also_paint: false,
             rgb_strength: None,
@@ -1596,24 +1635,19 @@ impl Stroke {
     }
 
     fn grab_sample(&mut self, mesh: &mut Mesh, s: StrokeSample, touch: &mut dyn FnMut(&Mesh, u32)) {
-        self.grab_sample_with_kernel(mesh, s, touch, kelvin_grab_tensor, true);
-    }
-
-    fn grab_sample_with_kernel(
-        &mut self,
-        mesh: &mut Mesh,
-        s: StrokeSample,
-        touch: &mut dyn FnMut(&Mesh, u32),
-        kernel: impl Fn(Vec3, f32) -> (Mat3, Mat3),
-        tuned: bool,
-    ) {
         let Some(grab) = &self.grab else {
             // First sample: capture the vertices under each transformed brush.
             let dab = self.make_dab(StrokeSample { pressure: 1.0, ..s }, 0.0);
             let alpha = self.alpha.clone();
             let kind = self.settings.kind;
             let affine = matches!(kind, BrushKind::KelvinTwist | BrushKind::KelvinScale);
-            let tune_grab = tuned && kind == BrushKind::KelvinGrab;
+            let mode = self.settings.kelvin_grab_mode;
+            let tune_grab = kind == BrushKind::KelvinGrab && mode == KelvinGrabMode::Adaptive;
+            let kernel = |offset, radius| match mode {
+                KelvinGrabMode::Adaptive | KelvinGrabMode::SingleScale => kelvin_grab_tensor(offset, radius),
+                KelvinGrabMode::BiScale => biscale_grab_tensor(offset, radius),
+                KelvinGrabMode::TriScale => triscale_grab_tensor(offset, radius),
+            };
             let topological = self.settings.kind == BrushKind::TopoMove;
             let through = self.grab_through && self.view != Vec3::ZERO && !topological;
             let captured: Vec<(Mat3, Vec3, Vec<GrabHit>)> = self
@@ -1674,7 +1708,7 @@ impl Stroke {
                 &centers,
                 alpha.is_some(),
                 through.then_some(self.view.normalize_or_zero()),
-                &kernel,
+                kernel,
             );
             let local_overlap = if tune_grab {
                 copies_overlap(
@@ -1782,7 +1816,7 @@ impl Stroke {
         }
         let drag_in_radii = delta.length() / grab.radius.max(1e-6);
         let fade = elastic_fade(drag_in_radii);
-        let mix = biscale_mix(drag_in_radii);
+        let mix = if grab.localized.is_empty() { 0.0 } else { biscale_mix(drag_in_radii) };
         let mut moved = Vec::with_capacity(grab.verts.len());
         for (i, v) in grab.verts.iter().enumerate() {
             let d = if affine {
@@ -1833,6 +1867,26 @@ fn biscale_grab_tensor(offset: Vec3, radius: f32) -> (Mat3, Mat3) {
     let (core, elastic_core) = kelvin_grab_tensor(offset, radius);
     let (wide, elastic_wide) = kelvin_grab_tensor(offset, radius * scale);
     ((core * scale - wide) / (scale - 1.0), (elastic_core * scale - elastic_wide) / (scale - 1.0))
+}
+
+/// Equations 10 and 11 from de Goes and James (2017). Choose radii in
+/// units of the brush radius. The three loads cancel the 1/r and 1/r³
+/// terms. Divide by radius and normalize the combined contact response
+/// because each of our single-scale tensors already has unit tip response.
+fn triscale_grab_tensor(offset: Vec3, radius: f32) -> (Mat3, Mat3) {
+    const WIDE: f32 = 1.1;
+    const WIDEST: f32 = 1.2;
+    const DIFFERENCE: f32 = WIDEST * WIDEST - WIDE * WIDE;
+    const W2: f32 = -(WIDEST * WIDEST - 1.0) / (DIFFERENCE * WIDE);
+    const W3: f32 = (WIDE * WIDE - 1.0) / (DIFFERENCE * WIDEST);
+    const TIP: f32 = 1.0 + W2 + W3;
+    let (core, elastic_core) = kelvin_grab_tensor(offset, radius);
+    let (wide, elastic_wide) = kelvin_grab_tensor(offset, radius * WIDE);
+    let (widest, elastic_widest) = kelvin_grab_tensor(offset, radius * WIDEST);
+    // Write the weighted sum around the core so identical tensors at
+    // contact stay identical despite the cancellation of the large weights.
+    let combine = |core, wide, widest| core + (wide - core) * (W2 / TIP) + (widest - core) * (W3 / TIP);
+    (combine(core, wide, widest), combine(elastic_core, elastic_wide, elastic_widest))
 }
 
 /// Use the localized field on nudges, and recover the broader support as
@@ -4567,14 +4621,20 @@ mod tests {
             .0;
         let contact = original.positions[tip];
         let radius = 0.65;
-        let run = |kernel, delta: Vec3, tuned| {
-            let settings = BrushSettings { kind: BrushKind::KelvinGrab, radius, strength: 1.0, ..Default::default() };
+        let run = |kelvin_grab_mode, delta: Vec3| {
+            let settings = BrushSettings {
+                kind: BrushKind::KelvinGrab,
+                kelvin_grab_mode,
+                radius,
+                strength: 1.0,
+                ..Default::default()
+            };
             let mut stroke = Stroke::new(settings, Symmetry::default(), false).with_view(Vec3::Z);
             let mut mesh = original.clone();
             for step in 0..=20 {
                 let position = contact + delta * (step as f32 / 20.0);
                 let sample = StrokeSample { position, normal: direction, pressure: 1.0 };
-                stroke.grab_sample_with_kernel(&mut mesh, sample, &mut |_, _| {}, kernel, tuned);
+                stroke.add_sample(&mut mesh, sample, &mut |_, _| {});
             }
             assert!(mesh.positions[tip].distance(contact + delta) < 1e-5);
             let torso = original
@@ -4593,10 +4653,12 @@ mod tests {
         let drag = Vec3::new(-0.35, 0.55, 0.4).normalize();
         for distance in [0.32, 0.65, 1.2, 2.0] {
             let delta = drag * distance;
-            let (single_torso, single_root, single_fold) =
-                run(kelvin_grab_tensor as fn(Vec3, f32) -> (Mat3, Mat3), delta, false);
-            let (bi_torso, bi_root, bi_fold) = run(biscale_grab_tensor, delta, false);
-            let (torso, root, fold) = run(kelvin_grab_tensor, delta, true);
+            let (single_torso, single_root, single_fold) = run(KelvinGrabMode::SingleScale, delta);
+            let (bi_torso, bi_root, bi_fold) = run(KelvinGrabMode::BiScale, delta);
+            let (torso, root, fold) = run(KelvinGrabMode::Adaptive, delta);
+            let (tri_torso, tri_root, tri_fold) = run(KelvinGrabMode::TriScale, delta);
+            assert!(tri_torso < bi_torso && tri_fold < 90.0, "tri-scale at drag {distance}");
+            eprintln!("tri-scale {distance:.2}: torso {tri_torso:.4}, root {tri_root:.1}°, max {tri_fold:.1}°");
             eprintln!("tuned {distance:.2}: torso {torso:.4}, root {root:.1}°, max {fold:.1}°");
             assert!(root <= single_root + 5.0 && fold <= single_fold + 5.0);
             if distance <= radius {

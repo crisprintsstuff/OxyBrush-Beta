@@ -890,6 +890,7 @@ fn stroke(ed: &mut Editor, space: Space, points: &[glam::Vec3], invert: bool, pr
             pressure_radius: ed.pressure_radius,
             front_faces_only: ed.front_faces_only,
             accumulate: ed.brush_accumulates(kind),
+            kelvin_grab_mode: ed.kelvin_grab_mode(kind),
             smooth_paint: false,
             also_paint: ed.brush_also_paints(kind),
             rgb_strength: ed.brush_rgb_override(kind).filter(|_| ed.brush_also_paints(kind)),

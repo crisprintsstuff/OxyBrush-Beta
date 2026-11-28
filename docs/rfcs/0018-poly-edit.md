@@ -86,6 +86,13 @@ working, and the next Poly Edit session picks up the sculpted positions.
 - **Hover** shows what you'd act on. The point, edge or face under the
   cursor highlights, and so does everything the current reach adds (the
   whole loop, group or region), before you click.
+- **Paint Groups** in Faces assigns one group to all polygons visited during
+  a click or drag. Starting with Alt held uses the first polygon's group.
+  Starting on a picked polygon includes the rest of the pick. Mirror adds
+  matching polygons. The stroke previews while dragging and writes the
+  groups on release as one undo step. A polygon with a hidden triangle
+  stays out of the stroke. The cage and its linked triangles receive the
+  same group without rebuilding the surface. [#634](https://github.com/crisprintsstuff/OxyBrush/issues/634)
 - **Each kind of element has its own current action.** Pointing at a face
   and dragging extrudes (say), and pointing at an edge and clicking inserts
   a loop, with no mode switch between them.
@@ -229,6 +236,11 @@ triangle ranges. No work is added to the sculpting per-dab path.
 - **Editor tests:** hover then drag then undo restores the cage exactly;
   Repeat works; Escape cancels a drag.
 - **Headless screenshots** of the overlay and reach highlight.
+
+The viewport depth-tests crease lines against the displayed mesh. In Smooth
+Preview, trace only the descendants of the original polygon edges on the
+subdivided surface. The crease color keeps the original edge’s weight, and
+picking still uses the editable cage. [#633](https://github.com/crisprintsstuff/OxyBrush/issues/633)
 
 ## Phasing and size
 

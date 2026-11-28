@@ -12,7 +12,7 @@
 //! before a stroke, rather than at each of them.
 
 use crate::editor::{Editor, StrokeMode};
-use oxy_sculpt::{BrushKind, BrushPreset, PaintJitter};
+use oxy_sculpt::{BrushKind, BrushPreset, KelvinGrabMode, PaintJitter};
 
 impl Editor {
     /// Put away the previous brush's settings and bring back the current
@@ -41,6 +41,7 @@ impl Editor {
             let mut look = self.capture_preset(kind.label());
             look.kind = kind;
             look.accumulate = self.brush_accumulates(kind);
+            look.kelvin_grab_mode = self.kelvin_grab_mode(kind);
             look.also_paint = self.brush_also_paints(kind);
             look.rgb_strength = self.brush_rgb_override(kind);
             look.paint_jitter = self.paint_jitter(kind);
@@ -57,6 +58,20 @@ impl Editor {
         let kind = self.brush_kind;
         let current = self.capture_preset(kind.label());
         self.brush_looks.entry(kind).or_insert(current).accumulate = accumulate;
+    }
+
+    pub(crate) fn kelvin_grab_mode(&self, kind: BrushKind) -> KelvinGrabMode {
+        if kind == BrushKind::KelvinGrab {
+            self.brush_looks.get(&kind).map_or(KelvinGrabMode::Adaptive, |look| look.kelvin_grab_mode)
+        } else {
+            KelvinGrabMode::Adaptive
+        }
+    }
+
+    pub(crate) fn set_kelvin_grab_mode(&mut self, mode: KelvinGrabMode) {
+        let kind = BrushKind::KelvinGrab;
+        let current = self.capture_preset(kind.label());
+        self.brush_looks.entry(kind).or_insert(current).kelvin_grab_mode = mode;
     }
 
     pub(crate) fn brush_also_paints(&self, kind: BrushKind) -> bool {

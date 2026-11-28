@@ -1,6 +1,6 @@
 # RFC 0032: To Circle in Poly Edit
 
-Status: Proposed for the To Circle part of issue #370
+Status: Implemented in 4.0.0-beta.23.2 for the To Circle part of issue #370
 
 ## Summary
 

@@ -111,6 +111,8 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
 ## Recently shipped (for context)
 
 - **5.0.0-beta.1.** Customizable desktop workspaces, add-on tabs, and saved cameras with CPU previews and PNG export. [Release notes](releases/v5.0.0-beta.1.md)
+- **4.2.2.** Kelvin Grab modes, fur rebind and print bake, and improvements to OxyRemesh, paint transfer, and Poly Edit. [Release notes](releases/v4.2.2.md)
+- **4.2.1.** Groomable fur, dockable menus, and screenshot export. [Release notes](releases/v4.2.1.md)
 - **4.2.0.** OxyMorph (Beta) with linked sculpt variants and painted blends, plus Clear Glass and Frosted Glass viewport materials. [Release notes](releases/v4.2.0.md)
 
 - **4.1.4.** Quad hands and feet, plus import inspection and undoable mesh repair. [Release notes](releases/v4.1.4.md)

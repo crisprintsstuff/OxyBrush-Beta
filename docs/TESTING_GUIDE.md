@@ -48,6 +48,38 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 3. **Presentation.** Add a camera from the viewport, lock its frame, and pick focus on the sculpt. Adjust exposure and depth of field, render a preview, and export PNG. Save and reopen the project to check the named camera, framing, and focus.
 4. **Updates.** In **Preferences > Updates**, verify that Beta is selected on a fresh install. Use **Check now** on each channel and confirm the status identifies the selected feed. Automatic checks start off.
 
+## Line Split smoke test
+
+On a low-poly piece, use the Selection tile to pick Rectangle, Lasso, Circle, Ellipse, or Curve with Line Split active. Draw across a few faces. Turn on Wireframe and turn off face group colors with **G** to check that new edges follow the drawn outline. Try a small closed outline inside one large face, then Undo to restore the original edges.
+
+## 4.2.2 smoke test
+
+1. **Kelvin Grab.** Compare the same pull with **Grab**, **Bi-Scale Grab**, and **Tri-Scale Grab** in the brush inspector. Check that deformation is progressively more localized. Save a preset and switch brushes to check the setting is remembered.
+2. **OxyRemesh and Project Detail.** Remesh a painted, masked sculpt at a low face target. Check that the whole connected shape and its attributes come across. Try **Mesh > Transfer vertex color** with **Project onto…** and check that the destination mask protects the sculpt.
+3. **Poly Edit.** Paint Groups across several connected polygons, extend the starting group with Alt, and Undo. Toggle **Smooth Preview** and orbit to check that occluded creases stay hidden. Try the Paint Groups selection shapes and the Line Split smoke test above.
+4. **Fur.** Try the rebind, split-view preview density, and **Bake for print** steps in the fur smoke test below.
+
+## 4.2.1 smoke test
+
+1. **Fur.** On a single-level sculpt, grow a coat on the masked area or a face group. Comb it, Undo and Redo, then save and reopen to check that the groom returns.
+2. **Materials and docking.** Switch between Clear Glass and Frosted Glass in one shelf picker. Open **Glass settings…**, adjust IOR, and apply the preview. Drag the Materials heading to a sidebar, move it to the other side, and undock it.
+3. **Screenshot export.** Export a viewport PNG and a full-window WebP from **File > Export screenshot…**. Open both files and check which includes the interface.
+4. **Selection and Line Split.** Pick shapes from the Selection tile. Verify that Ctrl and Ctrl+Shift leave the brushes in place on the side and bottom shelves. With Wireframe on and face group colors off, apply a shaped Line Split and check that the new group is visible.
+
+## Fur preview density smoke test
+
+Grow a dense coat, comb a section, and zoom out and back in. Verify the same
+groom returns at the original zoom and the count in **Materials > Fur** stays
+steady. In split view, zoom one pane out while the other stays close.
+
+Remesh the groomed piece and save and reopen it while the coat is paused.
+Click **Rebind coat** and check the comb direction. Undo should pause the
+coat again, and Redo should restore it.
+
+On a closed sculpt, open **Print bake** and click **Bake for print**. Check
+that the new piece has solid tufts and the source is hidden. Export STL and
+confirm the result in a slicer, then Undo to restore the editable groom.
+
 ## 4.2.0 smoke test
 
 1. **OxyMorph (Beta).** Fork B from a piece and open **Compare A / Mix / B**. Sculpt in each outer pane and paint **Keep A** and **Keep B** in the center. Move the mix slider and check that pinned areas stay with their variant. Save with the panel open and reopen to check that the session resumes.

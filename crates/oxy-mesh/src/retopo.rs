@@ -89,6 +89,21 @@ pub fn edge_key(a: u32, b: u32) -> [u32; 2] {
     [a.min(b), a.max(b)]
 }
 
+fn triangle_along(mesh: &Mesh, corners: &[u32], a: u32, b: u32) -> Option<u32> {
+    if a as usize >= mesh.vertex_count() {
+        return None;
+    }
+    mesh.vertex_triangles(a).iter().copied().find(|&t| {
+        let tri = mesh.triangles[t as usize];
+        (0..3).any(|i| tri[i] == a && tri[(i + 1) % 3] == b && corners.contains(&tri[(i + 2) % 3]))
+    })
+}
+
+fn boundary_triangle(mesh: &Mesh, corners: &[u32]) -> Option<u32> {
+    let &[a, b, _, ..] = corners else { return None };
+    triangle_along(mesh, corners, a, b)
+}
+
 /// Newell normal of a polygon (not normalized; zero when degenerate).
 pub fn polygon_normal(points: &[Vec3]) -> Vec3 {
     let mut n = Vec3::ZERO;
@@ -642,6 +657,36 @@ impl Cage {
         self.linked == Some(mesh.topology_version()) && mesh.vertex_count() <= self.positions.len()
     }
 
+    /// Triangles of a polygon in its linked mesh, in packed mesh order indices.
+    /// Start at a directed boundary edge and follow the interior edges, so
+    /// this also works when moving the points changes how an n-gon would
+    /// triangulate today.
+    pub fn mesh_face_triangles(&self, mesh: &Mesh, face: usize) -> Vec<u32> {
+        let Some(face) = self.faces.get(face).filter(|_| self.is_linked_to(mesh)) else { return Vec::new() };
+        let k = corners(face);
+        let Some(first) = boundary_triangle(mesh, k) else { return Vec::new() };
+        let boundary = |a, b| (0..k.len()).any(|i| edge_key(k[i], k[(i + 1) % k.len()]) == edge_key(a, b));
+        let mut tris = vec![first];
+        let mut i = 0;
+        while i < tris.len() && tris.len() < k.len() - 2 {
+            let tri = mesh.triangles[tris[i] as usize];
+            for j in 0..3 {
+                let (a, b) = (tri[j], tri[(j + 1) % 3]);
+                if !boundary(a, b)
+                    && let Some(t) = triangle_along(mesh, k, b, a)
+                    && !tris.contains(&t)
+                {
+                    tris.push(t);
+                }
+            }
+            i += 1;
+        }
+        if tris.len() != k.len() - 2 {
+            tris.clear();
+        }
+        tris
+    }
+
     /// Copy the mesh's face groups onto the cage's faces, after something
     /// regrouped the mesh without changing its triangles (the Paint Groups
     /// brush, Groups menu commands). Each face takes the group of its first
@@ -653,20 +698,23 @@ impl Cage {
             return false;
         }
         let groups = mesh.groups();
-        let key = |t: [u32; 3]| {
-            let mut k = t;
-            k.sort_unstable();
-            k
+        let key = |mut t: [u32; 3]| {
+            t.sort_unstable();
+            t
         };
         let by_tri: HashMap<[u32; 3], u32> = mesh.triangles.iter().zip(groups).map(|(&t, &g)| (key(t), g)).collect();
         for f in &mut self.faces {
-            let c = &f.corners;
-            if c.len() < 3 {
-                continue;
-            }
-            let first = if c.len() <= 4 { [c[0], c[1], c[2]] } else { ear_clip(&self.positions, c)[0] };
-            if let Some(&g) = by_tri.get(&key(first)) {
-                f.group = g;
+            let k = corners(f);
+            let first = match k {
+                [a, b, c] | [a, b, c, _] => Some([*a, *b, *c]),
+                _ if k.len() > 4 => ear_clip(&self.positions, k).first().copied(),
+                _ => None,
+            };
+            let group = first
+                .and_then(|t| by_tri.get(&key(t)).copied())
+                .or_else(|| boundary_triangle(mesh, k).map(|t| groups[t as usize]));
+            if let Some(group) = group {
+                f.group = group;
             }
         }
         true
@@ -788,6 +836,30 @@ pub fn ear_clip(positions: &[Vec3], poly: &[u32]) -> Vec<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polygon_triangles_follow_packed_connectivity_instead_of_retriangulating() {
+        let mut cage = Cage {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 2.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(1.0, -1.0, 0.0),
+            ],
+            faces: vec![Face::with_group(vec![0, 1, 2, 3, 4], 7), Face::with_group(vec![1, 0, 5], 8)],
+            ..Default::default()
+        };
+        let mesh = cage.build_mesh().unwrap();
+        let vertex = cage.faces[0].corners[3];
+        cage.positions[vertex as usize] = Vec3::new(1.0, 3.0, 0.0);
+        let packed = |face| cage.mesh_face_triangles(&mesh, face);
+        assert_eq!(packed(0).len(), 3);
+        assert_eq!(packed(1).len(), 1);
+        assert!(packed(0).iter().all(|&t| mesh.groups()[t as usize] == 7));
+        assert!(packed(1).iter().all(|&t| mesh.groups()[t as usize] == 8));
+    }
 
     /// A 2×1 strip of quads in the XY plane, facing +Z:
     /// ```text

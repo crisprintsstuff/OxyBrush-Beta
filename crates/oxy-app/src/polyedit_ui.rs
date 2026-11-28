@@ -218,34 +218,38 @@ fn poly_edit_body(ui: &mut egui::Ui, ed: &mut Editor, subdivide: &mut Option<(u3
         ui.label(RichText::new("Faces").strong());
         ui.horizontal_wrapped(|ui| {
             for a in FaceAction::ALL {
-                ui.selectable_value(&mut pe.action, a, a.label()).on_hover_text(a.help());
+                if ui.selectable_value(&mut pe.action, a, a.label()).on_hover_text(a.help()).clicked() {
+                    pe.pending = None;
+                }
             }
         });
         ui.label(RichText::new(pe.action.help()).weak().small());
-        egui::Grid::new("poly_edit_face_options").num_columns(2).show(ui, |ui| {
-            ui.label("Reach");
-            egui::ComboBox::from_id_salt("poly_reach").selected_text(pe.reach.label()).show_ui(ui, |ui| {
-                for r in Reach::ALL {
-                    ui.selectable_value(&mut pe.reach, r, r.label()).on_hover_text(reach_help(r));
+        if pe.action != FaceAction::PaintGroup {
+            egui::Grid::new("poly_edit_face_options").num_columns(2).show(ui, |ui| {
+                ui.label("Reach");
+                egui::ComboBox::from_id_salt("poly_reach").selected_text(pe.reach.label()).show_ui(ui, |ui| {
+                    for r in Reach::ALL {
+                        ui.selectable_value(&mut pe.reach, r, r.label()).on_hover_text(reach_help(r));
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut pe.each, "Each face on its own").on_hover_text(
+                    "Extrude, inset and bevel every face separately, instead of touching faces as one block",
+                );
+                ui.end_row();
+                if pe.action == FaceAction::Bridge {
+                    ui.label("Rows");
+                    ui.add(egui::DragValue::new(&mut pe.bridge_segments).range(1..=64))
+                        .on_hover_text("Rows of faces along the bridge");
+                    ui.end_row();
+                    ui.label("Twist");
+                    ui.add(egui::DragValue::new(&mut pe.bridge_twist).range(-32..=32))
+                        .on_hover_text("Turn one end by this many corners, for a twisted bridge");
+                    ui.end_row();
                 }
             });
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut pe.each, "Each face on its own").on_hover_text(
-                "Extrude, inset and bevel every face separately, instead of touching faces as one block",
-            );
-            ui.end_row();
-            if pe.action == FaceAction::Bridge {
-                ui.label("Rows");
-                ui.add(egui::DragValue::new(&mut pe.bridge_segments).range(1..=64))
-                    .on_hover_text("Rows of faces along the bridge");
-                ui.end_row();
-                ui.label("Twist");
-                ui.add(egui::DragValue::new(&mut pe.bridge_twist).range(-32..=32))
-                    .on_hover_text("Turn one end by this many corners, for a twisted bridge");
-                ui.end_row();
-            }
-        });
+        }
         if let Some(Pending::BridgeFrom(_)) = pe.pending {
             ui.label(RichText::new("Bridge: click the second face (Esc cancels)").color(REACH_EDGE));
         }
@@ -444,8 +448,11 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         return;
     }
     let knife = ed.poly_knife_on();
-    let preview = match ed.pointer {
-        Some(p) if matches!(ed.drag, Drag::None) && !knife => ed.poly_preview_at(p),
+    let preview = match (&ed.drag, ed.pointer) {
+        (Drag::PolyGroupPaint(stroke), _) => {
+            crate::polyedit::Preview { faces: stroke.faces.iter().copied().collect(), ..Default::default() }
+        }
+        (Drag::None, Some(p)) if !knife => ed.poly_preview_at(p),
         _ => crate::polyedit::Preview::default(),
     };
     let reach = preview.faces.clone();
@@ -469,24 +476,6 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         .collect();
     let eye = ed.camera.eye();
     let facing = |f: usize| face_normal(c, f).dot(eye - oxy_mesh::polyedit::face_center(c, f)) > 0.0;
-    // Without the smooth preview the renderer draws the edges, depth-tested
-    // (`poly_wire_piece`); drawn here they'd show through the surface.
-    let smooth = ed.poly_wire_piece().is_none();
-    if smooth && c.faces.len() <= MAX_DRAWN_FACES {
-        let front: Vec<usize> = (0..c.faces.len()).filter(|&f| facing(f)).collect();
-        for [a, b] in outline_edges(c, &front) {
-            if let (Some(pa), Some(pb)) = (screen[a as usize], screen[b as usize]) {
-                painter.line_segment([pa, pb], Stroke::new(1.0, EDGE));
-            }
-        }
-    }
-    // Creased edges, thicker, with their weight in the color's strength.
-    for ([a, b], w) in c.live_creases() {
-        if let (Some(pa), Some(pb)) = (screen[a as usize], screen[b as usize]) {
-            let alpha = (110.0 + 145.0 * w) as u8;
-            painter.line_segment([pa, pb], Stroke::new(2.5, Color32::from_rgba_unmultiplied(200, 120, 255, alpha)));
-        }
-    }
     let hot = if preview.deletes { DELETE } else { REACH_EDGE };
     for [a, b] in &preview.edges {
         if let (Some(pa), Some(pb)) = (screen[*a as usize], screen[*b as usize]) {

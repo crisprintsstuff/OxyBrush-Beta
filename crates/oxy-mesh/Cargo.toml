@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 glam.workspace = true
 rayon.workspace = true
+spade = "2.15.1"
 
 [lints]
 workspace = true
