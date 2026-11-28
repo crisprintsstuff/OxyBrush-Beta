@@ -49,6 +49,24 @@ pub fn finish_on_escape(ctx: &egui::Context, ed: &mut Editor) {
     }
 }
 
+pub(crate) fn contour_controls(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
+    ui.toggle_value(&mut r.contour_mode, "Contour")
+        .on_hover_text("Drag across a limb, with the line's midpoint on the source. A second cut creates a quad strip between the rings.");
+    if r.contour_mode {
+        let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
+        let new_strip = ui.button("New strip").clicked();
+        if changed || new_strip {
+            r.contour_anchor = None;
+        }
+    }
+}
+
+pub(crate) fn mirror_control(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
+    ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
+        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour follows the section you draw.",
+    );
+}
+
 pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
     let mut unpin_all = false;
     let surface = ed.retopo.as_ref().map(|r| r.surface);
@@ -93,17 +111,7 @@ pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
     }
     ui.add_space(4.0);
     if let Some(r) = ed.retopo.as_mut() {
-        ui.horizontal(|ui| {
-            ui.toggle_value(&mut r.contour_mode, "Contour")
-                .on_hover_text("Drag across a limb, with the line's midpoint on the source. A second cut creates a quad strip between the rings.");
-            if r.contour_mode {
-                let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
-                let new_strip = ui.button("New strip").clicked();
-                if changed || new_strip {
-                    r.contour_anchor = None;
-                }
-            }
-        });
+        ui.horizontal(|ui| contour_controls(ui, r));
         egui::Grid::new("retopo_relax").num_columns(2).show(ui, |ui| {
             ui.label("Relax strength");
             ui.add(crate::widgets::Bar(egui::Slider::new(&mut r.relax_strength, 0.05..=1.0)));
@@ -124,9 +132,7 @@ pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
             });
             ui.end_row();
             ui.label("Symmetry");
-            ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
-                "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour follows the section you draw.",
-            );
+            mirror_control(ui, r);
             ui.end_row();
         });
     }
@@ -143,7 +149,7 @@ pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
             ed.retopo_keep_level();
         }
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let can = !in_place && !has_levels && counts.is_some_and(|c| c.0 + c.1 > 0) && ed.job.is_none();
         let mut levels = ed.retopo.as_ref().map_or(3, |r| r.project_levels);
         ui.add(crate::widgets::Bar(egui::Slider::new(&mut levels, 1..=5).text("levels")));

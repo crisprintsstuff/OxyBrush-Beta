@@ -159,7 +159,7 @@ pub struct WorkspaceSettings {
 
 impl Default for WorkspaceSettings {
     fn default() -> Self {
-        let shared = Panel::Pieces.bit() | Panel::Brushes.bit() | Panel::StrokeControls.bit() | Panel::Viewport.bit();
+        let shared = Panel::Pieces.bit() | Panel::StrokeControls.bit() | Panel::Viewport.bit();
         Self {
             selected: Workspace::Sculpt,
             panels: [
