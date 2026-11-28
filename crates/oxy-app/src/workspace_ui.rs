@@ -4,6 +4,22 @@ use super::*;
 use crate::workspace::{Dock, Panel, Workspace};
 use egui::{Align2, DragAndDrop, Id, LayerId, Order, Rect, Sense, StrokeKind};
 
+pub(super) fn palette() -> Palette {
+    Palette {
+        bg: Color32::from_rgb(18, 22, 30),
+        panel: Color32::from_rgb(25, 30, 39),
+        window: Color32::from_rgb(33, 40, 50),
+        faint: Color32::from_rgb(30, 36, 46),
+        text: Color32::from_rgb(224, 229, 236),
+        inactive_weak: Color32::from_rgb(32, 39, 49),
+        inactive_fill: Color32::from_rgb(39, 47, 58),
+        hovered_weak: Color32::from_rgb(43, 51, 64),
+        hovered_fill: Color32::from_rgb(49, 59, 74),
+        stroke: Color32::from_rgb(70, 81, 97),
+        window_stroke: Color32::from_rgb(51, 62, 76),
+    }
+}
+
 pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor) {
     if tips::button_km(ui, &ed.keymap, "Find command…", Cmd::Palette).clicked() {
         ed.palette = Some(crate::palette::Palette::new(crate::palette::PaletteMode::Everything));
@@ -15,26 +31,49 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor) {
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
                 for workspace in Workspace::ALL {
-                    if ui.selectable_label(ed.workspace.selected == workspace, workspace.label()).clicked() {
+                    let active = ed.workspace.selected == workspace;
+                    let label = RichText::new(workspace.label());
+                    let label = if active { label.strong() } else { label.weak() };
+                    let tab = ui.add(egui::Button::new(label).frame(false).min_size(egui::vec2(0.0, 28.0)));
+                    tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, workspace.label()));
+                    if tab.clicked() {
                         ed.workspace.selected = workspace;
                         DragAndDrop::clear_payload(ui.ctx());
+                    }
+                    if active {
+                        let rect = tab.rect.shrink(2.0);
+                        let accent = ui.visuals().selection.stroke.color;
+                        ui.painter().hline(rect.x_range(), rect.bottom(), EStroke::new(2.0, accent));
                     }
                 }
                 ui.separator();
                 if ed.native_menu_bar {
                     find_command(ui, ed);
                 }
-                ui.menu_button("Brushes…", |ui| brush_picker(ui, ed));
-                for index in 0..ed.favorite_brushes.len() {
-                    let brush = ed.favorite_brushes[index];
-                    if widgets::brush_icon_button(ui, brush, ed.brush_kind == brush, 22.0, None).clicked() {
-                        ed.brush_kind = brush;
-                    }
+                history_controls(ui, ed);
+                ui.menu_button("Scene", |ui| {
+                    ui.horizontal(|ui| scene_controls(ui, ed));
+                    ui.separator();
+                    ui.horizontal(|ui| scene_status(ui, ed));
+                });
+                let shelf_open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
+                if ui
+                    .selectable_label(shelf_open, "Brushes")
+                    .on_hover_text("Show or hide the full brush shelf")
+                    .clicked()
+                {
+                    ed.show_panels = true;
+                    ed.workspace.set_open(Panel::Brushes, !shelf_open);
                 }
                 ui.menu_button("Layout", |ui| {
-                    if ui.button("Show brush shelf").clicked() {
+                    if ui.button("Show stroke controls").clicked() {
                         ed.show_panels = true;
-                        ed.workspace.set_open(Panel::Brushes, true);
+                        ed.workspace.set_open(Panel::StrokeControls, true);
+                        ui.close();
+                    }
+                    if ui.button("Show viewport tools").clicked() {
+                        ed.show_panels = true;
+                        ed.workspace.set_open(Panel::Viewport, true);
                         ui.close();
                     }
                     if ui
@@ -58,6 +97,7 @@ pub(super) fn retopo_is_docked(ed: &Editor) -> bool {
 struct DockGeometry {
     rect: Rect,
     entries: Vec<(Panel, Rect)>,
+    has_viewport_rail: bool,
 }
 
 pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
@@ -67,7 +107,9 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         ed.workspace.set_open(Panel::Materials, true);
     }
     let placements = ed.workspace.placements();
-    let visible = |panel: Panel| ed.show_inspector || !panel.is_inspector();
+    let show_inspector = ed.show_inspector;
+    let shelf_open = ed.workspace.is_open(Panel::Brushes);
+    let visible = |panel: Panel| (show_inspector || !panel.is_inspector()) && (shelf_open || panel != Panel::Brushes);
     let has_dock = Dock::ALL.map(|dock| placements.iter().any(|entry| entry.dock == dock && visible(entry.panel)));
     let mut geometry: [Option<DockGeometry>; 4] = Default::default();
     let collecting_targets = DragAndDrop::has_payload_of_type::<Panel>(ui.ctx());
@@ -77,6 +119,10 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             continue;
         }
         let horizontal = dock.horizontal();
+        let panels = placements.into_iter().filter(|entry| entry.dock == dock && visible(entry.panel));
+        let rail = !horizontal && panels.clone().next().is_some_and(|entry| entry.panel == Panel::Viewport);
+        let panels = panels.filter(|entry| !rail || entry.panel != Panel::Viewport);
+        let panel_count = panels.clone().count();
         let remaining = Dock::ALL[slot..]
             .iter()
             .zip(&has_dock[slot..])
@@ -102,65 +148,89 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             {
                 164.0
             } else {
-                64.0
+                if panel_count == 1 && room.x >= 1120.0 { 43.0 } else { 72.0 }
             };
             (default, 44.0, ((room.y - 145.0) / remaining).clamp(44.0, 340.0))
         } else {
             let default = if has_properties { 296.0 } else { 232.0 };
-            (default, 116.0, ((room.x - 230.0) / remaining).clamp(116.0, 430.0))
+            (default, 116.0, ((room.x - 230.0 - if rail { 42.0 } else { 0.0 }) / remaining).clamp(116.0, 430.0))
         };
         let mut entries = Vec::new();
-        let response = panel.resizable(true).size_range(min..=cap).default_size(default.min(cap)).show(ui, |ui| {
-            let panels = placements.into_iter().filter(|entry| entry.dock == dock);
-            if horizontal {
-                let dock_height = ui.available_height();
-                egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        let show_inspector = ed.show_inspector;
-                        for entry in panels.filter(|entry| show_inspector || !entry.panel.is_inspector()) {
-                            let width = match entry.panel {
-                                Panel::Brushes => room.x.clamp(240.0, 850.0),
-                                Panel::StrokeControls => room.x.clamp(240.0, 704.0),
-                                Panel::Viewport => 310.0,
-                                _ => 292.0,
-                            };
-                            let column = ui.allocate_ui_with_layout(
-                                egui::vec2(width, dock_height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    ui.set_width(width);
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(entry.panel as usize)
-                                        .max_height(dock_height)
-                                        .show(ui, |ui| draw_entry(ui, ed, busy, entry.panel, dock, reveal_materials))
-                                        .inner
-                                },
-                            );
-                            let rect = column.response.rect.intersect(ui.clip_rect());
+        let mut rect = Rect::NOTHING;
+        if panel_count > 0 {
+            let response = panel.resizable(true).size_range(min..=cap).default_size(default.min(cap)).show(ui, |ui| {
+                if horizontal {
+                    let dock_height = ui.available_height();
+                    let dock_width = ui.available_width();
+                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            for entry in panels {
+                                let width = match entry.panel {
+                                    Panel::Brushes | Panel::StrokeControls if panel_count == 1 => dock_width,
+                                    Panel::Brushes => dock_width.clamp(240.0, 850.0),
+                                    Panel::StrokeControls => dock_width.clamp(240.0, 760.0),
+                                    Panel::Viewport => 310.0,
+                                    _ => 292.0,
+                                };
+                                let column = ui.allocate_ui_with_layout(
+                                    egui::vec2(width, dock_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_width(width);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt(entry.panel as usize)
+                                            .max_height(dock_height)
+                                            .show(ui, |ui| {
+                                                draw_entry(ui, ed, busy, entry.panel, dock, reveal_materials)
+                                            });
+                                    },
+                                );
+                                let rect = column.response.rect.intersect(ui.clip_rect());
+                                if collecting_targets && rect.is_positive() {
+                                    entries.push((entry.panel, rect));
+                                }
+                                if panel_count > 1 {
+                                    ui.separator();
+                                }
+                            }
+                        });
+                    });
+                } else {
+                    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                        for entry in panels {
+                            let rect =
+                                draw_entry(ui, ed, busy, entry.panel, dock, reveal_materials).intersect(ui.clip_rect());
                             if collecting_targets && rect.is_positive() {
                                 entries.push((entry.panel, rect));
                             }
                             ui.separator();
                         }
                     });
-                });
-            } else {
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    for entry in panels {
-                        if entry.panel.is_inspector() && !ed.show_inspector {
-                            continue;
+                }
+            });
+            rect = response.response.rect;
+        }
+        if rail {
+            let rail_id = ("viewport_rail", id);
+            let rail_panel = if dock == Dock::Left { egui::Panel::left(rail_id) } else { egui::Panel::right(rail_id) };
+            let response = rail_panel.exact_size(42.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let title = panel_heading(ui, ed, Panel::Viewport, dock, true);
+                        if collecting_targets {
+                            let x = ui.clip_rect().x_range();
+                            let grip_row = Rect::from_x_y_ranges(x, title.rect.y_range());
+                            entries.insert(0, (Panel::Viewport, grip_row));
                         }
-                        let rect =
-                            draw_entry(ui, ed, busy, entry.panel, dock, reveal_materials).intersect(ui.clip_rect());
-                        if collecting_targets && rect.is_positive() {
-                            entries.push((entry.panel, rect));
+                        if ed.workspace.is_open(Panel::Viewport) {
+                            view_buttons(ui, ed);
                         }
-                        ui.separator();
-                    }
+                    });
                 });
-            }
-        });
-        geometry[slot] = Some(DockGeometry { rect: response.response.rect, entries });
+            });
+            rect = rect.union(response.response.rect);
+        }
+        geometry[slot] = Some(DockGeometry { rect, entries, has_viewport_rail: rail });
     }
     drop_preview(ui, ed, &geometry);
 }
@@ -174,49 +244,16 @@ fn draw_entry(
     reveal_materials: Option<Option<MaterialsTab>>,
 ) -> Rect {
     ui.push_id(panel as usize, |ui| {
-        let open = ed.workspace.is_open(panel);
-        let title = ui
-            .horizontal(|ui| {
-                let fold = widgets::fold_chevron(ui, open, if open { "Collapse panel" } else { "Expand panel" });
-                let title = ui.add(
-                    egui::Button::new(RichText::new(panel.label()).strong())
-                        .frame(false)
-                        .sense(Sense::click_and_drag()),
-                );
-                if fold.clicked() || title.clicked() {
-                    ed.workspace.set_open(panel, !open);
+        if dock.horizontal() && panel == Panel::StrokeControls && ed.workspace.is_open(panel) {
+            ui.horizontal_wrapped(|ui| {
+                panel_heading(ui, ed, panel, dock, true);
+                if ed.workspace.is_open(panel) {
+                    workflow_controls(ui, ed, busy);
                 }
-                title
-            })
-            .inner;
-        title.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, panel.label()));
-        title.dnd_set_drag_payload(panel);
-        let title = tips::hover(
-            title.on_hover_cursor(egui::CursorIcon::Grab),
-            "Click to collapse or expand. Drag to another dock or reorder. Right-click for placement commands.",
-        );
-        title.context_menu(|ui| {
-            for edge in Dock::ALL {
-                if ui.button(format!("Move to {}", edge.label())).clicked() {
-                    ed.workspace.place(panel, edge, None);
-                    ui.close();
-                }
-            }
-            ui.separator();
-            let placements = ed.workspace.placements();
-            if let Some(index) = placements.iter().position(|entry| entry.panel == panel) {
-                let earlier = placements[..index].iter().rev().find(|entry| entry.dock == dock);
-                let mut later = placements[index + 1..].iter().filter(|entry| entry.dock == dock);
-                if ui.add_enabled(earlier.is_some(), egui::Button::new("Move earlier")).clicked() {
-                    ed.workspace.place(panel, dock, earlier.map(|entry| entry.panel));
-                    ui.close();
-                }
-                if ui.add_enabled(later.next().is_some(), egui::Button::new("Move later")).clicked() {
-                    ed.workspace.place(panel, dock, later.next().map(|entry| entry.panel));
-                    ui.close();
-                }
-            }
-        });
+            });
+            return;
+        }
+        let title = panel_heading(ui, ed, panel, dock, false);
         if ed.workspace.is_open(panel) {
             if panel == Panel::Materials && reveal_materials.is_some() {
                 title.scroll_to_me(Some(egui::Align::Center));
@@ -228,6 +265,109 @@ fn draw_entry(
     })
     .response
     .rect
+}
+
+fn panel_heading(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock, compact: bool) -> egui::Response {
+    let open = ed.workspace.is_open(panel);
+    let tip = "Click to collapse or expand. Drag to another dock or reorder. Right-click for placement commands.";
+    let title = if compact {
+        let handle = widgets::drag_handle(ui, tip);
+        if handle.clicked() {
+            ed.workspace.set_open(panel, !open);
+        }
+        handle
+    } else {
+        ui.horizontal(|ui| {
+            let fold = widgets::fold_chevron(ui, open, if open { "Collapse panel" } else { "Expand panel" });
+            let title = ui.add(
+                egui::Button::new(RichText::new(panel.label()).strong()).frame(false).sense(Sense::click_and_drag()),
+            );
+            if fold.clicked() || title.clicked() {
+                ed.workspace.set_open(panel, !open);
+            }
+            tips::hover(title.on_hover_cursor(egui::CursorIcon::Grab), tip)
+        })
+        .inner
+    };
+    title.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, panel.label()));
+    title.dnd_set_drag_payload(panel);
+    title.context_menu(|ui| {
+        for edge in Dock::ALL {
+            if ui.button(format!("Move to {}", edge.label())).clicked() {
+                ed.workspace.place(panel, edge, None);
+                ui.close();
+            }
+        }
+        ui.separator();
+        let placements = ed.workspace.placements();
+        if let Some(index) = placements.iter().position(|entry| entry.panel == panel) {
+            let earlier = placements[..index].iter().rev().find(|entry| entry.dock == dock);
+            let mut later = placements[index + 1..].iter().filter(|entry| entry.dock == dock);
+            if ui.add_enabled(earlier.is_some(), egui::Button::new("Move earlier")).clicked() {
+                ed.workspace.place(panel, dock, earlier.map(|entry| entry.panel));
+                ui.close();
+            }
+            if ui.add_enabled(later.next().is_some(), egui::Button::new("Move later")).clicked() {
+                ed.workspace.place(panel, dock, later.next().map(|entry| entry.panel));
+                ui.close();
+            }
+        }
+    });
+    title
+}
+
+fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    match ed.workspace.selected {
+        Workspace::Sculpt | Workspace::Paint => {
+            brush_controls(ui, ed);
+            return;
+        }
+        Workspace::Retopology => {
+            if let Some(retopo) = ed.retopo.as_mut() {
+                crate::retopo_ui::contour_controls(ui, retopo);
+                crate::retopo_ui::mirror_control(ui, retopo);
+                if ui.button("Done").clicked() {
+                    ed.finish_retopo();
+                }
+            } else if tips::button_on(ui, !busy, "Draw quads", Cmd::Retopology).clicked() {
+                ed.show_inspector = true;
+                ed.workspace.set_open(Panel::Retopology, true);
+                ed.start_retopo();
+            }
+        }
+        Workspace::Materials => {
+            for (label, tab) in
+                [("Matcaps…", MaterialsTab::Matcaps), ("Glass…", MaterialsTab::Glass), ("Fur…", MaterialsTab::Fur)]
+            {
+                if ui.button(label).clicked() {
+                    reveal_materials(ui.ctx(), ed, Some(tab));
+                }
+            }
+        }
+        Workspace::Presentation => presentation_actions(ui, ed),
+    }
+    ui.separator();
+    ui.menu_button("Brush controls", |ui| {
+        ui.set_max_width(500.0);
+        ui.horizontal_wrapped(|ui| brush_controls(ui, ed));
+    });
+}
+
+fn brush_controls(ui: &mut Ui, ed: &mut Editor) {
+    current_pickers(ui, ed, false, true);
+    selection_control(ui, ed, true);
+    ui.separator();
+    ui.spacing_mut().slider_width = 76.0;
+    quick_controls(ui, ed);
+}
+
+fn presentation_actions(ui: &mut Ui, ed: &mut Editor) {
+    if ui.button("References…").clicked() {
+        ed.show_references = true;
+    }
+    if ui.button("Export screenshot…").clicked() {
+        ed.open_screenshot_export();
+    }
 }
 
 fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizontal: bool, tab: Option<MaterialsTab>) {
@@ -248,10 +388,7 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
             ui.horizontal_wrapped(|ui| view_buttons(ui, ed));
         }
         Panel::StrokeControls => {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().slider_width = 82.0;
-                quick_controls(ui, ed);
-            });
+            ui.horizontal_wrapped(|ui| workflow_controls(ui, ed, busy));
         }
         Panel::Pieces => pieces_section(ui, ed, busy),
         Panel::Materials => materials_contents(ui, ed, busy || modeling_mode(ed), tab),
@@ -277,14 +414,7 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
         Panel::Topology => topology_section(ui, ed, busy),
         Panel::History => history_section(ui, ed),
         Panel::Presentation => {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("References…").clicked() {
-                    ed.show_references = true;
-                }
-                if ui.button("Export screenshot…").clicked() {
-                    ed.open_screenshot_export();
-                }
-            });
+            ui.horizontal_wrapped(|ui| presentation_actions(ui, ed));
             shading_controls(ui, ed);
         }
     }
@@ -333,11 +463,14 @@ fn drop_preview(ui: &Ui, ed: &mut Editor, geometry: &[Option<DockGeometry>; 4]) 
         let mut before = None;
         if let Some(target) = geometry.as_ref().filter(|_| over_existing) {
             let horizontal = dock.horizontal();
-            if let Some((entry, rect)) = target
-                .entries
-                .iter()
-                .find(|(_, rect)| if horizontal { pointer.x < rect.center().x } else { pointer.y < rect.center().y })
-            {
+            if let Some((entry, rect)) = target.entries.iter().find(|(panel, rect)| {
+                if horizontal {
+                    pointer.x < rect.center().x
+                } else {
+                    let rail = *panel == Panel::Viewport && target.has_viewport_rail;
+                    (!rail || rect.x_range().contains(pointer.x)) && pointer.y < rect.center().y
+                }
+            }) {
                 before = Some(*entry);
                 let line = if horizontal {
                     [rect.left_top(), rect.left_bottom()]
