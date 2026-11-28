@@ -6,9 +6,9 @@
 //! called once per frame to collect results and to start the daily check.
 //! Installing always waits for the user.
 
-use crate::settings::UpdateMode;
+use crate::settings::{Choice, UpdateMode};
 use oxy_update::release::Update;
-use oxy_update::{InstallKind, Version};
+use oxy_update::{CheckResult, InstallKind, ReleaseChannel, Version};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -17,6 +17,7 @@ use std::sync::mpsc;
 pub enum Phase {
     Idle,
     Checking,
+    NoReleases,
     UpToDate,
     Available(Box<Update>),
     Downloading {
@@ -35,18 +36,20 @@ pub enum Phase {
 /// What the worker thread reports.
 #[derive(Debug)]
 pub enum Msg {
-    Checked(Result<Option<Box<Update>>, String>),
+    Checked(Result<CheckResult, String>),
     Progress(u64, u64),
     Downloaded(Result<PathBuf, String>),
 }
 
 pub struct Updater {
     pub mode: UpdateMode,
+    pub channel: ReleaseChannel,
     pub phase: Phase,
     /// Seconds since 1970 of the last check (automatic or manual).
     pub last_check: u64,
-    /// Version the user chose to skip ("" for none).
+    /// The skipped version for each channel ("" for none).
     pub skip: String,
+    pub beta_skip: String,
     pub kind: InstallKind,
     pub show_window: bool,
     rx: Option<mpsc::Receiver<Msg>>,
@@ -56,9 +59,11 @@ impl Default for Updater {
     fn default() -> Self {
         Self {
             mode: UpdateMode::Off,
+            channel: oxy_update::release::DEFAULT_CHANNEL,
             phase: Phase::Idle,
             last_check: 0,
             skip: String::new(),
+            beta_skip: String::new(),
             kind: InstallKind::detect(),
             show_window: false,
             rx: None,
@@ -78,13 +83,29 @@ impl Updater {
         self.rx.is_some()
     }
 
-    /// The update to point the user at (not skipped), if any.
+    /// Changing feeds invalidates any offer made by the previous feed.
+    pub fn set_channel(&mut self, channel: ReleaseChannel) {
+        if self.channel != channel && !self.busy() {
+            self.channel = channel;
+            self.phase = Phase::Idle;
+            self.last_check = 0;
+        }
+    }
+
+    fn skipped_version(&self) -> &str {
+        match self.channel {
+            ReleaseChannel::Stable => &self.skip,
+            ReleaseChannel::Beta => &self.beta_skip,
+        }
+    }
+
+    /// The update to point the user at, if any.
     pub fn offered(&self) -> Option<&Update> {
         let u = match &self.phase {
             Phase::Available(u) | Phase::Downloading { update: u, .. } | Phase::Ready { update: u, .. } => u,
             _ => return None,
         };
-        (u.release.version.to_string() != self.skip).then_some(u)
+        Some(u)
     }
 
     /// Whether Flatpak (not the app) handles updates for this copy.
@@ -127,7 +148,6 @@ impl Updater {
             && !self.busy()
             && let Phase::Available(u) = &self.phase
             && u.downloadable()
-            && u.release.version.to_string() != self.skip
         {
             self.download();
         }
@@ -136,6 +156,7 @@ impl Updater {
     /// Whether an automatic check should start now.
     pub fn due(&self, now: u64) -> bool {
         AVAILABLE
+            && !self.managed_by_flatpak()
             && self.mode != UpdateMode::Off
             && !self.busy()
             && !matches!(self.phase, Phase::Available(_) | Phase::Downloading { .. } | Phase::Ready { .. })
@@ -145,8 +166,13 @@ impl Updater {
     /// Apply a worker result (separate from the thread so it can be tested).
     pub fn apply(&mut self, msg: Msg) {
         self.phase = match (msg, std::mem::replace(&mut self.phase, Phase::Idle)) {
-            (Msg::Checked(Ok(Some(u))), _) => Phase::Available(u),
-            (Msg::Checked(Ok(None)), _) => Phase::UpToDate,
+            (Msg::Checked(Ok(CheckResult::Available(u))), _)
+                if u.release.version.to_string() != self.skipped_version() =>
+            {
+                Phase::Available(u)
+            }
+            (Msg::Checked(Ok(CheckResult::NoReleases)), _) => Phase::NoReleases,
+            (Msg::Checked(Ok(_)), _) => Phase::UpToDate,
             (Msg::Checked(Err(e)), _) => Phase::Failed(e),
             (Msg::Progress(received, total), Phase::Downloading { update, .. }) => {
                 Phase::Downloading { update, received, total }
@@ -160,7 +186,7 @@ impl Updater {
 
     /// Check now (also when updates are off: the user asked).
     pub fn check(&mut self, now: u64) {
-        if self.busy() {
+        if self.busy() || self.managed_by_flatpak() {
             return;
         }
         self.last_check = now;
@@ -171,9 +197,9 @@ impl Updater {
         self.phase = Phase::Checking;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
-        let kind = self.kind;
+        let (kind, channel) = (self.kind, self.channel);
         spawn("oxy-update-check", move || {
-            let _ = tx.send(Msg::Checked(check(&Version::current(), kind).map(|u| u.map(Box::new))));
+            let _ = tx.send(Msg::Checked(check(&Version::current(), kind, channel)));
         });
     }
 
@@ -184,7 +210,7 @@ impl Updater {
             return;
         }
         let update = update.clone();
-        let dir = download_dir();
+        let dir = download_dir(self.channel);
         self.phase = Phase::Downloading { update: update.clone(), received: 0, total: 0 };
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -199,8 +225,15 @@ impl Updater {
 
     /// Skip the offered version (no more notices for it).
     pub fn skip_offered(&mut self) {
-        if let Some(u) = self.offered() {
-            self.skip = u.release.version.to_string();
+        if !self.busy()
+            && let Some(update) = self.offered()
+        {
+            let version = update.release.version.to_string();
+            match self.channel {
+                ReleaseChannel::Stable => self.skip = version,
+                ReleaseChannel::Beta => self.beta_skip = version,
+            }
+            self.phase = Phase::Idle;
         }
     }
 
@@ -211,8 +244,9 @@ impl Updater {
                 UpdateMode::Off => "Update checks are off".into(),
                 _ => "Update checks are on".into(),
             },
-            Phase::Checking => "Checking for updates…".into(),
-            Phase::UpToDate => format!("OxyBrush {} is up to date", env!("CARGO_PKG_VERSION")),
+            Phase::Checking => format!("Checking for {} updates…", self.channel.label()),
+            Phase::NoReleases => format!("No {} releases have been published yet.", self.channel.label()),
+            Phase::UpToDate => format!("No newer {} update to offer.", self.channel.label()),
             Phase::Available(u) => format!("OxyBrush {} is available", u.release.version),
             Phase::Downloading { update, received, total } => {
                 let pct = if *total > 0 { *received as f64 / *total as f64 * 100.0 } else { 0.0 };
@@ -231,19 +265,23 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 /// Where downloads go: the user's Downloads folder, so they can find the file.
-pub fn download_dir() -> PathBuf {
-    dirs::download_dir()
+pub fn download_dir(channel: ReleaseChannel) -> PathBuf {
+    let dir = dirs::download_dir()
         .or_else(|| dirs::data_local_dir().map(|d| d.join(if cfg!(windows) { "OxyBrush" } else { "oxybrush" })))
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(std::env::temp_dir);
+    match channel {
+        ReleaseChannel::Stable => dir,
+        ReleaseChannel::Beta => dir.join("OxyBrush Beta"),
+    }
 }
 
 #[cfg(feature = "updater")]
-fn check(current: &Version, kind: InstallKind) -> Result<Option<Update>, String> {
-    oxy_update::net::check(current, kind)
+fn check(current: &Version, kind: InstallKind, channel: ReleaseChannel) -> Result<CheckResult, String> {
+    oxy_update::net::check(current, kind, channel)
 }
 
 #[cfg(not(feature = "updater"))]
-fn check(_: &Version, _: InstallKind) -> Result<Option<Update>, String> {
+fn check(_: &Version, _: InstallKind, _: ReleaseChannel) -> Result<CheckResult, String> {
     Err("this build of OxyBrush was made without the updater".into())
 }
 
@@ -321,9 +359,9 @@ mod tests {
     #[test]
     fn results_move_through_the_phases() {
         let mut u = Updater::default();
-        u.apply(Msg::Checked(Ok(None)));
+        u.apply(Msg::Checked(Ok(CheckResult::NoNewerRelease)));
         assert_eq!(u.phase, Phase::UpToDate);
-        u.apply(Msg::Checked(Ok(Some(Box::new(update("9.0.0", true))))));
+        u.apply(Msg::Checked(Ok(CheckResult::Available(Box::new(update("9.0.0", true))))));
         assert!(matches!(u.phase, Phase::Available(_)));
         assert_eq!(u.offered().unwrap().release.version.to_string(), "9.0.0");
         assert!(!u.due(u64::MAX), "no new check while an update is on offer");
@@ -337,10 +375,62 @@ mod tests {
         // Skipping hides the notice for that version only.
         u.skip_offered();
         assert!(u.offered().is_none());
-        u.apply(Msg::Checked(Ok(Some(Box::new(update("9.0.1", false))))));
+        u.apply(Msg::Checked(Ok(CheckResult::Available(Box::new(update("9.0.1", false))))));
         assert!(u.offered().is_some());
         u.apply(Msg::Downloaded(Err("checksum mismatch".into())));
         assert!(u.summary().contains("checksum mismatch"));
+    }
+
+    #[test]
+    fn switching_channel_clears_ready_updates_and_keeps_checks_opt_in() {
+        let mut u = Updater { channel: ReleaseChannel::Stable, kind: InstallKind::LinuxTarball, ..Updater::default() };
+        u.last_check = 123;
+        u.phase = Phase::Ready { update: Box::new(update("9.0.0", true)), path: PathBuf::from("/tmp/stable.tar.gz") };
+
+        // A result that is still in flight belongs to the current channel.
+        let (_tx, rx) = mpsc::channel();
+        u.rx = Some(rx);
+        u.set_channel(ReleaseChannel::Beta);
+        assert_eq!(u.channel, ReleaseChannel::Stable);
+        u.rx = None;
+
+        u.set_channel(ReleaseChannel::Beta);
+        assert_eq!(u.channel, ReleaseChannel::Beta);
+        assert_eq!(u.phase, Phase::Idle);
+        assert_eq!(u.last_check, 0);
+        assert!(!u.busy());
+        assert!(!u.due(u64::MAX));
+        assert!(u.offered().is_none());
+        u.apply(Msg::Checked(Ok(CheckResult::NoReleases)));
+        assert_eq!(u.summary(), "No Beta releases have been published yet.");
+        u.mode = UpdateMode::Notify;
+        assert_eq!(u.due(u64::MAX), AVAILABLE);
+    }
+
+    #[test]
+    fn skips_are_scoped_to_the_selected_channel() {
+        let mut u = Updater { channel: ReleaseChannel::Beta, kind: InstallKind::LinuxTarball, ..Updater::default() };
+        let offer = || Msg::Checked(Ok(CheckResult::Available(Box::new(update("9.0.0", true)))));
+        u.apply(offer());
+        u.skip_offered();
+        assert_eq!(u.beta_skip, "9.0.0");
+        u.apply(offer());
+        assert!(u.offered().is_none());
+        u.set_channel(ReleaseChannel::Stable);
+        u.apply(offer());
+        assert!(u.offered().is_some());
+    }
+
+    #[test]
+    fn flatpak_does_not_check_either_channel() {
+        let mut u = Updater { kind: InstallKind::Flatpak, mode: UpdateMode::Notify, ..Updater::default() };
+        for channel in [ReleaseChannel::Stable, ReleaseChannel::Beta] {
+            u.set_channel(channel);
+            assert!(!u.due(u64::MAX));
+            u.check(123);
+            assert!(!u.busy());
+            assert_eq!(u.last_check, 0);
+        }
     }
 
     #[test]

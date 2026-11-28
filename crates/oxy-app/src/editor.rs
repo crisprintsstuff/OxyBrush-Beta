@@ -2302,8 +2302,10 @@ impl Editor {
             ambient_occlusion: self.view.ambient_occlusion,
             cavity: self.view.cavity,
             updates: self.updater.mode,
+            update_channel: self.updater.channel,
             update_last_check: self.updater.last_check,
             update_skip: self.updater.skip.clone(),
+            update_beta_skip: self.updater.beta_skip.clone(),
             flat_shading: self.view.flat_shading,
             hard_edge_angle: self.view.hard_edge_angle,
             show_vertex_color: self.view.show_vertex_color,
@@ -2630,8 +2632,10 @@ impl Editor {
         self.view.ambient_occlusion = s.ambient_occlusion;
         self.view.cavity = s.cavity;
         self.updater.mode = s.updates;
+        self.updater.channel = s.update_channel;
         self.updater.last_check = s.update_last_check;
         self.updater.skip = s.update_skip.clone();
+        self.updater.beta_skip = s.update_beta_skip.clone();
         self.view.flat_shading = s.flat_shading;
         self.view.hard_edge_angle = s.hard_edge_angle;
         self.view.show_vertex_color = s.show_vertex_color;
@@ -17567,8 +17571,10 @@ mod tests {
             ambient_occlusion: 0.3,
             cavity: 0.9,
             updates: crate::settings::UpdateMode::Download,
+            update_channel: oxy_update::ReleaseChannel::Beta,
             update_last_check: 42,
             update_skip: "1.2.3".into(),
+            update_beta_skip: "1.2.4-beta.1".into(),
             flat_shading: true,
             hard_edge_angle: 75.0,
             show_vertex_color: false,

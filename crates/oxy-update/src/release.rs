@@ -2,8 +2,8 @@
 //!
 //! Policy:
 //! - Drafts are ignored; only versions newer than the running one count.
-//! - Someone running a pre-release (`0.3.0-alpha`) is offered pre-releases
-//!   too; someone on a stable version is offered stable versions only.
+//! - Stable offers final releases from OxyBrush. Beta offers published
+//!   builds from OxyBrush-Beta, including prereleases.
 //! - The file offered matches how OxyBrush was installed (the Windows
 //!   installer upgrades an installed copy, the portable zip a portable one).
 //! - A download is only offered when the release has `SHA256SUMS.txt`, so
@@ -11,6 +11,36 @@
 
 use crate::version::Version;
 use serde_json::Value;
+
+/// The repository and release policy chosen by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseChannel {
+    Stable,
+    Beta,
+}
+
+/// Default channel for this edition of OxyBrush.
+pub const DEFAULT_CHANNEL: ReleaseChannel = ReleaseChannel::Beta;
+
+impl ReleaseChannel {
+    pub fn repository(self) -> &'static str {
+        match self {
+            Self::Stable => crate::REPO,
+            Self::Beta => crate::BETA_REPO,
+        }
+    }
+
+    fn accepts(self, release: &Release) -> bool {
+        self == Self::Beta || (!release.prerelease && release.version.pre.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckResult {
+    NoReleases,
+    NoNewerRelease,
+    Available(Box<Update>),
+}
 
 /// How this copy of OxyBrush was installed, which decides the file to get.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,19 +164,19 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
     Ok(out)
 }
 
-/// The newest release worth offering over `current`, if any.
-pub fn pick_update(releases: &[Release], current: &Version, kind: InstallKind) -> Option<Update> {
-    let allow_pre = !current.pre.is_empty();
-    let release = releases
-        .iter()
-        .filter(|r| r.version > *current && (allow_pre || (!r.prerelease && r.version.pre.is_empty())))
-        .max_by(|a, b| a.version.cmp(&b.version))?
-        .clone();
+/// Select from the release list for the chosen channel.
+pub fn pick_update(releases: &[Release], current: &Version, kind: InstallKind, channel: ReleaseChannel) -> CheckResult {
+    let latest = releases.iter().filter(|r| channel.accepts(r)).max_by(|a, b| a.version.cmp(&b.version));
+    let Some(release) = latest else { return CheckResult::NoReleases };
+    if release.version <= *current {
+        return CheckResult::NoNewerRelease;
+    }
+    let release = release.clone();
     let find = |pred: &dyn Fn(&str) -> bool| release.assets.iter().find(|a| pred(&a.name)).cloned();
     let file = kind.asset_suffix().and_then(|suffix| find(&|n: &str| n.ends_with(suffix)));
     let checksums = find(&|n: &str| n == "SHA256SUMS.txt");
     let signature = find(&|n: &str| n == "SHA256SUMS.txt.sig");
-    Some(Update { release, file, checksums, signature })
+    CheckResult::Available(Box::new(Update { release, file, checksums, signature }))
 }
 
 #[cfg(test)]
@@ -171,6 +201,12 @@ mod tests {
     ]"#;
 
     #[test]
+    fn feeds_use_separate_github_repositories() {
+        assert_eq!(ReleaseChannel::Stable.repository(), "crisprintsstuff/OxyBrush");
+        assert_eq!(ReleaseChannel::Beta.repository(), "crisprintsstuff/OxyBrush-Beta");
+    }
+
+    #[test]
     fn parses_listing_and_skips_drafts_and_odd_tags() {
         let r = parse_releases(LISTING).unwrap();
         let tags: Vec<&str> = r.iter().map(|r| r.tag.as_str()).collect();
@@ -180,38 +216,65 @@ mod tests {
         assert!(parse_releases("not json").is_err());
     }
 
+    fn beta_update(releases: &[Release], current: &Version, kind: InstallKind) -> Box<Update> {
+        let CheckResult::Available(update) = pick_update(releases, current, kind, ReleaseChannel::Beta) else {
+            panic!("expected a Beta update");
+        };
+        update
+    }
+
     #[test]
     fn offers_the_newest_release_with_the_right_file() {
         let r = parse_releases(LISTING).unwrap();
         let current = Version::parse("0.3.0-alpha").unwrap();
-        let u = pick_update(&r, &current, InstallKind::WindowsInstaller).unwrap();
+        let u = beta_update(&r, &current, InstallKind::WindowsInstaller);
         assert_eq!(u.release.version.to_string(), "0.4.0-alpha");
         assert_eq!(u.file.as_ref().unwrap().name, "OxyBrush-0.4.0-alpha-windows-x86_64-setup.exe");
         assert!(u.downloadable());
         assert!(u.signature.is_none());
-        let portable = pick_update(&r, &current, InstallKind::WindowsPortable).unwrap();
+        let portable = beta_update(&r, &current, InstallKind::WindowsPortable);
         assert!(portable.file.unwrap().name.ends_with("portable.zip"));
-        assert!(pick_update(&r, &current, InstallKind::MacDmg).unwrap().file.unwrap().name.ends_with(".dmg"));
-        assert!(pick_update(&r, &current, InstallKind::LinuxTarball).unwrap().file.unwrap().name.ends_with(".tar.gz"));
+        assert!(beta_update(&r, &current, InstallKind::MacDmg).file.unwrap().name.ends_with(".dmg"));
+        assert!(beta_update(&r, &current, InstallKind::LinuxTarball).file.unwrap().name.ends_with(".tar.gz"));
         // Flatpak and unsupported platforms get a notice but no download.
         for kind in [InstallKind::Flatpak, InstallKind::Unsupported] {
-            let u = pick_update(&r, &current, kind).unwrap();
+            let u = beta_update(&r, &current, kind);
             assert!(u.file.is_none() && !u.downloadable());
         }
     }
 
     #[test]
-    fn no_offer_when_up_to_date_or_for_prereleases_on_stable() {
+    fn beta_accepts_newer_test_builds_from_a_stable_install() {
         let r = parse_releases(LISTING).unwrap();
-        let latest = Version::parse("0.4.0-alpha").unwrap();
-        assert!(pick_update(&r, &latest, InstallKind::LinuxTarball).is_none());
-        // Stable users don't get pre-releases.
-        let stable = Version::parse("0.2.0").unwrap();
-        assert!(pick_update(&r, &stable, InstallKind::LinuxTarball).is_none());
+        let stable = Version::parse("0.3.0").unwrap();
+        let kind = InstallKind::LinuxTarball;
+        assert_eq!(beta_update(&r, &stable, kind).release.tag, "v0.4.0-alpha");
+        assert_eq!(pick_update(&r, &stable, kind, ReleaseChannel::Stable), CheckResult::NoReleases);
+        let later = Version::parse("0.4.0").unwrap();
+        assert_eq!(pick_update(&r, &later, kind, ReleaseChannel::Beta), CheckResult::NoNewerRelease);
+        assert_eq!(pick_update(&[], &stable, kind, ReleaseChannel::Beta), CheckResult::NoReleases);
         // Without a checksum list the update is announced but not downloadable.
-        let mut no_sums = r.clone();
+        let mut no_sums = r;
         no_sums[0].assets.retain(|a| a.name != "SHA256SUMS.txt");
-        let current = Version::parse("0.3.0-alpha").unwrap();
-        assert!(!pick_update(&no_sums, &current, InstallKind::LinuxTarball).unwrap().downloadable());
+        assert!(!beta_update(&no_sums, &stable, kind).downloadable());
+    }
+
+    #[test]
+    fn stable_accepts_only_final_releases_and_never_downgrades_a_beta_install() {
+        let releases = parse_releases(
+            r#"[
+            {"tag_name":"v4.5.0-beta.1","prerelease":false},
+            {"tag_name":"v4.4.0","prerelease":true},
+            {"tag_name":"v4.3.0","prerelease":false},
+            {"tag_name":"v4.2.1","prerelease":false}
+        ]"#,
+        )
+        .unwrap();
+        let kind = InstallKind::LinuxTarball;
+        let select = |version| pick_update(&releases, &Version::parse(version).unwrap(), kind, ReleaseChannel::Stable);
+        let CheckResult::Available(update) = select("4.3.0-beta.1") else { panic!("expected a stable update") };
+        assert_eq!(update.release.tag, "v4.3.0");
+        assert_eq!(select("4.4.0-beta.1"), CheckResult::NoNewerRelease);
+        assert_eq!(select("4.3.0"), CheckResult::NoNewerRelease);
     }
 }

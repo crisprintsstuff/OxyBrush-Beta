@@ -8658,6 +8658,24 @@ fn dialogs(ui: &mut Ui, ed: &mut Editor, action: &mut Option<UiAction>) {
     }
 }
 
+fn update_channel_selector(ui: &mut Ui, ed: &mut Editor) {
+    use oxy_update::ReleaseChannel;
+    let mut channel = ed.updater.channel;
+    ui.add_enabled_ui(!ed.updater.busy(), |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Release channel");
+            egui::ComboBox::from_id_salt("update_channel").selected_text(channel.label()).show_ui(ui, |ui| {
+                ui.selectable_value(&mut channel, ReleaseChannel::Stable, "Stable");
+                ui.selectable_value(&mut channel, ReleaseChannel::Beta, "Beta")
+                    .on_hover_text("Get test builds from the OxyBrush-Beta repository.");
+            });
+        });
+    })
+    .response
+    .on_disabled_hover_text("Wait for the current check or download to finish.");
+    ed.updater.set_channel(channel);
+}
+
 /// Settings > Updates: the opt-in choice, and a manual check.
 fn update_menu(ui: &mut Ui, ed: &mut Editor) {
     use crate::settings::UpdateMode;
@@ -8670,6 +8688,7 @@ fn update_menu(ui: &mut Ui, ed: &mut Editor) {
         ui.label("This build was made without the updater.");
         return;
     }
+    update_channel_selector(ui, ed);
     for m in UpdateMode::ALL {
         tips::hover(ui.radio_value(&mut ed.updater.mode, *m, m.label()), tips::update_tip(*m));
     }
@@ -8695,6 +8714,9 @@ fn updates_window(ctx: &egui::Context, ed: &mut Editor) {
             ui.label(RichText::new("flatpak update io.github.crisprintsstuff.OxyBrush").monospace());
             return;
         }
+        if crate::updates::AVAILABLE {
+            update_channel_selector(ui, ed);
+        }
         ui.add_space(4.0);
         ui.label(RichText::new(ed.updater.summary()).strong());
         if let Phase::Downloading { received, total, .. } = &ed.updater.phase {
@@ -8711,7 +8733,7 @@ fn updates_window(ctx: &egui::Context, ed: &mut Editor) {
                 Phase::Available(u) => {
                     tips::hover(ui.hyperlink_to("Release notes", &u.release.page_url), plain::RELEASE_NOTES);
                     if u.downloadable() {
-                        if tips::hover(ui.button("Download"), tips::download_tip(&crate::updates::download_dir())).clicked() {
+                        if tips::hover(ui.button("Download"), tips::download_tip(&crate::updates::download_dir(ed.updater.channel))).clicked() {
                             action = Some("download");
                         }
                     } else {
@@ -10806,6 +10828,7 @@ mod tests {
         });
         for phase in [
             Phase::Idle,
+            Phase::NoReleases,
             Phase::UpToDate,
             Phase::Available(update.clone()),
             Phase::Downloading { update: update.clone(), received: 3, total: 10 },

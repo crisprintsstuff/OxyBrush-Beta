@@ -29,8 +29,9 @@ never use the updater: they say "run `flatpak update`".
 
 ### What is sent
 
-- `GET https://api.github.com/repos/crisprintsstuff/OxyBrush/releases`
-  and, when downloading, the release file and `SHA256SUMS.txt`.
+- `GET https://api.github.com/repos/crisprintsstuff/OxyBrush/releases` for
+  Stable or `GET https://api.github.com/repos/crisprintsstuff/OxyBrush-Beta/releases`
+  for Beta. Downloads also request the selected release file and `SHA256SUMS.txt`.
 - A `User-Agent: OxyBrush/<version>` header. No identifiers, no settings,
   no usage data, no crash data. GitHub sees the request like any browser
   visit (IP address, time).
@@ -38,11 +39,21 @@ never use the updater: they say "run `flatpak update`".
 
 ### Which release
 
-The newest non-draft release newer than the running version. Pre-release
-users are offered pre-releases; stable users only stable releases. The file
-matches the install (Windows installer vs portable is detected from the
-installer's uninstaller next to the executable). The user can skip a
-version.
+**Release channel** is available in Preferences → Updates and in the
+Updates window. Stable uses final releases from OxyBrush and is the
+default in that edition. Beta uses published test builds from OxyBrush-Beta,
+including prereleases, and is the default in the Beta edition. Each
+edition keeps its own preferences and automatic checks start off.
+
+Checks use the selected feed and report when it has no published releases.
+Both channels only offer versions newer than the running build. Use a Beta
+tag newer than the stable builds it should reach. Returning to Stable
+offers the next newer stable release.
+
+The file matches the install. On Windows the app detects the installer by
+the uninstaller next to the executable. Skipped versions are stored per
+channel. Beta files go into an OxyBrush Beta subfolder in the download
+location so the two feeds have separate download paths.
 
 ### Verification
 
@@ -66,8 +77,9 @@ cargo run -p oxy-update --bin oxy-update-sign -- keygen
 
 Store the printed secret as the repository secret `UPDATE_SIGNING_KEY`,
 put the public key in `crates/oxy-update/src/lib.rs` (`SIGNING_PUBLIC_KEY`),
-and release. From then on every release is signed and every updater
-requires it.
+and release. When signature verification is enabled, use the same signing
+key for releases in both repositories so either edition can verify either
+channel.
 
 ### Dependencies (exception to "pure Rust")
 

@@ -251,6 +251,24 @@ impl Choice for UpdateMode {
     }
 }
 
+impl Choice for oxy_update::ReleaseChannel {
+    const ALL: &'static [Self] = &[Self::Stable, Self::Beta];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Beta => "Beta",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
+
 impl Choice for QuickBar {
     const ALL: &'static [Self] = &[QuickBar::ViewportTop, QuickBar::ViewportBottom, QuickBar::Toolbar];
     fn label(self) -> &'static str {
@@ -375,10 +393,12 @@ pub struct Settings {
     pub cavity: f32,
     /// Update checks (off unless the user turns them on).
     pub updates: UpdateMode,
+    pub update_channel: oxy_update::ReleaseChannel,
     /// When updates were last checked (seconds since 1970), to check at most daily.
     pub update_last_check: u64,
-    /// A version the user chose to skip ("" for none).
+    /// The skipped version for each channel ("" for none).
     pub update_skip: String,
+    pub update_beta_skip: String,
     /// Faceted instead of smooth shading in the viewport.
     pub flat_shading: bool,
     /// View > Shading > Hard edge angle, in degrees. 180 keeps every edge smooth.
@@ -1174,8 +1194,10 @@ impl Default for Settings {
             ambient_occlusion: 0.7,
             cavity: 0.6,
             updates: UpdateMode::Off,
+            update_channel: oxy_update::release::DEFAULT_CHANNEL,
             update_last_check: 0,
             update_skip: String::new(),
+            update_beta_skip: String::new(),
             flat_shading: false,
             hard_edge_angle: DEFAULT_SPLIT_ANGLE_DEG,
             show_vertex_color: true,
@@ -1331,7 +1353,7 @@ impl Settings {
         format!(
             "# OxyBrush settings. Safe to delete: defaults are used for anything missing.\n\
              layout = {}\nui_scale = {}\nhigh_contrast = {}\nwelcome_at_startup = {}\n\
-             autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nupdates = {}\nupdate_last_check = {}\nupdate_skip = {}\nflat_shading = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
+             autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nupdates = {}\nupdate_channel = {}\nupdate_last_check = {}\nupdate_skip = {}\nupdate_beta_skip = {}\nflat_shading = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
             self.layout.key(),
             self.ui_scale,
             self.high_contrast,
@@ -1345,8 +1367,10 @@ impl Settings {
             self.ambient_occlusion,
             self.cavity,
             self.updates.key(),
+            self.update_channel.key(),
             self.update_last_check,
             self.update_skip,
+            self.update_beta_skip,
             self.flat_shading,
             self.hard_edge_angle,
             self.wireframe,
@@ -1607,6 +1631,9 @@ impl Settings {
                     }
                 }
                 "updates" => s.updates = UpdateMode::from_key(v).unwrap_or(s.updates),
+                "update_channel" => {
+                    s.update_channel = oxy_update::ReleaseChannel::from_key(v).unwrap_or(s.update_channel);
+                }
                 "flat_shading" => s.flat_shading = v.parse().unwrap_or(s.flat_shading),
                 "hard_edge_angle" => {
                     if let Ok(x) = v.parse::<f32>()
@@ -1729,6 +1756,9 @@ impl Settings {
                 }
                 "update_skip" if v.is_empty() || oxy_update::Version::parse(v).is_some() => {
                     s.update_skip = v.to_owned();
+                }
+                "update_beta_skip" if v.is_empty() || oxy_update::Version::parse(v).is_some() => {
+                    s.update_beta_skip = v.to_owned();
                 }
                 "theme_colors" => s.theme_mix.colors = ThemePreset::from_key(v),
                 "theme_controls" => s.theme_mix.controls = ControlStyle::ALL.into_iter().find(|c| c.key() == v),
@@ -2120,8 +2150,10 @@ mod tests {
             ambient_occlusion: 0.25,
             cavity: 0.0,
             updates: UpdateMode::Notify,
+            update_channel: oxy_update::ReleaseChannel::Beta,
             update_last_check: 1_800_000_000,
-            update_skip: "0.4.0-alpha".into(),
+            update_skip: "0.4.0".into(),
+            update_beta_skip: "0.4.0-beta.1".into(),
             flat_shading: true,
             hard_edge_angle: 75.0,
             show_vertex_color: false,

@@ -214,7 +214,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 - **Command palette (Ctrl+K)** for any command, brush, recent file or guide topic; a **brush finder (Space)**; and a searchable **offline guide (F2)**.
 - **Accessibility:** interface scale from 75 to 300%, a high-contrast theme, a full mouse-only workflow, and screen-reader labels.
 - **Undo/redo** covers strokes, topology changes, face groups, visibility and pieces, within a memory budget. **Undo on this piece** (Ctrl+Alt+Z) takes back the active piece's last change even if you changed other pieces since; turn on **Preferences > General > Undo works on the active piece** to make that what Ctrl+Z does. The History section can show just the active piece's changes.
-- **Optional updates:** off by default. **Preferences > Updates** can tell you about new versions or download them in the background; installing always waits for you, and downloads are checksum-verified. Only GitHub is contacted, and nothing about you or your work is sent ([details](docs/rfcs/0002-updates.md)). Flatpak installs update through Flatpak.
+- **Optional updates.** In **Preferences > Updates**, choose **Stable** for production releases or **Beta** for public test builds. This edition defaults to the Beta channel. Automatic checks are off by default. **Check now** uses the selected channel, and installing waits for you. Downloads are verified against the release checksums. Flatpak installs update through Flatpak. [RFC 0002](docs/rfcs/0002-updates.md)
 
 ### Plugins
 

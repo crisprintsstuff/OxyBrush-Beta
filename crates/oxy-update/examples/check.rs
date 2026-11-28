@@ -1,31 +1,41 @@
-//! Check for an update as a given version would:
+//! Pass a version and channel to run an update check.
 //!
-//!     cargo run -p oxy-update --features network --example check -- 0.2.0-alpha
+//!     cargo run -p oxy-update --features network --example check -- 4.2.1 beta
 //!
-//! With a second argument, reads a saved `GET /releases` response from that
-//! file instead of the network (for offline testing of the selection logic).
-use oxy_update::{InstallKind, Version};
+//! Pass a release-list JSON file as the third argument to test offline.
+use oxy_update::{CheckResult, InstallKind, ReleaseChannel, Version};
 
 fn main() {
-    let v = std::env::args().nth(1).and_then(|s| Version::parse(&s)).unwrap_or_else(Version::current);
+    let mut args = std::env::args().skip(1);
+    let version = args.next().and_then(|s| Version::parse(&s)).unwrap_or_else(Version::current);
+    let channel = match args.next().as_deref() {
+        None => oxy_update::release::DEFAULT_CHANNEL,
+        Some("stable") => ReleaseChannel::Stable,
+        Some("beta") => ReleaseChannel::Beta,
+        Some(_) => {
+            eprintln!("Expected stable or beta as the second argument");
+            return;
+        }
+    };
     let kind = InstallKind::detect();
-    println!("as {v} ({kind:?}):");
-    let result = match std::env::args().nth(2) {
-        Some(path) => std::fs::read_to_string(&path)
+    println!("as {version} ({kind:?}, {channel:?}):");
+    let result = match args.next() {
+        Some(path) => std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|json| oxy_update::release::parse_releases(&json))
-            .map(|r| oxy_update::release::pick_update(&r, &v, kind)),
-        None => oxy_update::net::check(&v, kind),
+            .map(|r| oxy_update::release::pick_update(&r, &version, kind, channel)),
+        None => oxy_update::net::check(&version, kind, channel),
     };
     match result {
-        Ok(Some(u)) => println!(
+        Ok(CheckResult::Available(u)) => println!(
             "update {} at {}\n  file: {:?}\n  downloadable: {}",
             u.release.version,
             u.release.page_url,
             u.file.as_ref().map(|f| &f.name),
             u.downloadable()
         ),
-        Ok(None) => println!("up to date"),
-        Err(e) => println!("error: {e}"),
+        Ok(CheckResult::NoNewerRelease) => println!("no newer release"),
+        Ok(CheckResult::NoReleases) => println!("no published releases"),
+        Err(e) => eprintln!("error: {e}"),
     }
 }
