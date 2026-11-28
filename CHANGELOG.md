@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Updater channels.** Choose Beta or Stable in Preferences → Updates. This edition defaults to the OxyBrush-Beta releases feed. [RFC 0002](docs/rfcs/0002-updates.md)
 - **Presentation cameras (Beta).** Save named cameras with lens, framing, and focus controls. Camera view shows the output frame. Render an opaque CPU preview with vertex paint, exposure, and depth of field, then save it as PNG. [RFC 0066](docs/rfcs/0066-path-traced-presentation.md)
 - **Add-on workspaces (Beta).** In-app add-ons can add a workflow tab with its own dock layout. Use **Open workspace** in Plugins to go directly there. The OxyCharacter example creates an editable base body in the current project. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
 - **Rearrangeable desktop workspaces (Beta).** Move the brush shelf, viewport tools, stroke controls, and each settings panel by dragging its heading. Use any edge and reorder panels within a dock. Each workspace remembers its own arrangement. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)

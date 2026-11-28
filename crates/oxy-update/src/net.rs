@@ -6,7 +6,7 @@
 //! renamed into place after they verify, so a broken or tampered download
 //! never sits where it could be opened as the update.
 
-use crate::release::{self, InstallKind, Update};
+use crate::release::{self, CheckResult, InstallKind, ReleaseChannel, Update};
 use crate::verify;
 use crate::version::Version;
 use std::io::{Read, Write};
@@ -31,8 +31,8 @@ fn agent(quick: bool) -> ureq::Agent {
 }
 
 /// Ask GitHub for recent releases and pick the update to offer, if any.
-pub fn check(current: &Version, kind: InstallKind) -> Result<Option<Update>, String> {
-    let url = format!("https://api.github.com/repos/{}/releases?per_page=20", crate::REPO);
+pub fn check(current: &Version, kind: InstallKind, channel: ReleaseChannel) -> Result<CheckResult, String> {
+    let url = format!("https://api.github.com/repos/{}/releases?per_page=20", channel.repository());
     let mut resp = agent(true)
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -46,7 +46,7 @@ pub fn check(current: &Version, kind: InstallKind) -> Result<Option<Update>, Str
         .read_to_string()
         .map_err(|e| format!("could not read the release list: {e}"))?;
     let releases = release::parse_releases(&json)?;
-    Ok(release::pick_update(&releases, current, kind))
+    Ok(release::pick_update(&releases, current, kind, channel))
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {

@@ -20,11 +20,13 @@ pub mod version;
 #[cfg(feature = "network")]
 pub mod net;
 
-pub use release::{Asset, InstallKind, Release};
+pub use release::{Asset, CheckResult, InstallKind, Release, ReleaseChannel};
 pub use version::Version;
 
-/// GitHub repository the releases come from.
+/// GitHub repository for stable releases.
 pub const REPO: &str = "crisprintsstuff/OxyBrush";
+/// GitHub repository for public test builds.
+pub const BETA_REPO: &str = "crisprintsstuff/OxyBrush-Beta";
 
 /// Public key (32 bytes, hex) that release checksums are signed with, if
 /// the maintainer has set one up (see the RFC). When present, downloads
