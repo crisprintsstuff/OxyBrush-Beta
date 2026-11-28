@@ -3,11 +3,13 @@
 ## Workflow
 
 An in-app WebAssembly add-on can declare a workspace label in its manifest.
-Install the package using **Plugins > Install add-on…** to add a top-level tab
-to the Desktop workspace layout. Its controls use the existing add-on panel,
-with the same viewport, pieces, project tabs, and undo history as the built-in
-workspaces. Use **Settings > Plugins** to remove the add-on and its tab. Any meshes it
-created remain part of the project.
+**Plugins > Install add-on…** adds a tab and opens it when the Workspaces layout
+is active. From any layout, choose **Open workspace** in the add-on's Plugins
+submenu or in **Settings > Plugins** to switch directly to its tools.
+
+The tab shares the viewport, pieces, project tabs, and undo history with the
+built-in workspaces. Removing the add-on from **Settings > Plugins** removes
+its tab. Any meshes it created remain part of the project.
 
 An add-on workspace starts with its tool panel, Pieces, and Viewport tools.
 Panel moves and visibility are remembered by installed folder ID. The active

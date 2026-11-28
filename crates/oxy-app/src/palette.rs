@@ -28,11 +28,17 @@ pub struct Palette {
     pub mode: PaletteMode,
     pub query: String,
     pub selected: usize,
+    anchor: Option<egui::Rect>,
 }
 
 impl Palette {
     pub fn new(mode: PaletteMode) -> Self {
-        Self { mode, query: String::new(), selected: 0 }
+        Self { mode, query: String::new(), selected: 0, anchor: None }
+    }
+
+    pub fn below(mut self, anchor: egui::Rect) -> Self {
+        self.anchor = Some(anchor);
+        self
     }
 }
 
@@ -848,7 +854,6 @@ pub fn run(ed: &mut Editor, act: Act) -> Option<UiAction> {
 /// Draw the palette if it is open.
 pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
     let mut p = ed.palette.take()?;
-    let list = ranked(entries(ed, p.mode), &p.query);
     let (down, up, enter, esc) = ctx.input(|i| {
         (
             i.key_pressed(egui::Key::ArrowDown),
@@ -857,62 +862,71 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
             i.key_pressed(egui::Key::Escape),
         )
     });
-    if down {
-        p.selected = (p.selected + 1).min(list.len().saturating_sub(1));
+    if esc {
+        return None;
     }
-    if up {
-        p.selected = p.selected.saturating_sub(1);
-    }
-    p.selected = p.selected.min(list.len().saturating_sub(1));
-    let mut chosen = enter.then(|| list.get(p.selected).cloned()).flatten();
-    let mut keep_open = !esc && chosen.is_none();
+    let mut chosen = None;
 
     let (title, hint) = match p.mode {
         PaletteMode::Everything => ("Commands", "Type a command, brush, file or guide topic…"),
         PaletteMode::Brushes => ("Brushes", "Type a brush name…"),
     };
-    let width = 460.0_f32.min(ctx.content_rect().width() - 32.0);
-    egui::Window::new(title)
+    let screen = ctx.content_rect();
+    let width = 460.0_f32.min(screen.width() - 32.0);
+    let window = egui::Window::new(title)
         .id(egui::Id::unique("command_palette"))
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(egui::vec2(width, 0.0))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 72.0))
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).strong());
-                ui.label(RichText::new("Up/Down move · Enter choose · Esc close").weak().small());
-            });
-            let before = p.query.clone();
-            let r = crate::tips::hover(
-                ui.add(egui::TextEdit::singleline(&mut p.query).hint_text(hint).desired_width(f32::INFINITY)),
-                crate::tips::plain::PALETTE_SEARCH,
-            );
-            r.request_focus();
-            // The Space that opened the brush picker must not land in the field.
-            if p.query.starts_with(' ') {
-                p.query = p.query.trim_start().to_owned();
-            }
-            if p.query != before {
-                p.selected = 0;
-            }
-            ui.add_space(4.0);
-            if list.is_empty() {
-                ui.label(RichText::new("Nothing matches").weak());
-            }
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for (i, e) in list.iter().enumerate() {
-                    if entry_row(ui, e, i == p.selected).clicked() {
-                        chosen = Some(e.clone());
-                    }
-                }
-            });
+        .fixed_size(egui::vec2(width, 0.0));
+    let window = if let Some(anchor) = p.anchor {
+        let x = (anchor.right() - width).clamp(screen.left() + 12.0, screen.right() - width - 12.0);
+        window.fixed_pos(egui::pos2(x, anchor.bottom() + 6.0))
+    } else {
+        window.anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 72.0))
+    };
+    window.show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new("Up/Down move · Enter choose · Esc close").weak().small());
         });
-    if chosen.is_some() {
-        keep_open = false;
-    }
-    if keep_open {
+        let before = p.query.clone();
+        let r = crate::tips::hover(
+            ui.add(egui::TextEdit::singleline(&mut p.query).hint_text(hint).desired_width(f32::INFINITY)),
+            crate::tips::plain::PALETTE_SEARCH,
+        );
+        r.request_focus();
+        // The Space that opened the brush picker must not land in the field.
+        if p.query.starts_with(' ') {
+            p.query = p.query.trim_start().to_owned();
+        }
+        if p.query != before {
+            p.selected = 0;
+        }
+        let list = ranked(entries(ed, p.mode), &p.query);
+        if down {
+            p.selected = p.selected.saturating_add(1);
+        }
+        if up {
+            p.selected = p.selected.saturating_sub(1);
+        }
+        p.selected = p.selected.min(list.len().saturating_sub(1));
+        if enter {
+            chosen = list.get(p.selected).cloned();
+        }
+        ui.add_space(4.0);
+        if list.is_empty() {
+            ui.label(RichText::new("Nothing matches").weak());
+        }
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (i, e) in list.iter().enumerate() {
+                if entry_row(ui, e, i == p.selected).clicked() {
+                    chosen = Some(e.clone());
+                }
+            }
+        });
+    });
+    if chosen.is_none() {
         ed.palette = Some(p);
     }
     chosen.and_then(|e| run(ed, e.act))

@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
-- **Add-on workspaces (Beta).** In-app add-ons can add a workflow tab with its own dock layout. The OxyCharacter example creates an editable base body in the current project. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
+- **Add-on workspaces (Beta).** In-app add-ons can add a workflow tab with its own dock layout. Use **Open workspace** in Plugins to go directly there. The OxyCharacter example creates an editable base body in the current project. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
 - **Rearrangeable desktop workspaces (Beta).** Move the brush shelf, viewport tools, stroke controls, and each settings panel by dragging its heading. Use any edge and reorder panels within a dock. Each workspace remembers its own arrangement. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 
 - **Fur coat.** Grow a short preview coat on a piece, a masked region, or a face group. Roots follow sculpt edits and save with the project. Comb strokes lean the strands as you drag. Growing, resizing, grooming, and removing a coat support Undo. [RFC 0059](docs/rfcs/0059-surface-fur.md)
@@ -16,6 +16,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Beta layout controls.** Layout, Brushes, and Scene stay in reach when workflow tabs overflow. **Layout > Open panel** opens a panel in its current dock and selects its inspector tab.
+- **Beta project navigation.** Compact project tabs keep long filenames in tooltips and scroll the selected project into view. Find command opens the palette beside the search button.
 - **Beta inspector tabs.** Side docks group Pieces, Layers, and Instances and group Brush, Stroke, Alpha, and Symmetry. Tabs can move independently and each workspace remembers its selection.
 - **Desktop workspace redesign (Beta).** Underlined workflow tabs, a compact tool strip with brush favorites and selection shapes, a dedicated brush shelf toggle, and a narrow viewport toolbar. Retopology, Materials, and Presentation get their own tool shortcuts. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 - The brush shelf has a dedicated Selection picker for masking, visibility, and cutter shapes. The shelf stays in place when you hold Ctrl or Ctrl+Shift.

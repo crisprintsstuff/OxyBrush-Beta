@@ -2783,6 +2783,10 @@ impl Editor {
     }
 
     pub(crate) fn install_addon_into(&mut self, path: &Path, dir: &Path) {
+        if self.wasm_plugins.iter().any(|p| p.plugin.is_none()) {
+            self.status = "Wait for the running plugin to finish before installing an add-on".into();
+            return;
+        }
         let result = std::fs::read(path)
             .map_err(|e| format!("{}: {e}", path.display()))
             .and_then(|bytes| oxy_plugin::addon::install(&bytes, dir));
@@ -2796,6 +2800,21 @@ impl Editor {
                 };
                 self.status = format!("Installed {} {} ({kind}); see Settings > Plugins", info.name, info.version)
                     .replace("  ", " ");
+                if info.kind == oxy_plugin::addon::AddonKind::Wasm
+                    && let Some((slot, label)) = self
+                        .wasm_plugins
+                        .iter()
+                        .enumerate()
+                        .find(|(_, p)| p.key == info.id)
+                        .and_then(|(slot, p)| Some((slot, p.workspace.clone()?)))
+                {
+                    if self.layout == crate::settings::UiLayout::Workspaces {
+                        self.open_addon_workspace(slot);
+                        self.status = format!("Installed {} and opened the {label} workspace", info.name);
+                    } else {
+                        self.status = format!("Installed {}; use Plugins > {} > Open workspace", info.name, info.name);
+                    }
+                }
             }
             Err(e) => self.status = format!("Could not install the add-on: {e}"),
         }
@@ -12109,28 +12128,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxy-app-workspace-addon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let archive = oxy_plugin::addon::write_archive(&[
-            (
-                "plugin.json".into(),
-                br#"{"id":"character","name":"Character Test","workspace":"Character","api":2,
-                    "capabilities":["add_pieces"],"commands":[{"id":"create","label":"Create body"}]}"#
-                    .to_vec(),
-            ),
-            (
-                "plugin.wat".into(),
-                br#"(module
-                  (import "oxybrush" "add_piece" (func $add (param i32 i32 i32 i32 i32 i32) (result i32)))
-                  (memory (export "memory") 1)
-                  (data (i32.const 0) "Body")
-                  (data (i32.const 28) "\00\00\80\3f")
-                  (data (i32.const 44) "\00\00\80\3f")
-                  (data (i32.const 68) "\01\00\00\00\02\00\00\00")
-                  (func (export "run") (param i32)
-                    (drop (call $add (i32.const 0) (i32.const 4) (i32.const 16)
-                      (i32.const 3) (i32.const 64) (i32.const 1)))))"#
-                    .to_vec(),
-            ),
-        ]);
+        let archive = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
         let addon = dir.join("character.oxyaddon");
         let plugins = dir.join("plugins");
         std::fs::write(&addon, archive).unwrap();
@@ -12138,23 +12136,43 @@ mod tests {
         e.workspace.selected = crate::workspace::Workspace::Paint;
         e.install_addon_into(&addon, &plugins);
         assert!(e.wasm_plugin_errors.is_empty(), "{:?}", e.wasm_plugin_errors);
+        assert_eq!(e.layout, crate::settings::UiLayout::Standard);
+        assert_eq!(e.workspace.addon(), None);
+        assert!(e.status.contains("Open workspace"));
         let slot = e.wasm_plugins.iter().position(|p| p.workspace.as_deref() == Some("Character")).unwrap();
-        let key = e.wasm_plugins[slot].key.clone();
-        e.workspace.select_addon(Some(&key));
-        assert_eq!(e.scene.pieces.len(), 1);
+        crate::menu_model::activate(
+            &mut e,
+            &egui::Context::default(),
+            crate::menu_model::MenuId::PluginWorkspace(slot),
+        );
+        assert_eq!(e.layout, crate::settings::UiLayout::Workspaces);
+        assert_eq!(e.workspace.addon(), Some("oxycharacter"));
+        assert!(e.workspace.is_open(crate::workspace::Panel::Addon));
+        e.workspace.select_addon(None);
+        e.install_addon_into(&addon, &plugins);
+        assert_eq!(e.workspace.addon(), Some("oxycharacter"));
+        assert_eq!(e.scene.pieces.len(), 1, "opening a workspace never runs its commands");
+        assert!(e.status.contains("opened the Character workspace"));
+        e.wasm_plugins[slot].plugin.as_mut().unwrap().params[0] = 2.0;
         e.run_wasm_plugin(slot, 0);
         assert_eq!(e.wasm_plugins[slot].workspace.as_deref(), Some("Character"), "tab stays while the plugin runs");
+        e.install_addon_into(&addon, &plugins);
+        assert!(e.status.contains("Wait for the running plugin"));
         wait_job(&mut e);
-        assert_eq!(e.scene.active().name, "Body", "{}", e.status);
-        assert_eq!(e.scene.active().mesh.triangle_count(), 1);
+        assert_eq!(e.scene.active().name, "OxyCharacter Body", "{}", e.status);
+        let mesh = &e.scene.active().mesh;
+        assert_eq!(mesh.triangle_count(), 26_756);
+        let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
+        let bottom = mesh.positions.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
+        assert!((top - bottom - 2.0).abs() < 1e-5);
         e.undo();
         assert_eq!(e.scene.pieces.len(), 1);
         e.redo();
-        assert_eq!(e.scene.active().name, "Body");
-        assert!(e.remove_plugin_in(&plugins.join(key), &plugins), "{}", e.status);
+        assert_eq!(e.scene.active().name, "OxyCharacter Body");
+        assert!(e.remove_plugin_in(&plugins.join("oxycharacter"), &plugins), "{}", e.status);
         assert_eq!(e.workspace.addon(), None);
         assert_eq!(e.workspace.selected, crate::workspace::Workspace::Paint);
-        assert_eq!(e.scene.active().name, "Body");
+        assert_eq!(e.scene.active().name, "OxyCharacter Body");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

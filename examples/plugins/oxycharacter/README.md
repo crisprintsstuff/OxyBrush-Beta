@@ -3,10 +3,12 @@
 The Character tab creates an editable base body in the open OxyBrush project.
 It uses the same CC0 base body as the standalone OxyCharacter app.
 
-1. In OxyBrush Beta, select **Workspaces** under **Preferences > Appearance > Layout & Scale**.
-2. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install it from **Plugins > Install add-on…**.
-3. Open **Character**, set the height and horizontal offset, and click **Create body**.
+1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install it from **Plugins > Install add-on…**.
+2. If you use another layout, choose **Plugins > OxyCharacter > Open workspace** to go straight to **Character**.
+3. Set the height and horizontal offset, then click **Create body**.
 4. Press **F** to frame the new piece. Switch to **Sculpt** to work on it.
+
+Installing the add-on opens **Character** automatically in the Workspaces layout.
 
 Creating a body takes one undo step. Removing the add-on in
 **Settings > Plugins** removes its tab. Bodies you created remain in the
