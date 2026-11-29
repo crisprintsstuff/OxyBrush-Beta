@@ -2840,8 +2840,9 @@ impl Editor {
                     oxy_plugin::addon::AddonKind::Wasm => "in-app plugin",
                     oxy_plugin::addon::AddonKind::Python => "Python plugin",
                 };
-                self.status = format!("Installed {} {} ({kind}); see Settings > Plugins", info.name, info.version)
-                    .replace("  ", " ");
+                let installed =
+                    if info.version.is_empty() { info.name.clone() } else { format!("{} {}", info.name, info.version) };
+                self.status = format!("Installed {installed} ({kind}); see Settings > Plugins");
                 if info.kind == oxy_plugin::addon::AddonKind::Wasm
                     && let Some((slot, label)) = self
                         .wasm_plugins
@@ -2852,9 +2853,9 @@ impl Editor {
                 {
                     if self.layout == crate::settings::UiLayout::Workspaces {
                         self.open_addon_workspace(slot);
-                        self.status = format!("Installed {} and opened the {label} workspace", info.name);
+                        self.status = format!("Installed {installed} and opened the {label} workspace");
                     } else {
-                        self.status = format!("Installed {}; use Plugins > {} > Open workspace", info.name, info.name);
+                        self.status = format!("Installed {installed}; use Plugins > {} > Open workspace", info.name);
                     }
                 }
             }
@@ -12380,8 +12381,10 @@ mod tests {
         e.install_addon_into(&addon, &plugins);
         assert_eq!(e.workspace.addon(), Some("oxycharacter"));
         assert_eq!(e.scene.pieces.len(), 1, "opening a workspace never runs its commands");
-        assert!(e.status.contains("opened the Character workspace"));
+        assert!(e.status.contains("Installed OxyCharacter 0.2.1 and opened the Character workspace"));
         let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
+        let pages: Vec<_> = plugin.manifest.workspace_pages.iter().map(|page| page.label.as_str()).collect();
+        assert_eq!(pages, ["Body", "Pose", "Wardrobe"]);
         let mut set = |id, value| {
             let index = plugin.manifest.params.iter().position(|param| param.id == id).unwrap();
             plugin.params[index] = value;

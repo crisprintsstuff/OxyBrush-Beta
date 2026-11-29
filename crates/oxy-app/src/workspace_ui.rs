@@ -454,6 +454,14 @@ fn draw_entry(
 fn panel_heading(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock, compact: bool) -> egui::Response {
     let open = ed.workspace.is_open(panel);
     let tip = "Click to collapse or expand. Drag to another dock or reorder. Right-click for placement commands.";
+    let addon_label = if panel == Panel::Addon {
+        ed.workspace
+            .addon()
+            .and_then(|key| ed.wasm_plugins.iter().find(|p| p.key == key).and_then(|p| p.workspace.clone()))
+    } else {
+        None
+    };
+    let label = addon_label.as_deref().unwrap_or(panel.label());
     let title = if compact {
         let handle = widgets::drag_handle(ui, tip);
         if handle.clicked() {
@@ -463,9 +471,8 @@ fn panel_heading(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock, compact
     } else {
         ui.horizontal(|ui| {
             let fold = widgets::fold_chevron(ui, open, if open { "Collapse panel" } else { "Expand panel" });
-            let title = ui.add(
-                egui::Button::new(RichText::new(panel.label()).strong()).frame(false).sense(Sense::click_and_drag()),
-            );
+            let title =
+                ui.add(egui::Button::new(RichText::new(label).strong()).frame(false).sense(Sense::click_and_drag()));
             if fold.clicked() || title.clicked() {
                 ed.workspace.set_open(panel, !open);
             }
@@ -473,7 +480,7 @@ fn panel_heading(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock, compact
         })
         .inner
     };
-    title.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, panel.label()));
+    title.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
     panel_placement(&title, ed, panel, dock);
     title
 }

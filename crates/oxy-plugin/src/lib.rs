@@ -227,12 +227,20 @@ impl ParamKind {
     }
 }
 
+/// A named page in a docked workspace, starting at a parameter index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkspacePage {
+    pub label: String,
+    pub start: usize,
+}
+
 /// `plugin.json`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     pub name: String,
     /// Optional top-level tab label when hosted by a workspace-aware editor.
     pub workspace: Option<String>,
+    pub workspace_pages: Vec<WorkspacePage>,
     pub version: String,
     pub description: String,
     pub capabilities: Capabilities,
@@ -363,16 +371,59 @@ impl Manifest {
                 Ok(Param { id: id.to_owned(), label, min, max, default, kind, help: text("help") })
             })
             .collect::<Result<_, String>>()?;
+        let workspace_pages = parse_workspace_pages(v.get("workspace_pages"), workspace.is_some(), &params)?;
         Ok(Manifest {
             version: s("version").unwrap_or_default(),
             description: s("description").unwrap_or_default(),
             name,
             workspace,
+            workspace_pages,
             capabilities: caps,
             commands,
             params,
         })
     }
+}
+
+fn parse_workspace_pages(
+    value: Option<&serde_json::Value>,
+    has_workspace: bool,
+    params: &[Param],
+) -> Result<Vec<WorkspacePage>, String> {
+    let Some(value) = value else { return Ok(Vec::new()) };
+    if !has_workspace {
+        return Err("plugin.json: \"workspace_pages\" requires \"workspace\"".into());
+    }
+    let pages = value
+        .as_array()
+        .filter(|pages| !pages.is_empty())
+        .ok_or("plugin.json: \"workspace_pages\" must be a nonempty list")?;
+    let mut parsed: Vec<WorkspacePage> = Vec::with_capacity(pages.len());
+    for page in pages {
+        let label = page
+            .get("label")
+            .and_then(|label| label.as_str())
+            .map(str::trim)
+            .filter(|label| !label.is_empty() && label.chars().count() <= 24 && !label.chars().any(char::is_control))
+            .ok_or("plugin.json: each workspace page needs a label of 1–24 characters")?;
+        let id = page
+            .get("start")
+            .and_then(|id| id.as_str())
+            .ok_or("plugin.json: each workspace page needs a starting param ID")?;
+        let mut matches = params.iter().enumerate().filter(|(_, param)| param.id == id);
+        let (start, _) = matches.next().ok_or_else(|| format!("plugin.json: unknown workspace page param {id:?}"))?;
+        if matches.next().is_some() || parsed.last().map_or(start != 0, |previous| start <= previous.start) {
+            return Err(
+                "plugin.json: workspace pages must start at the first param and follow param order using unique IDs"
+                    .into(),
+            );
+        }
+        if parsed.iter().any(|previous| previous.label == label) {
+            return Err(format!("plugin.json: repeated workspace page label {label:?}"));
+        }
+        parsed.push(WorkspacePage { label: label.into(), start });
+    }
+    Ok(parsed)
 }
 
 /// One piece as a plugin sees it.

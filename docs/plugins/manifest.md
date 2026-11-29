@@ -32,6 +32,7 @@ or more than it asked for.
 | `version` | no | Your plugin's own version (for you and people sharing it) |
 | `description` | no | One or two sentences, shown in menus and the panel |
 | `workspace` | no | Tab label in OxyBrush Beta’s Workspaces layout (1–24 characters). It uses the plugin’s existing panel and commands. |
+| `workspace_pages` | no | Tabs inside a docked workspace, with a starting param ID for each page (below) |
 | `capabilities` | no | What it may do (below); none by default |
 | `commands` | no | Its buttons (below) |
 | `params` | no | Its panel settings (below) |
@@ -39,6 +40,25 @@ or more than it asked for.
 `workspace` applies to in-app WebAssembly plugins. The tab is added when the
 plugin loads and removed when it is uninstalled. Its layout is saved by
 installed folder ID. Declaring a tab grants no additional capabilities.
+
+### Workspace pages
+
+An add-on that sets `workspace` can also declare pages in its docked panel.
+
+```json
+"workspace_pages": [
+  { "label": "Body", "start": "height" },
+  { "label": "Pose", "start": "pose_preset" }
+]
+```
+
+Use unique labels of 1–24 characters. The first page starts at the first
+parameter, and later pages start at unique parameter IDs in manifest order.
+Each page continues to the next page's start or to the end of `params`.
+A starting `label` parameter whose text matches the tab is shown only in the
+flat panel. The guest reads parameters by their position in `params` across pages.
+Commands stay visible on every page, and **Reset page** resets that page's
+parameters. Floating panels show the full list.
 
 ## Capabilities
 

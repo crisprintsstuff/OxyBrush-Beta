@@ -808,7 +808,14 @@ pub fn settings_section(ui: &mut Ui, ed: &mut Editor) {
             ui.horizontal(|ui| {
                 let p = &ed.wasm_plugins[i];
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&p.name).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&p.name).strong());
+                        if let Some(pl) = &p.plugin
+                            && !pl.manifest.version.is_empty()
+                        {
+                            ui.label(RichText::new(&pl.manifest.version).weak().small());
+                        }
+                    });
                     if !p.description.is_empty() {
                         ui.label(RichText::new(&p.description).weak().small());
                     }
@@ -1023,7 +1030,7 @@ enum PanelAction {
 }
 
 /// One param's widget (API 3 types; sliders for older plugins).
-fn param_widget(ui: &mut Ui, param: &oxy_plugin::Param, value: &mut f32, color: &mut Vec3) {
+fn param_widget(ui: &mut Ui, param: &oxy_plugin::Param, value: &mut f32, color: &mut Vec3, labeled_toggle: bool) {
     let r = match &param.kind {
         ParamKind::Slider { step } => {
             let mut s = egui::Slider::new(value, param.min..=param.max);
@@ -1037,7 +1044,7 @@ fn param_widget(ui: &mut Ui, param: &oxy_plugin::Param, value: &mut f32, color: 
         }
         ParamKind::Toggle => {
             let mut on = *value >= 0.5;
-            let r = ui.checkbox(&mut on, "");
+            let r = ui.checkbox(&mut on, if labeled_toggle { param.label.as_str() } else { "" });
             *value = on as u8 as f32;
             r
         }
@@ -1080,7 +1087,7 @@ pub fn panels(ctx: &egui::Context, ed: &mut Editor) {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.set_max_width(360.0);
-                if panel_contents(ui, p, i, busy, active_doc, &mut action) {
+                if panel_contents(ui, p, i, busy, active_doc, false, &mut action) {
                     changed.push(i);
                 }
             });
@@ -1100,7 +1107,7 @@ pub fn workspace_panel(ui: &mut Ui, ed: &mut Editor) {
     let busy = ed.documents.iter().any(|d| d.job.is_some());
     let active_doc = ed.documents[ed.active_document].id;
     let mut action = None;
-    if panel_contents(ui, &mut ed.wasm_plugins[i], i, busy, active_doc, &mut action) {
+    if panel_contents(ui, &mut ed.wasm_plugins[i], i, busy, active_doc, true, &mut action) {
         ed.remember_plugin_params(i);
     }
     apply_panel_action(ed, action);
@@ -1112,13 +1119,13 @@ fn panel_contents(
     i: usize,
     busy: bool,
     active_doc: u64,
+    docked: bool,
     action: &mut Option<PanelAction>,
 ) -> bool {
     let other_tab_preview = p.preview.as_ref().is_some_and(|pv| pv.doc_id != active_doc);
     let previewing =
         p.preview.as_ref().filter(|pv| pv.doc_id == active_doc).map(|pv| (pv.command, pv.result.is_some()));
     let running = p.running.clone();
-    let mut changed = false;
     if !p.description.is_empty() {
         ui.label(RichText::new(&p.description).weak().small());
         ui.add_space(4.0);
@@ -1138,41 +1145,21 @@ fn panel_contents(
         }
         return false;
     };
-    let params = plugin.manifest.params.clone();
     let before = (plugin.params.clone(), plugin.param_colors.clone());
-    if !params.is_empty() {
-        egui::Grid::new(("wasm_params", i)).num_columns(2).show(ui, |ui| {
-            for (k, param) in params.iter().enumerate() {
-                if let ParamKind::Label(text) = &param.kind {
-                    ui.label(RichText::new(text).weak().small());
-                    ui.end_row();
-                    continue;
-                }
-                let l = ui.label(&param.label);
-                if !param.help.is_empty() {
-                    l.on_hover_text(&param.help);
-                }
-                param_widget(ui, param, &mut plugin.params[k], &mut plugin.param_colors[k]);
-                ui.end_row();
+    let paged = docked && !plugin.manifest.workspace_pages.is_empty();
+    if paged {
+        command_buttons(ui, plugin, i, busy, previewing, true, action);
+        workspace_pages(ui, plugin, &p.key, i);
+    } else {
+        if !plugin.manifest.params.is_empty() {
+            param_grid(ui, plugin, i, 0..plugin.manifest.params.len(), false);
+            if ui.small_button("Reset").on_hover_text("Put the settings back to the plugin's defaults").clicked() {
+                plugin.reset_params();
             }
-        });
-        if ui.small_button("Reset").on_hover_text("Put the settings back to the plugin's defaults").clicked() {
-            plugin.reset_params();
+            ui.add_space(4.0);
         }
-        ui.add_space(4.0);
+        command_buttons(ui, plugin, i, busy, previewing, false, action);
     }
-    if (plugin.params.clone(), plugin.param_colors.clone()) != before {
-        changed = true;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for (k, c) in plugin.manifest.commands.iter().enumerate() {
-            let shown = previewing.is_some_and(|(cmd, _)| cmd == k);
-            let tip = if c.preview { "Show the result first; Accept applies it" } else { "Apply to the scene" };
-            if ui.add_enabled(!busy, egui::Button::selectable(shown, &c.label)).on_hover_text(tip).clicked() {
-                *action = Some(PanelAction::Run(i, k));
-            }
-        }
-    });
     if other_tab_preview {
         ui.add_space(4.0);
         ui.label(RichText::new("Preview open on another tab").weak().small());
@@ -1191,7 +1178,96 @@ fn panel_contents(
             }
         });
     }
-    changed
+    plugin.params != before.0 || plugin.param_colors != before.1
+}
+
+fn command_buttons(
+    ui: &mut Ui,
+    plugin: &Plugin,
+    slot: usize,
+    busy: bool,
+    previewing: Option<(usize, bool)>,
+    emphasize_first: bool,
+    action: &mut Option<PanelAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for (k, c) in plugin.manifest.commands.iter().enumerate() {
+            let shown = previewing.is_some_and(|(cmd, _)| cmd == k);
+            let tip = if c.preview { "Show the result first; Accept applies it" } else { "Apply to the scene" };
+            let button = if emphasize_first && k == 0 && !c.preview {
+                let width = if plugin.manifest.commands.len() == 1 { ui.available_width().min(330.0) } else { 0.0 };
+                let mut button = egui::Button::new(RichText::new(&c.label).strong()).min_size(egui::vec2(width, 28.0));
+                if !busy {
+                    button = button.fill(ui.visuals().selection.bg_fill);
+                }
+                button
+            } else {
+                egui::Button::selectable(shown, &c.label)
+            };
+            if ui.add_enabled(!busy, button).on_hover_text(tip).clicked() {
+                *action = Some(PanelAction::Run(slot, k));
+            }
+        }
+    });
+}
+
+fn workspace_pages(ui: &mut Ui, plugin: &mut Plugin, key: &str, slot: usize) {
+    let pages = &plugin.manifest.workspace_pages;
+    let id = egui::Id::unique(("plugin_workspace_page", key));
+    let mut selected = ui.data_mut(|d| d.get_temp::<usize>(id)).filter(|&index| index < pages.len()).unwrap_or(0);
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        let width = ((ui.available_width() + ui.spacing().item_spacing.x) / pages.len() as f32
+            - ui.spacing().item_spacing.x)
+            .clamp(0.0, 108.0);
+        for (index, page) in pages.iter().enumerate() {
+            let button = egui::Button::selectable(index == selected, &page.label).min_size(egui::vec2(width, 24.0));
+            if ui.add(button).clicked() {
+                selected = index;
+                ui.data_mut(|d| d.insert_temp(id, index));
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let page = &pages[selected];
+    let end = pages.get(selected + 1).map_or(plugin.manifest.params.len(), |p| p.start);
+    let start = if matches!(&plugin.manifest.params[page.start].kind, ParamKind::Label(text) if text == &page.label) {
+        page.start + 1
+    } else {
+        page.start
+    };
+    let range = start..end;
+    param_grid(ui, plugin, slot, range.clone(), true);
+    if ui.small_button("Reset page").on_hover_text("Restore the defaults for this page").clicked() {
+        for k in range {
+            let param = &plugin.manifest.params[k];
+            plugin.params[k] = param.default;
+            plugin.param_colors[k] = param.default_color();
+        }
+    }
+}
+
+fn param_grid(ui: &mut Ui, plugin: &mut Plugin, slot: usize, range: std::ops::Range<usize>, paged: bool) {
+    // Each page has its own measured column widths.
+    egui::Grid::new(("wasm_params", slot, range.start)).num_columns(2).show(ui, |ui| {
+        for k in range {
+            let param = &plugin.manifest.params[k];
+            if let ParamKind::Label(text) = &param.kind {
+                ui.label(RichText::new(text).weak().small());
+                ui.end_row();
+                continue;
+            }
+            let labeled_toggle = paged && matches!(param.kind, ParamKind::Toggle);
+            if !labeled_toggle {
+                let l = ui.label(&param.label);
+                if !param.help.is_empty() {
+                    l.on_hover_text(&param.help);
+                }
+            }
+            param_widget(ui, param, &mut plugin.params[k], &mut plugin.param_colors[k], labeled_toggle);
+            ui.end_row();
+        }
+    });
 }
 
 fn apply_panel_action(ed: &mut Editor, action: Option<PanelAction>) {

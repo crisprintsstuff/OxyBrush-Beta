@@ -16,6 +16,13 @@ Panel moves and visibility are remembered by installed folder ID. The active
 add-on is session-only. The saved built-in workspace is shown at launch or when
 the active add-on is removed. Selecting a tab never runs a command.
 
+## Workspace pages
+
+An add-on can split its docked tools into pages using the starting parameter
+ID for each page. Commands stay above the tabs, and **Reset page** restores
+only the selected page's controls. Page selection is kept for the session.
+Floating panels and workspaces without pages continue to show the full list.
+
 ## Character workspace
 
 The separately packaged **Character** workspace runs OxyCharacter's pinned Rust
@@ -25,7 +32,8 @@ sliders shape the body and refit the rig. Five pose presets and local offsets fo
 one selected bone drive the pose. Four built-in wardrobe items use OxyCharacter's
 fit bindings and skin weights on the morphed, posed body.
 
-**Create character** adds a sculptable body plus the selected wardrobe meshes
+Choose **Body**, **Pose**, or **Wardrobe** in the Character dock. **Create
+character** adds a sculptable body plus the selected wardrobe meshes
 in one undo step. The result is ordinary geometry, so it can be sculpted, saved,
 or exported with the existing OxyBrush project tools. The generated pose and fit
 are baked into the inserted mesh positions. Input values remain add-on settings.
