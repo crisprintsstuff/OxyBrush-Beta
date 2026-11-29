@@ -2,13 +2,14 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod body_skin;
 mod catalog;
 mod wardrobe;
 
 use character_fit::{fit, Bvh};
 use character_io::{bundle, makehuman, CharacterAsset};
 use character_morph::resolve;
-use character_rig::{pose, skin_with};
+use character_rig::{pose, skin_with, Rig};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::{cell::OnceCell, convert::TryInto};
 use wardrobe::Garment;
@@ -58,10 +59,12 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
     let bind = rig.bind_matrices(&rig.joint_positions(&body, &aux));
     let preset = &pose::PRESETS[inputs[catalog::POSE] as usize];
     let mut rotations = pose::solve(rig, &bind, preset);
-    if let Some(bone) = (inputs[catalog::BONE] as usize).checked_sub(1) {
+    let edited_bone = (inputs[catalog::BONE] as usize).checked_sub(1);
+    if let Some(bone) = edited_bone {
         let [x, y, z]: [f32; 3] = inputs[catalog::ROTATION..catalog::ROTATION + 3].try_into().unwrap();
         rotations[bone] *= Quat::from_euler(EulerRot::XYZ, x.to_radians(), y.to_radians(), z.to_radians());
     }
+    share_arm_elevation(rig, &bind, &mut rotations, edited_bone);
     let posed = rig.pose_matrices(&bind, &rotations);
     let skin: Vec<Mat4> = posed.iter().zip(&bind).map(|(p, b)| *p * b.inverse()).collect();
 
@@ -70,8 +73,7 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
     let x = if piece_count() > 0 { inputs[1] } else { 0.0 };
     let offset = Vec3::new(x, -(low.y + high.y) * 0.5 * scale, 0.0);
     let indices = &asset.mesh.base.indices;
-    let normals = asset.mesh.base.compute_normals(&body);
-    let (posed_body, _) = skin_with(&rig.skin, &body, &normals, &skin);
+    let posed_body = body_skin::skin(&body, &skin);
     if progress(0.25) != 0 {
         return;
     }
@@ -79,16 +81,18 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
     let selected = catalog::OUTFIT.iter().enumerate().filter(|(index, _)| inputs[catalog::CLOTHING + index] != 0.0);
     // The fitted garments all use the same morphed body for clearance.
     let surface = OnceCell::new();
+    let normals = OnceCell::new();
     for (index, (id, name)) in selected {
         let garment = wardrobe.iter().find(|item| &item.id == id).expect("prepared garment");
         let mesh = garment.mesh();
         let mut settings = garment.settings.clone();
         settings.tightness = inputs[catalog::TIGHTNESS];
         let margin = std::mem::replace(&mut settings.margin, 0.0);
-        let mut fitted = fit(&body, indices, &normals, &mesh, &garment.binding, &settings);
+        let normals = normals.get_or_init(|| asset.mesh.base.compute_normals(&body));
+        let mut fitted = fit(&body, indices, normals, &mesh, &garment.binding, &settings);
         if margin > 0.0 {
             let surface = surface.get_or_init(|| Bvh::build(&body, indices));
-            maintain_clearance(&mut fitted, surface, indices, &normals, margin);
+            maintain_clearance(&mut fitted, surface, indices, normals, margin);
         }
         let (positions, _) = skin_with(&garment.skin, &fitted, &vec![Vec3::Y; fitted.len()], &skin);
         if progress(0.4 + 0.1 * index as f32) != 0 {
@@ -101,6 +105,30 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
     emit("OxyCharacter Body", posed_body, indices, scale, offset);
     let message = "Created a sculptable character from OxyCharacter";
     log(message.as_ptr() as i32, message.len() as i32);
+}
+
+fn share_arm_elevation(rig: &Rig, bind: &[Mat4], rotations: &mut [Quat], edited_bone: Option<usize>) {
+    let posed = rig.pose_matrices(bind, rotations);
+    for (clavicle, upper_arm, side) in [("clavicle.L", "upperarm01.L", 1.0), ("clavicle.R", "upperarm01.R", -1.0)] {
+        let (Some(clavicle), Some(upper_arm)) = (rig.bone_index(clavicle), rig.bone_index(upper_arm)) else { continue };
+        if edited_bone == Some(clavicle) {
+            continue;
+        }
+        // Measure elevation relative to the clavicle so torso and clavicle edits
+        // don't masquerade as arm elevation. The two bind directions share the same frame.
+        let rest_dir = bind[upper_arm].y_axis.truncate();
+        let posed_dir = (bind[clavicle] * posed[clavicle].inverse() * posed[upper_arm]).y_axis.truncate();
+        let raised_by = posed_dir.y.clamp(-1.0, 1.0).asin() - rest_dir.y.clamp(-1.0, 1.0).asin();
+        if raised_by <= 1e-4 {
+            continue;
+        }
+        // Let the shoulder girdle contribute to arm elevation. Counter-rotate the
+        // humerus so the preset and manual bone controls retain their aim and twist.
+        let axis = (posed[clavicle] * bind[clavicle].inverse()).transform_vector3(Vec3::Z).normalize();
+        let lift = Quat::from_axis_angle(axis, side * raised_by * 0.18);
+        rig.turn_world(bind, rotations, clavicle, lift);
+        rig.turn_world(bind, rotations, upper_arm, lift.conjugate());
+    }
 }
 
 fn maintain_clearance(points: &mut [Vec3], surface: &Bvh, indices: &[u32], normals: &[Vec3], margin: f32) {

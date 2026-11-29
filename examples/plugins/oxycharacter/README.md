@@ -19,9 +19,10 @@ Shape, pose, and dress a character in OxyBrush Beta.
 requires a Beta build with additive previews. Older Beta builds expose
 **Create character** for direct creation.
 
-Morphs use an adult starter catalog. Create bakes the pose and fit into regular
-OxyBrush meshes. Hair comes in as sculptable cards, and close-fitting clothing
-can intersect the body in some poses. Reopening a character for live rig and
+Morphs use an adult starter catalog. Apply bakes the pose and fit into regular
+OxyBrush meshes. To get the smoother T-pose and Wave in 0.3.2, install the updated
+add-on and start a new draft. Hair comes in as sculptable cards, and close-fitting
+clothing can intersect the body in some poses. Reopening a character for live rig and
 morph editing, the full morph catalog, imported garments, and rigged glTF
 export are still pending. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
 

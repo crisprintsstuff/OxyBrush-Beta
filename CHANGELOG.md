@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **OxyCharacter posing (add-on 0.3.2).** Keep the starter body’s full skin weights, soften the blend across the shoulder, and let the clavicle follow the upper arm as it rises. This smooths the neck and shoulder deformation in T-pose and Wave. The updated add-on installs over the existing copy in Beta.
+
 ## [5.0.0-beta.2] - 2026-11-28
 
 ### Added
