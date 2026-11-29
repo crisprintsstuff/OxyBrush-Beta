@@ -594,29 +594,43 @@ pub fn encode_geometry(mesh: &Mesh, fields: &[Field]) -> (Vec<u8>, Value) {
 /// (temp file + rename), removing the oldest of its earlier files so the
 /// folder holds at most a few. The path is chosen here, never by the caller.
 pub fn write_geometry_file(bytes: &[u8], piece: u64) -> Result<PathBuf, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    const KEEP: usize = 4;
+    // Keep each write and its cleanup together when exports run on different threads.
+    static NEXT: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     let dir = std::env::temp_dir().join(format!("oxybrush-geometry-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut next = NEXT.lock().map_err(|_| "geometry export lock is poisoned".to_owned())?;
+    let n = *next;
+    *next += 1;
+    write_geometry_file_in(&dir, bytes, piece, n)
+}
+
+fn write_geometry_file_in(dir: &Path, bytes: &[u8], piece: u64, n: u64) -> Result<PathBuf, String> {
+    const KEEP: usize = 4;
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     let path = dir.join(format!("piece-{piece}-{n}.oxyg"));
     let tmp = dir.join(format!(".piece-{piece}-{n}.tmp"));
     std::fs::write(&tmp, bytes).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    // Keep the newest few: a client reads its file right after the reply.
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+    // Reserve a slot for the new file even if the filesystem gives it
+    // the same timestamp as an earlier one or the clock has moved back.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut files: Vec<_> = entries
             .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "oxyg"))
-            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .filter_map(|entry| {
+                let other = entry.path();
+                if other == path || other.extension().is_none_or(|ext| ext != "oxyg") {
+                    return None;
+                }
+                let sequence = other
+                    .file_stem()
+                    .and_then(|stem| stem.to_str()?.rsplit_once('-')?.1.parse::<u64>().ok())
+                    .unwrap_or(0);
+                Some((entry.metadata().ok()?.modified().ok()?, sequence, other))
+            })
             .collect();
-        files.sort();
-        let excess = files.len().saturating_sub(KEEP);
-        for (_, old) in files.into_iter().take(excess) {
-            if old != path {
-                let _ = std::fs::remove_file(old);
-            }
+        files.sort_unstable();
+        let excess = files.len().saturating_sub(KEEP - 1);
+        for (_, _, old) in files.into_iter().take(excess) {
+            let _ = std::fs::remove_file(old);
         }
     }
     Ok(path)
@@ -1037,18 +1051,32 @@ mod tests {
 
     #[test]
     fn geometry_files_are_written_and_pruned() {
+        use std::time::SystemTime;
+
+        let now = SystemTime::now();
+        let dir = std::env::temp_dir().join(format!(
+            "oxybrush-test-geometry-{}-{}",
+            std::process::id(),
+            now.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         let mesh = primitives::icosphere(1, 1.0);
         let (bytes, _) = encode_geometry(&mesh, &[Field::Positions]);
-        let paths: Vec<PathBuf> = (0..7).map(|_| write_geometry_file(&bytes, 9).unwrap()).collect();
-        let last = paths.last().unwrap();
+        let older: Vec<_> = (8..12).map(|n| write_geometry_file_in(&dir, &bytes, 9, n).unwrap()).collect();
+        // Simulate tied timestamps and a clock that moved back before the next write.
+        for path in &older {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(now + Duration::from_secs(60))
+                .unwrap();
+        }
+        let last = write_geometry_file_in(&dir, &bytes, 1, 12).unwrap();
         assert_eq!(std::fs::read(last).unwrap(), bytes);
-        let dir = last.parent().unwrap();
-        let kept = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "oxyg"))
-            .count();
-        assert!(kept <= 4, "{kept} files kept");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        assert!(!older[0].exists());
+        assert!(older[1..].iter().all(|path| path.is_file()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

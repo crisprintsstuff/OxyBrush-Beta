@@ -1,5 +1,7 @@
 //! Prepare the pinned starter data and its manifest using upstream OxyCharacter.
 
+#[path = "../body_skin.rs"]
+mod body_skin;
 #[path = "../catalog.rs"]
 mod catalog;
 #[path = "../wardrobe.rs"]
@@ -18,6 +20,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let source = PathBuf::from(args.next().ok_or("expected the pinned MakeHuman data directory")?);
     let output = PathBuf::from(args.next().ok_or("expected an output directory")?);
     let mut asset = makehuman::import(&source)?;
+    let rig = asset.rig.as_ref().ok_or("starter data has no default rig")?;
+    body_skin::prepare(
+        &source,
+        &asset.mesh.base.positions,
+        rig,
+        std::io::BufWriter::new(fs::File::create(output.join("body-skin.bin"))?),
+    )?;
     // Preserve indices from the standalone importer. Translation does not
     // affect deltas or weights. Ground both body and joint helper points.
     let (lowest, _) = makehuman::bounds(&asset.mesh.base.positions);
@@ -25,7 +34,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         *point -= Vec3::Y * lowest.y;
     }
     asset.render = None;
-    let rig = asset.rig.as_ref().ok_or("starter data has no default rig")?;
     let bones: Vec<_> = rig.bones.iter().map(|bone| bone.name.clone()).collect();
     let garments: Vec<Garment> =
         author_builtins(&asset.mesh.base.positions, &asset.mesh.base.indices, Some(&rig.skin), Some(&bones))
