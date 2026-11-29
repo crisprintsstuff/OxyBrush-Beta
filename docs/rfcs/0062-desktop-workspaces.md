@@ -12,8 +12,11 @@ the compact project row appears above the workflow tabs. Long filenames
 fit within each tab and show in full on hover. **Projects** lists every
 open file, and the strip brings the active tab into view after a switch.
 
-The workflow row underlines the active tab. The Graphite theme uses a
-blue-charcoal palette in Workspaces and keeps your accent, tint and
+The workflow strip pairs a tool icon with each workspace name. The current
+workspace has an accent marker and a raised surface. Project tabs sit on a
+separate, shallower strip. On narrow windows, the current workspace opens a
+menu of all the workflows, including installed add-ons. The Graphite theme
+uses a blue-charcoal palette in Workspaces and keeps your accent, tint and
 brightness settings. **Find command** opens an anchored command palette
 from the right side of the menu bar. A narrow window can show a magnifier
 in its place, and systems with a native menu bar put it on the workflow row.
@@ -63,9 +66,7 @@ the boundary with the viewport.
 Each workspace stores dock positions, panel order, and expanded sections in
 application preferences. **Layout > Open panel** reveals a panel where it
 is docked and selects its inspector tab. **Layout > Reset this workspace**
-restores the defaults. Layout, Brushes, and Scene stay in view when the
-workflow tabs scroll. Selecting a workspace from a menu brings its tab
-into view.
+restores the defaults. Layout, Brushes, and Scene stay beside the workflow controls at narrow widths.
 Beta saves to `settings-beta.txt` and uses existing OxyBrush preferences on
 its first launch, so switching editions preserves each edition's preferences.
 

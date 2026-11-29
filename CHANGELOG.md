@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Workspace navigation (Beta).** Workspaces have icons and a more visible active tab. A compact switcher lists all workflows when the full strip is too wide. Project and inspector tabs have distinct styling.
+
 - **Full-size Presentation renders (Beta).** Render the camera’s saved output dimensions up to 16 megapixels. Set the sample count, track or cancel the background render, and save the completed snapshot as PNG. [RFC 0066](docs/rfcs/0066-path-traced-presentation.md)
 
 - **Character workspace tools (Beta).** The OxyCharacter add-on shapes an adult body with starter morph sliders, refits its rig for pose presets and bone rotation, and fits an outfit. The Character dock has Body, Pose, and Wardrobe pages, each with its own reset. Start character shows a draft that updates while you edit. Apply inserts the body and outfit in one Undo step.

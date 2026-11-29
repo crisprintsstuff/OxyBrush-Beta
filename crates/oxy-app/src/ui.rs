@@ -2774,7 +2774,7 @@ fn edit_linear_color(ui: &mut Ui, color: &mut [f64; 3]) -> egui::Response {
 /// Tab bar showing open project documents across the top of the viewport.
 fn tab_bar(ui: &mut Ui, ed: &mut Editor) {
     let compact = ed.layout == UiLayout::Workspaces;
-    let fill = if compact { ui.visuals().panel_fill } else { ui.visuals().window_fill };
+    let fill = if compact { ui.visuals().faint_bg_color } else { ui.visuals().window_fill };
     let frame = egui::Frame::new().fill(fill).inner_margin(egui::Margin {
         left: 8,
         right: 8,
@@ -2880,8 +2880,8 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
 
                 let visuals = ui.visuals();
                 let bg = match (compact, is_active) {
-                    (true, true) => visuals.widgets.active.weak_bg_fill,
-                    (true, false) => visuals.faint_bg_color,
+                    (true, true) => visuals.window_fill,
+                    (true, false) => Color32::TRANSPARENT,
                     (false, true) => visuals.widgets.active.bg_fill,
                     (false, false) => visuals.widgets.inactive.bg_fill,
                 };
@@ -2889,7 +2889,12 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
                 ui.push_id(doc_id, |ui| {
                     let frame_resp = egui::Frame::new()
                         .fill(bg)
-                        .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
+                        .corner_radius(egui::CornerRadius {
+                            nw: 4,
+                            ne: 4,
+                            sw: if compact { 4 } else { 0 },
+                            se: if compact { 4 } else { 0 },
+                        })
                         .inner_margin(egui::Margin {
                             left: 8,
                             right: 4,
@@ -10355,7 +10360,11 @@ mod tests {
 
     /// Run frames with a click at `at` (points) in the second frame.
     fn click_at(ed: &mut Editor, ctx: &egui::Context, at: egui::Pos2) {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        click_in_screen(ed, ctx, at, egui::vec2(1440.0, 900.0));
+    }
+
+    fn click_in_screen(ed: &mut Editor, ctx: &egui::Context, at: egui::Pos2, size: egui::Vec2) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let frames = [
             vec![egui::Event::PointerMoved(at)],
             vec![egui::Event::PointerButton {
@@ -10392,7 +10401,16 @@ mod tests {
         ctx: &egui::Context,
         matches: impl Fn(&egui::accesskit::Node) -> bool,
     ) -> Vec<egui::Rect> {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        widgets_in_screen(ed, ctx, egui::vec2(1440.0, 900.0), matches)
+    }
+
+    fn widgets_in_screen(
+        ed: &mut Editor,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        matches: impl Fn(&egui::accesskit::Node) -> bool,
+    ) -> Vec<egui::Rect> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         ctx.enable_accesskit();
         // Panels size themselves over the first frames: measure once the
         // layout has settled.
@@ -11062,6 +11080,36 @@ mod tests {
         assert_eq!(brushes(&ed), Dock::Left);
         ed.workspace.selected = Workspace::Sculpt;
         assert_eq!(brushes(&ed), Dock::Bottom);
+    }
+
+    #[test]
+    fn compact_workspace_switcher_keeps_global_controls_in_view() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(610.0, 800.0);
+        let widgets = |ed: &mut Editor, label| widgets_in_screen(ed, &ctx, size, |node| node.label() == Some(label));
+
+        let chooser = widgets(&mut ed, "Switch workspace")[0];
+        for label in ["Scene", "Brushes", "Layout"] {
+            assert!(
+                widgets(&mut ed, label)
+                    .iter()
+                    .any(|rect| { rect.top() < 90.0 && rect.right() <= size.x && rect.left() >= chooser.right() }),
+                "{label} should stay beside the chooser"
+            );
+        }
+        click_in_screen(&mut ed, &ctx, chooser.center(), size);
+        let choices = widgets(&mut ed, "Presentation");
+        let next = choices
+            .iter()
+            .find(|rect| rect.top() >= chooser.bottom() && rect.left() < chooser.right())
+            .expect("the pop-up lists Presentation below its switcher");
+        click_in_screen(&mut ed, &ctx, next.center(), size);
+        assert_eq!(ed.workspace.selected, crate::workspace::Workspace::Presentation);
+        assert!(!widgets(&mut ed, "Switch workspace").is_empty());
     }
 
     #[test]

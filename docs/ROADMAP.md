@@ -26,7 +26,7 @@
 | **Next** | Phase 3 leftovers — stencils (3.3), SIMD kernels and culling for 10M triangles (3.6), iPad (3.8–3.10). Phase 4 — incremental dynamic detail, materials per region, and more projection options |
 | **Open from earlier phases** | Pen pressure verification on Windows Ink and Linux tablets |
 | **Viewport screenshots** | [RFC 0060](rfcs/0060-screenshot-export.md) adds viewport and full-window capture in PNG, JPEG, and WebP. |
-| **Desktop workspaces (Beta)** | [RFC 0062](rfcs/0062-desktop-workspaces.md) covers workflow-specific tool strips, a narrow viewport toolbar, movable inspector tabs, compact project tabs, command search, and panel access from Layout. |
+| **Desktop workspaces (Beta)** | [RFC 0062](rfcs/0062-desktop-workspaces.md) covers icon-led workflow tabs, a compact workspace switcher, a narrow viewport toolbar, movable inspector tabs, compact project tabs, command search, and panel access from Layout. |
 | **Add-on workspaces (Beta)** | [RFC 0063](rfcs/0063-addon-workspaces.md) adds installable workspace tabs you can open from the Plugins menu in any layout. OxyCharacter has Body, Pose, and Wardrobe pages that update one live viewport draft. Apply adds the body and outfit as sculptable pieces in one Undo step. |
 | **Selection and cutting** | A persistent shelf picker exposes masking, visibility, and cutter shapes. Shaped Line Split strokes reveal their new face group. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654) |
 | **Supported platforms** | Windows 10/11, Linux (X11/Wayland), macOS 11+ (Apple Silicon and Intel; new in 0.1.0, untested on real Macs so far). iPadOS planned (Phase 3.7–3.10). |
