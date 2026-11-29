@@ -4,17 +4,22 @@ Shape, pose, and dress a character in OxyBrush Beta. **Create character** adds
 the body and outfit as sculptable meshes in the open project.
 
 1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install it
-   from **Plugins > Install add-on…**. Choose the Character tab. From another
-   layout, use **Plugins > OxyCharacter > Open workspace**.
-2. Set the standing height and the body and face morph sliders. Use **Rig pose**
-   to pick Rest, T-pose, Relaxed, Wave, or Stride. Choose a bone and set its local
-   X, Y, and Z offsets to adjust that pose.
-3. Pick a T-shirt, trousers, skirt, or hair, or combine items. **Outfit tightness**
-   adjusts their fit. The wardrobe fits the morphed body and follows the pose.
-4. Click **Create character**. The body becomes active. Press **F** to frame it
-   and switch to **Sculpt** to work on it. Undo removes the whole character
-   created by that click. Removing the add-on leaves the generated meshes in
-   the project.
+   from **Plugins > Install add-on…**. Installing again replaces the previous
+   copy. Check the installed version in **Settings > Plugins**. Choose the
+   Character tab, or use **Plugins > OxyCharacter > Open workspace**.
+2. In **Body**, set the standing height and the body and face morph sliders.
+   In **Pose**, pick Rest, T-pose, Relaxed, Wave, or Stride. Choose a bone
+   and set its local X, Y, and Z offsets to adjust that pose.
+3. In **Wardrobe**, pick a T-shirt, trousers, skirt, or hair, or combine items.
+   **Outfit tightness** adjusts their fit. The wardrobe fits the morphed body
+   and follows the pose.
+4. Click **Create character** from any page. The body becomes active.
+   Press **F** to frame it and switch to **Sculpt** to work on it. Undo removes
+   the whole character created by that click. Removing the add-on leaves the
+   generated meshes in the project.
+
+**Reset page** restores just the controls on the open page. On older Beta
+builds the same add-on shows its controls in one panel.
 
 Morphs use an adult starter catalog. Create bakes the pose and fit into regular
 OxyBrush meshes. Hair comes in as sculptable cards, and close-fitting clothing

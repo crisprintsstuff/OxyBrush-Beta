@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             json!({"id":id,"label":label,"min":source.min,"max":source.max,"default":source.default,"step":0.01}),
         );
     }
-    params.push(heading("rig", "Rig"));
+    params.push(heading("rig", "Pose"));
     assert_eq!(params.len(), catalog::POSE);
     params.push(choice("pose", "Rig pose", pose::PRESETS.iter().map(|p| p.name)));
     assert_eq!(params.len(), catalog::BONE);
@@ -82,7 +82,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         "version":env!("CARGO_PKG_VERSION"),
         "api":4,
         "workspace":"Character",
-        "description":"Shape, pose, and dress a character. Create adds the body and outfit as sculptable pieces.",
+        "workspace_pages":[
+            {"label":"Body","start":"height"},
+            {"label":"Pose","start":"rig"},
+            {"label":"Wardrobe","start":"wardrobe"},
+        ],
+        "description":"Create adds the posed body and outfit as sculptable pieces.",
         "capabilities":["add_pieces"],
         "commands":[{"id":"create","label":"Create character"}],
         "params":params,

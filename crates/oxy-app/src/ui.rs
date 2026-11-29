@@ -10128,6 +10128,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn character_pages_keep_create_visible_and_reset_only_the_active_page() {
+        let root = std::env::temp_dir().join(format!("oxy-ui-character-pages-{}", std::process::id()));
+        let archive = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
+        oxy_plugin::addon::install(archive, &root).unwrap();
+        let mut ed = Editor::for_tests();
+        ed.show_welcome = false;
+        ed.load_wasm_plugins_from(&root);
+        assert!(ed.wasm_plugin_errors.is_empty(), "{:?}", ed.wasm_plugin_errors);
+        let slot = ed.wasm_plugins.iter().position(|plugin| plugin.key == "oxycharacter").unwrap();
+        ed.open_addon_workspace(slot);
+        let ctx = egui::Context::default();
+        let text = |ed: &mut Editor, label| {
+            widgets_matching(ed, &ctx, |node| {
+                node.role() == egui::accesskit::Role::Label && node.value() == Some(label)
+            })
+        };
+        let create = widgets_labelled(&mut ed, &ctx, "Create character")[0];
+        assert!(!text(&mut ed, "Torso width").is_empty());
+        assert!(widgets_labelled(&mut ed, &ctx, "T-shirt").is_empty());
+
+        let pose_tab = widgets_labelled(&mut ed, &ctx, "Pose")[0];
+        click_at(&mut ed, &ctx, pose_tab.center());
+        assert!(!text(&mut ed, "Rig pose").is_empty());
+        assert!(text(&mut ed, "Torso width").is_empty());
+        let plugin = ed.wasm_plugins[slot].plugin.as_mut().unwrap();
+        let index = |id| plugin.manifest.params.iter().position(|p| p.id == id).unwrap();
+        let pose = index("pose");
+        let tee = index("tee");
+        plugin.params[pose] = 3.0;
+
+        let wardrobe_tab = widgets_labelled(&mut ed, &ctx, "Wardrobe")[0];
+        click_at(&mut ed, &ctx, wardrobe_tab.center());
+        assert_eq!(widgets_labelled(&mut ed, &ctx, "Create character"), [create]);
+        assert!(text(&mut ed, "Rig pose").is_empty());
+        let shirt = widgets_labelled(&mut ed, &ctx, "T-shirt")[0];
+        click_at(&mut ed, &ctx, shirt.center());
+        assert_eq!(ed.wasm_plugins[slot].plugin.as_ref().unwrap().params[tee], 1.0);
+
+        let reset = widgets_labelled(&mut ed, &ctx, "Reset page")[0];
+        click_at(&mut ed, &ctx, reset.center());
+        let plugin = ed.wasm_plugins[slot].plugin.as_ref().unwrap();
+        assert_eq!(plugin.params[tee], 0.0);
+        assert_eq!(plugin.params[pose], 3.0);
+        assert!(ed.job.is_none(), "changing pages and settings never runs Create");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Run a few headless frames of the whole interface.
     fn run_frames(ed: &mut Editor, frames: usize) {
         let ctx = egui::Context::default();
@@ -10314,6 +10362,14 @@ mod tests {
     /// Lay the UI out with accessibility on and return the screen rects of
     /// the widgets whose accessible label is `label`, in drawing order.
     fn widgets_labelled(ed: &mut Editor, ctx: &egui::Context, label: &str) -> Vec<egui::Rect> {
+        widgets_matching(ed, ctx, |node| node.label() == Some(label))
+    }
+
+    fn widgets_matching(
+        ed: &mut Editor,
+        ctx: &egui::Context,
+        matches: impl Fn(&egui::accesskit::Node) -> bool,
+    ) -> Vec<egui::Rect> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
         ctx.enable_accesskit();
         // Panels size themselves over the first frames: measure once the
@@ -10329,7 +10385,7 @@ mod tests {
         update
             .nodes
             .iter()
-            .filter(|(_, n)| n.label() == Some(label))
+            .filter(|(_, n)| matches(n))
             .filter_map(|(_, n)| n.bounds())
             .map(|b| {
                 egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))

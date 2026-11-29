@@ -66,6 +66,55 @@ fn workspace_labels_are_optional_and_fit_a_tab() {
 }
 
 #[test]
+fn workspace_pages_partition_params_in_manifest_order() {
+    let mut json = serde_json::json!({
+        "name": "Character",
+        "api": 4,
+        "workspace": "Character",
+        "params": [{"id":"height"}, {"id":"offset"}, {"id":"pose"}, {"id":"shirt"}],
+        "workspace_pages": [
+            {"label":" Body ", "start":"height"},
+            {"label":"Pose", "start":"pose"},
+            {"label":"Wardrobe", "start":"shirt"}
+        ]
+    });
+    let manifest = Manifest::parse(&json.to_string()).unwrap();
+    let pages: Vec<_> = manifest.workspace_pages.iter().map(|p| (p.label.as_str(), p.start)).collect();
+    assert_eq!(pages, [("Body", 0), ("Pose", 2), ("Wardrobe", 3)]);
+    assert!(Manifest::parse(BASIC).unwrap().workspace_pages.is_empty());
+
+    let original = json.clone();
+    for (key, value) in [
+        ("workspace", serde_json::Value::Null),
+        ("workspace_pages", serde_json::json!([])),
+        ("workspace_pages", serde_json::json!([{"label":"Body","start":"offset"}])),
+        ("workspace_pages", serde_json::json!([{"label":"Body","start":"unknown"}])),
+        (
+            "workspace_pages",
+            serde_json::json!([
+                {"label":"Body","start":"height"}, {"label":"Pose","start":"height"}
+            ]),
+        ),
+        (
+            "workspace_pages",
+            serde_json::json!([
+                {"label":"Body","start":"height"}, {"label":"Body","start":"pose"}
+            ]),
+        ),
+        (
+            "workspace_pages",
+            serde_json::json!([
+                {"label":"Body","start":"height"}, {"label":"Wardrobe","start":"shirt"}, {"label":"Pose","start":"pose"}
+            ]),
+        ),
+    ] {
+        json = original.clone();
+        json[key] = value;
+        assert!(Manifest::parse(&json.to_string()).is_err(), "{json}");
+    }
+}
+
+#[test]
 fn squash_example_edits_only_through_its_result() {
     let mut p = plugin(SQUASH_JSON, SQUASH_WAT).unwrap();
     p.params[0] = 0.5;
