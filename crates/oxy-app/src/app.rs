@@ -136,6 +136,7 @@ enum DialogReply {
     SaveAs(Option<PathBuf>),
     LoadMatcap(Option<PathBuf>),
     LoadSplatReference { doc_id: u64, imported: Option<Result<oxy_doc::splats::SplatReference, String>> },
+    ExportSplatReference(Option<Result<PathBuf, String>>),
     LoadReference { doc_id: u64, imported: Option<Result<oxy_doc::ReferenceImage, String>> },
     LoadAlpha { doc_id: u64, imported: Option<Result<crate::alpha_library::Imported, String>> },
     ExportAlpha(Option<PathBuf>),
@@ -1541,6 +1542,22 @@ impl App {
                     imported: path.map(|path| crate::splat_ui::load(&path)),
                 });
             }
+            UiAction::ExportSplatReference => {
+                if self.dialog_active {
+                    return;
+                }
+                let Some(scan) = crate::splat_ui::ExportScan::capture(&self.egui_ctx, ed) else { return };
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export Gaussian PLY")
+                    .add_filter("Gaussian splat PLY", &["ply", "PLY"])
+                    .set_file_name("gaussian-scan-export.ply");
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.save_file(), move |path| {
+                    DialogReply::ExportSplatReference(path.map(|path| scan.save(path)))
+                });
+            }
             UiAction::LoadReference => {
                 if self.dialog_active {
                     return;
@@ -1804,6 +1821,12 @@ impl App {
                     Ok(splat) => crate::splat_ui::insert(&mut self.editor, doc_id, splat),
                     Err(err) => self.editor.status = err,
                 },
+                DialogReply::ExportSplatReference(Some(result)) => {
+                    self.editor.status = match result {
+                        Ok(path) => format!("Exported Gaussian scan to {}", path.display()),
+                        Err(err) => format!("Could not export Gaussian scan: {err}"),
+                    };
+                }
                 DialogReply::LoadReference { doc_id, imported: Some(result) } => match result {
                     Ok(image) => crate::references::insert(&mut self.editor, doc_id, image),
                     Err(err) => self.editor.status = err,

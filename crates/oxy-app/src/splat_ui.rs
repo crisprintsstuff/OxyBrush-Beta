@@ -16,7 +16,7 @@ use oxy_topo::splat_mesh::{self, Options, Source};
 use rayon::prelude::*;
 use std::{
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -238,6 +238,79 @@ impl BoundScan {
     }
 }
 
+fn gaussians_from_pose(pose: Vec<PosedGaussian>) -> Result<Vec<Gaussian>, &'static str> {
+    pose.into_par_iter()
+        .map(PosedGaussian::bake)
+        .collect::<Option<_>>()
+        .ok_or("The posed crop contains splats outside the supported range.")
+}
+
+/// A snapshot of exactly what the References panel was showing when export
+/// was requested. The save dialog and file work can outlive the current tab.
+pub(crate) struct ExportScan {
+    scan: SplatReference,
+    vertices: Option<Vec<Vec3>>,
+}
+
+impl ExportScan {
+    pub(crate) fn capture(ctx: &egui::Context, ed: &Editor) -> Option<Self> {
+        let mut scan = ed.scene.splat_reference.clone()?;
+        scan.placement = placement(ctx, ed, &scan);
+        let vertices = scan
+            .binding
+            .as_ref()
+            .and_then(|binding| target(&ed.scene, binding))
+            .map(|host| host.mesh.positions.clone());
+        Some(Self { scan, vertices })
+    }
+
+    fn points(self) -> Result<Vec<Gaussian>, &'static str> {
+        let scan = self.scan;
+        let center = scan.bounds.center();
+        let to_world = scan.to_world();
+        if let (Some(vertices), Some(binding)) = (self.vertices, &scan.binding) {
+            return gaussians_from_pose(binding.data.pose(&scan.points, center, to_world, &vertices));
+        }
+        let crop = scan.crop_bounds(scan.placement);
+        let rotation = scan.placement.rotation();
+        let scale = scan.placement.scale;
+        let points = scan
+            .points
+            .par_iter()
+            .filter_map(|point| {
+                let local = point.center - center;
+                crop.contains(local).then(|| Gaussian {
+                    center: to_world.transform_point3(local),
+                    radius: point.radius * scale,
+                    rotation: (rotation * point.rotation).normalize(),
+                    ..*point
+                })
+            })
+            .collect();
+        Ok(points)
+    }
+
+    pub(crate) fn save(self, path: PathBuf) -> Result<PathBuf, String> {
+        let path = match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("ply") => path,
+            Some(_) => return Err("Choose a .ply filename.".into()),
+            None => {
+                let with_extension = path.with_extension("ply");
+                if with_extension.try_exists().map_err(|e| e.to_string())? {
+                    return Err("That .ply already exists. Select it by name to replace it.".into());
+                }
+                with_extension
+            }
+        };
+        let points = self.points()?;
+        if points.is_empty() {
+            return Err("The crop contains no splats.".into());
+        }
+        oxy_io::export_splat_ply(&points, &path).map_err(|err| format!("{}: {err}", path.display()))?;
+        Ok(path)
+    }
+}
+
 pub(crate) struct BakeResult {
     pub source: BoundScan,
     pub baked: SplatReference,
@@ -255,12 +328,7 @@ pub(crate) fn start_bake(ed: &mut Editor) {
     };
     let vertices = ed.scene.get(source.binding.target).unwrap().mesh.positions.clone();
     ed.start_job("Baking Gaussian crop".into(), Vec::new(), move || {
-        let points = source
-            .pose(&vertices)
-            .into_par_iter()
-            .map(PosedGaussian::bake)
-            .collect::<Option<Vec<_>>>()
-            .ok_or("The posed crop contains splats outside the supported range.")?;
+        let points = gaussians_from_pose(source.pose(&vertices))?;
         let baked =
             SplatReference::new(source.scan.name.clone(), points).ok_or("The posed crop has no usable splats.")?;
         Ok(JobResult::SplatBake(Box::new(BakeResult { source, baked })))
@@ -408,7 +476,7 @@ impl Preview {
     }
 }
 
-pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
+pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor, action: &mut Option<crate::ui::UiAction>) {
     let Some(splat) = &ed.scene.splat_reference else { return };
     let saved_placement = splat.placement;
     let id = draft_id(ed);
@@ -426,6 +494,13 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
             ui.checkbox(&mut p.visible, "Visible");
             ui.add(egui::Slider::new(&mut p.opacity, 0.0..=1.0).text("Opacity"));
         });
+        if ui
+            .button("Export Gaussian PLY…")
+            .on_hover_text("Save the current crop and pose with the scan's base color and opacity.")
+            .clicked()
+        {
+            *action = Some(crate::ui::UiAction::ExportSplatReference);
+        }
         ui.separator();
         if let Some(binding) = &splat.binding {
             let host = target(&ed.scene, binding);
@@ -563,5 +638,43 @@ mod tests {
         assert!(editor.scene.splat_reference.is_some());
         editor.undo();
         assert!(editor.scene.splat_reference.is_none());
+    }
+
+    #[test]
+    fn export_captures_the_visible_crop_and_unapplied_placement() {
+        let mut ed = Editor::default();
+        ed.show_references = true;
+        let point = |x| Gaussian {
+            center: Vec3::X * x,
+            radius: Vec3::new(0.4, 0.2, 0.1),
+            rotation: Quat::IDENTITY,
+            color: Vec3::Z,
+            opacity: 0.7,
+        };
+        ed.scene.splat_reference = SplatReference::new("Scan".into(), vec![point(0.0), point(2.0)]);
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                draft_id(&ed),
+                SplatPlacement {
+                    crop: Vec3::splat(0.5),
+                    crop_offset: Vec3::NEG_X,
+                    offset: Vec3::Y,
+                    rotation_degrees: Vec3::Z * 90.0,
+                    scale: 2.0,
+                    opacity: 0.2,
+                    ..Default::default()
+                },
+            )
+        });
+
+        let export = ExportScan::capture(&ctx, &ed).unwrap();
+        ed.scene.splat_reference = None;
+        let points = export.points().unwrap();
+        assert_eq!(points.len(), 1);
+        assert!(points[0].center.abs_diff_eq(Vec3::new(1.0, -1.0, 0.0), 1e-6));
+        assert!(points[0].radius.abs_diff_eq(Vec3::new(0.8, 0.4, 0.2), 1e-6));
+        assert!((points[0].rotation * Vec3::X).abs_diff_eq(Vec3::Y, 1e-6));
+        assert_eq!((points[0].color, points[0].opacity), (Vec3::Z, 0.7));
     }
 }

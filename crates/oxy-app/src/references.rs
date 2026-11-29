@@ -354,7 +354,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor, action: &mut Option<crate::u
         });
         crate::ui::xray_controls(ui, ed);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            crate::splat_ui::controls(ui, ed);
+            crate::splat_ui::controls(ui, ed, action);
             for (index, image) in ed.scene.references.iter().enumerate() {
                 let id = draft_id(doc_id, index, image);
                 let original = &image.placement;

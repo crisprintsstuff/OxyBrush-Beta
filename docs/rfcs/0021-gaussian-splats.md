@@ -1,6 +1,6 @@
 # RFC 0021: Gaussian splats, as reference, mesh and sculpt, with a Blender round trip (plan)
 
-Status: Gaussian PLY references, mesh conversion, binding, posed crop baking, and remesh reattachment in OxyBrush Beta.
+Status: Gaussian PLY references, mesh conversion, binding, posed crop baking, remesh reattachment, and PLY export in OxyBrush Beta.
 
 ## Summary
 
@@ -52,8 +52,14 @@ IEEE TVCG 2002, for projecting a 3D Gaussian to the screen.
   (written from its published format description, in pure Rust). A PLY
   with those properties opens as splats; any other PLY still opens as a
   mesh. The glTF splat extension follows once Khronos finalizes it.
-- **Export:** the same PLY layout, so the result opens in other splat
-  tools and in Blender add-ons.
+- **Export:** click **Export Gaussian PLY** under the scan in References.
+  The export uses the crop and pose currently shown. With a paused binding
+  that is the original pose. It writes world-space centers, radii, rotation,
+  base color, and per-splat opacity in binary little-endian Gaussian PLY.
+  Higher-order color slots contain zeros so readers expecting degree-three
+  fields can open the file. Visibility and opacity controls in References
+  are viewport settings. The project and its history stay available with
+  the same scan and binding.
 - **`.oxb`:** a new skippable `SPLT` section per splat piece (compressed,
   like other sections). Older versions skip it and open the project
   without the splats; Save in those versions would drop them, so the

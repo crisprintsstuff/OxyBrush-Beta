@@ -21851,6 +21851,21 @@ Connections: {
             e.undo();
         }
 
+        let ctx = egui::Context::default();
+        let bound_export = crate::splat_ui::ExportScan::capture(&ctx, &e).unwrap();
+        let revision_before_bake = e.history.revision();
+        let dir = std::env::temp_dir().join(format!("oxybrush-gaussian-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = bound_export.save(dir.join("bound.ply")).unwrap();
+        assert_eq!(e.history.revision(), revision_before_bake);
+        let bound_read = crate::splat_ui::load(&path).unwrap();
+        assert_eq!(bound_read.points.len(), edited.len());
+        for (point, shape) in bound_read.points.iter().zip(&edited) {
+            assert_eq!(point.center, shape.center);
+            assert!(point.color.abs_diff_eq(Vec3::Y, 1e-7));
+            assert!((point.opacity - 0.75).abs() < 1e-7);
+        }
+
         crate::splat_ui::start_bake(&mut e);
         wait_job(&mut e);
         let baked = e.scene.splat_reference.as_ref().unwrap();
@@ -21858,6 +21873,16 @@ Connections: {
         assert_eq!(baked.points.len(), 2);
         assert_eq!(baked.points[0].center, edited[0].center);
         assert_eq!(baked.placement.opacity, original.placement.opacity);
+        let saved = crate::splat_ui::ExportScan::capture(&ctx, &e).unwrap().save(dir.join("baked.ply")).unwrap();
+        let baked_read = crate::splat_ui::load(&saved).unwrap();
+        assert_eq!(baked_read.points.len(), bound_read.points.len());
+        for (baked_point, bound_point) in baked_read.points.iter().zip(bound_read.points.iter()) {
+            assert!(baked_point.center.abs_diff_eq(bound_point.center, 2e-7));
+            assert!(baked_point.radius.abs_diff_eq(bound_point.radius, 2e-7));
+            assert!(baked_point.rotation.dot(bound_point.rotation).abs() > 0.999_999);
+            assert_eq!((baked_point.color, baked_point.opacity), (bound_point.color, bound_point.opacity));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
         e.undo();
         assert_eq!(e.scene.splat_reference.as_ref(), Some(&original));
         e.redo();

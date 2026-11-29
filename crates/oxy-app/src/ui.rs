@@ -35,6 +35,7 @@ pub enum UiAction {
     LoadAlpha,
     LoadReference,
     LoadSplatReference,
+    ExportSplatReference,
     /// Save the selected alpha as a PNG.
     ExportAlpha,
     /// Load a PNG/JPEG image as a custom matcap.

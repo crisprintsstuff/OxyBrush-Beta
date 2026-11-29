@@ -13,12 +13,14 @@ pub struct Gaussian {
 }
 
 impl Gaussian {
+    pub const MAX_RADIUS: f32 = 1e6;
+
     pub fn valid(self) -> bool {
         self.center.is_finite()
             && self.center.abs().max_element() <= 1e8
             && self.radius.is_finite()
             && self.radius.min_element() > 0.0
-            && self.radius.max_element() <= 1e6
+            && self.radius.max_element() <= Self::MAX_RADIUS
             && self.rotation.is_finite()
             && (self.rotation.length_squared() - 1.0).abs() < 1e-3
             && self.color.cmpge(Vec3::ZERO).all()

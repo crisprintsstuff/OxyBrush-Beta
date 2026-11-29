@@ -6,8 +6,8 @@
 //! STL and PLY have no notion of objects, so the pieces are merged.
 //! Hidden faces are never exported.
 //!
-//! All writes are atomic: the file is written to `<name>.tmp` next to the
-//! target and renamed over it only when complete.
+//! All writes are atomic: a unique temporary file beside the target is
+//! renamed over it only when complete.
 
 use crate::{Error, Result};
 use glam::Vec3;
@@ -277,15 +277,32 @@ fn write_obj_objects(geoms: &[Geometry], w: &mut impl Write) -> io::Result<()> {
 
 /// Write `bytes` to `path` via a temporary file and a rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path.file_name().ok_or_else(|| io::Error::other("no file name"))?;
-    let tmp = path.with_file_name(format!("{}.tmp", name.to_string_lossy()));
-    {
-        let mut f = BufWriter::new(std::fs::File::create(&tmp)?);
-        f.write_all(bytes)?;
-        f.flush()?;
-        f.get_ref().sync_all()?;
+    write_atomic_with(path, |file| file.write_all(bytes))
+}
+
+pub(crate) fn write_atomic_with(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<std::fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    if path.file_name().is_none() {
+        return Err(io::Error::other("no file name"));
     }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    let (tmp, file) = loop {
+        let index = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".oxybrush-{}-{index}.tmp", std::process::id()));
+        match std::fs::File::options().create_new(true).write(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let mut out = BufWriter::new(file);
+    let written = write(&mut out).and_then(|()| out.flush()).and_then(|()| out.get_ref().sync_all());
+    drop(out);
+    written.and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -293,6 +310,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_export_rolls_back_a_failed_write() {
+        let dir = std::env::temp_dir().join(format!("oxy-io-atomic-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("existing.ply");
+        std::fs::write(&path, b"original").unwrap();
+
+        let failed = write_atomic_with(&path, |out| {
+            out.write_all(b"partial")?;
+            Err(io::Error::other("simulated interrupted export"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        write_atomic(&path, b"replacement").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn obj_and_gltf_carry_vertex_color() {
