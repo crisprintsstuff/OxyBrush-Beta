@@ -52,6 +52,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.0.0~beta.3" date="2026-11-29" type="development">
+      <description>
+        <p>Project aligned sculpt variants, blend vertex paint and materials, and export an animated GLB with OxyMorph Beta.</p>
+        <p>Improves Lasso masking, picking overlapping pieces, fur comb symmetry, and fine Scale Cover placement.</p>
+        <p>Pair with OxyCharacter 0.3.2 for smoother shoulder poses in the Character workspace.</p>
+      </description>
+    </release>
     <release version="5.0.0~beta.2" date="2026-11-28" type="development">
       <description>
         <p>Switch between workspaces using the refreshed tabs or compact selector.</p>

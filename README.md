@@ -15,7 +15,7 @@
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.2"><b>Download</b></a> ·
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.3"><b>Download</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
@@ -29,7 +29,7 @@
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **OxyBrush Beta 5.0.0-beta.2** refreshes desktop workspace navigation, adds live OxyCharacter drafts, and renders full-size camera images. It includes the fixes and features through Stable 4.2.2. [Beta release notes](docs/releases/v5.0.0-beta.2.md) · [Stable releases](https://github.com/crisprintsstuff/OxyBrush/releases)
+> **OxyBrush Beta 5.0.0-beta.3** improves Character shoulder deformation and brings in the OxyMorph and sculpting updates from Stable 4.2.3. It also installs beside Stable on Windows. [5.0.0-beta.3 release notes](docs/releases/v5.0.0-beta.3.md) · [OxyCharacter 0.3.2](examples/plugins/oxycharacter/OxyCharacter.oxyaddon?raw=true)
 
 **Highlights**
 
@@ -45,7 +45,7 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 
 ## Download and install
 
-Get **[OxyBrush Beta v5.0.0-beta.2](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.2)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
+Get **[OxyBrush Beta v5.0.0-beta.3](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.3)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
 
 | Platform | File | How |
 |---|---|---|
@@ -55,7 +55,7 @@ Get **[OxyBrush Beta v5.0.0-beta.2](https://github.com/crisprintsstuff/OxyBrush-
 | **Linux** (Flatpak) | `…-linux-x86_64.flatpak` | `flatpak install --user OxyBrush-*.flatpak`, then launch from your app menu. Needs the Flathub remote for the runtime. |
 | Linux, portable | `…-linux-x86_64.tar.gz` | Unpack and run `./oxybrush`. Needs a Vulkan or OpenGL driver and glibc ≥ 2.35. |
 
-Each release has `SHA256SUMS.txt` for verifying downloads. Starting with the next Windows installers, Stable and Beta can use separate folders and uninstallers. If you used an older Beta installer, install the new Beta to its own folder, then run the current Stable installer to restore the original OxyBrush entry. For older Windows releases and on Linux, use the Beta portable archive in a separate folder. On macOS, copy the Beta app to a separate folder. Beta keeps its preferences in a separate file.
+Each release has `SHA256SUMS.txt` for verifying downloads. On Windows, Stable and Beta use separate folders and uninstallers. If you used an older Beta installer, install the new Beta to its own folder, then run the current Stable installer to restore the original OxyBrush entry. For older Windows releases and on Linux, use the Beta portable archive in a separate folder. On macOS, copy the Beta app to a separate folder. Beta keeps its preferences in a separate file.
 
 ## Getting started
 
@@ -280,7 +280,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 0 | Foundations: workspace, CI, renderer, mesh core | ✅ |
 | 1 | Sculpt core: brushes, symmetry, undo, pressure | ✅ (tablet pressure still being verified) |
 | 2 | Pieces, voxel remesh, decimation, face groups, `.oxb` projects, autosave | ✅ first pass |
-| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v5.0.0-beta.2 |
+| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v5.0.0-beta.3 |
 | 3 | **Sculpting depth and iPad:** stabilizer & stroke types ✅, masking/selection ✅, alphas ✅, more brushes & Kelvinlets ✅, subdivision levels ✅, rebuild lower level ✅, touch layout ✅, performance first pass ✅ · 10M-triangle performance, iPad app with Apple Pencil ⏳ | 🚧 |
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |
