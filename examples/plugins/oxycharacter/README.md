@@ -1,31 +1,44 @@
 # OxyCharacter workspace add-on
 
-The Character tab creates an editable base body in the open OxyBrush project.
-It uses the same CC0 base body as the standalone OxyCharacter app.
+Shape, pose, and dress a character in OxyBrush Beta. **Create character** adds
+the body and outfit as sculptable meshes in the open project.
 
-1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install it from **Plugins > Install add-on…**.
-2. If you use another layout, choose **Plugins > OxyCharacter > Open workspace** to go straight to **Character**.
-3. Set the height and horizontal offset, then click **Create body**.
-4. Press **F** to frame the new piece. Switch to **Sculpt** to work on it.
+1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install it
+   from **Plugins > Install add-on…**. Choose the Character tab. From another
+   layout, use **Plugins > OxyCharacter > Open workspace**.
+2. Set the standing height and the body and face morph sliders. Use **Rig pose**
+   to pick Rest, T-pose, Relaxed, Wave, or Stride. Choose a bone and set its local
+   X, Y, and Z offsets to adjust that pose.
+3. Pick a T-shirt, trousers, skirt, or hair, or combine items. **Outfit tightness**
+   adjusts their fit. The wardrobe fits the morphed body and follows the pose.
+4. Click **Create character**. The body becomes active. Press **F** to frame it
+   and switch to **Sculpt** to work on it. Undo removes the whole character
+   created by that click. Removing the add-on leaves the generated meshes in
+   the project.
 
-Installing the add-on opens **Character** automatically in the Workspaces layout.
-
-Creating a body takes one undo step. Removing the add-on in
-**Settings > Plugins** removes its tab. Bodies you created remain in the
-project. For morphs, rigs, and clothing, use the standalone OxyCharacter app.
+Morphs use an adult starter catalog. Create bakes the pose and fit into regular
+OxyBrush meshes. Hair comes in as sculptable cards, and close-fitting clothing
+can intersect the body in some poses. Reopening a character for live rig and
+morph editing, the full morph catalog, imported garments, and rigged glTF
+export are still pending. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
 
 ## Build the package
 
-Download these two files from the pinned MakeHuman asset directory.
+The engine uses [pinned OxyCharacter Rust crates](engine/Cargo.toml) and
+[MakeHuman CC0 asset data](asset-sha256.txt). Supply the MakeHuman data directory
+and asset license from revision `a8bc2d54ff0ac92e78ff71431b1023eda42bf482`.
+The [pinned OxyCharacter asset tool](https://github.com/crisprintsstuff/OxyCharacter/blob/5e0a08b734de77ea99274f7c3fc15169a133c7de/tools/fetch-assets.sh)
+can fetch that data with `MAKEHUMAN_REV` set to this revision. The builder checks
+each required asset hash and packs only the starter subset.
 
-- [base.obj](https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/3dobjs/base.obj)
-- [LICENSE.ASSETS.md](https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/3dobjs/LICENSE.ASSETS.md)
-
-From this directory, pass the local asset folder to Python 3.
+Building needs the pinned Rust toolchain with the `wasm32-unknown-unknown`
+target, Python 3, `wasm-bindgen` 0.2.130, and `wasm-tools` 1.263.0 on PATH.
 
 ```sh
-python3 build.py --assets /path/to/assets OxyCharacter.oxyaddon
+rustup target add wasm32-unknown-unknown
+python3 build.py --assets /path/to/makehuman/data \
+  --asset-license /path/to/MakeHuman-LICENSE.ASSETS.md OxyCharacter.oxyaddon
 ```
 
-The builder validates both file hashes and packages the body-only mesh, license,
-and asset credits. It uses the Python standard library and takes only local inputs.
+The resulting add-on uses OxyBrush's existing mesh plug-in API and includes
+the asset license and credits.

@@ -365,6 +365,71 @@ mod tests {
     }
 
     #[test]
+    fn character_workspace_shapes_poses_and_fits_an_outfit() {
+        let root = tmp("character-tools");
+        let bytes = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
+        let (_, installed) = install(bytes, &root).unwrap();
+        let mut plugin = crate::Plugin::load(&installed).unwrap();
+
+        let neutral = plugin.run(0, crate::Snapshot::default()).unwrap();
+        let [base] = neutral.new_pieces.as_slice() else { panic!("expected one body") };
+        assert_eq!(base.name, "OxyCharacter Body");
+
+        let set = |plugin: &mut crate::Plugin, id, value| {
+            let index = plugin.manifest.params.iter().position(|p| p.id == id).unwrap();
+            plugin.params[index] = value;
+        };
+        set(&mut plugin, "torso/torso-scale-horiz-decr-incr", 1.0);
+        let morphed = plugin.run(0, crate::Snapshot::default()).unwrap();
+        let body = morphed.new_pieces.last().unwrap();
+        assert_eq!(body.triangles, base.triangles);
+        assert!(body.positions.iter().zip(&base.positions).any(|(a, b)| (a.x - b.x).abs() > 0.02));
+
+        let bone = plugin.manifest.params.iter().find(|p| p.id == "bone").unwrap();
+        let crate::ParamKind::Choice(options) = &bone.kind else { panic!("expected bone options") };
+        let upper_arm = options.iter().position(|name| name == "upperarm01.L").unwrap();
+        set(&mut plugin, "bone", upper_arm as f32);
+        set(&mut plugin, "rotate_z", 30.0);
+        let rotated = plugin.run(0, crate::Snapshot::default()).unwrap();
+        let rotated_body = rotated.new_pieces.last().unwrap();
+        assert!(rotated_body.positions.iter().zip(&body.positions).any(|(a, b)| a.distance(*b) > 0.05));
+        set(&mut plugin, "bone", 0.0);
+
+        set(&mut plugin, "pose", 3.0); // Wave
+        for id in ["tee", "pants", "skirt", "hair"] {
+            set(&mut plugin, id, 1.0);
+        }
+        let dressed = plugin.run(0, crate::Snapshot::default()).unwrap();
+        let names: Vec<_> = dressed.new_pieces.iter().map(|piece| piece.name.as_str()).collect();
+        assert_eq!(names, ["T-shirt", "Trousers", "Skirt", "Hair", "OxyCharacter Body"]);
+        let posed = dressed.new_pieces.last().unwrap();
+        assert_eq!(posed.triangles, base.triangles);
+        assert!(posed.positions.iter().zip(&body.positions).any(|(a, b)| (a.y - b.y).abs() > 0.15));
+        for piece in &dressed.new_pieces {
+            assert!(piece.positions.iter().all(|p| p.is_finite()));
+            assert!(!piece.triangles.is_empty());
+        }
+        // Exercise a cold run with the whole wardrobe and a far-from-default fit.
+        let mut cold = crate::Plugin::load(&installed).unwrap();
+        for id in ["tee", "pants", "skirt", "hair", "gender", "weight", "muscle", "tightness"] {
+            set(&mut cold, id, 1.0);
+        }
+        let full = cold.run(0, crate::Snapshot::default()).unwrap();
+        assert_eq!(full.new_pieces.len(), dressed.new_pieces.len());
+        set(&mut cold, "tightness", 0.0);
+        let loose = cold.run(0, crate::Snapshot::default()).unwrap();
+        assert!(
+            loose.new_pieces[0]
+                .positions
+                .iter()
+                .zip(&full.new_pieces[0].positions)
+                .any(|(a, b)| a.distance(*b) > 0.005)
+        );
+        assert_eq!(loose.new_pieces.last().unwrap().positions, full.new_pieces.last().unwrap().positions);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn wasm_and_python_addons_install_and_replace() {
         let src = tmp("src");
         std::fs::write(src.join("plugin.json"), SQUASH_JSON).unwrap();

@@ -92,8 +92,8 @@ model or any other host. The only other network code is the opt-in updater
 
 ## Add-on asset provenance
 
-The OxyCharacter example uses only the CC0 mesh data from MakeHuman’s pinned
-[`base.obj`](https://github.com/makehumancommunity/makehuman/blob/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/3dobjs/base.obj).
-The package keeps the body group, triangulates it, scales it to unit height,
-and includes the upstream license and credits. The add-on is built with
-OxyBrush’s documented WebAssembly API.
+The OxyCharacter example uses MakeHuman’s CC0 mesh, starter morph targets, and
+default rig data from the [pinned asset revision](https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data). The package runs the MIT/Apache-2.0 OxyCharacter morph, rig, and
+wardrobe engines from [OxyCharacter commit 5e0a08b](https://github.com/crisprintsstuff/OxyCharacter/tree/5e0a08b734de77ea99274f7c3fc15169a133c7de).
+It includes the upstream license and credits and uses OxyBrush’s documented
+WebAssembly API.

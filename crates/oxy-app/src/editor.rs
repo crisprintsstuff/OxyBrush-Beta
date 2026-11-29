@@ -12381,13 +12381,21 @@ mod tests {
         assert_eq!(e.workspace.addon(), Some("oxycharacter"));
         assert_eq!(e.scene.pieces.len(), 1, "opening a workspace never runs its commands");
         assert!(e.status.contains("opened the Character workspace"));
-        e.wasm_plugins[slot].plugin.as_mut().unwrap().params[0] = 2.0;
+        let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
+        let mut set = |id, value| {
+            let index = plugin.manifest.params.iter().position(|param| param.id == id).unwrap();
+            plugin.params[index] = value;
+        };
+        set("height", 2.0);
+        set("tee", 1.0);
         e.run_wasm_plugin(slot, 0);
         assert_eq!(e.wasm_plugins[slot].workspace.as_deref(), Some("Character"), "tab stays while the plugin runs");
         e.install_addon_into(&addon, &plugins);
         assert!(e.status.contains("Wait for the running plugin"));
         wait_job(&mut e);
         assert_eq!(e.scene.active().name, "OxyCharacter Body", "{}", e.status);
+        assert_eq!(e.scene.pieces.len(), 3);
+        assert!(e.scene.pieces.iter().any(|piece| piece.name == "T-shirt"));
         let mesh = &e.scene.active().mesh;
         assert_eq!(mesh.triangle_count(), 26_756);
         let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
@@ -12396,6 +12404,7 @@ mod tests {
         e.undo();
         assert_eq!(e.scene.pieces.len(), 1);
         e.redo();
+        assert_eq!(e.scene.pieces.len(), 3);
         assert_eq!(e.scene.active().name, "OxyCharacter Body");
         assert!(e.remove_plugin_in(&plugins.join("oxycharacter"), &plugins), "{}", e.status);
         assert_eq!(e.workspace.addon(), None);
