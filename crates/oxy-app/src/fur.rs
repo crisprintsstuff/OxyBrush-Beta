@@ -5,7 +5,7 @@ use crate::instances::InstanceDraw;
 use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
-use oxy_mesh::fur::{Coat, Region, Settings};
+use oxy_mesh::fur::{Coat, CombSegment, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_topo::fur_bake;
@@ -239,6 +239,7 @@ impl Editor {
             }
         });
         let strength = self.strength(self.brush_kind);
+        let center = self.symmetry_center();
         let Drag::FurComb(stroke) = &mut self.drag else { return };
         let Some(previous) = std::mem::replace(&mut stroke.last, hit) else { return };
         let Some(hit) = hit else { return };
@@ -246,10 +247,20 @@ impl Editor {
         if hit.point.distance(previous.point) > radius * 3.0 || previous.normal.dot(hit.normal) <= 0.0 {
             return;
         }
-        let Some(piece) = self.documents[self.active_document].scene.get_mut(stroke.piece) else { return };
+        let doc = &mut self.documents[self.active_document];
+        let Some(piece) = doc.scene.get_mut(stroke.piece) else { return };
         let Some(coat) = piece.fur.as_mut() else { return };
-        stroke.changed |=
-            Arc::make_mut(coat).comb(&piece.mesh, previous.point, hit.point, hit.normal, radius, strength);
+        let segments: Vec<_> = doc
+            .symmetry
+            .transforms()
+            .into_iter()
+            .map(|matrix| CombSegment {
+                from: center + matrix * (previous.point - center),
+                to: center + matrix * (hit.point - center),
+                normal: matrix * hit.normal,
+            })
+            .collect();
+        stroke.changed |= Arc::make_mut(coat).comb_segments(&piece.mesh, &segments, radius, strength);
     }
 
     pub(crate) fn finish_fur_comb(&mut self, cancel: bool) {

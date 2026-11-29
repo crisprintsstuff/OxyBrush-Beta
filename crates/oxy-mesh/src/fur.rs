@@ -46,6 +46,12 @@ pub struct Root {
     pub key: u32,
 }
 
+pub struct CombSegment {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub normal: Vec3,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Coat {
     pub settings: Settings,
@@ -330,14 +336,29 @@ impl Coat {
 
     /// Comb the visible side of the surface along a swept brush segment.
     pub fn comb(&mut self, mesh: &Mesh, from: Vec3, to: Vec3, normal: Vec3, radius: f32, strength: f32) -> bool {
+        self.comb_segments(mesh, &[CombSegment { from, to, normal }], radius, strength)
+    }
+
+    /// Comb a segment and its symmetry copies. Each guide uses its strongest copy once.
+    pub fn comb_segments(&mut self, mesh: &Mesh, segments: &[CombSegment], radius: f32, strength: f32) -> bool {
         let Some(groom) = &mut self.groom else { return false };
-        let motion = to - from;
-        let distance = motion.length();
-        if distance < 1e-6 || !radius.is_finite() || radius <= 0.0 || strength <= 0.0 {
+        if !radius.is_finite() || radius <= 0.0 || strength <= 0.0 {
             return false;
         }
-        let heading = motion / distance;
-        let amount = (distance / radius * 4.0).min(1.0) * strength.clamp(0.0, 1.0);
+        let sweeps: Vec<_> = segments
+            .iter()
+            .filter_map(|segment| {
+                let motion = segment.to - segment.from;
+                let distance = motion.length();
+                (distance >= 1e-6).then(|| {
+                    let amount = (distance / radius * 4.0).min(1.0) * strength.clamp(0.0, 1.0);
+                    (segment, motion / distance, distance, amount)
+                })
+            })
+            .collect();
+        if sweeps.is_empty() {
+            return false;
+        }
         let mut changed = false;
         for (&root_index, direction) in groom.guide_roots.iter().zip(&mut groom.directions) {
             let root = &self.roots[root_index as usize];
@@ -345,18 +366,26 @@ impl Coat {
                 continue;
             }
             let Some(pose) = frame(root, &mesh.positions, &mesh.normals, &mesh.triangles) else { continue };
-            if pose.normal.dot(normal) <= 0.25 {
-                continue;
+            let mut best = None;
+            for &(segment, heading, distance, amount) in &sweeps {
+                if pose.normal.dot(segment.normal) <= 0.25 {
+                    continue;
+                }
+                let closest = segment.from + heading * (pose.point - segment.from).dot(heading).clamp(0.0, distance);
+                let u = pose.point.distance(closest) / radius;
+                if u >= 1.0 {
+                    continue;
+                }
+                let weight = (1.0 - u).powi(2) * (1.0 + 2.0 * u) * amount;
+                if best.is_none_or(|(previous, _)| weight > previous) {
+                    let projected = Vec2::new(heading.dot(pose.tangent), heading.dot(pose.bitangent()));
+                    if let Some(target) = projected.try_normalize() {
+                        best = Some((weight, target));
+                    }
+                }
             }
-            let closest = from + heading * (pose.point - from).dot(heading).clamp(0.0, distance);
-            let u = pose.point.distance(closest) / radius;
-            if u >= 1.0 {
-                continue;
-            }
-            let projected = Vec2::new(heading.dot(pose.tangent), heading.dot(pose.bitangent()));
-            let Some(target) = projected.try_normalize() else { continue };
-            let falloff = (1.0 - u).powi(2) * (1.0 + 2.0 * u);
-            let next = direction.lerp(target, falloff * amount);
+            let Some((weight, target)) = best else { continue };
+            let next = direction.lerp(target, weight);
             if next.distance_squared(*direction) > 1e-8 {
                 *direction = next;
                 changed = true;

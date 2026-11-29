@@ -181,6 +181,10 @@ fn param_key(key: &str, id: &str) -> String {
     format!("{key}/{id}")
 }
 
+fn character_pose_param(key: &str, id: &str) -> bool {
+    key == "oxycharacter" && matches!(id, "pose" | "bone" | "rotate_x" | "rotate_y" | "rotate_z")
+}
+
 /// Install the plugins that ship with OxyBrush into `dir`, each one that
 /// isn't there (like the Python examples). A plugin you changed is kept.
 pub fn install_examples(dir: &Path) {
@@ -390,7 +394,7 @@ impl Editor {
             self.status = "The project changed; start a new preview".into();
             return;
         }
-        let Some(pl) = &p.plugin else { return };
+        let Some(pl) = &mut p.plugin else { return };
         if !pv.matches_values(pl) || pv.result.is_none() {
             return;
         }
@@ -399,6 +403,12 @@ impl Editor {
         match p.preview.take().and_then(|preview| preview.result) {
             Some(PreviewResult::InPlace(pieces, result)) => self.apply_plugin_result(&label, &pieces, *result, None),
             Some(PreviewResult::Draft(meshes, _)) => {
+                // These controls belong to the draft being applied. Keep the body and wardrobe for the next one.
+                for (value, param) in pl.params.iter_mut().zip(&pl.manifest.params) {
+                    if character_pose_param(&p.key, &param.id) {
+                        *value = param.default;
+                    }
+                }
                 let count = self.add_plugin_pieces(&label, meshes);
                 self.status = format!("{}: added {count} piece(s)", label.trim_start_matches("Plugin: "));
             }
@@ -819,6 +829,9 @@ impl Editor {
     /// (values that no longer fit a param are ignored).
     fn restore_plugin_params(&self, key: &str, plugin: &mut Plugin) {
         for (k, param) in plugin.manifest.params.iter().enumerate() {
+            if character_pose_param(key, &param.id) {
+                continue;
+            }
             let Some(saved) = self.plugin_params.get(&param_key(key, &param.id)) else { continue };
             match (&param.kind, saved.as_slice()) {
                 (ParamKind::Color(_), [r, g, b]) if [r, g, b].iter().all(|v| v.is_finite()) => {
@@ -847,6 +860,10 @@ impl Editor {
         };
         for (k, param) in manifest.params.iter().enumerate() {
             let key = param_key(&p.key, &param.id);
+            if character_pose_param(&p.key, &param.id) {
+                self.plugin_params.remove(&key);
+                continue;
+            }
             match param.kind {
                 ParamKind::Label(_) => continue,
                 ParamKind::Color(_) => {

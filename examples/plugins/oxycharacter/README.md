@@ -12,7 +12,7 @@ Shape, pose, and dress a character in OxyBrush Beta.
    pick a pose or rotate one bone. In **Wardrobe**, choose clothing and hair
    or adjust their tightness. Watch the same draft update as you edit.
 4. Click **Apply** to add the body and outfit as sculptable pieces in one
-   Undo step. **Cancel** dismisses the draft. Press **F** to frame the draft
+   Undo step. The pose and bone rotations reset for the next draft. **Cancel** dismisses the draft. Press **F** to frame the draft
    or the applied character.
 
 **Reset page** restores just the controls on the open page. The live draft

@@ -12372,6 +12372,7 @@ mod tests {
         std::fs::write(&addon, archive).unwrap();
         let mut e = editor();
         e.workspace.selected = crate::workspace::Workspace::Paint;
+        e.plugin_params.insert("oxycharacter/pose".into(), vec![3.0]);
         e.install_addon_into(&addon, &plugins);
         assert!(e.wasm_plugin_errors.is_empty(), "{:?}", e.wasm_plugin_errors);
         assert_eq!(e.layout, crate::settings::UiLayout::Standard);
@@ -12394,12 +12395,19 @@ mod tests {
         let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
         let pages: Vec<_> = plugin.manifest.workspace_pages.iter().map(|page| page.label.as_str()).collect();
         assert_eq!(pages, ["Body", "Pose", "Wardrobe"]);
+        let pose = plugin.manifest.params.iter().position(|param| param.id == "pose").unwrap();
+        assert_eq!(plugin.params[pose], 0.0, "a pose from older settings must not carry over");
         let mut set = |id, value| {
             let index = plugin.manifest.params.iter().position(|param| param.id == id).unwrap();
             plugin.params[index] = value;
         };
         set("height", 2.0);
         set("tee", 1.0);
+        set("pose", 3.0);
+        set("bone", 1.0);
+        set("rotate_x", 15.0);
+        e.remember_plugin_params(slot);
+        assert!(!e.plugin_params.contains_key("oxycharacter/pose"));
         e.run_wasm_plugin(slot, 0);
         assert_eq!(e.wasm_plugins[slot].workspace.as_deref(), Some("Character"), "tab stays while the plugin runs");
         e.install_addon_into(&addon, &plugins);
@@ -12431,9 +12439,15 @@ mod tests {
         assert_eq!(mesh.triangle_count(), 26_756);
         assert_eq!(mesh.positions, final_body, "Apply commits exactly the displayed mesh");
         assert_eq!(e.history.undo_labels().count(), 1);
-        let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
-        let bottom = mesh.positions.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
-        assert!((top - bottom - 1.8).abs() < 1e-5);
+        let plugin = e.wasm_plugins[slot].plugin.as_ref().unwrap();
+        for (param, &value) in plugin.manifest.params.iter().zip(&plugin.params) {
+            match param.id.as_str() {
+                "pose" | "bone" | "rotate_x" | "rotate_y" | "rotate_z" => assert_eq!(value, param.default),
+                "height" => assert_eq!(value, 1.8),
+                "tee" => assert_eq!(value, 1.0),
+                _ => {}
+            }
+        }
         e.undo();
         assert_eq!(e.scene.pieces.len(), 1);
         e.redo();
@@ -12445,6 +12459,11 @@ mod tests {
         assert!(e.scene.pieces.is_empty(), "starting on an empty project keeps Pieces empty");
         assert_eq!(e.plugin_draft().len(), 2);
         assert!(!e.plugin_draft_bounds().is_empty());
+        let neutral = e.plugin_draft();
+        let mesh = &neutral.last().unwrap().1;
+        let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
+        let bottom = mesh.positions.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
+        assert!((top - bottom - 1.8).abs() < 1e-5, "the new neutral body retains the selected height");
         e.cancel_plugin_preview(slot);
         assert!(e.plugin_draft().is_empty());
         assert!(e.scene.pieces.is_empty());
@@ -15493,6 +15512,45 @@ mod tests {
         assert_eq!(e.scene.active().fur.as_ref(), Some(&after));
         e.cancel_drag();
         assert!(!e.fur_comb_active());
+    }
+
+    #[test]
+    fn comb_mirrors_guides_about_the_piece_center() {
+        use oxy_mesh::fur::{Coat, Settings};
+        let mut e = editor();
+        let center = Vec3::new(0.2, 0.0, 0.0);
+        let piece = e.scene.active_mut();
+        piece.mesh.replace_positions(piece.mesh.positions.iter().map(|&p| p + center).collect());
+        piece.symmetry_center = Some(center);
+        let mesh = &piece.mesh;
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        piece.fur = Some(Arc::new(coat));
+        e.symmetry.x = true;
+        e.radius_on_model = true;
+        e.brush_radius_world = 0.25;
+        let (origin, size) = (Vec2::new(e.canvas[0], e.canvas[1]), Vec2::new(e.canvas[2], e.canvas[3]));
+        let pixel = origin + e.camera.project(center + Vec3::new(-0.45, 0.0, 0.89), size).unwrap();
+        e.toggle_fur_comb();
+        e.pointer = Some(pixel);
+        e.pointer_down(PointerButton::Primary);
+        assert!(matches!(e.drag, Drag::FurComb(_)));
+        e.pointer_moved(pixel - Vec2::Y * 24.0);
+        e.pointer_up();
+        let piece = e.scene.active();
+        let coat = piece.fur.as_ref().unwrap();
+        let groom = coat.groom.as_ref().unwrap();
+        let mut changed = [false; 2];
+        for (&root, &direction) in groom.guide_roots.iter().zip(&groom.directions) {
+            if direction == Vec2::ZERO {
+                continue;
+            }
+            let root = &coat.roots[root as usize];
+            let tri = piece.mesh.triangles[root.triangle as usize];
+            let x: f32 = tri.iter().zip(root.weights).map(|(&v, w)| piece.mesh.positions[v as usize].x * w).sum();
+            changed[usize::from(x >= center.x)] = true;
+        }
+        assert_eq!(changed, [true, true], "combing moved guides on each side");
     }
 
     #[test]
