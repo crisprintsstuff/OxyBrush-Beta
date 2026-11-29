@@ -1,9 +1,17 @@
 //! Project controls for Gaussian scan references (RFC 0021).
 
-use crate::editor::{Editor, JobResult};
-use glam::{Affine3A, Vec3};
-use oxy_doc::splats::{SplatPlacement, SplatReference};
+use crate::editor::{Drag, Editor, JobResult};
+use glam::{Quat, Vec3};
+use oxy_doc::{
+    Piece, Scene,
+    splats::{SplatBinding, SplatPlacement, SplatReference},
+};
 use oxy_history::Step;
+use oxy_mesh::{
+    Aabb,
+    fur::topology_signature,
+    splat::{BindingData, FREE_SPLAT, MAX_BIND_TRIANGLES, MAX_BIND_VERTICES, PosedGaussian},
+};
 use oxy_topo::splat_mesh::{self, Options, Source};
 use std::{
     io::Read,
@@ -12,6 +20,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
+    thread::JoinHandle,
 };
 
 const MAX_FILE_BYTES: u64 = 384 * 1024 * 1024;
@@ -52,16 +61,7 @@ pub(crate) fn start_mesh(ed: &mut Editor, options: Options) {
     ed.start_job_with_scan("Converting Gaussian scan".into(), Vec::new(), Some(task), move || {
         let center = scan.bounds.center();
         let mesh = splat_mesh::make_mesh(
-            Source {
-                points: &scan.points,
-                center,
-                crop: scan.crop_bounds(placement),
-                to_world: Affine3A::from_scale_rotation_translation(
-                    Vec3::splat(placement.scale),
-                    placement.rotation(),
-                    center + placement.offset,
-                ),
-            },
+            Source { points: &scan.points, center, crop: scan.crop_bounds(placement), to_world: scan.to_world() },
             options,
             |percent| {
                 progress.percent.store(percent, Ordering::Relaxed);
@@ -146,18 +146,167 @@ fn placement(ctx: &egui::Context, ed: &Editor, splat: &SplatReference) -> SplatP
     if ed.show_references { ctx.data(|d| d.get_temp(draft_id(ed))).unwrap_or(splat.placement) } else { splat.placement }
 }
 
-pub(crate) fn view(ctx: &egui::Context, ed: &Editor) -> Option<oxy_render::SplatView> {
-    let splat = ed.scene.splat_reference.as_ref()?;
-    let p = placement(ctx, ed, splat);
-    Some(oxy_render::SplatView {
-        points: Arc::clone(&splat.points),
-        source_center: splat.bounds.center(),
-        center: splat.bounds.center() + p.offset,
-        crop: splat.crop_bounds(p),
-        rotation: p.rotation(),
-        scale: p.scale,
-        opacity: if p.visible { p.opacity } else { 0.0 },
-    })
+/// A completed bind still has to match the scan and host it sampled.
+pub(crate) struct BindResult {
+    pub scan: SplatReference,
+    pub binding: SplatBinding,
+    pub edit: u64,
+    pub anchored: usize,
+}
+
+pub(crate) fn start_bind(ed: &mut Editor) {
+    if ed.documents.iter().any(|doc| doc.job.is_some()) {
+        ed.status = "Another operation is still running".into();
+        return;
+    }
+    ed.pointer_up();
+    let Some(scan) = ed.scene.splat_reference.clone().filter(|s| s.binding.is_none()) else { return };
+    let Some(piece) = ed.scene.try_active().filter(|p| p.link.is_none() && p.multires.is_none()) else {
+        ed.status = "Select an editable mesh without subdivision levels.".into();
+        return;
+    };
+    let mesh = &piece.mesh;
+    if mesh.vertex_count() > MAX_BIND_VERTICES || mesh.triangle_count() > MAX_BIND_TRIANGLES {
+        ed.status = "Choose a host with at most 250,000 vertices and 500,000 triangles.".into();
+        return;
+    }
+    let (target, topology, edit) = (piece.id, mesh.topology_version(), mesh.edit_version());
+    let rest = mesh.positions.clone();
+    let triangles = mesh.triangles.clone();
+    ed.start_job("Binding Gaussian scan".into(), Vec::new(), move || {
+        let signature = topology_signature(rest.len(), &triangles);
+        let data = oxy_topo::splat_bind::bind(
+            &scan.points,
+            scan.bounds.center(),
+            scan.crop_bounds(scan.placement),
+            scan.to_world(),
+            rest,
+            &triangles,
+        )?;
+        let anchored = data.anchors.iter().filter(|anchor| anchor.triangle != FREE_SPLAT).count();
+        let binding = SplatBinding { target, signature, topology, data: data.into() };
+        Ok(JobResult::SplatBind(Box::new(BindResult { scan, binding, edit, anchored })))
+    });
+}
+
+pub(crate) fn target<'a>(scene: &'a Scene, binding: &SplatBinding) -> Option<&'a Piece> {
+    scene
+        .get(binding.target)
+        .filter(|piece| binding.matches(&piece.mesh) && piece.link.is_none() && piece.multires.is_none())
+}
+
+pub(crate) fn restore_scan(ed: &mut Editor) {
+    let Some(scan) = &mut ed.scene.splat_reference else { return };
+    let previous = scan.binding.take();
+    if previous.is_some() {
+        ed.history.record("Restore original Gaussian scan", Step::SplatBinding { previous });
+    }
+}
+
+struct PoseKey {
+    data: Arc<BindingData>,
+    target: u64,
+    edit: u64,
+}
+
+impl PoseKey {
+    fn same_binding(&self, other: &Self) -> bool {
+        self.target == other.target && Arc::ptr_eq(&self.data, &other.data)
+    }
+}
+
+type Pose = Arc<[PosedGaussian]>;
+
+#[derive(Default)]
+pub(crate) struct Preview {
+    ready: Option<(PoseKey, Pose)>,
+    worker: Option<(PoseKey, JoinHandle<Pose>)>,
+}
+
+impl Preview {
+    pub(crate) fn pending(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    fn pose(&mut self, ed: &Editor, scan: &SplatReference) -> Option<Pose> {
+        let Some((binding, piece)) = scan.binding.as_ref().and_then(|b| Some((b, target(&ed.scene, b)?))) else {
+            self.ready = None;
+            return None;
+        };
+        let key = PoseKey { data: Arc::clone(&binding.data), target: binding.target, edit: piece.mesh.edit_version() };
+        if self.worker.as_ref().is_some_and(|(_, worker)| worker.is_finished()) {
+            let (finished_key, worker) = self.worker.take().unwrap();
+            if let Ok(pose) = worker.join()
+                && finished_key.same_binding(&key)
+                && finished_key.edit == key.edit
+            {
+                self.ready = Some((finished_key, pose));
+            }
+        }
+        let current = self.ready.as_ref().filter(|(done, _)| done.same_binding(&key));
+        // Keep displaying the last pose while the brush runs. For a new edit
+        // snapshot only the host positions, once after the pointer goes up.
+        if self.worker.is_none()
+            && matches!(ed.drag, Drag::None)
+            && !current.is_some_and(|(done, _)| done.edit == key.edit)
+        {
+            let points = Arc::clone(&scan.points);
+            let data = Arc::clone(&binding.data);
+            let current_positions = piece.mesh.positions.clone();
+            let center = scan.bounds.center();
+            let to_world = scan.to_world();
+            let worker = std::thread::spawn(move || data.pose(&points, center, to_world, &current_positions).into());
+            self.worker = Some((key, worker));
+        }
+        current.map(|(_, pose)| Arc::clone(pose))
+    }
+
+    pub(crate) fn view(&mut self, ctx: &egui::Context, ed: &Editor) -> Option<oxy_render::SplatView> {
+        if self.worker.as_ref().is_some_and(|(_, w)| w.is_finished())
+            && ed
+                .scene
+                .splat_reference
+                .as_ref()
+                .and_then(|scan| scan.binding.as_ref())
+                .and_then(|b| target(&ed.scene, b))
+                .is_none()
+        {
+            self.worker = None;
+        }
+        let Some(scan) = &ed.scene.splat_reference else {
+            self.ready = None;
+            return None;
+        };
+        let p = placement(ctx, ed, scan);
+        let opacity = if p.visible { p.opacity } else { 0.0 };
+        if opacity <= 0.0 && self.worker.as_ref().is_some_and(|(_, worker)| worker.is_finished()) {
+            self.worker = None;
+        }
+        if opacity > 0.0
+            && let Some(pose) = self.pose(ed, scan)
+        {
+            return Some(oxy_render::SplatView {
+                points: Arc::clone(&scan.points),
+                posed: Some(pose),
+                source_center: Vec3::ZERO,
+                center: Vec3::ZERO,
+                crop: Aabb { min: Vec3::splat(-f32::MAX), max: Vec3::splat(f32::MAX) },
+                rotation: Quat::IDENTITY,
+                scale: 1.0,
+                opacity,
+            });
+        }
+        Some(oxy_render::SplatView {
+            points: Arc::clone(&scan.points),
+            posed: None,
+            source_center: scan.bounds.center(),
+            center: scan.bounds.center() + p.offset,
+            crop: scan.crop_bounds(p),
+            rotation: p.rotation(),
+            scale: p.scale,
+            opacity,
+        })
+    }
 }
 
 pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
@@ -169,6 +318,8 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     let mut remove = false;
     let mut frame = false;
     let mut make = None;
+    let mut bind = false;
+    let mut restore = false;
     egui::CollapsingHeader::new(&splat.name).id_salt("Gaussian scan").default_open(true).show(ui, |ui| {
         ui.label(format!("{} Gaussian splats", splat.points.len()));
         ui.horizontal(|ui| {
@@ -176,7 +327,29 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
             ui.add(egui::Slider::new(&mut p.opacity, 0.0..=1.0).text("Opacity"));
         });
         ui.separator();
+        if let Some(binding) = &splat.binding {
+            if let Some(piece) = target(&ed.scene, binding) {
+                ui.label(format!("Bound to {}", piece.name));
+            } else {
+                ui.label("Binding paused. Restore the host or Undo its topology change.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                frame = ui.button("Frame host").clicked();
+                apply = ui.add_enabled(p != saved_placement, egui::Button::new("Apply")).clicked();
+                restore = ui.button("Restore original scan").clicked();
+                remove = ui.button("Remove").clicked();
+            });
+            return;
+        }
         make = mesh_controls(ui, ed, p != saved_placement);
+        bind = ui
+            .add_enabled(
+                ed.scene.try_active().is_some() && ed.job.is_none() && p == saved_placement,
+                egui::Button::new("Bind scan to active piece"),
+            )
+            .on_hover_text("Nearby splats follow the piece after each stroke.")
+            .on_disabled_hover_text("Select a mesh and apply the scan placement.")
+            .clicked();
         for (label, values, max) in
             [("Position", p.offset.as_mut(), 1e6), ("Rotation", p.rotation_degrees.as_mut(), 360.0)]
         {
@@ -216,13 +389,23 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         ed.history.record("Remove Gaussian scan", Step::SplatReference { previous });
         return;
     }
+    if restore {
+        ui.ctx().data_mut(|d| d.remove::<SplatPlacement>(id));
+        restore_scan(ed);
+        return;
+    }
     if !p.valid() {
         return;
     }
     if frame {
-        let mut framed = splat.clone();
-        framed.placement = p;
-        ed.camera.frame(framed.world_bounds());
+        let bounds = if let Some(piece) = splat.binding.as_ref().and_then(|b| target(&ed.scene, b)) {
+            piece.mesh.bounds()
+        } else {
+            let mut framed = splat.clone();
+            framed.placement = p;
+            framed.world_bounds()
+        };
+        ed.camera.frame(bounds);
     }
     if apply {
         ui.ctx().data_mut(|d| d.remove::<SplatPlacement>(id));
@@ -236,6 +419,9 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     if let Some(options) = make {
         start_mesh(ed, options);
+    }
+    if bind {
+        start_bind(ed);
     }
 }
 

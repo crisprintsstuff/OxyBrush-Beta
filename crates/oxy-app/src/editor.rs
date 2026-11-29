@@ -1164,6 +1164,7 @@ pub struct ImportRead {
 /// What a background job produces for its target piece.
 pub enum JobResult {
     MorphBind(crate::oxymorph::BindResult),
+    SplatBind(Box<crate::splat_ui::BindResult>),
     SplatMesh {
         scan: oxy_doc::splats::SplatReference,
         mesh: Mesh,
@@ -9810,6 +9811,24 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::SplatBind(done)) => {
+                let crate::splat_ui::BindResult { scan, binding, edit, anchored } = *done;
+                let doc = &mut self.documents[doc_idx];
+                let Some(host) =
+                    crate::splat_ui::target(&doc.scene, &binding).filter(|piece| piece.mesh.edit_version() == edit)
+                else {
+                    return "Scan binding discarded because the host changed".into();
+                };
+                let name = host.name.clone();
+                let Some(current) = doc.scene.splat_reference.as_mut().filter(|s| {
+                    Arc::ptr_eq(&s.points, &scan.points) && s.placement == scan.placement && s.binding.is_none()
+                }) else {
+                    return "Scan binding discarded because the reference changed".into();
+                };
+                current.binding = Some(binding);
+                doc.history.record("Bind Gaussian scan", Step::SplatBinding { previous: None });
+                format!("Bound {anchored} splats to {name}")
+            }
             Ok(JobResult::SplatMesh { scan, mesh }) => {
                 let doc = &mut self.documents[doc_idx];
                 let current = doc.scene.splat_reference.as_ref();
@@ -21648,6 +21667,69 @@ Connections: {
         assert_eq!(e.active_document, 0);
         assert!(e.show_welcome);
         assert_eq!(e.path, None);
+    }
+
+    #[test]
+    fn bound_scan_follows_a_brush_and_survives_undo_redo_and_reopen() {
+        use oxy_doc::splats::SplatReference;
+        use oxy_mesh::splat::Gaussian;
+
+        let mut e = editor();
+        e.symmetry.x = false;
+        let near = e.camera.eye().normalize() * 1.01;
+        let point = |center| Gaussian {
+            center,
+            radius: Vec3::splat(0.04),
+            rotation: glam::Quat::IDENTITY,
+            color: Vec3::X,
+            opacity: 0.8,
+        };
+        let ctx = egui::Context::default();
+        let mut preview = crate::splat_ui::Preview::default();
+        let pose = |e: &Editor, preview: &mut crate::splat_ui::Preview| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let view = preview.view(&ctx, e).unwrap();
+                if !preview.pending() {
+                    break view.posed.unwrap();
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        e.scene.splat_reference = SplatReference::new("Two dots".into(), vec![point(near), point(-near)]);
+        crate::splat_ui::start_bind(&mut e);
+        wait_job(&mut e);
+        assert!(e.scene.splat_reference.as_ref().unwrap().binding.is_some(), "{}", e.status);
+        let rest = pose(&e, &mut preview);
+        center(&mut e);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(Vec2::new(416.0, 300.0));
+        e.pointer_up();
+        let moved = pose(&e, &mut preview);
+        assert!(moved[0].center.distance(rest[0].center) > 0.0001);
+        assert_eq!(moved[1].center, rest[1].center);
+
+        e.undo();
+        assert_eq!(pose(&e, &mut preview)[0].center, rest[0].center);
+        e.redo();
+        assert_eq!(pose(&e, &mut preview)[0].center, moved[0].center);
+
+        let data = oxy_doc::format::decode(&oxy_doc::format::encode(&e.scene.to_data())).unwrap();
+        let reopened = Scene::from_data(data).unwrap();
+        let mut reopened_editor = editor();
+        reopened_editor.scene = reopened;
+        let loaded = pose(&reopened_editor, &mut preview);
+        assert!(loaded[0].center.abs_diff_eq(moved[0].center, 1e-6));
+
+        e.replace_active_mesh("Rebuild", primitives::icosphere(2, 1.0));
+        assert!(preview.view(&ctx, &e).unwrap().posed.is_none());
+        e.undo();
+        assert_eq!(pose(&e, &mut preview)[0].center, moved[0].center);
+        crate::splat_ui::restore_scan(&mut e);
+        assert!(preview.view(&ctx, &e).unwrap().posed.is_none());
+        e.undo();
+        assert_eq!(pose(&e, &mut preview)[0].center, moved[0].center);
     }
 
     #[test]

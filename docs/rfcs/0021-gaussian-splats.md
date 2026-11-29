@@ -1,6 +1,6 @@
 # RFC 0021: Gaussian splats, as reference, mesh and sculpt, with a Blender round trip (plan)
 
-Status: Gaussian PLY references and the first Phase B mesh conversion are in OxyBrush Beta.
+Status: Gaussian PLY references, mesh conversion, and initial mesh binding in OxyBrush Beta.
 
 ## Summary
 
@@ -108,14 +108,23 @@ and floater selection remain follow-ups.
 
 ### Phase C: sculpt the splats
 
-- **Bind to a mesh:** Splats > **Bind to piece** attaches each splat to
-  the nearest triangle of a mesh piece (usually the one from Phase B):
-  its position in the triangle and its height and rotation in the
-  triangle's frame. Sculpting, posing or deforming the mesh then moves,
-  turns and stretches the splats with it, so every brush, the gizmo and
-  the Deform window work on a scan without new brush code. (Binding
-  Gaussians to triangles: GaMeS, Waczyńska et al., 2024.) Unbind bakes
-  the splats where they are. The mesh can be hidden while you sculpt.
+- **Bind to a mesh.** In **View > References**, apply the crop and placement,
+  select the editable host, and click **Bind scan to active piece**. The
+  worker attaches splats within 10% of the host's longest side to their
+  nearest triangle. More distant splats inside the crop stay stationary.
+  The host supports up to 250,000 vertices and 500,000 triangles at one
+  subdivision level.
+- The triangle frame moves the center and full Gaussian axes with the
+  mesh (see [GaMeS](https://arxiv.org/abs/2402.01459)). Beta refreshes the
+  scan after a stroke, keeping the previous pose visible while the worker
+  runs. Undo and Redo follow the host. The optional `SPBD` section saves
+  the binding and remaps the attachment vertices when the project opens.
+- While bound, crop and placement stay fixed. If topology changes or the
+  host goes away, the viewport shows the original scan. Undo resumes the
+  binding. Saving with a missing or incompatible host keeps the reference
+  and drops the binding. **Restore original scan** removes the
+  binding in one Undo step. Baking a posed scan and rebuilding the binding
+  across remeshing stay open.
 - **Direct brushes** on unbound splats, for clean-up: Move, Smooth
   (positions), Erase (opacity), Paint (base color). A brush moves splat
   centres with the same falloff as on a mesh and turns and stretches each

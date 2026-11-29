@@ -34,6 +34,7 @@ enum Change {
     References(Vec<oxy_doc::ReferenceImage>),
     SplatReference(Option<oxy_doc::splats::SplatReference>),
     SplatPlacement(oxy_doc::splats::SplatPlacement),
+    SplatBinding(Option<oxy_doc::splats::SplatBinding>),
     Cameras(oxy_doc::cameras::ShotCameras),
     /// Points edited in place. `topology` is the mesh's topology version
     /// when they were recorded: the snapshots only fit that mesh.
@@ -123,6 +124,9 @@ pub enum Step {
     SplatPlacement {
         previous: oxy_doc::splats::SplatPlacement,
     },
+    SplatBinding {
+        previous: Option<oxy_doc::splats::SplatBinding>,
+    },
     /// The previous project reference list. Pixel buffers are shared.
     References {
         previous: Vec<oxy_doc::ReferenceImage>,
@@ -190,6 +194,7 @@ impl From<Step> for Change {
             Step::References { previous } => Change::References(previous),
             Step::SplatReference { previous } => Change::SplatReference(previous),
             Step::SplatPlacement { previous } => Change::SplatPlacement(previous),
+            Step::SplatBinding { previous } => Change::SplatBinding(previous),
             Step::Cameras { previous } => Change::Cameras(previous),
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
@@ -283,6 +288,7 @@ impl Change {
             | Change::References(_)
             | Change::SplatReference(_)
             | Change::SplatPlacement(_)
+            | Change::SplatBinding(_)
             | Change::Cameras(_) => None,
             Change::Compound(c) => {
                 let first = c.first()?.single_piece()?;
@@ -310,7 +316,11 @@ impl Change {
             | Change::Cage { piece, .. } => *piece == id,
             Change::Piece { piece, .. } => piece.as_ref().is_some_and(|p| p.id == id),
             Change::Reorder { .. } => true,
-            Change::References(_) | Change::SplatReference(_) | Change::SplatPlacement(_) | Change::Cameras(_) => false,
+            Change::References(_)
+            | Change::SplatReference(_)
+            | Change::SplatPlacement(_)
+            | Change::SplatBinding(_)
+            | Change::Cameras(_) => false,
             Change::Compound(c) => c.iter().any(|x| x.touches(id)),
         }
     }
@@ -346,7 +356,10 @@ impl Change {
                 mesh_bytes(mesh) + cage.as_ref().map_or(0, |c| c.positions.len() * 12 + c.faces.len() * 16)
             }
             Change::SplatPlacement(_) => 64,
-            Change::SplatReference(splat) => splat.as_ref().map_or(0, |s| s.points.len() * 56 + 256),
+            Change::SplatBinding(binding) => binding.as_ref().map_or(0, oxy_doc::splats::SplatBinding::bytes),
+            Change::SplatReference(splat) => splat.as_ref().map_or(0, |s| {
+                s.points.len() * 56 + 256 + s.binding.as_ref().map_or(0, oxy_doc::splats::SplatBinding::bytes)
+            }),
             Change::References(refs) => refs.iter().map(|r| r.pixels.len() + 128).sum::<usize>() + 32,
             Change::Cameras(cameras) => cameras.shots.iter().map(|shot| shot.name.capacity() + 128).sum(),
             Change::Compound(c) => c.iter().map(Change::bytes).sum(),
@@ -364,6 +377,11 @@ impl Change {
             Change::SplatPlacement(previous) => {
                 let splat = scene.splat_reference.as_mut()?;
                 std::mem::swap(previous, &mut splat.placement);
+                None
+            }
+            Change::SplatBinding(previous) => {
+                let splat = scene.splat_reference.as_mut()?;
+                std::mem::swap(previous, &mut splat.binding);
                 None
             }
             Change::SplatReference(previous) => {
