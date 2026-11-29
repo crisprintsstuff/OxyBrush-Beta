@@ -1,4 +1,4 @@
-//! Runs a bounded CPU preview for the active Presentation camera.
+//! Runs CPU previews and full-size renders for Presentation cameras.
 
 use crate::editor::Editor;
 use glam::Vec3;
@@ -11,6 +11,7 @@ use std::sync::{
 
 const PREVIEW_SIDE: u32 = 512;
 const SAMPLES: u32 = 32;
+const FINAL_SAMPLE_LIMIT: u32 = 256;
 
 #[derive(PartialEq)]
 struct ShotKey {
@@ -40,26 +41,98 @@ impl PieceVersion {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderOutput {
+    Preview,
+    Image,
+}
+
 pub(crate) struct Preview {
     run: Option<Run>,
-    pub(crate) save_requested: bool,
+    final_run: Option<FinalRun>,
+    final_samples: u32,
+    pub(crate) save_requested: Option<RenderOutput>,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self { run: None, final_run: None, final_samples: 64, save_requested: None }
+    }
 }
 
 struct Run {
     key: ShotKey,
     pieces: Vec<PieceVersion>,
-    cancel: Arc<AtomicBool>,
-    updates: Arc<Mutex<Option<Result<Film, String>>>>,
+    worker: Worker<Film>,
     film: Option<Film>,
     exposure: f32,
     image: Option<Image>,
     texture: Option<egui::TextureHandle>,
 }
 
-impl Drop for Run {
+struct FinalRun {
+    document: u64,
+    camera_name: String,
+    size: [u32; 2],
+    samples: u32,
+    worker: Worker<FinalUpdate>,
+    rows: u32,
+    image: Option<Image>,
+}
+
+enum FinalUpdate {
+    Rows(u32),
+    Complete(Image),
+}
+
+struct Worker<T> {
+    cancel: Arc<AtomicBool>,
+    updates: Arc<Mutex<Option<Result<T, String>>>>,
+}
+
+impl<T> Drop for Worker<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl<T: Send + 'static> Worker<T> {
+    fn start(
+        geometry: Geometry,
+        ctx: &egui::Context,
+        render: impl FnOnce(TraceScene, &AtomicBool, &dyn Fn(T)) + Send + 'static,
+    ) -> Result<Self, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let updates = Arc::new(Mutex::new(None));
+        let worker_updates = Arc::clone(&updates);
+        let worker_cancel = Arc::clone(&cancel);
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("shot-render".into())
+            .spawn(move || {
+                let publish = |update| {
+                    *worker_updates.lock().unwrap() = Some(update);
+                    ctx.request_repaint();
+                };
+                let Some(scene) = TraceScene::build(geometry.vertices, geometry.triangles, &worker_cancel) else {
+                    return;
+                };
+                let threads = std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2)).min(4);
+                let pool = match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+                    Ok(pool) => pool,
+                    Err(error) => {
+                        publish(Err(format!("Could not start CPU render: {error}")));
+                        return;
+                    }
+                };
+                pool.install(|| render(scene, &worker_cancel, &|update| publish(Ok(update))));
+            })
+            .map_err(|error| format!("Could not start CPU render: {error}"))?;
+        Ok(Self { cancel, updates })
+    }
+
+    fn take_update(&self) -> Option<Result<T, String>> {
+        self.updates.lock().unwrap().take()
     }
 }
 
@@ -71,7 +144,7 @@ struct Film {
 #[derive(Clone, Debug)]
 pub(crate) struct Image {
     pub(crate) size: [u32; 2],
-    pub(crate) rgb: Arc<[u8]>,
+    pub(crate) rgb: Arc<Vec<u8>>,
 }
 
 fn preview_size([width, height]: [u32; 2]) -> [u32; 2] {
@@ -114,7 +187,7 @@ fn snapshot(scene: &Scene, paint: bool) -> Result<Geometry, String> {
         (vertices.saturating_add(piece.mesh.positions.len()), triangles.saturating_add(piece.mesh.triangles.len()))
     });
     if vertices > path_trace::MAX_VERTICES || triangles > path_trace::MAX_TRIANGLES {
-        return Err("Render preview supports up to 1 million input vertices and triangles. Lower the subdivision level or hide pieces.".into());
+        return Err("CPU rendering supports up to 1 million input vertices and triangles. Lower the subdivision level or hide pieces.".into());
     }
     let mut geometry = Geometry { vertices: Vec::with_capacity(vertices), triangles: Vec::with_capacity(triangles) };
     for piece in visible {
@@ -147,46 +220,23 @@ impl Run {
         let pieces = PieceVersion::visible(scene).collect();
         let size = key.size;
         let camera = key.camera;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let updates = Arc::new(Mutex::new(None));
-        let worker_updates = Arc::clone(&updates);
-        let worker_cancel = Arc::clone(&cancel);
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name("shot-preview".into())
-            .spawn(move || {
-                let publish = |update| {
-                    *worker_updates.lock().unwrap() = Some(update);
-                    ctx.request_repaint();
-                };
-                let Some(scene) = TraceScene::build(geometry.vertices, geometry.triangles, &worker_cancel) else {
+        let worker = Worker::start(geometry, ctx, move |scene, cancel, publish| {
+            let mut film = vec![Vec3::ZERO; size[0] as usize * size[1] as usize];
+            for samples in 1..=SAMPLES {
+                path_trace::sample(&scene, camera, size, samples - 1, &mut film, cancel);
+                if cancel.load(Ordering::Relaxed) {
                     return;
-                };
-                let threads = std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2)).min(4);
-                let pool = match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
-                    Ok(pool) => pool,
-                    Err(error) => {
-                        publish(Err(format!("Could not start render preview: {error}")));
-                        return;
-                    }
-                };
-                let mut film = vec![Vec3::ZERO; size[0] as usize * size[1] as usize];
-                for samples in 1..=SAMPLES {
-                    pool.install(|| path_trace::sample(&scene, camera, size, samples - 1, &mut film, &worker_cancel));
-                    if worker_cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if samples.is_power_of_two() {
-                        publish(Ok(Film { sums: film.clone(), samples }));
-                    }
                 }
-            })
-            .map_err(|error| format!("Could not start render preview: {error}"))?;
-        Ok(Self { key, pieces, cancel, updates, film: None, exposure: 0.0, image: None, texture: None })
+                if samples.is_power_of_two() {
+                    publish(Film { sums: film.clone(), samples });
+                }
+            }
+        })?;
+        Ok(Self { key, pieces, worker, film: None, exposure: 0.0, image: None, texture: None })
     }
 
     fn refresh(&mut self, ctx: &egui::Context, exposure: f32) -> Result<(), String> {
-        let update = self.updates.lock().unwrap().take();
+        let update = self.worker.take_update();
         let refreshed = if let Some(update) = update {
             self.film = Some(update?);
             true
@@ -205,7 +255,45 @@ impl Run {
                 self.texture = Some(ctx.load_texture("Camera render preview", color, egui::TextureOptions::LINEAR));
             }
             self.exposure = exposure;
-            self.image = Some(Image { size: self.key.size, rgb: rgb.into() });
+            self.image = Some(Image { size: self.key.size, rgb: Arc::new(rgb) });
+        }
+        Ok(())
+    }
+}
+
+impl FinalRun {
+    fn start(ed: &Editor, shot: &Shot, ctx: &egui::Context) -> Result<Self, String> {
+        let size = shot.output;
+        if !path_trace::image_size_supported(size) {
+            return Err(
+                "Render image supports up to 16 megapixels (4096 × 4096). Reduce the camera output size.".into()
+            );
+        }
+        let key = shot_key(ed, shot);
+        let exposure = shot.exposure;
+        let samples = ed.shot_preview.final_samples;
+        let geometry = snapshot(&ed.scene, key.paint)?;
+        let worker = Worker::start(geometry, ctx, move |scene, cancel, publish| {
+            let mut last_update = std::time::Instant::now();
+            let rgb = path_trace::render_image(&scene, key.camera, size, samples, exposure, cancel, |rows| {
+                if last_update.elapsed() >= std::time::Duration::from_millis(100) {
+                    publish(FinalUpdate::Rows(rows));
+                    last_update = std::time::Instant::now();
+                }
+            });
+            if let Some(rgb) = rgb {
+                publish(FinalUpdate::Complete(Image { size, rgb: Arc::new(rgb) }));
+            }
+        })?;
+        Ok(Self { document: key.document, camera_name: shot.name.clone(), size, samples, worker, rows: 0, image: None })
+    }
+
+    fn refresh(&mut self) -> Result<(), String> {
+        if let Some(update) = self.worker.take_update() {
+            match update? {
+                FinalUpdate::Rows(rows) => self.rows = rows,
+                FinalUpdate::Complete(image) => self.image = Some(image),
+            }
         }
         Ok(())
     }
@@ -214,7 +302,29 @@ impl Run {
 impl Preview {
     pub(crate) fn clear(&mut self) {
         self.run = None;
-        self.save_requested = false;
+        if self.save_requested == Some(RenderOutput::Preview) {
+            self.save_requested = None;
+        }
+    }
+
+    fn clear_final(&mut self) {
+        self.final_run = None;
+        if self.save_requested == Some(RenderOutput::Image) {
+            self.save_requested = None;
+        }
+    }
+
+    pub(crate) fn close_document(&mut self, document: u64) {
+        if self.run.as_ref().is_some_and(|run| run.key.document == document) {
+            self.clear();
+        }
+        if self.final_run.as_ref().is_some_and(|run| run.document == document) {
+            self.clear_final();
+        }
+    }
+
+    fn rendering_image(&self) -> bool {
+        self.final_run.as_ref().is_some_and(|run| run.image.is_none())
     }
 
     pub(crate) fn paint(&self, painter: &egui::Painter, gate: egui::Rect) -> bool {
@@ -228,13 +338,27 @@ impl Preview {
         true
     }
 
-    pub(crate) fn image(&self) -> Option<Image> {
+    fn image(&self) -> Option<Image> {
         let run = self.run.as_ref()?;
         (run.film.as_ref()?.samples == SAMPLES).then(|| run.image.clone()).flatten()
+    }
+
+    pub(crate) fn output(&self, document: u64, output: RenderOutput) -> Option<Image> {
+        match output {
+            RenderOutput::Preview if self.run.as_ref()?.key.document == document => self.image(),
+            RenderOutput::Preview => None,
+            RenderOutput::Image => self.final_run.as_ref().filter(|run| run.document == document)?.image.clone(),
+        }
     }
 }
 
 pub(crate) fn tick(ctx: &egui::Context, ed: &mut Editor) {
+    if let Some(run) = &mut ed.shot_preview.final_run
+        && let Err(error) = run.refresh()
+    {
+        ed.shot_preview.clear_final();
+        ed.status = error;
+    }
     let Some(run) = &ed.shot_preview.run else { return };
     let Some(shot) = ed.viewing_shot() else {
         ed.shot_preview.clear();
@@ -270,7 +394,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
                 };
                 ui.label(status);
             }
-        } else if ui.add_enabled(ed.can_view_shot(), egui::Button::new("Render preview")).clicked() {
+        } else if ui
+            .add_enabled(ed.can_view_shot() && !ed.shot_preview.rendering_image(), egui::Button::new("Render preview"))
+            .clicked()
+        {
             ed.set_shot_view(true);
             if let Some(shot) = ed.viewing_shot() {
                 match Run::start(shot_key(ed, shot), &ed.scene, ui.ctx()) {
@@ -279,11 +406,11 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
                 }
             }
         }
-        if ui.add_enabled(ed.shot_preview.image().is_some(), egui::Button::new("Save PNG…")).clicked() {
-            ed.shot_preview.save_requested = true;
+        if ui.add_enabled(ed.shot_preview.image().is_some(), egui::Button::new("Save preview PNG…")).clicked() {
+            ed.shot_preview.save_requested = Some(RenderOutput::Preview);
         }
     });
-    ui.small("CPU preview with neutral studio lighting and opaque diffuse surfaces.");
+    ui.small("CPU rendering uses neutral studio lighting and opaque diffuse surfaces.");
     let unsupported = ed.scene.pieces.iter().any(|piece| {
         piece.visible
             && (piece.fur.is_some()
@@ -292,6 +419,60 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     });
     if unsupported {
         ui.small("Glass renders opaque. Fur and surface instances are omitted.");
+    }
+}
+
+pub(crate) fn final_controls(ui: &mut egui::Ui, ed: &mut Editor) {
+    let document = ed.documents[ed.active_document].id;
+    if let Some(run) = &ed.shot_preview.final_run {
+        ui.separator();
+        if run.document != document {
+            ui.small("Switch to the project that owns the current render to save or clear it.");
+            return;
+        }
+        let [width, height] = run.size;
+        ui.label(format!("{} · {width} × {height} · {} samples", run.camera_name, run.samples));
+        let complete = run.image.is_some();
+        if !complete {
+            let progress = egui::ProgressBar::new(run.rows as f32 / height as f32);
+            ui.add(if run.rows == 0 { progress.text("Preparing render…") } else { progress.show_percentage() });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if complete && ui.button("Save image PNG…").clicked() {
+                ed.shot_preview.save_requested = Some(RenderOutput::Image);
+            }
+            if ui.button(if complete { "Clear image" } else { "Cancel render" }).clicked() {
+                ed.shot_preview.clear_final();
+            }
+        });
+        return;
+    }
+
+    let Some(shot) = ed.scene.cameras.active().cloned() else { return };
+    ui.separator();
+    let supported = path_trace::image_size_supported(shot.output);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Samples per pixel");
+        ui.add(egui::DragValue::new(&mut ed.shot_preview.final_samples).range(1..=FINAL_SAMPLE_LIMIT));
+    });
+    let [width, height] = shot.output;
+    if ui
+        .add_enabled(supported && ed.can_view_shot(), egui::Button::new("Render image"))
+        .on_hover_text(format!("Render a {width} × {height} image from this camera"))
+        .clicked()
+    {
+        match FinalRun::start(ed, &shot, ui.ctx()) {
+            Ok(run) => {
+                if ed.shot_preview.image().is_none() {
+                    ed.shot_preview.clear();
+                }
+                ed.shot_preview.final_run = Some(run);
+            }
+            Err(error) => ed.status = error,
+        }
+    }
+    if !supported {
+        ui.small("Reduce the output to 16 megapixels or less (4096 × 4096).");
     }
 }
 
@@ -320,6 +501,48 @@ mod tests {
     }
 
     #[test]
+    fn full_render_keeps_its_snapshot_and_belongs_to_the_original_document() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.workspace.selected = Workspace::Presentation;
+        ed.create_shot(false);
+        let mut shot = ed.viewing_shot().unwrap().clone();
+        shot.output = [36, 624];
+        ed.change_shot(shot.clone(), false);
+        ed.shot_preview.final_samples = 2;
+        let ctx = egui::Context::default();
+        let run = FinalRun::start(&ed, &shot, &ctx).unwrap();
+        let document = run.document;
+        let cancel = Arc::clone(&run.worker.cancel);
+        ed.shot_preview.final_run = Some(run);
+
+        shot.output = [32, 32];
+        shot.exposure = -12.0;
+        ed.change_shot(shot, false);
+        ed.scene.active_mut().visible = false;
+        ed.new_tab("Empty");
+        let other = ed.documents[ed.active_document].id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let image = loop {
+            tick(&ctx, &mut ed);
+            if let Some(image) = ed.shot_preview.output(document, RenderOutput::Image) {
+                break image;
+            }
+            assert!(std::time::Instant::now() < deadline, "render did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(image.size, [36, 624]);
+        assert!(image.rgb.iter().any(|&value| value > 32));
+        let png = crate::snapshot::encode_image(36, 624, &image.rgb, crate::snapshot::Format::Png).unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        assert_eq!(reader.info().size(), (36, 624));
+        assert!(ed.shot_preview.output(other, RenderOutput::Image).is_none());
+        assert!(!cancel.load(Ordering::Relaxed));
+        ed.perform_close_tab(0);
+        assert!(ed.shot_preview.final_run.is_none() && cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn changing_camera_or_document_discards_the_preview_but_exposure_can_redisplay_it() {
         let mut ed = Editor::for_tests();
         ed.layout = UiLayout::Workspaces;
@@ -331,7 +554,7 @@ mod tests {
         let ctx = egui::Context::default();
         let key = shot_key(&ed, &shot);
         ed.shot_preview.run = Some(Run::start(key, &ed.scene, &ctx).unwrap());
-        let cancel = Arc::clone(&ed.shot_preview.run.as_ref().unwrap().cancel);
+        let cancel = Arc::clone(&ed.shot_preview.run.as_ref().unwrap().worker.cancel);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let before = loop {
             tick(&ctx, &mut ed);
@@ -357,7 +580,7 @@ mod tests {
 
         let key = shot_key(&ed, ed.viewing_shot().unwrap());
         ed.shot_preview.run = Some(Run::start(key, &ed.scene, &ctx).unwrap());
-        let cancel = Arc::clone(&ed.shot_preview.run.as_ref().unwrap().cancel);
+        let cancel = Arc::clone(&ed.shot_preview.run.as_ref().unwrap().worker.cancel);
         ed.new_tab("Empty");
         tick(&ctx, &mut ed);
         assert!(ed.shot_preview.run.is_none() && cancel.load(Ordering::Relaxed));

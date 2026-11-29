@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_TRIANGLES: usize = 1_000_000;
 pub const MAX_VERTICES: usize = 1_000_000;
+/// Keep full-size RGB output under 48 MiB.
+pub const MAX_IMAGE_PIXELS: u64 = 4096 * 4096;
 
 #[derive(Clone, Copy)]
 pub struct Vertex {
@@ -315,6 +317,13 @@ impl RayCamera {
     }
 }
 
+fn pixel_sample(scene: &TraceScene, camera: &RayCamera, [width, height]: [u32; 2], x: u32, y: u32, index: u32) -> Vec3 {
+    let mut random = Random::for_pixel(y * width + x, index);
+    let uv = Vec2::new((x as f32 + random.next()) / width as f32, (y as f32 + random.next()) / height as f32);
+    let ray = camera.ray(uv, &mut random);
+    scene.trace(ray, &mut random)
+}
+
 /// Add one jittered sample per pixel. A canceled pass is never displayed.
 pub fn sample(
     scene: &TraceScene,
@@ -330,24 +339,72 @@ pub fn sample(
             return;
         }
         for (x, pixel) in pixels.iter_mut().enumerate() {
-            let mut random = Random::for_pixel(row as u32 * width + x as u32, index);
-            let uv = Vec2::new((x as f32 + random.next()) / width as f32, (row as f32 + random.next()) / height as f32);
-            let ray = camera.ray(uv, &mut random);
-            *pixel += scene.trace(ray, &mut random);
+            *pixel += pixel_sample(scene, &camera, [width, height], x as u32, row as u32, index);
         }
     });
+}
+
+pub fn image_size_supported([width, height]: [u32; 2]) -> bool {
+    width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+}
+
+/// Render the requested frame in scanline batches. Each pixel accumulates
+/// locally, so memory scales with the RGB output instead of a floating-point
+/// film. Report completed rows, and discard incomplete output on cancellation.
+pub fn render_image(
+    scene: &TraceScene,
+    camera: TraceCamera,
+    size: [u32; 2],
+    samples: u32,
+    exposure: f32,
+    canceled: &AtomicBool,
+    mut progress: impl FnMut(u32),
+) -> Option<Vec<u8>> {
+    const ROWS_PER_BATCH: usize = 8;
+    if !image_size_supported(size) || samples == 0 || canceled.load(Ordering::Relaxed) {
+        return None;
+    }
+    let camera = RayCamera::from(camera);
+    let [width, height] = size;
+    let stride = width as usize * 3;
+    let mut rgb = vec![0; stride * height as usize];
+    let gain = exposure.exp2() / samples as f32;
+    for (batch, rows) in rgb.chunks_mut(stride * ROWS_PER_BATCH).enumerate() {
+        rows.par_chunks_exact_mut(stride).enumerate().for_each(|(row, pixels)| {
+            let y = (batch * ROWS_PER_BATCH + row) as u32;
+            for (x, pixel) in pixels.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                if canceled.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut sum = Vec3::ZERO;
+                for index in 0..samples {
+                    sum += pixel_sample(scene, &camera, size, x as u32, y, index);
+                }
+                *pixel = encode_pixel(sum, gain);
+            }
+        });
+        if canceled.load(Ordering::Relaxed) {
+            return None;
+        }
+        progress((((batch + 1) * ROWS_PER_BATCH) as u32).min(height));
+    }
+    Some(rgb)
+}
+
+fn encode_pixel(sum: Vec3, gain: f32) -> [u8; 3] {
+    let linear = (sum * gain).max(Vec3::ZERO);
+    let mapped = linear / (Vec3::ONE + linear);
+    mapped.to_array().map(|v| {
+        let encoded = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (encoded * 255.0).round() as u8
+    })
 }
 
 pub fn resolve(film: &[Vec3], samples: u32, exposure: f32) -> Vec<u8> {
     let gain = exposure.exp2() / samples.max(1) as f32;
     let mut rgb = Vec::with_capacity(film.len() * 3);
-    for sum in film {
-        let linear = (*sum * gain).max(Vec3::ZERO);
-        let mapped = linear / (Vec3::ONE + linear);
-        rgb.extend(mapped.to_array().map(|v| {
-            let encoded = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-            (encoded * 255.0).round() as u8
-        }));
+    for &sum in film {
+        rgb.extend(encode_pixel(sum, gain));
     }
     rgb
 }
@@ -398,6 +455,37 @@ mod tests {
         assert_eq!(hit.distance, 1.0);
         assert!(hit.weights.abs_diff_eq(Vec3::new(0.6, 0.0, 0.4), 1e-6));
         assert!(scene.hit(Ray { origin: Vec3::new(-0.01, 0.4, 1.0), direction: -Vec3::Z }).is_none());
+    }
+
+    #[test]
+    fn full_image_matches_preview_samples_and_discards_partial_rows() {
+        let vertices = [Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::Y].map(|position| Vertex {
+            position,
+            normal: Vec3::Z,
+            paint: Vec3::new(0.4, 0.8, 1.0),
+        });
+        let canceled = AtomicBool::new(false);
+        let scene = TraceScene::build(vertices.to_vec(), vec![[0, 1, 2]], &canceled).unwrap();
+        // A portrait frame with a partial batch at the bottom.
+        let size = [7, 19];
+        let camera = TraceCamera { camera: Camera::default(), aspect: 7.0 / 19.0, aperture: 0.1, focus_depth: 4.0 };
+        let mut film = vec![Vec3::ZERO; 7 * 19];
+        for index in 0..5 {
+            sample(&scene, camera, size, index, &mut film, &canceled);
+        }
+        let mut rows = Vec::new();
+        let rgb = render_image(&scene, camera, size, 5, 1.0, &canceled, |row| rows.push(row)).unwrap();
+        assert_eq!(rgb, resolve(&film, 5, 1.0));
+        assert_eq!(rows, [8, 16, 19]);
+        assert!(
+            render_image(&scene, camera, size, 5, 1.0, &canceled, |_| {
+                canceled.store(true, Ordering::Relaxed);
+            })
+            .is_none()
+        );
+        assert!(image_size_supported([4096, 4096]));
+        assert!(!image_size_supported([8192, 8192]));
+        assert!(!image_size_supported([u32::MAX, u32::MAX]));
     }
 
     #[test]
