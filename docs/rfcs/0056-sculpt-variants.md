@@ -1,6 +1,6 @@
 # RFC 0056 — OxyMorph
 
-- **Status:** Beta workflow implemented, including save and resume in `.oxb` projects.
+- **Status:** Beta workflow implemented, including projected matches, appearance blending, animated GLB export, and save and resume in `.oxb` projects.
 - **Scope:** Try two sculpt directions on one piece and paint a third version from them.
 
 ## 1. Concept
@@ -71,7 +71,7 @@ blocks for the feature.
   a normal piece with its own Undo step.
 - Blend only forks that share the original topology version. A topology
   change or subdivision level switch invalidates the blend. Undoing the
-  change can recover correspondence. The initial limit is 200,000 triangles
+  change can recover correspondence. The initial limit was 200,000 triangles
   at the displayed level. Mix positions and keep A's material and mesh
   attributes. Saved projects retain ordinary pieces. The in-progress
   session and fork correspondence are saved once A and B are paired.
@@ -90,8 +90,8 @@ blocks for the feature.
   to sculpt a source or undo source edits. Preview the pair again to see
   both the latest source shapes and the retained pins. Choosing a different
   B or closing the panel starts with a blank map the next time.
-- **Create piece from mix** records one scene Undo step. The piece keeps A's
-  material, color, and mesh attributes.
+- **Create piece from mix** records one scene Undo step. By default, the piece keeps
+  A's material, color, and mesh attributes.
 
 ### Linked comparison
 
@@ -107,12 +107,25 @@ blocks for the feature.
   The **Undo paint** and **Redo paint** buttons work from any pane.
 - Turn off comparison to return to the previous viewport layout.
 
-### Follow-up scope
+### Projected matches, appearance, and export
 
-- Limit the first pass to positions. Starting on dense imported meshes,
-  mixing paint/materials, comparing different topology, changing
-  subdivision levels within a session, and exporting animated blends need
-  separate validation.
+- Keep exact vertex correspondence for matched forks. For aligned inputs with
+  different topology, **Project B onto A** binds A's vertices to points on B's
+  triangles in the background. The result uses A's topology, and B stays
+  editable. Projection is an approximation around overlapping or distant surfaces.
+- After a topology or subdivision change, either undo to recover the previous
+  match or project the current meshes again. Pins are transferred from the A
+  surface recorded when they were last painted or rebound when A changes.
+- **Blend vertex paint** uses the same painted weights as the geometry.
+  **Blend materials** follows the global slider for the whole result. Matcaps
+  crossfade, glass parameters interpolate, and a matcap/glass pair switches at
+  the midpoint. These controls are optional for existing sessions.
+- **Export animated mix** writes the current result as a GLB with a shape key
+  and a one-second linear slider animation. Positions and normals animate. Exported
+  vertex colors describe the mix at export time. Matcaps and viewport glass
+  remain viewport materials.
+- Allow up to one million triangles per source at the displayed level. Keep
+  the Beta label for artist validation of dense and projected pairs.
 
 ### Save and resume
 
@@ -121,12 +134,13 @@ blocks for the feature.
   the project to continue sculpting or painting the mix. Autosave also
   records paint-only changes. Undo history starts fresh on reopen.
 - Projects store the correspondence in the optional `OMPH` section,
-  using each mesh's saved vertex order. Loading checks that the mapping
-  is one-to-one and matches the oriented triangles before restoring the
-  mix. Older readers can skip the section and open the source pieces.
+  using each mesh's saved vertex order. Loading checks exact matches for
+  one-to-one correspondence and winding, and projected matches for valid
+  weights on existing oriented faces. Older readers can skip the section
+  and open the source pieces.
 - Closing the panel ends the current session. A save can carry the mix
   only while both endpoints still match their recorded topology and
-  subdivision level.
+  subdivision level. Rebind an edited surface before saving a live mix.
 
 ## 4. Model
 

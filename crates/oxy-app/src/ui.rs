@@ -26,6 +26,7 @@ pub enum UiAction {
     Save,
     SaveAs,
     Export,
+    ExportMorph,
     ExportScreenshot(crate::snapshot::Options),
     SaveShot(crate::shot_preview::RenderOutput),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
@@ -1069,7 +1070,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
     crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed);
-    crate::oxymorph::window(ui.ctx(), ed);
+    crate::oxymorph::window(ui.ctx(), ed, &mut action);
     crate::scale_cover_ui::scale_cover_window(ui.ctx(), ed);
     crate::color_filter_ui::color_filter_window(ui.ctx(), ed);
     crate::living_ui::window(ui.ctx(), ed);
@@ -5506,6 +5507,9 @@ pub fn context_hint(ed: &Editor) -> String {
     match (m.ctrl, m.shift, m.alt) {
         (true, true, true) => "Click a face group to hide it · drag on empty space: hide the selection".into(),
         (true, true, false) => "Click a face group to isolate it · drag on empty space: show only the selection".into(),
+        (true, false, invert) if !clear && ed.selection_shape == crate::editor::SelectShape::Lasso => {
+            if invert { "Draw a lasso to unmask" } else { "Draw a lasso to mask" }.into()
+        }
         (true, false, true) => {
             if clear {
                 "Paint to erase the mask".into()

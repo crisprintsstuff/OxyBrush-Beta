@@ -1,19 +1,59 @@
-//! OxyMorph (RFC 0056): fork an indexed variant and paint a position blend.
+//! OxyMorph (RFC 0056): sculpt and mix two editable variants.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
-use crate::{document::Document, editor::Editor};
+use crate::{
+    document::Document,
+    editor::{Editor, JobResult},
+};
 use glam::{Vec2, Vec3};
-use oxy_doc::{MORPH_MAX_TRIANGLES, MorphCamera, MorphView, Piece, SavedMorph};
+use oxy_doc::{MORPH_MAX_TRIANGLES, MorphBinding, MorphCamera, MorphView, Piece, SavedMorph};
 use oxy_mesh::{
     Aabb, Mesh, RayHit,
-    morph::{MixBrush, MixWeight, blend_matched_positions, blend_positions, matches_topology, surface_dab},
+    morph::{MixBrush, MixWeight, matches_topology, oriented_face, surface_dab},
 };
+use rayon::prelude::*;
 
 const MAX_PAINT_STROKES: usize = 32;
 const KEEP_A: [u8; 3] = [66, 156, 245];
 const KEEP_B: [u8; 3] = [248, 146, 62];
 const NEUTRAL: [u8; 3] = [185, 185, 185];
+pub(crate) const MATCAP_MIX: &str = "matcap-mix:";
+
+/// A baked mix stores references to its matcaps, like other custom materials.
+/// Only resolve the texture when a render slot needs to be uploaded.
+pub(crate) fn mixed_matcap_pixels(ed: &Editor, key: &str) -> Option<Vec<u8>> {
+    use oxy_render::MatcapPreset;
+    use std::sync::OnceLock;
+    static PRESETS: [OnceLock<Vec<u8>>; MatcapPreset::ALL.len()] = [const { OnceLock::new() }; MatcapPreset::ALL.len()];
+
+    fn pixels(ed: &Editor, key: &str, remaining: u8) -> Option<Vec<u8>> {
+        if let Some(recipe) = key.strip_prefix(MATCAP_MIX) {
+            if remaining == 0 || recipe.len() > 4096 {
+                return None;
+            }
+            let (mix, a, b): (u8, String, String) = serde_json::from_str(recipe).ok()?;
+            let a = pixels(ed, &a, remaining - 1)?;
+            let b = pixels(ed, &b, remaining - 1)?;
+            let (a_weight, b_weight) = (u16::from(255 - mix), u16::from(mix));
+            return Some(
+                a.iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| ((u16::from(a) * a_weight + u16::from(b) * b_weight + 127) / 255) as u8)
+                    .collect(),
+            );
+        }
+        match ed.resolve_material(key)? {
+            Ok(preset) => {
+                let i = MatcapPreset::ALL.iter().position(|&p| p == preset)?;
+                Some(PRESETS[i].get_or_init(|| oxy_render::matcap::generate(preset, oxy_render::MATCAP_SIZE)).clone())
+            }
+            Err(image) => Some(image.to_vec()),
+        }
+    }
+    pixels(ed, key, 5)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ComparePane {
@@ -72,12 +112,13 @@ struct PreviewKey {
     b: [u64; 2],
     mix: f32,
     show_map: bool,
+    blend_paint: bool,
 }
 
 impl PreviewKey {
-    fn new(a: &Mesh, b: &Mesh, mix: f32, show_map: bool) -> Self {
+    fn new(a: &Mesh, b: &Mesh, state: &OxyMorph) -> Self {
         let edits = |mesh: &Mesh| [mesh.edit_version(), mesh.face_version()];
-        Self { a: edits(a), b: edits(b), mix, show_map }
+        Self { a: edits(a), b: edits(b), mix: state.mix, show_map: state.show_map, blend_paint: state.blend_paint }
     }
 }
 
@@ -87,56 +128,85 @@ struct MixPreview {
 }
 
 impl MixPreview {
-    fn refresh(&mut self, key: PreviewKey, a: &Mesh, positions: Vec<Vec3>, weights: &[MixWeight]) {
+    fn refresh(&mut self, key: PreviewKey, a: &Mesh, positions: Vec<Vec3>, colors: Option<Vec<Vec3>>) {
         let mesh = &mut self.mesh;
-        if self.key.show_map != key.show_map {
-            mesh.mask.clone_from(&a.mask);
-            set_preview_colors(mesh, a, key.show_map, weights);
+        let colors = colors.as_deref();
+        let update_colors = colors.is_some() || !key.show_map;
+        let colors = colors.unwrap_or(&a.color);
+        let mut dirty = Vec::new();
+        for (v, (&before, &after)) in mesh.positions.iter().zip(&positions).enumerate() {
+            let mask_changed = mesh.mask[v] != a.mask[v];
+            let color_changed = update_colors && mesh.color[v] != colors[v];
+            if mask_changed {
+                mesh.mask[v] = a.mask[v];
+            }
+            if color_changed {
+                mesh.color[v] = colors[v];
+            }
+            if before != after || mask_changed || color_changed {
+                dirty.push(v as u32);
+            }
+        }
+        if dirty.len() > (mesh.vertex_count() / 8).max(2048) {
             mesh.replace_positions(positions);
         } else {
-            // A and the preview share face data here. Keep the indexed
-            // mesh and update only the vertices affected by an endpoint
-            // stroke, including any vertex color and mask changes on A.
-            let source_changed = self.key.a != key.a;
-            let mut dirty = Vec::new();
-            for (v, (&before, &after)) in mesh.positions.iter().zip(&positions).enumerate() {
-                let attributes_changed =
-                    source_changed && (mesh.mask[v] != a.mask[v] || !key.show_map && mesh.color[v] != a.color[v]);
-                if attributes_changed {
-                    mesh.mask[v] = a.mask[v];
-                    if !key.show_map {
-                        mesh.color[v] = a.color[v];
-                    }
-                }
-                if before != after || attributes_changed {
-                    dirty.push(v as u32);
-                }
+            for &vertex in &dirty {
+                mesh.positions[vertex as usize] = positions[vertex as usize];
             }
-            if dirty.len() > (mesh.vertex_count() / 8).max(2048) {
-                mesh.replace_positions(positions);
-            } else {
-                for &vertex in &dirty {
-                    mesh.positions[vertex as usize] = positions[vertex as usize];
-                }
-                mesh.update_after_move(&dirty);
-            }
+            mesh.update_after_move(&dirty);
         }
         self.key = key;
     }
 }
 
-fn set_preview_colors(mesh: &mut Mesh, a: &Mesh, show_map: bool, weights: &[MixWeight]) {
-    if show_map {
-        for (color, &weight) in mesh.color.iter_mut().zip(weights) {
-            *color = map_color(weight);
-        }
-    } else {
-        mesh.color.clone_from(&a.color);
+type PaintChange = Vec<(u32, MixWeight)>;
+type SavedControls = (u64, MorphView, Option<MixBrush>, [f32; 3], [bool; 3]);
+
+/// Retain a surface for pin transfer when A changes topology or displayed level.
+struct PinSurface {
+    edit: u64,
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+}
+
+impl PinSurface {
+    fn new(mesh: &Mesh) -> Arc<Self> {
+        Arc::new(Self {
+            edit: mesh.edit_version(),
+            positions: mesh.positions.clone(),
+            triangles: mesh.triangles.clone(),
+        })
     }
 }
 
-type PaintChange = Vec<(u32, MixWeight)>;
-type SavedControls = (u64, MorphView, Option<MixBrush>, [f32; 3], bool);
+pub struct BindResult {
+    session: Arc<()>,
+    sources: [u64; 2],
+    versions: [[u64; 2]; 2],
+    binding: MorphBinding,
+    pins: Option<Vec<MixWeight>>,
+    pin_surface: Option<Arc<PinSurface>>,
+}
+
+fn versions(piece: &Piece) -> [u64; 2] {
+    [piece.mesh.topology_version(), piece.mesh.edit_version()]
+}
+
+fn valid_source(piece: &Piece) -> bool {
+    piece.spheres.is_none() && piece.link.is_none() && (1..=MORPH_MAX_TRIANGLES).contains(&piece.mesh.triangle_count())
+}
+
+fn blend_values(a: &[Vec3], b: &[Vec3], mix: f32, weights: &[MixWeight], binding: Option<&MorphBinding>) -> Vec<Vec3> {
+    if let Some(binding) = binding {
+        return a
+            .par_iter()
+            .zip(weights)
+            .enumerate()
+            .map(|(v, (&a, &weight))| weight.position(a, binding.sample(v, b), mix))
+            .collect();
+    }
+    a.par_iter().zip(b).zip(weights).map(|((&a, &b), &weight)| weight.position(a, b, mix)).collect()
+}
 
 struct PaintStroke {
     brush: MixBrush,
@@ -147,10 +217,12 @@ struct PaintStroke {
 }
 
 pub(crate) struct OxyMorph {
+    session: Arc<()>,
     a: u64,
     b: Option<u64>,
     topology: u64,
-    correspondence: Option<(u64, Vec<u32>)>,
+    correspondence: Option<(u64, MorphBinding)>,
+    pin_surface: Option<Arc<PinSurface>>,
     mix: f32,
     preview: Option<MixPreview>,
     compare: Option<ComparePane>,
@@ -159,6 +231,8 @@ pub(crate) struct OxyMorph {
     radius: f32,
     strength: f32,
     show_map: bool,
+    blend_paint: bool,
+    blend_material: bool,
     stroke: Option<PaintStroke>,
     undo: VecDeque<PaintChange>,
     redo: Vec<PaintChange>,
@@ -170,11 +244,19 @@ impl OxyMorph {
             Some((topology, _)) if self.b == Some(piece.id) => *topology,
             _ => self.topology,
         };
-        piece.spheres.is_none() && piece.link.is_none() && piece.mesh.topology_version() == topology
+        valid_source(piece) && piece.mesh.topology_version() == topology
     }
 
-    fn b_vertex(&self, vertex: usize) -> usize {
-        self.correspondence.as_ref().map_or(vertex, |(_, vertices)| vertices[vertex] as usize)
+    fn sample_b(&self, vertex: usize, values: &[Vec3]) -> Vec3 {
+        self.correspondence.as_ref().map_or_else(|| values[vertex], |(_, binding)| binding.sample(vertex, values))
+    }
+
+    fn blend(&self, a: &[Vec3], b: &[Vec3], mix: f32) -> Vec<Vec3> {
+        blend_values(a, b, mix, &self.weights, self.correspondence.as_ref().map(|(_, b)| b))
+    }
+
+    fn colors(&self, a: &Mesh, b: &Mesh) -> Vec<Vec3> {
+        if self.blend_paint { self.blend(&a.color, &b.color, self.mix) } else { a.color.clone() }
     }
 
     fn view(&self) -> MorphView {
@@ -188,7 +270,13 @@ impl OxyMorph {
     }
 
     fn controls(&self) -> Option<SavedControls> {
-        Some((self.b?, self.view(), self.brush, [self.mix, self.radius, self.strength], self.show_map))
+        Some((
+            self.b?,
+            self.view(),
+            self.brush,
+            [self.mix, self.radius, self.strength],
+            [self.show_map, self.blend_paint, self.blend_material],
+        ))
     }
 
     pub(crate) fn saved(&self, doc: &Document) -> Option<SavedMorph> {
@@ -201,10 +289,35 @@ impl OxyMorph {
         }
         let a_order = saved_order(a);
         let b_order = saved_order(b);
-        let mut vertices = vec![(0, MixWeight::default()); self.weights.len()];
-        for (v, (&saved_a, &pins)) in a_order.iter().zip(&self.weights).enumerate() {
-            *vertices.get_mut(saved_a as usize)? = (*b_order.get(self.b_vertex(v))?, pins);
+        let n = self.weights.len();
+        let mut weights = vec![MixWeight::default(); n];
+        for (&saved_a, &pin) in a_order.iter().zip(&self.weights) {
+            *weights.get_mut(saved_a as usize)? = pin;
         }
+        let binding = match &self.correspondence {
+            Some((_, MorphBinding::Projected(points))) => {
+                let mut saved = vec![points[0]; n];
+                for (&saved_a, &point) in a_order.iter().zip(points) {
+                    let [a, b, c] = point.vertices;
+                    saved[saved_a as usize] = oxy_mesh::morph::SurfacePoint {
+                        vertices: [*b_order.get(a as usize)?, *b_order.get(b as usize)?, *b_order.get(c as usize)?],
+                        bary: point.bary,
+                    };
+                }
+                MorphBinding::Projected(saved)
+            }
+            bound => {
+                let mut saved = vec![0; n];
+                for (v, &saved_a) in a_order.iter().enumerate() {
+                    let b = match bound {
+                        Some((_, MorphBinding::Exact(indices))) => indices[v] as usize,
+                        _ => v,
+                    };
+                    saved[saved_a as usize] = *b_order.get(b)?;
+                }
+                MorphBinding::Exact(saved)
+            }
+        };
         let view = match doc.scene.try_active().map(|p| p.id) {
             Some(active) if active == a.id || active == b.id => match self.view() {
                 MorphView::CompareA | MorphView::CompareB if active == a.id => MorphView::CompareA,
@@ -220,6 +333,8 @@ impl OxyMorph {
             mix: self.mix,
             view,
             show_map: self.show_map,
+            blend_paint: self.blend_paint,
+            blend_material: self.blend_material,
             brush: self.brush,
             radius: self.radius,
             strength: self.strength,
@@ -231,7 +346,8 @@ impl OxyMorph {
                 fov_y: c.fov_y,
                 orthographic: c.orthographic,
             },
-            vertices,
+            weights,
+            binding,
         })
     }
 
@@ -243,6 +359,7 @@ impl OxyMorph {
         if self.b != b {
             self.b = b;
             self.correspondence = None;
+            self.pin_surface = None;
             self.preview = None;
             self.compare = None;
             self.weights.fill(MixWeight::default());
@@ -253,17 +370,28 @@ impl OxyMorph {
     }
 
     fn update_preview(&mut self, a: &Mesh, b: &Mesh, changed: &[u32]) {
-        let key = PreviewKey::new(a, b, self.mix, self.show_map);
-        let Some(preview) = self.preview.as_mut().filter(|p| p.key == key) else { return };
+        let key = PreviewKey::new(a, b, self);
+        if self.preview.as_ref().is_none_or(|p| p.key != key) {
+            return;
+        }
         for &vertex in changed {
             let v = vertex as usize;
             let weight = self.weights[v];
-            let matched = self.correspondence.as_ref().map_or(v, |(_, vertices)| vertices[v] as usize);
-            preview.mesh.positions[v] = weight.position(a.positions[v], b.positions[matched], self.mix);
-            if self.show_map {
-                preview.mesh.color[v] = map_color(weight);
+            let point = weight.position(a.positions[v], self.sample_b(v, &b.positions), self.mix);
+            let color = if self.show_map {
+                Some(map_color(weight))
+            } else if self.blend_paint {
+                Some(weight.position(a.color[v], self.sample_b(v, &b.color), self.mix))
+            } else {
+                None
+            };
+            let preview = self.preview.as_mut().expect("checked preview");
+            preview.mesh.positions[v] = point;
+            if let Some(color) = color {
+                preview.mesh.color[v] = color;
             }
         }
+        let preview = self.preview.as_mut().expect("checked preview");
         preview.mesh.update_after_move(changed);
     }
 }
@@ -285,7 +413,7 @@ fn variant(name: String, src: &Piece, mesh: Mesh) -> Piece {
 impl Editor {
     pub(crate) fn oxymorph_reopen(&mut self, saved: Option<SavedMorph>) -> bool {
         let Some(saved) = saved else { return true };
-        let Some((a, b, vertices, weights)) = reopen_correspondence(&self.scene, &saved) else {
+        let Some((a, b, binding, weights)) = reopen_correspondence(&self.scene, &saved) else {
             log::warn!("the saved OxyMorph session did not match its source pieces");
             return false;
         };
@@ -297,10 +425,12 @@ impl Editor {
         };
         let pair = [a.id, b.id];
         self.oxymorph = Some(OxyMorph {
+            session: Arc::new(()),
             a: a.id,
             b: Some(b.id),
             topology: a.mesh.topology_version(),
-            correspondence: Some((b.mesh.topology_version(), vertices)),
+            correspondence: Some((b.mesh.topology_version(), binding)),
+            pin_surface: weights.iter().any(|pin| *pin != MixWeight::default()).then(|| PinSurface::new(&a.mesh)),
             mix: saved.mix,
             preview: None,
             compare,
@@ -309,6 +439,8 @@ impl Editor {
             radius: saved.radius,
             strength: saved.strength,
             show_map: saved.show_map,
+            blend_paint: saved.blend_paint,
+            blend_material: saved.blend_material,
             stroke: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -353,10 +485,12 @@ impl Editor {
             return;
         }
         self.oxymorph = Some(OxyMorph {
+            session: Arc::new(()),
             a: piece.id,
             b: None,
             topology: piece.mesh.topology_version(),
             correspondence: None,
+            pin_surface: None,
             mix: 0.5,
             preview: None,
             compare: None,
@@ -365,6 +499,8 @@ impl Editor {
             radius: 48.0,
             strength: 1.0,
             show_map: false,
+            blend_paint: false,
+            blend_material: false,
             stroke: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -413,6 +549,86 @@ impl Editor {
             self.apply_pane_canvas();
         }
         self.status = "OxyMorph B selected. Sculpt B, then preview the mix.".into();
+    }
+
+    fn oxymorph_bind(&mut self) {
+        self.pointer_up();
+        if self.oxymorph_busy() {
+            return;
+        }
+        let Some(state) = &self.oxymorph else { return };
+        let Some(b) = state.b else { return };
+        let sources = [state.a, b];
+        self.restore_light_pieces(Some(&sources));
+        let state = self.oxymorph.as_ref().expect("open OxyMorph session");
+        let session = Arc::clone(&state.session);
+        let [Some(a), Some(b)] = sources.map(|id| self.scene.get(id).filter(|p| valid_source(p))) else { return };
+        let versions = [versions(a), versions(b)];
+        let surface_a = PinSurface::new(&a.mesh);
+        let surface_b = PinSurface::new(&b.mesh);
+        let reach = a.mesh.bounds().extent().max_element().min(b.mesh.bounds().extent().max_element()) * 0.25;
+        let changed_a = state.topology != versions[0][0];
+        let older = if changed_a && state.weights.iter().any(|&pin| pin != MixWeight::default()) {
+            let Some(old) = state.pin_surface.clone() else {
+                self.status = "Undo the change to recover the surface that holds the OxyMorph pins".into();
+                return;
+            };
+            Some((old, state.weights.clone()))
+        } else {
+            None
+        };
+        self.start_job("Project OxyMorph correspondence".into(), sources.to_vec(), move || {
+            use oxy_topo::transfer::surface_correspondence;
+            let points =
+                surface_correspondence(&surface_a.positions, &surface_b.positions, &surface_b.triangles, reach)
+                    .ok_or_else(|| {
+                        "OxyMorph could not match every point of A. Align the two pieces and retry.".to_owned()
+                    })?;
+            let pins = match older {
+                Some((old, values)) => {
+                    let matches = surface_correspondence(&surface_a.positions, &old.positions, &old.triangles, reach)
+                        .ok_or_else(|| {
+                        "OxyMorph could not transfer the painted pins. Undo the surface change to recover them."
+                            .to_owned()
+                    })?;
+                    Some(matches.par_iter().map(|point| point.pins(&values)).collect())
+                }
+                None if changed_a => Some(vec![MixWeight::default(); surface_a.positions.len()]),
+                None => None,
+            };
+            Ok(JobResult::MorphBind(BindResult {
+                session,
+                sources,
+                versions,
+                binding: MorphBinding::Projected(points),
+                pins,
+                pin_surface: Some(surface_a),
+            }))
+        });
+    }
+
+    pub(crate) fn install_morph_binding(&mut self, doc_index: usize, result: BindResult) -> String {
+        let doc = &mut self.documents[doc_index];
+        let state = doc.oxymorph.as_mut().filter(|state| {
+            Arc::ptr_eq(&state.session, &result.session) && [Some(state.a), state.b] == result.sources.map(Some)
+        });
+        let Some(state) = state else { return "OxyMorph projection cancelled because the session changed".into() };
+        let current = result.sources.map(|id| doc.scene.get(id).map(versions));
+        if current != result.versions.map(Some) {
+            return "OxyMorph projection cancelled because a source changed".into();
+        }
+        state.topology = result.versions[0][0];
+        state.correspondence = Some((result.versions[1][0], result.binding));
+        if let Some(pins) = result.pins {
+            state.weights = pins;
+            state.undo.clear();
+            state.redo.clear();
+        }
+        state.pin_surface = result.pin_surface;
+        state.preview = None;
+        doc.morph_unsaved = true;
+        doc.morph_autosave_pending = true;
+        "OxyMorph sources matched. Preview the mix to check the projection.".into()
     }
 
     fn oxymorph_inputs(&self) -> Option<(&Piece, &Piece)> {
@@ -498,11 +714,63 @@ impl Editor {
         let state = self.oxymorph.as_ref()?;
         let preview = state.preview.as_ref()?;
         let (a, b) = self.oxymorph_ready_pair()?;
-        (preview.key == PreviewKey::new(&a.mesh, &b.mesh, state.mix, state.show_map)).then_some([a.id, b.id])
+        (preview.key == PreviewKey::new(&a.mesh, &b.mesh, state)).then_some([a.id, b.id])
     }
 
     pub(crate) fn oxymorph_show_map(&self) -> bool {
         self.oxymorph.as_ref().is_some_and(|s| s.show_map)
+    }
+
+    pub(crate) fn oxymorph_material(&self) -> Option<String> {
+        use oxy_render::GlassMaterial;
+        let state = self.oxymorph.as_ref()?;
+        let (a, b) = self.oxymorph_ready_pair()?;
+        let mix = state.mix;
+        if !state.blend_material || mix <= 0.0 || a.material == b.material {
+            return a.material.clone();
+        }
+        if mix >= 1.0 {
+            return b.material.clone();
+        }
+        let glass = |piece: &Piece| piece.material.as_deref().and_then(GlassMaterial::from_key);
+        match (glass(a), glass(b)) {
+            (Some(a), Some(b)) => {
+                let blend = |a: f32, b: f32| a + (b - a) * mix;
+                let pick = if mix < 0.5 { a } else { b };
+                Some(
+                    GlassMaterial {
+                        tint: std::array::from_fn(|i| blend(f32::from(a.tint[i]), f32::from(b.tint[i])).round() as u8),
+                        roughness: blend(a.roughness, b.roughness),
+                        ior: blend(a.ior, b.ior),
+                        absorption: blend(a.absorption, b.absorption),
+                        ..pick
+                    }
+                    .key(),
+                )
+            }
+            (None, None) => {
+                let fallback = self
+                    .custom_matcap
+                    .and_then(|i| self.custom_matcaps.get(i))
+                    .map_or_else(|| Self::material_key_preset(self.matcap), |m| Self::material_key_custom(&m.name));
+                let material = |piece: &Piece| {
+                    piece
+                        .material
+                        .clone()
+                        .filter(|k| k.starts_with(MATCAP_MIX) || self.resolve_material(k).is_some())
+                        .unwrap_or_else(|| fallback.clone())
+                };
+                let key = serde_json::to_string(&((mix * 255.0).round() as u8, material(a), material(b))).ok()?;
+                (key.len() <= 4096).then(|| format!("{MATCAP_MIX}{key}"))
+            }
+            _ => {
+                if mix < 0.5 {
+                    a.material.clone()
+                } else {
+                    b.material.clone()
+                }
+            }
+        }
     }
 
     pub(crate) fn oxymorph_preview_mesh_mut(&mut self) -> Option<&mut Mesh> {
@@ -527,25 +795,23 @@ impl Editor {
             state.preview = None;
             return;
         }
-        let key = PreviewKey::new(&a.mesh, &b.mesh, mix, state.show_map);
+        let key = PreviewKey::new(&a.mesh, &b.mesh, state);
         if state.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
-        let positions = if let Some((_, vertices)) = &state.correspondence {
-            Some(blend_matched_positions(&a.mesh, &b.mesh, mix, &state.weights, vertices))
+        let positions = state.blend(&a.mesh.positions, &b.mesh.positions, mix);
+        let old = state.preview.as_ref().filter(|p| p.key.a[1] == key.a[1]);
+        let colors = if key.show_map {
+            old.is_none_or(|p| !p.key.show_map).then(|| state.weights.par_iter().copied().map(map_color).collect())
         } else {
-            blend_positions(&a.mesh, &b.mesh, mix, &state.weights)
+            key.blend_paint.then(|| state.colors(&a.mesh, &b.mesh))
         };
-        let Some(positions) = positions else {
-            state.preview = None;
-            return;
-        };
-        if let Some(preview) = state.preview.as_mut().filter(|p| p.key.a[1] == key.a[1]) {
-            preview.refresh(key, &a.mesh, positions, &state.weights);
+        if old.is_some() {
+            state.preview.as_mut().expect("checked preview").refresh(key, &a.mesh, positions, colors);
         } else {
             let mut mesh = a.mesh.clone();
-            if state.show_map {
-                set_preview_colors(&mut mesh, &a.mesh, state.show_map, &state.weights);
+            if let Some(colors) = colors {
+                mesh.color = colors;
             }
             mesh.replace_positions(positions);
             state.preview = Some(MixPreview { key, mesh });
@@ -662,6 +928,13 @@ impl Editor {
             }
             state.undo.push_back(changed);
             state.redo.clear();
+            let doc = &mut self.documents[self.active_document];
+            let state = doc.oxymorph.as_mut().unwrap();
+            if let Some(a) = doc.scene.get(state.a).filter(|p| state.accepts(p))
+                && state.pin_surface.as_ref().is_none_or(|pin| pin.edit != a.mesh.edit_version())
+            {
+                state.pin_surface = Some(PinSurface::new(&a.mesh));
+            }
             self.mark_morph_changed();
         }
         if let Some(mesh) = self.oxymorph_preview_mesh_mut() {
@@ -718,19 +991,20 @@ impl Editor {
         }
         self.pointer_up();
         self.oxymorph_refresh();
-        let Some([a, _]) = self.oxymorph_preview_pair() else {
+        let Some([a, b]) = self.oxymorph_preview_pair() else {
             self.status = "The OxyMorph inputs changed. Preview the mix again before creating a piece.".into();
             return;
         };
+        let material = self.oxymorph_material();
         let comparison = self.oxymorph_comparison().is_some();
         let doc = &mut self.documents[self.active_document];
         let src = doc.scene.get(a).expect("validated OxyMorph source");
         let name = doc.scene.unique_name(&format!("{} mix", src.name));
         let symmetry_center = src.symmetry_center;
-        let material = src.material.clone();
-        let mut preview = doc.oxymorph.take().and_then(|s| s.preview).expect("validated OxyMorph preview");
+        let mut state = doc.oxymorph.take().expect("validated OxyMorph state");
+        let mut preview = state.preview.take().expect("validated OxyMorph preview");
         if preview.key.show_map {
-            preview.mesh.color.clone_from(&src.mesh.color);
+            preview.mesh.color = state.colors(&src.mesh, &doc.scene.get(b).expect("validated source").mesh);
             preview.mesh.mark_all_dirty();
         }
         self.add_piece(
@@ -742,55 +1016,100 @@ impl Editor {
         }
         self.status = format!("Created {name}");
     }
+
+    pub(crate) fn oxymorph_export(&mut self, path: std::path::PathBuf) {
+        self.pointer_up();
+        let Some((a, b)) = self.oxymorph_ready_pair() else {
+            self.status = "Open a valid OxyMorph mix before exporting it".into();
+            return;
+        };
+        let state = self.oxymorph.as_ref().expect("valid OxyMorph session");
+        let weights = state.weights.clone();
+        let binding = state.correspondence.as_ref().map(|(_, binding)| binding.clone());
+        let (mix, paint) = (state.mix, state.blend_paint);
+        let name = format!("{} mix", a.name);
+        let mut mesh = a.mesh.clone();
+        let positions_b = b.mesh.positions.clone();
+        let colors_b = paint.then(|| b.mesh.color.clone());
+        let compression = self.gltf_compression;
+        self.start_job("Export animated OxyMorph mix".into(), Vec::new(), move || {
+            let blend = |a, b, mix| blend_values(a, b, mix, &weights, binding.as_ref());
+            let base = blend(&mesh.positions, &positions_b, 0.0);
+            let end = blend(&mesh.positions, &positions_b, 1.0);
+            let shape = oxy_io::ExportShape {
+                name: "OxyMorph Mix".into(),
+                vertices: (0..base.len() as u32).collect(),
+                deltas: base.iter().zip(&end).map(|(a, b)| *b - *a).collect(),
+                weight: mix,
+            };
+            if let Some(colors) = colors_b {
+                mesh.color = blend(&mesh.color, &colors, mix);
+            }
+            mesh.replace_positions(end);
+            let end_normals = mesh.normals.clone();
+            mesh.replace_positions(base);
+            let piece = oxy_io::ExportPiece { shapes: vec![shape], ..oxy_io::ExportPiece::new(&name, &mesh) };
+            oxy_io::export_animated_mix(&piece, &end_normals, &path, compression).map_err(|e| e.to_string())?;
+            Ok(JobResult::MorphExported(path))
+        });
+    }
 }
 
-/// Older geometry is rebuilt for locality, so neither loaded runtime
-/// numbering is necessarily its saved numbering.
+/// Saved vertex order can differ from the two runtime meshes after loading.
 fn reopen_correspondence<'a>(
     scene: &'a oxy_doc::Scene,
     saved: &SavedMorph,
-) -> Option<(&'a Piece, &'a Piece, Vec<u32>, Vec<MixWeight>)> {
+) -> Option<(&'a Piece, &'a Piece, MorphBinding, Vec<MixWeight>)> {
     let a = scene.pieces.get(saved.a as usize)?;
     let b = scene.pieces.get(saved.b as usize)?;
-    let n = a.mesh.vertex_count();
-    if a.id == b.id
-        || [a, b].into_iter().any(|p| {
-            p.spheres.is_some()
-                || p.link.is_some()
-                || p.mesh.triangle_count() == 0
-                || p.mesh.triangle_count() > MORPH_MAX_TRIANGLES
-                || p.mesh.vertex_count() != n
-        })
-        || saved.vertices.len() != n
-    {
+    if a.id == b.id || !valid_source(a) || !valid_source(b) || saved.weights.len() != a.mesh.vertex_count() {
         return None;
     }
-    let mut runtime_b = vec![u32::MAX; n];
+    let mut runtime_b = vec![u32::MAX; b.mesh.vertex_count()];
     for (v, &saved_v) in b.mesh.source_vertices().iter().enumerate() {
         *runtime_b.get_mut(saved_v as usize)? = v as u32;
     }
-    let (vertices, weights): (Vec<_>, Vec<_>) = a
-        .mesh
-        .source_vertices()
-        .iter()
-        .map(|&v| {
-            let (b, weight) = *saved.vertices.get(v as usize)?;
-            Some((*runtime_b.get(b as usize)?, weight))
-        })
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .unzip();
-    matches_topology(&a.mesh, &b.mesh, &vertices).then_some((a, b, vertices, weights))
+    let order_a = a.mesh.source_vertices();
+    let binding = match &saved.binding {
+        MorphBinding::Exact(indices) => {
+            let indices = order_a
+                .iter()
+                .map(|&v| runtime_b.get(*indices.get(v as usize)? as usize).copied())
+                .collect::<Option<Vec<_>>>()?;
+            if !matches_topology(&a.mesh, &b.mesh, &indices) {
+                return None;
+            }
+            MorphBinding::Exact(indices)
+        }
+        MorphBinding::Projected(samples) => {
+            let faces: HashSet<_> = b.mesh.triangles.iter().copied().map(oriented_face).collect();
+            let points = order_a
+                .iter()
+                .map(|&v| {
+                    let mut point = *samples.get(v as usize)?;
+                    for i in &mut point.vertices {
+                        *i = *runtime_b.get(*i as usize)?;
+                    }
+                    (point.is_valid(runtime_b.len()) && faces.contains(&oriented_face(point.vertices))).then_some(point)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            MorphBinding::Projected(points)
+        }
+    };
+    let weights = order_a.iter().map(|&v| saved.weights.get(v as usize).copied()).collect::<Option<Vec<_>>>()?;
+    Some((a, b, binding, weights))
 }
 
 enum Action {
     Fork,
+    Bind,
     Select(u64),
     Create,
+    Export,
     PaintHistory { redo: bool },
 }
 
-pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
+pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor, ui_action: &mut Option<crate::ui::UiAction>) {
     let Some(state) = &ed.oxymorph else { return };
     let previous = state.controls();
     let a = state.a;
@@ -800,6 +1119,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut radius = state.radius;
     let mut strength = state.strength;
     let mut show_map = state.show_map;
+    let mut blend_paint = state.blend_paint;
+    let mut blend_material = state.blend_material;
     let mut show_mix = state.preview.is_some();
     let mut compare = state.compare.is_some();
     let mut open = true;
@@ -837,7 +1158,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     .selected_text(b.and_then(|id| ed.scene.get(id)).map_or("Choose a variant", |p| &p.name))
                     .show_ui(ui, |ui| {
                         for piece in &ed.scene.pieces {
-                            if piece.id != a && state.accepts(piece) {
+                            if piece.id != a && valid_source(piece) {
                                 ui.selectable_value(&mut b, Some(piece.id), &piece.name);
                             }
                         }
@@ -854,11 +1175,23 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if !idle {
                 ui.weak("Finish the current tool or background job to preview the mix.");
             } else if !ready_a || b.is_some() && !ready_b {
-                ui.label("An input changed topology or subdivision level. Undo the change or open a new session.");
+                ui.label("The current meshes need a new match. Undo an edit to recover an earlier match.");
             } else if b.is_none() {
                 ui.weak("Fork B to make a matched piece you can sculpt independently.");
             } else if !show_mix {
                 ui.weak("Use Solo in Pieces when the variants overlap.");
+            }
+            if idle
+                && b.is_some()
+                && (state.b != b || !ready_a || !ready_b)
+                && ed.scene.get(a).is_some_and(valid_source)
+                && b.and_then(|id| ed.scene.get(id)).is_some_and(valid_source)
+                && ui
+                    .button("Project B onto A")
+                    .on_hover_text("Match the current surfaces while keeping both source meshes.")
+                    .clicked()
+            {
+                action = Some(Action::Bind);
             }
             ui.separator();
             ui.add_enabled(ready, egui::Checkbox::new(&mut compare, "Compare A / Mix / B"))
@@ -867,6 +1200,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             ui.add_enabled(ready && !compare, egui::Checkbox::new(&mut show_mix, "Preview mix"));
             if show_mix {
                 ui.add(egui::Slider::new(&mut mix, 0.0..=1.0).text("Mix (A to B)"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut blend_paint, "Blend vertex paint")
+                        .on_hover_text("Paint follows the same pins as the shape.");
+                    ui.checkbox(&mut blend_material, "Blend materials")
+                        .on_hover_text("The whole result follows the mix slider.");
+                });
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut brush, None, "Orbit");
                     for (mode, label, [r, g, b]) in [
@@ -895,9 +1234,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                 });
             }
-            if ui.add_enabled(show_mix, egui::Button::new("Create piece from mix")).clicked() {
-                action = Some(Action::Create);
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(show_mix, egui::Button::new("Create piece from mix")).clicked() {
+                    action = Some(Action::Create);
+                }
+                if ui.add_enabled(show_mix, egui::Button::new("Export animated mix…")).clicked() {
+                    action = Some(Action::Export);
+                }
+            });
         });
 
     if !open {
@@ -923,6 +1267,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     state.radius = radius;
     state.strength = strength;
     state.show_map = show_map;
+    let reveal_paint = blend_paint && !state.blend_paint;
+    state.blend_paint = blend_paint;
+    state.blend_material = blend_material;
+    if reveal_paint {
+        ed.reveal_vertex_color();
+    }
     if show_mix {
         ed.oxymorph_refresh();
     }
@@ -930,6 +1280,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     ed.apply_pane_canvas();
     match action {
         Some(Action::Fork) => ed.oxymorph_fork(),
+        Some(Action::Bind) => ed.oxymorph_bind(),
         Some(Action::Select(id)) => {
             if compare {
                 ed.oxymorph_focus(if id == a { ComparePane::A } else { ComparePane::B });
@@ -939,6 +1290,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             }
         }
         Some(Action::Create) => ed.oxymorph_create(),
+        Some(Action::Export) => *ui_action = Some(crate::ui::UiAction::ExportMorph),
         Some(Action::PaintHistory { redo }) => {
             ed.oxymorph_history_step(redo);
         }
@@ -980,6 +1332,139 @@ mod tests {
         let b = ed.scene.active().id;
         assert_ne!(a, b);
         (ed, a, b)
+    }
+
+    fn wait_for_job(ed: &mut Editor) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ed.poll_job() {
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn projected_pairs_survive_reopen_and_transfer_pins_to_a_new_level() {
+        use oxy_doc::format;
+        let mut ed = Editor::default();
+        let a_mesh = oxy_mesh::primitives::cube(2, 1.0);
+        ed.scene = Scene::new(Piece::new("A", a_mesh));
+        ed.oxymorph_open();
+        let mut mesh_b = oxy_mesh::primitives::cube(4, 1.0);
+        mesh_b.replace_positions(mesh_b.positions.iter().map(|p| *p + Vec3::Y * 0.02).collect());
+        let b = Piece::new("B", mesh_b);
+        let b_id = b.id;
+        ed.add_piece(b, "Add B");
+        ed.oxymorph.as_mut().unwrap().set_variant(Some(b_id));
+        assert!(ed.oxymorph_ready_pair().is_none());
+        ed.oxymorph_bind();
+        wait_for_job(&mut ed);
+        assert!(ed.oxymorph_ready_pair().is_some(), "{}", ed.status);
+
+        let state = ed.oxymorph.as_mut().unwrap();
+        state.weights.fill(MixWeight::from_pins([0.25, 0.5]).unwrap());
+        state.blend_paint = true;
+        state.blend_material = true;
+        ed.oxymorph_set_compare(true);
+        let saved = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let saved_morph = saved.oxymorph.clone();
+        assert!(matches!(saved_morph.as_ref().unwrap().binding, MorphBinding::Projected(_)));
+        let mut ed = Editor::default();
+        ed.scene = Scene::from_data(saved).unwrap();
+        assert!(ed.oxymorph_reopen(saved_morph));
+        assert!(ed.oxymorph_comparison().is_some());
+        let state = ed.oxymorph.as_ref().unwrap();
+        assert!(state.blend_paint && state.blend_material);
+        let a = state.a;
+        let b = state.b.unwrap();
+        ed.oxymorph_set_compare(false);
+        let original_b = ed.scene.get(b).unwrap().mesh.positions.clone();
+        let previous_count = ed.scene.get(a).unwrap().mesh.vertex_count();
+        let a_index = ed.scene.index_of(a).unwrap();
+        ed.scene.set_active(a_index);
+        ed.subdivision_smooth = false;
+        ed.add_level();
+        if ed.job.is_some() {
+            wait_for_job(&mut ed);
+        }
+        let count = ed.scene.get(a).unwrap().mesh.vertex_count();
+        assert!(count > previous_count);
+        assert!(ed.oxymorph_ready_pair().is_none());
+        ed.oxymorph_bind();
+        wait_for_job(&mut ed);
+        assert!(ed.oxymorph_ready_pair().is_some(), "{}", ed.status);
+        let state = ed.oxymorph.as_ref().unwrap();
+        assert_eq!(state.weights.len(), count);
+        assert!(state.weights.iter().all(|weight| {
+            let [a, b] = weight.pins();
+            (a - 0.25).abs() < 1e-5 && (b - 0.5).abs() < 1e-5
+        }));
+        assert_eq!(ed.scene.get(b).unwrap().mesh.positions, original_b);
+    }
+
+    #[test]
+    fn painted_weights_and_materials_survive_baking_with_the_map_open() {
+        let (mut ed, a, b) = fork();
+        for (id, color, matcap) in
+            [(a, Vec3::X, oxy_render::MatcapPreset::ALL[0]), (b, Vec3::Z, oxy_render::MatcapPreset::ALL[1])]
+        {
+            let piece = ed.scene.get_mut(id).unwrap();
+            piece.mesh.color.fill(color);
+            piece.material = Some(Editor::material_key_preset(matcap));
+        }
+        let state = ed.oxymorph.as_mut().unwrap();
+        state.blend_paint = true;
+        state.blend_material = true;
+        state.weights[0] = MixWeight::default().paint(MixBrush::KeepB, 1.0);
+        ed.oxymorph_refresh();
+        assert_eq!(ed.preview_mesh_mut().unwrap().color[0], Vec3::Z);
+        assert_eq!(ed.preview_mesh_mut().unwrap().color[1], Vec3::new(0.5, 0.0, 0.5));
+        let blended_key = ed.oxymorph_material().unwrap();
+        let left = mixed_matcap_pixels(&ed, ed.scene.get(a).unwrap().material.as_deref().unwrap()).unwrap();
+        let right = mixed_matcap_pixels(&ed, ed.scene.get(b).unwrap().material.as_deref().unwrap()).unwrap();
+        let blended = mixed_matcap_pixels(&ed, &blended_key).unwrap();
+        assert_ne!(left, blended);
+        assert_ne!(right, blended);
+        ed.oxymorph.as_mut().unwrap().show_map = true;
+        ed.oxymorph_refresh();
+        assert_ne!(ed.preview_mesh_mut().unwrap().color[0], Vec3::Z);
+        ed.oxymorph_create();
+        let piece = ed.scene.active();
+        assert_eq!(piece.mesh.color[0], Vec3::Z);
+        assert_eq!(piece.material.as_deref(), Some(blended_key.as_str()));
+        assert_eq!(ed.scene.get(a).unwrap().mesh.color[0], Vec3::X);
+    }
+
+    #[test]
+    fn dense_fork_previews_past_the_original_triangle_limit() {
+        let mut ed = Editor::default();
+        let mesh = oxy_mesh::primitives::icosphere(7, 1.0);
+        let triangles = mesh.triangle_count();
+        assert!(triangles > 200_000);
+        ed.scene = Scene::new(Piece::new("Dense", mesh));
+        ed.oxymorph_open();
+        ed.oxymorph_fork();
+        let start = std::time::Instant::now();
+        ed.oxymorph_refresh();
+        println!("{triangles} triangles, {:?} to build preview", start.elapsed());
+        assert_eq!(ed.oxymorph_preview_mesh_mut().unwrap().triangle_count(), triangles);
+    }
+
+    #[test]
+    fn animated_mix_export_leaves_the_session_and_sources_editable() {
+        let (mut ed, a, b) = fork();
+        let mesh = &mut ed.scene.get_mut(b).unwrap().mesh;
+        mesh.replace_positions(mesh.positions.iter().map(|p| *p + Vec3::X * 0.2).collect());
+        ed.oxymorph_refresh();
+        let before = ed.scene_data();
+        let path = std::env::temp_dir().join(format!("oxybrush-test-morph-{}.glb", std::process::id()));
+        ed.oxymorph_export(path.clone());
+        wait_for_job(&mut ed);
+        assert!(ed.status.starts_with("Exported animated OxyMorph mix"), "{}", ed.status);
+        let blend = oxy_io::import(&path).unwrap();
+        assert_eq!(blend.triangle_count(), ed.scene.get(a).unwrap().mesh.triangle_count());
+        assert_eq!(ed.scene_data().pieces, before.pieces);
+        assert_eq!(ed.scene_data().oxymorph, before.oxymorph);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

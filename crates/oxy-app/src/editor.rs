@@ -1161,6 +1161,8 @@ pub struct ImportRead {
 
 /// What a background job produces for its target piece.
 pub enum JobResult {
+    MorphBind(crate::oxymorph::BindResult),
+    MorphExported(PathBuf),
     /// Surface instances made real (RFC 0022): the new piece's name, its
     /// mesh and how many copies it holds.
     MadeReal(String, Mesh, usize),
@@ -3149,12 +3151,11 @@ impl Editor {
             self.start_select_curve(CurveSelectionTarget::Selection(action), p);
             return;
         }
-        // A circle or ellipse is usually centred on what you want, so with
-        // those shapes the mask key draws one wherever it starts (with a
-        // rectangle or lasso, the mask key on the model paints the mask).
+        // These shapes can start on the surface. Rectangle retains the
+        // freehand mask brush on the model and draws a box from empty space.
         if m.ctrl
             && !m.shift
-            && matches!(self.selection_shape, SelectShape::Circle | SelectShape::Ellipse)
+            && matches!(self.selection_shape, SelectShape::Lasso | SelectShape::Circle | SelectShape::Ellipse)
             && self.keymap.mask_empty != keymap::MaskEmpty::Clear
         {
             let action = if m.alt { SelectAction::Unmask } else { SelectAction::Mask };
@@ -3209,11 +3210,12 @@ impl Editor {
             return;
         }
 
-        // Invert-key click on another piece makes it active.
+        // An invert-key click selects the foreground piece on this ray, even
+        // when the ray also hits the active piece farther back.
         if m.alt
-            && let Some((i, _)) = self.pick_piece(o, d)
+            && let Some((i, hit)) = self.pick_piece(o, d)
             && i != active
-            && active_hit.is_none()
+            && active_hit.is_none_or(|active_hit| hit.t < active_hit.t)
         {
             self.scene.set_active(i);
             self.status = format!("Active piece: {}", self.scene.active().name);
@@ -6878,6 +6880,9 @@ impl Editor {
 
     /// A readable name for a material key.
     pub fn material_name(&self, key: &str) -> String {
+        if key.starts_with(crate::oxymorph::MATCAP_MIX) {
+            return "OxyMorph matcap mix".into();
+        }
         if let Some(glass) = oxy_render::GlassMaterial::from_key(key) {
             return glass.label().to_owned();
         }
@@ -9744,6 +9749,8 @@ impl Editor {
     fn apply_job_result(&mut self, doc_idx: usize, job: Job, result: Result<JobResult, String>, secs: f32) -> String {
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::MorphBind(binding)) => self.install_morph_binding(doc_idx, binding),
+            Ok(JobResult::MorphExported(path)) => format!("Exported animated OxyMorph mix to {}", path.display()),
             Ok(JobResult::ViewportImage(image)) => {
                 if is_active && crate::viewport_image::matches(self, &image) {
                     self.viewport_image = Some(*image);
@@ -11874,12 +11881,13 @@ mod tests {
         let morph = saved.oxymorph.as_ref().unwrap();
         let (a_src, b_src) = (&saved.pieces[morph.a as usize].mesh, &saved.pieces[morph.b as usize].mesh);
         let expected: Vec<_> = morph
-            .vertices
+            .weights
             .iter()
             .zip(&a_src.positions)
-            .map(|(&(b, pins), &a)| pins.position(a, b_src.positions[b as usize], morph.mix))
+            .enumerate()
+            .map(|(v, (&pins, &a))| pins.position(a, morph.binding.sample(v, &b_src.positions), morph.mix))
             .collect();
-        let pinned = morph.vertices.iter().position(|&(_, weight)| weight.pins()[1] == 1.0).unwrap();
+        let pinned = morph.weights.iter().position(|weight| weight.pins()[1] == 1.0).unwrap();
         let mut reopened = editor();
         reopened.canvas_full = e.canvas_full;
         assert!(reopened.open_project_now(&path), "{}", reopened.status);
@@ -11890,7 +11898,8 @@ mod tests {
         assert!(!reopened.is_modified(), "opening a mix is not an edit");
         let a_order = reopened.scene.get(a).unwrap().mesh.source_vertices().to_vec();
         let a_index = a_order.iter().position(|&v| v as usize == pinned).unwrap();
-        let b_saved = morph.vertices[pinned].0;
+        let oxy_doc::MorphBinding::Exact(indices) = &morph.binding else { panic!("fork should keep an exact match") };
+        let b_saved = indices[pinned];
         let b_mesh = &mut reopened.scene.get_mut(b).unwrap().mesh;
         let b_index = b_mesh.source_vertices().iter().position(|&v| v == b_saved).unwrap();
         for (&rendered, &v) in reopened.oxymorph_preview_mesh_mut().unwrap().positions.iter().zip(&a_order) {
@@ -11905,7 +11914,8 @@ mod tests {
 
         let mut bad = saved;
         let bad_morph = bad.oxymorph.as_mut().unwrap();
-        bad_morph.vertices[1].0 = bad_morph.vertices[0].0;
+        let oxy_doc::MorphBinding::Exact(indices) = &mut bad_morph.binding else { panic!("expected an exact match") };
+        indices[1] = indices[0];
         format::save(&bad, &path).unwrap();
         assert!(reopened.open_project_now(&path), "{}", reopened.status);
         assert!(reopened.oxymorph.is_none());
@@ -12090,6 +12100,29 @@ mod tests {
         assert_eq!(ed.retopo_surface_at(pixel), Some(retopo_hit));
         ed.scene.active_mut().visible = false;
         assert!(ed.pick_piece(origin, direction).is_none());
+    }
+
+    #[test]
+    fn alt_click_picks_the_front_piece_when_both_pieces_hit() {
+        let mut e = editor();
+        center(&mut e);
+        let (origin, direction) = e.camera.ray(e.canvas_local(e.pointer.unwrap()), e.canvas_size());
+        let original = e.scene.active().id;
+        let mesh = primitives::icosphere(2, 0.4);
+        let hit = e.scene.active().mesh.raycast(origin, direction).unwrap();
+        let offset = hit.point - direction * 0.2;
+        let mut front = Piece::new("Front", mesh);
+        front.mesh.replace_positions(front.mesh.positions.iter().map(|&point| point + offset).collect());
+        let front_id = front.id;
+        e.add_piece(front, "Add foreground piece");
+        let back = e.scene.index_of(original).unwrap();
+        e.scene.set_active(back);
+        e.modifiers.alt = true;
+        let revision = e.history.revision();
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        assert_eq!(e.scene.active().id, front_id);
+        assert_eq!(e.history.revision(), revision, "selection creates no brush edit");
     }
 
     #[test]
@@ -15879,6 +15912,27 @@ mod tests {
         assert_eq!(masked(&e), 0, "Ctrl+Alt box unmasks");
         e.undo();
         assert_eq!(masked(&e), n);
+    }
+
+    #[test]
+    fn lasso_mask_starts_on_the_surface() {
+        let mut e = editor();
+        e.symmetry = Symmetry::default();
+        e.selection_shape = SelectShape::Lasso;
+        e.modifiers.ctrl = true;
+        let start = Vec2::new(390.0, 260.0);
+        assert!(e.surface_hit_at(start).is_some());
+        e.pointer = Some(start);
+        e.pointer_down(PointerButton::Primary);
+        assert!(matches!(e.drag, Drag::Select { action: SelectAction::Mask, shape: SelectShape::Lasso, .. }));
+        for p in [Vec2::new(470.0, 270.0), Vec2::new(435.0, 360.0), start] {
+            e.pointer_moved(p);
+        }
+        e.pointer_up();
+        let n = masked(&e);
+        assert!(n > 0 && n < e.scene.active().mesh.vertex_count());
+        e.undo();
+        assert_eq!(masked(&e), 0);
     }
 
     #[test]
