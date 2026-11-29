@@ -823,6 +823,7 @@ pub enum SelectAction {
 pub enum Drag {
     None,
     OxyMorphPaint,
+    ClothPull,
     FurComb(Box<crate::fur::CombStroke>),
     /// A Paint Groups stroke: painting face group `group` on `piece`, whose
     /// groups were `before` when it started (for undo or Escape). `last`
@@ -1443,6 +1444,8 @@ pub struct Editor {
     /// The Deform window (RFC 0016), its settings, the deformer being
     /// dragged and the last one applied (for Repeat).
     pub show_deform: bool,
+    pub(crate) cloth: Option<crate::cloth_ui::Session>,
+    pub(crate) cloth_brush: bool,
     pub deform: crate::deform_ui::DeformSettings,
     /// The Color Filter window: whole-piece vertex color adjustments.
     pub show_color_filter: bool,
@@ -1853,6 +1856,8 @@ impl Default for Editor {
             show_about: false,
             show_theme: false,
             show_deform: false,
+            cloth: None,
+            cloth_brush: false,
             deform: Default::default(),
             show_color_filter: false,
             color_filter_use_mask: true,
@@ -2229,6 +2234,7 @@ impl Editor {
                 | Drag::ShapeCut { .. }
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
+                | Drag::ClothPull
                 | Drag::FurComb(_)
         )
     }
@@ -2244,6 +2250,7 @@ impl Editor {
                 | Drag::ShapeCut { .. }
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
+                | Drag::ClothPull
                 | Drag::FurComb(_)
                 | Drag::Gizmo(_)
                 | Drag::Deferred { .. }
@@ -3022,6 +3029,19 @@ impl Editor {
                 self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
             };
             return;
+        }
+        let cloth_modifiers = self.active_modifiers();
+        if self.cloth_brush
+            && !cloth_modifiers.ctrl
+            && !cloth_modifiers.shift
+            && !cloth_modifiers.alt
+            && self.keymap.nav_action(NavButton::Left, cloth_modifiers).is_none()
+            && self.cloth_brush_down(p)
+        {
+            return;
+        }
+        if self.cloth.is_some() {
+            self.cloth_cancel();
         }
         // A curve selection being clicked out takes every click.
         if self.select_curve_click(p) {
@@ -4285,6 +4305,10 @@ impl Editor {
                 self.move_fur_comb(pos);
                 true
             }
+            Drag::ClothPull => {
+                self.cloth_brush_move(pos);
+                true
+            }
             Drag::OxyMorphPaint => {
                 self.oxymorph_paint_move(pos);
                 true
@@ -4710,6 +4734,10 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if matches!(self.drag, Drag::ClothPull) {
+            self.cloth_brush_end(background);
+            return;
+        }
         if matches!(self.drag, Drag::FurComb(_)) {
             self.finish_fur_comb(false);
             return;
@@ -4913,6 +4941,11 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
+        if self.cloth.is_some() || (self.cloth_brush && matches!(self.drag, Drag::None)) {
+            self.cloth_cancel();
+            self.cloth_brush = false;
+            return;
+        }
         if matches!(self.drag, Drag::FurComb(_)) {
             self.finish_fur_comb(true);
             return;
@@ -6018,6 +6051,8 @@ impl Editor {
             return;
         }
         let comparison = self.oxymorph_comparison().is_some();
+        self.cloth_cancel();
+        self.cloth_brush = false;
         self.pointer_up();
         self.release_pointer();
         self.quick_menu = None;
@@ -8225,6 +8260,9 @@ impl Editor {
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
     /// or a curve stroke), if any.
     pub fn preview_mesh_mut(&mut self) -> Option<&mut Mesh> {
+        if self.cloth_piece().is_some() {
+            return self.cloth_preview();
+        }
         if self.oxymorph_comparison().is_none() && self.oxymorph_preview_pair().is_some() {
             return self.oxymorph_preview_mesh_mut();
         }
@@ -8285,6 +8323,9 @@ impl Editor {
 
     /// The piece replaced by a preview that keeps the piece's material.
     pub fn preview_in_place(&self) -> Option<u64> {
+        if let Some(piece) = self.cloth_piece() {
+            return Some(piece);
+        }
         if self.oxymorph_comparison().is_none()
             && let Some([source, _]) = self.oxymorph_preview_pair()
         {

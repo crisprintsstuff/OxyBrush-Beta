@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Cloth sculpting (Beta).** Draping respects pinned masks and hidden boundaries. Choose a separate collider for the Cloth Filter, or pull local folds with the Cloth Brush. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
+
 ## [5.0.0-beta.3] - 2026-11-29
 
 ### Added

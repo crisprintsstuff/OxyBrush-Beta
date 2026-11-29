@@ -1069,6 +1069,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
+    crate::cloth_ui::window(ui.ctx(), ed);
     crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed);
     crate::oxymorph::window(ui.ctx(), ed, &mut action);
     crate::scale_cover_ui::scale_cover_window(ui.ctx(), ed);

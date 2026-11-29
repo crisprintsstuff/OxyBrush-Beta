@@ -11,6 +11,7 @@ mod adjacency;
 pub use adjacency::Neighbors;
 pub mod armature;
 pub mod catmull_clark;
+pub mod cloth;
 pub mod color_filter;
 pub mod contour;
 pub mod deform;
