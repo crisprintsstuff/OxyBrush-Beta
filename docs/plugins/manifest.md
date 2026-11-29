@@ -86,13 +86,20 @@ topology", …) so people know what they're installing.
 |---|---|---|
 | `id` | required | A stable identifier |
 | `label` | optional | The button text; defaults to `id` |
-| `preview` | optional, API 3 | `true`: clicking it shows the result live in place of the active piece, re-run as settings change, and applied with **Accept** |
+| `preview` | optional | `true` (API 3) shows edits in place on the active piece. `"new_pieces"` (Beta) shows the new pieces as a draft, including in empty projects. Both update when settings change. |
+| `preview_label` | optional | Button text for a preview. For `"new_pieces"`, keep a direct creation label in `label` for older hosts. |
 
 `run(command)` is called with the command's index in this list, starting
 at 0.
 
-A preview shows only the command's edits to the **active piece**. New
-pieces, and edits to other pieces, are applied on Accept.
+An in-place preview shows only edits to the active piece. **Accept** applies
+those edits and any other results returned by the command.
+
+A new-pieces preview requires `add_pieces`. The viewport shows the latest
+completed draft as the worker takes updated parameters from the controls.
+**Apply** inserts the displayed pieces as one undo step when the current
+settings are ready. **Cancel** drops the draft. This mode consumes the
+`add_piece` results only. Older hosts can run the command directly.
 
 ## Params
 

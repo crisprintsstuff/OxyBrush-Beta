@@ -6,8 +6,8 @@ use crate::settings::UiLayout;
 use crate::workspace::Panel;
 use egui::{Color32, RichText, Stroke, Ui};
 use glam::Vec3;
-use oxy_mesh::{Mesh, MeshData};
-use oxy_plugin::{Line, NewMesh, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot};
+use oxy_mesh::{Aabb, Mesh, MeshData};
+use oxy_plugin::{Line, Manifest, NewMesh, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,29 +27,53 @@ pub struct WasmPlugin {
     pub running: Option<Arc<Progress>>,
     /// The live preview shown while its panel is open (API 3).
     pub preview: Option<Preview>,
+    /// Editable controls while an additive preview owns the guest on a worker.
+    pending_controls: Option<DraftControls>,
 }
 
-/// A command shown before it's applied: the result of running it with the
-/// panel's current settings, drawn in place of the active piece.
+type PluginValues = (Vec<f32>, Vec<Vec3>);
+type DraftPieces = Vec<(String, Mesh)>;
+
+struct DraftControls {
+    manifest: Manifest,
+    values: PluginValues,
+}
+
+/// A command shown before it's applied, either in place or as new pieces.
 pub struct Preview {
-    /// Tab session id this preview belongs to.
     pub doc_id: u64,
     pub command: usize,
-    /// The piece previewed (the active piece when it started) and the
-    /// history revision then; if either changes, the preview is dropped.
-    pub piece: u64,
+    /// None for an additive preview, which also works in an empty project.
+    pub piece: Option<u64>,
     pub revision: u64,
-    /// The settings the shown result was made with.
-    params: (Vec<f32>, Vec<Vec3>),
-    /// The last finished run: piece ids by snapshot index and its result.
-    result: Option<(Vec<u64>, RunResult)>,
-    /// The active piece with that result applied, as drawn.
+    /// The last settings sent to the worker.
+    params: Option<PluginValues>,
+    result: Option<PreviewResult>,
     pub mesh: Option<Mesh>,
+}
+
+enum PreviewResult {
+    InPlace(Vec<u64>, Box<RunResult>),
+    Draft(DraftPieces, Aabb),
+}
+
+impl Preview {
+    fn matches_scene(&self, revision: u64, active: Option<u64>) -> bool {
+        self.revision == revision && self.piece.is_none_or(|piece| Some(piece) == active)
+    }
+
+    fn matches_values(&self, plugin: &Plugin) -> bool {
+        self.params.as_ref().is_some_and(|(params, colors)| *params == plugin.params && *colors == plugin.param_colors)
+    }
+}
+
+pub(crate) struct PreviewRun {
+    params: PluginValues,
+    draft: Option<DraftPieces>,
 }
 
 /// What a finished plugin job hands back.
 pub struct PluginJob {
-    /// Tab session id this job was launched from.
     pub doc_id: u64,
     pub slot: usize,
     pub plugin: Box<Plugin>,
@@ -57,8 +81,7 @@ pub struct PluginJob {
     /// Piece ids by snapshot index, to find the pieces again.
     pub pieces: Vec<u64>,
     pub result: Result<RunResult, String>,
-    /// A preview run, with the settings it ran with.
-    pub preview: Option<(Vec<f32>, Vec<Vec3>)>,
+    pub(crate) preview: Option<PreviewRun>,
 }
 
 /// One piece's edits from a command, gathered so they can be applied (or
@@ -235,6 +258,7 @@ impl Editor {
                         lines: Vec::new(),
                         running: None,
                         preview: None,
+                        pending_controls: None,
                     })
                 }
                 Err(e) => {
@@ -269,61 +293,72 @@ impl Editor {
         }
     }
 
-    /// Show command `command` of plugin `slot` as a live preview on the
-    /// active piece, with its panel open for Accept and Cancel.
+    /// Start a preview in the current project and open its controls.
     pub fn start_plugin_preview(&mut self, slot: usize, command: usize) {
-        let Some(piece) = self.scene.try_active().map(|p| p.id) else {
-            self.status = Self::NEED_PIECE.into();
-            return;
-        };
         let doc_id = self.documents[self.active_document].id;
         let revision = self.history.revision();
         let docked = self.workspace_plugin_slot() == Some(slot);
+        let active = self.scene.try_active().map(|p| p.id);
+        let Some(cmd) = self
+            .wasm_plugins
+            .get(slot)
+            .and_then(|p| p.plugin.as_ref())
+            .and_then(|pl| pl.manifest.commands.get(command))
+        else {
+            return;
+        };
+        let additive = cmd.preview_new_pieces;
+        if additive
+            && self.wasm_plugins.iter().enumerate().any(|(i, p)| {
+                i != slot && p.preview.as_ref().is_some_and(|pv| pv.doc_id == doc_id && pv.piece.is_none())
+            })
+        {
+            self.status = "Apply or cancel the current draft first".into();
+            return;
+        }
         let Some(p) = self.wasm_plugins.get_mut(slot) else { return };
+        let piece = if additive {
+            if let Some(preview) = &p.preview {
+                if preview.doc_id != doc_id {
+                    self.status = "Switch back to the project with this draft".into();
+                }
+                return;
+            }
+            None
+        } else {
+            let Some(piece) = active else {
+                self.status = Self::NEED_PIECE.into();
+                return;
+            };
+            Some(piece)
+        };
         p.show_panel |= !docked;
-        p.preview = Some(Preview {
-            doc_id,
-            command,
-            piece,
-            revision,
-            params: (Vec::new(), Vec::new()),
-            result: None,
-            mesh: None,
-        });
+        p.preview = Some(Preview { doc_id, command, piece, revision, params: None, result: None, mesh: None });
         self.update_plugin_previews();
     }
 
-    /// Keep live previews current: drop those whose piece changed or whose
-    /// panel closed, and run again those whose settings changed. Called each
-    /// frame; runs only when nothing else is running.
+    /// Keep previews in sync with the scene and queue the latest slider values.
     pub fn update_plugin_previews(&mut self) {
         let doc_id = self.documents[self.active_document].id;
-        let Some(active) = self.scene.try_active().map(|p| p.id) else {
-            for p in &mut self.wasm_plugins {
-                if p.preview.as_ref().is_some_and(|pv| pv.doc_id == doc_id) {
-                    p.preview = None;
-                }
-            }
-            return;
-        };
+        let active = self.scene.try_active().map(|p| p.id);
         let revision = self.history.revision();
         let docked = self.workspace_plugin_slot();
         let mut rerun = None;
         for (i, p) in self.wasm_plugins.iter_mut().enumerate() {
             let Some(pv) = &p.preview else { continue };
-            if !p.show_panel && docked != Some(i) {
+            if (!p.show_panel && docked != Some(i)) || !self.documents.iter().any(|doc| doc.id == pv.doc_id) {
                 p.preview = None;
                 continue;
             }
             if pv.doc_id != doc_id {
                 continue;
             }
-            if pv.revision != revision || pv.piece != active {
+            if !pv.matches_scene(revision, active) {
                 p.preview = None;
                 continue;
             }
             if let Some(pl) = &p.plugin
-                && (pv.params.0 != pl.params || pv.params.1 != pl.param_colors)
+                && !pv.matches_values(pl)
                 && rerun.is_none()
             {
                 rerun = Some((i, pv.command));
@@ -336,45 +371,102 @@ impl Editor {
         }
     }
 
-    /// Apply the shown preview of plugin `slot` exactly (it isn't run again).
+    /// Commit the displayed result only when it matches the current controls.
     pub fn accept_plugin_preview(&mut self, slot: usize) {
+        if self.documents.iter().any(|doc| doc.job.is_some()) {
+            return;
+        }
         let active_doc = self.documents[self.active_document].id;
+        let revision = self.history.revision();
+        let active = self.scene.try_active().map(|p| p.id);
         let Some(p) = self.wasm_plugins.get_mut(slot) else { return };
-        if p.preview.as_ref().is_some_and(|pv| pv.doc_id != active_doc) {
+        let Some(pv) = &p.preview else { return };
+        if pv.doc_id != active_doc {
             self.status = "Switch back to the tab where this preview started to accept it".into();
             return;
         }
-        let Some(pv) = p.preview.take() else { return };
-        let Some((pieces, result)) = pv.result else { return };
-        let label = format!(
-            "Plugin: {} — {}",
-            p.name,
-            p.plugin.as_ref().and_then(|pl| pl.manifest.commands.get(pv.command)).map_or("?", |c| c.label.as_str())
-        );
-        if pv.revision != self.history.revision() {
-            self.status = format!("{label}: the piece changed; preview again");
+        if !pv.matches_scene(revision, active) {
+            p.preview = None;
+            self.status = "The project changed; start a new preview".into();
             return;
         }
-        self.apply_plugin_result(&label, &pieces, result, None);
+        let Some(pl) = &p.plugin else { return };
+        if !pv.matches_values(pl) || pv.result.is_none() {
+            return;
+        }
+        let label =
+            format!("Plugin: {} — {}", p.name, pl.manifest.commands.get(pv.command).map_or("?", |c| c.label.as_str()));
+        match p.preview.take().and_then(|preview| preview.result) {
+            Some(PreviewResult::InPlace(pieces, result)) => self.apply_plugin_result(&label, &pieces, *result, None),
+            Some(PreviewResult::Draft(meshes, _)) => {
+                let count = self.add_plugin_pieces(&label, meshes);
+                self.status = format!("{}: added {count} piece(s)", label.trim_start_matches("Plugin: "));
+            }
+            None => {}
+        }
     }
 
     pub fn cancel_plugin_preview(&mut self, slot: usize) {
         if let Some(p) = self.wasm_plugins.get_mut(slot)
-            && p.preview.take().is_some()
+            && let Some(preview) = p.preview.take()
         {
+            if preview.piece.is_none()
+                && let Some(running) = &p.running
+            {
+                running.cancel();
+            }
             self.status = format!("{}: preview cancelled", p.name);
         }
     }
 
-    /// The preview mesh to draw and the piece it stands in for, if a
-    /// plugin preview is showing for the active tab.
+    /// The in-place preview mesh for the active project.
     pub fn plugin_preview_mut(&mut self) -> Option<(u64, &mut Mesh)> {
         let doc_id = self.documents[self.active_document].id;
         self.wasm_plugins.iter_mut().find_map(|p| {
             let pv = p.preview.as_mut().filter(|pv| pv.doc_id == doc_id)?;
-            let piece = pv.piece;
-            pv.mesh.as_mut().map(|m| (piece, m))
+            Some((pv.piece?, pv.mesh.as_mut()?))
         })
+    }
+
+    pub(crate) fn plugin_draft(&self) -> &[(String, Mesh)] {
+        let doc_id = self.documents[self.active_document].id;
+        self.wasm_plugins
+            .iter()
+            .find_map(|p| {
+                let preview = p.preview.as_ref().filter(|pv| pv.doc_id == doc_id)?;
+                match &preview.result {
+                    Some(PreviewResult::Draft(meshes, _)) => Some(meshes.as_slice()),
+                    _ => None,
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn plugin_draft_mut(&mut self) -> &mut [(String, Mesh)] {
+        let doc_id = self.documents[self.active_document].id;
+        self.wasm_plugins
+            .iter_mut()
+            .find_map(|p| {
+                let preview = p.preview.as_mut().filter(|pv| pv.doc_id == doc_id)?;
+                match &mut preview.result {
+                    Some(PreviewResult::Draft(meshes, _)) => Some(meshes.as_mut_slice()),
+                    _ => None,
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn plugin_draft_bounds(&self) -> Aabb {
+        self.wasm_plugins
+            .iter()
+            .find_map(|p| {
+                let preview = p.preview.as_ref().filter(|pv| pv.doc_id == self.id)?;
+                match &preview.result {
+                    Some(PreviewResult::Draft(_, bounds)) => Some(*bounds),
+                    _ => None,
+                }
+            })
+            .unwrap_or(Aabb::EMPTY)
     }
 
     /// Ask the running command of plugin `slot` to stop; nothing it did is
@@ -395,14 +487,20 @@ impl Editor {
             return;
         }
         let doc_id = self.documents[self.active_document].id;
-        let Some(mut plugin) = self.wasm_plugins.get_mut(slot).and_then(|p| p.plugin.take()) else { return };
+        let Some(p) = self.wasm_plugins.get_mut(slot) else { return };
+        let Some(mut plugin) = p.plugin.take() else { return };
         let preview_params = preview.then(|| (plugin.params.clone(), plugin.param_colors.clone()));
-        if let Some(pv) = self.wasm_plugins[slot].preview.as_mut()
+        let mut additive = false;
+        if let Some(pv) = p.preview.as_mut()
             && let Some(params) = &preview_params
         {
-            pv.params = params.clone();
+            additive = pv.piece.is_none();
+            pv.params = Some(params.clone());
+            if additive {
+                p.pending_controls = Some(DraftControls { manifest: plugin.manifest.clone(), values: params.clone() });
+            }
         }
-        self.wasm_plugins[slot].running = Some(plugin.progress());
+        p.running = Some(plugin.progress());
         let caps = plugin.manifest.capabilities;
         let label = format!(
             "Plugin: {} — {}",
@@ -450,7 +548,19 @@ impl Editor {
         let job_label = label.clone();
         let shown = if preview { format!("{label} (preview)") } else { label.clone() };
         self.start_job(shown, consumed, move || {
-            let result = plugin.run(command, snap);
+            let mut result = plugin.run(command, snap);
+            let preview = preview_params.map(|params| {
+                let draft = additive.then(|| {
+                    result
+                        .as_mut()
+                        .ok()
+                        .into_iter()
+                        .flat_map(|out| std::mem::take(&mut out.new_pieces))
+                        .map(|p| (p.name, Mesh::new(p.positions, p.triangles)))
+                        .collect()
+                });
+                PreviewRun { params, draft }
+            });
             Ok(JobResult::Plugin(Box::new(PluginJob {
                 doc_id,
                 slot,
@@ -458,7 +568,7 @@ impl Editor {
                 label: job_label,
                 pieces,
                 result,
-                preview: preview_params,
+                preview,
             })))
         });
     }
@@ -467,8 +577,11 @@ impl Editor {
     /// edits, or show them as the plugin's preview. Refuses to apply if
     /// the active tab no longer matches `job.doc_id`.
     pub(crate) fn finish_plugin_job(&mut self, job: PluginJob, secs: f32) {
-        let PluginJob { doc_id, slot, plugin, label, pieces, result, preview } = job;
+        let PluginJob { doc_id, slot, mut plugin, label, pieces, result, preview } = job;
         if let Some(p) = self.wasm_plugins.get_mut(slot) {
+            if let Some(controls) = p.pending_controls.take() {
+                (plugin.params, plugin.param_colors) = controls.values;
+            }
             p.plugin = Some(plugin);
             p.running = None;
         }
@@ -483,6 +596,11 @@ impl Editor {
         }
         let result = match result {
             Ok(r) if r.cancelled => {
+                if preview.is_some()
+                    && let Some(p) = self.wasm_plugins.get_mut(slot)
+                {
+                    p.preview = None;
+                }
                 self.status = format!("{label}: stopped; nothing was changed");
                 return;
             }
@@ -495,8 +613,8 @@ impl Editor {
                 return;
             }
         };
-        if let Some(params) = preview {
-            self.show_plugin_preview(slot, &label, pieces, result, params);
+        if let Some(preview) = preview {
+            self.show_plugin_preview(slot, &label, pieces, result, preview);
             return;
         }
         self.apply_plugin_result(&label, &pieces, result, Some(secs));
@@ -509,21 +627,38 @@ impl Editor {
         label: &str,
         pieces: Vec<u64>,
         mut result: RunResult,
-        params: (Vec<f32>, Vec<Vec3>),
+        preview: PreviewRun,
     ) {
         let doc_id = self.documents[self.active_document].id;
         let revision = self.history.revision();
+        let active = self.scene.try_active().map(|p| p.id);
         let Some(p) = self.wasm_plugins.get_mut(slot) else { return };
         let Some(pv) = p.preview.as_mut() else { return };
-        if pv.doc_id != doc_id || pv.revision != revision || pv.params != params {
-            // Overtaken: a newer run follows (update_plugin_previews).
+        if pv.doc_id != doc_id || !pv.matches_scene(revision, active) || pv.params.as_ref() != Some(&preview.params) {
             return;
         }
-        let Some(i) = self.documents[self.active_document].scene.index_of(pv.piece) else {
+        if let Some(meshes) = preview.draft {
+            if meshes.is_empty() {
+                self.status = format!("{label}: no pieces to preview");
+                p.preview = None;
+                return;
+            }
+            let first = pv.result.is_none();
+            let bounds = meshes.iter().fold(Aabb::EMPTY, |bounds, (_, mesh)| bounds.union(&mesh.bounds()));
+            pv.result = Some(PreviewResult::Draft(meshes, bounds));
+            if first && !bounds.is_empty() {
+                self.orbit_pivot = None;
+                self.camera.frame(bounds);
+            }
+            self.status = "Draft in viewport. Apply adds it to Pieces.".into();
+            return;
+        }
+        let Some(piece) = pv.piece else { return };
+        let Some(i) = self.documents[self.active_document].scene.index_of(piece) else {
             p.preview = None;
             return;
         };
-        let index = pieces.iter().position(|&id| id == pv.piece);
+        let index = pieces.iter().position(|&id| id == piece);
         // Only the active piece's edits are drawn; the rest apply on Accept.
         let edits: Vec<(usize, PieceEdits)> = gather(&mut result.clone());
         let mine = edits.iter().find(|(k, _)| Some(*k) == index).map(|(_, e)| e);
@@ -542,7 +677,7 @@ impl Editor {
             self.status = format!("{} (preview): {said}", label.trim_start_matches("Plugin: "));
         }
         result.log.clear();
-        pv.result = Some((pieces, result));
+        pv.result = Some(PreviewResult::InPlace(pieces, Box::new(result)));
     }
 
     /// Record a command's edits, each piece as one undo step, and its new
@@ -620,23 +755,12 @@ impl Editor {
             }
             applied += 1;
         }
-        // New pieces: one undo step for all of them.
-        let added = result.new_pieces.len();
-        if added > 0 {
-            let mut steps = Vec::with_capacity(added);
-            for np in result.new_pieces {
-                let mesh = oxy_mesh::Mesh::new(np.positions, np.triangles);
-                let name = self.scene.unique_name(&np.name);
-                let index = self.scene.pieces.len();
-                self.scene.pieces.push(oxy_doc::Piece::new(name, mesh));
-                steps.push(oxy_history::Step::Inserted { index });
-            }
-            let doc = &mut self.documents[self.active_document];
-            let active = doc.scene.pieces.len() - 1;
-            doc.scene.set_active(active);
-            self.history.record_compound(format!("{label} (new pieces)"), steps);
-            applied += added;
-        }
+        applied += self.add_plugin_pieces(
+            label,
+            std::mem::take(&mut result.new_pieces)
+                .into_iter()
+                .map(|piece| (piece.name, Mesh::new(piece.positions, piece.triangles))),
+        );
         // Strokes window actions, in order, each its own undo step labelled
         // with the plugin.
         let mut stroke_errors = Vec::new();
@@ -674,6 +798,23 @@ impl Editor {
         }
     }
 
+    fn add_plugin_pieces(&mut self, label: &str, pieces: impl IntoIterator<Item = (String, Mesh)>) -> usize {
+        let mut steps = Vec::new();
+        for (name, mesh) in pieces {
+            let name = self.scene.unique_name(&name);
+            let index = self.scene.pieces.len();
+            self.scene.pieces.push(oxy_doc::Piece::new(name, mesh));
+            steps.push(oxy_history::Step::Inserted { index });
+        }
+        let count = steps.len();
+        if count > 0 {
+            let doc = &mut self.documents[self.active_document];
+            doc.scene.set_active(doc.scene.pieces.len() - 1);
+            self.history.record_compound(format!("{label} (new pieces)"), steps);
+        }
+        count
+    }
+
     /// Set a freshly loaded plugin's params from the remembered settings
     /// (values that no longer fit a param are ignored).
     fn restore_plugin_params(&self, key: &str, plugin: &mut Plugin) {
@@ -697,17 +838,23 @@ impl Editor {
     /// Remember the params of plugin `slot` (saved with the settings).
     pub fn remember_plugin_params(&mut self, slot: usize) {
         let Some(p) = self.wasm_plugins.get(slot) else { return };
-        let Some(pl) = &p.plugin else { return };
-        for (k, param) in pl.manifest.params.iter().enumerate() {
+        let (manifest, params, colors) = if let Some(pl) = &p.plugin {
+            (&pl.manifest, &pl.params, &pl.param_colors)
+        } else if let Some(controls) = &p.pending_controls {
+            (&controls.manifest, &controls.values.0, &controls.values.1)
+        } else {
+            return;
+        };
+        for (k, param) in manifest.params.iter().enumerate() {
             let key = param_key(&p.key, &param.id);
             match param.kind {
                 ParamKind::Label(_) => continue,
                 ParamKind::Color(_) => {
-                    let c = pl.param_colors[k];
+                    let c = colors[k];
                     self.plugin_params.insert(key, vec![c.x, c.y, c.z]);
                 }
                 _ => {
-                    self.plugin_params.insert(key, vec![pl.params[k]]);
+                    self.plugin_params.insert(key, vec![params[k]]);
                 }
             }
         }
@@ -927,7 +1074,7 @@ pub fn plugins_menu(ui: &mut Ui, ed: &mut Editor) {
                 }
                 Some(pl) => {
                     for (k, c) in pl.manifest.commands.iter().enumerate() {
-                        if ui.add_enabled(!busy, egui::Button::new(&c.label)).clicked() {
+                        if ui.add_enabled(!busy, egui::Button::new(c.button_label())).clicked() {
                             run = Some((i, k));
                             ui.close();
                         }
@@ -1123,14 +1270,22 @@ fn panel_contents(
     action: &mut Option<PanelAction>,
 ) -> bool {
     let other_tab_preview = p.preview.as_ref().is_some_and(|pv| pv.doc_id != active_doc);
-    let previewing =
-        p.preview.as_ref().filter(|pv| pv.doc_id == active_doc).map(|pv| (pv.command, pv.result.is_some()));
+    let current = p.preview.as_ref().filter(|pv| pv.doc_id == active_doc);
+    let drafting = current.is_some_and(|pv| pv.piece.is_none());
+    let previewing = current.map(|pv| {
+        let ready = pv.result.is_some() && p.plugin.as_ref().is_some_and(|pl| pv.matches_values(pl));
+        (pv.command, ready)
+    });
     let running = p.running.clone();
     if !p.description.is_empty() {
         ui.label(RichText::new(&p.description).weak().small());
         ui.add_space(4.0);
     }
-    let Some(plugin) = p.plugin.as_mut() else {
+    let mut controls = if let Some(plugin) = p.plugin.as_mut() {
+        PanelControls { manifest: &plugin.manifest, params: &mut plugin.params, colors: &mut plugin.param_colors }
+    } else if drafting && let Some(pending) = p.pending_controls.as_mut() {
+        PanelControls { manifest: &pending.manifest, params: &mut pending.values.0, colors: &mut pending.values.1 }
+    } else {
         // Running: its progress, if it reports any, and Stop.
         ui.horizontal(|ui| {
             ui.spinner();
@@ -1145,25 +1300,32 @@ fn panel_contents(
         }
         return false;
     };
-    let before = (plugin.params.clone(), plugin.param_colors.clone());
-    let paged = docked && !plugin.manifest.workspace_pages.is_empty();
+    let before = (controls.params.to_vec(), controls.colors.to_vec());
+    let paged = docked && !controls.manifest.workspace_pages.is_empty();
+    if drafting {
+        draft_actions(ui, i, !busy && previewing.is_some_and(|(_, ready)| ready), action);
+    } else if paged {
+        command_buttons(ui, controls.manifest, i, busy || other_tab_preview, previewing, true, action);
+    }
     if paged {
-        command_buttons(ui, plugin, i, busy, previewing, true, action);
-        workspace_pages(ui, plugin, &p.key, i);
+        workspace_pages(ui, &mut controls, &p.key, i);
     } else {
-        if !plugin.manifest.params.is_empty() {
-            param_grid(ui, plugin, i, 0..plugin.manifest.params.len(), false);
+        if !controls.manifest.params.is_empty() {
+            let range = 0..controls.manifest.params.len();
+            param_grid(ui, &mut controls, i, range.clone(), false);
             if ui.small_button("Reset").on_hover_text("Put the settings back to the plugin's defaults").clicked() {
-                plugin.reset_params();
+                controls.reset(range);
             }
             ui.add_space(4.0);
         }
-        command_buttons(ui, plugin, i, busy, previewing, false, action);
+        if !drafting {
+            command_buttons(ui, controls.manifest, i, busy || other_tab_preview, previewing, false, action);
+        }
     }
     if other_tab_preview {
         ui.add_space(4.0);
         ui.label(RichText::new("Preview open on another tab").weak().small());
-    } else if let Some((_, ready)) = previewing {
+    } else if !drafting && let Some((_, ready)) = previewing {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let accept = ui.add_enabled(ready && !busy, egui::Button::new("Accept"));
@@ -1178,12 +1340,46 @@ fn panel_contents(
             }
         });
     }
-    plugin.params != before.0 || plugin.param_colors != before.1
+    controls.params != before.0 || controls.colors != before.1
+}
+
+struct PanelControls<'a> {
+    manifest: &'a Manifest,
+    params: &'a mut [f32],
+    colors: &'a mut [Vec3],
+}
+
+impl PanelControls<'_> {
+    fn reset(&mut self, range: std::ops::Range<usize>) {
+        for k in range {
+            let param = &self.manifest.params[k];
+            self.params[k] = param.default;
+            self.colors[k] = param.default_color();
+        }
+    }
+}
+
+fn draft_actions(ui: &mut Ui, slot: usize, ready: bool, action: &mut Option<PanelAction>) {
+    ui.horizontal_wrapped(|ui| {
+        let mut apply = egui::Button::new(RichText::new("Apply").strong()).min_size(egui::vec2(80.0, 28.0));
+        if ready {
+            apply = apply.fill(ui.visuals().selection.bg_fill);
+        }
+        if ui.add_enabled(ready, apply).on_hover_text("Add the draft to Pieces in one undo step").clicked() {
+            *action = Some(PanelAction::Accept(slot));
+        }
+        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(0.0, 28.0))).clicked() {
+            *action = Some(PanelAction::Cancel(slot));
+        }
+        if !ready {
+            ui.spinner().on_hover_text("Updating the draft…");
+        }
+    });
 }
 
 fn command_buttons(
     ui: &mut Ui,
-    plugin: &Plugin,
+    manifest: &Manifest,
     slot: usize,
     busy: bool,
     previewing: Option<(usize, bool)>,
@@ -1191,18 +1387,25 @@ fn command_buttons(
     action: &mut Option<PanelAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        for (k, c) in plugin.manifest.commands.iter().enumerate() {
+        for (k, c) in manifest.commands.iter().enumerate() {
             let shown = previewing.is_some_and(|(cmd, _)| cmd == k);
-            let tip = if c.preview { "Show the result first; Accept applies it" } else { "Apply to the scene" };
-            let button = if emphasize_first && k == 0 && !c.preview {
-                let width = if plugin.manifest.commands.len() == 1 { ui.available_width().min(330.0) } else { 0.0 };
-                let mut button = egui::Button::new(RichText::new(&c.label).strong()).min_size(egui::vec2(width, 28.0));
+            let tip = if c.preview_new_pieces {
+                "Show a draft in the viewport"
+            } else if c.preview {
+                "Show the result first; Accept applies it"
+            } else {
+                "Apply to the scene"
+            };
+            let button = if emphasize_first && k == 0 && (!c.preview || c.preview_new_pieces) {
+                let width = if manifest.commands.len() == 1 { ui.available_width().min(330.0) } else { 0.0 };
+                let mut button =
+                    egui::Button::new(RichText::new(c.button_label()).strong()).min_size(egui::vec2(width, 28.0));
                 if !busy {
                     button = button.fill(ui.visuals().selection.bg_fill);
                 }
                 button
             } else {
-                egui::Button::selectable(shown, &c.label)
+                egui::Button::selectable(shown, c.button_label())
             };
             if ui.add_enabled(!busy, button).on_hover_text(tip).clicked() {
                 *action = Some(PanelAction::Run(slot, k));
@@ -1211,8 +1414,8 @@ fn command_buttons(
     });
 }
 
-fn workspace_pages(ui: &mut Ui, plugin: &mut Plugin, key: &str, slot: usize) {
-    let pages = &plugin.manifest.workspace_pages;
+fn workspace_pages(ui: &mut Ui, controls: &mut PanelControls<'_>, key: &str, slot: usize) {
+    let pages = &controls.manifest.workspace_pages;
     let id = egui::Id::unique(("plugin_workspace_page", key));
     let mut selected = ui.data_mut(|d| d.get_temp::<usize>(id)).filter(|&index| index < pages.len()).unwrap_or(0);
     ui.add_space(6.0);
@@ -1230,28 +1433,24 @@ fn workspace_pages(ui: &mut Ui, plugin: &mut Plugin, key: &str, slot: usize) {
     });
     ui.add_space(4.0);
     let page = &pages[selected];
-    let end = pages.get(selected + 1).map_or(plugin.manifest.params.len(), |p| p.start);
-    let start = if matches!(&plugin.manifest.params[page.start].kind, ParamKind::Label(text) if text == &page.label) {
+    let end = pages.get(selected + 1).map_or(controls.manifest.params.len(), |p| p.start);
+    let start = if matches!(&controls.manifest.params[page.start].kind, ParamKind::Label(text) if text == &page.label) {
         page.start + 1
     } else {
         page.start
     };
     let range = start..end;
-    param_grid(ui, plugin, slot, range.clone(), true);
+    param_grid(ui, controls, slot, range.clone(), true);
     if ui.small_button("Reset page").on_hover_text("Restore the defaults for this page").clicked() {
-        for k in range {
-            let param = &plugin.manifest.params[k];
-            plugin.params[k] = param.default;
-            plugin.param_colors[k] = param.default_color();
-        }
+        controls.reset(range);
     }
 }
 
-fn param_grid(ui: &mut Ui, plugin: &mut Plugin, slot: usize, range: std::ops::Range<usize>, paged: bool) {
+fn param_grid(ui: &mut Ui, controls: &mut PanelControls<'_>, slot: usize, range: std::ops::Range<usize>, paged: bool) {
     // Each page has its own measured column widths.
     egui::Grid::new(("wasm_params", slot, range.start)).num_columns(2).show(ui, |ui| {
         for k in range {
-            let param = &plugin.manifest.params[k];
+            let param = &controls.manifest.params[k];
             if let ParamKind::Label(text) = &param.kind {
                 ui.label(RichText::new(text).weak().small());
                 ui.end_row();
@@ -1264,7 +1463,7 @@ fn param_grid(ui: &mut Ui, plugin: &mut Plugin, slot: usize, range: std::ops::Ra
                     l.on_hover_text(&param.help);
                 }
             }
-            param_widget(ui, param, &mut plugin.params[k], &mut plugin.param_colors[k], labeled_toggle);
+            param_widget(ui, param, &mut controls.params[k], &mut controls.colors[k], labeled_toggle);
             ui.end_row();
         }
     });

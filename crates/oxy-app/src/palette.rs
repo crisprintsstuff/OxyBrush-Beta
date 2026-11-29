@@ -731,11 +731,11 @@ pub fn entries(ed: &Editor, mode: PaletteMode) -> Vec<Entry> {
                 let Some(plugin) = &p.plugin else { continue };
                 for (k, c) in plugin.manifest.commands.iter().enumerate() {
                     v.push(Entry {
-                        label: format!("Plugin: {} — {}", p.name, c.label),
+                        label: format!("Plugin: {} — {}", p.name, c.button_label()),
                         detail: String::new(),
                         keywords: "plugin wasm",
                         tooltip: if p.description.is_empty() {
-                            format!("Run the {} plugin's {} command.", p.name, c.label)
+                            format!("Run the {} plugin's {} command.", p.name, c.button_label())
                         } else {
                             p.description.clone()
                         },

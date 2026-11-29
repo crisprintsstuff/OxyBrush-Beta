@@ -87,9 +87,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             {"label":"Pose","start":"rig"},
             {"label":"Wardrobe","start":"wardrobe"},
         ],
-        "description":"Create adds the posed body and outfit as sculptable pieces.",
+        "description":"Shape, pose, and dress a character.",
         "capabilities":["add_pieces"],
-        "commands":[{"id":"create","label":"Create character"}],
+        "commands":[{"id":"create","label":"Create character","preview":"new_pieces","preview_label":"Start character"}],
         "params":params,
     });
     bundle::write(&asset, fs::File::create(output.join("body.oxyb"))?)?;

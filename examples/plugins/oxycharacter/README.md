@@ -1,25 +1,23 @@
 # OxyCharacter workspace add-on
 
-Shape, pose, and dress a character in OxyBrush Beta. **Create character** adds
-the body and outfit as sculptable meshes in the open project.
+Shape, pose, and dress a character in OxyBrush Beta.
 
-1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install it
-   from **Plugins > Install add-on…**. Installing again replaces the previous
-   copy. Check the installed version in **Settings > Plugins**. Choose the
-   Character tab, or use **Plugins > OxyCharacter > Open workspace**.
-2. In **Body**, set the standing height and the body and face morph sliders.
-   In **Pose**, pick Rest, T-pose, Relaxed, Wave, or Stride. Choose a bone
-   and set its local X, Y, and Z offsets to adjust that pose.
-3. In **Wardrobe**, pick a T-shirt, trousers, skirt, or hair, or combine items.
-   **Outfit tightness** adjusts their fit. The wardrobe fits the morphed body
-   and follows the pose.
-4. Click **Create character** from any page. The body becomes active.
-   Press **F** to frame it and switch to **Sculpt** to work on it. Undo removes
-   the whole character created by that click. Removing the add-on leaves the
-   generated meshes in the project.
+1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install
+   it from **Plugins > Install add-on…**. Installing again replaces the
+   previous copy. Check the version in **Settings > Plugins** and open the
+   **Character** workspace.
+2. Click **Start character**. The viewport frames a draft using the current
+   controls. On first use it starts with the default adult body.
+3. In **Body**, adjust the height and body and face sliders. In **Pose**,
+   pick a pose or rotate one bone. In **Wardrobe**, choose clothing and hair
+   or adjust their tightness. Watch the same draft update as you edit.
+4. Click **Apply** to add the body and outfit as sculptable pieces in one
+   Undo step. **Cancel** dismisses the draft. Press **F** to frame the draft
+   or the applied character.
 
-**Reset page** restores just the controls on the open page. On older Beta
-builds the same add-on shows its controls in one panel.
+**Reset page** restores just the controls on the open page. The live draft
+requires a Beta build with additive previews. Older Beta builds expose
+**Create character** for direct creation.
 
 Morphs use an adult starter catalog. Create bakes the pose and fit into regular
 OxyBrush meshes. Hair comes in as sculptable cards, and close-fitting clothing
