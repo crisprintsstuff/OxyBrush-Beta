@@ -8,6 +8,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Full-size Presentation renders (Beta).** Render the camera’s saved output dimensions up to 16 megapixels. Set the sample count, track or cancel the background render, and save the completed snapshot as PNG. [RFC 0066](docs/rfcs/0066-path-traced-presentation.md)
 
+- **Character workspace tools (Beta).** The OxyCharacter add-on shapes an adult body with starter morph sliders, refits its rig for pose presets and bone rotation, and fits an outfit. Create inserts the body and wardrobe as sculptable pieces.
+
 ## [5.0.0-beta.1] - 2026-11-28
 
 Includes all [OxyBrush Stable 4.2.2](docs/releases/v4.2.2.md) changes and Beta workspaces, add-on tabs, and Presentation.

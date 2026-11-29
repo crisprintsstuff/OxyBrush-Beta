@@ -1,0 +1,135 @@
+//! OxyCharacter's procedural engines inside OxyBrush's numeric mesh plug-in ABI.
+
+#![cfg(target_arch = "wasm32")]
+
+mod catalog;
+mod wardrobe;
+
+use character_fit::{fit, Bvh};
+use character_io::{bundle, makehuman, CharacterAsset};
+use character_morph::resolve;
+use character_rig::{pose, skin_with};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use std::{cell::OnceCell, convert::TryInto};
+use wardrobe::Garment;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(raw_module = "oxybrush")]
+extern "C" {
+    fn param(index: i32) -> f32;
+    fn piece_count() -> i32;
+    fn log(ptr: i32, len: i32);
+    fn progress(fraction: f32) -> i32;
+    fn add_piece(name_ptr: i32, name_len: i32, pos_ptr: i32, vcount: i32, tri_ptr: i32, tcount: i32) -> i32;
+}
+
+type Data = (CharacterAsset, Vec<Garment>);
+
+thread_local! {
+    static DATA: OnceCell<Data> = const { OnceCell::new() };
+}
+
+fn load() -> Data {
+    let asset = bundle::read(&include_bytes!(concat!(env!("OXY_CHARACTER_ASSET_DIR"), "/body.oxyb"))[..])
+        .expect("prepared OxyCharacter bundle");
+    let wardrobe = serde_json::from_slice(include_bytes!(concat!(env!("OXY_CHARACTER_ASSET_DIR"), "/wardrobe.json")))
+        .expect("prepared OxyCharacter wardrobe");
+    (asset, wardrobe)
+}
+
+#[wasm_bindgen]
+pub fn run(command: i32) {
+    if command != 0 || progress(0.05) != 0 {
+        return;
+    }
+    let inputs: [f32; catalog::PARAM_COUNT] = std::array::from_fn(|i| param(i as i32));
+    DATA.with(|data| generate(data.get_or_init(load), &inputs));
+}
+
+fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
+    let mut params = asset.catalog.defaults();
+    for (index, (id, _)) in catalog::MORPHS.iter().enumerate() {
+        params.insert((*id).into(), inputs[catalog::MORPH_START + index]);
+    }
+    let (weights, _) = resolve(&asset.mesh, &asset.catalog.evaluate(&params));
+    let body = asset.mesh.evaluate(&weights);
+    let aux = asset.mesh.evaluate_aux(&weights);
+    let rig = asset.rig.as_ref().expect("prepared default rig");
+    let bind = rig.bind_matrices(&rig.joint_positions(&body, &aux));
+    let preset = &pose::PRESETS[inputs[catalog::POSE] as usize];
+    let mut rotations = pose::solve(rig, &bind, preset);
+    if let Some(bone) = (inputs[catalog::BONE] as usize).checked_sub(1) {
+        let [x, y, z]: [f32; 3] = inputs[catalog::ROTATION..catalog::ROTATION + 3].try_into().unwrap();
+        rotations[bone] *= Quat::from_euler(EulerRot::XYZ, x.to_radians(), y.to_radians(), z.to_radians());
+    }
+    let posed = rig.pose_matrices(&bind, &rotations);
+    let skin: Vec<Mat4> = posed.iter().zip(&bind).map(|(p, b)| *p * b.inverse()).collect();
+
+    let (low, high) = makehuman::bounds(&body);
+    let scale = inputs[0] / (high.y - low.y).max(1e-4);
+    let x = if piece_count() > 0 { inputs[1] } else { 0.0 };
+    let offset = Vec3::new(x, -(low.y + high.y) * 0.5 * scale, 0.0);
+    let indices = &asset.mesh.base.indices;
+    let normals = asset.mesh.base.compute_normals(&body);
+    let (posed_body, _) = skin_with(&rig.skin, &body, &normals, &skin);
+    if progress(0.25) != 0 {
+        return;
+    }
+
+    let selected = catalog::OUTFIT.iter().enumerate().filter(|(index, _)| inputs[catalog::CLOTHING + index] != 0.0);
+    // The fitted garments all use the same morphed body for clearance.
+    let surface = OnceCell::new();
+    for (index, (id, name)) in selected {
+        let garment = wardrobe.iter().find(|item| &item.id == id).expect("prepared garment");
+        let mesh = garment.mesh();
+        let mut settings = garment.settings.clone();
+        settings.tightness = inputs[catalog::TIGHTNESS];
+        let margin = std::mem::replace(&mut settings.margin, 0.0);
+        let mut fitted = fit(&body, indices, &normals, &mesh, &garment.binding, &settings);
+        if margin > 0.0 {
+            let surface = surface.get_or_init(|| Bvh::build(&body, indices));
+            maintain_clearance(&mut fitted, surface, indices, &normals, margin);
+        }
+        let (positions, _) = skin_with(&garment.skin, &fitted, &vec![Vec3::Y; fitted.len()], &skin);
+        if progress(0.4 + 0.1 * index as f32) != 0 {
+            return;
+        }
+        emit(name, positions, &mesh.flat_indices(), scale, offset);
+    }
+
+    // Add the body last so the project selects it for sculpting.
+    emit("OxyCharacter Body", posed_body, indices, scale, offset);
+    let message = "Created a sculptable character from OxyCharacter";
+    log(message.as_ptr() as i32, message.len() as i32);
+}
+
+fn maintain_clearance(points: &mut [Vec3], surface: &Bvh, indices: &[u32], normals: &[Vec3], margin: f32) {
+    for point in points {
+        let Some(hit) = surface.closest(*point) else { continue };
+        let start = hit.triangle as usize * 3;
+        let normal = indices[start..start + 3]
+            .iter()
+            .zip(hit.bary)
+            .map(|(&vertex, weight)| normals[vertex as usize] * weight)
+            .sum::<Vec3>()
+            .try_normalize()
+            .unwrap_or(Vec3::Y);
+        if (*point - hit.point).dot(normal) < margin {
+            *point = hit.point + normal * margin;
+        }
+    }
+}
+
+fn emit(name: &str, points: Vec<Vec3>, indices: &[u32], scale: f32, offset: Vec3) {
+    let positions: Vec<[f32; 3]> = points.into_iter().map(|p| (p * scale + offset).to_array()).collect();
+    let added = add_piece(
+        name.as_ptr() as i32,
+        name.len() as i32,
+        positions.as_ptr() as i32,
+        positions.len() as i32,
+        indices.as_ptr() as i32,
+        (indices.len() / 3) as i32,
+    );
+    // A guest trap causes the host to discard all pending pieces.
+    assert!(added >= 0, "OxyBrush rejected a generated mesh");
+}

@@ -16,9 +16,28 @@ Panel moves and visibility are remembered by installed folder ID. The active
 add-on is session-only. The saved built-in workspace is shown at launch or when
 the active add-on is removed. Selecting a tab never runs a command.
 
-## First integration
+## Character workspace
 
-The separately packaged **Character** workspace starts with the CC0 base body
-used by OxyCharacter. It creates a body at the chosen height in the current
-project. Switch to **Sculpt** to edit it as an ordinary mesh. The standalone
-OxyCharacter app remains available for its full morph, rig, and wardrobe tools.
+The separately packaged **Character** workspace runs OxyCharacter's pinned Rust
+morph, rig, and wardrobe engines in the existing WebAssembly sandbox. The package
+prepares a CC0 starter catalog and the default rig at build time. Eight morph
+sliders shape the body and refit the rig. Five pose presets and local offsets for
+one selected bone drive the pose. Four built-in wardrobe items use OxyCharacter's
+fit bindings and skin weights on the morphed, posed body.
+
+**Create character** adds a sculptable body plus the selected wardrobe meshes
+in one undo step. The result is ordinary geometry, so it can be sculpted, saved,
+or exported with the existing OxyBrush project tools. The generated pose and fit
+are baked into the inserted mesh positions. Input values remain add-on settings.
+
+### Persistent character editing
+
+For live character editing, store a versioned character recipe alongside the
+project. It needs the topology fingerprint, stable body and wardrobe piece IDs,
+the pinned asset revision, the full morph values, bone rotations, and garment
+fit settings. Apply one recipe edit to its owned pieces as a scene transaction.
+Use original vertex order to maintain morph correspondence and stop applying a
+recipe to a body whose topology has changed. Save and undo those edits with the
+project, and carry the rig and skin weights through a separate rigged export
+path. Imported clothing, garment visibility masking, expression controls, and
+skinned export build on that persistent model.
