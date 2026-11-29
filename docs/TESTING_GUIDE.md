@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 5.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.1).
+Download [OxyBrush Beta 5.0.0-beta.2](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.2).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.1-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.2-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -41,10 +41,10 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
 
-## 5.0.0-beta.1 smoke test
+## 5.0.0-beta.2 smoke test
 
-1. **Workspaces.** Choose **Workspaces** in the welcome window or **Preferences > Appearance > Layout & Scale**. Open a second project and switch between projects and workflows. Drag the brush shelf to the bottom and move **Masking** to the other side. Switch between Sculpt and Retopology to check that each workspace remembers its docks.
-2. **Add-ons.** Install the packaged [OxyCharacter example](../examples/plugins/oxycharacter/README.md) from **Plugins > Install add-on…**. Open its Character workspace from Plugins and generate the starter body in the current project.
+1. **Workspaces.** Choose **Workspaces** in the welcome window or **Preferences > Appearance > Layout & Scale**. Open a second project and switch between projects and workflows. Narrow the window and use the workspace switcher to select another workflow. Drag the brush shelf to the bottom and move **Masking** to the other side. Switch between Sculpt and Retopology to check that each workspace remembers its docks.
+2. **Add-ons.** Install the packaged [OxyCharacter example](../examples/plugins/oxycharacter/README.md) from **Plugins > Install add-on…**. Install version 0.3.0, then open Character and click **Start character** in an empty project. Change a morph, pose, and outfit. Check that the viewport updates and the Pieces list stays empty. Apply once, undo the body and outfit together, then test **Cancel** on a new draft.
 3. **Presentation.** Add a camera from the viewport, lock its frame, and pick focus on the sculpt. Adjust exposure and depth of field, render a preview, and export PNG. Save and reopen the project to check the named camera, framing, and focus.
 4. **Updates.** In **Preferences > Updates**, verify that Beta is selected on a fresh install. Use **Check now** on each channel and confirm the status identifies the selected feed. Automatic checks start off.
 

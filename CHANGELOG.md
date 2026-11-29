@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.2] - 2026-11-28
+
 ### Added
 
 - **Workspace navigation (Beta).** Workspaces have icons and a more visible active tab. A compact switcher lists all workflows when the full strip is too wide. Project and inspector tabs have distinct styling.
@@ -11,6 +13,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Full-size Presentation renders (Beta).** Render the camera’s saved output dimensions up to 16 megapixels. Set the sample count, track or cancel the background render, and save the completed snapshot as PNG. [RFC 0066](docs/rfcs/0066-path-traced-presentation.md)
 
 - **Character workspace tools (Beta).** The OxyCharacter add-on shapes an adult body with starter morph sliders, refits its rig for pose presets and bone rotation, and fits an outfit. The Character dock has Body, Pose, and Wardrobe pages, each with its own reset. Start character shows a draft that updates while you edit. Apply inserts the body and outfit in one Undo step.
+
+### Fixed
+
+- **Narrow brush shelf (Beta).** Picker tiles and the brush list keep their compact column when the shelf is shown in Workspaces.
 
 ## [5.0.0-beta.1] - 2026-11-28
 
@@ -1433,7 +1439,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...HEAD
+[5.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...v5.0.0-beta.2
 [5.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v4.2.0...v5.0.0-beta.1
 [4.2.2]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.1...v4.2.2
 [4.2.1]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.0...v4.2.1

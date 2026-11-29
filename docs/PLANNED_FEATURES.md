@@ -2,7 +2,7 @@
 
 A look ahead for testers. Nothing here is promised or dated: plans change as
 we learn from you. The newest Beta release is
-[5.0.0-beta.1](releases/v5.0.0-beta.1.md).
+[5.0.0-beta.2](releases/v5.0.0-beta.2.md).
 The detailed engineering plan is in the [roadmap](ROADMAP.md).
 
 Tell us what you think, and what you'd want first, on
@@ -110,6 +110,7 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
 
 ## Recently shipped (for context)
 
+- **5.0.0-beta.2.** Workspace navigation, live OxyCharacter drafts, and full-size Presentation renders. [Release notes](releases/v5.0.0-beta.2.md)
 - **5.0.0-beta.1.** Customizable desktop workspaces, add-on tabs, and saved cameras with CPU previews and PNG export. [Release notes](releases/v5.0.0-beta.1.md)
 - **4.2.2.** Kelvin Grab modes, fur rebind and print bake, and improvements to OxyRemesh, paint transfer, and Poly Edit. [Release notes](releases/v4.2.2.md)
 - **4.2.1.** Groomable fur, dockable menus, and screenshot export. [Release notes](releases/v4.2.1.md)
