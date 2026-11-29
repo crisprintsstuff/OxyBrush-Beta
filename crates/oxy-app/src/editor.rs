@@ -1165,6 +1165,7 @@ pub struct ImportRead {
 pub enum JobResult {
     MorphBind(crate::oxymorph::BindResult),
     SplatBind(Box<crate::splat_ui::BindResult>),
+    SplatBake(Box<crate::splat_ui::BakeResult>),
     SplatMesh {
         scan: oxy_doc::splats::SplatReference,
         mesh: Mesh,
@@ -1190,6 +1191,10 @@ pub enum JobResult {
     },
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
+    Remeshed {
+        mesh: Mesh,
+        scan: Box<crate::splat_ui::RemeshRebind>,
+    },
     ProjectedDetail {
         mesh: Mesh,
         source: [u64; 3],
@@ -9125,10 +9130,15 @@ impl Editor {
         if !self.need_piece() {
             return;
         }
-        let mesh = self.scene.active().mesh.clone();
+        self.pointer_up();
+        let piece = self.scene.active();
+        let scan = crate::splat_ui::BoundScan::capture(&self.scene, Some(piece.id));
+        let mesh = piece.mesh.clone();
         let opts = self.remesh_options();
         self.start_job(format!("Remesh ({})", opts.resolution), Vec::new(), move || {
-            oxy_topo::voxel_remesh(&[&mesh], opts).map(JobResult::Mesh).map_err(|e| e.to_string())
+            oxy_topo::voxel_remesh(&[&mesh], opts)
+                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built))
+                .map_err(|e| e.to_string())
         });
     }
 
@@ -9143,7 +9153,10 @@ impl Editor {
             self.status = "Wait for the running operation to finish first".into();
             return;
         }
-        let mesh = self.scene.active().mesh.clone();
+        self.pointer_up();
+        let piece = self.scene.active();
+        let scan = crate::splat_ui::BoundScan::capture(&self.scene, Some(piece.id));
+        let mesh = piece.mesh.clone();
         let target = self.oxyremesh_target_faces.clamp(64, 100_000);
         let mut orientation_constraints = Vec::new();
         if self.oxyremesh_guide_last_stroke
@@ -9180,7 +9193,9 @@ impl Editor {
             ..Default::default()
         };
         self.start_job(format!("OxyRemesh (~{target} faces)"), Vec::new(), move || {
-            oxy_topo::auto_retopo(&mesh, opts).map(JobResult::Mesh).map_err(|e| e.to_string())
+            oxy_topo::auto_retopo(&mesh, opts)
+                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built))
+                .map_err(|e| e.to_string())
         });
     }
 
@@ -9811,6 +9826,22 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::SplatBake(done)) => {
+                let crate::splat_ui::BakeResult { source, mut baked } = *done;
+                let doc = &mut self.documents[doc_idx];
+                if !source.matches_host(&doc.scene) {
+                    return "Scan bake discarded because the host changed".into();
+                }
+                let Some(current) = doc.scene.splat_reference.as_mut().filter(|scan| source.matches_scan(scan)) else {
+                    return "Scan bake discarded because the reference changed".into();
+                };
+                baked.placement.visible = current.placement.visible;
+                baked.placement.opacity = current.placement.opacity;
+                let count = baked.points.len();
+                let previous = Some(std::mem::replace(current, baked));
+                doc.history.record("Bake Gaussian crop", Step::SplatReference { previous });
+                format!("Baked {count} splats from the posed crop")
+            }
             Ok(JobResult::SplatBind(done)) => {
                 let crate::splat_ui::BindResult { scan, binding, edit, anchored } = *done;
                 let doc = &mut self.documents[doc_idx];
@@ -10069,13 +10100,26 @@ impl Editor {
                 doc.history.record_compound(job.label.clone(), steps);
                 format!("{}: {count} pieces added in {secs:.1} s", job.label)
             }
-            Ok(result @ (JobResult::Mesh(_) | JobResult::OutlineSplit { .. } | JobResult::ProjectedDetail { .. })) => {
+            Ok(
+                result @ (JobResult::Mesh(_)
+                | JobResult::Remeshed { .. }
+                | JobResult::OutlineSplit { .. }
+                | JobResult::ProjectedDetail { .. }),
+            ) => {
                 let doc = &mut self.documents[doc_idx];
                 let Some(target_index) = doc.scene.index_of(job.target) else {
                     return format!("{}: the piece was deleted meanwhile", job.label);
                 };
+                let mut remesh_scan = None;
                 let mesh = match result {
                     JobResult::Mesh(mesh) => mesh,
+                    JobResult::Remeshed { mesh, scan } => {
+                        if !scan.source.matches_host(&doc.scene) {
+                            return "Remesh discarded because the host changed".into();
+                        }
+                        remesh_scan = Some(*scan);
+                        mesh
+                    }
                     JobResult::ProjectedDetail { mesh, source, recolored } => {
                         if repair_source(&doc.scene.pieces[target_index].mesh) != source {
                             return "Project detail cancelled because the target changed".into();
@@ -10120,9 +10164,22 @@ impl Editor {
                 let prev = target_piece.replace_mesh(mesh);
                 let prev_levels = target_piece.multires.take();
                 steps.push(Step::Topology { piece: job.target, previous: prev, previous_multires: prev_levels });
+                let mut binding_status = String::new();
+                if let Some(update) = remesh_scan
+                    && let Some(scan) = doc.scene.splat_reference.as_mut().filter(|s| update.source.matches_scan(s))
+                {
+                    match update.result {
+                        Ok(binding) => {
+                            let previous = scan.binding.replace(binding);
+                            steps.push(Step::SplatBinding { previous });
+                            binding_status.push_str(". Scan binding carried over");
+                        }
+                        Err(reason) => binding_status = format!(". Scan binding paused. {reason}"),
+                    }
+                }
                 doc.scene.set_active(target_index);
                 doc.history.record_compound(job.label.clone(), steps);
-                format!("{}: {tris} triangles in {secs:.1} s", job.label)
+                format!("{}: {tris} triangles in {secs:.1} s{binding_status}", job.label)
             }
             Ok(JobResult::ImportRepair(done)) => {
                 let ImportRepairResult { piece: id, source, repair } = *done;
@@ -21730,6 +21787,82 @@ Connections: {
         assert!(preview.view(&ctx, &e).unwrap().posed.is_none());
         e.undo();
         assert_eq!(pose(&e, &mut preview)[0].center, moved[0].center);
+    }
+
+    #[test]
+    fn remesh_preserves_the_scan_pose_and_bake_keeps_only_the_crop() {
+        use oxy_doc::splats::SplatReference;
+        use oxy_mesh::splat::Gaussian;
+
+        let mut e = editor();
+        e.symmetry.x = false;
+        let near = e.camera.eye().normalize() * 1.015;
+        let splat = |center| Gaussian {
+            center,
+            radius: Vec3::new(0.025, 0.015, 0.04),
+            rotation: glam::Quat::IDENTITY,
+            color: Vec3::Y,
+            opacity: 0.75,
+        };
+        let mut scan =
+            SplatReference::new("Reference".into(), vec![splat(near), splat(-near), splat(Vec3::X * 12.0)]).unwrap();
+        scan.placement.crop.x = 0.35;
+        scan.placement.crop_offset.x = -1.0;
+        scan.placement.opacity = 0.6;
+        e.scene.splat_reference = Some(scan);
+        crate::splat_ui::start_bind(&mut e);
+        wait_job(&mut e);
+
+        let pose = |scene: &Scene| {
+            let scan = scene.splat_reference.as_ref().unwrap();
+            let binding = scan.binding.as_ref().unwrap();
+            let host = crate::splat_ui::target(scene, binding).unwrap();
+            binding.data.pose(&scan.points, scan.bounds.center(), scan.to_world(), &host.mesh.positions)
+        };
+        let at_rest = pose(&e.scene);
+        assert_eq!(at_rest.len(), 2);
+        center(&mut e);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(Vec2::new(416.0, 300.0));
+        e.pointer_up();
+        let edited: Vec<_> = pose(&e.scene).into_iter().map(|p| p.shape()).collect();
+        assert!(edited[0].center.distance(at_rest[0].center) > 1e-4);
+        let original = e.scene.splat_reference.as_ref().unwrap().clone();
+        let original_topology = e.scene.active().mesh.topology_version();
+        let shapes = |scene: &Scene| pose(scene).into_iter().map(|p| p.shape()).collect::<Vec<_>>();
+
+        e.remesh_resolution = 36;
+        e.oxyremesh_target_faces = 600;
+        for remesh in [Editor::remesh_active, Editor::oxyremesh_active] {
+            remesh(&mut e);
+            wait_job(&mut e);
+            assert!(e.status.contains("binding carried over"), "{}", e.status);
+            assert_ne!(e.scene.active().mesh.topology_version(), original_topology);
+            assert!(Arc::ptr_eq(&e.scene.splat_reference.as_ref().unwrap().points, &original.points));
+            assert_eq!(shapes(&e.scene), edited);
+            e.undo();
+            assert_eq!(e.scene.active().mesh.topology_version(), original_topology);
+            assert_eq!(e.scene.splat_reference.as_ref(), Some(&original));
+            e.redo();
+            assert_eq!(shapes(&e.scene), edited);
+            let encoded = oxy_doc::format::encode(&e.scene.to_data());
+            let loaded = Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
+            assert_eq!(shapes(&loaded), edited);
+            e.undo();
+        }
+
+        crate::splat_ui::start_bake(&mut e);
+        wait_job(&mut e);
+        let baked = e.scene.splat_reference.as_ref().unwrap();
+        assert!(baked.binding.is_none(), "{}", e.status);
+        assert_eq!(baked.points.len(), 2);
+        assert_eq!(baked.points[0].center, edited[0].center);
+        assert_eq!(baked.placement.opacity, original.placement.opacity);
+        e.undo();
+        assert_eq!(e.scene.splat_reference.as_ref(), Some(&original));
+        e.redo();
+        assert_eq!(e.scene.splat_reference.as_ref().unwrap().points.len(), 2);
+        assert!(e.scene.splat_reference.as_ref().unwrap().binding.is_none());
     }
 
     #[test]

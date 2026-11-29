@@ -104,7 +104,8 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
 ### Working with other apps
 - **Gaussian splats:** import, align, and crop a PLY scan in Beta, then make
   a sculptable piece with vertex colors or bind the scan so it follows the
-  sculpt. Direct splat editing and Blender round trips are planned. [RFC 0021](rfcs/0021-gaussian-splats.md)
+  sculpt through remeshing. Bake the posed crop as a standalone scan.
+  Direct splat editing and Blender round trips are planned. [RFC 0021](rfcs/0021-gaussian-splats.md)
 - **More from the Blender bridge**, and more tools for local AI agents.
 
 ## Recently shipped (for context)

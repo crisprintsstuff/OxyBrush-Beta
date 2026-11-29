@@ -163,7 +163,9 @@ impl SplatBinding {
     }
 
     pub fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.data.anchors.as_slice()) + std::mem::size_of_val(self.data.rest.as_slice())
+        std::mem::size_of_val(self.data.anchors.as_slice())
+            + std::mem::size_of_val(self.data.rest.as_slice())
+            + self.data.baseline.as_deref().map_or(0, std::mem::size_of_val)
     }
 }
 
@@ -228,6 +230,7 @@ mod tests {
             data: Arc::new(BindingData {
                 rest: host.mesh.positions.clone(),
                 anchors: vec![Anchor { point: 0, triangle: host.mesh.triangles[0] }],
+                baseline: None,
             }),
         });
         scene.splat_reference = Some(scan);
