@@ -1,6 +1,6 @@
 # RFC 0021: Gaussian splats, as reference, mesh and sculpt, with a Blender round trip (plan)
 
-Status: Gaussian PLY references, mesh conversion, and initial mesh binding in OxyBrush Beta.
+Status: Gaussian PLY references, mesh conversion, binding, posed crop baking, and remesh reattachment in OxyBrush Beta.
 
 ## Summary
 
@@ -119,12 +119,22 @@ and floater selection remain follow-ups.
   scan after a stroke, keeping the previous pose visible while the worker
   runs. Undo and Redo follow the host. The optional `SPBD` section saves
   the binding and remaps the attachment vertices when the project opens.
-- While bound, crop and placement stay fixed. If topology changes or the
-  host goes away, the viewport shows the original scan. Undo resumes the
-  binding. Saving with a missing or incompatible host keeps the reference
-  and drops the binding. **Restore original scan** removes the
-  binding in one Undo step. Baking a posed scan and rebuilding the binding
-  across remeshing stay open.
+- While bound, crop and placement stay fixed. **Bake posed crop** makes an
+  unbound scan from the splats in the crop with the current pose. The
+  covariance axes are converted to rotation and radii. Undo restores the
+  original scan, including the points outside the crop, and its binding.
+  **Restore original scan** removes the binding and brings back the
+  imported pose.
+- **Voxel Remesh** and **OxyRemesh** reattach the current splat centers and
+  axes to the rebuilt mesh. The original import stays available. The mesh
+  and binding swap together on Undo and Redo. The optional `SPBD` section
+  uses version 2 for the saved starting pose after a remesh. Projects with
+  a version 1 binding still open.
+- If the rebuilt mesh is beyond the binding limits or has no nearby
+  triangles, the binding pauses and the viewport shows the original scan.
+  Other topology edits and a missing host also pause the binding. Undo
+  resumes it. Saving with a missing or incompatible host keeps the
+  reference.
 - **Direct brushes** on unbound splats, for clean-up: Move, Smooth
   (positions), Erase (opacity), Paint (base color). A brush moves splat
   centres with the same falloff as on a mesh and turns and stretches each

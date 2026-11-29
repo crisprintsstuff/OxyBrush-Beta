@@ -8,11 +8,12 @@ use oxy_doc::{
 };
 use oxy_history::Step;
 use oxy_mesh::{
-    Aabb,
+    Aabb, Mesh,
     fur::topology_signature,
-    splat::{BindingData, FREE_SPLAT, MAX_BIND_TRIANGLES, MAX_BIND_VERTICES, PosedGaussian},
+    splat::{BindingData, FREE_SPLAT, Gaussian, MAX_BIND_TRIANGLES, MAX_BIND_VERTICES, PosedGaussian},
 };
 use oxy_topo::splat_mesh::{self, Options, Source};
+use rayon::prelude::*;
 use std::{
     io::Read,
     path::Path,
@@ -203,7 +204,94 @@ pub(crate) fn restore_scan(ed: &mut Editor) {
     }
 }
 
+/// Captures the exact source of a bake or remesh without copying its points.
+pub(crate) struct BoundScan {
+    scan: SplatReference,
+    binding: SplatBinding,
+    edit: u64,
+}
+
+impl BoundScan {
+    pub(crate) fn capture(scene: &Scene, host: Option<u64>) -> Option<Self> {
+        let scan = scene.splat_reference.as_ref()?;
+        let binding = scan.binding.as_ref()?;
+        if host.is_some_and(|id| id != binding.target) {
+            return None;
+        }
+        let piece = target(scene, binding)?;
+        Some(Self { scan: scan.clone(), binding: binding.clone(), edit: piece.mesh.edit_version() })
+    }
+
+    pub(crate) fn matches_host(&self, scene: &Scene) -> bool {
+        target(scene, &self.binding).is_some_and(|piece| piece.mesh.edit_version() == self.edit)
+    }
+
+    pub(crate) fn matches_scan(&self, scan: &SplatReference) -> bool {
+        Arc::ptr_eq(&self.scan.points, &scan.points)
+            && scan.binding.as_ref().is_some_and(|binding| {
+                binding.target == self.binding.target && Arc::ptr_eq(&self.binding.data, &binding.data)
+            })
+    }
+
+    fn pose(&self, vertices: &[Vec3]) -> Vec<PosedGaussian> {
+        self.binding.data.pose(&self.scan.points, self.scan.bounds.center(), self.scan.to_world(), vertices)
+    }
+}
+
+pub(crate) struct BakeResult {
+    pub source: BoundScan,
+    pub baked: SplatReference,
+}
+
+pub(crate) fn start_bake(ed: &mut Editor) {
+    if ed.documents.iter().any(|doc| doc.job.is_some()) {
+        ed.status = "Another operation is still running".into();
+        return;
+    }
+    ed.pointer_up();
+    let Some(source) = BoundScan::capture(&ed.scene, None) else {
+        ed.status = "Restore the bound host before baking the scan.".into();
+        return;
+    };
+    let vertices = ed.scene.get(source.binding.target).unwrap().mesh.positions.clone();
+    ed.start_job("Baking Gaussian crop".into(), Vec::new(), move || {
+        let points = source
+            .pose(&vertices)
+            .into_par_iter()
+            .map(PosedGaussian::bake)
+            .collect::<Option<Vec<_>>>()
+            .ok_or("The posed crop contains splats outside the supported range.")?;
+        let baked =
+            SplatReference::new(source.scan.name.clone(), points).ok_or("The posed crop has no usable splats.")?;
+        Ok(JobResult::SplatBake(Box::new(BakeResult { source, baked })))
+    });
+}
+
+pub(crate) struct RemeshRebind {
+    pub source: BoundScan,
+    pub result: Result<SplatBinding, &'static str>,
+}
+
+pub(crate) fn remeshed(source: Option<BoundScan>, before: &Mesh, mesh: Mesh) -> JobResult {
+    let Some(source) = source else { return JobResult::Mesh(mesh) };
+    let result = oxy_topo::splat_bind::reattach(
+        &source.binding.data,
+        &source.pose(&before.positions),
+        source.scan.points.len(),
+        &mesh.positions,
+        &mesh.triangles,
+    )
+    .map(|data| SplatBinding {
+        target: source.binding.target,
+        signature: topology_signature(mesh.vertex_count(), &mesh.triangles),
+        topology: mesh.topology_version(),
+        data: data.into(),
+    });
+    JobResult::Remeshed { mesh, scan: Box::new(RemeshRebind { source, result }) }
+}
+
 struct PoseKey {
+    points: Arc<[Gaussian]>,
     data: Arc<BindingData>,
     target: u64,
     edit: u64,
@@ -211,7 +299,11 @@ struct PoseKey {
 
 impl PoseKey {
     fn same_binding(&self, other: &Self) -> bool {
-        self.target == other.target && Arc::ptr_eq(&self.data, &other.data)
+        Arc::ptr_eq(&self.data, &other.data) && self.same_reference(other)
+    }
+
+    fn same_reference(&self, other: &Self) -> bool {
+        self.target == other.target && Arc::ptr_eq(&self.points, &other.points)
     }
 }
 
@@ -233,7 +325,12 @@ impl Preview {
             self.ready = None;
             return None;
         };
-        let key = PoseKey { data: Arc::clone(&binding.data), target: binding.target, edit: piece.mesh.edit_version() };
+        let key = PoseKey {
+            points: Arc::clone(&scan.points),
+            data: Arc::clone(&binding.data),
+            target: binding.target,
+            edit: piece.mesh.edit_version(),
+        };
         if self.worker.as_ref().is_some_and(|(_, worker)| worker.is_finished()) {
             let (finished_key, worker) = self.worker.take().unwrap();
             if let Ok(pose) = worker.join()
@@ -243,12 +340,14 @@ impl Preview {
                 self.ready = Some((finished_key, pose));
             }
         }
-        let current = self.ready.as_ref().filter(|(done, _)| done.same_binding(&key));
+        // A remesh installs a new binding at the old pose, so the last frame
+        // still fits while the worker evaluates the new triangle map.
+        let last = self.ready.as_ref().filter(|(done, _)| done.same_reference(&key));
         // Keep displaying the last pose while the brush runs. For a new edit
         // snapshot only the host positions, once after the pointer goes up.
         if self.worker.is_none()
             && matches!(ed.drag, Drag::None)
-            && !current.is_some_and(|(done, _)| done.edit == key.edit)
+            && !last.is_some_and(|(done, _)| done.same_binding(&key) && done.edit == key.edit)
         {
             let points = Arc::clone(&scan.points);
             let data = Arc::clone(&binding.data);
@@ -258,7 +357,7 @@ impl Preview {
             let worker = std::thread::spawn(move || data.pose(&points, center, to_world, &current_positions).into());
             self.worker = Some((key, worker));
         }
-        current.map(|(_, pose)| Arc::clone(pose))
+        last.map(|(_, pose)| Arc::clone(pose))
     }
 
     pub(crate) fn view(&mut self, ctx: &egui::Context, ed: &Editor) -> Option<oxy_render::SplatView> {
@@ -320,6 +419,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     let mut make = None;
     let mut bind = false;
     let mut restore = false;
+    let mut bake = false;
     egui::CollapsingHeader::new(&splat.name).id_salt("Gaussian scan").default_open(true).show(ui, |ui| {
         ui.label(format!("{} Gaussian splats", splat.points.len()));
         ui.horizontal(|ui| {
@@ -328,7 +428,8 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         });
         ui.separator();
         if let Some(binding) = &splat.binding {
-            if let Some(piece) = target(&ed.scene, binding) {
+            let host = target(&ed.scene, binding);
+            if let Some(piece) = host {
                 ui.label(format!("Bound to {}", piece.name));
             } else {
                 ui.label("Binding paused. Restore the host or Undo its topology change.");
@@ -336,6 +437,12 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
             ui.horizontal_wrapped(|ui| {
                 frame = ui.button("Frame host").clicked();
                 apply = ui.add_enabled(p != saved_placement, egui::Button::new("Apply")).clicked();
+                bake = ui
+                    .add_enabled(host.is_some() && ed.job.is_none(), egui::Button::new("Bake posed crop"))
+                    .on_hover_text(
+                        "Make the posed crop an unbound scan. Undo restores the full original scan and binding.",
+                    )
+                    .clicked();
                 restore = ui.button("Restore original scan").clicked();
                 remove = ui.button("Remove").clicked();
             });
@@ -422,6 +529,9 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     if bind {
         start_bind(ed);
+    }
+    if bake {
+        start_bake(ed);
     }
 }
 

@@ -3,7 +3,7 @@ use crate::transfer::SurfaceLookup;
 use glam::{Affine3A, Vec3};
 use oxy_mesh::{
     Aabb,
-    splat::{Anchor, BindingData, FREE_SPLAT, Gaussian, MAX_BIND_TRIANGLES, MAX_BIND_VERTICES},
+    splat::{Anchor, BindingData, FREE_SPLAT, Gaussian, MAX_BIND_TRIANGLES, MAX_BIND_VERTICES, PosedGaussian},
 };
 use rayon::prelude::*;
 
@@ -17,14 +17,7 @@ pub fn bind(
     rest: Vec<Vec3>,
     triangles: &[[u32; 3]],
 ) -> Result<BindingData, &'static str> {
-    if rest.len() > MAX_BIND_VERTICES || triangles.len() > MAX_BIND_TRIANGLES {
-        return Err("Choose a host with at most 250,000 vertices and 500,000 triangles.");
-    }
-    let reach = Aabb::from_points(rest.iter().copied()).extent().max_element() * 0.1;
-    if !reach.is_finite() || reach <= 0.0 {
-        return Err("The selected piece needs a usable surface.");
-    }
-    let lookup = SurfaceLookup::new(&rest, triangles).ok_or("The selected piece needs a usable surface.")?;
+    let (lookup, reach) = lookup(&rest, triangles)?;
     let anchors: Vec<_> = points
         .par_iter()
         .enumerate()
@@ -36,11 +29,54 @@ pub fn bind(
             })
         })
         .collect();
-    let data = BindingData { rest, anchors };
+    let data = BindingData { rest, anchors, baseline: None };
     if !data.valid(points.len()) {
         return Err("No splats near the piece. Align the scan and choose a crop around the piece.");
     }
     Ok(data)
+}
+
+/// Keep the previous crop and world pose while replacing its host triangles.
+/// Samples that were already far from the old host remain free.
+pub fn reattach(
+    source: &BindingData,
+    posed: &[PosedGaussian],
+    point_count: usize,
+    rest: &[Vec3],
+    triangles: &[[u32; 3]],
+) -> Result<BindingData, &'static str> {
+    let (lookup, reach) = lookup(rest, triangles)?;
+    let anchors = source
+        .anchors
+        .par_iter()
+        .zip(posed)
+        .map(|(old, pose)| Anchor {
+            point: old.point,
+            triangle: if old.triangle == FREE_SPLAT {
+                FREE_SPLAT
+            } else {
+                lookup.closest(pose.center, reach).map_or(FREE_SPLAT, |hit| hit.vertices)
+            },
+        })
+        .collect();
+    let baseline = Some(posed.par_iter().map(|p| p.shape()).collect());
+    let data = BindingData { rest: rest.to_vec(), anchors, baseline };
+    if !data.valid(point_count) {
+        return Err("No compatible attachment on the rebuilt mesh.");
+    }
+    Ok(data)
+}
+
+fn lookup<'a>(rest: &'a [Vec3], triangles: &[[u32; 3]]) -> Result<(SurfaceLookup<'a>, f32), &'static str> {
+    if rest.len() > MAX_BIND_VERTICES || triangles.len() > MAX_BIND_TRIANGLES {
+        return Err("Choose a host with at most 250,000 vertices and 500,000 triangles.");
+    }
+    let reach = Aabb::from_points(rest.iter().copied()).extent().max_element() * 0.1;
+    if !reach.is_finite() || reach <= 0.0 {
+        return Err("The selected piece needs a usable surface.");
+    }
+    let lookup = SurfaceLookup::new(rest, triangles).ok_or("The selected piece needs a usable surface.")?;
+    Ok((lookup, reach))
 }
 
 #[cfg(test)]

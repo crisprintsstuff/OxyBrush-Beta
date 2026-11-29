@@ -1044,12 +1044,14 @@ fn decode_splat(raw: &[u8]) -> Option<crate::splats::SplatReference> {
 
 // Optional SPBD v1: version, target piece index, ordered topology signature,
 // rest position count, anchor count, rest positions and scan/triangle indices.
-const MAX_SPLAT_BIND_BYTES: usize = 25 + oxy_mesh::splat::MAX_BIND_VERTICES * 12 + oxy_mesh::splat::MAX_SPLATS * 16;
+// v2 appends the posed center and three axes for each anchor after a remesh.
+const MAX_SPLAT_BIND_BYTES: usize = 25 + oxy_mesh::splat::MAX_BIND_VERTICES * 12 + oxy_mesh::splat::MAX_SPLATS * 64;
 
 fn encode_splat_binding(binding: &crate::splats::SplatBinding) -> Vec<u8> {
     let data = &binding.data;
-    let mut raw = Vec::with_capacity(25 + data.rest.len() * 12 + data.anchors.len() * 16);
-    raw.push(1);
+    let pose_bytes = data.baseline.as_ref().map_or(0, |shapes| shapes.len() * 48);
+    let mut raw = Vec::with_capacity(25 + data.rest.len() * 12 + data.anchors.len() * 16 + pose_bytes);
+    raw.push(if data.baseline.is_some() { 2 } else { 1 });
     raw.extend(binding.target.to_le_bytes());
     raw.extend(binding.signature.to_le_bytes());
     raw.extend((data.rest.len() as u32).to_le_bytes());
@@ -1065,20 +1067,30 @@ fn encode_splat_binding(binding: &crate::splats::SplatBinding) -> Vec<u8> {
             raw.extend(vertex.to_le_bytes());
         }
     }
+    if let Some(baseline) = &data.baseline {
+        for shape in baseline {
+            for value in std::iter::once(shape.center).chain(shape.axes).flat_map(|v| v.to_array()) {
+                raw.extend(value.to_le_bytes());
+            }
+        }
+    }
     raw
 }
 
 fn decode_splat_binding(raw: &[u8], points: usize) -> Option<crate::splats::SplatBinding> {
-    use oxy_mesh::splat::{Anchor, BindingData, MAX_BIND_VERTICES};
+    use oxy_mesh::splat::{Anchor, BindingData, MAX_BIND_VERTICES, SplatShape};
     let mut r = Reader { data: raw, pos: 0 };
-    if r.u8().ok()? != 1 {
-        return None;
-    }
+    let posed = match r.u8().ok()? {
+        1 => false,
+        2 => true,
+        _ => return None,
+    };
     let target = r.u64().ok()?;
     let signature = r.u64().ok()?;
     let vertices = r.u32().ok()? as usize;
     let count = r.u32().ok()? as usize;
-    if vertices > MAX_BIND_VERTICES || count > points || r.remaining() != vertices * 12 + count * 16 {
+    let stride = if posed { 64 } else { 16 };
+    if vertices > MAX_BIND_VERTICES || count > points || r.remaining() != vertices * 12 + count * stride {
         return None;
     }
     let rest =
@@ -1086,7 +1098,19 @@ fn decode_splat_binding(raw: &[u8], points: usize) -> Option<crate::splats::Spla
     let anchors = (0..count)
         .map(|_| Some(Anchor { point: r.u32().ok()?, triangle: [r.u32().ok()?, r.u32().ok()?, r.u32().ok()?] }))
         .collect::<Option<_>>()?;
-    let data = BindingData { rest, anchors };
+    let baseline = if posed {
+        let vec3 = |r: &mut Reader<'_>| Some(Vec3::new(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?));
+        Some(
+            (0..count)
+                .map(|_| {
+                    Some(SplatShape { center: vec3(&mut r)?, axes: [vec3(&mut r)?, vec3(&mut r)?, vec3(&mut r)?] })
+                })
+                .collect::<Option<_>>()?,
+        )
+    } else {
+        None
+    };
+    let data = BindingData { rest, anchors, baseline };
     data.valid(points).then(|| crate::splats::SplatBinding { target, signature, topology: 0, data: data.into() })
 }
 
