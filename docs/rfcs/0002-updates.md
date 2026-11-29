@@ -53,7 +53,10 @@ offers the next newer stable release.
 The file matches the install. On Windows the app detects the installer by
 the uninstaller next to the executable. Skipped versions are stored per
 channel. Beta files go into an OxyBrush Beta subfolder in the download
-location so the two feeds have separate download paths.
+location so the two feeds have separate download paths. Windows installers
+use separate edition identities. Stable and Beta can be installed to their
+own folders, and running a newer installer for the same edition starts
+with its previously selected folder.
 
 ### Verification
 
