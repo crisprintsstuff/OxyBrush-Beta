@@ -1,4 +1,4 @@
-//! Position blending for two variants of the same indexed mesh.
+//! Blending and surface sampling for sculpt variants.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -54,6 +54,36 @@ impl MixWeight {
     }
 }
 
+/// A point attached to an oriented face of a source mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfacePoint {
+    pub vertices: [u32; 3],
+    pub bary: Vec3,
+}
+
+impl SurfacePoint {
+    pub fn is_valid(self, vertex_count: usize) -> bool {
+        self.vertices.into_iter().all(|v| (v as usize) < vertex_count)
+            && self.bary.cmpge(Vec3::ZERO).all()
+            && self.bary.cmple(Vec3::ONE).all()
+            && (self.bary.element_sum() - 1.0).abs() <= 1e-5
+    }
+
+    pub fn sample(self, values: &[Vec3]) -> Vec3 {
+        let [a, b, c] = self.vertices.map(|v| values[v as usize]);
+        a * self.bary.x + b * self.bary.y + c * self.bary.z
+    }
+
+    /// Interpolating reserved weights preserves their sum bound.
+    pub fn pins(self, values: &[MixWeight]) -> MixWeight {
+        let [a, b, c] = self.vertices.map(|v| values[v as usize]);
+        let pin_a = a.a * self.bary.x + b.a * self.bary.y + c.a * self.bary.z;
+        let pin_b = a.b * self.bary.x + b.b * self.bary.y + c.b * self.bary.z;
+        let sum = (pin_a + pin_b).max(1.0);
+        MixWeight { a: pin_a / sum, b: pin_b / sum }
+    }
+}
+
 /// Blend positions in the shared vertex order. A fork made by cloning a
 /// mesh retains its topology version through position edits. A rebuilt or
 /// independently loaded mesh needs its own correspondence before blending.
@@ -89,20 +119,16 @@ pub fn matches_topology(a: &Mesh, b: &Mesh, vertices: &[u32]) -> bool {
             return false;
         }
     }
-    let rotate = |[a, b, c]: [u32; 3]| {
-        if a < b && a < c {
-            [a, b, c]
-        } else if b < c {
-            [b, c, a]
-        } else {
-            [c, a, b]
-        }
-    };
-    let mut expected: Vec<_> = a.triangles.iter().map(|t| rotate(t.map(|v| vertices[v as usize]))).collect();
-    let mut actual: Vec<_> = b.triangles.iter().copied().map(rotate).collect();
+    let mut expected: Vec<_> = a.triangles.iter().map(|t| oriented_face(t.map(|v| vertices[v as usize]))).collect();
+    let mut actual: Vec<_> = b.triangles.iter().copied().map(oriented_face).collect();
     expected.par_sort_unstable();
     actual.par_sort_unstable();
     expected == actual
+}
+
+/// Canonical face index order while preserving winding.
+pub fn oriented_face([a, b, c]: [u32; 3]) -> [u32; 3] {
+    [[a, b, c], [b, c, a], [c, a, b]].into_iter().min().expect("three rotations")
 }
 
 /// Evaluate with a correspondence that was checked by `matches_topology`.

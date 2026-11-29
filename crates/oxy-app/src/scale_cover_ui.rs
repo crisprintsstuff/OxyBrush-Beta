@@ -35,6 +35,8 @@ impl CoverPlace {
     }
 }
 
+const MIN_COVER_FRACTION: f32 = 0.001;
+
 /// One face-group → plate row for multi-type Apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupTypeRow {
@@ -302,7 +304,7 @@ impl Editor {
 
     fn scale_cover_settings_for(&self, extent: f32, face_group: u32, multi: bool) -> Settings {
         let s = &self.scale_cover;
-        let spacing = (extent * s.spacing).max(extent * 0.001);
+        let spacing = (extent * s.spacing).max(extent * MIN_COVER_FRACTION);
         // Multi-type always scopes each instancer to its face group.
         let place = if multi {
             match s.place {
@@ -334,7 +336,7 @@ impl Editor {
             orient: s.orient,
             direction,
             size_mode: SizeMode::Absolute,
-            size: (extent * s.size).max(extent * 0.001),
+            size: (extent * s.size).max(extent * MIN_COVER_FRACTION),
             offset: s.lift.clamp(-1.0, 1.0),
             spin: 0.0,
             vary_size: s.vary_size.clamp(0.0, 1.0),
@@ -510,13 +512,21 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
             match ed.scale_cover.place {
                 CoverPlace::Scatter => {
                     tips::hover(
-                        ui.add(egui::Slider::new(&mut ed.scale_cover.spacing, 0.01..=0.2).text("Spacing")),
+                        ui.add(
+                            egui::Slider::new(&mut ed.scale_cover.spacing, MIN_COVER_FRACTION..=0.2)
+                                .logarithmic(true)
+                                .text("Spacing"),
+                        ),
                         "Minimum distance between plates, as a fraction of the piece size.",
                     );
                 }
                 CoverPlace::ScatterMask => {
                     tips::hover(
-                        ui.add(egui::Slider::new(&mut ed.scale_cover.spacing, 0.01..=0.2).text("Spacing")),
+                        ui.add(
+                            egui::Slider::new(&mut ed.scale_cover.spacing, MIN_COVER_FRACTION..=0.2)
+                                .logarithmic(true)
+                                .text("Spacing"),
+                        ),
                         "Minimum distance between plates inside the mask.",
                     );
                     tips::hover(
@@ -526,7 +536,11 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
                 }
                 CoverPlace::ScatterGroup => {
                     tips::hover(
-                        ui.add(egui::Slider::new(&mut ed.scale_cover.spacing, 0.01..=0.2).text("Spacing")),
+                        ui.add(
+                            egui::Slider::new(&mut ed.scale_cover.spacing, MIN_COVER_FRACTION..=0.2)
+                                .logarithmic(true)
+                                .text("Spacing"),
+                        ),
                         "Minimum distance between plates inside the face group.",
                     );
                     if !ed.scale_cover.multi_type {
@@ -554,7 +568,11 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
 
             ui.separator();
             tips::hover(
-                ui.add(egui::Slider::new(&mut ed.scale_cover.size, 0.01..=0.15).text("Size")),
+                ui.add(
+                    egui::Slider::new(&mut ed.scale_cover.size, MIN_COVER_FRACTION..=0.15)
+                        .logarithmic(true)
+                        .text("Size"),
+                ),
                 "Plate size as a fraction of the host piece.",
             );
             tips::hover(
@@ -653,6 +671,19 @@ mod tests {
         let source = e.scene.get(ins.source).unwrap();
         assert!(source.name.contains("Teardrop"));
         assert!(!source.visible, "plate source is hidden");
+    }
+
+    #[test]
+    fn scale_cover_accepts_small_spacing_and_size() {
+        let mut e = editor();
+        e.scale_cover.spacing = 0.001;
+        e.scale_cover.size = 0.002;
+        for place in [CoverPlace::Scatter, CoverPlace::ScatterMask, CoverPlace::ScatterGroup] {
+            e.scale_cover.place = place;
+            let settings = e.scale_cover_settings_for(10.0, 1, false);
+            assert!((settings.place.scatter_spacing().unwrap() - 0.01).abs() < 1e-7);
+            assert!((settings.size - 0.02).abs() < 1e-7);
+        }
     }
 
     #[test]
