@@ -223,6 +223,9 @@ pub fn read_ply(bytes: &[u8]) -> Result<PlyData, String> {
     Ok(out)
 }
 
+// The constant spherical-harmonic basis used for base color by Gaussian PLY.
+const SPLAT_DC: f32 = 0.282_094_8;
+
 /// Read the scalar fields used by standard 3D Gaussian splat PLY files.
 /// Base color uses degree-zero spherical harmonics (Kerbl et al., 2023).
 pub fn read_splat_ply(bytes: &[u8]) -> Result<Vec<oxy_mesh::splat::Gaussian>, String> {
@@ -276,8 +279,13 @@ pub fn read_splat_ply(bytes: &[u8]) -> Result<Vec<oxy_mesh::splat::Gaussian>, St
             center: Vec3::new(x, y, z),
             radius: Vec3::new(sx.exp(), sy.exp(), sz.exp()),
             rotation: rotation.normalize(),
-            color: (Vec3::splat(0.5) + Vec3::new(red, green, blue) * 0.282_094_8).clamp(Vec3::ZERO, Vec3::ONE),
-            opacity: 1.0 / (1.0 + (-logit).exp()),
+            color: (Vec3::splat(0.5) + Vec3::new(red, green, blue) * SPLAT_DC).clamp(Vec3::ZERO, Vec3::ONE),
+            opacity: if logit < 0.0 {
+                let e = logit.exp();
+                e / (1.0 + e)
+            } else {
+                1.0 / (1.0 + (-logit).exp())
+            },
         };
         if !splat.valid() {
             return Err("The splat PLY contains an invalid scale, position or rotation".into());
@@ -285,6 +293,64 @@ pub fn read_splat_ply(bytes: &[u8]) -> Result<Vec<oxy_mesh::splat::Gaussian>, St
         out.push(splat);
     }
     Ok(out)
+}
+
+/// Write a binary little-endian Gaussian PLY. Include the conventional
+/// normal and degree-three SH slots for readers that require them. The scan
+/// contains only degree-zero color so the extra coefficients are zero.
+pub fn write_splat_ply(points: &[oxy_mesh::splat::Gaussian], out: &mut impl Write) -> io::Result<()> {
+    use oxy_mesh::splat::{Gaussian, MAX_SPLATS};
+
+    if !(1..=MAX_SPLATS).contains(&points.len()) || points.iter().any(|p| !p.valid()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Gaussian scan"));
+    }
+    write!(
+        out,
+        "ply\nformat binary_little_endian 1.0\ncomment Exported by OxyBrush {}\nelement vertex {}\n",
+        env!("CARGO_PKG_VERSION"),
+        points.len()
+    )?;
+    for field in ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2"] {
+        writeln!(out, "property float {field}")?;
+    }
+    for i in 0..45 {
+        writeln!(out, "property float f_rest_{i}")?;
+    }
+    for field in ["opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"] {
+        writeln!(out, "property float {field}")?;
+    }
+    writeln!(out, "end_header")?;
+
+    // The logarithm of the maximum radius can round up past the legal
+    // endpoint when decoded, so keep that log scale on the inside.
+    let max_log = Gaussian::MAX_RADIUS.ln().next_down();
+    let mut row = [0.0f32; 62];
+    let mut bytes = [0; 62 * 4];
+    for point in points {
+        row[..3].copy_from_slice(&point.center.to_array());
+        row[6..9].copy_from_slice(&((point.color - Vec3::splat(0.5)) / SPLAT_DC).to_array());
+        let opacity = point.opacity;
+        row[54] = if opacity == 0.0 {
+            -104.0
+        } else if opacity == 1.0 {
+            104.0
+        } else {
+            opacity.ln() - (-opacity).ln_1p()
+        };
+        row[55..58].copy_from_slice(&point.radius.to_array().map(|radius| radius.ln().min(max_log)));
+        let q = point.rotation.normalize();
+        row[58..].copy_from_slice(&[q.w, q.x, q.y, q.z]);
+        for (field, value) in bytes.chunks_exact_mut(4).zip(row) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        out.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
+/// Save a scan with the same atomic replacement used for mesh export.
+pub fn export_splat_ply(points: &[oxy_mesh::splat::Gaussian], path: &std::path::Path) -> io::Result<()> {
+    crate::scene::write_atomic_with(path, |out| write_splat_ply(points, out))
 }
 
 pub fn write_ply(mesh: &Mesh, w: &mut impl Write) -> io::Result<()> {
@@ -403,5 +469,40 @@ mod splat_tests {
         assert!(splats[0].color.x > splats[0].color.y && splats[0].color.y > splats[0].color.z);
         assert!(read_splat_ply(ply.replace("vertex 1", "vertex 1000001").as_bytes()).is_err());
         assert!(read_splat_ply(ply.replace("1 2 3", "NaN 2 3").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn gaussian_export_round_trips_geometry_color_and_opacity() {
+        use glam::Quat;
+        use oxy_mesh::splat::Gaussian;
+
+        let point = Gaussian {
+            center: Vec3::new(2.0, -3.5, 44.0),
+            radius: Vec3::new(0.01, 0.4, Gaussian::MAX_RADIUS),
+            rotation: Quat::from_rotation_y(0.9),
+            color: Vec3::new(0.0, 0.36, 1.0),
+            opacity: 0.35,
+        };
+        let mut points = vec![point];
+        points.extend([0.0, f32::from_bits(1), 1.0].map(|opacity| Gaussian { opacity, ..point }));
+        let mut ply = Vec::new();
+        write_splat_ply(&points, &mut ply).unwrap();
+        let end = ply.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+        let header = std::str::from_utf8(&ply[..end]).unwrap();
+        assert_eq!(header.matches("property float f_rest_").count(), 45);
+        assert_eq!(ply.len() - end, points.len() * 62 * 4);
+        assert!(ply[end + 9 * 4..end + 54 * 4].iter().all(|&b| b == 0));
+        let decoded = read_splat_ply(&ply).unwrap();
+        for (original, decoded) in points.into_iter().zip(decoded) {
+            assert_eq!(decoded.center, original.center);
+            assert!(decoded.color.abs_diff_eq(original.color, 2e-7));
+            assert!(decoded.rotation.dot(original.rotation).abs() > 0.999_999);
+            assert!((decoded.radius / original.radius - Vec3::ONE).abs().max_element() < 2e-6);
+            if original.opacity == 0.35 {
+                assert!((decoded.opacity - 0.35).abs() < 1e-7);
+            } else {
+                assert_eq!(decoded.opacity, original.opacity);
+            }
+        }
     }
 }

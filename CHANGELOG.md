@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Export Gaussian PLY (Beta).** Save the current crop and pose as a Gaussian PLY with base color and per-splat opacity. Available for an active binding and for baked or unbound scans. [RFC 0021](docs/rfcs/0021-gaussian-splats.md)
 - **Cloth sculpting (Beta).** Draping respects pinned masks and hidden boundaries. Choose a separate collider for the Cloth Filter, or pull local folds with the Cloth Brush. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
 - **Bake posed Gaussian crops and retain bindings through remesh (Beta).** Bake the current crop into a standalone scan with one Undo step. Voxel Remesh and OxyRemesh reattach the current pose to the rebuilt host so the scan can follow later strokes. [RFC 0021](docs/rfcs/0021-gaussian-splats.md)
 - **Bind Gaussian scans to a piece (Beta).** After a sculpt stroke, nearby splats follow the mesh. Undo, Redo, and project saves keep the binding through edits that preserve the mesh topology. [RFC 0021](docs/rfcs/0021-gaussian-splats.md)
