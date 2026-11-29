@@ -336,6 +336,7 @@ fn save(pieces: &[Piece], out: &Path, input: &Path, opts: oxy_io::ExportOptions)
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -377,6 +378,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };

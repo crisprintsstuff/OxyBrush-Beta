@@ -269,6 +269,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -322,6 +323,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -390,6 +392,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };

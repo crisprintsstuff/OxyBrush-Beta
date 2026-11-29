@@ -54,6 +54,7 @@ mod settings;
 mod shot_camera;
 mod shot_preview;
 mod snapshot;
+mod splat_ui;
 mod split_view;
 mod support;
 mod surface_noise_ui;

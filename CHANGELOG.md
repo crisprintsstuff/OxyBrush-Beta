@@ -7,6 +7,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Added
 
 - **Cloth sculpting (Beta).** Draping respects pinned masks and hidden boundaries. Choose a separate collider for the Cloth Filter, or pull local folds with the Cloth Brush. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
+- **Gaussian scan reference (Beta).** Import and align a Gaussian PLY scan alongside your sculpt. Adjust opacity and crop in References and save the scan in the project. [RFC 0021](docs/rfcs/0021-gaussian-splats.md) Earlier versions skip the embedded scan and omit it when saving.
 
 ## [5.0.0-beta.3] - 2026-11-29
 
