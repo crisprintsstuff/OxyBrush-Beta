@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.4] - 2026-11-29
+
 ### Added
 
 - **Export Gaussian PLY (Beta).** Save the current crop and pose as a Gaussian PLY with base color and per-splat opacity. Available for an active binding and for baked or unbound scans. [RFC 0021](docs/rfcs/0021-gaussian-splats.md)
@@ -77,6 +79,23 @@ Includes all [OxyBrush Stable 4.2.2](docs/releases/v4.2.2.md) changes and Beta w
 - Line Split inserts real edges and reveals the new face group after a successful rectangle, lasso, circle, ellipse, or Curve stroke. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654)
 - The shelf material picker stays open when switching between Clear Glass and Frosted Glass. **Glass settings…** opens the controls in the right inspector for live adjustments with the viewport clear of menus.
 - **View > Material** stays open when choosing matcaps. On macOS, **View > Materials panel…** opens the docked inspector for repeated comparisons.
+
+## [4.2.3] - 2026-11-29
+
+### Added
+
+- **OxyMorph (Beta).** Project aligned variants with different topology and rebind after changing levels. Blend vertex paint and viewport materials, resume projected pairs from the project, and export a GLB with animated mix weights. Supports up to one million triangles per source. [RFC 0056](docs/rfcs/0056-sculpt-variants.md)
+
+### Fixed
+
+- **Windows Setup.** Choose the installation folder in the wizard. Beta installers now use their own folder, shortcuts and uninstall entry so testers can install both editions side by side.
+- Start a Lasso mask on the model or in empty space. [#676](https://github.com/crisprintsstuff/OxyBrush/issues/676)
+- Fur combing follows the piece’s mirror and radial symmetry. [Beta #15](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/15)
+- Alt+click selects the foreground piece when pieces overlap. [#675](https://github.com/crisprintsstuff/OxyBrush/issues/675)
+
+### Changed
+
+- Scale Cover size and spacing go down to 0.1% of the host extent. [#679](https://github.com/crisprintsstuff/OxyBrush/issues/679)
 
 ## [4.2.2] - 2026-11-28
 
@@ -1468,10 +1487,12 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...HEAD
+[5.0.0-beta.4]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...v5.0.0-beta.4
 [5.0.0-beta.3]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...v5.0.0-beta.3
 [5.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...v5.0.0-beta.2
 [5.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v4.2.0...v5.0.0-beta.1
+[4.2.3]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.2...v4.2.3
 [4.2.2]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.1...v4.2.2
 [4.2.1]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.1.4...v4.2.0
