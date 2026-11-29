@@ -34,6 +34,7 @@ pub enum UiAction {
     /// Load a grayscale image as a brush alpha.
     LoadAlpha,
     LoadReference,
+    LoadSplatReference,
     /// Save the selected alpha as a PNG.
     ExportAlpha,
     /// Load a PNG/JPEG image as a custom matcap.
@@ -1094,7 +1095,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::guide::window(ui.ctx(), ed);
     focal_length_window(ui.ctx(), ed);
     shading_window(ui.ctx(), ed);
-    if crate::references::window(ui.ctx(), ed) {
+    if crate::references::window(ui.ctx(), ed, &mut action) {
         action = Some(UiAction::LoadReference);
     }
     keymap::window(ui.ctx(), ed);

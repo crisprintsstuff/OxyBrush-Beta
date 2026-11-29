@@ -12,7 +12,9 @@ mod hard_edges;
 pub mod lighting;
 mod modeling;
 mod reference;
+mod splats;
 pub use reference::ReferencePlane;
+pub use splats::SplatView;
 pub mod matcap;
 pub mod path_trace;
 
@@ -532,6 +534,7 @@ pub struct ViewportRenderer {
     ao_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
     references: reference::ReferencePass,
+    splats: splats::SplatPass,
     xray_pipeline: wgpu::RenderPipeline,
     /// 1x1 stand-in bound as the obscurance input while the obscurance pass
     /// itself renders (a texture can't be read and written in one pass).
@@ -1145,6 +1148,7 @@ impl ViewportRenderer {
         let shadow_pipeline_instanced = make_shadow_pipeline("vs_shadow_instanced", true);
 
         let mut r = Self {
+            splats: splats::SplatPass::new(device, &layout, color_format),
             viewport_layout: layout,
             matcap_view,
             matcap_sampler: sampler,
@@ -1753,6 +1757,21 @@ impl ViewportRenderer {
         }
     }
 
+    /// Set the reference for the next pane. True while its order is being prepared.
+    pub fn set_splat_reference(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pane: usize,
+        view: Option<SplatView>,
+        camera: &Camera,
+        viewport: [f32; 4],
+    ) -> bool {
+        self.splats.update(device, queue, pane, view, camera.forward(), || {
+            camera.view_projection((viewport[2] / viewport[3].max(1.0)).max(1e-3))
+        })
+    }
+
     /// Clear the target and draw the given pieces into its viewport rectangle.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
@@ -1999,6 +2018,8 @@ impl ViewportRenderer {
                 pass.set_pipeline(&self.floor_pipeline);
                 pass.draw(0..6, 0..1);
             }
+            self.splats.draw(&mut pass);
+            pass.set_bind_group(0, &self.bind_group, &[]);
             self.draw_wires(&mut pass, opaque(), all_wires);
         }
         if draw_ao {

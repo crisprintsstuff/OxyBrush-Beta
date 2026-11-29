@@ -293,7 +293,7 @@ fn use_fit(ctx: &egui::Context, ed: &mut Editor) {
     }
 }
 
-pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
+pub fn window(ctx: &egui::Context, ed: &mut Editor, action: &mut Option<crate::ui::UiAction>) -> bool {
     if !ed.show_references {
         return false;
     }
@@ -336,7 +336,12 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
             });
             return;
         }
-        load = ui.button("Import image…").clicked();
+        ui.horizontal_wrapped(|ui| {
+            load = ui.button("Import image…").clicked();
+            if ui.button("Import Gaussian PLY…").clicked() {
+                *action = Some(crate::ui::UiAction::LoadSplatReference);
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("View");
             for axis in ReferenceAxis::CHOICES {
@@ -347,6 +352,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
         });
         crate::ui::xray_controls(ui, ed);
         egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::splat_ui::controls(ui, ed);
             for (index, image) in ed.scene.references.iter().enumerate() {
                 let id = draft_id(doc_id, index, image);
                 let original = &image.placement;

@@ -115,8 +115,7 @@ impl Body<'_> {
     }
 }
 
-/// Read a PLY file (see the module docs). Errors are plain text.
-pub fn read_ply(bytes: &[u8]) -> Result<PlyData, String> {
+fn header_and_body(bytes: &[u8]) -> Result<(Vec<Element>, Body<'_>), String> {
     let end = bytes.windows(10).position(|w| w == b"end_header").ok_or("no PLY header")?;
     let header = std::str::from_utf8(&bytes[..end]).map_err(|_| "the PLY header isn't text")?;
     let mut lines = header.lines();
@@ -169,6 +168,12 @@ pub fn read_ply(bytes: &[u8]) -> Result<PlyData, String> {
         text = std::str::from_utf8(body_bytes).map_err(|_| "the PLY body isn't text")?;
         body.words = Some(text.split_ascii_whitespace());
     }
+    Ok((elements, body))
+}
+
+/// Read a PLY file (see the module docs). Errors are plain text.
+pub fn read_ply(bytes: &[u8]) -> Result<PlyData, String> {
+    let (elements, mut body) = header_and_body(bytes)?;
     let mut out = PlyData { positions: Vec::new(), triangles: Vec::new(), colors: Vec::new() };
     for el in &elements {
         let is_vertex = el.name == "vertex";
@@ -214,6 +219,70 @@ pub fn read_ply(bytes: &[u8]) -> Result<PlyData, String> {
                 }
             }
         }
+    }
+    Ok(out)
+}
+
+/// Read the scalar fields used by standard 3D Gaussian splat PLY files.
+/// Base color uses degree-zero spherical harmonics (Kerbl et al., 2023).
+pub fn read_splat_ply(bytes: &[u8]) -> Result<Vec<oxy_mesh::splat::Gaussian>, String> {
+    use glam::Quat;
+    use oxy_mesh::splat::{Gaussian, MAX_SPLATS};
+    const NAMES: [&str; 14] = [
+        "x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "f_dc_0", "f_dc_1",
+        "f_dc_2", "opacity",
+    ];
+
+    // Capture headers are small. Bound the header search and allocation before reading vertices.
+    if !bytes[..bytes.len().min(64 * 1024)].windows(10).any(|w| w == b"end_header") {
+        return Err("Missing or oversized splat PLY header".into());
+    }
+    let (elements, mut body) = header_and_body(bytes)?;
+    let [el] = elements.as_slice() else { return Err("A splat PLY must contain a single vertex element".into()) };
+    if el.name != "vertex" || !(1..=MAX_SPLATS).contains(&el.count) || el.props.len() > 256 {
+        return Err(format!("A splat PLY needs 1–{MAX_SPLATS} splat vertices"));
+    }
+    if el.props.iter().any(|p| p.list.is_some()) {
+        return Err("Splat vertices need scalar properties".into());
+    }
+    let mut targets = vec![None; el.props.len()];
+    for (out, name) in NAMES.iter().enumerate() {
+        let index =
+            el.props.iter().position(|p| p.name == *name).ok_or_else(|| format!("Missing splat field {name}"))?;
+        targets[index] = Some(out);
+    }
+    let stride: usize = el.props.iter().map(|p| p.kind.size()).sum();
+    if body.encoding != Encoding::Ascii && body.bytes.len() / stride < el.count {
+        return Err("Truncated splat PLY body".into());
+    }
+    let mut out = Vec::with_capacity(el.count);
+    let mut data = [0.0; 14];
+    for _ in 0..el.count {
+        for (prop, &target) in el.props.iter().zip(&targets) {
+            let value = body.value(prop.kind)? as f32;
+            if let Some(target) = target {
+                data[target] = value;
+            }
+        }
+        if !data.iter().all(|v| v.is_finite()) {
+            return Err("The splat PLY contains a non-finite value".into());
+        }
+        let [x, y, z, sx, sy, sz, qw, qx, qy, qz, red, green, blue, logit] = data;
+        let rotation = Quat::from_xyzw(qx, qy, qz, qw);
+        if rotation.length_squared() <= 1e-12 {
+            return Err("The splat PLY contains a zero rotation".into());
+        }
+        let splat = Gaussian {
+            center: Vec3::new(x, y, z),
+            radius: Vec3::new(sx.exp(), sy.exp(), sz.exp()),
+            rotation: rotation.normalize(),
+            color: (Vec3::splat(0.5) + Vec3::new(red, green, blue) * 0.282_094_8).clamp(Vec3::ZERO, Vec3::ONE),
+            opacity: 1.0 / (1.0 + (-logit).exp()),
+        };
+        if !splat.valid() {
+            return Err("The splat PLY contains an invalid scale, position or rotation".into());
+        }
+        out.push(splat);
     }
     Ok(out)
 }
@@ -309,5 +378,30 @@ mod tests {
         assert_eq!(out.len() - end, m.vertex_count() * 27 + m.triangle_count() * 13);
         assert_eq!(&out[end + 24..end + 27], &[255, 128, 0]);
         assert_eq!(&out[end + 27 + 24..end + 27 + 27], &[255, 255, 255], "unpainted vertices are white");
+    }
+}
+
+#[cfg(test)]
+mod splat_tests {
+    use super::*;
+
+    #[test]
+    fn splat_ply_reads_log_scale_rotation_base_color_and_opacity() {
+        let mut ply = "ply\nformat ascii 1.0\nelement vertex 1\n".to_owned();
+        for field in [
+            "x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "f_dc_0", "f_dc_1",
+            "f_dc_2", "opacity",
+        ] {
+            ply.push_str(&format!("property float {field}\n"));
+        }
+        ply.push_str("end_header\n1 2 3 0 0 -1 2 0 0 0 1 0 -1 0\n");
+        let splats = read_splat_ply(ply.as_bytes()).unwrap();
+        assert_eq!(splats[0].center, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(splats[0].rotation, glam::Quat::IDENTITY);
+        assert_eq!(splats[0].opacity, 0.5);
+        assert!(splats[0].radius.z < splats[0].radius.x);
+        assert!(splats[0].color.x > splats[0].color.y && splats[0].color.y > splats[0].color.z);
+        assert!(read_splat_ply(ply.replace("vertex 1", "vertex 1000001").as_bytes()).is_err());
+        assert!(read_splat_ply(ply.replace("1 2 3", "NaN 2 3").as_bytes()).is_err());
     }
 }
