@@ -12390,8 +12390,11 @@ mod tests {
         e.install_addon_into(&addon, &plugins);
         assert_eq!(e.workspace.addon(), Some("oxycharacter"));
         assert_eq!(e.scene.pieces.len(), 1, "opening a workspace never runs its commands");
-        assert!(e.status.contains("Installed OxyCharacter 0.3.0 and opened the Character workspace"));
         let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
+        assert_eq!(
+            e.status,
+            format!("Installed OxyCharacter {} and opened the Character workspace", plugin.manifest.version)
+        );
         let pages: Vec<_> = plugin.manifest.workspace_pages.iter().map(|page| page.label.as_str()).collect();
         assert_eq!(pages, ["Body", "Pose", "Wardrobe"]);
         let mut set = |id, value| {

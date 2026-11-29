@@ -430,6 +430,64 @@ mod tests {
     }
 
     #[test]
+    fn character_arm_poses_lift_shoulders_without_kinking_neck() {
+        let root = tmp("character-neck");
+        let bytes = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
+        let (_, installed) = install(bytes, &root).unwrap();
+        let mut plugin = crate::Plugin::load(&installed).unwrap();
+        let rest = plugin.run(0, crate::Snapshot::default()).unwrap();
+        let rest = &rest.new_pieces[0];
+        let pose = plugin.manifest.params.iter().position(|p| p.id == "pose").unwrap();
+        let crate::ParamKind::Choice(names) = &plugin.manifest.params[pose].kind else {
+            panic!("expected pose choices")
+        };
+        let poses = ["T-pose", "Wave"].map(|name| names.iter().position(|choice| choice == name).unwrap());
+
+        for (name, preset) in ["T-pose", "Wave"].into_iter().zip(poses) {
+            plugin.params[pose] = preset as f32;
+            let result = plugin.run(0, crate::Snapshot::default()).unwrap();
+            let posed = &result.new_pieces[0];
+            assert_eq!(rest.triangles, posed.triangles);
+            for side in [-1.0, 1.0] {
+                let (lift, count) = rest
+                    .positions
+                    .iter()
+                    .zip(&posed.positions)
+                    .filter(|(p, _)| (0.14..0.24).contains(&(p.x * side)) && (0.51..0.63).contains(&p.y))
+                    .fold((0.0, 0), |(lift, count), (p, q)| (lift + q.y - p.y, count + 1));
+                assert!(count > 20);
+                let lift = lift / count as f32;
+                if name == "Wave" && side > 0.0 {
+                    assert!(lift.abs() < 0.012, "Wave moved the resting shoulder by {lift:.3}");
+                } else {
+                    assert!(lift > 0.01, "{name} should lift the shoulder with the upper arm, got {lift:.3}");
+                }
+            }
+            let mut edges_checked = 0;
+            for &[a, b, c] in &rest.triangles {
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    let (u, v) = (u as usize, v as usize);
+                    let (p, q) = (rest.positions[u], rest.positions[v]);
+                    // The neck and inner shoulders on the default 1.75-unit body.
+                    if p.x.abs().max(q.x.abs()) >= 0.23 || p.y.min(q.y) <= 0.5 || p.y.max(q.y) >= 0.7 {
+                        continue;
+                    }
+                    let length = p.distance(q);
+                    if length <= 0.001 {
+                        continue;
+                    }
+                    let stretch = posed.positions[u].distance(posed.positions[v]) / length;
+                    // Dropping weights stretched some edges past twice their rest length.
+                    assert!(stretch < 1.6, "{name}: neck edge {u}–{v} stretched {stretch:.2}×");
+                    edges_checked += 1;
+                }
+            }
+            assert!(edges_checked > 100);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn wasm_and_python_addons_install_and_replace() {
         let src = tmp("src");
         std::fs::write(src.join("plugin.json"), SQUASH_JSON).unwrap();
