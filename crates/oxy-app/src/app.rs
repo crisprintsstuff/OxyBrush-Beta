@@ -134,6 +134,7 @@ enum DialogReply {
     Save { path: Option<PathBuf>, and_continue: bool },
     SaveAs(Option<PathBuf>),
     LoadMatcap(Option<PathBuf>),
+    LoadSplatReference { doc_id: u64, imported: Option<Result<oxy_doc::splats::SplatReference, String>> },
     LoadReference { doc_id: u64, imported: Option<Result<oxy_doc::ReferenceImage, String>> },
     LoadAlpha { doc_id: u64, imported: Option<Result<crate::alpha_library::Imported, String>> },
     ExportAlpha(Option<PathBuf>),
@@ -1205,6 +1206,10 @@ impl App {
                     crate::references::planes(&self.egui_ctx, ed, camera, *rect),
                 );
             }
+            let splats = shot.is_none().then(|| crate::splat_ui::view(&self.egui_ctx, ed)).flatten();
+            if g.viewport.set_splat_reference(&g.device, &g.queue, i, splats, camera, *rect) {
+                self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
             g.viewport.render(
                 &g.device,
                 &g.queue,
@@ -1512,6 +1517,20 @@ impl App {
                 }
                 self.spawn_dialog(dialog.pick_file(), DialogReply::LoadMatcap);
             }
+            UiAction::LoadSplatReference => {
+                if self.dialog_active {
+                    return;
+                }
+                let mut dialog = rfd::AsyncFileDialog::new().add_filter("Gaussian splat PLY", &["ply", "PLY"]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                let doc_id = self.editor.documents[self.editor.active_document].id;
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadSplatReference {
+                    doc_id,
+                    imported: path.map(|path| crate::splat_ui::load(&path)),
+                });
+            }
             UiAction::LoadReference => {
                 if self.dialog_active {
                     return;
@@ -1771,6 +1790,10 @@ impl App {
                     }
                 }
                 DialogReply::ExportAlpha(Some(p)) => self.editor.export_alpha(&p),
+                DialogReply::LoadSplatReference { doc_id, imported: Some(result) } => match result {
+                    Ok(splat) => crate::splat_ui::insert(&mut self.editor, doc_id, splat),
+                    Err(err) => self.editor.status = err,
+                },
                 DialogReply::LoadReference { doc_id, imported: Some(result) } => match result {
                     Ok(image) => crate::references::insert(&mut self.editor, doc_id, image),
                     Err(err) => self.editor.status = err,

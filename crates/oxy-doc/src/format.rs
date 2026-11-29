@@ -525,6 +525,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         }
     }
 
+    if let Some(splat) = &scene.splat_reference {
+        sections.push((*b"SPLT", encode_splat(splat)));
+    }
     if let Some(morph) = &scene.oxymorph {
         sections.push((*b"OMPH", encode_morph(morph)));
     }
@@ -946,6 +949,96 @@ fn decode_morph(raw: &[u8]) -> Option<crate::SavedMorph> {
     })
 }
 
+const MAX_SPLAT_BYTES: usize = oxy_mesh::splat::MAX_SPLATS * 56 + 1024;
+
+fn encode_splat(splat: &crate::splats::SplatReference) -> Vec<u8> {
+    let p = splat.placement;
+    let mut raw = Vec::with_capacity(splat.points.len() * 56 + 128);
+    let version = if p.crop_offset == Vec3::ZERO { 1 } else { 2 };
+    raw.extend([version, u8::from(p.visible)]);
+    raw.extend((splat.name.len() as u32).to_le_bytes());
+    raw.extend(splat.name.as_bytes());
+    raw.extend((splat.points.len() as u32).to_le_bytes());
+    for value in p
+        .offset
+        .to_array()
+        .into_iter()
+        .chain(p.rotation_degrees.to_array())
+        .chain([p.scale, p.opacity])
+        .chain(p.crop.to_array())
+    {
+        raw.extend(value.to_le_bytes());
+    }
+    if version == 2 {
+        for value in p.crop_offset.to_array() {
+            raw.extend(value.to_le_bytes());
+        }
+    }
+    for point in splat.points.iter() {
+        for value in point
+            .center
+            .to_array()
+            .into_iter()
+            .chain(point.radius.to_array())
+            .chain(point.rotation.to_array())
+            .chain(point.color.to_array())
+            .chain([point.opacity])
+        {
+            raw.extend(value.to_le_bytes());
+        }
+    }
+    raw
+}
+
+fn decode_splat(raw: &[u8]) -> Option<crate::splats::SplatReference> {
+    use crate::splats::{SplatPlacement, SplatReference};
+    use oxy_mesh::splat::{Gaussian, MAX_SPLATS};
+    let mut r = Reader { data: raw, pos: 0 };
+    let version = r.u8().ok()?;
+    let placement_bytes = match version {
+        1 => 44,
+        2 => 56,
+        _ => return None,
+    };
+    let visible = r.u8().ok()? != 0;
+    let length = r.u32().ok()? as usize;
+    if length > 512 {
+        return None;
+    }
+    let name = std::str::from_utf8(r.take(length).ok()?).ok()?.to_owned();
+    let count = r.u32().ok()? as usize;
+    if !(1..=MAX_SPLATS).contains(&count) || r.remaining() != placement_bytes + count * 56 {
+        return None;
+    }
+    let vec3 = |r: &mut Reader<'_>| Some(Vec3::new(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?));
+    let placement = SplatPlacement {
+        visible,
+        offset: vec3(&mut r)?,
+        rotation_degrees: vec3(&mut r)?,
+        scale: r.f32().ok()?,
+        opacity: r.f32().ok()?,
+        crop: vec3(&mut r)?,
+        crop_offset: if version == 2 { vec3(&mut r)? } else { Vec3::ZERO },
+    };
+    if !placement.valid() {
+        return None;
+    }
+    let points: Vec<_> = (0..count)
+        .map(|_| {
+            Some(Gaussian {
+                center: vec3(&mut r)?,
+                radius: vec3(&mut r)?,
+                rotation: glam::Quat::from_xyzw(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?, r.f32().ok()?),
+                color: vec3(&mut r)?,
+                opacity: r.f32().ok()?,
+            })
+        })
+        .collect::<Option<_>>()?;
+    let mut splat = SplatReference::new(name, points)?;
+    splat.placement = placement;
+    Some(splat)
+}
+
 pub fn decode(data: &[u8]) -> Result<SceneData> {
     let mut r = Reader { data, pos: 0 };
     if data.len() < 8 || r.take(8)? != MAGIC {
@@ -968,10 +1061,15 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let crc = r.u32()?;
         let morph = &tag == b"OMPH";
         let cameras = &tag == b"CAMR";
-        if !morph && !cameras && raw_len > MAX_SECTION_BYTES {
+        let splats = &tag == b"SPLT";
+        if !morph && !cameras && !splats && raw_len > MAX_SECTION_BYTES {
             return Err(Error::Corrupt("section too large".into()));
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
+        if splats && (raw_len > MAX_SPLAT_BYTES as u64 || scene.splat_reference.is_some()) {
+            log::warn!("ignoring oversized or repeated splat reference");
+            continue;
+        }
         if morph && raw_len > (MORPH_HEADER_BYTES + 1 + MAX_MORPH_VERTICES * MORPH_PROJECTED_BYTES) as u64 {
             log::warn!("ignoring oversized OxyMorph session");
             continue;
@@ -989,14 +1087,14 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         let raw = match lz4_flex::block::decompress(packed, raw_len as usize) {
             Ok(raw) => raw,
-            Err(_) if morph || cameras => {
+            Err(_) if morph || cameras || splats => {
                 log::warn!("ignoring damaged {} section", String::from_utf8_lossy(&tag));
                 continue;
             }
             Err(e) => return Err(Error::Corrupt(format!("decompression failed: {e}"))),
         };
         if crc32fast::hash(&raw) != crc {
-            if morph || cameras {
+            if morph || cameras || splats {
                 log::warn!("ignoring {} section with a bad checksum", String::from_utf8_lossy(&tag));
                 continue;
             }
@@ -1409,6 +1507,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     (Err(e), _) => log::warn!("ignoring damaged placed parts on piece {:?}: {e}", piece.name),
                 }
             }
+            b"SPLT" => scene.splat_reference = decode_splat(&raw),
             b"REFI" => match decode_reference(&raw) {
                 Ok(reference) if reference.pixels.len() <= crate::MAX_REFERENCE_BYTES - reference_bytes => {
                     reference_bytes += reference.pixels.len();
@@ -3097,6 +3196,7 @@ mod tests {
             active: 1,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         }
@@ -3158,6 +3258,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -3206,6 +3307,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3239,6 +3341,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3304,6 +3407,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3375,6 +3479,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3422,6 +3527,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3442,6 +3548,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3563,6 +3670,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3613,6 +3721,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3670,6 +3779,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3699,6 +3809,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3743,6 +3854,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3807,6 +3919,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3830,6 +3943,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -3943,6 +4057,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -3980,6 +4095,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -4018,6 +4134,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -4060,6 +4177,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -4118,6 +4236,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -4136,6 +4255,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };
@@ -4192,6 +4312,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         });
@@ -4327,6 +4448,7 @@ mod tests {
             active: 0,
             alphas: Vec::new(),
             references: Vec::new(),
+            splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
         };

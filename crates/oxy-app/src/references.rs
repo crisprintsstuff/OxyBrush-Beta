@@ -293,7 +293,7 @@ fn use_fit(ctx: &egui::Context, ed: &mut Editor) {
     }
 }
 
-pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
+pub fn window(ctx: &egui::Context, ed: &mut Editor, action: &mut Option<crate::ui::UiAction>) -> bool {
     if !ed.show_references {
         return false;
     }
@@ -308,7 +308,9 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
     let mut cancel_alignment = false;
     let mut accept_fit = false;
     let doc_id = ed.documents[ed.active_document].id;
-    egui::Window::new("References").open(&mut open).default_width(300.0).show(ctx, |ui| {
+    let window = egui::Window::new("References").open(&mut open).default_width(300.0);
+    let window = if ed.scene.splat_reference.is_some() { window.default_height(550.0) } else { window };
+    window.show(ctx, |ui| {
         if let Some(alignment) = &mut ed.reference_alignment {
             ui.label(alignment.prompt());
             if alignment.points.len() == 4 {
@@ -336,7 +338,12 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
             });
             return;
         }
-        load = ui.button("Import image…").clicked();
+        ui.horizontal_wrapped(|ui| {
+            load = ui.button("Import image…").clicked();
+            if ui.button("Import Gaussian PLY…").clicked() {
+                *action = Some(crate::ui::UiAction::LoadSplatReference);
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("View");
             for axis in ReferenceAxis::CHOICES {
@@ -347,6 +354,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> bool {
         });
         crate::ui::xray_controls(ui, ed);
         egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::splat_ui::controls(ui, ed);
             for (index, image) in ed.scene.references.iter().enumerate() {
                 let id = draft_id(doc_id, index, image);
                 let original = &image.placement;

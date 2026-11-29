@@ -1113,6 +1113,7 @@ pub struct Job {
     pub(crate) holds_levels: bool,
     /// Prepended to undo labels this job records (an agent's "Agent: ").
     pub(crate) undo_prefix: String,
+    pub(crate) splat_mesh: Option<crate::splat_ui::MeshTask>,
     rx: mpsc::Receiver<Result<JobResult, String>>,
 }
 
@@ -1163,6 +1164,10 @@ pub struct ImportRead {
 /// What a background job produces for its target piece.
 pub enum JobResult {
     MorphBind(crate::oxymorph::BindResult),
+    SplatMesh {
+        scan: oxy_doc::splats::SplatReference,
+        mesh: Mesh,
+    },
     MorphExported(PathBuf),
     /// Surface instances made real (RFC 0022): the new piece's name, its
     /// mesh and how many copies it holds.
@@ -6677,6 +6682,7 @@ impl Editor {
             consumed: Vec::new(),
             holds_levels: false,
             undo_prefix: String::new(),
+            splat_mesh: None,
             rx,
         });
     }
@@ -9030,6 +9036,16 @@ impl Editor {
         consumed: Vec<u64>,
         work: impl FnOnce() -> Result<JobResult, String> + Send + 'static,
     ) {
+        self.start_job_with_scan(label, consumed, None, work);
+    }
+
+    pub(crate) fn start_job_with_scan(
+        &mut self,
+        label: String,
+        consumed: Vec<u64>,
+        splat_mesh: Option<crate::splat_ui::MeshTask>,
+        work: impl FnOnce() -> Result<JobResult, String> + Send + 'static,
+    ) {
         if self.documents.iter().any(|d| d.job.is_some()) {
             self.status = "Another operation is still running".into();
             return;
@@ -9038,7 +9054,7 @@ impl Editor {
         let (tx, rx) = mpsc::channel();
         // A job that adds a piece (a cylinder, a remeshed primitive) has no
         // target yet when the scene is empty. 0 is not a piece id.
-        let target = self.scene.try_active().map(|p| p.id).unwrap_or(0);
+        let target = if splat_mesh.is_some() { 0 } else { self.scene.try_active().map(|p| p.id).unwrap_or(0) };
         let doc_id = self.documents[self.active_document].id;
         std::thread::Builder::new()
             .name("oxy-topo".into())
@@ -9055,6 +9071,7 @@ impl Editor {
             consumed,
             holds_levels: false,
             undo_prefix: String::new(),
+            splat_mesh,
             rx,
         });
     }
@@ -9788,8 +9805,30 @@ impl Editor {
     }
 
     fn apply_job_result(&mut self, doc_idx: usize, job: Job, result: Result<JobResult, String>, secs: f32) -> String {
+        if job.splat_mesh.as_ref().is_some_and(|task| task.cancelled()) {
+            return "Scan conversion cancelled".into();
+        }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::SplatMesh { scan, mesh }) => {
+                let doc = &mut self.documents[doc_idx];
+                let current = doc.scene.splat_reference.as_ref();
+                if !current.is_some_and(|s| Arc::ptr_eq(&s.points, &scan.points) && s.placement == scan.placement) {
+                    return "Scan conversion discarded because the reference changed".into();
+                }
+                let name = doc.scene.unique_name(&format!("{} mesh", scan.name));
+                let tris = mesh.triangle_count();
+                let mut piece = Piece::new(name.clone(), mesh);
+                ensure_symmetry_center(&mut piece);
+                let at = doc.scene.pieces.len();
+                doc.scene.pieces.push(piece);
+                doc.scene.set_active(at);
+                doc.history.record("Make mesh from Gaussian scan", Step::Inserted { index: at });
+                if is_active {
+                    self.view.show_vertex_color = true;
+                }
+                format!("Added {name} ({tris} triangles) in {secs:.1} s")
+            }
             Ok(JobResult::MorphBind(binding)) => self.install_morph_binding(doc_idx, binding),
             Ok(JobResult::MorphExported(path)) => format!("Exported animated OxyMorph mix to {}", path.display()),
             Ok(JobResult::ViewportImage(image)) => {
@@ -21609,6 +21648,61 @@ Connections: {
         assert_eq!(e.active_document, 0);
         assert!(e.show_welcome);
         assert_eq!(e.path, None);
+    }
+
+    #[test]
+    fn scan_mesh_adds_a_colored_piece_with_one_undo_and_honors_cancel() {
+        use oxy_doc::splats::SplatReference;
+        use oxy_mesh::splat::Gaussian;
+        use oxy_topo::splat_mesh::Options;
+
+        let mut e = editor();
+        let scan = SplatReference::new(
+            "Sample".into(),
+            vec![Gaussian {
+                center: Vec3::X,
+                radius: Vec3::splat(0.2),
+                rotation: glam::Quat::IDENTITY,
+                color: Vec3::Y,
+                opacity: 1.0,
+            }],
+        )
+        .unwrap();
+        e.scene.splat_reference = Some(scan.clone());
+        let count = e.scene.pieces.len();
+        let options = Options { resolution: 24, ..Default::default() };
+
+        crate::splat_ui::start_mesh(&mut e, options);
+        e.job.as_ref().unwrap().splat_mesh.as_ref().unwrap().cancel();
+        wait_job(&mut e);
+        assert_eq!(e.scene.pieces.len(), count);
+        assert_eq!(e.status, "Scan conversion cancelled");
+
+        crate::splat_ui::start_mesh(&mut e, options);
+        e.scene.splat_reference.as_mut().unwrap().placement.offset = Vec3::Z;
+        wait_job(&mut e);
+        assert_eq!(e.scene.pieces.len(), count);
+        assert!(e.status.contains("reference changed"));
+        e.scene.splat_reference = Some(scan.clone());
+
+        crate::splat_ui::start_mesh(&mut e, options);
+        e.new_tab("empty");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while e.documents[0].job.is_some() && Instant::now() < deadline {
+            e.poll_job();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(e.scene.pieces.is_empty());
+        e.switch_tab(0);
+        assert_eq!(e.scene.pieces.len(), count + 1);
+        assert_eq!(e.scene.active().name, "Sample mesh");
+        assert!(e.scene.active().mesh.color.iter().all(|c| c.abs_diff_eq(Vec3::Y, 1e-5)));
+        assert_eq!(e.scene.splat_reference.as_ref(), Some(&scan));
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), count);
+        assert_eq!(e.scene.splat_reference.as_ref(), Some(&scan));
+        e.redo();
+        assert_eq!(e.scene.pieces.len(), count + 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # RFC 0021: Gaussian splats, as reference, mesh and sculpt, with a Blender round trip (plan)
 
-Status: Proposed (not started)
+Status: Gaussian PLY references and the first Phase B mesh conversion are in OxyBrush Beta.
 
 ## Summary
 
@@ -61,6 +61,17 @@ IEEE TVCG 2002, for projecting a 3D Gaussian to the screen.
 
 ### Phase A: see it as a reference
 
+The Beta slice imports up to one million splats from a standard PLY
+capture via **View > References > Import Gaussian PLY**. The reference
+uses degree-zero color. Adjust position, rotation, scale, opacity, and
+the crop size and offset in the panel. **Apply** saves the placement with
+one Undo step. The reference is saved in the optional `SPLT` section
+and stays out of mesh picks. The viewport sorts centers away from the
+interaction thread, retains the previous order while orbiting, and
+depth-tests the splats against opaque meshes. The scan can be framed
+from the panel. Other formats, view-dependent color, gizmo picking,
+and floater selection remain follow-ups.
+
 - A **splat pass** in `oxy-render`: each splat is drawn as a screen-space
   ellipse from its projected 3D Gaussian (EWA), sorted back to front and
   blended over the meshes, which it is depth-tested against so a sculpt
@@ -78,14 +89,17 @@ IEEE TVCG 2002, for projecting a 3D Gaussian to the screen.
 
 ### Phase B: convert to a mesh
 
-- **Splats > Make mesh…** evaluates the splats' opacity as a density field
-  on a voxel grid (each Gaussian adds its density to the cells it covers),
-  then extracts the surface at a chosen level with the existing voxel
-  remesh polygonizer (`oxy-topo`), and gives each point the color of the
-  splats around it as vertex color.
-- **Options:** resolution (with the triangle estimate the voxel remesh
-  already shows), density level, keep only the largest part, and the crop
-  box. Runs as a background job with progress and Cancel.
+- In **View > References**, adjust **Crop size** and **Crop offset** to isolate
+  the subject and click **Apply**. Expand **Make Mesh** under the scan. Set
+  **Resolution** (24–128 grid cells along the longest axis), **Density**, and
+  optionally **Keep largest part**. The conversion uses the saved crop and
+  transform. The reference opacity and visibility affect the viewport display.
+- Conversion sums the Gaussians' opacity on a voxel grid, uses the existing
+  voxel-remesh surface extraction in `oxy-topo`, and samples color from the
+  same weighted field. It runs in the background with progress and Cancel.
+  The mesh is a new piece with vertex colors in one Undo step. The capture
+  stays available in References. Narrow the crop or lower resolution if
+  conversion reaches its sampling budget.
 - Expect a soft, closed surface, good as a base to sculpt over, not a
   clean scan of fine detail: splats describe appearance more than shape.
   Methods that recover sharper surfaces (for example SuGaR, Guédon and
