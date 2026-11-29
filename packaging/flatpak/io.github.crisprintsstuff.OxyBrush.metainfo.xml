@@ -52,6 +52,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.0.0~beta.4" date="2026-11-29" type="development">
+      <description>
+        <p>Import Gaussian PLY scans, crop a subject, and generate a sculptable mesh with vertex colors.</p>
+        <p>Bind the scan to follow sculpt strokes and remeshing, then bake or export the posed crop.</p>
+        <p>Drape cloth with pinned masks and optional collision, and pull local folds with the Cloth Brush.</p>
+      </description>
+    </release>
     <release version="5.0.0~beta.3" date="2026-11-29" type="development">
       <description>
         <p>Project aligned sculpt variants, blend vertex paint and materials, and export an animated GLB with OxyMorph Beta.</p>

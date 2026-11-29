@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.4] - 2026-11-29
+
 ### Added
 
 - **Export Gaussian PLY (Beta).** Save the current crop and pose as a Gaussian PLY with base color and per-splat opacity. Available for an active binding and for baked or unbound scans. [RFC 0021](docs/rfcs/0021-gaussian-splats.md)
@@ -1485,7 +1487,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...HEAD
+[5.0.0-beta.4]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...v5.0.0-beta.4
 [5.0.0-beta.3]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...v5.0.0-beta.3
 [5.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...v5.0.0-beta.2
 [5.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v4.2.0...v5.0.0-beta.1
