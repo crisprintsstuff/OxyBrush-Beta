@@ -271,7 +271,8 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             };
             (default, 44.0, ((room.y - 145.0) / remaining).clamp(44.0, 340.0))
         } else if narrow_brush_dock {
-            let width = narrow_shelf_width(ed.layout);
+            // The workspace shelf also has a draggable heading and scrollbars.
+            let width = narrow_shelf_width(ed.layout) + 24.0;
             (width, width, width)
         } else {
             let default = if has_properties { 296.0 } else { 232.0 };

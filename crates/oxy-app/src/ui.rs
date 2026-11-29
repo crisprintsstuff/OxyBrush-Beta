@@ -10943,7 +10943,7 @@ mod tests {
         assert!(clay.top() - selection.bottom() < 112.0, "{selection:?} -> {clay:?}");
         assert!((material.center().x - selection.center().x).abs() < 1.0);
         assert!((clay.center().x - selection.center().x).abs() < 1.0);
-        assert!(clay.right() <= narrow_shelf_width(ed.layout));
+        assert!(title.right() < 100.0 && clay.right() < 100.0, "wide shelf: {title:?}, {clay:?}");
 
         click_at(&mut ed, &ctx, clay.center());
         assert_eq!(ed.brush_kind, BrushKind::Clay);
