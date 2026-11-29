@@ -1,0 +1,567 @@
+//! Cloth Filter and local Cloth Brush (RFC 0065). The scene stays untouched
+//! while a cancellable worker builds a preview from the original mesh.
+
+use crate::editor::{Drag, Editor};
+use glam::{Vec2, Vec3};
+use oxy_doc::Piece;
+use oxy_mesh::Mesh;
+use oxy_mesh::cloth::{Cloth, ClothSettings};
+use std::collections::BTreeSet;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::JoinHandle;
+
+const MAX_TRIANGLES: usize = 24_000;
+const MAX_COLLIDER_TRIANGLES: usize = 8_000;
+
+#[derive(Clone, Copy)]
+struct Source {
+    piece: u64,
+    topology: u64,
+    edit: u64,
+    faces: u64,
+}
+
+impl Source {
+    fn new(piece: &Piece) -> Self {
+        Self {
+            piece: piece.id,
+            topology: piece.mesh.topology_version(),
+            edit: piece.mesh.edit_version(),
+            faces: piece.mesh.face_version(),
+        }
+    }
+
+    fn matches(self, piece: &Piece) -> bool {
+        self.piece == piece.id
+            && self.topology == piece.mesh.topology_version()
+            && self.edit == piece.mesh.edit_version()
+            && self.faces == piece.mesh.face_version()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pull {
+    seed: [u32; 3],
+    center: Vec3,
+    plane_normal: Vec3,
+    radius: f32,
+    displacement: Vec3,
+}
+
+struct Response {
+    cloth: Option<Arc<Cloth>>,
+    preview: Result<Mesh, &'static str>,
+}
+
+struct Worker {
+    generation: u64,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Response>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(crate) struct Session {
+    document: u64,
+    revision: u64,
+    source: Source,
+    original: Arc<Mesh>,
+    settings: ClothSettings,
+    pull: Option<Pull>,
+    collider: Option<(Source, Arc<Mesh>)>,
+    cloth: Option<Arc<Cloth>>,
+    generation: u64,
+    shown: u64,
+    preview: Option<Mesh>,
+    error: Option<&'static str>,
+    worker: Option<Worker>,
+    apply_when_ready: bool,
+}
+
+impl Session {
+    fn new(ed: &Editor, piece: &Piece, pull: Option<Pull>) -> Self {
+        Self {
+            document: ed.id,
+            revision: ed.history.revision(),
+            source: Source::new(piece),
+            original: Arc::new(piece.mesh.clone()),
+            settings: ClothSettings::default(),
+            pull,
+            collider: None,
+            cloth: None,
+            generation: 1,
+            shown: 0,
+            preview: None,
+            error: None,
+            worker: None,
+            apply_when_ready: false,
+        }
+    }
+
+    fn matches(&self, ed: &Editor) -> bool {
+        self.document == ed.id
+            && self.revision == ed.history.revision()
+            && ed.scene.try_active().is_some_and(|piece| piece.visible && self.source.matches(piece))
+            && self
+                .collider
+                .as_ref()
+                .is_none_or(|(src, _)| ed.scene.get(src.piece).is_some_and(|piece| piece.visible && src.matches(piece)))
+            && !ed.job_blocks_active()
+    }
+
+    fn changed(&mut self) {
+        self.generation += 1;
+        // Let brush previews finish while the pointer moves, then solve the
+        // newest target. The final stroke always waits for its exact generation.
+        if self.pull.is_none()
+            && let Some(worker) = &self.worker
+        {
+            worker.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn kick(&mut self) {
+        if self.worker.is_some() || self.shown == self.generation {
+            return;
+        }
+        let original = Arc::clone(&self.original);
+        let cloth = self.cloth.clone();
+        let collider = self.collider.as_ref().map(|(_, mesh)| Arc::clone(mesh));
+        let settings = self.settings;
+        let pull = self.pull;
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            let cloth = cloth.or_else(|| Cloth::new(&original).map(Arc::new));
+            let preview = (|| {
+                let cloth = cloth.as_ref().ok_or("The piece has no usable cloth faces.")?;
+                if !cloth.can_move() {
+                    return Err("Unmask part of the cloth to let it move.");
+                }
+                let cancelled = || cancelled.load(Ordering::Relaxed);
+                let positions = match (pull, collider) {
+                    (Some(pull), _) => cloth.pull(pull.seed, pull.center, pull.radius, pull.displacement, cancelled),
+                    (None, Some(collider)) => cloth.drape_against(settings, &collider, cancelled),
+                    (None, None) => cloth.drape(settings, cancelled),
+                };
+                if cancelled() {
+                    return Err("Cloth preview cancelled.");
+                }
+                let positions = positions.ok_or("Cloth could not produce a finite preview.")?;
+                let mut mesh = (*original).clone();
+                mesh.replace_positions(positions);
+                Ok(mesh)
+            })();
+            Response { cloth, preview }
+        });
+        self.worker = Some(Worker { generation: self.generation, stop, thread: Some(thread) });
+    }
+
+    fn can_apply(&self) -> bool {
+        self.shown == self.generation && self.preview.is_some()
+    }
+}
+
+impl Editor {
+    fn cloth_supported(&mut self) -> bool {
+        if !matches!(self.drag, Drag::None)
+            || self.agent_input_busy()
+            || self.job_blocks_active()
+            || self.dyntopo
+            || self.poly_edit.is_some()
+            || self.retopo.is_some()
+            || self.gizmo.is_some()
+            || self.spheres.is_some()
+            || self.tube.is_some()
+            || self.curve.is_some()
+            || self.oxymorph_preview_pair().is_some()
+            || self.oxymorph_comparison().is_some()
+            || self.primitive_edit.is_some()
+            || self.extract_preview.is_some()
+            || self.insert_preview.is_some()
+            || self.part_placement.is_some()
+        {
+            self.status = "Finish the current tool and turn off Dynamic detail before using Cloth.".into();
+            return false;
+        }
+        let Some(piece) = self.scene.try_active() else {
+            self.status = "Select a mesh piece to use Cloth.".into();
+            return false;
+        };
+        if !piece.visible || piece.link.is_some() || piece.multires.is_some() || piece.spheres.is_some() {
+            self.status = "Cloth needs a visible, editable mesh without subdivision levels.".into();
+            return false;
+        }
+        if piece.mesh.triangle_count() > MAX_TRIANGLES || piece.mesh.vertex_count() > MAX_TRIANGLES * 2 {
+            self.status = format!("Use a cloth mesh with up to {MAX_TRIANGLES} triangles.");
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn cloth_open(&mut self) {
+        self.pointer_up();
+        self.cloth_brush = false;
+        self.cloth_cancel();
+        if self.cloth_supported() {
+            self.cloth = Some(Session::new(self, self.scene.active(), None));
+            self.show_deform = false;
+        }
+    }
+
+    pub(crate) fn cloth_toggle_brush(&mut self) {
+        self.cloth_cancel();
+        self.cloth_brush = !self.cloth_brush;
+        if self.cloth_brush {
+            self.status = "Cloth Brush: drag on the mesh to pull folds. Mask the areas to pin.".into();
+        } else {
+            self.status = "Cloth Brush off.".into();
+        }
+    }
+
+    pub(crate) fn cloth_brush_down(&mut self, pos: Vec2) -> bool {
+        if self.cloth.is_some() {
+            return true;
+        }
+        let Some(hit) = self.surface_hit_at(pos) else { return false };
+        let pull = Pull {
+            seed: self.scene.active().mesh.triangles[hit.triangle as usize],
+            center: hit.point,
+            plane_normal: self.camera.forward(),
+            radius: self.world_radius(hit.point, self.brush_radius_pt),
+            displacement: Vec3::ZERO,
+        };
+        if self.cloth_supported() {
+            self.cloth = Some(Session::new(self, self.scene.active(), Some(pull)));
+            self.drag = Drag::ClothPull;
+        }
+        true
+    }
+
+    pub(crate) fn cloth_brush_move(&mut self, pos: Vec2) {
+        let (origin, direction) = self.camera.ray(self.canvas_local(pos), self.canvas_size());
+        let Some(session) = self.cloth.as_mut() else { return };
+        let Some(pull) = &mut session.pull else { return };
+        let facing = pull.plane_normal.dot(direction);
+        if facing.abs() <= 1e-5 {
+            return;
+        }
+        let target = origin + direction * ((pull.center - origin).dot(pull.plane_normal) / facing);
+        let displacement = (target - pull.center).clamp_length_max(pull.radius * 3.0);
+        if displacement.distance_squared(pull.displacement) > (pull.radius * 0.002).powi(2) {
+            pull.displacement = displacement;
+            session.changed();
+        }
+    }
+
+    pub(crate) fn cloth_brush_end(&mut self, apply: bool) {
+        self.drag = Drag::None;
+        if apply
+            && let Some(session) = &mut self.cloth
+            && session.pull.is_some_and(|pull| pull.displacement.length_squared() > 0.0)
+        {
+            session.apply_when_ready = true;
+            self.cloth_poll();
+        } else {
+            self.cloth_cancel();
+        }
+    }
+
+    pub(crate) fn cloth_cancel(&mut self) {
+        if self.cloth.take().is_some() {
+            self.status = "Cloth preview cancelled.".into();
+        }
+        if matches!(self.drag, Drag::ClothPull) {
+            self.drag = Drag::None;
+        }
+    }
+
+    pub(crate) fn cloth_piece(&self) -> Option<u64> {
+        let session = self.cloth.as_ref()?;
+        (session.preview.is_some() && session.matches(self)).then_some(session.source.piece)
+    }
+
+    pub(crate) fn cloth_preview(&mut self) -> Option<&mut Mesh> {
+        self.cloth.as_mut()?.preview.as_mut()
+    }
+
+    pub(crate) fn cloth_poll(&mut self) -> bool {
+        let Some(session) = &self.cloth else { return false };
+        if !session.matches(self) || self.dyntopo || self.scene.active().multires.is_some() {
+            self.cloth_cancel();
+            self.status = "Cloth preview cancelled because the source changed.".into();
+            return false;
+        }
+        let session = self.cloth.as_mut().unwrap();
+        if let Some(job) = session.worker.as_mut()
+            && job.thread.as_ref().unwrap().is_finished()
+        {
+            // Join only a completed worker, leaving newer requested settings queued.
+            let job = session.worker.take().unwrap();
+            let generation = job.generation;
+            let result = take_response(job);
+            if let Ok(response) = result {
+                session.cloth = response.cloth;
+                if generation == session.generation || (session.pull.is_some() && response.preview.is_ok()) {
+                    session.shown = generation;
+                    match response.preview {
+                        Ok(mesh) => {
+                            session.preview = Some(mesh);
+                            session.error = None;
+                        }
+                        Err(message) => {
+                            session.preview = None;
+                            session.error = Some(message);
+                        }
+                    }
+                }
+            } else {
+                session.shown = generation;
+                session.error = Some("Cloth worker stopped unexpectedly.");
+                session.preview = None;
+            }
+        }
+        if session.apply_when_ready && session.shown == session.generation {
+            if session.can_apply() {
+                self.cloth_apply();
+            } else {
+                let error = session.error.unwrap_or("Cloth preview did not finish.");
+                self.cloth_cancel();
+                self.status = error.into();
+            }
+            return false;
+        }
+        // A press without pointer movement needs no preview.
+        if session.pull.is_none_or(|pull| pull.displacement != Vec3::ZERO || session.preview.is_some()) {
+            session.kick();
+        }
+        session.worker.is_some()
+    }
+
+    fn cloth_set_collider(&mut self, id: Option<u64>) {
+        let collider =
+            id.and_then(|id| self.scene.get(id)).map(|piece| (Source::new(piece), Arc::new(piece.mesh.clone())));
+        if let Some(session) = &mut self.cloth {
+            session.collider = collider;
+            session.changed();
+        }
+    }
+
+    fn cloth_apply(&mut self) {
+        if self.cloth.as_ref().is_none_or(|s| !s.can_apply() || !s.matches(self)) {
+            return;
+        }
+        let mut session = self.cloth.take().unwrap();
+        let positions = session.preview.take().unwrap().positions;
+        let label = if session.pull.is_some() { "Cloth Brush" } else { "Cloth Filter" };
+        let doc = &mut self.documents[self.active_document];
+        let piece = doc.scene.active_mut();
+        let moved: Vec<_> = piece
+            .mesh
+            .positions
+            .iter()
+            .zip(&positions)
+            .enumerate()
+            .filter_map(|(v, (a, b))| (a != b).then_some(v as u32))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        doc.history.begin(label, piece.id, &piece.mesh);
+        let touched: BTreeSet<_> = moved.iter().map(|&v| piece.mesh.vertex_chunk(v)).collect();
+        for chunk in touched {
+            doc.history.touch(&piece.mesh, chunk);
+        }
+        if session.pull.is_some() {
+            for &v in &moved {
+                piece.mesh.positions[v as usize] = positions[v as usize];
+            }
+            piece.mesh.update_after_move(&moved);
+            piece.mesh.tighten_bounds();
+        } else {
+            piece.mesh.replace_positions(positions);
+        }
+        doc.history.commit();
+        self.status = format!("{label} applied.");
+    }
+}
+
+// Store cancellation in the Session; moving the handle out is only possible
+// once the job has finished.
+fn take_response(mut job: Worker) -> std::thread::Result<Response> {
+    job.thread.take().unwrap().join()
+}
+
+pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
+    let busy = ed.cloth_poll();
+    if busy {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    let Some(session) = ed.cloth.as_ref().filter(|s| s.pull.is_none()) else { return };
+    let mut settings = session.settings;
+    let initial_collider = session.collider.as_ref().map(|(src, _)| src.piece);
+    let mut collider = initial_collider;
+    let mut open = true;
+    let mut apply = false;
+    let mut cancel = false;
+    egui::Window::new("Cloth Filter (Beta)")
+        .open(&mut open)
+        .default_pos([ctx.content_rect().right() - 620.0, 120.0])
+        .default_width(275.0)
+        .show(ctx, |ui| {
+            if session.cloth.as_ref().is_none_or(|cloth| !cloth.has_pins()) {
+                ui.label("Mask a region before opening the filter to pin it in place.");
+            }
+            ui.add(egui::Slider::new(&mut settings.gravity, 0.0..=4.0).text("Gravity"));
+            ui.add(egui::Slider::new(&mut settings.stretch, 0.0..=1.0).text("Stretch resistance"));
+            ui.add(egui::Slider::new(&mut settings.bend, 0.0..=1.0).text("Bend resistance"));
+            ui.add(egui::Slider::new(&mut settings.steps, 1..=80).text("Steps"));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Collider");
+                egui::ComboBox::from_id_salt("cloth_collider")
+                    .selected_text(collider.and_then(|id| ed.scene.get(id)).map_or("None", |p| p.name.as_str()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut collider, None, "None");
+                        for piece in &ed.scene.pieces {
+                            if piece.id != session.source.piece
+                                && piece.visible
+                                && (1..=MAX_COLLIDER_TRIANGLES).contains(&piece.mesh.triangle_count())
+                                && piece.mesh.vertex_count() <= MAX_COLLIDER_TRIANGLES * 2
+                            {
+                                ui.selectable_value(&mut collider, Some(piece.id), &piece.name);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "Choose a separate visible mesh with up to {MAX_COLLIDER_TRIANGLES} triangles."
+                    ));
+            });
+            if let Some(error) = session.error {
+                ui.label(error);
+            }
+            ui.horizontal(|ui| {
+                apply = ui.add_enabled(!busy && session.can_apply(), egui::Button::new("Apply")).clicked();
+                cancel = ui.button("Cancel").clicked();
+                if busy {
+                    ui.spinner();
+                }
+            });
+        });
+    if cancel || !open {
+        ed.cloth_cancel();
+        return;
+    }
+    let session = ed.cloth.as_mut().unwrap();
+    if session.settings != settings {
+        session.settings = settings;
+        session.changed();
+        ctx.request_repaint();
+        apply = false;
+    }
+    if collider != initial_collider {
+        ed.cloth_set_collider(collider);
+        ctx.request_repaint();
+        apply = false;
+    }
+    if apply {
+        ed.cloth_apply();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxy_doc::Scene;
+
+    fn sheet() -> Editor {
+        let mut mesh = oxy_mesh::primitives::plane(12, 1.0);
+        for (point, mask) in mesh.positions.iter().zip(&mut mesh.mask) {
+            if point.x < -0.49 {
+                *mask = 1.0;
+            }
+        }
+        let mut ed = Editor::default();
+        ed.scene = Scene::new(Piece::new("Sheet", mesh));
+        ed
+    }
+
+    fn wait(ed: &mut Editor) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while ed.cloth_poll() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+    }
+
+    #[test]
+    fn cloth_filter_previews_without_editing_then_applies_in_one_undo_step() {
+        let mut ed = sheet();
+        let rest = ed.scene.active().mesh.positions.clone();
+        let revision = ed.history.revision();
+        ed.cloth_open();
+        wait(&mut ed);
+        let preview = ed.cloth_preview().unwrap().positions.clone();
+        assert_ne!(preview, rest);
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+        assert_eq!(ed.history.revision(), revision);
+        ed.cloth_apply();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
+    }
+
+    #[test]
+    fn cloth_preview_discards_a_stale_result_and_does_not_apply_across_tabs() {
+        let mut ed = sheet();
+        ed.cloth_open();
+        ed.cloth_poll();
+        let moved = ed.scene.active().mesh.positions.iter().map(|p| *p + Vec3::Y).collect();
+        ed.scene.active_mut().mesh.replace_positions(moved);
+        wait(&mut ed);
+        assert!(ed.cloth.is_none());
+
+        ed.cloth_open();
+        ed.cloth_poll();
+        let before = ed.scene.active().mesh.positions.clone();
+        ed.add_tab("empty");
+        wait(&mut ed);
+        assert!(ed.cloth.is_none());
+        ed.switch_tab(0);
+        assert_eq!(ed.scene.active().mesh.positions, before);
+    }
+
+    #[test]
+    fn cloth_brush_commits_only_the_latest_drag() {
+        let mut ed = sheet();
+        let rest = ed.scene.active().mesh.positions.clone();
+        let hit = ed.scene.active().mesh.raycast(Vec3::Y, Vec3::NEG_Y).unwrap();
+        let seed = ed.scene.active().mesh.triangles[hit.triangle as usize];
+        let pull = Pull { seed, center: hit.point, plane_normal: Vec3::Z, radius: 0.4, displacement: Vec3::Y * 0.1 };
+        ed.cloth = Some(Session::new(&ed, ed.scene.active(), Some(pull)));
+        ed.cloth_poll();
+        let session = ed.cloth.as_mut().unwrap();
+        session.pull.as_mut().unwrap().displacement = Vec3::Y * 0.3;
+        session.changed();
+        ed.cloth_brush_end(true);
+        wait(&mut ed);
+        assert_eq!(
+            Cloth::new(&sheet().scene.active().mesh)
+                .unwrap()
+                .pull(seed, hit.point, 0.4, Vec3::Y * 0.3, || false)
+                .unwrap(),
+            ed.scene.active().mesh.positions
+        );
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+    }
+}

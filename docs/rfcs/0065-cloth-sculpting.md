@@ -1,6 +1,6 @@
 # RFC 0065 — Cloth sculpting
 
-**Status:** Proposed. Tracks [#669](https://github.com/crisprintsstuff/OxyBrush/issues/669).
+**Status:** Cloth Filter, local Cloth Brush, and separate-mesh contact implemented in OxyBrush Beta. Pending artist feedback on the defaults and mesh budget. Tracks [#669](https://github.com/crisprintsstuff/OxyBrush/issues/669).
 
 ## Summary
 
@@ -11,7 +11,7 @@ hold parts of the piece in place.
 
 ## Phase 1 — Cloth Filter
 
-- Open **Cloth Filter** from **Deform** on a mesh with triangles. Mask an
+- Open **Cloth Filter** from **Tools > Deform** on a visible mesh with up to 24,000 triangles. Mask an
   attachment such as a waistband or the top of a curtain before previewing.
 - Set **Gravity**, **Stretch resistance**, **Bend resistance**, and the
   **Steps** to preview. The gravity direction follows scene down. The
@@ -45,16 +45,17 @@ hold parts of the piece in place.
   touch the moved chunks before updating their vertices so Undo and Redo
   use the existing history and normal-update path.
 
-## Later phases
+## Local brush and contact
 
-1. **Cloth Brush.** Pull nearby vertices through a temporary cursor
-   attraction constraint. Scope the solve to the local surface region
-   with a pinned rim, respect existing masks, and record one Undo step
-   per stroke. Use the brush test fixtures to compare drag speed, fold
-   shape, and the influence radius on coarse and fine triangulations.
-2. **Contact and additional gestures.** Evaluate draping over a separate
-   collider first. Self-contact, folds dragged along the surface, and
-   directional wrinkle gestures each get their own acceptance cases.
+1. Turn on **Cloth Brush** in **Tools > Deform**. Drag to pull a connected
+   patch within the brush radius. Its rim, fully masked vertices, and
+   hidden boundaries stay pinned. Releasing applies the finished preview
+   in one Undo step. Press Esc to leave the brush.
+2. Choose an optional **Collider** for the filter from the separate
+   visible meshes with up to 8,000 triangles. Moving vertices stop at the
+   surface they cross. Start with the cloth outside the collider.
+3. Self-contact, sliding existing folds, and directional wrinkle gestures
+   remain follow-up work.
 
 ## Acceptance for the filter
 
