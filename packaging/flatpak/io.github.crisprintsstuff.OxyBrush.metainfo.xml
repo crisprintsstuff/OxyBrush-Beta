@@ -74,6 +74,12 @@
         <p>Includes the sculpting, fur, and topology improvements in OxyBrush Stable 4.2.2.</p>
       </description>
     </release>
+    <release version="4.2.3" date="2026-11-29" type="stable">
+      <description>
+        <p>Project aligned sculpt variants, blend vertex paint and materials, and export an animated GLB with OxyMorph Beta.</p>
+        <p>Improves Lasso masking, picking overlapping pieces, fur comb symmetry, and fine Scale Cover placement.</p>
+      </description>
+    </release>
     <release version="4.2.2" date="2026-11-28" type="stable">
       <description>
         <p>Choose Stable or Beta updates, and shape broader or tighter pulls with Kelvin Grab modes.</p>
