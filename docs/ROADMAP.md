@@ -29,6 +29,7 @@
 | **Desktop workspaces (Beta)** | [RFC 0062](rfcs/0062-desktop-workspaces.md) covers icon-led workflow tabs, a compact workspace switcher, a narrow viewport toolbar, movable inspector tabs, compact project tabs, command search, and panel access from Layout. |
 | **Add-on workspaces (Beta)** | [RFC 0063](rfcs/0063-addon-workspaces.md) adds installable workspace tabs you can open from the Plugins menu in any layout. OxyCharacter has Body, Pose, and Wardrobe pages that update one live viewport draft. Apply adds the body and outfit as sculptable pieces in one Undo step. |
 | **Selection and cutting** | A persistent shelf picker exposes masking, visibility, and cutter shapes. Shaped Line Split strokes reveal their new face group. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654) |
+| **Windows packaging** | Setup offers a folder picker. Stable and Beta have separate installer identities. |
 | **Supported platforms** | Windows 10/11, Linux (X11/Wayland), macOS 11+ (Apple Silicon and Intel; new in 0.1.0, untested on real Macs so far). iPadOS planned (Phase 3.7–3.10). |
 
 - **Presentation cameras (Beta).** Saved cameras, framing, focus controls, and opaque CPU path tracing are implemented. Export a quick preview or a full-size PNG up to 16 megapixels. Physically based materials remain proposed. [RFC 0066](rfcs/0066-path-traced-presentation.md)

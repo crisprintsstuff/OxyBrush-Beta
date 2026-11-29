@@ -22,7 +22,7 @@ manifest in RFC 0010.
    blender --command extension build --source-dir integrations/blender/oxybrush_bridge
    ```
 2. In the add-on's preferences, set the path to the OxyBrush program
-   (`oxybrush`, `oxybrush.exe`, or `OxyBrush.app/Contents/MacOS/oxybrush`).
+   (`oxybrush`, `oxybrush.exe`, `oxybrush-beta.exe`, or `OxyBrush.app/Contents/MacOS/oxybrush`).
 3. Select mesh objects and choose **Object > Send to OxyBrush** (also in the
    3D view's sidebar, **OxyBrush** tab). A running OxyBrush window uses an
    untouched active tab or asks where to open the link if that tab already

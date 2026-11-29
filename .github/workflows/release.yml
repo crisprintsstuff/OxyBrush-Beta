@@ -61,6 +61,7 @@ jobs:
         shell: pwsh
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            /DBetaChannel=1 `
             /DAppVersion=${{ needs.version.outputs.version }} `
             /DNumericVersion=${{ needs.version.outputs.numeric }} `
             /DSourceDir=..\..\target\x86_64-pc-windows-msvc\dist `

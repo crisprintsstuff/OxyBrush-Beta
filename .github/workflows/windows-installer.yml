@@ -1,0 +1,24 @@
+name: Windows installer smoke test
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/windows/**'
+      - '.github/workflows/windows-installer.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  side-by-side:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Test custom paths, upgrades and independent uninstall
+        shell: pwsh
+        run: ./packaging/windows/test-installers.ps1
