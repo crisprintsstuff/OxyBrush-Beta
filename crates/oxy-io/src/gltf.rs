@@ -145,6 +145,7 @@ fn first_use(g: &Geometry) -> Geometry {
         colors: g.colors.as_ref().map(|c| pick(c)),
         diagonals: Default::default(),
         shapes: g.shapes.iter().map(|(n, d, w)| (n.clone(), pick(d), *w)).collect(),
+        animated_normals: g.animated_normals.as_ref().map(|normals| pick(normals)),
         uvs: g.uvs.clone(),
     }
 }
@@ -180,6 +181,7 @@ fn split_seams(g: &Geometry) -> Option<Geometry> {
         colors: g.colors.as_ref().map(|c| pick(c)),
         diagonals: Default::default(),
         shapes: g.shapes.iter().map(|(n, d, w)| (n.clone(), pick(d), *w)).collect(),
+        animated_normals: g.animated_normals.as_ref().map(|normals| pick(normals)),
         uvs: Some(uvs.clone()),
     })
 }
@@ -321,7 +323,14 @@ fn build(geoms: &[Geometry], buffer_uri: Option<String>, compression: GltfCompre
                     accessors.push(json!({"bufferView": v, "componentType": FLOAT, "count": d.len(), "type": "VEC3",
                                           "min": dmin.to_array(), "max": dmax.to_array()}));
                 }
-                targets.push(json!({"POSITION": accessors.len() - 1}));
+                let mut target = json!({"POSITION": accessors.len() - 1});
+                if let Some(normals) = &g.animated_normals {
+                    let view = bin.view(&floats(normals), ARRAY_BUFFER, None, Kind::Vertices(12));
+                    target["NORMAL"] = json!(accessors.len());
+                    accessors
+                        .push(json!({"bufferView":view, "componentType":FLOAT, "count":normals.len(), "type":"VEC3"}));
+                }
+                targets.push(target);
             }
             primitive["targets"] = json!(targets);
             mesh["weights"] = json!(g.shapes.iter().map(|s| s.2).collect::<Vec<_>>());
@@ -336,6 +345,20 @@ fn build(geoms: &[Geometry], buffer_uri: Option<String>, compression: GltfCompre
         }
         nodes.push(node);
     }
+    let animation = geoms.iter().position(|g| g.animated_normals.is_some()).map(|node| {
+        // A linear morph has two scalar samples: time [0, 1] and weight [0, 1].
+        let times_and_weights: Vec<_> = [0.0f32, 1.0].into_iter().flat_map(f32::to_le_bytes).collect();
+        let view = bin.view(&times_and_weights, 0, None, Kind::Vertices(4));
+        bin.views[view].as_object_mut().expect("binary view").remove("target");
+        let input = accessors.len();
+        accessors.push(
+            json!({"bufferView":view, "componentType":FLOAT, "count":2, "type":"SCALAR", "min":[0.0], "max":[1.0]}),
+        );
+        let output = accessors.len();
+        accessors.push(json!({"bufferView":view, "componentType":FLOAT, "count":2, "type":"SCALAR"}));
+        json!({"name":"OxyMorph mix", "samplers":[{"input":input, "output":output, "interpolation":"LINEAR"}],
+               "channels":[{"sampler":0, "target":{"node":node, "path":"weights"}}]})
+    });
     while !bin.data.len().is_multiple_of(4) {
         bin.data.push(0);
     }
@@ -368,6 +391,9 @@ fn build(geoms: &[Geometry], buffer_uri: Option<String>, compression: GltfCompre
     if !used.is_empty() {
         doc["extensionsUsed"] = json!(used);
         doc["extensionsRequired"] = json!(used);
+    }
+    if let Some(animation) = animation {
+        doc["animations"] = json!([animation]);
     }
     (doc, bin.data)
 }

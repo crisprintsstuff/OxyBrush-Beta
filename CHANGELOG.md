@@ -4,10 +4,25 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.3] - 2026-11-29
+
+### Added
+
+- **OxyMorph (Beta).** Project aligned variants with different topology and rebind after changing levels. Blend vertex paint and viewport materials, resume projected pairs from the project, and export a GLB with animated mix weights. Supports up to one million triangles per source. [RFC 0056](docs/rfcs/0056-sculpt-variants.md)
+
 ### Fixed
 
 - **Windows Setup.** Choose the installation folder in the wizard. Beta installers now use their own folder, shortcuts and uninstall entry so testers can install both editions side by side.
 - **OxyCharacter posing (add-on 0.3.2).** Keep the starter body’s full skin weights, soften the blend across the shoulder, and let the clavicle follow the upper arm as it rises. This smooths the neck and shoulder deformation in T-pose and Wave. The updated add-on installs over the existing copy in Beta.
+- Start a Lasso mask on the model or in empty space. [#676](https://github.com/crisprintsstuff/OxyBrush/issues/676)
+- Fur combing follows the piece’s mirror and radial symmetry. [Beta #15](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/15)
+- Alt+click selects the foreground piece when pieces overlap. [#675](https://github.com/crisprintsstuff/OxyBrush/issues/675)
+- **Character drafts.** After applying a pose, the next draft starts in A-pose and keeps the body and wardrobe settings. [Beta #24](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/24)
+- **MCP geometry exports.** Keep the newest export when temporary files are cleaned up, even when timestamps tie. [Beta #24](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/24)
+
+### Changed
+
+- Scale Cover size and spacing go down to 0.1% of the host extent. [#679](https://github.com/crisprintsstuff/OxyBrush/issues/679)
 
 ## [5.0.0-beta.2] - 2026-11-28
 
@@ -1444,7 +1459,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...HEAD
+[5.0.0-beta.3]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...v5.0.0-beta.3
 [5.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...v5.0.0-beta.2
 [5.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v4.2.0...v5.0.0-beta.1
 [4.2.2]: https://github.com/crisprintsstuff/OxyBrush/compare/v4.2.1...v4.2.2

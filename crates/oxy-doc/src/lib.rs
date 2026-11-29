@@ -852,16 +852,33 @@ pub struct SavedMorph {
     pub mix: f32,
     pub view: MorphView,
     pub show_map: bool,
+    pub blend_paint: bool,
+    pub blend_material: bool,
     pub brush: Option<oxy_mesh::morph::MixBrush>,
     pub radius: f32,
     pub strength: f32,
     pub camera: MorphCamera,
-    /// Indexed by A's saved vertices. Each entry holds B's saved vertex
-    /// index and the two keep weights for this vertex.
-    pub vertices: Vec<(u32, oxy_mesh::morph::MixWeight)>,
+    /// The painted weights and match to B, indexed by A's saved vertices.
+    pub weights: Vec<oxy_mesh::morph::MixWeight>,
+    pub binding: MorphBinding,
 }
 
-pub const MORPH_MAX_TRIANGLES: usize = 200_000;
+#[derive(Debug, Clone, PartialEq)]
+pub enum MorphBinding {
+    Exact(Vec<u32>),
+    Projected(Vec<oxy_mesh::morph::SurfacePoint>),
+}
+
+impl MorphBinding {
+    pub fn sample(&self, vertex: usize, values: &[Vec3]) -> Vec3 {
+        match self {
+            Self::Exact(indices) => values[indices[vertex] as usize],
+            Self::Projected(points) => points[vertex].sample(values),
+        }
+    }
+}
+
+pub const MORPH_MAX_TRIANGLES: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MorphView {

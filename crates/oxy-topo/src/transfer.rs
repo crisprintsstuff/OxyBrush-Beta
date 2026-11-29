@@ -4,10 +4,99 @@
 //! triangle the face group of the original triangle closest to its middle.
 
 use glam::{IVec3, Vec3};
-use oxy_mesh::Mesh;
+use oxy_mesh::{Aabb, Mesh, morph::SurfacePoint};
 use oxy_vdb::mesh_to_volume::closest_point_and_barycentric;
 use rayon::prelude::*;
 use std::collections::HashMap;
+
+/// Bind every point to a nearby source triangle. A triangle BVH keeps the
+/// query bounded even on dense or highly unevenly tessellated surfaces.
+pub fn surface_correspondence(
+    points: &[Vec3],
+    source: &[Vec3],
+    triangles: &[[u32; 3]],
+    reach: f32,
+) -> Option<Vec<SurfacePoint>> {
+    let mut faces: Vec<_> = triangles
+        .iter()
+        .filter_map(|&vertices| {
+            let [a, b, c] = vertices.map(|i| source[i as usize]);
+            ((b - a).cross(c - a).length_squared() > 0.0)
+                .then_some(Face { vertices, bounds: Aabb::from_points([a, b, c]) })
+        })
+        .collect();
+    if faces.is_empty() || !reach.is_finite() || reach <= 0.0 {
+        return None;
+    }
+    let tree = TriangleNode::build(&mut faces, 0);
+    points
+        .par_iter()
+        .map(|&point| {
+            let mut best = (reach * reach, None);
+            tree.closest(point, source, &faces, &mut best);
+            best.1
+        })
+        .collect()
+}
+
+struct Face {
+    vertices: [u32; 3],
+    bounds: Aabb,
+}
+
+struct TriangleNode {
+    bounds: Aabb,
+    contents: TriangleContents,
+}
+
+enum TriangleContents {
+    Leaf(std::ops::Range<usize>),
+    Branch(Box<[TriangleNode; 2]>),
+}
+
+impl TriangleNode {
+    fn build(faces: &mut [Face], start: usize) -> Self {
+        let bounds = faces.iter().fold(Aabb::EMPTY, |bounds, face| bounds.union(&face.bounds));
+        let contents = if faces.len() <= 8 {
+            TriangleContents::Leaf(start..start + faces.len())
+        } else {
+            let axis = bounds.extent().max_position();
+            let middle = faces.len() / 2;
+            faces.select_nth_unstable_by(middle, |a, b| a.bounds.center()[axis].total_cmp(&b.bounds.center()[axis]));
+            let (left, right) = faces.split_at_mut(middle);
+            TriangleContents::Branch(Box::new([Self::build(left, start), Self::build(right, start + middle)]))
+        };
+        Self { bounds, contents }
+    }
+
+    fn closest(&self, point: Vec3, source: &[Vec3], faces: &[Face], best: &mut (f32, Option<SurfacePoint>)) {
+        if self.bounds.distance_sq(point) > best.0 {
+            return;
+        }
+        match &self.contents {
+            TriangleContents::Leaf(range) => {
+                for face in &faces[range.clone()] {
+                    let [a, b, c] = face.vertices.map(|v| source[v as usize]);
+                    let (closest, bary) = closest_point_and_barycentric(point, a, b, c);
+                    let distance = closest.distance_squared(point);
+                    if distance <= best.0 {
+                        let bary = bary.clamp(Vec3::ZERO, Vec3::ONE);
+                        let sample = SurfacePoint { vertices: face.vertices, bary: bary / bary.element_sum() };
+                        if sample.is_valid(source.len()) {
+                            *best = (distance, Some(sample));
+                        }
+                    }
+                }
+            }
+            TriangleContents::Branch(children) => {
+                let [left, right] = children.as_ref();
+                let order = usize::from(left.bounds.distance_sq(point) > right.bounds.distance_sq(point));
+                children[order].closest(point, source, faces, best);
+                children[1 - order].closest(point, source, faces, best);
+            }
+        }
+    }
+}
 
 /// Whether `m` has anything worth carrying over.
 fn has_attributes(m: &Mesh) -> (bool, bool, bool) {
@@ -239,6 +328,17 @@ pub fn transfer_attributes(sources: &[&Mesh], target: &mut Mesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_binding_finds_the_face_and_rejects_unaligned_points() {
+        let mesh = oxy_mesh::primitives::cube(4, 1.0);
+        let points = [Vec3::new(0.08, 0.17, 0.6), Vec3::new(-0.6, 0.31, 0.08)];
+        let found = surface_correspondence(&points, &mesh.positions, &mesh.triangles, 0.2).unwrap();
+        assert!(found[0].sample(&mesh.positions).distance(Vec3::new(0.08, 0.17, 0.5)) < 1e-6);
+        assert!(found[1].sample(&mesh.positions).distance(Vec3::new(-0.5, 0.31, 0.08)) < 1e-6);
+        let far = [Vec3::splat(2.0)];
+        assert!(surface_correspondence(&far, &mesh.positions, &mesh.triangles, 0.2).is_none());
+    }
     use oxy_mesh::primitives;
 
     #[test]

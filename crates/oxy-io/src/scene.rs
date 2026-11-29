@@ -54,11 +54,17 @@ pub(crate) struct Geometry {
     pub diagonals: std::collections::HashSet<[u32; 2]>,
     /// Shape keys: name, a change per vertex of this geometry, weight.
     pub shapes: Vec<(String, Vec<Vec3>, f32)>,
+    /// Normal deltas for the animated mix's one position target.
+    pub animated_normals: Option<Vec<Vec3>>,
     /// UVs per triangle corner (RFC 0020), when the piece has them.
     pub uvs: Option<Vec<[oxy_mesh::Vec2; 3]>>,
 }
 
 pub(crate) fn visible_geometry(piece: &ExportPiece) -> Geometry {
+    visible_geometry_with_normals(piece, None)
+}
+
+fn visible_geometry_with_normals(piece: &ExportPiece, end_normals: Option<&[Vec3]>) -> Geometry {
     let m = piece.mesh;
     let painted = m.is_painted();
     let mut remap = vec![u32::MAX; m.positions.len()];
@@ -70,6 +76,7 @@ pub(crate) fn visible_geometry(piece: &ExportPiece) -> Geometry {
         colors: painted.then(Vec::new),
         diagonals: Default::default(),
         shapes: Vec::new(),
+        animated_normals: end_normals.map(|_| Vec::new()),
         uvs: m.has_uvs().then(Vec::new),
     };
     for (t, tri) in m.triangles.iter().enumerate() {
@@ -85,6 +92,9 @@ pub(crate) fn visible_geometry(piece: &ExportPiece) -> Geometry {
                 *r = g.positions.len() as u32;
                 g.positions.push(m.positions[v as usize]);
                 g.normals.push(m.normals[v as usize]);
+                if let Some((normals, end)) = g.animated_normals.as_mut().zip(end_normals) {
+                    normals.push(end[v as usize] - m.normals[v as usize]);
+                }
                 if let Some(c) = &mut g.colors {
                     c.push(m.color[v as usize]);
                 }
@@ -155,6 +165,24 @@ impl Default for ExportOptions {
 /// Export pieces by file extension: `glb`, `gltf`, `obj`, `stl`, `ply`, `3mf`.
 pub fn export_pieces(pieces: &[ExportPiece], path: &Path) -> Result<ExportStats> {
     export_pieces_with(pieces, path, ExportOptions::default())
+}
+
+/// Write a single morph target and a one-second 0-to-1 weight animation.
+pub fn export_animated_mix(
+    piece: &ExportPiece,
+    end_normals: &[Vec3],
+    path: &Path,
+    compression: crate::GltfCompression,
+) -> Result<()> {
+    if crate::extension(path) != "glb" || piece.shapes.len() != 1 || end_normals.len() != piece.mesh.vertex_count() {
+        return Err(Error::Format("an animated mix needs a GLB path and one matching shape target".into()));
+    }
+    let geometry = visible_geometry_with_normals(piece, Some(end_normals));
+    if geometry.triangles.is_empty() || geometry.shapes.is_empty() {
+        return Err(Error::Format("the visible mesh does not change across the mix".into()));
+    }
+    write_atomic(path, &crate::gltf::write_glb(&[geometry], compression))?;
+    Ok(())
 }
 
 /// [`export_pieces`] with options (glTF compression, 3MF millimetre scale).
@@ -327,6 +355,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     use oxy_mesh::primitives;
+
+    #[test]
+    fn animated_mix_writes_position_and_normal_targets_with_a_linear_weight_track() {
+        let mut mesh = primitives::cube(2, 1.0);
+        let mut hidden = vec![false; mesh.triangle_count()];
+        hidden[0] = true;
+        mesh.set_hidden(hidden);
+        let dir = std::env::temp_dir().join(format!("oxy-io-animated-mix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut piece = ExportPiece::new("Variant", &mesh);
+        piece.shapes.push(ExportShape {
+            name: "Mix".into(),
+            vertices: (0..mesh.vertex_count() as u32).collect(),
+            deltas: vec![Vec3::X * 0.25; mesh.vertex_count()],
+            weight: 0.3,
+        });
+        let normals = vec![Vec3::Y; mesh.vertex_count()];
+        for compression in crate::GltfCompression::ALL {
+            let path = dir.join(format!("{}.glb", compression.key()));
+            export_animated_mix(&piece, &normals, &path, compression).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+            let animation = &doc["animations"][0];
+            assert_eq!(animation["channels"][0]["target"]["node"], 0);
+            assert_eq!(animation["channels"][0]["target"]["path"], "weights");
+            assert_eq!(animation["samplers"][0]["interpolation"], "LINEAR");
+            let input = animation["samplers"][0]["input"].as_u64().unwrap() as usize;
+            let output = animation["samplers"][0]["output"].as_u64().unwrap() as usize;
+            assert_eq!(doc["accessors"][input]["max"][0], 1.0);
+            assert_eq!(doc["accessors"][output]["count"], 2);
+            assert!((doc["meshes"][0]["weights"][0].as_f64().unwrap() - 0.3).abs() < 1e-6);
+            let target = &doc["meshes"][0]["primitives"][0]["targets"][0];
+            let position = target["POSITION"].as_u64().unwrap() as usize;
+            let normal = target["NORMAL"].as_u64().unwrap() as usize;
+            assert_eq!(doc["accessors"][position]["count"], doc["accessors"][normal]["count"]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn exports_every_format_and_skips_hidden_faces() {
