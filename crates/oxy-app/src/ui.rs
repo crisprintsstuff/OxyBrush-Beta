@@ -10921,6 +10921,39 @@ mod tests {
     }
 
     #[test]
+    fn workspaces_narrow_brush_shelf_stacks_pickers_and_brushes() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.narrow_shelf = true;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+
+        let toggle = widgets_labelled(&mut ed, &ctx, "Brushes")[0].center();
+        click_at(&mut ed, &ctx, toggle);
+        let title = widgets_labelled(&mut ed, &ctx, "Brush shelf")[0];
+        let shelf_widget = |ed: &mut Editor, label| {
+            widgets_labelled(ed, &ctx, label)
+                .into_iter()
+                .find(|rect| rect.top() > title.bottom())
+                .unwrap_or_else(|| panic!("missing {label} in the shelf"))
+        };
+        let material = shelf_widget(&mut ed, plain::MATERIAL_TILE);
+        let selection = shelf_widget(&mut ed, SELECTION_PICKER_TIP);
+        let clay = shelf_widget(&mut ed, BrushKind::Clay.label());
+        assert!(selection.top() - material.bottom() < 16.0, "{material:?} -> {selection:?}");
+        assert!(clay.top() - selection.bottom() < 112.0, "{selection:?} -> {clay:?}");
+        assert!((material.center().x - selection.center().x).abs() < 1.0);
+        assert!((clay.center().x - selection.center().x).abs() < 1.0);
+        assert!(title.right() < 100.0 && clay.right() < 100.0, "wide shelf: {title:?}, {clay:?}");
+
+        click_at(&mut ed, &ctx, clay.center());
+        assert_eq!(ed.brush_kind, BrushKind::Clay);
+        click_at(&mut ed, &ctx, toggle);
+        assert!(widgets_labelled(&mut ed, &ctx, "Brush shelf").is_empty());
+    }
+
+    #[test]
     fn a_workspace_brush_shelf_can_move_to_an_empty_bottom_dock() {
         use crate::workspace::{Dock, Panel, Workspace};
         let mut ed = Editor::default();
