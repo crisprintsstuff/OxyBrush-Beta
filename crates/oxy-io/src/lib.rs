@@ -27,7 +27,8 @@ mod threemf;
 pub use gltf::GltfCompression;
 pub use ply::{read_ply, write_ply};
 pub use scene::{
-    ExportOptions, ExportPiece, ExportShape, ExportStats, export_pieces, export_pieces_with, write_atomic,
+    ExportOptions, ExportPiece, ExportShape, ExportStats, export_animated_mix, export_pieces, export_pieces_with,
+    write_atomic,
 };
 
 #[derive(Debug)]

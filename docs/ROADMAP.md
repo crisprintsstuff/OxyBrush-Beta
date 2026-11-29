@@ -18,7 +18,7 @@
 
 | | |
 |---|---|
-| **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, and saving and resuming unfinished mixes. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
+| **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
 | **Latest Beta release** | v5.0.0-beta.2 (2026-11-28). Workspace navigation, live Character drafts, and full-size Presentation renders. [Release notes](releases/v5.0.0-beta.2.md) |
 | **Viewport materials** | [RFC 0058](rfcs/0058-transmissive-materials.md) adds per-piece Clear Glass and procedural Frosted Glass with optional thickness-based tint and exit refraction. [Glass materials guide](guides/viewport-glass.md) |
 | **Surface fur** | [RFC 0059](rfcs/0059-surface-fur.md) has short surface-bound coats with undoable guide combing and saved grooming. |

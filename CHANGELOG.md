@@ -4,10 +4,21 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **OxyMorph (Beta).** Project aligned variants with different topology and rebind after changing levels. Blend vertex paint and viewport materials, resume projected pairs from the project, and export a GLB with animated mix weights. Supports up to one million triangles per source. [RFC 0056](docs/rfcs/0056-sculpt-variants.md)
+
 ### Fixed
 
 - **Windows Setup.** Choose the installation folder in the wizard. Beta installers now use their own folder, shortcuts and uninstall entry so testers can install both editions side by side.
 - **OxyCharacter posing (add-on 0.3.2).** Keep the starter body’s full skin weights, soften the blend across the shoulder, and let the clavicle follow the upper arm as it rises. This smooths the neck and shoulder deformation in T-pose and Wave. The updated add-on installs over the existing copy in Beta.
+- Start a Lasso mask on the model or in empty space. [#676](https://github.com/crisprintsstuff/OxyBrush/issues/676)
+- Fur combing follows the piece’s mirror and radial symmetry. [Beta #15](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/15)
+- Alt+click selects the foreground piece when pieces overlap. [#675](https://github.com/crisprintsstuff/OxyBrush/issues/675)
+
+### Changed
+
+- Scale Cover size and spacing go down to 0.1% of the host extent. [#679](https://github.com/crisprintsstuff/OxyBrush/issues/679)
 
 ## [5.0.0-beta.2] - 2026-11-28
 

@@ -116,7 +116,8 @@
 //!   those bits.
 //! - `RROT` (optional): f32 fine rotation in radians for the immediately preceding REFI.
 //! - `OMPH` (optional): OxyMorph source indices, saved vertex correspondence,
-//!   keep weights, paint settings, and comparison view.
+//!   keep weights, paint settings, and comparison view. Version 2 adds
+//!   appearance blending flags and projected triangle correspondence.
 //! - `ALPH` (optional, since 4.0.0-beta.1): a brush alpha kept with the project,
 //!   one section each, after the pieces: `name_len:u32 name:utf8 size:u32
 //!   value:u16*size²` (row-major, row 0 at the top, 65535 = full strength).
@@ -785,12 +786,16 @@ fn truncated() -> Error {
 // piece indices (u32); mix, radius, strength (f32); target xyz, distance,
 // yaw, pitch, fov (f32); orthographic (u8); vertex count (u32)
 // followed by B's vertex index and two f32 pins per saved vertex of A.
+// OMPH v2 adds a flags byte after the vertex count (paint=1, material=2,
+// projected=4). Projected entries hold three u32 face vertices and three
+// f32 barycentric weights in place of the single u32 B vertex index.
 const MORPH_HEADER_BYTES: usize = 57;
 const MORPH_VERTEX_BYTES: usize = 12;
+const MORPH_PROJECTED_BYTES: usize = 32;
 const MAX_MORPH_VERTICES: usize = crate::MORPH_MAX_TRIANGLES * 3;
 
 fn encode_morph(morph: &crate::SavedMorph) -> Vec<u8> {
-    use crate::MorphView;
+    use crate::{MorphBinding, MorphView};
     use oxy_mesh::morph::MixBrush;
     let view = match morph.view {
         MorphView::Sources => 0,
@@ -805,7 +810,10 @@ fn encode_morph(morph: &crate::SavedMorph) -> Vec<u8> {
         Some(MixBrush::KeepB) => 2,
         Some(MixBrush::Erase) => 3,
     };
-    let mut raw = vec![1, view, u8::from(morph.show_map), brush];
+    let projected = matches!(morph.binding, MorphBinding::Projected(_));
+    let flags = u8::from(morph.blend_paint) | u8::from(morph.blend_material) << 1 | u8::from(projected) << 2;
+    let version = if flags == 0 && morph.weights.len() <= 600_000 { 1 } else { 2 };
+    let mut raw = vec![version, view, u8::from(morph.show_map), brush];
     raw.extend_from_slice(&morph.a.to_le_bytes());
     raw.extend_from_slice(&morph.b.to_le_bytes());
     for value in [morph.mix, morph.radius, morph.strength] {
@@ -816,9 +824,22 @@ fn encode_morph(morph: &crate::SavedMorph) -> Vec<u8> {
         raw.extend_from_slice(&value.to_le_bytes());
     }
     raw.push(u8::from(c.orthographic));
-    raw.extend_from_slice(&(morph.vertices.len() as u32).to_le_bytes());
-    for &(vertex, weight) in &morph.vertices {
-        raw.extend_from_slice(&vertex.to_le_bytes());
+    raw.extend_from_slice(&(morph.weights.len() as u32).to_le_bytes());
+    if version == 2 {
+        raw.push(flags);
+    }
+    for (i, &weight) in morph.weights.iter().enumerate() {
+        match &morph.binding {
+            MorphBinding::Exact(indices) => raw.extend_from_slice(&indices[i].to_le_bytes()),
+            MorphBinding::Projected(samples) => {
+                for v in samples[i].vertices {
+                    raw.extend_from_slice(&v.to_le_bytes());
+                }
+                for v in samples[i].bary.to_array() {
+                    raw.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
         for pin in weight.pins() {
             raw.extend_from_slice(&pin.to_le_bytes());
         }
@@ -827,10 +848,11 @@ fn encode_morph(morph: &crate::SavedMorph) -> Vec<u8> {
 }
 
 fn decode_morph(raw: &[u8]) -> Option<crate::SavedMorph> {
-    use crate::MorphView;
-    use oxy_mesh::morph::{MixBrush, MixWeight};
+    use crate::{MorphBinding, MorphView};
+    use oxy_mesh::morph::{MixBrush, MixWeight, SurfacePoint};
     let mut r = Reader { data: raw, pos: 0 };
-    if r.u8().ok()? != 1 {
+    let version = r.u8().ok()?;
+    if !matches!(version, 1 | 2) {
         return None;
     }
     let view = match r.u8().ok()? {
@@ -868,7 +890,11 @@ fn decode_morph(raw: &[u8]) -> Option<crate::SavedMorph> {
         },
     };
     let n = r.u32().ok()? as usize;
-    if a == b
+    let flags = if version == 2 { r.u8().ok()? } else { 0 };
+    let projected = flags & 4 != 0;
+    let bytes = if projected { MORPH_PROJECTED_BYTES } else { MORPH_VERTEX_BYTES };
+    if flags & !7 != 0
+        || a == b
         || !(0.0..=1.0).contains(&mix)
         || !(6.0..=240.0).contains(&radius)
         || !(0.0..=1.0).contains(&strength)
@@ -880,14 +906,44 @@ fn decode_morph(raw: &[u8]) -> Option<crate::SavedMorph> {
         || !(0.01..3.13).contains(&camera.fov_y)
         || n == 0
         || n > MAX_MORPH_VERTICES
-        || r.remaining() != n * MORPH_VERTEX_BYTES
+        || r.remaining() != n * bytes
     {
         return None;
     }
-    let vertices = (0..n)
-        .map(|_| Some((r.u32().ok()?, MixWeight::from_pins([r.f32().ok()?, r.f32().ok()?])?)))
-        .collect::<Option<Vec<_>>>()?;
-    Some(crate::SavedMorph { a, b, mix, view, show_map, brush, radius, strength, camera, vertices })
+    fn read_weights(r: &mut Reader<'_>) -> Option<MixWeight> {
+        MixWeight::from_pins([r.f32().ok()?, r.f32().ok()?])
+    }
+    let (binding, weights) = if projected {
+        let (points, weights) = (0..n)
+            .map(|_| {
+                let point = SurfacePoint {
+                    vertices: [r.u32().ok()?, r.u32().ok()?, r.u32().ok()?],
+                    bary: Vec3::new(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?),
+                };
+                point.is_valid(MAX_MORPH_VERTICES).then_some((point, read_weights(&mut r)?))
+            })
+            .collect::<Option<(Vec<_>, Vec<_>)>>()?;
+        (MorphBinding::Projected(points), weights)
+    } else {
+        let (indices, weights) =
+            (0..n).map(|_| Some((r.u32().ok()?, read_weights(&mut r)?))).collect::<Option<(Vec<_>, Vec<_>)>>()?;
+        (MorphBinding::Exact(indices), weights)
+    };
+    Some(crate::SavedMorph {
+        a,
+        b,
+        mix,
+        view,
+        show_map,
+        brush,
+        radius,
+        strength,
+        camera,
+        weights,
+        binding,
+        blend_paint: flags & 1 != 0,
+        blend_material: flags & 2 != 0,
+    })
 }
 
 pub fn decode(data: &[u8]) -> Result<SceneData> {
@@ -916,7 +972,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             return Err(Error::Corrupt("section too large".into()));
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
-        if morph && raw_len > (MORPH_HEADER_BYTES + MAX_MORPH_VERTICES * MORPH_VERTEX_BYTES) as u64 {
+        if morph && raw_len > (MORPH_HEADER_BYTES + 1 + MAX_MORPH_VERTICES * MORPH_PROJECTED_BYTES) as u64 {
             log::warn!("ignoring oversized OxyMorph session");
             continue;
         }
@@ -2787,7 +2843,7 @@ mod tests {
 
     #[test]
     fn an_oxymorph_section_is_optional_and_damage_leaves_pieces_readable() {
-        use crate::{MorphCamera, MorphView, SavedMorph};
+        use crate::{MorphBinding, MorphCamera, MorphView, SavedMorph};
         use oxy_mesh::morph::{MixBrush, MixWeight};
 
         let mut scene = sample();
@@ -2799,6 +2855,8 @@ mod tests {
             mix: 0.25,
             view: MorphView::CompareB,
             show_map: true,
+            blend_paint: false,
+            blend_material: false,
             brush: Some(MixBrush::KeepB),
             radius: 63.0,
             strength: 0.8,
@@ -2810,7 +2868,8 @@ mod tests {
                 fov_y: 0.75,
                 orthographic: true,
             },
-            vertices: (0..n).map(|i| (i as u32, MixWeight::from_pins([0.5, 0.25]).unwrap())).collect(),
+            weights: vec![MixWeight::from_pins([0.5, 0.25]).unwrap(); n],
+            binding: MorphBinding::Exact((0..n as u32).collect()),
         });
         let bytes = encode(&scene);
         let good = decode(&bytes).unwrap();
