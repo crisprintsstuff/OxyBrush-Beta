@@ -236,6 +236,7 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         let rail = !horizontal && ordered[..count].first() == Some(&Panel::Viewport);
         let panels = &ordered[usize::from(rail)..count];
         let panel_count = panels.len();
+        let narrow_brush_dock = !horizontal && ed.narrow_shelf && panels == [Panel::Brushes];
         let remaining = Dock::ALL[slot..]
             .iter()
             .zip(&has_dock[slot..])
@@ -246,6 +247,8 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             Some(key) => Id::unique(("addon_dock", key, dock as usize)),
             None => Id::unique(("workspace_dock", ed.workspace.selected as usize, dock as usize)),
         };
+        // Retain the ordinary dock width when the shelf returns to a shared dock.
+        let id = if narrow_brush_dock { id.with("narrow_brush_shelf") } else { id };
         let panel = match dock {
             Dock::Left => egui::Panel::left(id),
             Dock::Right => egui::Panel::right(id),
@@ -267,6 +270,9 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 if panel_count == 1 && room.x >= 1120.0 { 43.0 } else { 72.0 }
             };
             (default, 44.0, ((room.y - 145.0) / remaining).clamp(44.0, 340.0))
+        } else if narrow_brush_dock {
+            let width = narrow_shelf_width(ed.layout);
+            (width, width, width)
         } else {
             let default = if has_properties { 296.0 } else { 232.0 };
             (default, 116.0, ((room.x - 230.0 - if rail { 42.0 } else { 0.0 }) / remaining).clamp(116.0, 430.0))
@@ -275,7 +281,8 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         let mut tabs = Vec::new();
         let mut rect = Rect::NOTHING;
         if panel_count > 0 {
-            let response = panel.resizable(true).size_range(min..=cap).default_size(default.min(cap)).show(ui, |ui| {
+            let panel = panel.resizable(!narrow_brush_dock).size_range(min..=cap).default_size(default.min(cap));
+            let response = panel.show(ui, |ui| {
                 if horizontal {
                     let dock_height = ui.available_height();
                     let dock_width = ui.available_width();
@@ -567,16 +574,23 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
         Panel::Addon => crate::wasm_plugins::workspace_panel(ui, ed),
         Panel::Brushes => {
             let show_pickers = !horizontal || !ed.workspace.is_open(Panel::StrokeControls);
-            ui.horizontal_wrapped(|ui| {
-                let stacked = ed.narrow_shelf && !horizontal;
-                if show_pickers {
-                    current_tiles(ui, ed, stacked);
-                }
-                poly_mode_buttons(ui, ed, stacked);
-                if show_pickers {
+            if ed.narrow_shelf && !horizontal {
+                ui.vertical_centered(|ui| {
+                    current_tiles(ui, ed, true);
+                    poly_mode_buttons(ui, ed, true);
                     selection_tile(ui, ed);
-                }
-            });
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if show_pickers {
+                        current_tiles(ui, ed, false);
+                    }
+                    poly_mode_buttons(ui, ed, false);
+                    if show_pickers {
+                        selection_tile(ui, ed);
+                    }
+                });
+            }
             if horizontal {
                 egui::ScrollArea::horizontal().id_salt("brushes_along_dock").show(ui, |ui| brush_shelf(ui, ed, true));
             } else {
