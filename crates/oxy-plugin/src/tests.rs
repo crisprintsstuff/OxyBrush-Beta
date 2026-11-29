@@ -66,6 +66,20 @@ fn workspace_labels_are_optional_and_fit_a_tab() {
 }
 
 #[test]
+fn additive_draft_requires_add_pieces_and_keeps_legacy_label() {
+    let json = r#"{
+        "name":"Character","api":4,"capabilities":["add_pieces"],
+        "commands":[{"id":"make","label":"Create","preview":"new_pieces","preview_label":"Start"}]
+    }"#;
+    let manifest = Manifest::parse(json).unwrap();
+    let command = &manifest.commands[0];
+    assert!(command.preview && command.preview_new_pieces);
+    assert_eq!(command.button_label(), "Start");
+    assert_eq!(command.label, "Create");
+    assert!(Manifest::parse(&json.replace(r#""add_pieces""#, "")).is_err());
+}
+
+#[test]
 fn workspace_pages_partition_params_in_manifest_order() {
     let mut json = serde_json::json!({
         "name": "Character",

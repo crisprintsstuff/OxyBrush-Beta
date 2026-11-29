@@ -32,11 +32,20 @@ sliders shape the body and refit the rig. Five pose presets and local offsets fo
 one selected bone drive the pose. Four built-in wardrobe items use OxyCharacter's
 fit bindings and skin weights on the morphed, posed body.
 
-Choose **Body**, **Pose**, or **Wardrobe** in the Character dock. **Create
-character** adds a sculptable body plus the selected wardrobe meshes
-in one undo step. The result is ordinary geometry, so it can be sculpted, saved,
-or exported with the existing OxyBrush project tools. The generated pose and fit
-are baked into the inserted mesh positions. Input values remain add-on settings.
+**Start character** builds and frames a draft using the current controls, with
+the default adult body on first use. **Body**, **Pose**, and **Wardrobe** update
+the same viewport draft. The worker coalesces slider edits and the viewport
+keeps showing the latest completed shape during each update. **Apply** is
+available when the draft matches the current settings. It adds the body and
+wardrobe as sculptable meshes in one Undo step. **Cancel** discards the draft.
+The scene and Pieces list contain only applied meshes.
+
+A command declaring `"preview": "new_pieces"` can provide that workflow.
+The host draws only the pieces returned by `add_piece`, including in an empty
+project. Drafts belong to the project and history revision where they started.
+The host keeps the manifest's regular command label for direct creation in
+older beta builds. The generated pose and fit are baked into the applied
+mesh positions. Input values remain add-on settings.
 
 ### Persistent character editing
 

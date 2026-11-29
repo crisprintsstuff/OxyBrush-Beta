@@ -827,6 +827,8 @@ impl App {
         // piece under a reserved id.
         const PREVIEW_ID: u64 = u64::MAX;
         const MIX_ID: u64 = u64::MAX - 1;
+        // The additive plugin draft has its own draw IDs, outside scene piece IDs.
+        const DRAFT_ID: u64 = 1 << 60;
         // Lowest-level copies of pieces (Lighter inactive pieces) are drawn
         // under their piece's id with this bit set.
         const PROXY_FLAG: u64 = 1 << 62;
@@ -871,9 +873,12 @@ impl App {
             ids.iter().copied().filter(|&id| ed.lighter_proxy_mut(id).is_some()).collect()
         };
         let proxy_id = |id: u64| id | PROXY_FLAG;
+        let draft_count = if compare.is_none() { ed.plugin_draft().len() } else { 0 };
+        let draft_ids = DRAFT_ID..DRAFT_ID + draft_count as u64;
         let kept_proxies: Vec<u64> = ed.documents[ed.active_document].proxies.keys().map(|&id| proxy_id(id)).collect();
         g.viewport.retain(|id| {
             ids.contains(&id)
+                || draft_ids.contains(&id)
                 || sources.contains(&id)
                 || (previewing && !single_mix && id == PREVIEW_ID)
                 || (morph_pair.is_some() && id == MIX_ID)
@@ -1092,6 +1097,23 @@ impl App {
             }
         }
 
+        if draft_count > 0 {
+            for (id, (_, mesh)) in draft_ids.zip(ed.plugin_draft_mut()) {
+                let wire = all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
+                g.viewport.sync(&g.device, &g.queue, id, mesh, hard_edge_angle, wire);
+                items.push(oxy_render::DrawItem {
+                    id,
+                    active: true,
+                    preview: true,
+                    material: 0,
+                    instances: None,
+                    wireframe: false,
+                    color_map: false,
+                    glass: None,
+                });
+            }
+        }
+
         ed.sync_poly_overlay(&mut g.viewport, &g.device, poly_preview_draw);
 
         let frame = match g.surface.get_current_texture() {
@@ -1123,7 +1145,8 @@ impl App {
         let mut encoder = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let mut view_settings = oxy_render::ViewSettings {
             scene_bounds: {
-                let b = ed.oxymorph_compare_bounds().unwrap_or_else(|| ed.scene.bounds());
+                let b =
+                    ed.oxymorph_compare_bounds().unwrap_or_else(|| ed.scene.bounds().union(&ed.plugin_draft_bounds()));
                 (!b.is_empty()).then(|| (b.min.to_array(), b.max.to_array()))
             },
             ..ed.view

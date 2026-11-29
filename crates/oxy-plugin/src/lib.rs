@@ -161,6 +161,15 @@ pub struct Command {
     /// API 3: run live while the panel is open, showing the result before
     /// it's applied.
     pub preview: bool,
+    /// Show an additive draft, including when the project has no active piece.
+    pub preview_new_pieces: bool,
+    pub preview_label: Option<String>,
+}
+
+impl Command {
+    pub fn button_label(&self) -> &str {
+        self.preview_label.as_deref().unwrap_or(&self.label)
+    }
 }
 
 /// A setting in the plugin's panel; the plugin reads it with
@@ -293,8 +302,19 @@ impl Manifest {
             .map(|c| {
                 let id = c.get("id").and_then(|x| x.as_str()).ok_or(format!("{name}: a command has no \"id\""))?;
                 let label = c.get("label").and_then(|x| x.as_str()).unwrap_or(id);
-                let preview = c.get("preview").and_then(|x| x.as_bool()).unwrap_or(false);
-                Ok(Command { id: id.to_owned(), label: label.to_owned(), preview })
+                let mode = c.get("preview");
+                let preview_new_pieces = mode.and_then(|x| x.as_str()) == Some("new_pieces");
+                if preview_new_pieces && !caps.add_pieces {
+                    return Err(format!("{name}: a new pieces preview needs the add_pieces capability"));
+                }
+                let preview = preview_new_pieces || mode.and_then(|x| x.as_bool()).unwrap_or(false);
+                let preview_label = preview
+                    .then(|| c.get("preview_label").and_then(|x| x.as_str()))
+                    .flatten()
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_owned);
+                Ok(Command { id: id.to_owned(), label: label.to_owned(), preview, preview_new_pieces, preview_label })
             })
             .collect::<Result<_, String>>()?;
         let params: Vec<Param> = v

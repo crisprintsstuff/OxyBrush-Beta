@@ -10129,7 +10129,7 @@ mod tests {
     }
 
     #[test]
-    fn character_pages_keep_create_visible_and_reset_only_the_active_page() {
+    fn character_pages_stay_editable_while_the_draft_updates() {
         let root = std::env::temp_dir().join(format!("oxy-ui-character-pages-{}", std::process::id()));
         let archive = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
         oxy_plugin::addon::install(archive, &root).unwrap();
@@ -10145,7 +10145,7 @@ mod tests {
                 node.role() == egui::accesskit::Role::Label && node.value() == Some(label)
             })
         };
-        let create = widgets_labelled(&mut ed, &ctx, "Create character")[0];
+        let create = widgets_labelled(&mut ed, &ctx, "Start character")[0];
         assert!(!text(&mut ed, "Torso width").is_empty());
         assert!(widgets_labelled(&mut ed, &ctx, "T-shirt").is_empty());
 
@@ -10161,7 +10161,7 @@ mod tests {
 
         let wardrobe_tab = widgets_labelled(&mut ed, &ctx, "Wardrobe")[0];
         click_at(&mut ed, &ctx, wardrobe_tab.center());
-        assert_eq!(widgets_labelled(&mut ed, &ctx, "Create character"), [create]);
+        assert_eq!(widgets_labelled(&mut ed, &ctx, "Start character"), [create]);
         assert!(text(&mut ed, "Rig pose").is_empty());
         let shirt = widgets_labelled(&mut ed, &ctx, "T-shirt")[0];
         click_at(&mut ed, &ctx, shirt.center());
@@ -10172,7 +10172,29 @@ mod tests {
         let plugin = ed.wasm_plugins[slot].plugin.as_ref().unwrap();
         assert_eq!(plugin.params[tee], 0.0);
         assert_eq!(plugin.params[pose], 3.0);
-        assert!(ed.job.is_none(), "changing pages and settings never runs Create");
+        assert!(ed.job.is_none(), "changing pages does not start a draft");
+        let pieces = ed.scene.pieces.len();
+        click_at(&mut ed, &ctx, create.center());
+        assert!(ed.job.is_some());
+        assert!(ed.wasm_plugins[slot].plugin.is_none(), "the guest is on the worker");
+        let shirt = widgets_labelled(&mut ed, &ctx, "T-shirt")[0];
+        click_at(&mut ed, &ctx, shirt.center());
+        assert_eq!(ed.plugin_params["oxycharacter/tee"], vec![1.0], "the page still takes input during the job");
+        assert_eq!(ed.scene.pieces.len(), pieces);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while ed.job.is_some() && std::time::Instant::now() < deadline {
+            ed.poll_job();
+            ed.update_plugin_previews();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(ed.job.is_none());
+        assert_eq!(ed.plugin_draft().len(), 2, "the queued shirt is rendered on the next update");
+        assert_eq!(ed.scene.pieces.len(), pieces);
+        let apply = widgets_labelled(&mut ed, &ctx, "Apply")[0];
+        click_at(&mut ed, &ctx, apply.center());
+        assert!(ed.plugin_draft().is_empty());
+        assert_eq!(ed.scene.pieces.len(), pieces + 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 

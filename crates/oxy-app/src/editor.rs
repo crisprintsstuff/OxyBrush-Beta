@@ -8302,7 +8302,9 @@ impl Editor {
         if let Some(id) = self.poly_smooth_piece() {
             return Some(id);
         }
-        self.wasm_plugins.iter().find_map(|p| p.preview.as_ref().filter(|pv| pv.mesh.is_some()).map(|pv| pv.piece))
+        self.wasm_plugins.iter().find_map(|p| {
+            p.preview.as_ref().filter(|pv| pv.doc_id == self.id && pv.mesh.is_some()).and_then(|pv| pv.piece)
+        })
     }
 
     /// The floor grid fitted under the visible pieces.
@@ -8399,7 +8401,8 @@ impl Editor {
     }
 
     pub fn floor(&self, camera: &Camera) -> Option<oxy_render::FloorGrid> {
-        let bounds = self.oxymorph_compare_bounds().unwrap_or_else(|| self.scene.bounds());
+        let bounds =
+            self.oxymorph_compare_bounds().unwrap_or_else(|| self.scene.bounds().union(&self.plugin_draft_bounds()));
         let (min, max) = if bounds.is_empty() {
             let h = camera.distance.max(1e-3) * 0.25;
             ([-h, 0.0, -h], [h, 0.0, h])
@@ -10762,6 +10765,12 @@ impl Editor {
             return;
         }
         self.orbit_pivot = None;
+        let draft = self.plugin_draft_bounds();
+        if !draft.is_empty() {
+            self.camera.frame(draft);
+            self.status = "Framed the draft".into();
+            return;
+        }
         let Some(piece) = self.scene.try_active() else {
             // Nothing to fit: leave the camera where it is.
             return;
@@ -12353,7 +12362,7 @@ mod tests {
     }
 
     #[test]
-    fn addon_workspace_creates_undoable_geometry_in_the_open_project() {
+    fn character_draft_updates_commits_undoes_and_cancels() {
         let dir = std::env::temp_dir().join(format!("oxy-app-workspace-addon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -12381,7 +12390,7 @@ mod tests {
         e.install_addon_into(&addon, &plugins);
         assert_eq!(e.workspace.addon(), Some("oxycharacter"));
         assert_eq!(e.scene.pieces.len(), 1, "opening a workspace never runs its commands");
-        assert!(e.status.contains("Installed OxyCharacter 0.2.1 and opened the Character workspace"));
+        assert!(e.status.contains("Installed OxyCharacter 0.3.0 and opened the Character workspace"));
         let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
         let pages: Vec<_> = plugin.manifest.workspace_pages.iter().map(|page| page.label.as_str()).collect();
         assert_eq!(pages, ["Body", "Pose", "Wardrobe"]);
@@ -12396,19 +12405,51 @@ mod tests {
         e.install_addon_into(&addon, &plugins);
         assert!(e.status.contains("Wait for the running plugin"));
         wait_job(&mut e);
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert_eq!(e.history.undo_labels().count(), 0);
+        let draft = e.plugin_draft();
+        assert_eq!(draft.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["T-shirt", "OxyCharacter Body"]);
+        let original = draft.last().unwrap().1.positions.clone();
+        let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
+        let height = plugin.manifest.params.iter().position(|param| param.id == "height").unwrap();
+        plugin.params[height] = 1.8;
+        e.accept_plugin_preview(slot);
+        assert_eq!(e.scene.pieces.len(), 1, "Apply cannot use stale settings");
+        e.update_plugin_previews();
+        assert_eq!(e.plugin_draft().last().unwrap().1.positions, original, "keep showing the current body");
+        wait_job(&mut e);
+        let final_body = e.plugin_draft().last().unwrap().1.positions.clone();
+        assert_ne!(final_body, original);
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.accept_plugin_preview(slot);
+        e.accept_plugin_preview(slot);
+        assert!(e.plugin_draft().is_empty());
         assert_eq!(e.scene.active().name, "OxyCharacter Body", "{}", e.status);
         assert_eq!(e.scene.pieces.len(), 3);
         assert!(e.scene.pieces.iter().any(|piece| piece.name == "T-shirt"));
         let mesh = &e.scene.active().mesh;
         assert_eq!(mesh.triangle_count(), 26_756);
+        assert_eq!(mesh.positions, final_body, "Apply commits exactly the displayed mesh");
+        assert_eq!(e.history.undo_labels().count(), 1);
         let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
         let bottom = mesh.positions.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
-        assert!((top - bottom - 2.0).abs() < 1e-5);
+        assert!((top - bottom - 1.8).abs() < 1e-5);
         e.undo();
         assert_eq!(e.scene.pieces.len(), 1);
         e.redo();
         assert_eq!(e.scene.pieces.len(), 3);
         assert_eq!(e.scene.active().name, "OxyCharacter Body");
+        e.new_tab("empty");
+        e.run_wasm_plugin(slot, 0);
+        wait_job(&mut e);
+        assert!(e.scene.pieces.is_empty(), "starting on an empty project keeps Pieces empty");
+        assert_eq!(e.plugin_draft().len(), 2);
+        assert!(!e.plugin_draft_bounds().is_empty());
+        e.cancel_plugin_preview(slot);
+        assert!(e.plugin_draft().is_empty());
+        assert!(e.scene.pieces.is_empty());
+        assert_eq!(e.history.undo_labels().count(), 0);
+        e.switch_tab(0);
         assert!(e.remove_plugin_in(&plugins.join("oxycharacter"), &plugins), "{}", e.status);
         assert_eq!(e.workspace.addon(), None);
         assert_eq!(e.workspace.selected, crate::workspace::Workspace::Paint);
