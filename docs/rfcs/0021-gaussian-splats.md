@@ -1,6 +1,6 @@
 # RFC 0021: Gaussian splats, as reference, mesh and sculpt, with a Blender round trip (plan)
 
-Status: Proposed (not started)
+Status: Initial Phase A in OxyBrush Beta. Import one 3D Gaussian PLY scan as a project reference, with placement, crop, opacity, viewport depth testing, and save and reopen.
 
 ## Summary
 
@@ -60,6 +60,17 @@ IEEE TVCG 2002, for projecting a 3D Gaussian to the screen.
   release notes say so.
 
 ### Phase A: see it as a reference
+
+The Beta slice imports up to one million splats from a standard PLY
+capture via **View > References > Import Gaussian PLY**. The reference
+uses degree-zero color. Adjust position, rotation, scale, opacity, and
+the centered crop box in the panel. **Apply** saves the placement with
+one Undo step. The reference is saved in the optional `SPLT` section
+and stays out of mesh picks. The viewport sorts centers away from the
+interaction thread, retains the previous order while orbiting, and
+depth-tests the splats against opaque meshes. The scan can be framed
+from the panel. Other formats, view-dependent color, gizmo picking,
+and floater selection remain follow-ups.
 
 - A **splat pass** in `oxy-render`: each splat is drawn as a screen-space
   ellipse from its projected 3D Gaussian (EWA), sorted back to front and

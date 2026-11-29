@@ -32,6 +32,8 @@ pub(crate) struct ChunkSnapshot {
 
 enum Change {
     References(Vec<oxy_doc::ReferenceImage>),
+    SplatReference(Option<oxy_doc::splats::SplatReference>),
+    SplatPlacement(oxy_doc::splats::SplatPlacement),
     Cameras(oxy_doc::cameras::ShotCameras),
     /// Points edited in place. `topology` is the mesh's topology version
     /// when they were recorded: the snapshots only fit that mesh.
@@ -115,6 +117,12 @@ pub enum Step {
     Cameras {
         previous: oxy_doc::cameras::ShotCameras,
     },
+    SplatReference {
+        previous: Option<oxy_doc::splats::SplatReference>,
+    },
+    SplatPlacement {
+        previous: oxy_doc::splats::SplatPlacement,
+    },
     /// The previous project reference list. Pixel buffers are shared.
     References {
         previous: Vec<oxy_doc::ReferenceImage>,
@@ -180,6 +188,8 @@ impl From<Step> for Change {
     fn from(s: Step) -> Self {
         match s {
             Step::References { previous } => Change::References(previous),
+            Step::SplatReference { previous } => Change::SplatReference(previous),
+            Step::SplatPlacement { previous } => Change::SplatPlacement(previous),
             Step::Cameras { previous } => Change::Cameras(previous),
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
@@ -268,7 +278,12 @@ impl Change {
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. } => Some(*piece),
-            Change::Piece { .. } | Change::Reorder { .. } | Change::References(_) | Change::Cameras(_) => None,
+            Change::Piece { .. }
+            | Change::Reorder { .. }
+            | Change::References(_)
+            | Change::SplatReference(_)
+            | Change::SplatPlacement(_)
+            | Change::Cameras(_) => None,
             Change::Compound(c) => {
                 let first = c.first()?.single_piece()?;
                 c.iter().all(|x| x.single_piece() == Some(first)).then_some(first)
@@ -295,7 +310,7 @@ impl Change {
             | Change::Cage { piece, .. } => *piece == id,
             Change::Piece { piece, .. } => piece.as_ref().is_some_and(|p| p.id == id),
             Change::Reorder { .. } => true,
-            Change::References(_) | Change::Cameras(_) => false,
+            Change::References(_) | Change::SplatReference(_) | Change::SplatPlacement(_) | Change::Cameras(_) => false,
             Change::Compound(c) => c.iter().any(|x| x.touches(id)),
         }
     }
@@ -330,6 +345,8 @@ impl Change {
             Change::Cage { mesh, cage, .. } => {
                 mesh_bytes(mesh) + cage.as_ref().map_or(0, |c| c.positions.len() * 12 + c.faces.len() * 16)
             }
+            Change::SplatPlacement(_) => 64,
+            Change::SplatReference(splat) => splat.as_ref().map_or(0, |s| s.points.len() * 56 + 256),
             Change::References(refs) => refs.iter().map(|r| r.pixels.len() + 128).sum::<usize>() + 32,
             Change::Cameras(cameras) => cameras.shots.iter().map(|shot| shot.name.capacity() + 128).sum(),
             Change::Compound(c) => c.iter().map(Change::bytes).sum(),
@@ -342,6 +359,15 @@ impl Change {
         match self {
             Change::Cameras(previous) => {
                 std::mem::swap(previous, &mut scene.cameras);
+                None
+            }
+            Change::SplatPlacement(previous) => {
+                let splat = scene.splat_reference.as_mut()?;
+                std::mem::swap(previous, &mut splat.placement);
+                None
+            }
+            Change::SplatReference(previous) => {
+                std::mem::swap(previous, &mut scene.splat_reference);
                 None
             }
             Change::References(previous) => {
