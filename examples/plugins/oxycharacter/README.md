@@ -20,7 +20,7 @@ requires a Beta build with additive previews. Older Beta builds expose
 **Create character** for direct creation.
 
 Morphs use an adult starter catalog. Apply bakes the pose and fit into regular
-OxyBrush meshes. To get the smoother T-pose and Wave in 0.3.1, install the updated
+OxyBrush meshes. To get the smoother T-pose and Wave in 0.3.2, install the updated
 add-on and start a new draft. Hair comes in as sculptable cards, and close-fitting
 clothing can intersect the body in some poses. Reopening a character for live rig and
 morph editing, the full morph catalog, imported garments, and rigged glTF

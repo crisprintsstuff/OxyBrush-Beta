@@ -477,8 +477,11 @@ mod tests {
                         continue;
                     }
                     let stretch = posed.positions[u].distance(posed.positions[v]) / length;
-                    // Dropping weights stretched some edges past twice their rest length.
-                    assert!(stretch < 1.6, "{name}: neck edge {u}–{v} stretched {stretch:.2}×");
+                    // Abrupt changes in weights can stretch or compress an edge into a crease.
+                    assert!(
+                        (0.59..1.22).contains(&stretch),
+                        "{name}: neck edge {u}–{v} is {stretch:.2}× its rest length"
+                    );
                     edges_checked += 1;
                 }
             }

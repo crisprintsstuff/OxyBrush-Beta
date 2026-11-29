@@ -56,6 +56,29 @@ pub fn prepare(
             }
         }
     }
+    let mut neighbors = vec![Vec::new(); body.len()];
+    for (face, face_group) in &obj.faces {
+        if *face_group != group {
+            continue;
+        }
+        for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+            let a = remap[a as usize].expect("remapped body corner");
+            let b = remap[b as usize].expect("remapped body corner");
+            neighbors[a].push(b);
+            neighbors[b].push(a);
+        }
+    }
+    for ring in &mut neighbors {
+        ring.sort_unstable();
+        ring.dedup();
+    }
+    for influences in &mut per_vertex {
+        let sum: f32 = influences.iter().map(|&(_, weight)| weight).sum();
+        for (_, weight) in influences {
+            *weight /= sum;
+        }
+    }
+    soften_shoulders(rig, &neighbors, &mut per_vertex);
     // Per vertex: one count byte followed by little-endian bone/weight pairs.
     for influences in per_vertex {
         let weight_sum: f32 = influences.iter().map(|&(_, weight)| weight).sum();
@@ -69,6 +92,52 @@ pub fn prepare(
     }
     output.flush()?;
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn soften_shoulders(rig: &character_rig::Rig, neighbors: &[Vec<usize>], weights: &mut [Vec<(u16, f32)>]) {
+    let joints: Vec<_> = ["clavicle.L", "shoulder01.L", "clavicle.R", "shoulder01.R"]
+        .into_iter()
+        .filter_map(|name| rig.bone_index(name))
+        .collect();
+    let shoulder: Vec<f32> = weights
+        .iter()
+        .map(|influences| influences.iter().filter(|(bone, _)| joints.contains(&usize::from(*bone))).map(|p| p.1).sum())
+        .collect();
+    let mix: Vec<f32> = neighbors
+        .iter()
+        .enumerate()
+        .map(|(vertex, ring)| {
+            let mean = ring.iter().map(|&neighbor| shoulder[neighbor]).sum::<f32>() / ring.len().max(1) as f32;
+            // Taper over the shoulder girdle and one connecting ring of skin.
+            0.6 * (4.0 * shoulder[vertex].max(mean)).min(1.0)
+        })
+        .collect();
+    let mut next = weights.to_vec();
+    let mut blended = vec![0.0; rig.bones.len()];
+    for _ in 0..4 {
+        for (vertex, ring) in neighbors.iter().enumerate() {
+            let mix = mix[vertex];
+            if ring.is_empty() || mix == 0.0 {
+                continue;
+            }
+            blended.fill(0.0);
+            for &(bone, weight) in &weights[vertex] {
+                blended[usize::from(bone)] += weight * (1.0 - mix);
+            }
+            let share = mix / ring.len() as f32;
+            for &neighbor in ring {
+                for &(bone, weight) in &weights[neighbor] {
+                    blended[usize::from(bone)] += weight * share;
+                }
+            }
+            // Preserve meaningful influences without growing a long tail of
+            // tiny weights when repeatedly averaging neighboring vertices.
+            next[vertex].clear();
+            next[vertex].extend(blended.iter().enumerate().filter(|&(_, &w)| w > 1e-5).map(|(i, &w)| (i as u16, w)));
+        }
+        weights.swap_with_slice(&mut next);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
