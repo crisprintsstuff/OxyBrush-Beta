@@ -14,6 +14,8 @@ pub struct SplatPlacement {
     pub scale: f32,
     pub opacity: f32,
     pub crop: Vec3,
+    /// Position of the crop within the remaining room on each axis, from -1 to 1.
+    pub crop_offset: Vec3,
     pub visible: bool,
 }
 
@@ -25,6 +27,7 @@ impl Default for SplatPlacement {
             scale: 1.0,
             opacity: 1.0,
             crop: Vec3::ONE,
+            crop_offset: Vec3::ZERO,
             visible: true,
         }
     }
@@ -45,6 +48,8 @@ impl SplatPlacement {
             && (0.0..=1.0).contains(&self.opacity)
             && self.crop.cmpge(Vec3::ZERO).all()
             && self.crop.cmple(Vec3::ONE).all()
+            && self.crop_offset.is_finite()
+            && self.crop_offset.abs().cmple(Vec3::ONE).all()
     }
 }
 
@@ -74,11 +79,22 @@ impl SplatReference {
         self.bounds.center() + self.placement.offset
     }
 
+    /// Crop in scan space, relative to the scan's untransformed center.
+    pub fn crop_bounds(&self, p: SplatPlacement) -> Aabb {
+        let full_half = self.bounds.extent() * 0.5;
+        let center = full_half * (Vec3::ONE - p.crop) * p.crop_offset;
+        let half = full_half * p.crop;
+        // Include samples on a crop plane despite rounding the two bounds.
+        let epsilon = full_half * 2e-6;
+        Aabb { min: center - half - epsilon, max: center + half + epsilon }
+    }
+
     pub fn world_bounds(&self) -> Aabb {
         let p = self.placement;
-        let center = self.center();
-        let half = self.bounds.extent() * p.crop * (p.scale * 0.5);
+        let crop = self.crop_bounds(p);
         let rotation = p.rotation();
+        let center = self.center() + rotation * (crop.center() * p.scale);
+        let half = crop.extent() * (p.scale * 0.5);
         Aabb::from_points((0..8).map(|i| {
             let sign = |axis| if i & (1 << axis) == 0 { -1.0 } else { 1.0 };
             center + rotation * (half * Vec3::new(sign(0), sign(1), sign(2)))
@@ -105,6 +121,11 @@ mod tests {
         .unwrap();
         splat.placement.offset = Vec3::X;
         splat.placement.crop.z = 0.7;
+        let legacy =
+            crate::format::encode(&crate::SceneData { splat_reference: Some(splat.clone()), ..Default::default() });
+        assert_eq!(crate::format::decode(&legacy).unwrap().splat_reference.as_ref(), Some(&splat));
+
+        splat.placement.crop_offset.z = -0.6;
         let mut bytes =
             crate::format::encode(&crate::SceneData { splat_reference: Some(splat.clone()), ..Default::default() });
         let source = crate::format::decode(&bytes).unwrap();

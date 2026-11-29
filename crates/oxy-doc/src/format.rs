@@ -954,7 +954,8 @@ const MAX_SPLAT_BYTES: usize = oxy_mesh::splat::MAX_SPLATS * 56 + 1024;
 fn encode_splat(splat: &crate::splats::SplatReference) -> Vec<u8> {
     let p = splat.placement;
     let mut raw = Vec::with_capacity(splat.points.len() * 56 + 128);
-    raw.extend([1, u8::from(p.visible)]);
+    let version = if p.crop_offset == Vec3::ZERO { 1 } else { 2 };
+    raw.extend([version, u8::from(p.visible)]);
     raw.extend((splat.name.len() as u32).to_le_bytes());
     raw.extend(splat.name.as_bytes());
     raw.extend((splat.points.len() as u32).to_le_bytes());
@@ -967,6 +968,11 @@ fn encode_splat(splat: &crate::splats::SplatReference) -> Vec<u8> {
         .chain(p.crop.to_array())
     {
         raw.extend(value.to_le_bytes());
+    }
+    if version == 2 {
+        for value in p.crop_offset.to_array() {
+            raw.extend(value.to_le_bytes());
+        }
     }
     for point in splat.points.iter() {
         for value in point
@@ -988,9 +994,12 @@ fn decode_splat(raw: &[u8]) -> Option<crate::splats::SplatReference> {
     use crate::splats::{SplatPlacement, SplatReference};
     use oxy_mesh::splat::{Gaussian, MAX_SPLATS};
     let mut r = Reader { data: raw, pos: 0 };
-    if r.u8().ok()? != 1 {
-        return None;
-    }
+    let version = r.u8().ok()?;
+    let placement_bytes = match version {
+        1 => 44,
+        2 => 56,
+        _ => return None,
+    };
     let visible = r.u8().ok()? != 0;
     let length = r.u32().ok()? as usize;
     if length > 512 {
@@ -998,7 +1007,7 @@ fn decode_splat(raw: &[u8]) -> Option<crate::splats::SplatReference> {
     }
     let name = std::str::from_utf8(r.take(length).ok()?).ok()?.to_owned();
     let count = r.u32().ok()? as usize;
-    if !(1..=MAX_SPLATS).contains(&count) || r.remaining() != 44 + count * 56 {
+    if !(1..=MAX_SPLATS).contains(&count) || r.remaining() != placement_bytes + count * 56 {
         return None;
     }
     let vec3 = |r: &mut Reader<'_>| Some(Vec3::new(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?));
@@ -1009,6 +1018,7 @@ fn decode_splat(raw: &[u8]) -> Option<crate::splats::SplatReference> {
         scale: r.f32().ok()?,
         opacity: r.f32().ok()?,
         crop: vec3(&mut r)?,
+        crop_offset: if version == 2 { vec3(&mut r)? } else { Vec3::ZERO },
     };
     if !placement.valid() {
         return None;

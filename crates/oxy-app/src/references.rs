@@ -308,7 +308,9 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor, action: &mut Option<crate::u
     let mut cancel_alignment = false;
     let mut accept_fit = false;
     let doc_id = ed.documents[ed.active_document].id;
-    egui::Window::new("References").open(&mut open).default_width(300.0).show(ctx, |ui| {
+    let window = egui::Window::new("References").open(&mut open).default_width(300.0);
+    let window = if ed.scene.splat_reference.is_some() { window.default_height(550.0) } else { window };
+    window.show(ctx, |ui| {
         if let Some(alignment) = &mut ed.reference_alignment {
             ui.label(alignment.prompt());
             if alignment.points.len() == 4 {

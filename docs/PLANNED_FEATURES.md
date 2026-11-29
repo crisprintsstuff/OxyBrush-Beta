@@ -102,9 +102,9 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
   them as instances ([RFC 0022](rfcs/0022-surface-instances.md)).
 
 ### Working with other apps
-- **Gaussian splats:** import, align, and crop a PLY scan as a reference
-  beside your sculpt in Beta. Mesh conversion, binding, and Blender
-  round trip are planned. [RFC 0021](rfcs/0021-gaussian-splats.md)
+- **Gaussian splats:** import, align, and crop a PLY scan in Beta, then make
+  a sculptable piece with vertex colors. Binding and Blender round trip
+  are planned. [RFC 0021](rfcs/0021-gaussian-splats.md)
 - **More from the Blender bridge**, and more tools for local AI agents.
 
 ## Recently shipped (for context)

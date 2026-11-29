@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
-use oxy_mesh::splat::Gaussian;
+use oxy_mesh::{Aabb, splat::Gaussian};
 use std::{sync::Arc, thread::JoinHandle};
 use wgpu::util::DeviceExt;
 
@@ -13,7 +13,7 @@ pub struct SplatView {
     pub points: Arc<[Gaussian]>,
     pub source_center: Vec3,
     pub center: Vec3,
-    pub crop_half: Vec3,
+    pub crop: Aabb,
     pub rotation: Quat,
     pub scale: f32,
     pub opacity: f32,
@@ -33,7 +33,8 @@ struct Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Placement {
     projection: [[f32; 4]; 4],
-    crop_and_opacity: [f32; 4],
+    crop_min_and_opacity: [f32; 4],
+    crop_max: [f32; 4],
 }
 
 fn prepare(points: &[Gaussian], center: Vec3, forward: Vec3, limit: usize) -> Vec<Vertex> {
@@ -253,7 +254,8 @@ impl SplatPass {
                 0,
                 bytemuck::bytes_of(&Placement {
                     projection: (view_projection() * model).to_cols_array_2d(),
-                    crop_and_opacity: view.crop_half.extend(view.opacity).to_array(),
+                    crop_min_and_opacity: view.crop.min.extend(view.opacity).to_array(),
+                    crop_max: view.crop.max.extend(0.0).to_array(),
                 }),
             );
         }

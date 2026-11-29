@@ -10,6 +10,7 @@ pub mod print3d;
 pub mod quad_skin;
 pub mod remesh;
 pub mod skin;
+pub mod splat_mesh;
 pub mod transfer;
 pub mod uv_cut;
 pub mod uv_seams;

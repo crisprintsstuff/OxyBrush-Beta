@@ -3,7 +3,8 @@
 
 struct Placement {
     projection: mat4x4<f32>,
-    crop_and_opacity: vec4<f32>,
+    crop_min_and_opacity: vec4<f32>,
+    crop_max: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> placement: Placement;
@@ -31,7 +32,7 @@ struct VertexOut {
     var out: VertexOut;
     out.local = corners[index];
     out.color = rgba;
-    if any(abs(center) > placement.crop_and_opacity.xyz) || clip.w <= 0.0001 || clip.z <= 0.0 || clip.z >= clip.w {
+    if any(center < placement.crop_min_and_opacity.xyz) || any(center > placement.crop_max.xyz) || clip.w <= 0.0001 || clip.z <= 0.0 || clip.z >= clip.w {
         out.position = vec4(2.0, 2.0, 1.0, 1.0);
         return out;
     }
@@ -53,7 +54,7 @@ struct VertexOut {
 }
 
 @fragment fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
-    let weight = placement.crop_and_opacity.w * input.color.a * exp(-0.5 * dot(input.local, input.local));
+    let weight = placement.crop_min_and_opacity.w * input.color.a * exp(-0.5 * dot(input.local, input.local));
     if weight < 0.003 {
         discard;
     }
