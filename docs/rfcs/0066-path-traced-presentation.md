@@ -1,6 +1,6 @@
 # RFC 0066 — Path-traced presentation
 
-- **Status:** Saved cameras and an opaque CPU render preview are implemented for OxyBrush Beta. Full-resolution rendering and render material controls remain proposed.
+- **Status:** Saved cameras, an opaque CPU preview, and full-size PNG renders are implemented for OxyBrush Beta. Render material and lighting controls remain proposed.
 - **Scope:** Saved cameras, framing, focus, depth of field, exposure, and physically based materials for still images
 - **Builds on:** [Desktop workspaces](0062-desktop-workspaces.md), [viewport materials](0058-transmissive-materials.md), and [screenshot export](0060-screenshot-export.md)
 
@@ -37,10 +37,19 @@ The first CPU preview traces visible geometry at the active subdivision
 levels with diffuse surfaces, vertex paint, a studio environment, and up to
 four ray segments per sample. **Render preview** uses 32 samples per pixel
 and scales the saved output frame to at most 512 pixels on its longest side.
-**Save PNG** exports that result. Exposure can update the existing film.
+**Save preview PNG…** exports that result. Exposure can update the existing film.
 Camera or mesh edits clear the preview and a new render can be started.
 The preview accepts up to one million input vertices and triangles.
 Glass renders opaque. Fur and surface instances are omitted.
+
+**Render image** uses the camera's exact output dimensions, up to 16
+megapixels (4096 × 4096), and a selectable 1–256 samples per pixel.
+The same opaque tracer runs off-thread in scanline batches, accumulating
+each pixel locally so large renders need only a full-size RGB buffer.
+The UI reports completed rows and offers cancellation and **Save image
+PNG…**. The result uses the camera, exposure, and scene captured at
+launch. It stays with the originating project through edits and tab
+switches until cleared or the project closes.
 
 ## 2. Camera and film
 

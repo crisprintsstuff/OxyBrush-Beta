@@ -48,6 +48,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 3. **Presentation.** Add a camera from the viewport, lock its frame, and pick focus on the sculpt. Adjust exposure and depth of field, render a preview, and export PNG. Save and reopen the project to check the named camera, framing, and focus.
 4. **Updates.** In **Preferences > Updates**, verify that Beta is selected on a fresh install. Use **Check now** on each channel and confirm the status identifies the selected feed. Automatic checks start off.
 
+## Presentation render smoke test
+
+1. In **Presentation**, add a camera and set **Output** to 640 × 960. Render and save the quick preview, then choose 8 **Samples per pixel** and **Render image**. Save the completed image as PNG and check that it is exactly 640 × 960 and matches the camera preview framing.
+2. While rendering, change the camera exposure and switch projects. Return to the original project and check that the render still uses the saved-at-launch exposure. Start another render, cancel it, and check that the save button appears only after a render completes.
+3. Start a render and close the project. Open another project and check that it offers a fresh render.
+
 ## Line Split smoke test
 
 On a low-poly piece, use the Selection tile to pick Rectangle, Lasso, Circle, Ellipse, or Curve with Line Split active. Draw across a few faces. Turn on Wireframe and turn off face group colors with **G** to check that new edges follow the drawn outline. Try a small closed outline inside one large face, then Undo to restore the original edges.

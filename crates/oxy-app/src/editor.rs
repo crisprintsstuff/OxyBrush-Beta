@@ -6049,6 +6049,7 @@ impl Editor {
         self.documents[index].job = None;
 
         let doc_id = self.documents[index].id;
+        self.shot_preview.close_document(doc_id);
         for p in &mut self.wasm_plugins {
             if p.preview.as_ref().is_some_and(|pv| pv.doc_id == doc_id) {
                 p.preview = None;

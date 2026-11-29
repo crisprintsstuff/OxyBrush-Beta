@@ -191,7 +191,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     if ui.button("Add camera from view").clicked() {
         ed.create_shot(false);
     }
-    let Some(mut shot) = ed.scene.cameras.active().cloned() else { return };
+    let Some(mut shot) = ed.scene.cameras.active().cloned() else {
+        crate::shot_preview::final_controls(ui, ed);
+        return;
+    };
     let mut selected = shot.id;
     egui::ComboBox::from_id_salt("shot_camera").selected_text(&shot.name).show_ui(ui, |ui| {
         for shot in &ed.scene.cameras.shots {
@@ -282,6 +285,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     let dragging = ui.ctx().dragged_id().is_some();
     ed.change_shot(shot, dragging);
     crate::shot_preview::controls(ui, ed);
+    crate::shot_preview::final_controls(ui, ed);
 }
 
 fn number(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, speed: f32) {
