@@ -307,6 +307,10 @@ pub enum Icon {
     Shading,
     Xray,
     Wireframe,
+    /// Paintbrush for the Paint workspace.
+    PaintStroke,
+    /// Plug-in block for installable workspaces.
+    AddOn,
     Transform,
     /// Perspective lens (focal length).
     Lens,
@@ -481,6 +485,30 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, c: Color32) {
         Icon::Help => {
             p.circle_stroke(ctr, r * 0.75, s);
             p.text(ctr, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(r * 1.1), c);
+        }
+        Icon::PaintStroke => {
+            let point = |x, y| ctr + vec2(x * r, y * r);
+            p.add(Shape::closed_line(
+                vec![point(-0.25, 0.05), point(0.49, -0.72), point(0.73, -0.48), point(-0.04, 0.27)],
+                s,
+            ));
+            p.add(Shape::line(
+                vec![
+                    point(-0.27, 0.06),
+                    point(-0.57, 0.24),
+                    point(-0.72, 0.69),
+                    point(-0.32, 0.59),
+                    point(-0.04, 0.27),
+                ],
+                s,
+            ));
+        }
+        Icon::AddOn => {
+            let block = Rect::from_center_size(ctr + vec2(0.0, r * 0.08), Vec2::splat(r * 1.12));
+            p.rect_stroke(block, r * 0.14, s, egui::StrokeKind::Inside);
+            p.line_segment([ctr + vec2(-r * 0.25, -r * 0.47), ctr + vec2(-r * 0.25, -r * 0.8)], s);
+            p.line_segment([ctr + vec2(r * 0.25, -r * 0.47), ctr + vec2(r * 0.25, -r * 0.8)], s);
+            p.line_segment([ctr + vec2(0.0, r * 0.64), ctr + vec2(0.0, r * 0.85)], s);
         }
         Icon::CutLine => {
             p.line_segment([ctr + vec2(-0.73, 0.58) * r, ctr + vec2(0.73, -0.58) * r], s);
