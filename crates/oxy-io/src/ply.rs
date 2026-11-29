@@ -340,8 +340,9 @@ pub fn write_splat_ply(points: &[oxy_mesh::splat::Gaussian], out: &mut impl Writ
         row[55..58].copy_from_slice(&point.radius.to_array().map(|radius| radius.ln().min(max_log)));
         let q = point.rotation.normalize();
         row[58..].copy_from_slice(&[q.w, q.x, q.y, q.z]);
-        for (field, value) in bytes.chunks_exact_mut(4).zip(row) {
-            field.copy_from_slice(&value.to_le_bytes());
+        let (fields, _) = bytes.as_chunks_mut::<4>();
+        for (field, value) in fields.iter_mut().zip(row) {
+            *field = value.to_le_bytes();
         }
         out.write_all(&bytes)?;
     }
