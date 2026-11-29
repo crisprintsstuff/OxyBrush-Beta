@@ -1116,12 +1116,25 @@ impl Scene {
                 })
                 .collect();
         }
+        let mut splat_reference = self.splat_reference.clone();
+        if let Some(scan) = &mut splat_reference {
+            scan.binding = scan.binding.take().and_then(|mut binding| {
+                let index = self.index_of(binding.target)?;
+                let piece = &pieces[index];
+                if piece.multires.is_some() || !binding.matches_file_mesh(&piece.mesh) {
+                    return None;
+                }
+                binding.target = index as u64;
+                binding.topology = 0;
+                Some(binding)
+            });
+        }
         SceneData {
             pieces,
             active: self.active_index(),
             alphas: Vec::new(),
             references: self.references.clone(),
-            splat_reference: self.splat_reference.clone(),
+            splat_reference,
             cameras: self.cameras.clone(),
             oxymorph: None,
         }
@@ -1129,6 +1142,15 @@ impl Scene {
 
     /// An empty piece list is an empty scene (File > New > Empty scene).
     pub fn from_data(mut data: SceneData) -> Option<Self> {
+        let saved_binding = data
+            .splat_reference
+            .as_mut()
+            .and_then(|scan| scan.binding.take().filter(|binding| binding.data.valid(scan.points.len())))
+            .and_then(|binding| {
+                let index = usize::try_from(binding.target).ok()?;
+                let piece = data.pieces.get(index)?;
+                binding.matches_file_mesh(&piece.mesh).then_some((index, binding))
+            });
         if data.pieces.is_empty() {
             return Some(Self {
                 references: data.references,
@@ -1145,6 +1167,11 @@ impl Scene {
             data.pieces.iter().map(|p| p.spheres.as_deref().and_then(|r| r.generated_mesh)).collect();
         let skins_of: Vec<Option<Box<ArmatureRecipe>>> = data.pieces.iter_mut().map(|p| p.skin_of.take()).collect();
         let mut pieces: Vec<Piece> = data.pieces.into_iter().map(PieceData::into_piece).collect();
+        if let Some((index, binding)) = saved_binding
+            && let Some(scan) = &mut data.splat_reference
+        {
+            scan.binding = binding.restore(&pieces[index]);
+        }
         // A mesh saved with the spheres it was made from (4.0.0-beta.23.3)
         // gets them back as an OxySpheres piece, at the end so the saved
         // places of the other pieces still hold.

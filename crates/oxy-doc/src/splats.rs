@@ -1,9 +1,10 @@
 //! A project-owned Gaussian scan and its independent placement.
 
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Affine3A, EulerRot, Quat, Vec3};
 use oxy_mesh::{
-    Aabb,
-    splat::{Gaussian, MAX_SPLATS},
+    Aabb, Mesh,
+    fur::topology_signature,
+    splat::{BindingData, FREE_SPLAT, Gaussian, MAX_SPLATS},
 };
 use std::sync::Arc;
 
@@ -59,6 +60,7 @@ pub struct SplatReference {
     pub points: Arc<[Gaussian]>,
     pub bounds: Aabb,
     pub placement: SplatPlacement,
+    pub binding: Option<SplatBinding>,
 }
 
 impl SplatReference {
@@ -72,11 +74,17 @@ impl SplatReference {
             points: points.into(),
             bounds,
             placement: SplatPlacement::default(),
+            binding: None,
         })
     }
 
     pub fn center(&self) -> Vec3 {
         self.bounds.center() + self.placement.offset
+    }
+
+    pub fn to_world(&self) -> Affine3A {
+        let placement = self.placement;
+        Affine3A::from_scale_rotation_translation(Vec3::splat(placement.scale), placement.rotation(), self.center())
     }
 
     /// Crop in scan space, relative to the scan's untransformed center.
@@ -99,6 +107,63 @@ impl SplatReference {
             let sign = |axis| if i & (1 << axis) == 0 { -1.0 } else { 1.0 };
             center + rotation * (half * Vec3::new(sign(0), sign(1), sign(2)))
         }))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplatBinding {
+    /// Piece ID in a live scene, or piece index in serialized SceneData.
+    pub target: u64,
+    pub signature: u64,
+    /// Identifies the runtime topology. File readers resolve this on load.
+    pub topology: u64,
+    pub data: Arc<BindingData>,
+}
+
+impl SplatBinding {
+    pub fn matches(&self, mesh: &Mesh) -> bool {
+        self.topology == mesh.topology_version() && self.data.rest.len() == mesh.vertex_count()
+    }
+
+    pub(super) fn matches_file_mesh(&self, mesh: &oxy_mesh::MeshData) -> bool {
+        self.data.rest.len() == mesh.positions.len()
+            && self.signature == topology_signature(mesh.positions.len(), &mesh.triangles)
+    }
+
+    pub(super) fn restore(mut self, piece: &crate::Piece) -> Option<Self> {
+        let mesh = &piece.mesh;
+        if piece.multires.is_some() || self.data.rest.len() != mesh.vertex_count() {
+            return None;
+        }
+        let mut old_to_new = vec![u32::MAX; self.data.rest.len()];
+        let rest: Vec<_> = mesh
+            .source_vertices()
+            .iter()
+            .enumerate()
+            .map(|(new, &old)| {
+                let previous = old_to_new.get_mut(old as usize)?;
+                if *previous != u32::MAX {
+                    return None;
+                }
+                *previous = new as u32;
+                self.data.rest.get(old as usize).copied()
+            })
+            .collect::<Option<_>>()?;
+        let data = Arc::make_mut(&mut self.data);
+        for anchor in &mut data.anchors {
+            if anchor.triangle != FREE_SPLAT {
+                anchor.triangle = anchor.triangle.map(|old| old_to_new[old as usize]);
+            }
+        }
+        data.rest = rest;
+        self.target = piece.id;
+        self.topology = mesh.topology_version();
+        self.signature = topology_signature(mesh.vertex_count(), &mesh.triangles);
+        Some(self)
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.data.anchors.as_slice()) + std::mem::size_of_val(self.data.rest.as_slice())
     }
 }
 
@@ -135,5 +200,47 @@ mod tests {
         let section = bytes.windows(4).position(|s| s == b"SPLT").unwrap();
         bytes[section + 20] ^= 0x80;
         assert!(crate::format::decode(&bytes).unwrap().splat_reference.is_none());
+    }
+
+    #[test]
+    fn damaged_binding_leaves_the_scan_and_host_open() {
+        use oxy_mesh::splat::Anchor;
+        let mut scene = crate::Scene::new(crate::Piece::new(
+            "Host",
+            Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![[0, 1, 2]]),
+        ));
+        let host = scene.active();
+        let mut scan = SplatReference::new(
+            "Reference".into(),
+            vec![Gaussian {
+                center: Vec3::new(0.1, 0.1, 0.01),
+                radius: Vec3::splat(0.02),
+                rotation: Quat::IDENTITY,
+                color: Vec3::X,
+                opacity: 1.0,
+            }],
+        )
+        .unwrap();
+        scan.binding = Some(SplatBinding {
+            target: host.id,
+            topology: host.mesh.topology_version(),
+            signature: topology_signature(host.mesh.vertex_count(), &host.mesh.triangles),
+            data: Arc::new(BindingData {
+                rest: host.mesh.positions.clone(),
+                anchors: vec![Anchor { point: 0, triangle: host.mesh.triangles[0] }],
+            }),
+        });
+        scene.splat_reference = Some(scan);
+        let mut bytes = crate::format::encode(&scene.to_data());
+        let loaded = crate::Scene::from_data(crate::format::decode(&bytes).unwrap()).unwrap();
+        let binding = loaded.splat_reference.as_ref().unwrap().binding.as_ref().unwrap();
+        assert_eq!(binding.target, loaded.active().id);
+        assert!(binding.matches(&loaded.active().mesh));
+
+        let section = bytes.windows(4).position(|s| s == b"SPBD").unwrap();
+        bytes[section + 20] ^= 0x80;
+        let loaded = crate::Scene::from_data(crate::format::decode(&bytes).unwrap()).unwrap();
+        assert_eq!(loaded.pieces.len(), 1);
+        assert!(loaded.splat_reference.unwrap().binding.is_none());
     }
 }

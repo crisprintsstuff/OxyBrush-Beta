@@ -527,6 +527,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
 
     if let Some(splat) = &scene.splat_reference {
         sections.push((*b"SPLT", encode_splat(splat)));
+        if let Some(binding) = &splat.binding {
+            sections.push((*b"SPBD", encode_splat_binding(binding)));
+        }
     }
     if let Some(morph) = &scene.oxymorph {
         sections.push((*b"OMPH", encode_morph(morph)));
@@ -1039,6 +1042,54 @@ fn decode_splat(raw: &[u8]) -> Option<crate::splats::SplatReference> {
     Some(splat)
 }
 
+// Optional SPBD v1: version, target piece index, ordered topology signature,
+// rest position count, anchor count, rest positions and scan/triangle indices.
+const MAX_SPLAT_BIND_BYTES: usize = 25 + oxy_mesh::splat::MAX_BIND_VERTICES * 12 + oxy_mesh::splat::MAX_SPLATS * 16;
+
+fn encode_splat_binding(binding: &crate::splats::SplatBinding) -> Vec<u8> {
+    let data = &binding.data;
+    let mut raw = Vec::with_capacity(25 + data.rest.len() * 12 + data.anchors.len() * 16);
+    raw.push(1);
+    raw.extend(binding.target.to_le_bytes());
+    raw.extend(binding.signature.to_le_bytes());
+    raw.extend((data.rest.len() as u32).to_le_bytes());
+    raw.extend((data.anchors.len() as u32).to_le_bytes());
+    for point in &data.rest {
+        for value in point.to_array() {
+            raw.extend(value.to_le_bytes());
+        }
+    }
+    for anchor in &data.anchors {
+        raw.extend(anchor.point.to_le_bytes());
+        for vertex in anchor.triangle {
+            raw.extend(vertex.to_le_bytes());
+        }
+    }
+    raw
+}
+
+fn decode_splat_binding(raw: &[u8], points: usize) -> Option<crate::splats::SplatBinding> {
+    use oxy_mesh::splat::{Anchor, BindingData, MAX_BIND_VERTICES};
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u8().ok()? != 1 {
+        return None;
+    }
+    let target = r.u64().ok()?;
+    let signature = r.u64().ok()?;
+    let vertices = r.u32().ok()? as usize;
+    let count = r.u32().ok()? as usize;
+    if vertices > MAX_BIND_VERTICES || count > points || r.remaining() != vertices * 12 + count * 16 {
+        return None;
+    }
+    let rest =
+        (0..vertices).map(|_| Some(Vec3::new(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?))).collect::<Option<_>>()?;
+    let anchors = (0..count)
+        .map(|_| Some(Anchor { point: r.u32().ok()?, triangle: [r.u32().ok()?, r.u32().ok()?, r.u32().ok()?] }))
+        .collect::<Option<_>>()?;
+    let data = BindingData { rest, anchors };
+    data.valid(points).then(|| crate::splats::SplatBinding { target, signature, topology: 0, data: data.into() })
+}
+
 pub fn decode(data: &[u8]) -> Result<SceneData> {
     let mut r = Reader { data, pos: 0 };
     if data.len() < 8 || r.take(8)? != MAGIC {
@@ -1062,12 +1113,20 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let morph = &tag == b"OMPH";
         let cameras = &tag == b"CAMR";
         let splats = &tag == b"SPLT";
-        if !morph && !cameras && !splats && raw_len > MAX_SECTION_BYTES {
+        let splat_binding = &tag == b"SPBD";
+        if !morph && !cameras && !splats && !splat_binding && raw_len > MAX_SECTION_BYTES {
             return Err(Error::Corrupt("section too large".into()));
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
         if splats && (raw_len > MAX_SPLAT_BYTES as u64 || scene.splat_reference.is_some()) {
             log::warn!("ignoring oversized or repeated splat reference");
+            continue;
+        }
+        if splat_binding
+            && (raw_len > MAX_SPLAT_BIND_BYTES as u64
+                || !scene.splat_reference.as_ref().is_some_and(|s| s.binding.is_none()))
+        {
+            log::warn!("ignoring oversized, repeated or orphaned Gaussian binding");
             continue;
         }
         if morph && raw_len > (MORPH_HEADER_BYTES + 1 + MAX_MORPH_VERTICES * MORPH_PROJECTED_BYTES) as u64 {
@@ -1087,14 +1146,14 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         let raw = match lz4_flex::block::decompress(packed, raw_len as usize) {
             Ok(raw) => raw,
-            Err(_) if morph || cameras || splats => {
+            Err(_) if morph || cameras || splats || splat_binding => {
                 log::warn!("ignoring damaged {} section", String::from_utf8_lossy(&tag));
                 continue;
             }
             Err(e) => return Err(Error::Corrupt(format!("decompression failed: {e}"))),
         };
         if crc32fast::hash(&raw) != crc {
-            if morph || cameras || splats {
+            if morph || cameras || splats || splat_binding {
                 log::warn!("ignoring {} section with a bad checksum", String::from_utf8_lossy(&tag));
                 continue;
             }
@@ -1508,6 +1567,11 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                 }
             }
             b"SPLT" => scene.splat_reference = decode_splat(&raw),
+            b"SPBD" => {
+                if let Some(scan) = &mut scene.splat_reference {
+                    scan.binding = decode_splat_binding(&raw, scan.points.len());
+                }
+            }
             b"REFI" => match decode_reference(&raw) {
                 Ok(reference) if reference.pixels.len() <= crate::MAX_REFERENCE_BYTES - reference_bytes => {
                     reference_bytes += reference.pixels.len();

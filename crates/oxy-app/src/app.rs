@@ -70,6 +70,7 @@ pub struct App {
     /// renderer, so transforms are uploaded only when they change.
     instance_uploaded: std::collections::HashMap<u64, u64>,
     fur_preview: crate::fur::Preview,
+    splat_preview: crate::splat_ui::Preview,
     /// Middle button held over a panel: last pointer position, for drag-scrolling.
     mmb_scroll: Option<Vec2>,
     /// Latest pressure event from platforms that deliver the pen as a mouse.
@@ -284,6 +285,7 @@ impl App {
             material_slots: vec![None; oxy_render::MATERIAL_SLOTS as usize],
             instance_uploaded: Default::default(),
             fur_preview: Default::default(),
+            splat_preview: Default::default(),
             mmb_scroll: None,
             last_pressure: None,
             pen_press: None,
@@ -1176,6 +1178,15 @@ impl App {
         } else {
             vec![ed.canvas]
         };
+        let splat_view = if shot.is_none() {
+            let view = self.splat_preview.view(&self.egui_ctx, ed);
+            if self.splat_preview.pending() {
+                self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            view
+        } else {
+            None
+        };
         for (i, rect) in pane_rects.iter().enumerate() {
             if i > 0 {
                 // Submit before updating the shared viewport uniforms for the next camera.
@@ -1206,8 +1217,7 @@ impl App {
                     crate::references::planes(&self.egui_ctx, ed, camera, *rect),
                 );
             }
-            let splats = shot.is_none().then(|| crate::splat_ui::view(&self.egui_ctx, ed)).flatten();
-            if g.viewport.set_splat_reference(&g.device, &g.queue, i, splats, camera, *rect) {
+            if g.viewport.set_splat_reference(&g.device, &g.queue, i, splat_view.clone(), camera, *rect) {
                 self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             g.viewport.render(

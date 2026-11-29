@@ -17,26 +17,43 @@ pub fn surface_correspondence(
     triangles: &[[u32; 3]],
     reach: f32,
 ) -> Option<Vec<SurfacePoint>> {
-    let mut faces: Vec<_> = triangles
-        .iter()
-        .filter_map(|&vertices| {
-            let [a, b, c] = vertices.map(|i| source[i as usize]);
-            ((b - a).cross(c - a).length_squared() > 0.0)
-                .then_some(Face { vertices, bounds: Aabb::from_points([a, b, c]) })
-        })
-        .collect();
-    if faces.is_empty() || !reach.is_finite() || reach <= 0.0 {
+    if !reach.is_finite() || reach <= 0.0 {
         return None;
     }
-    let tree = TriangleNode::build(&mut faces, 0);
-    points
-        .par_iter()
-        .map(|&point| {
-            let mut best = (reach * reach, None);
-            tree.closest(point, source, &faces, &mut best);
-            best.1
-        })
-        .collect()
+    let lookup = SurfaceLookup::new(source, triangles)?;
+    points.par_iter().map(|&point| lookup.closest(point, reach)).collect()
+}
+
+pub(crate) struct SurfaceLookup<'a> {
+    source: &'a [Vec3],
+    faces: Vec<Face>,
+    tree: TriangleNode,
+}
+
+impl<'a> SurfaceLookup<'a> {
+    pub(crate) fn new(source: &'a [Vec3], triangles: &[[u32; 3]]) -> Option<Self> {
+        let mut faces: Vec<_> = triangles
+            .iter()
+            .filter_map(|&vertices| {
+                let [Some(&a), Some(&b), Some(&c)] = vertices.map(|i| source.get(i as usize)) else {
+                    return None;
+                };
+                ((b - a).cross(c - a).length_squared() > 0.0)
+                    .then_some(Face { vertices, bounds: Aabb::from_points([a, b, c]) })
+            })
+            .collect();
+        if faces.is_empty() {
+            return None;
+        }
+        let tree = TriangleNode::build(&mut faces, 0);
+        Some(Self { source, faces, tree })
+    }
+
+    pub(crate) fn closest(&self, point: Vec3, reach: f32) -> Option<SurfacePoint> {
+        let mut best = (reach * reach, None);
+        self.tree.closest(point, self.source, &self.faces, &mut best);
+        best.1
+    }
 }
 
 struct Face {

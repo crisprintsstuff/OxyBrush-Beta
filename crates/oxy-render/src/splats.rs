@@ -2,7 +2,10 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
-use oxy_mesh::{Aabb, splat::Gaussian};
+use oxy_mesh::{
+    Aabb,
+    splat::{Gaussian, PosedGaussian},
+};
 use std::{sync::Arc, thread::JoinHandle};
 use wgpu::util::DeviceExt;
 
@@ -11,6 +14,7 @@ use crate::{DEPTH_FORMAT, NORMAL_DEPTH_FORMAT};
 #[derive(Clone)]
 pub struct SplatView {
     pub points: Arc<[Gaussian]>,
+    pub posed: Option<Arc<[PosedGaussian]>>,
     pub source_center: Vec3,
     pub center: Vec3,
     pub crop: Aabb,
@@ -37,13 +41,18 @@ struct Placement {
     crop_max: [f32; 4],
 }
 
-fn prepare(points: &[Gaussian], center: Vec3, forward: Vec3, limit: usize) -> Vec<Vertex> {
-    let mut order: Vec<_> = points
-        .iter()
-        .enumerate()
-        .take(limit)
-        .map(|(i, point)| {
-            let depth = (point.center - center).dot(forward).to_bits();
+fn prepare(
+    points: &[Gaussian],
+    posed: Option<&[PosedGaussian]>,
+    center: Vec3,
+    forward: Vec3,
+    limit: usize,
+) -> Vec<Vertex> {
+    let count = posed.map_or(points.len(), <[PosedGaussian]>::len).min(limit);
+    let mut order: Vec<_> = (0..count)
+        .map(|i| {
+            let position = posed.map_or_else(|| points[i].center, |pose| pose[i].center);
+            let depth = (position - center).dot(forward).to_bits();
             // Map IEEE-754 signs to descending unsigned keys for far-to-near blending.
             let key = if depth & 0x8000_0000 == 0 { depth ^ 0x7fff_ffff } else { depth };
             (i as u32, key)
@@ -72,6 +81,16 @@ fn prepare(points: &[Gaussian], center: Vec3, forward: Vec3, limit: usize) -> Ve
     order
         .into_iter()
         .map(|(i, _)| {
+            if let Some(pose) = posed {
+                let point = pose[i as usize];
+                return Vertex {
+                    center: (point.center - center).to_array(),
+                    right: point.axes[0].to_array(),
+                    up: point.axes[1].to_array(),
+                    forward: point.axes[2].to_array(),
+                    color: point.color.extend(point.opacity).to_array(),
+                };
+            }
             let point = &points[i as usize];
             Vertex {
                 center: (point.center - center).to_array(),
@@ -86,13 +105,24 @@ fn prepare(points: &[Gaussian], center: Vec3, forward: Vec3, limit: usize) -> Ve
 
 struct Order {
     points: Arc<[Gaussian]>,
+    posed: Option<Arc<[PosedGaussian]>>,
     source_center: Vec3,
     forward: Vec3,
 }
 
 impl Order {
     fn same_scan(&self, view: &SplatView) -> bool {
-        Arc::ptr_eq(&self.points, &view.points) && self.source_center == view.source_center
+        Arc::ptr_eq(&self.points, &view.points)
+            && self.source_center == view.source_center
+            && self.posed.is_some() == view.posed.is_some()
+    }
+
+    fn matches_pose(&self, view: &SplatView) -> bool {
+        match (&self.posed, &view.posed) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 
@@ -237,13 +267,23 @@ impl SplatPass {
         let local_forward = view.rotation.conjugate() * forward;
         let same = pane.shown.as_ref().is_some_and(|o| o.same_scan(&view));
         self.visible = same && pane.count > 0;
-        let sorted = same && pane.shown.as_ref().is_some_and(|o| o.forward.distance_squared(local_forward) < 1e-4);
+        let sorted = same
+            && pane
+                .shown
+                .as_ref()
+                .is_some_and(|o| o.matches_pose(&view) && o.forward.distance_squared(local_forward) < 1e-4);
         if !sorted && pane.worker.is_none() {
             let points = Arc::clone(&view.points);
+            let posed = view.posed.clone();
             let center = view.source_center;
             pane.worker = Some((
-                Order { points: Arc::clone(&points), source_center: center, forward: local_forward },
-                std::thread::spawn(move || prepare(&points, center, local_forward, limit)),
+                Order {
+                    points: Arc::clone(&points),
+                    posed: posed.clone(),
+                    source_center: center,
+                    forward: local_forward,
+                },
+                std::thread::spawn(move || prepare(&points, posed.as_deref(), center, local_forward, limit)),
             ));
         }
         if self.visible {
@@ -288,7 +328,7 @@ mod tests {
         };
         let pair = Gaussian { center: Vec3::new(0.1, 0.0, 0.5), ..point(0.5) };
         let samples = [point(-0.5), point(0.5), point(2.0), pair];
-        let prepared = prepare(&samples, Vec3::X, Vec3::Z, samples.len());
+        let prepared = prepare(&samples, None, Vec3::X, Vec3::Z, samples.len());
         assert_eq!(prepared.len(), 4);
         assert_eq!(prepared[0].center, [-1.0, 0.0, 2.0]);
         assert_eq!(prepared[1].center, [-1.0, 0.0, 0.5]);
