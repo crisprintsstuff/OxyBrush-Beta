@@ -200,7 +200,11 @@ impl Editor {
             return false;
         }
         if piece.mesh.triangle_count() > MAX_TRIANGLES || piece.mesh.vertex_count() > MAX_TRIANGLES * 2 {
-            self.status = format!("Use a cloth mesh with up to {MAX_TRIANGLES} triangles.");
+            self.status = format!(
+                "Selected mesh must be {},{:03} triangles or less.",
+                MAX_TRIANGLES / 1_000,
+                MAX_TRIANGLES % 1_000
+            );
             return false;
         }
         true
@@ -499,6 +503,18 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn cloth_filter_explains_the_selected_mesh_triangle_limit() {
+        let mut ed = Editor::default();
+        let mesh = oxy_mesh::primitives::plane(110, 1.0);
+        ed.scene = Scene::new(Piece::new("Dense sheet", mesh));
+
+        ed.cloth_open();
+
+        assert!(ed.cloth.is_none());
+        assert_eq!(ed.status, "Selected mesh must be 24,000 triangles or less.");
     }
 
     #[test]
