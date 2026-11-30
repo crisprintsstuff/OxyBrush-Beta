@@ -52,7 +52,7 @@ impl GpuPreview {
             + scene.nodes.len() * 2
             + scene.materials.len() * 2
             + scene.lighting.lights.len() * 4;
-        let storage_limit = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+        let storage_limit = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
         if words == 0
             || size_bytes == 0
             || size_bytes.max(words as u64 * 16) > storage_limit
