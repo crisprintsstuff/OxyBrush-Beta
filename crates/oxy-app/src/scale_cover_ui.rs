@@ -6,7 +6,7 @@ use crate::editor::Editor;
 use crate::tips;
 use egui::RichText;
 use oxy_doc::Piece;
-use oxy_mesh::instances::{Orient, Place, Settings, SizeMode, host_flow_direction};
+use oxy_mesh::instances::{GradientAxis, Orient, Place, ScaleGradient, Settings, SizeMode, host_flow_direction};
 use oxy_mesh::scale_plates::ScalePlate;
 
 /// How the cover chooses which host surface gets plates.
@@ -35,7 +35,7 @@ impl CoverPlace {
     }
 }
 
-const MIN_COVER_FRACTION: f32 = 0.001;
+const MIN_COVER_FRACTION: f32 = 0.0005;
 
 /// One face-group → plate row for multi-type Apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +64,8 @@ pub struct ScaleCoverSettings {
     pub vary_spin: f32,
     pub seed: u32,
     pub orient: Orient,
+    pub use_gradient: bool,
+    pub gradient: ScaleGradient,
     /// When on, Apply builds one instancer per filled [`GroupTypeRow`].
     pub multi_type: bool,
     pub group_types: Vec<GroupTypeRow>,
@@ -84,6 +86,8 @@ impl Default for ScaleCoverSettings {
             vary_spin: 0.25,
             seed: 1,
             orient: Orient::Flow,
+            use_gradient: false,
+            gradient: ScaleGradient::default(),
             multi_type: false,
             group_types: Vec::new(),
         }
@@ -342,6 +346,7 @@ impl Editor {
             vary_size: s.vary_size.clamp(0.0, 1.0),
             vary_spin: s.vary_spin.clamp(0.0, 1.0),
             seed: s.seed.max(1),
+            gradient: s.use_gradient.then_some(s.gradient),
         }
     }
 
@@ -515,6 +520,7 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.add(
                             egui::Slider::new(&mut ed.scale_cover.spacing, MIN_COVER_FRACTION..=0.2)
                                 .logarithmic(true)
+                                .fixed_decimals(4)
                                 .text("Spacing"),
                         ),
                         "Minimum distance between plates, as a fraction of the piece size.",
@@ -525,6 +531,7 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.add(
                             egui::Slider::new(&mut ed.scale_cover.spacing, MIN_COVER_FRACTION..=0.2)
                                 .logarithmic(true)
+                                .fixed_decimals(4)
                                 .text("Spacing"),
                         ),
                         "Minimum distance between plates inside the mask.",
@@ -539,6 +546,7 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.add(
                             egui::Slider::new(&mut ed.scale_cover.spacing, MIN_COVER_FRACTION..=0.2)
                                 .logarithmic(true)
+                                .fixed_decimals(4)
                                 .text("Spacing"),
                         ),
                         "Minimum distance between plates inside the face group.",
@@ -571,10 +579,49 @@ pub fn scale_cover_window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.add(
                     egui::Slider::new(&mut ed.scale_cover.size, MIN_COVER_FRACTION..=0.15)
                         .logarithmic(true)
+                        .fixed_decimals(4)
                         .text("Size"),
                 ),
                 "Plate size as a fraction of the host piece.",
             );
+            let scatter = matches!(
+                ed.scale_cover.place,
+                CoverPlace::Scatter | CoverPlace::ScatterMask | CoverPlace::ScatterGroup
+            );
+            ui.checkbox(&mut ed.scale_cover.use_gradient, "Vary along axis");
+            if ed.scale_cover.use_gradient {
+                let g = &mut ed.scale_cover.gradient;
+                ui.horizontal(|ui| {
+                    ui.label("Axis");
+                    for axis in GradientAxis::ALL {
+                        ui.selectable_value(&mut g.axis, axis, axis.label());
+                    }
+                    if ui.button("Reset").clicked() {
+                        g.size = [1.0; 3];
+                        g.spacing = [1.0; 3];
+                    }
+                });
+                egui::Grid::new("scale cover gradient").show(ui, |ui| {
+                    ui.label("");
+                    for label in ["Low end", "Middle", "High end"] {
+                        ui.label(label);
+                    }
+                    ui.end_row();
+                    for (enabled, name, values, range) in [
+                        (true, "Size", &mut g.size, ScaleGradient::SIZE_RANGE),
+                        (scatter, "Spacing", &mut g.spacing, ScaleGradient::SPACING_RANGE),
+                    ] {
+                        ui.label(name);
+                        for value in values {
+                            ui.add_enabled(
+                                enabled,
+                                egui::DragValue::new(value).range(range.clone()).speed(0.01).suffix("×"),
+                            );
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
             tips::hover(
                 ui.add(egui::Slider::new(&mut ed.scale_cover.lift, -0.5..=0.5).text("Lift")),
                 "Along the normal: 0 sits on the surface, negative sinks for overlap.",
@@ -661,6 +708,8 @@ mod tests {
         e.scale_cover.plate = ScalePlate::Teardrop;
         e.scale_cover.place = CoverPlace::Scatter;
         e.scale_cover.orient = Orient::Flow;
+        e.scale_cover.use_gradient = true;
+        e.scale_cover.gradient.size = [0.5, 0.8, 1.6];
         assert!(e.scale_cover_apply());
         let host_i = e.scene.index_of(host).unwrap();
         e.scene.set_active(host_i);
@@ -668,6 +717,7 @@ mod tests {
         let ins = &e.scene.active().instancers[0];
         assert!(matches!(ins.settings.place, Place::Scatter(_)));
         assert_eq!(ins.settings.orient, Orient::Flow);
+        assert_eq!(ins.settings.gradient, Some(e.scale_cover.gradient));
         let source = e.scene.get(ins.source).unwrap();
         assert!(source.name.contains("Teardrop"));
         assert!(!source.visible, "plate source is hidden");
@@ -676,13 +726,13 @@ mod tests {
     #[test]
     fn scale_cover_accepts_small_spacing_and_size() {
         let mut e = editor();
-        e.scale_cover.spacing = 0.001;
-        e.scale_cover.size = 0.002;
+        e.scale_cover.spacing = 0.0005;
+        e.scale_cover.size = 0.0006;
         for place in [CoverPlace::Scatter, CoverPlace::ScatterMask, CoverPlace::ScatterGroup] {
             e.scale_cover.place = place;
             let settings = e.scale_cover_settings_for(10.0, 1, false);
-            assert!((settings.place.scatter_spacing().unwrap() - 0.01).abs() < 1e-7);
-            assert!((settings.size - 0.02).abs() < 1e-7);
+            assert!((settings.place.scatter_spacing().unwrap() - 0.005).abs() < 1e-7);
+            assert!((settings.size - 0.006).abs() < 1e-7);
         }
     }
 

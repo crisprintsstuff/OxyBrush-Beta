@@ -71,6 +71,17 @@ impl std::error::Error for QuadSkinError {}
 /// Build a closed polygon cage around chains and connected junctions.
 /// Use `Cage::build_mesh` to keep the polygon boundaries in the sculpt mesh.
 pub fn quad_skin_armature(armature: &Armature, opts: QuadSkinOptions) -> Result<Cage, QuadSkinError> {
+    with_junction_fallback(|reduce_poles| build_quad_skin_cage(armature, opts, reduce_poles))
+}
+
+fn with_junction_fallback<T>(build: impl Fn(bool) -> Result<T, QuadSkinError>) -> Result<T, QuadSkinError> {
+    match build(true) {
+        Err(QuadSkinError::InvalidSurface) => build(false),
+        result => result,
+    }
+}
+
+fn build_quad_skin_cage(armature: &Armature, opts: QuadSkinOptions, reduce_poles: bool) -> Result<Cage, QuadSkinError> {
     let blend = if opts.blend.is_finite() { opts.blend.clamp(0.0, 1.0) } else { 0.5 };
     let resolution = opts.resolution.max(32);
     use QuadSkinError::*;
@@ -94,8 +105,19 @@ pub fn quad_skin_armature(armature: &Armature, opts: QuadSkinOptions) -> Result<
     let mut cage = Cage::default();
     let mut ports = vec![Vec::new(); spheres.len()];
     for (joint, _) in neighbors.iter().enumerate().filter(|(_, n)| n.len() >= 3) {
+        let first_vertex = cage.positions.len();
+        let first_face = cage.faces.len();
         ports[joint] = fit_ports(&mut cage, spheres, &neighbors, joint, blend)?;
+        if reduce_poles {
+            pair_junction_triangles(
+                &cage.positions[first_vertex..],
+                &mut cage.faces[first_face..],
+                first_vertex,
+                &ports[joint],
+            );
+        }
     }
+    cage.faces.retain(|face| !face.corners.is_empty());
     let tree = SweepTree { spheres, neighbors: &neighbors, ports: &ports, resolution };
     if ports.iter().any(|rings| !rings.is_empty()) {
         // Mark the far collar so a path shared by two junctions is swept once.
@@ -125,11 +147,15 @@ pub fn quad_skin_armature(armature: &Armature, opts: QuadSkinOptions) -> Result<
 
 /// Build the polygon mesh at the requested detail, preserving the cage's faces.
 pub fn quad_skin_mesh(armature: &Armature, opts: QuadSkinOptions) -> Result<Mesh, QuadSkinError> {
+    with_junction_fallback(|reduce_poles| build_quad_skin_mesh(armature, opts, reduce_poles))
+}
+
+fn build_quad_skin_mesh(armature: &Armature, opts: QuadSkinOptions, reduce_poles: bool) -> Result<Mesh, QuadSkinError> {
     let levels = opts.subdivision;
     if levels > MAX_QUAD_SUBDIVISION {
         return Err(QuadSkinError::SubdivisionBudget);
     }
-    let mut cage = quad_skin_armature(armature, opts)?;
+    let mut cage = build_quad_skin_cage(armature, opts, reduce_poles)?;
     if levels > 0 {
         if catmull_clark::face_count(&cage, u32::from(levels)) > MAX_SUBDIVIDED_FACES {
             return Err(QuadSkinError::SubdivisionBudget);
@@ -578,6 +604,98 @@ fn join_ports(cage: &mut Cage, ports: &[Section], origin: Vec3, support: &[Vec3]
     Ok(())
 }
 
+struct JunctionPair {
+    triangles: [usize; 2],
+    corners: [u32; 4],
+    alignment: u32,
+}
+
+/// Dissolve a shared triangle edge when both ends are already poles. The
+/// collar and limb loops stay in place, and each merge lowers both valences.
+fn pair_junction_triangles(positions: &[Vec3], faces: &mut [Face], offset: usize, ports: &[Section]) {
+    let local = |id: u32| id as usize - offset;
+    let mut valence = vec![0usize; positions.len()];
+    for port in ports {
+        for id in port.ring {
+            valence[local(id)] = 2; // The swept limb adds two faces here.
+        }
+    }
+    let mut edges = HashMap::new();
+    let mut pairs = Vec::new();
+    for (face, polygon) in faces.iter().enumerate() {
+        for &id in &polygon.corners {
+            valence[local(id)] += 1;
+        }
+        let &[a, b, c] = polygon.corners.as_slice() else { continue };
+        for (a, b, c) in [(a, b, c), (b, c, a), (c, a, b)] {
+            let Some((neighbor, d)) = edges.remove(&(b, a)) else {
+                edges.insert((a, b), (face, c));
+                continue;
+            };
+            let corners = [a, d, b, c];
+            let [a, d, b, c] = corners.map(|id| positions[local(id)]);
+            let left = (d - a).cross(b - a).normalize_or_zero();
+            let right = (b - a).cross(c - a).normalize_or_zero();
+            let alignment = left.dot(right);
+            // Keep sharp creases and concave quads out. The alternate
+            // diagonal must also be valid for reflected viewport faces.
+            if alignment >= 0.4 && (b - d).cross(c - d).dot(left) > 0.0 && (c - d).cross(a - d).dot(right) > 0.0 {
+                pairs.push(JunctionPair {
+                    triangles: [face, neighbor],
+                    corners,
+                    alignment: (alignment * 1e4).round() as u32,
+                });
+            }
+        }
+    }
+
+    let mut ranked = Vec::new();
+    loop {
+        ranked.clear();
+        ranked.extend(pairs.iter().filter_map(|pair| {
+            let [a, _, b, _] = pair.corners.map(local);
+            let [a, b] = [valence[a], valence[b]];
+            (a.min(b) > 4 && pair.triangles.iter().all(|&face| faces[face].corners.len() == 3))
+                .then_some(([a.max(b), a.min(b), pair.alignment as usize], pair))
+        }));
+        ranked.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
+        let mut merged = false;
+        for group in ranked.chunk_by(|a, b| a.0 == b.0) {
+            // Process equally ranked, disjoint pairs together. Choosing a
+            // winner by face order would favor one side of a mirrored fork.
+            let compatible = group.iter().filter(|(_, pair)| {
+                if group.iter().any(|(_, other)| {
+                    pair.triangles != other.triangles
+                        && pair.triangles.iter().any(|face| other.triangles.contains(face))
+                }) {
+                    return false;
+                }
+                [pair.corners[0], pair.corners[2]].into_iter().all(|id| {
+                    let demand = group.iter().filter(|(_, p)| p.corners[0] == id || p.corners[2] == id).count();
+                    valence[local(id)] >= 4 + demand
+                })
+            });
+            // Evaluate against the same valences before editing any pair.
+            let selected: Vec<_> = compatible.map(|(_, pair)| *pair).collect();
+            for pair in selected {
+                let [first, second] = pair.triangles;
+                faces[first].corners = pair.corners.to_vec();
+                faces[second].corners.clear();
+                let [a, _, b, _] = pair.corners.map(local);
+                valence[a] -= 1;
+                valence[b] -= 1;
+                merged = true;
+            }
+            if merged {
+                break;
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+}
+
 fn validate(cage: &Cage) -> Result<(), QuadSkinError> {
     let mut edges = HashMap::<[u32; 2], (usize, i32)>::new();
     for face in &cage.faces {
@@ -677,6 +795,41 @@ mod tests {
         assert!(mesh.known_polygons().is_some());
     }
 
+    fn pole_stats(cage: &Cage) -> (usize, usize) {
+        let mut valences = vec![0; cage.positions.len()];
+        for face in &cage.faces {
+            for &vertex in &face.corners {
+                valences[vertex as usize] += 1;
+            }
+        }
+        (valences.iter().max().copied().unwrap(), valences.iter().filter(|&&valence| valence > 4).count())
+    }
+
+    #[test]
+    fn side_branch_reduces_junction_poles_at_every_subdivision() {
+        let mut arm = Armature::new(Vec3::NEG_X * 3.0, 0.44, None);
+        let joint = arm.add_child(0, Vec3::ZERO, 0.44);
+        arm.add_child(joint, Vec3::X * 3.0, 0.39);
+        arm.add_child(joint, Vec3::new(1.4, 2.6, 0.0), 0.32);
+
+        let opts = QuadSkinOptions { resolution: 320, ..Default::default() };
+        let original = build_quad_skin_cage(&arm, opts, false).unwrap();
+        let paired = quad_skin_armature(&arm, opts).unwrap();
+        assert_eq!(paired.positions, original.positions, "base cage keeps the armature's profile");
+        for level in 0..=MAX_QUAD_SUBDIVISION {
+            let baseline = subdivide_levels(&original, u32::from(level));
+            let result = quad_skin_mesh(&arm, QuadSkinOptions { subdivision: level, ..opts }).unwrap();
+            let cage = oxy_mesh::polyedit::cage_from_mesh(&result);
+            let (peak, poles) = pole_stats(&cage);
+            let (old_peak, old_poles) = pole_stats(&baseline);
+            assert!(peak <= 5 && peak < old_peak && poles < old_poles, "{peak}/{poles} from {old_peak}/{old_poles}");
+            assert!(crate::check_watertight(&result));
+            if level > 0 {
+                assert_eq!(cage.faces.len(), cage.quad_count());
+            }
+        }
+    }
+
     #[test]
     fn subdivided_quad_skin_keeps_polygon_faces_and_bounds_the_work() {
         let arm = fork(2.5, 1.0);
@@ -726,6 +879,7 @@ mod tests {
             assert_eq!(cage, quad_skin_armature(&arm, QuadSkinOptions::default()).unwrap());
             assert!(cage.quad_count() >= 3 * SIDES);
             assert!(cage.quad_count() > cage.triangle_count());
+            assert_eq!(pole_stats(&cage), (5, 6));
             let mirror_ids: Vec<_> = cage
                 .positions
                 .iter()
@@ -826,7 +980,11 @@ mod tests {
             let arm = two_forks(3.0, bent);
             let cage = quad_skin_armature(&arm, opts).unwrap();
             assert_eq!(cage, quad_skin_armature(&arm, opts).unwrap());
-            assert_eq!(cage.quad_count(), 64 + usize::from(bent) * SIDES);
+            let original = build_quad_skin_cage(&arm, opts, false).unwrap();
+            let swept_faces = (5 + usize::from(bent)) * SIDES + 4 * (SIDES / 2);
+            let limb_faces = &original.faces[original.faces.len() - swept_faces..];
+            assert!(cage.faces.ends_with(limb_faces), "junction pairing preserves the full swept strip");
+            assert_eq!(pole_stats(&cage), (5, 12));
             assert_subdivides(&cage);
         }
     }

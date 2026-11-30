@@ -218,6 +218,8 @@ pub struct ViewSettings {
     /// Ambient occlusion strength, 0 (off) to 1: darkens areas that other
     /// parts of the surface shade, such as the inside of folds.
     pub ambient_occlusion: f32,
+    /// Smooth high-contrast viewport edges in screen space.
+    pub anti_aliasing: bool,
     /// Cavity strength, 0 (off) to 1: darkens creases and pores and
     /// brightens edges, so fine detail reads clearly.
     pub cavity: f32,
@@ -335,6 +337,7 @@ impl Default for ViewSettings {
             background: [0.011, 0.011, 0.011],
             background_center: [0.064, 0.064, 0.064],
             ambient_occlusion: 0.7,
+            anti_aliasing: false,
             cavity: 0.6,
             flat_shading: false,
             hard_edge_angle: DEFAULT_SPLIT_ANGLE_DEG,
@@ -533,6 +536,7 @@ pub struct ViewportRenderer {
     post_layout: wgpu::BindGroupLayout,
     ao_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    antialias_pipeline: wgpu::RenderPipeline,
     references: reference::ReferencePass,
     splats: splats::SplatPass,
     xray_pipeline: wgpu::RenderPipeline,
@@ -600,6 +604,12 @@ struct ShadingTargets {
     ao_group: wgpu::BindGroup,
     composite_group: wgpu::BindGroup,
     glass_back: Option<GlassBackTargets>,
+    antialias: Option<AntialiasTarget>,
+}
+
+struct AntialiasTarget {
+    color: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 struct GlassBackTargets {
@@ -1035,6 +1045,7 @@ impl ViewportRenderer {
         };
         let ao_pipeline = post_pipeline("oxy ambient occlusion", "fs_ao", AO_FORMAT, None);
         let composite_pipeline = post_pipeline("oxy composite", "fs_composite", color_format, None);
+        let antialias_pipeline = post_pipeline("oxy viewport anti-aliasing", "fs_antialias", color_format, None);
         let xray_pipeline = post_pipeline(
             "oxy X-ray composite",
             "fs_xray",
@@ -1174,6 +1185,7 @@ impl ViewportRenderer {
             post_layout,
             ao_pipeline,
             composite_pipeline,
+            antialias_pipeline,
             xray_pipeline,
             references: reference::ReferencePass::new(device, color_format),
             dummy_ao,
@@ -1651,7 +1663,32 @@ impl ViewportRenderer {
             ao_group,
             composite_group,
             glass_back: None,
+            antialias: None,
         });
+    }
+
+    fn ensure_antialias_target(&mut self, device: &wgpu::Device, enabled: bool) {
+        let t = self.targets.as_ref().expect("ensured");
+        if t.antialias.is_some() == enabled {
+            return;
+        }
+        let antialias = enabled.then(|| {
+            let color = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("oxy composited viewport color"),
+                    size: wgpu::Extent3d { width: t.size.0, height: t.size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.color_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let group = self.post_group(device, &color, &t.normal_depth, &self.dummy_ao);
+            AntialiasTarget { color, group }
+        });
+        self.targets.as_mut().expect("ensured").antialias = antialias;
     }
 
     fn post_group(
@@ -1784,7 +1821,7 @@ impl ViewportRenderer {
         settings: &ViewSettings,
         items: &[DrawItem],
     ) {
-        let RenderTarget { view: target, size: target_size, viewport, clear } = *target;
+        let RenderTarget { view: output, size: target_size, viewport, clear } = *target;
         self.ensure_depth(device, target_size.0.max(1), target_size.1.max(1));
         let aspect = (viewport[2] / viewport[3].max(1.0)).max(1e-3);
         // Lights: resolved against the scene and camera, plus the shadow
@@ -1893,6 +1930,7 @@ impl ViewportRenderer {
         };
         queue.write_buffer(&self.post_uniforms, 0, bytemuck::bytes_of(&post));
         self.ensure_targets(device, target_size.0.max(1), target_size.1.max(1));
+        self.ensure_antialias_target(device, settings.anti_aliasing);
         let ghosted = |item: &DrawItem| settings.xray && settings.xray_scope.includes(item);
         let refractive = |item: &DrawItem| item.glass.is_some() && !item.color_map && !ghosted(item);
         // A shared image cannot pair overlapping instances with their own back faces.
@@ -1910,6 +1948,7 @@ impl ViewportRenderer {
             self.ensure_glass_back(device, needs_normals);
         }
         let t = self.targets.as_ref().expect("ensured");
+        let target = t.antialias.as_ref().map_or(output, |aa| &aa.color);
 
         let [r, g, b] = settings.background;
         let bg = wgpu::Color { r, g, b, a: 1.0 };
@@ -1922,7 +1961,8 @@ impl ViewportRenderer {
                 ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
             })
         };
-        let output_load = if clear { wgpu::LoadOp::Clear(bg) } else { wgpu::LoadOp::Load };
+        let final_load = if clear { wgpu::LoadOp::Clear(bg) } else { wgpu::LoadOp::Load };
+        let output_load = if t.antialias.is_some() { wgpu::LoadOp::Clear(bg) } else { final_load };
         let transparent = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let opaque = || items.iter().filter(|item| !ghosted(item) && !refractive(item));
         let opacity = f64::from(settings.xray_opacity.clamp(0.0, 1.0));
@@ -2175,12 +2215,23 @@ impl ViewportRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             self.modeling.draw(&mut pass);
         }
+        if let Some(aa) = &t.antialias {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("oxy viewport anti-aliasing"),
+                color_attachments: &[attachment(output, final_load)],
+                ..Default::default()
+            });
+            pass.set_viewport(x, y, vw, vh, 0.0, 1.0);
+            pass.set_pipeline(&self.antialias_pipeline);
+            pass.set_bind_group(0, &aa.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         if self.references.visible(true) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("reference overlays"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment {
-                        view: target,
+                        view: output,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },

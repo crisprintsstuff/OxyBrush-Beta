@@ -111,6 +111,18 @@ fn xray_and_glass_respect_opaque_depth() {
     }
     let bg = render(&settings, &[], None);
     let solid = render(&settings, &[item], None);
+    let smooth_settings = ViewSettings { anti_aliasing: true, ..settings };
+    let smooth = render(&smooth_settings, &[item], None);
+    assert_eq!(sample(&smooth, 32, 32), sample(&solid, 32, 32), "interior colors stay sharp");
+    assert!(
+        bg.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(solid.as_chunks::<4>().0)
+            .zip(smooth.as_chunks::<4>().0)
+            .any(|((background, original), filtered)| background == original && filtered != original),
+        "anti-aliasing adds coverage along the silhouette"
+    );
     modeling_depth.set(Some(-0.8));
     assert_eq!(render(&settings, &[item], None), solid, "a back-side crease is occluded");
     modeling_depth.set(Some(0.85));
@@ -331,19 +343,21 @@ fn xray_and_glass_respect_opaque_depth() {
     let right = RenderTarget { viewport: [32.0, 4.0, 28.0, 56.0], clear: false, ..target };
     let first_camera = Camera { target: -Vec3::X * 0.67, ..orthographic };
     let second_camera = Camera { target: Vec3::X * 0.67, ..orthographic };
-    let pane_settings = ViewSettings { background: [0.8, 0.0, 0.0], ..settings };
     let glass = DrawItem { glass: Some(exit_frost), ..item };
-    next_view.set(Some((left, first_camera)));
-    let left_pixels = render(&pane_settings, &[glass], Some(reference(false)));
-    let blue = ReferencePlane { pixels: [0, 0, 255, 255].into(), ..reference(false) };
-    next_view.set(Some((right, second_camera)));
-    let split = render(&pane_settings, &[glass], Some(blue));
-    for y in 4..60 {
-        for x in 4..32 {
-            assert_eq!(sample(&split, x, y), sample(&left_pixels, x, y));
+    for anti_aliasing in [false, true] {
+        let pane_settings = ViewSettings { background: [0.8, 0.0, 0.0], anti_aliasing, ..settings };
+        next_view.set(Some((left, first_camera)));
+        let left_pixels = render(&pane_settings, &[glass], Some(reference(false)));
+        let blue = ReferencePlane { pixels: [0, 0, 255, 255].into(), ..reference(false) };
+        next_view.set(Some((right, second_camera)));
+        let split = render(&pane_settings, &[glass], Some(blue));
+        for y in 4..60 {
+            for x in 4..32 {
+                assert_eq!(sample(&split, x, y), sample(&left_pixels, x, y));
+            }
         }
+        let divider_pixels = || (32..38).map(|x| sample(&split, x, 32));
+        assert!(divider_pixels().any(|pixel| pixel[0] > 0));
+        assert!(divider_pixels().all(|pixel| pixel[0] == pixel[1] && pixel[2] > pixel[0]));
     }
-    let divider_pixels = || (32..38).map(|x| sample(&split, x, 32));
-    assert!(divider_pixels().any(|pixel| pixel[0] > 0));
-    assert!(divider_pixels().all(|pixel| pixel[0] == pixel[1] && pixel[2] > pixel[0]));
 }

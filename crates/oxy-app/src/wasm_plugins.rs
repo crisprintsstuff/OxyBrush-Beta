@@ -117,6 +117,7 @@ pub struct PluginJob {
     /// Piece ids by snapshot index, to find the pieces again.
     pub pieces: Vec<u64>,
     pub result: Result<RunResult, String>,
+    pub viewport_image: Option<Box<crate::viewport_image::ViewportImage>>,
     pub(crate) preview: Option<PreviewRun>,
 }
 
@@ -647,6 +648,7 @@ impl Editor {
         }
         p.running = Some(plugin.progress());
         let caps = plugin.manifest.capabilities;
+        let viewport = (caps.viewport_image && !preview).then(|| crate::viewport_image::current(self)).flatten();
         let label = format!(
             "Plugin: {} — {}",
             plugin.manifest.name,
@@ -682,6 +684,7 @@ impl Editor {
                 String::new()
             },
             strokes_json,
+            viewport: viewport.as_ref().and_then(|view| view.plugin_snapshot(self)),
             units: oxy_plugin::Units {
                 mm_per_unit: self.print_scale_mm_per_unit,
                 imperial: self.units == crate::settings::Units::Imperial,
@@ -693,7 +696,14 @@ impl Editor {
         let job_label = label.clone();
         let shown = if preview { format!("{label} (preview)") } else { label.clone() };
         self.start_job(shown, consumed, move || {
-            let mut result = plugin.run(command, snap);
+            let mut viewport_image = None;
+            let mut result = plugin.run(command, snap).and_then(|mut result| {
+                if let Some((pixels, view)) = result.viewport_image.take().zip(viewport) {
+                    viewport_image =
+                        Some(Box::new(crate::viewport_image::ViewportImage::from_rgba(&pixels, doc_id, view)?));
+                }
+                Ok(result)
+            });
             let preview = preview_params.map(|params| {
                 let draft = additive.then(|| {
                     let added = result.as_mut().ok().map(|out| std::mem::take(&mut out.new_pieces)).unwrap_or_default();
@@ -708,6 +718,7 @@ impl Editor {
                 label: job_label,
                 pieces,
                 result,
+                viewport_image,
                 preview,
             })))
         });
@@ -717,7 +728,7 @@ impl Editor {
     /// edits, or show them as the plugin's preview. Refuses to apply if
     /// the active tab no longer matches `job.doc_id`.
     pub(crate) fn finish_plugin_job(&mut self, job: PluginJob, secs: f32) {
-        let PluginJob { doc_id, slot, mut plugin, label, pieces, result, preview } = job;
+        let PluginJob { doc_id, slot, mut plugin, label, pieces, result, viewport_image, preview } = job;
         if let Some(p) = self.wasm_plugins.get_mut(slot) {
             if let Some(controls) = p.pending_controls.take() {
                 (plugin.params, plugin.param_colors) = controls.values;
@@ -758,6 +769,14 @@ impl Editor {
             return;
         }
         self.apply_plugin_result(&label, &pieces, result, Some(secs));
+        if let Some(image) = viewport_image {
+            if crate::viewport_image::matches(self, &image) {
+                self.viewport_image = Some(*image);
+                self.status = format!("{label}: viewport image displayed");
+            } else {
+                self.status.push_str(" · viewport changed; image discarded");
+            }
+        }
     }
 
     /// Keep a finished preview run if it still matches what's on screen.
@@ -1301,6 +1320,9 @@ fn capability_text(p: &Plugin) -> String {
     if c.overlay {
         v.push("draws in the viewport");
     }
+    if c.viewport_image {
+        v.push("displays viewport images");
+    }
     if c.add_pieces {
         v.push("adds pieces");
     }
@@ -1698,6 +1720,45 @@ mod tests {
     use super::*;
     use crate::editor::PointerButton;
     use glam::Vec2;
+
+    #[test]
+    fn plugin_image_publishes_only_for_the_view_it_rendered() {
+        let mut ed = Editor::for_tests();
+        ed.canvas[2] = 16.0;
+        ed.canvas[3] = 16.0;
+        let label = "Plugin: Viewport";
+        let doc_id = ed.id;
+        let revision = ed.history.revision();
+        let make_job = |ed: &Editor| {
+            let state = crate::viewport_image::current(ed).unwrap();
+            let bytes = vec![255; state.plugin_snapshot(ed).unwrap().rgba_bytes];
+            let image = crate::viewport_image::ViewportImage::from_rgba(&bytes, doc_id, state).unwrap();
+            let plugin = Plugin::from_parts(
+                r#"{"name":"Viewport","api":6,"capabilities":["viewport_image"]}"#,
+                br#"(module (memory (export "memory") 1) (func (export "run") (param i32)))"#,
+                Path::new("."),
+            )
+            .unwrap();
+            PluginJob {
+                doc_id,
+                slot: 0,
+                plugin: Box::new(plugin),
+                label: label.into(),
+                pieces: Vec::new(),
+                result: Ok(RunResult::default()),
+                viewport_image: Some(Box::new(image)),
+                preview: None,
+            }
+        };
+        ed.finish_plugin_job(make_job(&ed), 0.0);
+        assert!(ed.viewport_image.take().is_some());
+        let stale = make_job(&ed);
+        ed.camera.yaw += 0.2;
+        ed.finish_plugin_job(stale, 0.0);
+        assert!(ed.viewport_image.is_none());
+        assert!(ed.status.contains("viewport changed"));
+        assert_eq!(ed.history.revision(), revision);
+    }
 
     #[test]
     fn published_character_manifests_keep_their_workspace_defaults() {

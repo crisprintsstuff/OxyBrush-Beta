@@ -2,7 +2,7 @@
 //! as their vertices move. The renderer can draw one small strand mesh
 //! with these transforms without adding pieces to the scene.
 
-use crate::instances::{self, Orient, ScatterOpts};
+use crate::instances::{self, ScatterOpts};
 use crate::{Mesh, MeshData, raycast::RaycastIndex};
 use glam::{IVec3, Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
@@ -155,7 +155,7 @@ impl Coat {
                 &mesh.positions,
                 &mesh.triangles,
                 &mesh.hidden,
-                ScatterOpts { spacing: settings.spacing, seed: settings.seed, mask, group, orient: Orient::World },
+                ScatterOpts { spacing: settings.spacing, seed: settings.seed, mask, group, ..Default::default() },
                 |triangle, anchor| Root {
                     triangle,
                     weights: [anchor.weights[0], anchor.weights[1], anchor.weights[2]],

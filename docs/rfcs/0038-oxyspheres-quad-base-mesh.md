@@ -134,6 +134,21 @@ Two subdivision levels produce 2,536 quads. Tests exercise wider and
 narrower digit fans, mirrored hands, and a five-toe ankle. They also check
 that crowded links still fail before replacing a mesh.
 
+### Junction valence follow-up
+
+The hull patch now pairs adjacent triangles into a quad when the shared
+edge connects two vertices that each meet more than four faces. It starts
+with the highest-valence edges and keeps the collar rings, limb strips,
+and base positions. The same surface validation runs at the requested
+subdivision level. If the paired cage fails validation, the generator
+retries with the original hull faces.
+
+The acute and wide fork fixtures go from 16 vertices shared by more than
+four faces to six, with a maximum of five faces at any vertex. A closed
+three-way branch with regular quad loops around the limbs still needs
+some vertices shared by five or more faces. Larger fans can retain
+higher-valence vertices where the hull triangles cannot pair safely.
+
 ## Alternatives
 
 Retopologizing the voxel result could handle overlapping limbs more

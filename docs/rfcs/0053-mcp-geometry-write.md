@@ -58,7 +58,9 @@ The file limit is 64 MiB. The app loads it on a worker and checks the
 token again before showing it. The image disappears when the camera,
 viewport dimensions, visible mesh state, or project changes.
 `clear_viewport_image` also removes it. These methods are exposed
-through the Python SDK and local MCP in single-viewport mode.
+through the Python SDK and local MCP in single-viewport mode. In-app
+WASM plugins can submit the same image from sandbox memory with API 6
+and the `viewport_image` capability ([API reference](../plugins/api-reference.md#viewport-images)).
 
 ## Grouped Undo and change origin
 
@@ -88,7 +90,6 @@ reported `scene_size`. Headless sessions have no viewport rig.
 
 ## Follow-up
 
-- Expose viewport image writes to in-app WASM.
 - Topology replacement over MCP.
 
 ## Acceptance

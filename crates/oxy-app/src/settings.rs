@@ -392,6 +392,7 @@ pub struct Settings {
     /// Viewport ambient occlusion and cavity strengths, 0 (off) to 1.
     pub ambient_occlusion: f32,
     pub cavity: f32,
+    pub anti_aliasing: bool,
     /// Update checks (off unless the user turns them on).
     pub updates: UpdateMode,
     pub update_channel: oxy_update::ReleaseChannel,
@@ -1194,6 +1195,7 @@ impl Default for Settings {
             favorite_brushes: Vec::new(),
             favorite_presets: Vec::new(),
             ambient_occlusion: 0.7,
+            anti_aliasing: false,
             cavity: 0.6,
             updates: UpdateMode::Off,
             update_channel: oxy_update::release::DEFAULT_CHANNEL,
@@ -1355,7 +1357,7 @@ impl Settings {
         format!(
             "# OxyBrush settings. Safe to delete: defaults are used for anything missing.\n\
              layout = {}\nui_scale = {}\nhigh_contrast = {}\nwelcome_at_startup = {}\n\
-             autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nupdates = {}\nupdate_channel = {}\nupdate_last_check = {}\nupdate_skip = {}\nupdate_beta_skip = {}\nflat_shading = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
+             autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nanti_aliasing = {}\nupdates = {}\nupdate_channel = {}\nupdate_last_check = {}\nupdate_skip = {}\nupdate_beta_skip = {}\nflat_shading = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
             self.layout.key(),
             self.ui_scale,
             self.high_contrast,
@@ -1368,6 +1370,7 @@ impl Settings {
             self.brush_order.iter().map(|k| brush_key(*k)).collect::<Vec<_>>().join(", "),
             self.ambient_occlusion,
             self.cavity,
+            self.anti_aliasing,
             self.updates.key(),
             self.update_channel.key(),
             self.update_last_check,
@@ -1644,6 +1647,7 @@ impl Settings {
                         s.cavity = x;
                     }
                 }
+                "anti_aliasing" => s.anti_aliasing = v.parse().unwrap_or(s.anti_aliasing),
                 "updates" => s.updates = UpdateMode::from_key(v).unwrap_or(s.updates),
                 "update_channel" => {
                     s.update_channel = oxy_update::ReleaseChannel::from_key(v).unwrap_or(s.update_channel);
@@ -2171,6 +2175,7 @@ mod tests {
             favorite_brushes: vec![BrushKind::Clay, BrushKind::Draw],
             favorite_presets: vec!["Soft clay".into(), "Deep cracks".into()],
             ambient_occlusion: 0.25,
+            anti_aliasing: true,
             cavity: 0.0,
             updates: UpdateMode::Notify,
             update_channel: oxy_update::ReleaseChannel::Beta,

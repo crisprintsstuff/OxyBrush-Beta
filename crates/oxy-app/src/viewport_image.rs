@@ -6,12 +6,34 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::Path;
 
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BYTES: usize = oxy_plugin::MAX_VIEWPORT_IMAGE_BYTES;
 
 pub(crate) struct ViewState {
     pub(crate) token: String,
     size: [usize; 2],
     matrix: [f32; 16],
+}
+
+impl ViewState {
+    fn rgba_bytes(&self) -> Option<usize> {
+        self.size[0].checked_mul(self.size[1])?.checked_mul(4).filter(|&n| n <= MAX_BYTES)
+    }
+
+    fn json(&self, ed: &Editor) -> serde_json::Value {
+        serde_json::json!({
+            "view_token": self.token, "width": self.size[0], "height": self.size[1],
+            "view_projection": self.matrix, "eye": ed.camera.eye().to_array(),
+            "orthographic": ed.camera.orthographic,
+        })
+    }
+
+    pub(crate) fn plugin_snapshot(&self, ed: &Editor) -> Option<oxy_plugin::ViewportSnapshot> {
+        Some(oxy_plugin::ViewportSnapshot {
+            json: self.json(ed).to_string(),
+            token: self.token.clone(),
+            rgba_bytes: self.rgba_bytes()?,
+        })
+    }
 }
 
 pub struct ViewportImage {
@@ -24,11 +46,7 @@ pub struct ViewportImage {
 impl ViewportImage {
     pub(crate) fn read(path: &Path, doc_id: u64, state: ViewState) -> Result<Self, String> {
         let [w, h] = state.size;
-        let expected = w
-            .checked_mul(h)
-            .and_then(|n| n.checked_mul(4))
-            .filter(|&n| n <= MAX_BYTES)
-            .ok_or("viewport image exceeds 64 MiB")?;
+        let expected = state.rgba_bytes().ok_or("viewport image exceeds 64 MiB")?;
         let metadata = path.metadata().map_err(|e| format!("viewport image could not open: {e}"))?;
         if !metadata.is_file() || metadata.len() != expected as u64 {
             return Err(format!("viewport {w} × {h} requires a file of exactly {expected} raw RGBA bytes"));
@@ -38,10 +56,16 @@ impl ViewportImage {
         file.take(expected as u64 + 1)
             .read_to_end(&mut pixels)
             .map_err(|e| format!("viewport image could not read: {e}"))?;
+        Self::from_rgba(&pixels, doc_id, state)
+    }
+
+    pub(crate) fn from_rgba(pixels: &[u8], doc_id: u64, state: ViewState) -> Result<Self, String> {
+        let [w, h] = state.size;
+        let expected = state.rgba_bytes().ok_or("viewport image exceeds 64 MiB")?;
         if pixels.len() != expected {
             return Err(format!("viewport {w} × {h} requires exactly {expected} raw RGBA bytes"));
         }
-        let pixels = ColorImage::from_rgba_unmultiplied(state.size, &pixels);
+        let pixels = ColorImage::from_rgba_unmultiplied(state.size, pixels);
         Ok(Self { doc_id, state, pixels: Some(pixels), texture: None })
     }
 }
@@ -52,7 +76,7 @@ pub(crate) fn current(ed: &Editor) -> Option<ViewState> {
 }
 
 fn current_at(ed: &Editor, size: [usize; 2]) -> Option<ViewState> {
-    if ed.split.is_split() || size.contains(&0) {
+    if ed.split.is_split() || ed.oxymorph_comparison().is_some() || size.contains(&0) {
         return None;
     }
     let matrix = ed.camera.view_projection(size[0] as f32 / size[1] as f32).to_cols_array();
@@ -68,12 +92,7 @@ fn current_at(ed: &Editor, size: [usize; 2]) -> Option<ViewState> {
 }
 
 pub(crate) fn state(ed: &Editor) -> Option<serde_json::Value> {
-    let view = current(ed)?;
-    Some(serde_json::json!({
-        "view_token": view.token, "width": view.size[0], "height": view.size[1],
-        "view_projection": view.matrix, "eye": ed.camera.eye().to_array(),
-        "orthographic": ed.camera.orthographic,
-    }))
+    Some(current(ed)?.json(ed))
 }
 
 pub(crate) fn matches(ed: &Editor, image: &ViewportImage) -> bool {

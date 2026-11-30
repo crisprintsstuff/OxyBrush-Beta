@@ -39,6 +39,38 @@ fn texel(t: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
     return textureLoad(t, vec2<i32>(q), 0);
 }
 
+fn edge_luma(rgb: vec3<f32>) -> f32 {
+    return sqrt(max(0.0, dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722))));
+}
+
+@fragment
+fn fs_antialias(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = frag.xy;
+    let center = texel(color_tex, p);
+    let left = texel(color_tex, p - vec2<f32>(1.0, 0.0)).rgb;
+    let right = texel(color_tex, p + vec2<f32>(1.0, 0.0)).rgb;
+    let up = texel(color_tex, p - vec2<f32>(0.0, 1.0)).rgb;
+    let down = texel(color_tex, p + vec2<f32>(0.0, 1.0)).rgb;
+    let c = edge_luma(center.rgb);
+    let l = edge_luma(left);
+    let r = edge_luma(right);
+    let u = edge_luma(up);
+    let d = edge_luma(down);
+    let low = min(c, min(min(l, r), min(u, d)));
+    let high = max(c, max(max(l, r), max(u, d)));
+    let contrast = high - low;
+    if (contrast < max(0.035, high * 0.12)) {
+        return center;
+    }
+
+    // A staircase corner has a strong difference in both directions.
+    // Blend its two sides; leave long axis-aligned edges crisp.
+    let diagonal = min(abs(l - r), abs(u - d)) / contrast;
+    let blend = 0.5 * smoothstep(0.15, 0.85, diagonal);
+    let average = (left + right + up + down) * 0.25;
+    return vec4<f32>(mix(center.rgb, average, blend), center.a);
+}
+
 fn has_surface(nd: vec4<f32>) -> bool {
     return dot(nd.xyz, nd.xyz) > 0.25;
 }

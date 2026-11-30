@@ -12,12 +12,10 @@
 //! edits it wants as data ([`RunResult`]); the app applies them through
 //! its normal undo history. Overlays return lines to draw.
 //!
-//! # Host API, version 4 (module `oxybrush`)
+//! # Host API, version 7 (module `oxybrush`)
 //!
-//! Versions 2, 3 and 4 add the rows marked *(2)*, *(3)* and *(4)* (RFC 0013;
-//! 4 is Living strokes, RFC 0017); plugins written for an earlier version
-//! (`"api": 1`, `2` or `3`) keep working
-//! unchanged. The full guide is in `docs/plugins/`.
+//! Rows marked *(2)* through *(6)* were added in the indicated version.
+//! Plugins written for earlier API versions keep working. The full guide is in `docs/plugins/`.
 //!
 //! All values are `i32` or `f32`; pointers and lengths are byte offsets
 //! and counts in the plugin's exported `memory`. Negative results are
@@ -55,6 +53,8 @@
 //! | `progress(fraction: f32) -> i32` *(3)* | — | report 0..=1 progress; returns 1 once the user asked to stop (the command's edits are then dropped) |
 //! | `strokes_state(ptr, cap) -> i32` *(4)* | `read_scene` | the active piece's living strokes and groups as JSON (as the agent's `list_strokes`); writes up to `cap` bytes, returns the full length |
 //! | `stroke_command(ptr, len) -> i32` *(4)* | `edit_strokes` | queue a Strokes window action as UTF-8 JSON, e.g. `{"op": "set_strength", "strokes": [3], "strength": 0.5}`; returns its index, or [`ERR_COUNT`] if it isn't a JSON object with an `"op"`. Applied after the command, in order, each as one undo step |
+//! | `get_viewport_state(ptr, cap) -> i32` *(6)* | `viewport_image` | view size, camera and token as JSON; writes up to `cap` bytes and returns the full length |
+//! | `set_viewport_image(ptr, len, token_ptr) -> i32` *(6)* | `viewport_image` | temporary RGBA8 render for the captured view |
 //!
 //! All of one command's edits to a piece (positions, mask, colors, face
 //! groups, visibility, a new mesh) become one undo step; the new pieces of
@@ -140,6 +140,8 @@ pub const OVERLAY_FUEL: u64 = 20_000_000;
 pub const MEMORY_LIMIT: usize = 512 << 20;
 /// Most lines one overlay frame may draw.
 pub const MAX_LINES: usize = 20_000;
+/// Maximum RGBA payload from a viewport render command.
+pub const MAX_VIEWPORT_IMAGE_BYTES: usize = 64 << 20;
 
 /// What a plugin may do, from its manifest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -158,6 +160,8 @@ pub struct Capabilities {
     pub edit_topology: bool,
     /// API 4: change living strokes (`stroke_command`).
     pub edit_strokes: bool,
+    /// API 6: read the current viewport and publish a temporary image.
+    pub viewport_image: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -308,6 +312,8 @@ impl Manifest {
                 Some("follow_rig") => caps.follow_rig = true,
                 Some("edit_topology") => caps.edit_topology = true,
                 Some("edit_strokes") => caps.edit_strokes = true,
+                Some("viewport_image") if api >= 6 => caps.viewport_image = true,
+                Some("viewport_image") => return Err(format!("{name}: viewport_image requires API 6")),
                 other => return Err(format!("{name}: unknown capability {other:?}")),
             }
         }
@@ -536,6 +542,15 @@ pub struct Snapshot {
     pub strokes_json: String,
     /// API 5. The user's units (Preferences > Units).
     pub units: Units,
+    pub viewport: Option<ViewportSnapshot>,
+}
+
+/// API 6. Metadata for a single desktop viewport captured before a command.
+#[derive(Debug, Clone)]
+pub struct ViewportSnapshot {
+    pub json: String,
+    pub token: String,
+    pub rgba_bytes: usize,
 }
 
 /// API 5. How the user wants lengths shown, and the size of a scene unit.
@@ -573,6 +588,8 @@ pub struct RunResult {
     pub meshes: Vec<(usize, NewMesh)>,
     /// API 4. Strokes window actions (JSON), in call order.
     pub stroke_commands: Vec<String>,
+    /// API 6. Straight-alpha RGBA8 pixels for the captured viewport.
+    pub viewport_image: Option<Vec<u8>>,
     /// API 3. The user asked the command to stop: apply nothing.
     pub cancelled: bool,
     pub log: Vec<String>,
@@ -936,6 +953,50 @@ fn linker(engine: &Engine) -> Result<Linker<CallState>, String> {
         }
         json.len() as i32
     })
+    .map_err(e)?;
+    l.func_wrap("oxybrush", "get_viewport_state", |mut caller: Caller<'_, CallState>, ptr: i32, cap: i32| -> i32 {
+        let state = caller.data();
+        if !state.caps.viewport_image {
+            return ERR_DENIED;
+        }
+        let Some(viewport) = state.snap.viewport.as_ref().filter(|_| !state.in_overlay) else { return ERR_CONTEXT };
+        let json = viewport.json.as_bytes().to_vec();
+        let count = json.len().min(cap.max(0) as usize);
+        if count > 0 && !write_bytes(&mut caller, ptr, &json[..count]) {
+            return ERR_MEMORY;
+        }
+        json.len() as i32
+    })
+    .map_err(e)?;
+    l.func_wrap(
+        "oxybrush",
+        "set_viewport_image",
+        |mut caller: Caller<'_, CallState>, ptr: i32, len: i32, token_ptr: i32| -> i32 {
+            let state = caller.data();
+            if !state.caps.viewport_image {
+                return ERR_DENIED;
+            }
+            let Some(viewport) = state.snap.viewport.as_ref().filter(|_| !state.in_overlay) else { return ERR_CONTEXT };
+            let count = len as usize;
+            if count != viewport.rgba_bytes || !(1..=MAX_VIEWPORT_IMAGE_BYTES).contains(&count) {
+                return ERR_COUNT;
+            }
+            let Some(token) = read_bytes(&caller, token_ptr, viewport.token.len()) else { return ERR_MEMORY };
+            if token != viewport.token.as_bytes() {
+                return ERR_CONTEXT;
+            }
+            // Validate the memory range before making the bounded copy.
+            let Some(bytes) = memory(&caller).and_then(|memory| {
+                let start = usize::try_from(ptr).ok()?;
+                let end = start.checked_add(count)?;
+                memory.data(&caller).get(start..end).map(<[u8]>::to_vec)
+            }) else {
+                return ERR_MEMORY;
+            };
+            caller.data_mut().result.viewport_image = Some(bytes);
+            0
+        },
+    )
     .map_err(e)?;
     l.func_wrap("oxybrush", "stroke_command", |mut caller: Caller<'_, CallState>, ptr: i32, len: i32| -> i32 {
         let st = caller.data();
