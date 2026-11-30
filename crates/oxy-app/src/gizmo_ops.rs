@@ -282,7 +282,7 @@ impl Editor {
             piece.mesh.tighten_bounds();
             let previous_rig =
                 if weights.iter().all(|&weight| weight == 1.0) && mirror.active(pivot).iter().all(Option::is_none) {
-                    crate::character_pose::move_rig(piece, pivot, &t)
+                    crate::rig_pose::move_rig(piece, pivot, &t)
                 } else {
                     None
                 };

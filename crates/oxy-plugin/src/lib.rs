@@ -191,6 +191,8 @@ pub struct Param {
     pub kind: ParamKind,
     /// API 3: a tooltip.
     pub help: String,
+    /// Skip saved preferences and reset to the default after applying a new-pieces draft.
+    pub draft_only: bool,
 }
 
 impl Param {
@@ -249,6 +251,12 @@ pub struct WorkspacePage {
     pub start: usize,
 }
 
+/// A built-in editor tool an add-on can show alongside its workspace controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspacePanel {
+    RigPose,
+}
+
 /// `plugin.json`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
@@ -256,6 +264,7 @@ pub struct Manifest {
     /// Optional top-level tab label when hosted by a workspace-aware editor.
     pub workspace: Option<String>,
     pub workspace_pages: Vec<WorkspacePage>,
+    pub workspace_panels: Vec<WorkspacePanel>,
     pub version: String,
     pub description: String,
     pub capabilities: Capabilities,
@@ -331,6 +340,7 @@ impl Manifest {
                 Ok(Command { id: id.to_owned(), label: label.to_owned(), preview, preview_new_pieces, preview_label })
             })
             .collect::<Result<_, String>>()?;
+        let has_draft = commands.iter().any(|command| command.preview_new_pieces);
         let params: Vec<Param> = v
             .get("params")
             .and_then(|x| x.as_array())
@@ -402,21 +412,55 @@ impl Manifest {
                     }
                     ParamKind::Color(_) | ParamKind::Label(_) => (0.0, 1.0, 0.0),
                 };
-                Ok(Param { id: id.to_owned(), label, min, max, default, kind, help: text("help") })
+                let draft_only = match p.get("draft_only") {
+                    None => false,
+                    Some(value) => {
+                        value.as_bool().ok_or_else(|| format!("{name}: param {id} needs a boolean draft_only"))?
+                    }
+                };
+                if draft_only && !(has_draft && kind.has_value()) {
+                    return Err(format!("{name}: draft_only needs a value param and a new pieces preview"));
+                }
+                Ok(Param { id: id.to_owned(), label, min, max, default, kind, help: text("help"), draft_only })
             })
             .collect::<Result<_, String>>()?;
         let workspace_pages = parse_workspace_pages(v.get("workspace_pages"), workspace.is_some(), &params)?;
+        let workspace_panels = parse_workspace_panels(v.get("workspace_panels"), workspace.is_some())?;
         Ok(Manifest {
             version: s("version").unwrap_or_default(),
             description: s("description").unwrap_or_default(),
             name,
             workspace,
             workspace_pages,
+            workspace_panels,
             capabilities: caps,
             commands,
             params,
         })
     }
+}
+
+fn parse_workspace_panels(
+    value: Option<&serde_json::Value>,
+    has_workspace: bool,
+) -> Result<Vec<WorkspacePanel>, String> {
+    let Some(value) = value else { return Ok(Vec::new()) };
+    if !has_workspace {
+        return Err("plugin.json: \"workspace_panels\" requires \"workspace\"".into());
+    }
+    let list = value.as_array().ok_or("plugin.json: \"workspace_panels\" must be a list")?;
+    let mut panels = Vec::new();
+    for value in list {
+        let panel = match value.as_str() {
+            Some("rig_pose") => WorkspacePanel::RigPose,
+            _ => return Err(format!("plugin.json: unknown workspace panel {value}")),
+        };
+        if panels.contains(&panel) {
+            return Err(format!("plugin.json: repeated workspace panel {value}"));
+        }
+        panels.push(panel);
+    }
+    Ok(panels)
 }
 
 fn parse_workspace_pages(

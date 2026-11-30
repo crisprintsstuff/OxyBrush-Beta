@@ -2,7 +2,7 @@
 
 Shape, pose, and dress a character in OxyBrush Beta.
 
-1. Download [OxyCharacter 0.5.0](OxyCharacter.oxyaddon?raw=true) for a Beta build with plugin API 7.
+1. Download [OxyCharacter 0.5.1](OxyCharacter.oxyaddon?raw=true) for a Beta build with plugin API 7.
    Install it from **Plugins > Install add-on…**. Installing again replaces
    the previous copy. Check **Settings > Plugins**, then open **Character**.
 2. Click **Start character**. The viewport frames a draft using the current
@@ -17,7 +17,7 @@ Shape, pose, and dress a character in OxyBrush Beta.
    **Apply** to add it to the current project, **Discard** to leave without
    it, or **Stay** to keep editing.
 5. After sculpting or reopening a project, select the body in **Pieces**.
-   In **Character → Applied body rig**, select a bone, adjust its local
+   In **Character → Applied rig**, select a bone, adjust its local
    offsets, and click **Apply pose**. Undo restores both the previous pose
    and the exact sculpted positions of the body and attached outfit.
    **Reset offsets** returns the controls to the pose chosen at creation.
@@ -32,6 +32,9 @@ remesh or subdivide an outfit piece, undo the edit or detach it to continue
 posing the body. Draft morph and wardrobe controls remain available when
 creating a character. Post-Apply morph editing and rigged glTF export are
 future work. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
+
+OxyCharacter 0.5.1 declares its rig tools and draft-only pose controls in
+`plugin.json`. Its body, wardrobe, and WebAssembly engine come from 0.5.0.
 
 - For Beta builds with plugin API 6, use the
   [OxyCharacter 0.4.0 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/a212bf9db5e0f45b70a0c1d24e37d891b440abb5/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)

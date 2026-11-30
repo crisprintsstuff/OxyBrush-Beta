@@ -23,6 +23,27 @@ ID for each page. Commands stay above the tabs, and **Reset page** restores
 only the selected page's controls. Page selection is kept for the session.
 Floating panels and workspaces without pages continue to show the full list.
 
+## Host tools and draft settings
+
+Add-on authors can request **Applied rig** with
+`"workspace_panels": ["rig_pose"]` alongside the workspace label in
+`plugin.json`. The editor owns the panel and its Undo operations. The
+panel shows for a compatible selection while the workspace is open and
+its draft is closed. The declaration grants no new WebAssembly access.
+The manifest rejects repeated or unknown panels.
+
+A value parameter marked `"draft_only": true` starts at its manifest
+default when the add-on loads. **Apply** on a new-pieces draft resets the
+marked controls after committing the displayed result. **Cancel** keeps
+the values available for another attempt in the current session. Parameters
+without the flag retain the usual remembered settings. The flag requires
+a new-pieces preview command.
+
+These fields are optional, and the WebAssembly API version stays at 7.
+OxyCharacter 0.5.1 declares its rig panel and pose controls in the manifest.
+The editor supplies the equivalent metadata when loading released
+OxyCharacter 0.3.2, 0.4.0, and 0.5.0 installations.
+
 ## Character workspace
 
 The separately packaged **Character** workspace runs OxyCharacter's pinned Rust
@@ -59,7 +80,7 @@ rig, current local offsets, and the source mesh signature. Loading remaps the
 weights again to match the mesh. Older readers can skip this section and open
 the sculpt as a regular mesh.
 
-Select the body and open **Applied body rig** in the Character workspace.
+Select the body and open **Applied rig** in the Character workspace.
 Adjust the local rotation offsets for one or more bones and click **Apply
 pose**. Each vertex moves from its previous blended skin frame into the new
 one, carrying sculpt edits with it. The operation runs in the background.

@@ -143,6 +143,37 @@ fn workspace_pages_partition_params_in_manifest_order() {
 }
 
 #[test]
+fn workspaces_declare_host_panels_and_draft_only_params() {
+    let original = serde_json::json!({
+        "name": "Figure Workshop",
+        "api": 7,
+        "workspace": "Figure",
+        "workspace_panels": ["rig_pose"],
+        "capabilities": ["add_pieces"],
+        "commands": [{"id":"build","preview":"new_pieces"}],
+        "params": [{"id":"size"}, {"id":"bend","draft_only":true}]
+    });
+    let parsed = Manifest::parse(&original.to_string()).unwrap();
+    assert_eq!(parsed.workspace_panels, [WorkspacePanel::RigPose]);
+    assert!(!parsed.params[0].draft_only);
+    assert!(parsed.params[1].draft_only);
+
+    for (key, invalid) in [
+        ("workspace", serde_json::Value::Null),
+        ("workspace_panels", serde_json::json!("rig_pose")),
+        ("workspace_panels", serde_json::json!(["rig_pose", "rig_pose"])),
+        ("workspace_panels", serde_json::json!(["unknown"])),
+        ("commands", serde_json::json!([{"id":"build"}])),
+        ("params", serde_json::json!([{"id":"bend","draft_only":"true"}])),
+        ("params", serde_json::json!([{"id":"hint","type":"label","draft_only":true}])),
+    ] {
+        let mut json = original.clone();
+        json[key] = invalid;
+        assert!(Manifest::parse(&json.to_string()).is_err(), "{json}");
+    }
+}
+
+#[test]
 fn squash_example_edits_only_through_its_result() {
     let mut p = plugin(SQUASH_JSON, SQUASH_WAT).unwrap();
     p.params[0] = 0.5;

@@ -8,7 +8,9 @@ use egui::{Color32, RichText, Stroke, Ui};
 use glam::Vec3;
 use oxy_doc::Piece;
 use oxy_mesh::{Aabb, Mesh, MeshData};
-use oxy_plugin::{Line, Manifest, NewMesh, NewPiece, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot};
+use oxy_plugin::{
+    Line, Manifest, NewMesh, NewPiece, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot, WorkspacePanel,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,6 +21,7 @@ pub struct WasmPlugin {
     /// Its folder name: the key its remembered settings are saved under.
     pub key: String,
     pub workspace: Option<String>,
+    workspace_panels: Vec<WorkspacePanel>,
     /// None while one of its commands is running on a worker thread.
     pub plugin: Option<Box<Plugin>>,
     pub show_panel: bool,
@@ -214,8 +217,21 @@ fn param_key(key: &str, id: &str) -> String {
     format!("{key}/{id}")
 }
 
-fn character_pose_param(key: &str, id: &str) -> bool {
-    key == "oxycharacter" && matches!(id, "pose" | "bone" | "rotate_x" | "rotate_y" | "rotate_z")
+/// Older released OxyCharacter packages predate these manifest declarations.
+fn upgrade_legacy_workspace(key: &str, manifest: &mut Manifest) {
+    if key == "oxycharacter"
+        && manifest.name == "OxyCharacter"
+        && matches!(manifest.version.as_str(), "0.3.2" | "0.4.0" | "0.5.0")
+    {
+        if manifest.workspace.is_some() && !manifest.workspace_panels.contains(&WorkspacePanel::RigPose) {
+            manifest.workspace_panels.push(WorkspacePanel::RigPose);
+        }
+        for param in &mut manifest.params {
+            if matches!(param.id.as_str(), "pose" | "bone" | "rotate_x" | "rotate_y" | "rotate_z") {
+                param.draft_only = true;
+            }
+        }
+    }
 }
 
 /// Install the plugins that ship with OxyBrush into `dir`, each one that
@@ -365,11 +381,13 @@ impl Editor {
             match found {
                 Ok(mut p) => {
                     let key = p.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    upgrade_legacy_workspace(&key, &mut p.manifest);
                     self.restore_plugin_params(&key, &mut p);
                     self.wasm_plugins.push(WasmPlugin {
                         name: p.manifest.name.clone(),
                         description: p.manifest.description.clone(),
                         workspace: p.manifest.workspace.clone(),
+                        workspace_panels: p.manifest.workspace_panels.clone(),
                         key,
                         plugin: Some(Box::new(p)),
                         show_panel: false,
@@ -517,10 +535,10 @@ impl Editor {
         match p.preview.take().and_then(|preview| preview.result) {
             Some(PreviewResult::InPlace(pieces, result)) => self.apply_plugin_result(&label, &pieces, *result, None),
             Some(PreviewResult::Draft(meshes, _)) => {
-                // These controls belong to the draft being applied. Keep the body and wardrobe for the next one.
-                for (value, param) in pl.params.iter_mut().zip(&pl.manifest.params) {
-                    if character_pose_param(&p.key, &param.id) {
-                        *value = param.default;
+                for (index, param) in pl.manifest.params.iter().enumerate() {
+                    if param.draft_only {
+                        pl.params[index] = param.default;
+                        pl.param_colors[index] = param.default_color();
                     }
                 }
                 let count = self.add_plugin_pieces(&label, meshes);
@@ -933,7 +951,7 @@ impl Editor {
     /// (values that no longer fit a param are ignored).
     fn restore_plugin_params(&self, key: &str, plugin: &mut Plugin) {
         for (k, param) in plugin.manifest.params.iter().enumerate() {
-            if character_pose_param(key, &param.id) {
+            if param.draft_only {
                 continue;
             }
             let Some(saved) = self.plugin_params.get(&param_key(key, &param.id)) else { continue };
@@ -964,7 +982,7 @@ impl Editor {
         };
         for (k, param) in manifest.params.iter().enumerate() {
             let key = param_key(&p.key, &param.id);
-            if character_pose_param(&p.key, &param.id) {
+            if param.draft_only {
                 self.plugin_params.remove(&key);
                 continue;
             }
@@ -1425,8 +1443,12 @@ pub fn workspace_panel(ui: &mut Ui, ed: &mut Editor) {
     let Some(i) = ed.workspace_plugin_slot() else { return };
     let busy = ed.documents.iter().any(|d| d.job.is_some());
     let active_doc = ed.documents[ed.active_document].id;
-    if ed.wasm_plugins[i].preview.is_none() && ed.wasm_plugins[i].key == "oxycharacter" {
-        crate::character_pose::controls(ui, ed, busy);
+    if ed.wasm_plugins[i].preview.is_none() {
+        for panel_index in 0..ed.wasm_plugins[i].workspace_panels.len() {
+            match ed.wasm_plugins[i].workspace_panels[panel_index] {
+                WorkspacePanel::RigPose => crate::rig_pose::controls(ui, ed, busy),
+            }
+        }
     }
     let mut action = None;
     if panel_contents(ui, &mut ed.wasm_plugins[i], i, busy, active_doc, true, &mut action) {
@@ -1673,6 +1695,22 @@ mod tests {
     use super::*;
     use crate::editor::PointerButton;
     use glam::Vec2;
+
+    #[test]
+    fn published_character_manifests_keep_their_workspace_defaults() {
+        let mut manifest = Manifest::parse(
+            r#"{"name":"OxyCharacter","version":"0.5.0","api":7,"workspace":"Character",
+                "params":[{"id":"height"},{"id":"pose"}]}"#,
+        )
+        .unwrap();
+        upgrade_legacy_workspace("other-figure", &mut manifest);
+        assert!(manifest.workspace_panels.is_empty());
+        assert!(!manifest.params[1].draft_only);
+        upgrade_legacy_workspace("oxycharacter", &mut manifest);
+        assert_eq!(manifest.workspace_panels, [WorkspacePanel::RigPose]);
+        assert!(!manifest.params[0].draft_only);
+        assert!(manifest.params[1].draft_only);
+    }
 
     #[test]
     fn plugin_stroke_commands_apply_in_order_under_the_plugin_label() {
