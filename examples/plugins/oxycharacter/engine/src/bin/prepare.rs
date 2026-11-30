@@ -20,6 +20,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let source = PathBuf::from(args.next().ok_or("expected the pinned MakeHuman data directory")?);
     let output = PathBuf::from(args.next().ok_or("expected an output directory")?);
     let mut asset = makehuman::import(&source)?;
+    let project = character_project::Project::new(character_project::BaseRef::of(&asset));
+    fs::write(output.join("Starter.oxyc"), project.to_json())?;
     let rig = asset.rig.as_ref().ok_or("starter data has no default rig")?;
     body_skin::prepare(
         &source,

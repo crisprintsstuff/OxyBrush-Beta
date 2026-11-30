@@ -44,32 +44,43 @@ OxyCharacter 0.5.1 declares its rig panel and pose controls in the manifest.
 The editor supplies equivalent metadata when loading earlier packaged
 OxyCharacter installations through 0.5.0.
 
-## Character workspace
+## Character starter and standalone handoff
 
-The separately packaged **Character** workspace runs OxyCharacter's pinned Rust
-morph, rig, and wardrobe engines in the existing WebAssembly sandbox. The package
-prepares a CC0 starter catalog and the default rig at build time. Eight morph
-sliders shape the body and refit the rig. Five pose presets and local offsets for
-one selected bone drive the pose. Four built-in wardrobe items use OxyCharacter's
-fit bindings and skin weights on the morphed, posed body.
+The official OxyCharacter 0.5.1 package opens **Character** as a body
+starter in current Beta. **Start character** shows one editable draft.
+The body controls adjust shape, muscle, weight and proportions. **Apply**
+makes one sculptable piece. **Cancel** removes the draft and switching an
+unapplied draft still offers Apply, Discard, or Stay.
 
-**Start character** builds and frames a draft using the current controls, with
-the default adult body on first use. **Body**, **Pose**, and **Wardrobe** update
-the same viewport draft. The worker coalesces slider edits and the viewport
-keeps showing the latest completed shape during each update. **Apply** is
-available when the draft matches the current settings. It adds the body and
-wardrobe as sculptable meshes in one Undo step. **Cancel** discards the draft.
-Switching workspaces or project tabs with a draft open asks whether to apply
-it to the current project, discard it, or stay. Apply becomes available once
-the worker has finished the latest draft.
-The scene and Pieces list contain only applied meshes.
+Choose **Continue in OxyCharacter…** from the ready draft. OxyBrush saves
+a native `.oxyc` document with the draft’s body morph values and offers it
+to the standalone editor. The template comes from OxyCharacter's native
+project writer and the same pinned base catalog used by the add-on.
+The handoff uses OxyCharacter’s native scale, floor placement, and rest
+pose. The draft remains in the current OxyBrush project.
 
-A command declaring `"preview": "new_pieces"` can provide that workflow.
-The host draws only the pieces returned by `add_piece`, including in an empty
-project. Drafts belong to the project and history revision where they started.
-The host keeps the manifest's regular command label for direct creation in
-hosts that offer classic panels. The applied body keeps its rig alongside
-the posed mesh. Draft inputs remain add-on settings.
+OxyCharacter owns further morphing, posing, expression, wardrobe, and
+character export. Its existing linked `.oxb` round trip carries edits from
+sculpting sessions started there. The draft handoff transfers slider
+values before Apply. Transferring a sculpt already applied in OxyBrush
+is a separate extension to the linked round trip.
+
+Launch is user-initiated and local through `--open <file.oxyc>`. The
+host checks `OXYCHARACTER_BIN`, the default Windows or macOS install
+location, and PATH. The saved project can also be opened manually. OxyStudio
+can use the same native project handoff when the launcher is available.
+
+### Existing rigs and workshop compatibility
+
+The original workspace package and saved projects can contain posed body
+meshes, clothing, and hair. The format and host rig tools remain available
+to compatible projects and add-ons. The official starter workspace
+shows the body controls and uses neutral defaults for its generation.
+
+A command declaring `"preview": "new_pieces"` can provide the draft
+workflow. The host draws only the pieces returned by `add_piece`,
+including in an empty project. Drafts belong to the project and history
+revision where they started.
 
 ### Persistent body posing
 

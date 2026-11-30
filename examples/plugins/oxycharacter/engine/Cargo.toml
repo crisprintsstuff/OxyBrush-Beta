@@ -22,6 +22,9 @@ character-io = { package = "oxy-io", git = "https://github.com/crisprintsstuff/O
 character-morph = { package = "oxy-morph", git = "https://github.com/crisprintsstuff/OxyCharacter", rev = "5e0a08b734de77ea99274f7c3fc15169a133c7de" }
 character-rig = { package = "oxy-rig", git = "https://github.com/crisprintsstuff/OxyCharacter", rev = "5e0a08b734de77ea99274f7c3fc15169a133c7de" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+character-project = { package = "oxy-project", git = "https://github.com/crisprintsstuff/OxyCharacter", rev = "5e0a08b734de77ea99274f7c3fc15169a133c7de" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.130"
 

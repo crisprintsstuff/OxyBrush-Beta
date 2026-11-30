@@ -53,6 +53,7 @@ pub enum UiAction {
     /// Pick and run a Python script file.
     RunScript,
     InstallAddon,
+    ContinueCharacter,
 }
 
 /// Sizes that differ between the interface layouts.
@@ -1170,6 +1171,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         && action.is_none()
     {
         action = Some(UiAction::LoadRenderTexture(request));
+    }
+    if action.is_none() && ed.character_handoff.is_some() {
+        action = Some(UiAction::ContinueCharacter);
     }
     (action, canvas)
 }
@@ -10162,6 +10166,25 @@ mod tests {
         run_frames(&mut ed, 3);
         assert!(ed.wasm_plugins[slot].preview.as_ref().is_some_and(|p| p.mesh.is_some()), "{}", ed.status);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn official_character_workspace_shows_starter_controls() {
+        let root = std::env::temp_dir().join(format!("oxy-ui-character-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
+        oxy_plugin::addon::install(archive, &root).unwrap();
+        let mut ed = Editor::for_tests();
+        ed.show_welcome = false;
+        ed.load_wasm_plugins_from(&root);
+        let slot = ed.wasm_plugins.iter().position(|plugin| plugin.key == "oxycharacter").unwrap();
+        ed.open_addon_workspace(slot);
+        let ctx = egui::Context::default();
+        assert!(!widgets_labelled(&mut ed, &ctx, "Start character").is_empty());
+        for label in ["Pose", "Wardrobe", "Applied rig"] {
+            assert!(widgets_labelled(&mut ed, &ctx, label).is_empty(), "{label}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

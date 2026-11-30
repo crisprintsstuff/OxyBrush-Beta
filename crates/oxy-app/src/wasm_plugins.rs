@@ -22,6 +22,7 @@ pub struct WasmPlugin {
     pub key: String,
     pub workspace: Option<String>,
     workspace_panels: Vec<WorkspacePanel>,
+    character_starter: Option<usize>,
     /// None while one of its commands is running on a worker thread.
     pub plugin: Option<Box<Plugin>>,
     pub show_panel: bool,
@@ -386,12 +387,23 @@ impl Editor {
                 Ok(mut p) => {
                     let key = p.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     upgrade_legacy_workspace(&key, &mut p.manifest);
+                    let character_starter = crate::character_handoff::starter_params(&key, &p.manifest);
                     self.restore_plugin_params(&key, &mut p);
+                    if let Some(count) = character_starter {
+                        for (value, param) in p.params[count..].iter_mut().zip(&p.manifest.params[count..]) {
+                            *value = param.default;
+                        }
+                    }
                     self.wasm_plugins.push(WasmPlugin {
                         name: p.manifest.name.clone(),
                         description: p.manifest.description.clone(),
                         workspace: p.manifest.workspace.clone(),
-                        workspace_panels: p.manifest.workspace_panels.clone(),
+                        workspace_panels: if character_starter.is_some() {
+                            Vec::new()
+                        } else {
+                            p.manifest.workspace_panels.clone()
+                        },
+                        character_starter,
                         key,
                         plugin: Some(Box::new(p)),
                         show_panel: false,
@@ -1002,10 +1014,14 @@ impl Editor {
         } else {
             return;
         };
+        let visible = p.character_starter.unwrap_or(manifest.params.len());
         for (k, param) in manifest.params.iter().enumerate() {
             let key = param_key(&p.key, &param.id);
             if param.draft_only {
                 self.plugin_params.remove(&key);
+                continue;
+            }
+            if k >= visible {
                 continue;
             }
             match param.kind {
@@ -1344,6 +1360,7 @@ enum PanelAction {
     Accept(usize),
     Cancel(usize),
     Stop(usize),
+    ContinueCharacter(usize),
 }
 
 /// One param's widget (API 3 types; sliders for older plugins).
@@ -1499,7 +1516,9 @@ fn panel_contents(
         (pv.command, ready)
     });
     let running = p.running.clone();
-    if !p.description.is_empty() {
+    if p.character_starter.is_some() {
+        ui.small("Shape a starter body for sculpting. Continue in OxyCharacter for posing and wardrobe.");
+    } else if !p.description.is_empty() {
         ui.label(RichText::new(&p.description).weak().small());
         ui.add_space(4.0);
     }
@@ -1524,6 +1543,27 @@ fn panel_contents(
     };
     let before = (controls.params.to_vec(), controls.colors.to_vec());
     let paged = docked && !controls.manifest.workspace_pages.is_empty();
+    if let Some(count) = p.character_starter {
+        let ready = !busy && previewing.is_some_and(|(_, ready)| ready);
+        if drafting {
+            draft_actions(ui, i, ready, action);
+            if ui
+                .add_enabled(ready, egui::Button::new("Continue in OxyCharacter…"))
+                .on_hover_text("Save an editable OxyCharacter project with this draft’s body shape")
+                .clicked()
+            {
+                *action = Some(PanelAction::ContinueCharacter(i));
+            }
+        } else {
+            command_buttons(ui, controls.manifest, i, busy || other_tab_preview, previewing, true, action);
+        }
+        let range = 2..count;
+        param_grid(ui, &mut controls, i, range.clone(), false);
+        if ui.small_button("Reset body").clicked() {
+            controls.reset(range);
+        }
+        return controls.params != before.0 || controls.colors != before.1;
+    }
     if drafting {
         draft_actions(ui, i, !busy && previewing.is_some_and(|(_, ready)| ready), action);
     } else if paged {
@@ -1697,7 +1737,15 @@ fn apply_panel_action(ed: &mut Editor, action: Option<PanelAction>) {
         Some(PanelAction::Accept(i)) => ed.accept_plugin_preview(i),
         Some(PanelAction::Cancel(i)) => ed.cancel_plugin_preview(i),
         Some(PanelAction::Stop(i)) => ed.stop_wasm_plugin(i),
-        None => {}
+        Some(PanelAction::ContinueCharacter(i))
+            if ed.active_addon_draft() == Some(i) && ed.can_apply_addon_draft(i) =>
+        {
+            let p = &ed.wasm_plugins[i];
+            if let (Some(count), Some(plugin)) = (p.character_starter, &p.plugin) {
+                ed.character_handoff = Some(crate::character_handoff::project_bytes(plugin, count));
+            }
+        }
+        Some(PanelAction::ContinueCharacter(_)) | None => {}
     }
 }
 

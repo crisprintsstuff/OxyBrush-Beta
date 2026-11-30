@@ -141,6 +141,7 @@ dependencies = [
  "oxy-fit",
  "oxy-io",
  "oxy-morph",
+ "oxy-project",
  "oxy-rig",
  "serde",
  "serde_json",
@@ -208,6 +209,21 @@ dependencies = [
  "glam",
  "oxy-mesh",
  "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "oxy-project"
+version = "0.0.2-alpha"
+source = "git+https://github.com/crisprintsstuff/OxyCharacter?rev=5e0a08b734de77ea99274f7c3fc15169a133c7de#5e0a08b734de77ea99274f7c3fc15169a133c7de"
+dependencies = [
+ "glam",
+ "oxy-fit",
+ "oxy-io",
+ "oxy-mesh",
+ "oxy-morph",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
