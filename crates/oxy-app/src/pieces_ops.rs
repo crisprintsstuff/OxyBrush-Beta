@@ -315,7 +315,7 @@ impl Editor {
                 previous_multires: piece.multires.clone(),
             });
             if part.weights.iter().all(|&weight| weight == 1.0)
-                && let Some(previous) = crate::character_pose::move_rig(piece, g.pivot, &g.current)
+                && let Some(previous) = crate::rig_pose::move_rig(piece, g.pivot, &g.current)
             {
                 steps.push(Step::Rig { piece: part.id, previous });
             }

@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     assert_eq!(params.len(), catalog::ROTATION);
     for (axis, id) in [("X", "rotate_x"), ("Y", "rotate_y"), ("Z", "rotate_z")] {
         params.push(json!({"id":id,"label":format!("Bone {axis} (°)"),"min":-180,"max":180,"default":0,"step":1,
+                           "draft_only":true,
                            "help":"Local rotation layered over the chosen pose for the selected bone."}));
     }
     params.push(heading("wardrobe", "Wardrobe"));
@@ -90,6 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "version":env!("CARGO_PKG_VERSION"),
         "api":7,
         "workspace":"Character",
+        "workspace_panels":["rig_pose"],
         "workspace_pages":[
             {"label":"Body","start":"height"},
             {"label":"Pose","start":"rig"},
@@ -107,7 +109,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn choice<'a>(id: &str, label: &str, options: impl IntoIterator<Item = &'a str>) -> Value {
-    json!({"type":"choice","id":id,"label":label,"options":options.into_iter().collect::<Vec<_>>(),"default":0})
+    json!({"type":"choice","id":id,"label":label,"options":options.into_iter().collect::<Vec<_>>(),"default":0,"draft_only":true})
 }
 
 fn heading(id: &str, text: &str) -> Value {

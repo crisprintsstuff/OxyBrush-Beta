@@ -1177,8 +1177,8 @@ pub struct ImportRead {
 
 /// What a background job produces for its target piece.
 pub enum JobResult {
-    CharacterPose {
-        parts: Vec<crate::character_pose::PosePart>,
+    RigPose {
+        parts: Vec<crate::rig_pose::PosePart>,
         revision: u64,
     },
     MorphBind(crate::oxymorph::BindResult),
@@ -4880,7 +4880,7 @@ impl Editor {
                     let previous_rig = if g.weights.iter().all(|&weight| weight == 1.0)
                         && g.mirror.active(g.pivot).iter().all(Option::is_none)
                     {
-                        crate::character_pose::move_rig(self.scene.active_mut(), g.pivot, &g.current)
+                        crate::rig_pose::move_rig(self.scene.active_mut(), g.pivot, &g.current)
                     } else {
                         None
                     };
@@ -9883,8 +9883,8 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
-            Ok(JobResult::CharacterPose { parts, revision }) => {
-                crate::character_pose::finish_pose(&mut self.documents[doc_idx], parts, revision, &job.label)
+            Ok(JobResult::RigPose { parts, revision }) => {
+                crate::rig_pose::finish_pose(&mut self.documents[doc_idx], parts, revision, &job.label)
             }
             Ok(JobResult::SplatBake(done)) => {
                 let crate::splat_ui::BakeResult { source, mut baked } = *done;
@@ -12863,9 +12863,9 @@ mod tests {
         let shirt_before = shirt.mesh.positions.clone();
         let prop_before = reopened.scene.pieces[2].mesh.positions.clone();
 
-        reopened.pose_character(angles.clone());
+        reopened.pose_rig(angles.clone());
         wait_job(&mut reopened);
-        assert_eq!(reopened.status, "Character pose applied");
+        assert_eq!(reopened.status, "Rig pose applied");
         let body = reopened.scene.active();
         assert_eq!(body.mesh.triangles, faces);
         assert_eq!(body.rig.as_ref().unwrap().angles(), angles);
@@ -12908,20 +12908,20 @@ mod tests {
         assert!(shirt.follows_parent_pose && shirt.rig.is_none());
         assert_eq!(shirt.parent, Some(reopened.scene.active().id));
         let reset = vec![Vec3::ZERO; angles.len()];
-        reopened.pose_character(reset.clone());
+        reopened.pose_rig(reset.clone());
         assert!(reopened.job.is_none());
         assert!(reopened.status.contains("T-shirt needs its original rig"));
         assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles);
         assert!(reopened.scene.set_parent(shirt_id, None));
-        reopened.pose_character(reset);
+        reopened.pose_rig(reset);
         wait_job(&mut reopened);
-        assert_eq!(reopened.status, "Character pose applied");
+        assert_eq!(reopened.status, "Rig pose applied");
 
         let body = reopened.scene.active_mut();
         body.mesh = primitives::icosphere(2, 1.0);
-        reopened.pose_character(vec![Vec3::ZERO; angles.len()]);
+        reopened.pose_rig(vec![Vec3::ZERO; angles.len()]);
         assert!(reopened.job.is_none());
-        assert!(reopened.status.contains("original body topology"));
+        assert!(reopened.status.contains("original topology"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

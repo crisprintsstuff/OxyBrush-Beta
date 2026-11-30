@@ -10161,11 +10161,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("oxy-ui-character-pages-{}", std::process::id()));
         let archive = include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon");
         oxy_plugin::addon::install(archive, &root).unwrap();
+        let key = "figure-workshop";
+        std::fs::rename(root.join("oxycharacter"), root.join(key)).unwrap();
         let mut ed = Editor::for_tests();
         ed.show_welcome = false;
         ed.load_wasm_plugins_from(&root);
         assert!(ed.wasm_plugin_errors.is_empty(), "{:?}", ed.wasm_plugin_errors);
-        let slot = ed.wasm_plugins.iter().position(|plugin| plugin.key == "oxycharacter").unwrap();
+        let slot = ed.wasm_plugins.iter().position(|plugin| plugin.key == key).unwrap();
         ed.open_addon_workspace(slot);
         let ctx = egui::Context::default();
         let text = |ed: &mut Editor, label| {
@@ -10208,14 +10210,14 @@ mod tests {
         let sculpt = widgets_labelled(&mut ed, &ctx, "Sculpt")[0];
         click_at(&mut ed, &ctx, sculpt.center());
         assert!(ed.pending_draft_navigation.is_some());
-        assert_eq!(ed.workspace.addon(), Some("oxycharacter"));
+        assert_eq!(ed.workspace.addon(), Some(key));
         let stay = widgets_labelled(&mut ed, &ctx, "Stay")[0];
         click_at(&mut ed, &ctx, stay.center());
         assert!(ed.pending_draft_navigation.is_none());
-        assert_eq!(ed.workspace.addon(), Some("oxycharacter"));
+        assert_eq!(ed.workspace.addon(), Some(key));
         let shirt = widgets_labelled(&mut ed, &ctx, "T-shirt")[0];
         click_at(&mut ed, &ctx, shirt.center());
-        assert_eq!(ed.plugin_params["oxycharacter/tee"], vec![1.0], "the page still takes input during the job");
+        assert_eq!(ed.plugin_params["figure-workshop/tee"], vec![1.0], "the page still takes input during the job");
         assert_eq!(ed.scene.pieces.len(), pieces);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -10239,6 +10241,13 @@ mod tests {
         assert_eq!(ed.workspace.selected, crate::workspace::Workspace::Sculpt);
         assert!(ed.plugin_draft().is_empty());
         assert_eq!(ed.scene.pieces.len(), pieces + 2);
+        let plugin = ed.wasm_plugins[slot].plugin.as_ref().unwrap();
+        assert_eq!(plugin.params[pose], 0.0, "a declared draft control resets on Apply");
+        assert_eq!(plugin.params[tee], 1.0, "other controls retain their values");
+        assert!(!ed.plugin_params.contains_key("figure-workshop/pose"));
+        ed.open_addon_workspace(slot);
+        assert_eq!(ed.workspace.addon(), Some(key));
+        assert!(!widgets_labelled(&mut ed, &ctx, "Applied rig").is_empty(), "the declared panel works under any key");
         let _ = std::fs::remove_dir_all(&root);
     }
 
