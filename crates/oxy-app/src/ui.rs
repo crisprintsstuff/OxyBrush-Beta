@@ -5509,16 +5509,16 @@ pub fn context_hint(ed: &Editor) -> String {
             pe.point_action.label().to_lowercase()
         );
     }
-    if ed.retopo.is_some() {
+    if let Some(retopo) = &ed.retopo {
+        use crate::retopo::DrawMode;
         let m = ed.active_modifiers();
         return match (m.ctrl, m.shift) {
             (true, true) => "Retopology: click a point or face to delete it",
             (true, false) => "Retopology: click an edge to insert an edge loop",
             (false, true) => "Retopology: click to make the quad shown · drag to relax",
             _ if ed.tab_held => "Retopology: drag a border edge to pull out a quad",
-            _ if ed.retopo.as_ref().is_some_and(|r| r.contour_mode) => {
-                "Retopology: drag across a limb to cut a contour"
-            }
+            _ if retopo.mode == DrawMode::Contour => "Retopology: drag across a limb to cut a contour",
+            _ if retopo.mode == DrawMode::Strip => "Retopology: drag on the surface to preview a row of quads",
             _ => "Retopology: click to place a point · drag to move · drag empty space: orbit",
         }
         .into();
@@ -11191,7 +11191,14 @@ mod tests {
             .find(|rect| rect.center().x < 900.0)
             .expect("contour action in the tool strip");
         click_at(&mut ed, &ctx, contour.center());
-        assert!(ed.retopo.as_ref().unwrap().contour_mode);
+        assert!(ed.retopo.as_ref().unwrap().mode == crate::retopo::DrawMode::Contour);
+        let strip = widgets_labelled(&mut ed, &ctx, "Draw strip")
+            .into_iter()
+            .find(|rect| rect.center().x < 900.0)
+            .expect("strip mode in the tool strip");
+        click_at(&mut ed, &ctx, strip.center());
+        assert!(ed.retopo.as_ref().unwrap().mode == crate::retopo::DrawMode::Strip);
+        assert!(!widgets_labelled(&mut ed, &ctx, "Apply strip").is_empty());
         let done = widgets_labelled(&mut ed, &ctx, "Done")
             .into_iter()
             .find(|rect| rect.center().x < 900.0)

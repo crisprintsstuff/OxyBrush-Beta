@@ -1,7 +1,7 @@
 //! The Retopology window and the cage drawn over the viewport (RFC 0012).
 
 use crate::editor::{Drag, Editor};
-use crate::retopo::{Hit, RetopoDrag};
+use crate::retopo::{DrawMode, Hit, RetopoDrag};
 use egui::{Color32, RichText, Stroke};
 use glam::Vec2;
 use oxy_mesh::retopo::corners;
@@ -44,27 +44,76 @@ pub fn finish_on_escape(ctx: &egui::Context, ed: &mut Editor) {
         && !matches!(ed.drag, Drag::Retopo(_))
         && !ctx.egui_wants_keyboard_input()
         && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        && !ed.retopo_cancel_strip()
     {
         ed.finish_retopo();
     }
 }
 
-pub(crate) fn contour_controls(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
-    ui.toggle_value(&mut r.contour_mode, "Contour")
-        .on_hover_text("Drag across a limb, with the line's midpoint on the source. A second cut creates a quad strip between the rings.");
-    if r.contour_mode {
-        let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
-        let new_strip = ui.button("New strip").clicked();
-        if changed || new_strip {
-            r.contour_anchor = None;
-            r.contour_redo = None;
+pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
+    ed.retopo_prune_strip();
+    let busy = ed.job.is_some();
+    let Some(r) = ed.retopo.as_mut() else { return };
+    let previous = r.mode;
+    for (mode, label, help) in [
+        (DrawMode::Points, "Points", "Place and edit points on the source mesh"),
+        (DrawMode::Contour, "Contour", "Drag two cuts across a limb to bridge their rings with quads"),
+        (DrawMode::Strip, "Draw strip", "Drag along the source mesh and resize the preview before applying"),
+    ] {
+        ui.selectable_value(&mut r.mode, mode, label).on_hover_text(help);
+    }
+    if r.mode != previous {
+        r.strip = None;
+    }
+
+    match r.mode {
+        DrawMode::Points => {}
+        DrawMode::Contour => {
+            let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
+            if ui.button("New strip").clicked() || changed {
+                r.contour_anchor = None;
+                r.contour_redo = None;
+            }
+        }
+        DrawMode::Strip => {
+            let width = ui
+                .add_enabled(
+                    !busy,
+                    egui::DragValue::new(&mut r.strip_width)
+                        .range(4.0..=240.0)
+                        .speed(1.0)
+                        .prefix("Width ")
+                        .suffix(" pt")
+                        .update_while_editing(false),
+                )
+                .on_hover_text("Width across the stroke in the view where you drew it");
+            let segments = ui.add_enabled(
+                !busy,
+                egui::DragValue::new(&mut r.strip_segments)
+                    .range(1..=crate::retopo::strip::MAX_SEGMENTS)
+                    .prefix("Segments ")
+                    .update_while_editing(false),
+            );
+            let changed = [&width, &segments]
+                .iter()
+                .any(|response| (response.changed() && !response.dragged()) || response.drag_stopped());
+            let ready = r.strip.as_ref().is_some_and(|p| p.rows.is_some());
+            let apply = ui.add_enabled(!busy && ready && !changed, egui::Button::new("Apply strip")).clicked();
+            let cancel = ui.add_enabled(r.strip.is_some(), egui::Button::new("Cancel strip")).clicked();
+            if cancel {
+                ed.retopo_cancel_strip();
+            } else if changed {
+                ed.retopo_refresh_strip();
+            } else if apply {
+                ed.retopo_apply_strip();
+            }
         }
     }
 }
 
 pub(crate) fn mirror_control(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
     ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
-        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour follows the section you draw.",
+        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour and Draw strip follow the stroke you draw.",
     );
 }
 
@@ -111,8 +160,8 @@ pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
         ui.collapsing("Gestures", help);
     }
     ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| draw_controls(ui, ed));
     if let Some(r) = ed.retopo.as_mut() {
-        ui.horizontal(|ui| contour_controls(ui, r));
         egui::Grid::new("retopo_relax").num_columns(2).show(ui, |ui| {
             ui.label("Relax strength");
             ui.add(crate::widgets::Bar(egui::Slider::new(&mut r.relax_strength, 0.05..=1.0)));
@@ -200,6 +249,7 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     }
     ed.retopo_sync();
     ed.retopo_refresh_view();
+    ed.retopo_prune_strip();
     let (Some(r), Some(cage)) = (ed.retopo.as_ref(), ed.retopo_cage()) else { return };
     let painter = ui.painter_at(canvas);
     let ppp = ed.pixels_per_point.max(0.1);
@@ -249,11 +299,29 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         }
     }
 
+    let drawing_strip = matches!(&ed.drag, Drag::Retopo(drag) if matches!(**drag, RetopoDrag::Strip(_)));
+    if !drawing_strip && let Some(rows) = r.strip.as_ref().and_then(|preview| preview.rows.as_ref()) {
+        for pair in rows.windows(2) {
+            let [a, b] = pair[0].sides;
+            let [d, c] = pair[1].sides;
+            let pts: Option<Vec<_>> = [a, b, c, d].into_iter().map(|p| ed.retopo_project(p).map(to_ui)).collect();
+            if let Some(pts) = pts {
+                painter.add(egui::Shape::convex_polygon(pts, QUAD_PREVIEW, Stroke::new(1.5, accent)));
+            }
+        }
+    }
+
     let Some(pointer) = ed.pointer else { return };
     let m = ed.active_modifiers();
     // A drag in progress.
     if let Drag::Retopo(d) = &ed.drag {
         match d.as_ref() {
+            RetopoDrag::Strip(stroke) => {
+                painter.add(egui::Shape::line(
+                    stroke.points.iter().copied().map(to_ui).collect(),
+                    Stroke::new(2.0, accent),
+                ));
+            }
             RetopoDrag::Contour { start } => {
                 if let Some(end) = ed.pointer {
                     painter.line_segment([to_ui(*start), to_ui(end)], Stroke::new(2.0, accent));
@@ -292,6 +360,9 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
                 painter.circle_stroke(to_ui(pointer), r.relax_radius_pt, Stroke::new(1.0, accent.gamma_multiply(0.6)));
             }
         }
+        return;
+    }
+    if r.mode == DrawMode::Strip && !m.ctrl && !m.alt && !ed.tab_held {
         return;
     }
     let color = if m.ctrl && m.shift { DELETE } else { accent };

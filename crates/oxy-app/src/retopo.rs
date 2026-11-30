@@ -27,6 +27,7 @@ use oxy_mesh::retopo::{Cage, corners};
 use std::collections::BTreeMap;
 
 mod contour;
+pub(crate) mod strip;
 
 /// Screen distance (logical points) within which a press picks a point or edge.
 pub const PICK_PT: f32 = 9.0;
@@ -58,7 +59,10 @@ pub struct Retopo {
     pub mirror: bool,
     /// Subdivision levels for "Subdivide and project".
     pub project_levels: u32,
-    pub contour_mode: bool,
+    pub mode: DrawMode,
+    pub strip_width: f32,
+    pub strip_segments: usize,
+    pub strip: Option<strip::Preview>,
     pub contour_points: usize,
     pub contour_anchor: Option<contour::Anchor>,
     /// Where each cage vertex is on screen (window px), None when hidden
@@ -92,16 +96,41 @@ struct ViewKey {
     count: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DrawMode {
+    Points,
+    Contour,
+    Strip,
+}
+
 /// A drag in the retopology tool.
 pub enum RetopoDrag {
     /// Moving points; `origin` are their positions at the press.
-    Move { verts: Vec<u32>, start: Vec2, origin: Vec<Vec3>, before: Snapshot, moved: bool, partners: Vec<Option<u32>> },
+    Move {
+        verts: Vec<u32>,
+        start: Vec2,
+        origin: Vec<Vec3>,
+        before: Snapshot,
+        moved: bool,
+        partners: Vec<Option<u32>>,
+    },
     /// Shift held at the press: a click makes the previewed face, a drag relaxes.
-    Shift { start: Vec2, before: Snapshot, relaxing: bool },
+    Shift {
+        start: Vec2,
+        before: Snapshot,
+        relaxing: bool,
+    },
     /// Tab+drag on a border edge: the new quad follows the pointer.
-    Extend { a: u32, b: u32, start: Vec2 },
+    Extend {
+        a: u32,
+        b: u32,
+        start: Vec2,
+    },
     /// Draw the section plane from a line in the viewport.
-    Contour { start: Vec2 },
+    Contour {
+        start: Vec2,
+    },
+    Strip(strip::Stroke),
 }
 
 /// The cage (and the piece's mesh) before a drag, for its undo step.
@@ -297,7 +326,10 @@ impl Editor {
             relax_radius_pt: 40.0,
             mirror: self.symmetry.x,
             project_levels: 3,
-            contour_mode: false,
+            mode: DrawMode::Points,
+            strip_width: 32.0,
+            strip_segments: 12,
+            strip: None,
             contour_points: 12,
             contour_anchor: None,
             screen: Vec::new(),
@@ -406,6 +438,7 @@ impl Editor {
     fn bump_generation(&mut self) {
         if let Some(r) = self.retopo.as_mut() {
             r.generation += 1;
+            r.strip = None;
             r.contour_redo = None;
         }
     }
@@ -913,11 +946,16 @@ impl Editor {
             }
             return true;
         }
-        if self.retopo.as_ref().is_some_and(|r| r.contour_mode) && !m.shift && !m.alt && !self.tab_held {
-            if self.job.is_none() {
-                self.drag = Drag::Retopo(Box::new(RetopoDrag::Contour { start: p }));
-            } else {
+        let mode = self.retopo.as_ref().unwrap().mode;
+        if mode != DrawMode::Points && !m.shift && !m.alt && !self.tab_held {
+            if self.job.is_some() {
                 self.status = "Wait for the running operation to finish".into();
+            } else if mode == DrawMode::Contour {
+                self.drag = Drag::Retopo(Box::new(RetopoDrag::Contour { start: p }));
+            } else if let Some(stroke) = strip::Stroke::start(self, p) {
+                self.drag = Drag::Retopo(Box::new(RetopoDrag::Strip(stroke)));
+            } else {
+                self.drag = Drag::Orbit;
             }
             return true;
         }
@@ -1049,6 +1087,10 @@ impl Editor {
                 }
                 *relaxing = true;
                 self.retopo_relax_at(pos);
+                true
+            }
+            RetopoDrag::Strip(stroke) => {
+                stroke.push(pos);
                 true
             }
             RetopoDrag::Extend { .. } | RetopoDrag::Contour { .. } => true,
@@ -1241,7 +1283,7 @@ impl Editor {
         let Drag::Retopo(d) = std::mem::replace(&mut self.drag, Drag::None) else { return };
         let before = match *d {
             RetopoDrag::Move { before, .. } | RetopoDrag::Shift { before, .. } => before,
-            RetopoDrag::Extend { .. } | RetopoDrag::Contour { .. } => {
+            RetopoDrag::Extend { .. } | RetopoDrag::Contour { .. } | RetopoDrag::Strip(_) => {
                 self.status = "Cancelled".into();
                 return;
             }
@@ -1317,6 +1359,13 @@ impl Editor {
                 } else if let Some(p) = pos {
                     self.retopo_make_face(p);
                 }
+            }
+            RetopoDrag::Strip(mut stroke) => {
+                if let Some(end) = pos {
+                    stroke.push(end);
+                    self.retopo_finish_strip_stroke(stroke);
+                }
+                return true;
             }
             RetopoDrag::Contour { start } => {
                 if let Some(end) = pos {
@@ -1474,7 +1523,7 @@ mod tests {
     #[test]
     fn contour_drags_form_a_quad_strip_and_undo_one_cut() {
         let mut e = editor();
-        e.retopo.as_mut().unwrap().contour_mode = true;
+        e.retopo.as_mut().unwrap().mode = DrawMode::Contour;
         let cut = |e: &mut Editor, y| drag(e, Vec2::new(320.0, y), Vec2::new(480.0, y));
         cut(&mut e, 270.0);
         assert_eq!(e.scene.pieces.len(), 1);

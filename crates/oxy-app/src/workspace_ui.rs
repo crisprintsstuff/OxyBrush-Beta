@@ -604,9 +604,11 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             return;
         }
         Workspace::Retopology => {
-            if let Some(retopo) = ed.retopo.as_mut() {
-                crate::retopo_ui::contour_controls(ui, retopo);
-                crate::retopo_ui::mirror_control(ui, retopo);
+            if ed.retopo.is_some() {
+                crate::retopo_ui::draw_controls(ui, ed);
+                if let Some(retopo) = ed.retopo.as_mut() {
+                    crate::retopo_ui::mirror_control(ui, retopo);
+                }
                 if ui.button("Done").clicked() {
                     ed.finish_retopo();
                 }

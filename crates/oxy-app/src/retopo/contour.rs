@@ -1,4 +1,4 @@
-use super::{CLICK_PT, Editor, Vec2, Vec3};
+use super::{CLICK_PT, DrawMode, Editor, Vec2, Vec3};
 use crate::editor::JobResult;
 use oxy_mesh::retopo::Cage;
 
@@ -53,7 +53,7 @@ impl Editor {
         ring: Option<Vec<Vec3>>,
     ) -> String {
         let Some(retopo) = self.retopo.as_ref() else { return "Retopology was closed".into() };
-        if !retopo.contour_mode
+        if retopo.mode != DrawMode::Contour
             || retopo.surface != surface
             || retopo.generation != generation
             || revision != self.history.revision()

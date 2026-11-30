@@ -114,10 +114,10 @@ touching the lower levels (`Multires::set_active_positions`,
 `prepare_attributes`), so level 1 stays exactly the drawn quads. One undo
 step (a topology change); the quads can be edited again after undoing.
 
-## Not in this version
+## Follow-ups
 
-- Dragging out a strip of several quads at once, sliding an edge loop, edge
-  extrude by the loop, or a "quad patch" fill of a hole.
+- Beta can preview and apply a row of quads along a drawn stroke. [RFC 0055](0055-retopology-contours.md#surface-drawn-strips-beta)
+- Sliding an edge loop, extruding by the loop, and filling a hole with a quad patch remain open.
 - Snapping loose points onto edges while dragging, and auto-welding nearby
   points.
 - Automatic retopology (still on the roadmap as its own item).

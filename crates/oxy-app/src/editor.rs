@@ -1255,6 +1255,8 @@ pub enum JobResult {
         revision: u64,
         ring: Option<Vec<Vec3>>,
     },
+    /// A projected strip draft, ready for review.
+    RetopoStrip(crate::retopo::strip::Built),
     /// A Scene Project stamp evaluated on a copy of the original mesh.
     SceneStamp {
         source: Box<SceneStamp>,
@@ -9957,6 +9959,12 @@ impl Editor {
                 self.active_document = previous;
                 status
             }
+            Ok(JobResult::RetopoStrip(built)) => {
+                let previous = std::mem::replace(&mut self.active_document, doc_idx);
+                let status = self.retopo_install_strip(built);
+                self.active_document = previous;
+                status
+            }
             Ok(JobResult::SceneStamp { source, result }) => self.install_scene_stamp(doc_idx, *source, *result),
             Ok(JobResult::Relevel { mesh, multires }) => {
                 let doc = &mut self.documents[doc_idx];
@@ -12076,6 +12084,75 @@ mod tests {
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e
+    }
+
+    #[test]
+    fn retopo_strip_preview_resizes_and_commits_as_one_edit() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        e.start_retopo();
+        e.retopo.as_mut().unwrap().mode = DrawMode::Strip;
+
+        let start = Vec2::new(325.0, 300.0);
+        e.pointer = Some(start);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(Vec2::new(395.0, 285.0));
+        e.pointer_moved(Vec2::new(475.0, 300.0));
+        e.pointer_released();
+
+        let r = e.retopo.as_ref().unwrap();
+        let preview = r.strip.as_ref().and_then(|p| p.rows.as_ref()).unwrap_or_else(|| panic!("{}", e.status));
+        assert_eq!(preview.len(), 13);
+        let width = preview[0].sides[0].distance(preview[0].sides[1]);
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert!(!e.can_undo());
+
+        let r = e.retopo.as_mut().unwrap();
+        r.strip_segments = 6;
+        r.strip_width = 16.0;
+        e.retopo_refresh_strip();
+        let r = e.retopo.as_ref().unwrap();
+        let preview = r.strip.as_ref().and_then(|p| p.rows.as_ref()).unwrap_or_else(|| panic!("{}", e.status));
+        assert_eq!(preview.len(), 7);
+        assert!(preview[0].sides[0].distance(preview[0].sides[1]) < width);
+
+        e.retopo_apply_strip();
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 6, "{}", e.status);
+        assert!(e.retopo.as_ref().unwrap().strip.is_none());
+        assert_eq!(e.scene.pieces.len(), 2);
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert!(!e.can_undo());
+        e.redo();
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 6);
+    }
+
+    #[test]
+    fn retopo_strip_can_cancel_and_rejects_a_stale_surface() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        e.start_retopo();
+        e.retopo.as_mut().unwrap().mode = DrawMode::Strip;
+        let draw = |ed: &mut Editor| {
+            ed.pointer = Some(Vec2::new(325.0, 300.0));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(475.0, 300.0));
+            ed.pointer_released();
+        };
+        draw(&mut e);
+        assert!(e.retopo_cancel_strip());
+        e.retopo_apply_strip();
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert!(!e.can_undo());
+
+        draw(&mut e);
+        assert!(e.retopo.as_ref().unwrap().strip.as_ref().unwrap().rows.is_some());
+        let mesh = &mut e.scene.active_mut().mesh;
+        mesh.set_hidden(vec![true; mesh.triangle_count()]);
+        e.retopo_apply_strip();
+        assert!(e.retopo.as_ref().unwrap().strip.is_none());
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert!(!e.can_undo());
     }
 
     #[test]
