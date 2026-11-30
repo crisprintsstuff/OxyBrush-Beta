@@ -132,22 +132,50 @@ pub struct App {
 enum DialogReply {
     Open(Option<PathBuf>),
     Import(Option<Vec<PathBuf>>),
-    Save { path: Option<PathBuf>, and_continue: bool },
+    Save {
+        path: Option<PathBuf>,
+        and_continue: bool,
+    },
     SaveAs(Option<PathBuf>),
     LoadMatcap(Option<PathBuf>),
-    LoadSplatReference { doc_id: u64, imported: Option<Result<oxy_doc::splats::SplatReference, String>> },
+    LoadSplatReference {
+        doc_id: u64,
+        imported: Option<Result<oxy_doc::splats::SplatReference, String>>,
+    },
     ExportSplatReference(Option<Result<PathBuf, String>>),
-    LoadReference { doc_id: u64, imported: Option<Result<oxy_doc::ReferenceImage, String>> },
-    LoadAlpha { doc_id: u64, imported: Option<Result<crate::alpha_library::Imported, String>> },
+    LoadReference {
+        doc_id: u64,
+        imported: Option<Result<oxy_doc::ReferenceImage, String>>,
+    },
+    LoadAlpha {
+        doc_id: u64,
+        imported: Option<Result<crate::alpha_library::Imported, String>>,
+    },
     ExportAlpha(Option<PathBuf>),
     ImportBrush(Option<PathBuf>),
-    ExportBrush { preset: oxy_sculpt::BrushPreset, path: Option<PathBuf> },
+    ExportBrush {
+        preset: oxy_sculpt::BrushPreset,
+        path: Option<PathBuf>,
+    },
     ImportKeymap(Option<PathBuf>),
     ExportKeymap(Option<PathBuf>),
     Export(Option<PathBuf>),
-    ExportMorph { doc_id: u64, path: Option<PathBuf> },
-    ExportScreenshot { options: crate::snapshot::Options, path: Option<PathBuf> },
-    SavedShot { label: &'static str, result: Option<Result<PathBuf, String>> },
+    ExportMorph {
+        doc_id: u64,
+        path: Option<PathBuf>,
+    },
+    ExportScreenshot {
+        options: crate::snapshot::Options,
+        path: Option<PathBuf>,
+    },
+    SavedShot {
+        label: &'static str,
+        result: Option<Result<PathBuf, String>>,
+    },
+    LoadRenderTexture {
+        request: crate::shot_preview::TextureRequest,
+        texture: Option<Result<oxy_mesh::render_material::RenderTexture, String>>,
+    },
     RunScript(Option<PathBuf>),
     InstallAddon(Option<PathBuf>),
 }
@@ -646,6 +674,7 @@ impl App {
             None,
             Some(device.limits().max_texture_dimension_2d as usize),
         );
+        self.editor.shot_preview.gpu = Some(oxy_render::path_trace::GpuPreview::new(&device, &queue));
         self.gfx =
             Some(Gfx { window, surface, device, queue, config, view_format, viewport, egui_renderer, egui_state });
         Ok(())
@@ -1713,6 +1742,21 @@ impl App {
                 }
                 self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportScreenshot { options, path });
             }
+            UiAction::LoadRenderTexture(request) => {
+                if self.dialog_active {
+                    return;
+                }
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title(request.label())
+                    .add_filter("Texture", &["png", "jpg", "jpeg"]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadRenderTexture {
+                    request,
+                    texture: path.map(|path| request.load(&path)),
+                });
+            }
             UiAction::SaveShot(output) => {
                 use crate::shot_preview::RenderOutput;
                 if self.dialog_active {
@@ -1726,23 +1770,17 @@ impl App {
                     RenderOutput::Image => ("rendered image", "render"),
                 };
                 let name = ed.path.as_ref().and_then(|p| p.file_stem()).unwrap_or_else(|| "sculpt".as_ref());
+                let extension = image.extension();
                 let mut dialog = rfd::AsyncFileDialog::new()
                     .set_title(format!("Save {label}"))
-                    .add_filter("PNG", &["png"])
-                    .set_file_name(format!("{}-{suffix}.png", name.to_string_lossy()));
+                    .add_filter(image.label(), &[extension])
+                    .set_file_name(format!("{}-{suffix}.{extension}", name.to_string_lossy()));
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
                 self.spawn_dialog(dialog.save_file(), move |path| DialogReply::SavedShot {
                     label,
-                    result: path.map(|path| {
-                        use crate::snapshot::Format;
-                        let path = Format::Png.export_path(path)?;
-                        let [width, height] = image.size;
-                        let bytes = crate::snapshot::encode_image(width, height, &image.rgb, Format::Png)?;
-                        oxy_io::write_atomic(&path, &bytes).map_err(|error| error.to_string())?;
-                        Ok(path)
-                    }),
+                    result: path.map(|path| image.save(path)),
                 });
             }
             UiAction::RunScript => {
@@ -1817,6 +1855,10 @@ impl App {
                     }
                 }
                 DialogReply::ExportAlpha(Some(p)) => self.editor.export_alpha(&p),
+                DialogReply::LoadRenderTexture { request, texture: Some(result) } => match result {
+                    Ok(texture) => request.apply(&mut self.editor, Some(texture)),
+                    Err(error) => self.editor.status = format!("Could not load the render texture: {error}"),
+                },
                 DialogReply::LoadSplatReference { doc_id, imported: Some(result) } => match result {
                     Ok(splat) => crate::splat_ui::insert(&mut self.editor, doc_id, splat),
                     Err(err) => self.editor.status = err,

@@ -29,6 +29,7 @@ pub enum UiAction {
     ExportMorph,
     ExportScreenshot(crate::snapshot::Options),
     SaveShot(crate::shot_preview::RenderOutput),
+    LoadRenderTexture(crate::shot_preview::TextureRequest),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
     SaveThenContinue,
     /// Load a grayscale image as a brush alpha.
@@ -657,7 +658,7 @@ fn busy_job(ed: &mut Editor) -> bool {
 
 /// Draw all panels. Returns a UI action and the remaining canvas rect (points).
 pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
-    if !ui.input(|input| input.pointer.primary_down()) {
+    if !ed.shot_navigation_active() && !ui.input(|input| input.pointer.primary_down()) {
         ed.finish_shot_edit();
     }
     let mut action = None;
@@ -1159,6 +1160,11 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         && action.is_none()
     {
         action = Some(UiAction::SaveShot(output));
+    }
+    if let Some(request) = ed.shot_preview.texture_requested.take()
+        && action.is_none()
+    {
+        action = Some(UiAction::LoadRenderTexture(request));
     }
     (action, canvas)
 }
@@ -4341,6 +4347,7 @@ enum MaterialsTab {
     Matcaps,
     Glass,
     Fur,
+    Render,
 }
 
 fn take_materials_reveal(ui: &Ui) -> Option<Option<MaterialsTab>> {
@@ -4357,7 +4364,7 @@ fn materials_panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         ui,
         MATERIALS_ID,
         "Materials",
-        "Matcaps, viewport glass and fur coats.",
+        "Matcaps, viewport glass, fur coats and render materials.",
         has_fur,
         reveal.map(|_| true),
         |ui| materials_contents(ui, ed, busy, reveal.flatten()),
@@ -4381,10 +4388,11 @@ fn materials_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, tab: Option<Mate
         MaterialsTab::Matcaps
     };
     let mut tab = tab.or_else(|| ui.data(|data| data.get_temp::<MaterialsTab>(id))).unwrap_or(default_tab);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut tab, MaterialsTab::Matcaps, "Matcaps");
         ui.selectable_value(&mut tab, MaterialsTab::Glass, "Glass");
         ui.selectable_value(&mut tab, MaterialsTab::Fur, "Fur");
+        ui.selectable_value(&mut tab, MaterialsTab::Render, "Render");
     });
     ui.data_mut(|data| data.insert_temp(id, tab));
     match tab {
@@ -4393,6 +4401,7 @@ fn materials_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, tab: Option<Mate
             lit_material_controls(ui, ed);
             matcap_swatches(ui, ed, true);
         }
+        MaterialsTab::Render => crate::shot_preview::material_controls(ui, ed),
         MaterialsTab::Glass | MaterialsTab::Fur => {
             let Some(piece) = ed.scene.try_active() else {
                 ui.label("Select a piece.");

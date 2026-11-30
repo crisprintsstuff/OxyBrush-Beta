@@ -37,20 +37,23 @@ impl Format {
     }
 
     pub fn export_path(self, path: PathBuf) -> Result<PathBuf, String> {
-        let extensions = self.extensions();
-        if let Some(ext) = path.extension() {
-            if ext.to_str().is_some_and(|ext| extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))) {
-                return Ok(path);
-            }
-            return Err(format!("Use a .{} file name for {} screenshots.", extensions[0], self.label()));
-        }
-        let path = path.with_extension(extensions[0]);
-        // The save dialog can only confirm an overwrite at the path it returns.
-        if path.try_exists().map_err(|e| e.to_string())? {
-            return Err(format!("{} already exists. Select it by its full name to replace it.", path.display()));
-        }
-        Ok(path)
+        export_path(path, self.extensions(), self.label())
     }
+}
+
+pub(crate) fn export_path(path: PathBuf, extensions: &[&str], label: &str) -> Result<PathBuf, String> {
+    if let Some(ext) = path.extension() {
+        if ext.to_str().is_some_and(|ext| extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))) {
+            return Ok(path);
+        }
+        return Err(format!("Use a .{} file name for {label} export.", extensions[0]));
+    }
+    let path = path.with_extension(extensions[0]);
+    // The save dialog can only confirm an overwrite at the path it returns.
+    if path.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("{} already exists. Select it by its full name to replace it.", path.display()));
+    }
+    Ok(path)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

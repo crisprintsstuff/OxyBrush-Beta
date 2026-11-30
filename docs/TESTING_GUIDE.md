@@ -62,9 +62,10 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 ## Presentation render smoke test
 
-1. In **Presentation**, add a camera and set **Output** to 640 × 960. Render and save the quick preview, then choose 8 **Samples per pixel** and **Render image**. Save the completed image as PNG and check that it is exactly 640 × 960 and matches the camera preview framing.
-2. While rendering, change the camera exposure and switch projects. Return to the original project and check that the render still uses the saved-at-launch exposure. Start another render, cancel it, and check that the save button appears only after a render completes.
-3. Start a render and close the project. Open another project and check that it offers a fresh render.
+1. Set a portrait output in **Presentation**. Enable **Move camera** and orbit or pan, then Undo. Return to the sculpt view and check that its framing stayed in place.
+2. Under **Materials > Render**, give three pieces rough clay, polished metal, and vertex-painted surfaces. Render them with **Studio** lights and then with a viewport area light. Check that the light size changes shadow softness. Compare CPU and GPU previews of the opaque scene.
+3. On a textured UV mesh, assign a base color map and a metallic-roughness map. Save, reopen, and render. For glass, choose Clear Glass or Frosted Glass, enable **Use viewport glass**, and compare thin and thick parts with Absorption and Exit refraction enabled.
+4. Render and save both PNG and HDR. Change exposure or switch projects mid-render and confirm the completed image uses the shot captured at launch. Cancel a render and check that it produces no saveable image.
 
 ## Line Split smoke test
 

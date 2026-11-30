@@ -146,6 +146,8 @@ impl Editor {
             parent: src.parent,
             symmetry_center: src.symmetry_center,
             material: source.material.clone(),
+            render_material: source.render_material,
+            render_textures: source.render_textures.clone(),
             link: Some(PieceLink { source: source_id, transform }),
             ..Piece::new(name.clone(), mesh)
         };

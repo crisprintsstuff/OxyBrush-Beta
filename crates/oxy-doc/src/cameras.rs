@@ -23,6 +23,8 @@ pub struct Shot {
     pub depth_of_field: bool,
     pub f_number: f32,
     pub exposure: f32,
+    /// Use the viewport light rig when rendering this shot.
+    pub use_viewport_lights: bool,
     pub scene_unit_mm: f32,
 }
 
@@ -44,6 +46,7 @@ impl Default for Shot {
             depth_of_field: false,
             f_number: 5.6,
             exposure: 0.0,
+            use_viewport_lights: false,
             scene_unit_mm: 10.0,
         }
     }

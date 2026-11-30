@@ -1,6 +1,6 @@
 //! Presentation camera controls and the raster camera gate (RFC 0066).
 
-use crate::editor::Editor;
+use crate::editor::{Drag, Editor};
 use crate::settings::UiLayout;
 use crate::workspace::Workspace;
 use glam::Vec2;
@@ -56,6 +56,44 @@ impl Editor {
         self.pointer_up();
         self.shot_view = enabled && self.can_view_shot() && self.scene.cameras.active().is_some();
         self.shot_focus_pick = false;
+    }
+
+    pub(crate) fn shot_navigation_active(&self) -> bool {
+        self.viewing_shot().is_some() && matches!(self.drag, Drag::Orbit | Drag::Pan | Drag::Zoom)
+    }
+
+    pub(crate) fn move_shot_camera(&mut self, delta: Vec2) -> bool {
+        if !self.shot_unlocked || delta == Vec2::ZERO || !self.shot_navigation_active() {
+            return false;
+        }
+        if matches!(self.drag, Drag::Zoom) {
+            let sign = if self.keymap.zoom_drag_down_in { 1.0 } else { -1.0 };
+            self.zoom_shot(sign * delta.y / self.pixels_per_point.max(0.1) * 0.05, true);
+            return true;
+        }
+        let Some(mut shot) = self.viewing_shot().cloned() else { return false };
+        let mut camera = raster_camera(&shot);
+        if matches!(self.drag, Drag::Orbit) {
+            camera.orbit(delta);
+            shot.yaw = camera.yaw;
+            shot.pitch = camera.pitch;
+        } else {
+            camera.pan(delta, shot.gate(self.canvas_full)[3].max(1.0));
+            shot.target = camera.target;
+        }
+        self.change_shot(shot, true);
+        true
+    }
+
+    pub(crate) fn zoom_shot(&mut self, steps: f32, dragging: bool) {
+        let Some(mut shot) = self.viewing_shot().cloned() else { return };
+        let mut camera = raster_camera(&shot);
+        camera.zoom(steps);
+        if shot.orthographic {
+            shot.ortho_height = (shot.ortho_height * camera.distance / shot.distance).clamp(0.001, 1_000_000.0);
+        }
+        shot.distance = camera.distance;
+        self.change_shot(shot, dragging);
     }
 
     pub(crate) fn shot_render(&self, canvas: [f32; 4]) -> Option<(Camera, [f32; 4])> {
@@ -211,6 +249,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     ui.horizontal_wrapped(|ui| {
         view_button(ui, ed);
+        if ed.viewing_shot().is_some() {
+            ui.checkbox(&mut ed.shot_unlocked, "Move camera")
+                .on_hover_text("Orbit, pan or zoom the saved shot with viewport gestures");
+        }
         if ui.button("Duplicate").clicked() {
             ed.create_shot(true);
         }
@@ -282,8 +324,17 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         number(ui, "Aperture f-number", &mut shot.f_number, 0.5..=64.0, 0.07);
     }
     number(ui, "Exposure (stops)", &mut shot.exposure, -12.0..=12.0, 0.04);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Render lights");
+        ui.selectable_value(&mut shot.use_viewport_lights, false, "Studio");
+        ui.selectable_value(&mut shot.use_viewport_lights, true, "Viewport");
+        if shot.use_viewport_lights && ui.button("Lights…").clicked() {
+            ed.show_lights = true;
+        }
+    });
     let dragging = ui.ctx().dragged_id().is_some();
     ed.change_shot(shot, dragging);
+    egui::CollapsingHeader::new("Render material").show(ui, |ui| crate::shot_preview::material_controls(ui, ed));
     crate::shot_preview::controls(ui, ed);
     crate::shot_preview::final_controls(ui, ed);
 }

@@ -61,6 +61,7 @@ pub struct Document {
     // Camera & View
     pub camera: Camera,
     pub(crate) shot_view: bool,
+    pub(crate) shot_unlocked: bool,
     pub(crate) shot_focus_pick: bool,
     pub(crate) shot_focus_marker: Option<(u32, glam::Vec3)>,
     pub(crate) shot_edit_before: Option<oxy_doc::cameras::ShotCameras>,
@@ -238,6 +239,7 @@ impl Document {
             proxies: Default::default(),
             camera,
             shot_view: false,
+            shot_unlocked: false,
             shot_focus_pick: false,
             shot_focus_marker: None,
             shot_edit_before: None,
