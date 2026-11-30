@@ -1696,6 +1696,7 @@ pub struct Editor {
     /// Why plugin folders didn't load.
     pub wasm_plugin_errors: Vec<String>,
     pub wasm_loaded: bool,
+    pub(crate) pending_draft_navigation: Option<crate::wasm_plugins::DraftNavigation>,
     /// Files opened, imported or saved this session. Export will not overwrite them.
     pub(crate) agent_sources: Vec<PathBuf>,
     /// Machine details for bug reports (filled in by the app layer).
@@ -2004,6 +2005,7 @@ impl Default for Editor {
             wasm_plugins: Vec::new(),
             wasm_plugin_errors: Vec::new(),
             wasm_loaded: false,
+            pending_draft_navigation: None,
             agent_sources: Vec::new(),
             quit_now: false,
             system_info: Default::default(),
@@ -6286,7 +6288,7 @@ impl Editor {
     pub fn next_tab(&mut self) {
         if self.documents.len() > 1 {
             let next = (self.active_document + 1) % self.documents.len();
-            self.switch_tab(next);
+            self.jump_to_tab(next);
         }
     }
 
@@ -6294,14 +6296,14 @@ impl Editor {
     pub fn prev_tab(&mut self) {
         if self.documents.len() > 1 {
             let prev = (self.active_document + self.documents.len() - 1) % self.documents.len();
-            self.switch_tab(prev);
+            self.jump_to_tab(prev);
         }
     }
 
     /// Jump directly to tab index (0-indexed).
     pub fn jump_to_tab(&mut self, index: usize) {
-        if index < self.documents.len() {
-            self.switch_tab(index);
+        if let Some(document) = self.documents.get(index) {
+            self.navigate_from_draft(crate::wasm_plugins::DraftNavigation::Project(document.id));
         }
     }
 
@@ -11395,7 +11397,7 @@ impl Editor {
                 E::None
             }
             C::NewTab => {
-                self.add_tab("sphere");
+                self.request_new_tab();
                 E::None
             }
             C::CloseTab => {
@@ -12722,8 +12724,14 @@ mod tests {
         let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
         let height = plugin.manifest.params.iter().position(|param| param.id == "height").unwrap();
         plugin.params[height] = 1.8;
-        e.accept_plugin_preview(slot);
+        use crate::wasm_plugins::{DraftChoice, DraftNavigation};
+        e.navigate_from_draft(DraftNavigation::Workspace(crate::workspace::Workspace::Paint));
+        e.resolve_draft_navigation(DraftChoice::Apply);
         assert_eq!(e.scene.pieces.len(), 1, "Apply cannot use stale settings");
+        assert!(e.pending_draft_navigation.is_some());
+        assert_eq!(e.workspace.addon(), Some("oxycharacter"));
+        e.resolve_draft_navigation(DraftChoice::Stay);
+        assert!(e.pending_draft_navigation.is_none());
         e.update_plugin_previews();
         assert_eq!(e.plugin_draft().last().unwrap().mesh.positions, original, "keep showing the current body");
         wait_job(&mut e);
@@ -12765,11 +12773,15 @@ mod tests {
         let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
         let bottom = mesh.positions.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
         assert!((top - bottom - 1.8).abs() < 1e-5, "the new neutral body retains the selected height");
-        e.cancel_plugin_preview(slot);
+        let empty_tab = e.active_document;
+        e.jump_to_tab(0);
+        assert_eq!(e.active_document, empty_tab, "switching projects asks before leaving the draft");
+        e.resolve_draft_navigation(DraftChoice::Discard);
+        assert_eq!(e.active_document, 0);
+        assert!(e.wasm_plugins[slot].preview.is_none());
         assert!(e.plugin_draft().is_empty());
-        assert!(e.scene.pieces.is_empty());
-        assert_eq!(e.history.undo_labels().count(), 0);
-        e.switch_tab(0);
+        assert!(e.documents[empty_tab].scene.pieces.is_empty());
+        assert_eq!(e.documents[empty_tab].history.undo_labels().count(), 0);
         assert!(e.remove_plugin_in(&plugins.join("oxycharacter"), &plugins), "{}", e.status);
         assert_eq!(e.workspace.addon(), None);
         assert_eq!(e.workspace.selected, crate::workspace::Workspace::Paint);

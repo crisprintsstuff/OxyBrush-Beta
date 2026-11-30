@@ -180,7 +180,8 @@ fn workflow_tabs(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn workflow_choices(ui: &mut Ui, ed: &mut Editor, menu: bool) {
-    let mut clicked = false;
+    use crate::wasm_plugins::DraftNavigation;
+    let mut destination = None;
     for workspace in Workspace::ALL {
         let active = ed.workspace.addon().is_none() && ed.workspace.selected == workspace;
         let tab = if menu {
@@ -189,9 +190,7 @@ fn workflow_choices(ui: &mut Ui, ed: &mut Editor, menu: bool) {
             workflow_tab(ui, workspace.label(), workflow_icon(workspace), active)
         };
         if tab.clicked() {
-            ed.workspace.selected = workspace;
-            ed.workspace.select_addon(None);
-            clicked = true;
+            destination = Some(DraftNavigation::Workspace(workspace));
         }
     }
     for plugin in &ed.wasm_plugins {
@@ -203,13 +202,11 @@ fn workflow_choices(ui: &mut Ui, ed: &mut Editor, menu: bool) {
             })
             .inner;
         if tab.on_hover_text(&plugin.name).clicked() {
-            ed.workspace.select_addon(Some(&plugin.key));
-            ed.show_panels = true;
-            ed.show_inspector = true;
-            clicked = true;
+            destination = Some(DraftNavigation::Addon { key: plugin.key.clone(), reveal: false });
         }
     }
-    if clicked {
+    if let Some(destination) = destination {
+        ed.navigate_from_draft(destination);
         DragAndDrop::clear_payload(ui.ctx());
         if menu {
             ui.close();
