@@ -9,6 +9,7 @@
 //! - `META`: UTF-8 `key=value` lines (`app`, `active`).
 //! - `CAMR` (optional): saved presentation cameras. See `encode_cameras`.
 //! - `PLIT` (optional): IDs of saved cameras using viewport lights.
+//! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
 //! - `PMAT` (optional): render material of the most recent piece, separate
 //!   from its viewport material. See `encode_render_material`.
 //! - `PTEX` (optional): UV texture for the most recent piece.
@@ -422,6 +423,12 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
                 raw.extend(&*texture.rgb);
                 sections.push((*b"PTEX", raw));
             }
+        }
+        if let Some(rig) = p.rig.as_ref().filter(|_| p.multires.is_none()) {
+            let mut raw =
+                oxy_mesh::fur::topology_signature(p.mesh.positions.len(), &p.mesh.triangles).to_le_bytes().to_vec();
+            raw.extend(rig.encode());
+            sections.push((*b"RIGG", raw));
         }
         if let Some(coat) = &p.fur {
             sections.push((*b"FUR1", encode_fur(coat)));
@@ -1219,7 +1226,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let render_texture = &tag == b"PTEX";
         let splats = &tag == b"SPLT";
         let splat_binding = &tag == b"SPBD";
-        let optional = morph || cameras || splats || splat_binding || render_material || shot_lights || render_texture;
+        let rig = &tag == b"RIGG";
+        let optional =
+            morph || cameras || splats || splat_binding || render_material || shot_lights || render_texture || rig;
         if !optional && raw_len > MAX_SECTION_BYTES {
             return Err(Error::Corrupt("section too large".into()));
         }
@@ -1249,6 +1258,10 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         if render_material && (raw_len != RENDER_MATERIAL_BYTES as u64 || scene.pieces.is_empty()) {
             log::warn!("ignoring oversized or orphaned render material");
+            continue;
+        }
+        if rig && (raw_len > (8 + oxy_mesh::rig::MAX_BYTES) as u64 || scene.pieces.is_empty()) {
+            log::warn!("ignoring oversized or orphaned rig");
             continue;
         }
         if render_texture {
@@ -1571,6 +1584,17 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     }
                 } else {
                     log::warn!("ignoring unsupported or damaged render texture");
+                }
+            }
+            b"RIGG" => {
+                if let Some(piece) = scene.pieces.last_mut()
+                    && piece.rig.is_none()
+                    && piece.multires.is_none()
+                    && let Some((signature, payload)) = raw.split_first_chunk()
+                    && u64::from_le_bytes(*signature)
+                        == oxy_mesh::fur::topology_signature(piece.mesh.positions.len(), &piece.mesh.triangles)
+                {
+                    piece.rig = oxy_mesh::rig::Rig::decode(payload, piece.mesh.positions.len());
                 }
             }
             b"FUR1" => {
@@ -2855,6 +2879,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         material: None,
         render_material: Default::default(),
         render_textures: Default::default(),
+        rig: None,
         instancers: Vec::new(),
         fur: None,
         parent: None,
@@ -3404,6 +3429,7 @@ mod tests {
                     material: None,
                     render_material: Default::default(),
                     render_textures: Default::default(),
+                    rig: None,
                     instancers: Vec::new(),
                     fur: None,
                     parent: None,
@@ -3427,6 +3453,7 @@ mod tests {
                     material: None,
                     render_material: Default::default(),
                     render_textures: Default::default(),
+                    rig: None,
                     instancers: Vec::new(),
                     fur: None,
                     parent: None,
@@ -3639,6 +3666,7 @@ mod tests {
             material: None,
             render_material: Default::default(),
             render_textures: Default::default(),
+            rig: None,
             instancers: Vec::new(),
             fur: None,
             parent: None,
@@ -4472,6 +4500,7 @@ mod tests {
                 material: None,
                 render_material: Default::default(),
                 render_textures: Default::default(),
+                rig: None,
                 instancers: Vec::new(),
                 fur: None,
                 parent: None,

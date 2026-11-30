@@ -31,6 +31,16 @@ fn plugin(manifest: &str, wat: &str) -> Result<Plugin, String> {
 const BASIC: &str = r#"{"name":"T","api":1,"capabilities":[],"commands":[{"id":"go"}]}"#;
 
 #[test]
+fn rig_attachment_needs_api_six_and_piece_creation() {
+    let base = r#"{"name":"Rig","api":5,"capabilities":["add_pieces","add_rigs"]}"#;
+    assert!(Manifest::parse(base).unwrap_err().contains("needs API 6"));
+    let rig = r#"{"name":"Rig","api":6,"capabilities":["add_rigs"]}"#;
+    assert!(Manifest::parse(rig).unwrap_err().contains("add_pieces"));
+    let allowed = base.replace("\"api\":5", "\"api\":6");
+    assert!(Manifest::parse(&allowed).unwrap().capabilities.add_rigs);
+}
+
+#[test]
 fn manifest_parses_and_rejects_bad_ones() {
     let m = Manifest::parse(SQUASH_JSON).unwrap();
     assert_eq!(m.name, "Squash");
@@ -38,7 +48,7 @@ fn manifest_parses_and_rejects_bad_ones() {
     assert!(!m.capabilities.read_scene);
     assert_eq!(m.commands[0].label, "Squash");
     assert_eq!(m.params[0].default, 0.3);
-    assert!(Manifest::parse(r#"{"name":"X","api":6}"#).unwrap_err().contains("API 6"));
+    assert!(Manifest::parse(r#"{"name":"X","api":7}"#).unwrap_err().contains("API 7"));
     assert!(
         Manifest::parse(r#"{"name":"X","api":4,"capabilities":["edit_strokes"]}"#).unwrap().capabilities.edit_strokes
     );

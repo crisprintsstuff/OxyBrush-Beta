@@ -360,7 +360,7 @@ impl GizmoMirror {
     /// The axes that mirror for a gizmo at `pivot`: enabled, and with the
     /// pivot clearly on one side (a pivot on a plane moves both sides as one,
     /// which is already symmetric for a symmetric part).
-    fn active(&self, pivot: Vec3) -> [Option<f32>; 3] {
+    pub(crate) fn active(&self, pivot: Vec3) -> [Option<f32>; 3] {
         std::array::from_fn(|a| {
             let d = pivot[a] - self.center[a];
             (self.axes[a] && d.abs() > self.band.max(1e-6)).then_some(d.signum())

@@ -21,6 +21,7 @@ extern "C" {
     fn piece_count() -> i32;
     fn log(ptr: i32, len: i32);
     fn progress(fraction: f32) -> i32;
+    fn add_piece_rig(piece: i32, ptr: i32, len: i32) -> i32;
     fn add_piece(name_ptr: i32, name_len: i32, pos_ptr: i32, vcount: i32, tri_ptr: i32, tcount: i32) -> i32;
 }
 
@@ -102,7 +103,14 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
     }
 
     // Add the body last so the project selects it for sculpting.
-    emit("OxyCharacter Body", posed_body, indices, scale, offset);
+    let piece = emit("OxyCharacter Body", posed_body, indices, scale, offset);
+    let placement = Mat4::from_scale_rotation_translation(Vec3::splat(scale), Quat::IDENTITY, offset);
+    let payload = rig_payload(rig, &bind, &rotations, placement);
+    assert_eq!(
+        add_piece_rig(piece, payload.as_ptr() as i32, payload.len() as i32),
+        0,
+        "OxyBrush rejected the body rig"
+    );
     let message = "Created a sculptable character from OxyCharacter";
     log(message.as_ptr() as i32, message.len() as i32);
 }
@@ -148,7 +156,7 @@ fn maintain_clearance(points: &mut [Vec3], surface: &Bvh, indices: &[u32], norma
     }
 }
 
-fn emit(name: &str, points: Vec<Vec3>, indices: &[u32], scale: f32, offset: Vec3) {
+fn emit(name: &str, points: Vec<Vec3>, indices: &[u32], scale: f32, offset: Vec3) -> i32 {
     let positions: Vec<[f32; 3]> = points.into_iter().map(|p| (p * scale + offset).to_array()).collect();
     let added = add_piece(
         name.as_ptr() as i32,
@@ -160,4 +168,23 @@ fn emit(name: &str, points: Vec<Vec3>, indices: &[u32], scale: f32, offset: Vec3
     );
     // A guest trap causes the host to discard all pending pieces.
     assert!(added >= 0, "OxyBrush rejected a generated mesh");
+    added
+}
+
+fn rig_payload(rig: &Rig, bind: &[Mat4], rotations: &[Quat], placement: Mat4) -> Vec<u8> {
+    // Version 1 of OxyBrush's numeric add_piece_rig ABI. Emit the same
+    // normalized weights and bone convention used to draw the draft.
+    let mut out = vec![1];
+    out.extend(placement.to_cols_array().into_iter().flat_map(f32::to_le_bytes));
+    out.extend(u16::try_from(rig.bones.len()).unwrap().to_le_bytes());
+    for ((bone, frame), rotation) in rig.bones.iter().zip(bind).zip(rotations) {
+        out.push(u8::try_from(bone.name.len()).unwrap());
+        out.extend(bone.name.as_bytes());
+        out.extend(bone.parent.map_or(u16::MAX, |index| u16::try_from(index).unwrap()).to_le_bytes());
+        out.extend(frame.to_cols_array().into_iter().flat_map(f32::to_le_bytes));
+        out.extend(rotation.normalize().to_array().into_iter().flat_map(f32::to_le_bytes));
+        out.extend([0; 12]); // No editor-applied local offsets yet.
+    }
+    out.extend(body_skin::weights());
+    out
 }

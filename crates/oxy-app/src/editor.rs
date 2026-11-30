@@ -1163,6 +1163,11 @@ pub struct ImportRead {
 
 /// What a background job produces for its target piece.
 pub enum JobResult {
+    CharacterPose {
+        mesh: Mesh,
+        rig: oxy_mesh::rig::Rig,
+        source: [u64; 3],
+    },
     MorphBind(crate::oxymorph::BindResult),
     SplatBind(Box<crate::splat_ui::BindResult>),
     SplatBake(Box<crate::splat_ui::BakeResult>),
@@ -4857,7 +4862,18 @@ impl Editor {
                         mesh.update_after_move(&moved);
                     }
                     let before = self.history.revision();
-                    self.history.commit();
+                    let previous_rig = if g.weights.iter().all(|&weight| weight == 1.0)
+                        && g.mirror.active(g.pivot).iter().all(Option::is_none)
+                    {
+                        crate::character_pose::move_rig(self.scene.active_mut(), g.pivot, &g.current)
+                    } else {
+                        None
+                    };
+                    if let Some(rig) = previous_rig {
+                        self.history.commit_with_rig(rig);
+                    } else {
+                        self.history.commit();
+                    }
                     if self.history.revision() != before {
                         self.living_record_transform(self.scene.active().id);
                         self.gizmo_session_record(g.pivot, &g.current);
@@ -7420,6 +7436,13 @@ impl Editor {
         let material = src.material.clone();
         let render_material = src.render_material;
         let render_textures = src.render_textures.clone();
+        let rig = src.rig.as_ref().filter(|rig| rig.fits(&src.mesh)).cloned().and_then(|rig| {
+            let mut rig = rig.bind(&mesh)?;
+            if let Some(scale) = reflection {
+                rig.transform(glam::Mat4::from_scale(scale));
+            }
+            Some(rig)
+        });
         let name = self.scene.unique_name(&base);
         self.add_piece(
             Piece {
@@ -7429,6 +7452,7 @@ impl Editor {
                 material,
                 render_material,
                 render_textures,
+                rig,
                 ..Piece::new(name.clone(), mesh)
             },
             if reflection.is_some() { "Mirror duplicate" } else { "Duplicate" },
@@ -9856,6 +9880,27 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::CharacterPose { mesh, rig, source }) => {
+                let doc = &mut self.documents[doc_idx];
+                let Some(piece) =
+                    doc.scene.get_mut(job.target).filter(|piece| crate::character_pose::source(&piece.mesh) == source)
+                else {
+                    return "Pose discarded because the body changed".into();
+                };
+                let Some(current) = &mut piece.rig else {
+                    return "Pose discarded because the rig changed".into();
+                };
+                let previous_rig = std::mem::replace(current, rig);
+                let previous = std::mem::replace(&mut piece.mesh, mesh);
+                doc.history.record_compound(
+                    &job.label,
+                    vec![
+                        Step::Topology { piece: piece.id, previous, previous_multires: None },
+                        Step::Rig { piece: piece.id, previous: previous_rig },
+                    ],
+                );
+                "Character pose applied".into()
+            }
             Ok(JobResult::SplatBake(done)) => {
                 let crate::splat_ui::BakeResult { source, mut baked } = *done;
                 let doc = &mut self.documents[doc_idx];
@@ -12681,17 +12726,17 @@ mod tests {
         assert_eq!(e.scene.pieces.len(), 1);
         assert_eq!(e.history.undo_labels().count(), 0);
         let draft = e.plugin_draft();
-        assert_eq!(draft.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["T-shirt", "OxyCharacter Body"]);
-        let original = draft.last().unwrap().1.positions.clone();
+        assert_eq!(draft.iter().map(|piece| piece.name.as_str()).collect::<Vec<_>>(), ["T-shirt", "OxyCharacter Body"]);
+        let original = draft.last().unwrap().mesh.positions.clone();
         let plugin = e.wasm_plugins[slot].plugin.as_mut().unwrap();
         let height = plugin.manifest.params.iter().position(|param| param.id == "height").unwrap();
         plugin.params[height] = 1.8;
         e.accept_plugin_preview(slot);
         assert_eq!(e.scene.pieces.len(), 1, "Apply cannot use stale settings");
         e.update_plugin_previews();
-        assert_eq!(e.plugin_draft().last().unwrap().1.positions, original, "keep showing the current body");
+        assert_eq!(e.plugin_draft().last().unwrap().mesh.positions, original, "keep showing the current body");
         wait_job(&mut e);
-        let final_body = e.plugin_draft().last().unwrap().1.positions.clone();
+        let final_body = e.plugin_draft().last().unwrap().mesh.positions.clone();
         assert_ne!(final_body, original);
         assert_eq!(e.scene.pieces.len(), 1);
         e.accept_plugin_preview(slot);
@@ -12725,7 +12770,7 @@ mod tests {
         assert_eq!(e.plugin_draft().len(), 2);
         assert!(!e.plugin_draft_bounds().is_empty());
         let neutral = e.plugin_draft();
-        let mesh = &neutral.last().unwrap().1;
+        let mesh = &neutral.last().unwrap().mesh;
         let top = mesh.positions.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
         let bottom = mesh.positions.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
         assert!((top - bottom - 1.8).abs() < 1e-5, "the new neutral body retains the selected height");
@@ -12738,6 +12783,93 @@ mod tests {
         assert_eq!(e.workspace.addon(), None);
         assert_eq!(e.workspace.selected, crate::workspace::Workspace::Paint);
         assert_eq!(e.scene.active().name, "OxyCharacter Body");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applied_character_reposes_sculpt_detail_after_project_round_trip() {
+        let dir = std::env::temp_dir().join(format!("oxy-applied-rig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let addon = dir.join("character.oxyaddon");
+        std::fs::write(&addon, include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon")).unwrap();
+        let mut ed = editor();
+        ed.new_tab("empty");
+        ed.install_addon_into(&addon, &dir.join("plugins"));
+        assert!(ed.wasm_plugin_errors.is_empty(), "{:?}", ed.wasm_plugin_errors);
+        let slot = ed.wasm_plugins.iter().position(|p| p.workspace.as_deref() == Some("Character")).unwrap();
+        ed.open_addon_workspace(slot);
+        ed.run_wasm_plugin(slot, 0);
+        wait_job(&mut ed);
+        ed.accept_plugin_preview(slot);
+        let body = ed.scene.active();
+        assert_eq!(body.name, "OxyCharacter Body", "{}", ed.status);
+        let rig = body.rig.as_ref().expect("applied body retains the guest rig");
+        assert!(rig.fits(&body.mesh));
+        let arm = rig.names().position(|name| name == "upperarm01.L").unwrap();
+        let mut angles = rig.angles().to_vec();
+        angles[arm] = Vec3::Z * 45.0;
+        let mut posed_rig = rig.clone();
+        assert!(posed_rig.set_angles(angles.clone()));
+        let rest = body.mesh.positions.clone();
+        let posed = rig.reposed(&posed_rig, &rest).unwrap();
+
+        // Pick a moving upper-arm point near the torso and sculpt a small
+        // offset into the existing mesh, without replacing its topology.
+        let shoulder = rest
+            .iter()
+            .zip(&posed)
+            .enumerate()
+            .filter(|(_, (before, after))| (0.12..0.34).contains(&before.x.abs()) && before.distance(**after) > 0.02)
+            .max_by(|(_, (a, _)), (_, (b, _))| a.y.total_cmp(&b.y))
+            .map(|(index, _)| index)
+            .expect("upper-arm pose moves the shoulder region");
+        let delta = Vec3::new(0.002, 0.004, 0.007);
+        let body = ed.scene.active_mut();
+        body.mesh.positions[shoulder] += delta;
+        body.mesh.update_after_move(&[shoulder as u32]);
+        let edited = body.mesh.positions.clone();
+        let bytes = oxy_doc::format::encode(&ed.scene_data());
+
+        let mut reopened = editor();
+        let scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        reopened.replace_document(scene, None);
+        let loaded = reopened.scene.active();
+        let shoulder = loaded.mesh.source_vertices().iter().position(|&v| v as usize == shoulder).unwrap();
+        let original_index = loaded.mesh.source_vertices()[shoulder] as usize;
+        assert_eq!(loaded.mesh.positions[shoulder], edited[original_index]);
+        assert!(loaded.rig.as_ref().unwrap().fits(&loaded.mesh));
+        let before = loaded.mesh.positions.clone();
+        let faces = loaded.mesh.triangles.clone();
+
+        reopened.pose_character(angles.clone());
+        wait_job(&mut reopened);
+        assert_eq!(reopened.status, "Character pose applied");
+        let body = reopened.scene.active();
+        assert_eq!(body.mesh.triangles, faces);
+        assert_eq!(body.rig.as_ref().unwrap().angles(), angles);
+        let moved = body.mesh.positions[shoulder];
+        let carried = moved - posed[original_index];
+        assert!(carried.length() > 0.002, "sculpt detail remains after posing");
+        assert!(carried.distance(delta) > 0.0002, "the sculpt offset rotates with the shoulder");
+        assert!(before[shoulder].distance(moved) > 0.02);
+        let after = body.mesh.positions.clone();
+
+        reopened.undo();
+        assert_eq!(reopened.scene.active().mesh.positions, before);
+        assert!(reopened.scene.active().rig.as_ref().unwrap().angles().iter().all(|&angle| angle == Vec3::ZERO));
+        reopened.redo();
+        assert_eq!(reopened.scene.active().mesh.positions, after);
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles);
+
+        let encoded = oxy_doc::format::encode(&reopened.scene_data());
+        let decoded = Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
+        assert_eq!(decoded.active().rig.as_ref().unwrap().angles(), angles);
+        let body = reopened.scene.active_mut();
+        body.mesh = primitives::icosphere(2, 1.0);
+        reopened.pose_character(vec![Vec3::ZERO; angles.len()]);
+        assert!(reopened.job.is_none());
+        assert!(reopened.status.contains("original body topology"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

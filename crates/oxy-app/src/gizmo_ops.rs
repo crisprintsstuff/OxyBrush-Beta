@@ -280,8 +280,18 @@ impl Editor {
             let moved = pose::apply(&mut piece.mesh, &original, &weights, pivot, &t, &mirror);
             piece.mesh.update_after_move(&moved);
             piece.mesh.tighten_bounds();
+            let previous_rig =
+                if weights.iter().all(|&weight| weight == 1.0) && mirror.active(pivot).iter().all(Option::is_none) {
+                    crate::character_pose::move_rig(piece, pivot, &t)
+                } else {
+                    None
+                };
             let revision = self.history.revision();
-            self.history.commit();
+            if let Some(rig) = previous_rig {
+                self.history.commit_with_rig(rig);
+            } else {
+                self.history.commit();
+            }
             if self.history.revision() != revision {
                 self.living_record_transform(self.scene.active().id);
             }

@@ -29,7 +29,9 @@
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **OxyBrush Beta 5.0.0-beta.4** adds Gaussian PLY references, mesh conversion, sculpt binding, and posed scan export. The Cloth Filter and Cloth Brush add pinned draping and local folds. [5.0.0-beta.4 release notes](docs/releases/v5.0.0-beta.4.md) · [OxyCharacter 0.3.2](examples/plugins/oxycharacter/OxyCharacter.oxyaddon?raw=true)
+> **OxyBrush Beta 5.0.0-beta.4** adds Gaussian PLY references, mesh conversion, sculpt binding, and posed scan export. The Cloth Filter and Cloth Brush add pinned draping and local folds. [5.0.0-beta.4 release notes](docs/releases/v5.0.0-beta.4.md) · [OxyCharacter 0.3.2](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
+>
+> **On Beta main**, OxyCharacter 0.4.0 keeps the applied body's rig so it can be re-posed after sculpting and reopening. [Character add-on and instructions](examples/plugins/oxycharacter/README.md)
 
 **Highlights**
 

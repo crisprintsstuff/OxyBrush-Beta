@@ -67,6 +67,8 @@ pub struct Piece {
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
+    /// The applied body skeleton and pose, stored in RIGG.
+    pub rig: Option<oxy_mesh::rig::Rig>,
     /// Surface instances on this piece (RFC 0022): copies of other pieces
     /// placed on its surface, written as the `INST` section.
     pub instancers: Vec<Instancer>,
@@ -325,6 +327,7 @@ impl Piece {
             material: None,
             render_material: RenderMaterial::default(),
             render_textures: Default::default(),
+            rig: None,
             instancers: Vec::new(),
             fur: None,
             parent: None,
@@ -420,6 +423,7 @@ impl Piece {
                     material: self.material.clone(),
                     render_material: self.render_material,
                     render_textures: self.render_textures.clone(),
+                    rig: None,
                     instancers: Vec::new(),
                     fur: self.fur.clone(),
                     parent: None,
@@ -444,6 +448,7 @@ impl Piece {
                 material: self.material.clone(),
                 render_material: self.render_material,
                 render_textures: self.render_textures.clone(),
+                rig: self.rig.as_ref().filter(|rig| rig.fits(&self.mesh)).cloned(),
                 instancers: Vec::new(),
                 fur: self.fur.clone(),
                 parent: None,
@@ -488,6 +493,8 @@ pub struct PieceData {
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
+    /// The applied body skeleton and pose, stored in RIGG.
+    pub rig: Option<oxy_mesh::rig::Rig>,
     /// The `INST` section: surface instances. Filled in by
     /// [`Scene::to_data`], which knows the pieces' places in the list.
     pub instancers: Vec<SavedInstancer>,
@@ -568,6 +575,7 @@ impl PieceData {
                 && coat.topology == oxy_mesh::fur::topology_signature(self.mesh.positions.len(), &self.mesh.triangles)
         });
         let mesh = Mesh::from_data(self.mesh);
+        let rig = self.rig.filter(|_| self.multires.is_none()).and_then(|rig| rig.bind(&mesh));
         let fur = self.fur.and_then(|mut coat| {
             let valid = !fur_fits_saved_mesh || Arc::make_mut(&mut coat).renumber_after_load(&mesh);
             valid.then_some(coat)
@@ -623,6 +631,7 @@ impl PieceData {
             material: self.material,
             render_material: self.render_material,
             render_textures: self.render_textures,
+            rig,
             instancers: Vec::new(),
             fur,
             parent: None,

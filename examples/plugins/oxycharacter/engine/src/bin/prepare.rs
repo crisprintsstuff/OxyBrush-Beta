@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "id":"oxycharacter",
         "name":"OxyCharacter",
         "version":env!("CARGO_PKG_VERSION"),
-        "api":4,
+        "api":6,
         "workspace":"Character",
         "workspace_pages":[
             {"label":"Body","start":"height"},
@@ -96,7 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             {"label":"Wardrobe","start":"wardrobe"},
         ],
         "description":"Shape, pose, and dress a character.",
-        "capabilities":["add_pieces"],
+        "capabilities":["add_pieces", "add_rigs"],
         "commands":[{"id":"create","label":"Create character","preview":"new_pieces","preview_label":"Start character"}],
         "params":params,
     });

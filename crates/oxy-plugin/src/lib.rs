@@ -43,6 +43,7 @@
 //! | `write_mask(piece, ptr, count) -> i32` *(2)* | `edit_mesh` | `f32` mask for every vertex (clamped to 0..=1) |
 //! | `write_colors(piece, ptr, count) -> i32` *(2)* | `edit_mesh` | `f32` r, g, b for every vertex (clamped to 0..=1) |
 //! | `add_piece(name_ptr, name_len, pos_ptr, vcount, tri_ptr, tcount) -> i32` *(2)* | `add_pieces` | a new piece from `vcount` `f32` x, y, z and `tcount` `u32` triangles; returns its index among this call's new pieces |
+//! | `add_piece_rig(new_piece, ptr, len) -> i32` *(6)* | `add_rigs` | attach a version 1 skeleton payload to a piece added by this call; returns 0 |
 //!
 //! | `read_groups(piece, ptr, max) -> i32` *(3)* | `read_mesh` | up to `max` face groups as `u32`, one per triangle |
 //! | `read_hidden(piece, ptr, max) -> i32` *(3)* | `read_mesh` | up to `max` `u8`, one per triangle, 1 = hidden |
@@ -114,7 +115,7 @@ use wasmi::{
 };
 
 /// Host API version this build implements (`"api"` in the manifest).
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 /// Oldest host API version this build still runs.
 pub const API_MIN: u32 = 1;
 /// The capability is not in the manifest.
@@ -148,6 +149,8 @@ pub struct Capabilities {
     pub overlay: bool,
     /// API 2: create new pieces (`add_piece`).
     pub add_pieces: bool,
+    /// API 6: attach a skeleton to a new piece (`add_piece_rig`).
+    pub add_rigs: bool,
     /// API 3: replace a piece's vertices and triangles (`write_mesh`).
     pub edit_topology: bool,
     /// API 4: change living strokes (`stroke_command`).
@@ -289,10 +292,14 @@ impl Manifest {
                 Some("read_scene") => caps.read_scene = true,
                 Some("overlay") => caps.overlay = true,
                 Some("add_pieces") => caps.add_pieces = true,
+                Some("add_rigs") => caps.add_rigs = true,
                 Some("edit_topology") => caps.edit_topology = true,
                 Some("edit_strokes") => caps.edit_strokes = true,
                 other => return Err(format!("{name}: unknown capability {other:?}")),
             }
+        }
+        if caps.add_rigs && (api < 6 || !caps.add_pieces) {
+            return Err(format!("{name}: add_rigs needs API 6 and add_pieces"));
         }
         let commands: Vec<Command> = v
             .get("commands")
@@ -576,6 +583,7 @@ pub struct NewPiece {
     pub name: String,
     pub positions: Vec<Vec3>,
     pub triangles: Vec<[u32; 3]>,
+    pub rig: Option<oxy_mesh::rig::Rig>,
 }
 
 /// Most `stroke_command`s one command may queue.
@@ -996,8 +1004,31 @@ fn linker(engine: &Engine) -> Result<Linker<CallState>, String> {
             let name = String::from_utf8_lossy(&name).trim().to_owned();
             let name = if name.is_empty() { "Plugin piece".to_owned() } else { name };
             let out = &mut caller.data_mut().result.new_pieces;
-            out.push(NewPiece { name, positions, triangles });
+            out.push(NewPiece { name, positions, triangles, rig: None });
             out.len() as i32 - 1
+        },
+    )
+    .map_err(e)?;
+    l.func_wrap(
+        "oxybrush",
+        "add_piece_rig",
+        |mut caller: Caller<'_, CallState>, piece: i32, ptr: i32, len: i32| -> i32 {
+            let st = caller.data();
+            if st.in_overlay {
+                return ERR_CONTEXT;
+            }
+            if !st.caps.add_rigs {
+                return ERR_DENIED;
+            }
+            let piece = piece as usize;
+            let Some(added) = st.result.new_pieces.get(piece) else { return ERR_PIECE };
+            if added.rig.is_some() || !(1..=oxy_mesh::rig::MAX_BYTES as i32).contains(&len) {
+                return ERR_COUNT;
+            }
+            let Some(payload) = read_bytes(&caller, ptr, len as usize) else { return ERR_MEMORY };
+            let Some(rig) = oxy_mesh::rig::Rig::decode(&payload, added.positions.len()) else { return ERR_COUNT };
+            caller.data_mut().result.new_pieces[piece].rig = Some(rig);
+            0
         },
     )
     .map_err(e)?;

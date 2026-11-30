@@ -36,6 +36,10 @@ enum Change {
     SplatPlacement(oxy_doc::splats::SplatPlacement),
     SplatBinding(Option<oxy_doc::splats::SplatBinding>),
     Cameras(oxy_doc::cameras::ShotCameras),
+    Rig {
+        piece: u64,
+        previous: Box<oxy_mesh::rig::Rig>,
+    },
     /// Points edited in place. `topology` is the mesh's topology version
     /// when they were recorded: the snapshots only fit that mesh.
     Chunks {
@@ -123,6 +127,10 @@ enum Change {
 
 /// Building blocks for compound operations (e.g. merging pieces).
 pub enum Step {
+    Rig {
+        piece: u64,
+        previous: oxy_mesh::rig::Rig,
+    },
     Cameras {
         previous: oxy_doc::cameras::ShotCameras,
     },
@@ -211,6 +219,7 @@ impl From<Step> for Change {
             Step::SplatReference { previous } => Change::SplatReference(previous),
             Step::SplatPlacement { previous } => Change::SplatPlacement(previous),
             Step::SplatBinding { previous } => Change::SplatBinding(previous),
+            Step::Rig { piece, previous } => Change::Rig { piece, previous: Box::new(previous) },
             Step::Cameras { previous } => Change::Cameras(previous),
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
@@ -302,7 +311,8 @@ impl Change {
             | Change::RenderTextures { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
-            | Change::Cage { piece, .. } => Some(*piece),
+            | Change::Cage { piece, .. }
+            | Change::Rig { piece, .. } => Some(*piece),
             Change::Piece { .. }
             | Change::Reorder { .. }
             | Change::References(_)
@@ -335,7 +345,8 @@ impl Change {
             | Change::RenderTextures { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
-            | Change::Cage { piece, .. } => *piece == id,
+            | Change::Cage { piece, .. }
+            | Change::Rig { piece, .. } => *piece == id,
             Change::Piece { piece, .. } => piece.as_ref().is_some_and(|p| p.id == id),
             Change::Reorder { .. } => true,
             Change::References(_)
@@ -359,6 +370,7 @@ impl Change {
             }
             Change::Faces { groups, .. } => groups.len() * 5,
             Change::CompressedFaces { data, .. } => data.len() + 32,
+            Change::Rig { previous, .. } => 96 + previous.angles().len() * 12,
             Change::Instancers { list, .. } => list.len() * 64 + 32,
             Change::Fur { coat, .. } => {
                 32 + coat.as_ref().map_or(0, |coat| {
@@ -464,6 +476,11 @@ impl Change {
                 let old_hidden = std::mem::replace(hidden, mesh.hidden().to_vec());
                 mesh.set_groups(old_groups);
                 mesh.set_hidden(old_hidden);
+                Some(*piece)
+            }
+            Change::Rig { piece, previous } => {
+                let current = scene.get_mut(*piece)?.rig.as_mut()?;
+                std::mem::swap(current, previous);
                 Some(*piece)
             }
             Change::Instancers { piece, list } => {
@@ -652,12 +669,16 @@ impl History {
     /// recorded) from before the change. None otherwise.
     #[allow(clippy::type_complexity)]
     pub fn newest_chunks_before(&self, piece: u64) -> Option<Vec<(u32, &[Vec3], &[Vec3])>> {
-        match &self.undo.back()?.change {
-            Change::Chunks { piece: p, snaps, .. } if *p == piece => {
-                Some(snaps.iter().map(|s| (s.chunk, s.positions.as_slice(), s.color.as_slice())).collect())
+        fn before(change: &Change, piece: u64) -> Option<&[ChunkSnapshot]> {
+            match change {
+                Change::Chunks { piece: id, snaps, .. } if *id == piece => Some(snaps),
+                Change::Compound(changes) => changes.iter().find_map(|change| before(change, piece)),
+                _ => None,
             }
-            _ => None,
         }
+
+        let snaps = before(&self.undo.back()?.change, piece)?;
+        Some(snaps.iter().map(|s| (s.chunk, s.positions.as_slice(), s.color.as_slice())).collect())
     }
 
     /// The mesh saved by the newest entry, including for a compound
@@ -828,13 +849,22 @@ impl History {
     /// `hidden` are the values before the edit. Without pending chunks it
     /// is an ordinary face step.
     pub fn commit_with_faces(&mut self, groups: Vec<u32>, hidden: Vec<bool>) {
+        self.commit_with_extra(|piece| Change::Faces { piece, groups, hidden });
+    }
+
+    /// Finish a whole-piece transform together with its rig placement.
+    pub fn commit_with_rig(&mut self, previous: oxy_mesh::rig::Rig) {
+        self.commit_with_extra(|piece| Change::Rig { piece, previous: Box::new(previous) });
+    }
+
+    fn commit_with_extra(&mut self, extra: impl FnOnce(u64) -> Change) {
         let Some(p) = self.pending.take() else { return };
-        let faces = Change::Faces { piece: p.piece, groups, hidden };
+        let change = extra(p.piece);
         if p.snapshots.is_empty() {
-            self.push(p.label, faces);
+            self.push(p.label, change);
         } else {
             let chunks = Change::Chunks { piece: p.piece, topology: p.topology, snaps: p.snapshots };
-            self.push(p.label, Change::Compound(vec![chunks, faces]));
+            self.push(p.label, Change::Compound(vec![chunks, change]));
         }
     }
 

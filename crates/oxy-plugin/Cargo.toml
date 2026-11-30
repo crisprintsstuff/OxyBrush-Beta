@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+oxy-mesh.workspace = true
 glam.workspace = true
 serde_json.workspace = true
 wasmi.workspace = true
