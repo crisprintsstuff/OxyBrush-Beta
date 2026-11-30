@@ -65,6 +65,22 @@ gizmo transforms also move the skeleton. Changed topology or additional
 subdivision levels suspend posing. Bake editable strokes before re-posing so
 the current sculpt is carried as geometry.
 
+### Persistent outfit posing
+
+OxyCharacter 0.5.0 attaches each fitted wardrobe piece to its new body
+through plugin API 7. Clothing and hair reuse the body's bind skeleton and
+keep the original per-vertex weights used by the draft. The outfit appears
+as children of the body in Pieces. The optional `RIGF` section marks an
+outfit piece as following its parent pose. The existing `PARN` section
+records which body it follows.
+
+Posing the body moves its attached outfit in one Undo step, even while an
+outfit piece is hidden. Sculpted offsets follow the skin frames. Detach a
+piece using **Unparent** to leave it in its current pose. Every attached
+piece must retain compatible rig data and its original topology. A changed
+or invalid attachment blocks the entire pose until the edit is undone or
+the piece is detached.
+
 A future character recipe can retain morph inputs, pinned asset revision,
 body and wardrobe identities, and fit settings. That would let morphing and
 garment adjustments update their pieces together after Apply. Imported

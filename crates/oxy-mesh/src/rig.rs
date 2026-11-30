@@ -17,10 +17,12 @@ struct Bone {
     base: Quat,
 }
 
+type Weights = Vec<Vec<(u16, f32)>>;
+
 #[derive(Debug, Clone, PartialEq)]
 struct Skeleton {
-    bones: Vec<Bone>,
-    weights: Vec<Vec<(u16, f32)>>,
+    bones: Arc<[Bone]>,
+    weights: Weights,
 }
 
 /// An immutable bind skeleton plus the current local offsets and placement.
@@ -67,30 +69,32 @@ impl Rig {
             bones.push(Bone { name: name.to_owned(), parent, bind, base });
             angles.push(offset);
         }
-        let mut weights = Vec::with_capacity(vertices);
-        for _ in 0..vertices {
-            let [count] = take::<1>(&mut data)?;
-            let mut influences = Vec::with_capacity(usize::from(count));
-            for _ in 0..count {
-                let bone = u16::from_le_bytes(take(&mut data)?);
-                let weight = f32::from_le_bytes(take(&mut data)?);
-                if usize::from(bone) >= bones.len() || !(0.0..=1.0).contains(&weight) {
-                    return None;
-                }
-                influences.push((bone, weight));
-            }
-            let sum: f32 = influences.iter().map(|&(_, weight)| weight).sum();
-            if !influences.is_empty() && (sum - 1.0).abs() > 1e-4 {
-                return None;
-            }
-            weights.push(influences);
-        }
-        data.is_empty().then(|| Self {
-            skeleton: Arc::new(Skeleton { bones, weights }),
+        let weights = read_weights(data, vertices, bones.len())?;
+        Some(Self {
+            skeleton: Arc::new(Skeleton { bones: bones.into(), weights }),
             angles,
             world_from_bind,
             topology: 0,
         })
+    }
+
+    /// Bind another mesh to the same bones and starting pose.
+    pub fn follower(&self, weights: &[u8], vertices: usize) -> Option<Self> {
+        let bone_bytes: usize = self.skeleton.bones.iter().map(|bone| 95 + bone.name.len()).sum();
+        if 67 + bone_bytes + weights.len() > MAX_BYTES {
+            return None;
+        }
+        let weights = read_weights(weights, vertices, self.skeleton.bones.len())?;
+        Some(Self {
+            skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights }),
+            angles: self.angles.clone(),
+            world_from_bind: self.world_from_bind,
+            topology: 0,
+        })
+    }
+
+    pub fn shares_skeleton(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.skeleton.bones, &other.skeleton.bones) || self.skeleton.bones == other.skeleton.bones
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -198,8 +202,33 @@ impl Rig {
             let [x, y, z] = offset.to_array().map(f32::to_radians);
             posed.push(frame * Mat4::from_quat(bone.base * Quat::from_euler(EulerRot::XYZ, x, y, z)));
         }
-        posed.into_iter().zip(&self.skeleton.bones).map(|(matrix, bone)| matrix * bone.bind.inverse()).collect()
+        posed.into_iter().zip(self.skeleton.bones.iter()).map(|(matrix, bone)| matrix * bone.bind.inverse()).collect()
     }
+}
+
+fn read_weights(mut data: &[u8], vertices: usize, bones: usize) -> Option<Weights> {
+    if data.len() > MAX_BYTES || !(1..=MAX_VERTICES).contains(&vertices) {
+        return None;
+    }
+    let mut weights = Vec::with_capacity(vertices);
+    for _ in 0..vertices {
+        let [count] = take::<1>(&mut data)?;
+        let mut influences = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            let bone = u16::from_le_bytes(take(&mut data)?);
+            let weight = f32::from_le_bytes(take(&mut data)?);
+            if usize::from(bone) >= bones || !(0.0..=1.0).contains(&weight) {
+                return None;
+            }
+            influences.push((bone, weight));
+        }
+        let sum: f32 = influences.iter().map(|&(_, weight)| weight).sum();
+        if !influences.is_empty() && (sum - 1.0).abs() > 1e-4 {
+            return None;
+        }
+        weights.push(influences);
+    }
+    data.is_empty().then_some(weights)
 }
 
 fn affine(matrix: Mat4) -> bool {
@@ -238,7 +267,7 @@ mod tests {
         let joint =
             Bone { name: "Arm".into(), parent: Some(0), bind: Mat4::from_translation(Vec3::X), base: Quat::IDENTITY };
         let bind = Rig {
-            skeleton: Arc::new(Skeleton { bones: vec![root, joint], weights: vec![vec![(0, 0.25), (1, 0.75)]] }),
+            skeleton: Arc::new(Skeleton { bones: vec![root, joint].into(), weights: vec![vec![(0, 0.25), (1, 0.75)]] }),
             angles: vec![Vec3::ZERO; 2],
             world_from_bind: Mat4::IDENTITY,
             topology: 0,
@@ -247,6 +276,14 @@ mod tests {
         assert_eq!(Rig::decode(&bytes, 1), Some(bind.clone()));
         assert!(Rig::decode(&bytes[..bytes.len() - 1], 1).is_none());
         assert!(Rig::decode(&bytes, 2).is_none());
+        let weights = [1, 1, 0, 0, 0, 128, 63]; // One full influence from bone 1.
+        let part = bind.follower(&weights, 1).unwrap();
+        assert!(bind.shares_skeleton(&part));
+        assert_eq!(part.skeleton.weights[0], [(1, 1.0)]);
+        let mut invalid = weights;
+        invalid[1] = 2;
+        assert!(bind.follower(&invalid, 1).is_none());
+        assert!(bind.follower(&weights, 2).is_none());
 
         let mut posed = bind.clone();
         assert!(posed.set_angles(vec![Vec3::ZERO, Vec3::Z * 90.0]));

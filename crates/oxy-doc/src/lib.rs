@@ -67,8 +67,10 @@ pub struct Piece {
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
-    /// The applied body skeleton and pose, stored in RIGG.
+    /// The piece's applied skeleton, pose, and weights, stored in RIGG.
     pub rig: Option<oxy_mesh::rig::Rig>,
+    /// An outfit piece posed with its body parent, stored in RIGF.
+    pub follows_parent_pose: bool,
     /// Surface instances on this piece (RFC 0022): copies of other pieces
     /// placed on its surface, written as the `INST` section.
     pub instancers: Vec<Instancer>,
@@ -328,6 +330,7 @@ impl Piece {
             render_material: RenderMaterial::default(),
             render_textures: Default::default(),
             rig: None,
+            follows_parent_pose: false,
             instancers: Vec::new(),
             fur: None,
             parent: None,
@@ -424,6 +427,7 @@ impl Piece {
                     render_material: self.render_material,
                     render_textures: self.render_textures.clone(),
                     rig: None,
+                    follows_parent_pose: self.follows_parent_pose,
                     instancers: Vec::new(),
                     fur: self.fur.clone(),
                     parent: None,
@@ -449,6 +453,7 @@ impl Piece {
                 render_material: self.render_material,
                 render_textures: self.render_textures.clone(),
                 rig: self.rig.as_ref().filter(|rig| rig.fits(&self.mesh)).cloned(),
+                follows_parent_pose: self.follows_parent_pose,
                 instancers: Vec::new(),
                 fur: self.fur.clone(),
                 parent: None,
@@ -493,8 +498,10 @@ pub struct PieceData {
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
-    /// The applied body skeleton and pose, stored in RIGG.
+    /// The piece's applied skeleton, pose, and weights, stored in RIGG.
     pub rig: Option<oxy_mesh::rig::Rig>,
+    /// An outfit piece posed with its body parent, stored in RIGF.
+    pub follows_parent_pose: bool,
     /// The `INST` section: surface instances. Filled in by
     /// [`Scene::to_data`], which knows the pieces' places in the list.
     pub instancers: Vec<SavedInstancer>,
@@ -632,6 +639,7 @@ impl PieceData {
             render_material: self.render_material,
             render_textures: self.render_textures,
             rig,
+            follows_parent_pose: self.follows_parent_pose,
             instancers: Vec::new(),
             fur,
             parent: None,

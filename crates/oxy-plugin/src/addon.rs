@@ -409,6 +409,12 @@ mod tests {
             assert!(piece.positions.iter().all(|p| p.is_finite()));
             assert!(!piece.triangles.is_empty());
         }
+        let body_rig = posed.rig.as_ref().unwrap();
+        assert_eq!(posed.rig_parent, None);
+        for piece in &dressed.new_pieces[..4] {
+            assert_eq!(piece.rig_parent, Some(4));
+            assert!(piece.rig.as_ref().unwrap().shares_skeleton(body_rig));
+        }
         // Exercise a cold run with the whole wardrobe and a far-from-default fit.
         let mut cold = crate::Plugin::load(&installed).unwrap();
         for id in ["tee", "pants", "skirt", "hair", "gender", "weight", "muscle", "tightness"] {

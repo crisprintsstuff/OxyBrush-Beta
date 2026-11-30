@@ -10,6 +10,7 @@
 //! - `CAMR` (optional): saved presentation cameras. See `encode_cameras`.
 //! - `PLIT` (optional): IDs of saved cameras using viewport lights.
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
+//! - `RIGF` (optional): marks a piece that follows the pose of its parent.
 //! - `PMAT` (optional): render material of the most recent piece, separate
 //!   from its viewport material. See `encode_render_material`.
 //! - `PTEX` (optional): UV texture for the most recent piece.
@@ -423,6 +424,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
                 raw.extend(&*texture.rgb);
                 sections.push((*b"PTEX", raw));
             }
+        }
+        if p.follows_parent_pose {
+            sections.push((*b"RIGF", vec![1]));
         }
         if let Some(rig) = p.rig.as_ref().filter(|_| p.multires.is_none()) {
             let mut raw =
@@ -1227,8 +1231,16 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let splats = &tag == b"SPLT";
         let splat_binding = &tag == b"SPBD";
         let rig = &tag == b"RIGG";
-        let optional =
-            morph || cameras || splats || splat_binding || render_material || shot_lights || render_texture || rig;
+        let rig_follower = &tag == b"RIGF";
+        let optional = morph
+            || cameras
+            || splats
+            || splat_binding
+            || render_material
+            || shot_lights
+            || render_texture
+            || rig
+            || rig_follower;
         if !optional && raw_len > MAX_SECTION_BYTES {
             return Err(Error::Corrupt("section too large".into()));
         }
@@ -1258,6 +1270,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         if render_material && (raw_len != RENDER_MATERIAL_BYTES as u64 || scene.pieces.is_empty()) {
             log::warn!("ignoring oversized or orphaned render material");
+            continue;
+        }
+        if rig_follower && (raw_len != 1 || scene.pieces.is_empty()) {
             continue;
         }
         if rig && (raw_len > (8 + oxy_mesh::rig::MAX_BYTES) as u64 || scene.pieces.is_empty()) {
@@ -1584,6 +1599,13 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     }
                 } else {
                     log::warn!("ignoring unsupported or damaged render texture");
+                }
+            }
+            b"RIGF" => {
+                if raw == [1]
+                    && let Some(piece) = scene.pieces.last_mut()
+                {
+                    piece.follows_parent_pose = true;
                 }
             }
             b"RIGG" => {
@@ -2880,6 +2902,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         render_material: Default::default(),
         render_textures: Default::default(),
         rig: None,
+        follows_parent_pose: false,
         instancers: Vec::new(),
         fur: None,
         parent: None,
@@ -3430,6 +3453,7 @@ mod tests {
                     render_material: Default::default(),
                     render_textures: Default::default(),
                     rig: None,
+                    follows_parent_pose: false,
                     instancers: Vec::new(),
                     fur: None,
                     parent: None,
@@ -3454,6 +3478,7 @@ mod tests {
                     render_material: Default::default(),
                     render_textures: Default::default(),
                     rig: None,
+                    follows_parent_pose: false,
                     instancers: Vec::new(),
                     fur: None,
                     parent: None,
@@ -3667,6 +3692,7 @@ mod tests {
             render_material: Default::default(),
             render_textures: Default::default(),
             rig: None,
+            follows_parent_pose: false,
             instancers: Vec::new(),
             fur: None,
             parent: None,
@@ -4501,6 +4527,7 @@ mod tests {
                 render_material: Default::default(),
                 render_textures: Default::default(),
                 rig: None,
+                follows_parent_pose: false,
                 instancers: Vec::new(),
                 fur: None,
                 parent: None,

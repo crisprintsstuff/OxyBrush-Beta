@@ -1,59 +1,125 @@
 //! Re-pose an applied character with its sculpted surface intact.
 
-use crate::editor::{Editor, JobResult};
+use crate::{
+    document::Document,
+    editor::{Editor, JobResult},
+};
 use egui::{ComboBox, Ui};
 use glam::{Mat4, Vec3};
-use oxy_doc::Piece;
+use oxy_doc::{Piece, Scene};
+use oxy_history::Step;
 use oxy_mesh::{
     Mesh,
     rig::{MAX_ANGLE, Rig},
 };
 
-pub(crate) fn source(mesh: &Mesh) -> [u64; 3] {
+fn source(mesh: &Mesh) -> [u64; 3] {
     [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]
 }
 
+fn outfit(scene: &Scene, body: u64) -> impl Iterator<Item = &Piece> {
+    scene.pieces.iter().filter(move |piece| piece.follows_parent_pose && piece.parent == Some(body))
+}
+
+pub(crate) struct PosePart {
+    id: u64,
+    source: [u64; 3],
+    mesh: Mesh,
+    rig: Rig,
+}
+
 impl Editor {
-    fn pose_unavailable(&self, piece: &Piece, rig: &Rig) -> Option<&'static str> {
-        if !rig.fits(&piece.mesh) || piece.multires.is_some() {
-            Some("Re-posing needs the original body topology and subdivision level.")
-        } else if !self.living.listed(piece.id).is_empty() {
-            Some("Bake the body's editable strokes in Layers before re-posing.")
-        } else {
-            None
+    fn pose_unavailable(&self, body: &Piece, rig: &Rig) -> Option<String> {
+        if !rig.fits(&body.mesh) || body.multires.is_some() {
+            return Some("Re-posing needs the original body topology and subdivision level.".into());
         }
+        if !self.living.listed(body.id).is_empty() {
+            return Some("Bake the body's editable strokes in Layers before re-posing.".into());
+        }
+        for piece in outfit(&self.scene, body.id) {
+            if piece.multires.is_some()
+                || !piece.rig.as_ref().is_some_and(|part| part.fits(&piece.mesh) && part.shares_skeleton(rig))
+            {
+                return Some(format!(
+                    "{} needs its original rig and topology. Undo the topology edit or unparent it in Pieces.",
+                    piece.name
+                ));
+            }
+            if !self.living.listed(piece.id).is_empty() {
+                return Some(format!("Bake {}'s editable strokes in Layers before re-posing.", piece.name));
+            }
+        }
+        None
     }
 
     pub(crate) fn pose_character(&mut self, angles: Vec<Vec3>) {
         self.pointer_up();
-        let Some(piece) = self.scene.try_active() else { return };
-        let Some(rig) = &piece.rig else { return };
-        if let Some(reason) = self.pose_unavailable(piece, rig) {
-            self.status = reason.into();
+        let Some(body) = self.scene.try_active().filter(|piece| !piece.follows_parent_pose) else { return };
+        let Some(rig) = &body.rig else { return };
+        if let Some(reason) = self.pose_unavailable(body, rig) {
+            self.status = reason;
             return;
         }
-        if rig.angles() == angles {
+        let pieces = std::iter::once(body).chain(outfit(&self.scene, body.id));
+        let parts: Vec<_> = pieces
+            .filter_map(|piece| {
+                let rig = piece.rig.as_ref()?;
+                (rig.angles() != angles).then(|| PosePart {
+                    id: piece.id,
+                    source: source(&piece.mesh),
+                    mesh: piece.mesh.clone(),
+                    rig: rig.clone(),
+                })
+            })
+            .collect();
+        if parts.is_empty() {
             return;
         }
-        let mut next = rig.clone();
-        if !next.set_angles(angles) {
-            self.status = "Invalid character pose angles".into();
-            return;
-        }
-        let rig = rig.clone();
-        let piece_id = piece.id;
-        let source = source(&piece.mesh);
-        let mut mesh = piece.mesh.clone();
-        self.start_job("Pose character".into(), vec![piece_id], move || {
-            mesh.positions = rig
-                .reposed(&next, &mesh.positions)
-                .ok_or("This pose collapses part of the skin. Try a smaller rotation.")?;
-            let vertices: Vec<u32> = (0..mesh.vertex_count() as u32).collect();
-            mesh.update_after_move(&vertices);
-            mesh.tighten_bounds();
-            Ok(JobResult::CharacterPose { mesh, rig: next, source })
+        let revision = self.history.revision();
+        let consumed = parts.iter().map(|part| part.id).collect();
+        self.start_job("Pose character".into(), consumed, move || {
+            let parts = parts
+                .into_iter()
+                .map(|mut part| {
+                    let mut next = part.rig.clone();
+                    if !next.set_angles(angles.clone()) {
+                        return Err("Invalid character pose angles");
+                    }
+                    part.mesh.positions = part
+                        .rig
+                        .reposed(&next, &part.mesh.positions)
+                        .ok_or("This pose collapses part of the skin. Try a smaller rotation.")?;
+                    let vertices: Vec<u32> = (0..part.mesh.vertex_count() as u32).collect();
+                    part.mesh.update_after_move(&vertices);
+                    part.mesh.tighten_bounds();
+                    part.rig = next;
+                    Ok(part)
+                })
+                .collect::<Result<Vec<_>, &str>>()?;
+            Ok(JobResult::CharacterPose { parts, revision })
         });
     }
+}
+
+pub(crate) fn finish_pose(doc: &mut Document, parts: Vec<PosePart>, revision: u64, label: &str) -> String {
+    // A changed attachment, deleted piece, or edit invalidates the entire pose.
+    if doc.history.revision() != revision
+        || parts.iter().any(|part| {
+            !doc.scene.get(part.id).is_some_and(|piece| piece.rig.is_some() && source(&piece.mesh) == part.source)
+        })
+    {
+        return "Pose discarded because the character changed".into();
+    }
+    let mut steps = Vec::with_capacity(2 * parts.len());
+    for part in parts {
+        let piece = doc.scene.get_mut(part.id).expect("validated part");
+        let previous_rig = piece.rig.replace(part.rig).expect("validated rig");
+        let previous = std::mem::replace(&mut piece.mesh, part.mesh);
+        steps.push(Step::Topology { piece: part.id, previous, previous_multires: None });
+        steps.push(Step::Rig { piece: part.id, previous: previous_rig });
+    }
+    doc.history.record_compound(label, steps);
+    "Character pose applied".into()
 }
 
 /// A rigid whole-piece gizmo edit moves the rig along with the body.
@@ -78,6 +144,16 @@ struct PoseDraft {
 
 pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let Some(piece) = ed.scene.try_active() else { return };
+    if piece.follows_parent_pose {
+        let owner =
+            piece.parent.and_then(|id| ed.scene.get(id)).filter(|body| body.rig.is_some() && !body.follows_parent_pose);
+        ui.small(match owner {
+            Some(body) => format!("Select {} to pose the outfit.", body.name),
+            None => "This outfit piece is detached from a rigged body.".into(),
+        });
+        ui.separator();
+        return;
+    }
     let Some(rig) = &piece.rig else { return };
     let mut apply = None;
     ui.collapsing("Applied body rig", |ui| {
@@ -86,7 +162,10 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             ui.label(reason);
             return;
         }
-        ui.small("Pose the selected body with its sculpted detail.");
+        let attached = outfit(&ed.scene, piece.id).count();
+        if attached > 0 {
+            ui.small(format!("Attached outfit pieces: {attached}"));
+        }
         let key = ui.make_persistent_id(("applied_body_angles", piece.id));
         let mut draft: PoseDraft = ui.data(|data| data.get_temp(key)).unwrap_or_else(|| PoseDraft {
             applied: rig.angles().to_vec(),

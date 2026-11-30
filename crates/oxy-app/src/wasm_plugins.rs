@@ -35,10 +35,22 @@ pub struct WasmPlugin {
 type PluginValues = (Vec<f32>, Vec<Vec3>);
 type DraftPieces = Vec<Piece>;
 
-fn plugin_piece(piece: NewPiece) -> Piece {
-    let mesh = Mesh::new(piece.positions, piece.triangles);
-    let rig = piece.rig.and_then(|rig| rig.bind(&mesh));
-    Piece { rig, ..Piece::new(piece.name, mesh) }
+fn plugin_pieces(added: Vec<NewPiece>) -> DraftPieces {
+    let mut pieces = Vec::with_capacity(added.len());
+    let mut parents = Vec::with_capacity(added.len());
+    for piece in added {
+        let mesh = Mesh::new(piece.positions, piece.triangles);
+        let rig = piece.rig.and_then(|rig| rig.bind(&mesh));
+        parents.push(piece.rig_parent);
+        pieces.push(Piece { rig, ..Piece::new(piece.name, mesh) });
+    }
+    for (child, parent) in parents.into_iter().enumerate() {
+        if let Some(id) = parent.and_then(|index| pieces.get(index)).map(|piece| piece.id) {
+            pieces[child].parent = Some(id);
+            pieces[child].follows_parent_pose = true;
+        }
+    }
+    pieces
 }
 
 struct DraftControls {
@@ -568,13 +580,8 @@ impl Editor {
             let mut result = plugin.run(command, snap);
             let preview = preview_params.map(|params| {
                 let draft = additive.then(|| {
-                    result
-                        .as_mut()
-                        .ok()
-                        .into_iter()
-                        .flat_map(|out| std::mem::take(&mut out.new_pieces))
-                        .map(plugin_piece)
-                        .collect()
+                    let added = result.as_mut().ok().map(|out| std::mem::take(&mut out.new_pieces)).unwrap_or_default();
+                    plugin_pieces(added)
                 });
                 PreviewRun { params, draft }
             });
@@ -772,7 +779,7 @@ impl Editor {
             }
             applied += 1;
         }
-        applied += self.add_plugin_pieces(label, std::mem::take(&mut result.new_pieces).into_iter().map(plugin_piece));
+        applied += self.add_plugin_pieces(label, plugin_pieces(std::mem::take(&mut result.new_pieces)));
         // Strokes window actions, in order, each its own undo step labelled
         // with the plugin.
         let mut stroke_errors = Vec::new();
@@ -1183,6 +1190,9 @@ fn capability_text(p: &Plugin) -> String {
     }
     if c.add_rigs {
         v.push("adds rigs to new pieces");
+    }
+    if c.follow_rig {
+        v.push("attaches pieces to new rigs");
     }
     if c.edit_topology {
         v.push("changes topology");
