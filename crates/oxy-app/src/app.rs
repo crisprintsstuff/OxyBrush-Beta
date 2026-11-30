@@ -165,7 +165,8 @@ enum DialogReply {
         path: Option<PathBuf>,
     },
     ExportScreenshot {
-        options: crate::snapshot::Options,
+        format: crate::snapshot::Format,
+        source: crate::snapshot::Source,
         path: Option<PathBuf>,
     },
     SavedShot {
@@ -1195,9 +1196,7 @@ impl App {
         let pane_cams = ed.pane_cameras();
         let shot = ed.shot_render(ed.canvas_full);
         if shot.is_some() {
-            view_settings.show_mask = false;
-            view_settings.show_groups = false;
-            view_settings.xray = false;
+            view_settings = crate::shot_camera::raster_settings(view_settings);
         }
         let compare_floor = (ed.floor_grid && compare.is_some()).then(|| ed.floor(&ed.camera));
         let pane_rects = if let Some((_, gate)) = shot {
@@ -1233,7 +1232,7 @@ impl App {
                 (pane_cams[i], items.as_slice())
             };
             if compare.is_none() {
-                for (key, limit) in self.fur_preview.draw_limits(i, camera, rect[3]) {
+                for (key, limit) in self.fur_preview.draw_limits(Some(i), camera, rect[3]) {
                     g.viewport.set_instance_draw_limit(key, limit);
                 }
             }
@@ -1266,9 +1265,12 @@ impl App {
                 draw_items,
             );
         }
-        use crate::snapshot::{self, Area, Format};
+        use crate::snapshot::{self, Area, Format, Source};
         let export = self.screenshot_request.take();
-        let export_area = export.as_ref().map(|request| request.options.area);
+        let export_area = export.as_ref().and_then(|request| match &request.source {
+            Source::Screen(area) => Some(*area),
+            Source::Camera { .. } => None,
+        });
         let mut export_pixels = None;
         if export_area == Some(Area::Viewport) {
             let crop = snapshot::viewport_crop(ed.canvas_full);
@@ -1342,31 +1344,71 @@ impl App {
             log::error!("surface does not support COPY_SRC; cannot take screenshot");
             event_loop.exit();
         }
-        if let Some(request) = export {
-            if let Some(pixels) = export_pixels {
-                let (width, height) = pixels.dimensions();
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.screenshot_result = Some(rx);
-                let device = g.device.clone();
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let path = &request.path;
-                    let status = match pixels.save(&device, path, request.options.format) {
-                        Ok(()) => format!("Saved screenshot ({width} × {height}) to {}", path.display()),
-                        Err(e) => format!("Could not save screenshot to {}: {e}", path.display()),
-                    };
-                    let _ = tx.send(status);
-                    if let Some(proxy) = proxy {
-                        let _ = proxy.send_event(());
-                    }
-                });
-            } else {
-                ed.status = "This graphics surface does not support screenshots".into();
-                g.window.request_redraw();
-            }
-        }
         g.window.pre_present_notify();
         g.queue.present(frame);
+        let export = export.and_then(|request| {
+            if scatter_pending
+                && matches!(&request.source, Source::Camera { document, .. } if *document == ed.id)
+                && ed.can_view_shot()
+            {
+                // Give live surface-instance placement a chance to finish.
+                self.screenshot_request = Some(request);
+                g.window.request_redraw();
+                None
+            } else {
+                Some(request)
+            }
+        });
+        if let Some(request) = export {
+            let label = request.source.label();
+            let captured = match &request.source {
+                Source::Screen(_) => {
+                    export_pixels.ok_or_else(|| "This graphics surface does not support screenshots".into())
+                }
+                Source::Camera { document, .. } if *document != ed.id || !ed.can_view_shot() => {
+                    Err("Return to Presentation in the original project to export this camera".into())
+                }
+                Source::Camera { shot, .. } => {
+                    let camera = crate::shot_camera::raster_camera(shot);
+                    for (key, limit) in self.fur_preview.draw_limits(None, &camera, shot.output[1] as f32) {
+                        g.viewport.set_instance_draw_limit(key, limit);
+                    }
+                    snapshot::render_camera(
+                        &g.device,
+                        &g.queue,
+                        &mut g.viewport,
+                        g.view_format,
+                        shot,
+                        view_settings,
+                        &items,
+                    )
+                }
+            };
+            match captured {
+                Ok(pixels) => {
+                    let (width, height) = pixels.dimensions();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.screenshot_result = Some(rx);
+                    let device = g.device.clone();
+                    let proxy = self.proxy.clone();
+                    let snapshot::Request { path, format, .. } = request;
+                    std::thread::spawn(move || {
+                        let status = match pixels.save(&device, &path, format) {
+                            Ok(()) => format!("Saved {label} ({width} × {height}) to {}", path.display()),
+                            Err(e) => format!("Could not save {label} to {}: {e}", path.display()),
+                        };
+                        let _ = tx.send(status);
+                        if let Some(proxy) = proxy {
+                            let _ = proxy.send_event(());
+                        }
+                    });
+                }
+                Err(error) => {
+                    ed.status = error;
+                    g.window.request_redraw();
+                }
+            }
+        }
         for id in &to_free {
             g.egui_renderer.free_texture(id);
         }
@@ -1727,21 +1769,32 @@ impl App {
                 }
                 self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportMorph { doc_id, path });
             }
-            UiAction::ExportScreenshot(options) => {
+            action @ (UiAction::ExportScreenshot(_) | UiAction::ExportCameraViewport) => {
+                use crate::snapshot::{Format, Source};
                 if self.dialog_active || self.screenshot_request.is_some() || self.screenshot_result.is_some() {
                     ed.status = "Wait for the current file operation to finish".into();
                     return;
                 }
+                let (format, source, suffix) = if let UiAction::ExportScreenshot(options) = action {
+                    (options.format, Source::Screen(options.area), "")
+                } else {
+                    let Some(shot) = ed.scene.cameras.active().filter(|_| ed.can_view_shot()).cloned() else { return };
+                    (Format::Png, Source::Camera { document: ed.id, shot }, "-viewport")
+                };
                 let name = ed.path.as_ref().and_then(|p| p.file_stem()).unwrap_or_else(|| "sculpt".as_ref());
-                let extensions = options.format.extensions();
+                let extensions = format.extensions();
                 let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Save screenshot")
-                    .add_filter(options.format.label(), extensions)
-                    .set_file_name(format!("{}.{}", name.to_string_lossy(), extensions[0]));
+                    .set_title(format!("Save {}", source.label()))
+                    .add_filter(format.label(), extensions)
+                    .set_file_name(format!("{}{suffix}.{}", name.to_string_lossy(), extensions[0]));
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
-                self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportScreenshot { options, path });
+                self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportScreenshot {
+                    format,
+                    source,
+                    path,
+                });
             }
             UiAction::LoadRenderTexture(request) => {
                 if self.dialog_active {
@@ -1931,8 +1984,8 @@ impl App {
                         ed.status = "Switch to the original project to export its OxyMorph mix".into();
                     }
                 }
-                DialogReply::ExportScreenshot { options, path: Some(path) } => match options.format.export_path(path) {
-                    Ok(path) => self.screenshot_request = Some(crate::snapshot::Request { path, options }),
+                DialogReply::ExportScreenshot { format, source, path: Some(path) } => match format.export_path(path) {
+                    Ok(path) => self.screenshot_request = Some(crate::snapshot::Request { path, format, source }),
                     Err(e) => self.editor.status = e,
                 },
                 DialogReply::SavedShot { label, result: Some(result) } => {
@@ -2185,7 +2238,7 @@ impl ApplicationHandler for App {
             use std::sync::mpsc::TryRecvError;
             let status = match result.try_recv() {
                 Ok(status) => Some(status),
-                Err(TryRecvError::Disconnected) => Some("Screenshot export ended before saving the image".into()),
+                Err(TryRecvError::Disconnected) => Some("Image export ended before saving the file".into()),
                 Err(TryRecvError::Empty) => None,
             };
             if let Some(status) = status {

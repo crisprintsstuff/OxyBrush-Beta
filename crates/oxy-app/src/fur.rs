@@ -105,7 +105,13 @@ impl Preview {
         draws
     }
 
-    pub fn draw_limits(&mut self, pane: usize, camera: &Camera, height_px: f32) -> impl Iterator<Item = (u64, u32)> {
+    /// A still image uses its own pixel density without changing the live pane's LOD history.
+    pub fn draw_limits(
+        &mut self,
+        pane: Option<usize>,
+        camera: &Camera,
+        height_px: f32,
+    ) -> impl Iterator<Item = (u64, u32)> {
         let forward = camera.forward();
         self.cache.iter_mut().filter_map(move |(&host, cached)| {
             let count = cached.transforms.len() as u32;
@@ -118,11 +124,13 @@ impl Preview {
             let radius = 0.5 * cached.roots.extent().length() + 1.4 * settings.length;
             let near = cached.roots.center() - forward * radius;
             let spacing_px = settings.spacing.max(2.0 * settings.width) / camera.world_per_pixel(near, height_px);
-            let tier = &mut cached.tiers[pane];
-            *tier = density_tier(spacing_px, *tier);
+            let tier = density_tier(spacing_px, pane.map_or(0, |pane| cached.tiers[pane]));
+            if let Some(pane) = pane {
+                cached.tiers[pane] = tier;
+            }
             // Scatter emits roots in a seeded, area-weighted order. Prefixes
             // of that order keep the same strands across zoom transitions.
-            Some((INSTANCE_FLAG | host, count.div_ceil(1 << *tier).max(MIN_PREVIEW_STRANDS).min(count)))
+            Some((INSTANCE_FLAG | host, count.div_ceil(1 << tier).max(MIN_PREVIEW_STRANDS).min(count)))
         })
     }
 }
@@ -528,7 +536,7 @@ mod tests {
                 (0, &near, count),
                 (1, &near, count),
             ] {
-                assert_eq!(preview.draw_limits(pane, camera, 600.0).next(), Some((full.key, expected)));
+                assert_eq!(preview.draw_limits(Some(pane), camera, 600.0).next(), Some((full.key, expected)));
             }
         }
         let next = preview.draws(&[&host]).pop().unwrap();
@@ -537,7 +545,7 @@ mod tests {
 
         host.mesh.set_hidden(vec![true]);
         assert!(preview.draws(&[&host]).is_empty());
-        assert!(preview.draw_limits(0, &Camera::default(), 600.0).next().is_none());
+        assert!(preview.draw_limits(Some(0), &Camera::default(), 600.0).next().is_none());
         host.mesh.set_hidden(vec![false]);
         assert_eq!(preview.draws(&[&host])[0].transforms.as_slice(), full.transforms.as_slice());
     }

@@ -28,6 +28,7 @@ pub enum UiAction {
     Export,
     ExportMorph,
     ExportScreenshot(crate::snapshot::Options),
+    ExportCameraViewport,
     SaveShot(crate::shot_preview::RenderOutput),
     LoadRenderTexture(crate::shot_preview::TextureRequest),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
@@ -1161,6 +1162,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         && action.is_none()
     {
         action = Some(UiAction::SaveShot(output));
+    }
+    if std::mem::take(&mut ed.shot_preview.export_viewport_requested) && action.is_none() {
+        action = Some(UiAction::ExportCameraViewport);
     }
     if let Some(request) = ed.shot_preview.texture_requested.take()
         && action.is_none()

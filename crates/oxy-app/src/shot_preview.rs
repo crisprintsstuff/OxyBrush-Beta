@@ -64,6 +64,7 @@ pub(crate) struct Preview {
     pub(crate) gpu: Option<GpuPreview>,
     use_gpu: bool,
     pub(crate) save_requested: Option<RenderOutput>,
+    pub(crate) export_viewport_requested: bool,
     pub(crate) texture_requested: Option<TextureRequest>,
 }
 
@@ -77,6 +78,7 @@ impl Default for Preview {
             gpu: None,
             use_gpu: false,
             save_requested: None,
+            export_viewport_requested: false,
             texture_requested: None,
         }
     }

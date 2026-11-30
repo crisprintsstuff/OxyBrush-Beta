@@ -8,6 +8,14 @@ use oxy_doc::cameras::{MAX_OUTPUT_SIDE, MAX_SHOTS, Shot};
 use oxy_history::Step;
 use oxy_render::Camera;
 
+pub(crate) fn raster_settings(mut settings: oxy_render::ViewSettings) -> oxy_render::ViewSettings {
+    settings.show_mask = false;
+    settings.show_groups = false;
+    settings.xray = false;
+    settings.floor = None;
+    settings
+}
+
 pub(crate) fn raster_camera(shot: &Shot) -> Camera {
     let fov_y = if shot.orthographic { 2.0 * (shot.ortho_height / (2.0 * shot.distance)).atan() } else { shot.fov_y() };
     Camera {
@@ -304,6 +312,18 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         ui.label("×");
         ui.add(egui::DragValue::new(height).range(16..=MAX_OUTPUT_SIDE).update_while_editing(false));
     });
+    let [width, height] = shot.output;
+    if ui
+        .add_enabled(
+            ed.can_view_shot() && crate::snapshot::camera_size_supported(shot.output),
+            egui::Button::new("Export viewport PNG…"),
+        )
+        .on_hover_text(format!("Save this camera at {width} × {height} with viewport materials and lighting"))
+        .on_disabled_hover_text("Use a single viewport and a camera output of up to 16 megapixels")
+        .clicked()
+    {
+        ed.shot_preview.export_viewport_requested = true;
+    }
     egui::CollapsingHeader::new("Camera position").show(ui, |ui| {
         angle(ui, "Orbit", &mut shot.yaw);
         angle(ui, "Tilt", &mut shot.pitch);

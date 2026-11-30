@@ -64,7 +64,23 @@ pub struct Options {
 
 pub struct Request {
     pub path: PathBuf,
-    pub options: Options,
+    pub format: Format,
+    pub source: Source,
+}
+
+#[derive(Debug)]
+pub enum Source {
+    Screen(Area),
+    Camera { document: u64, shot: oxy_doc::cameras::Shot },
+}
+
+impl Source {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Screen(_) => "screenshot",
+            Self::Camera { .. } => "viewport render",
+        }
+    }
 }
 
 pub struct Pending {
@@ -82,6 +98,73 @@ pub fn viewport_crop([x, y, width, height]: [f32; 4]) -> [u32; 4] {
         width.round().max(1.0) as u32,
         height.round().max(1.0) as u32,
     ]
+}
+
+pub(crate) fn camera_size_supported([width, height]: [u32; 2]) -> bool {
+    use oxy_doc::cameras::MAX_OUTPUT_SIDE;
+    (1..=MAX_OUTPUT_SIDE).contains(&width)
+        && (1..=MAX_OUTPUT_SIDE).contains(&height)
+        && u64::from(width) * u64::from(height) <= 4096 * 4096
+}
+
+/// Render a saved camera directly into its output frame and queue readback.
+/// The caller submits the live frame before reusing the viewport's uniforms.
+pub(crate) fn render_camera(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut oxy_render::ViewportRenderer,
+    format: wgpu::TextureFormat,
+    shot: &oxy_doc::cameras::Shot,
+    settings: oxy_render::ViewSettings,
+    items: &[oxy_render::DrawItem],
+) -> Result<Pending, String> {
+    let [width, height] = shot.output;
+    if !camera_size_supported(shot.output) {
+        return Err("Reduce the camera output to 16 megapixels or less".into());
+    }
+    let limits = device.limits();
+    if width.max(height) > limits.max_texture_dimension_2d || readback_size(width, height) > limits.max_buffer_size {
+        return Err("The camera output exceeds this graphics device's image size limit".into());
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Presentation viewport render"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let viewport = [0.0, 0.0, width as f32, height as f32];
+    let camera = crate::shot_camera::raster_camera(shot);
+    let settings = crate::shot_camera::raster_settings(settings);
+    renderer.set_reference_planes(device, queue, std::iter::empty());
+    renderer.set_splat_reference(device, queue, 0, None, &camera, viewport);
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Presentation viewport render") });
+    renderer.render(
+        device,
+        queue,
+        &mut encoder,
+        &oxy_render::RenderTarget { view: &view, size: (width, height), viewport, clear: true },
+        &camera,
+        &settings,
+        items,
+    );
+    let pending = copy_to_buffer(device, &mut encoder, &texture, None)
+        .ok_or("This graphics device does not support viewport render readback")?;
+    queue.submit([encoder.finish()]);
+    Ok(pending)
+}
+
+fn aligned_row(width: u32) -> u32 {
+    (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+fn readback_size(width: u32, height: u32) -> u64 {
+    u64::from(aligned_row(width)) * u64::from(height)
 }
 
 pub fn copy_to_buffer(
@@ -104,7 +187,7 @@ pub fn copy_to_buffer(
     let y = y.min(full_height - 1);
     let width = width.clamp(1, full_width - x);
     let height = height.clamp(1, full_height - y);
-    let padded_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_row = aligned_row(width);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("screenshot"),
         size: u64::from(padded_row) * u64::from(height),
@@ -188,6 +271,65 @@ pub(crate) fn encode_image(width: u32, height: u32, rgb: &[u8], format: Format) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_export_size_accepts_portrait_and_caps_readback() {
+        assert!(camera_size_supported([321, 513]));
+        assert!(camera_size_supported([4096, 4096]));
+        assert!(!camera_size_supported([4097, 4096]));
+        assert!(!camera_size_supported([0, 1080]));
+        assert!(!camera_size_supported([u32::MAX, 1]));
+        assert_eq!(readback_size(321, 513), 1536 * 513);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn viewport_camera_export_uses_the_saved_frame() {
+        use oxy_render::{BackgroundStyle, DrawItem, ViewSettings, ViewportRenderer};
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            required_features: adapter.features() & oxy_render::optional_features(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = ViewportRenderer::new(&device, &queue, format);
+        let mut mesh = oxy_mesh::primitives::icosphere(3, 0.65);
+        renderer.sync(&device, &queue, 1, &mut mesh, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let items = [DrawItem {
+            id: 1,
+            active: true,
+            preview: false,
+            material: 0,
+            instances: None,
+            wireframe: false,
+            color_map: false,
+            glass: None,
+        }];
+        let settings = ViewSettings {
+            background_style: BackgroundStyle::Flat,
+            ambient_occlusion: 0.0,
+            cavity: 0.0,
+            anti_aliasing: true,
+            ..Default::default()
+        };
+        let mut shot = oxy_doc::cameras::Shot { output: [321, 513], ..Default::default() };
+        let mut export = |shot: &oxy_doc::cameras::Shot| {
+            let pending = render_camera(&device, &queue, &mut renderer, format, shot, settings, &items).unwrap();
+            let png = pending.encode(&device, Format::Png).unwrap();
+            image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().into_rgb8()
+        };
+        let portrait = export(&shot);
+        assert_eq!(portrait.dimensions(), (321, 513));
+        assert_ne!(portrait.get_pixel(160, 256), portrait.get_pixel(0, 0));
+        shot.output = [513, 321];
+        shot.target = glam::Vec3::X * 10.0;
+        let panned = export(&shot);
+        assert_eq!(panned.dimensions(), (513, 321));
+        assert_eq!(panned.get_pixel(256, 160), panned.get_pixel(0, 0));
+    }
 
     #[test]
     fn screenshot_formats_round_trip_rgb() {
