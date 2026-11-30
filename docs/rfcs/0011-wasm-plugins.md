@@ -182,3 +182,14 @@ For each source vertex, store a u8 influence count followed by that many
 u16 bone and f32 weight pairs. The weights sum to one. Zero influences keep
 a vertex fixed in the rig frame. The payload is limited to 8 MiB,
 100,000 vertices, and 256 bones.
+
+## API 7 — Rig followers
+
+Declare `"api": 7` and `follow_rig` in addition to `add_pieces` and
+`add_rigs`. Call `add_rig_follower(new_piece, body, ptr, len)` using the
+indices returned by `add_piece` in the same command. The body must already
+have its own skeleton from `add_piece_rig`. The follower receives that
+skeleton, pose, and coordinate frame with its own weights. The payload
+contains just the per-vertex weights from API 6, ordered by the follower's
+source vertices. This sets the body as the follower's parent. The call
+returns zero on success and may only bind a piece once.

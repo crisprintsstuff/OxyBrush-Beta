@@ -38,6 +38,10 @@ fn rig_attachment_needs_api_six_and_piece_creation() {
     assert!(Manifest::parse(rig).unwrap_err().contains("add_pieces"));
     let allowed = base.replace("\"api\":5", "\"api\":6");
     assert!(Manifest::parse(&allowed).unwrap().capabilities.add_rigs);
+    let follower = r#"{"name":"Rig","api":7,"capabilities":["add_pieces","add_rigs","follow_rig"]}"#;
+    assert!(Manifest::parse(follower).unwrap().capabilities.follow_rig);
+    assert!(Manifest::parse(&follower.replace("\"api\":7", "\"api\":6")).is_err());
+    assert!(Manifest::parse(&follower.replace("\"add_rigs\",", "")).is_err());
 }
 
 #[test]
@@ -48,7 +52,7 @@ fn manifest_parses_and_rejects_bad_ones() {
     assert!(!m.capabilities.read_scene);
     assert_eq!(m.commands[0].label, "Squash");
     assert_eq!(m.params[0].default, 0.3);
-    assert!(Manifest::parse(r#"{"name":"X","api":7}"#).unwrap_err().contains("API 7"));
+    assert!(Manifest::parse(r#"{"name":"X","api":8}"#).unwrap_err().contains("API 8"));
     assert!(
         Manifest::parse(r#"{"name":"X","api":4,"capabilities":["edit_strokes"]}"#).unwrap().capabilities.edit_strokes
     );

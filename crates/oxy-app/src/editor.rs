@@ -1164,9 +1164,8 @@ pub struct ImportRead {
 /// What a background job produces for its target piece.
 pub enum JobResult {
     CharacterPose {
-        mesh: Mesh,
-        rig: oxy_mesh::rig::Rig,
-        source: [u64; 3],
+        parts: Vec<crate::character_pose::PosePart>,
+        revision: u64,
     },
     MorphBind(crate::oxymorph::BindResult),
     SplatBind(Box<crate::splat_ui::BindResult>),
@@ -7453,6 +7452,7 @@ impl Editor {
                 render_material,
                 render_textures,
                 rig,
+                follows_parent_pose: src.follows_parent_pose,
                 ..Piece::new(name.clone(), mesh)
             },
             if reflection.is_some() { "Mirror duplicate" } else { "Duplicate" },
@@ -9880,26 +9880,8 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
-            Ok(JobResult::CharacterPose { mesh, rig, source }) => {
-                let doc = &mut self.documents[doc_idx];
-                let Some(piece) =
-                    doc.scene.get_mut(job.target).filter(|piece| crate::character_pose::source(&piece.mesh) == source)
-                else {
-                    return "Pose discarded because the body changed".into();
-                };
-                let Some(current) = &mut piece.rig else {
-                    return "Pose discarded because the rig changed".into();
-                };
-                let previous_rig = std::mem::replace(current, rig);
-                let previous = std::mem::replace(&mut piece.mesh, mesh);
-                doc.history.record_compound(
-                    &job.label,
-                    vec![
-                        Step::Topology { piece: piece.id, previous, previous_multires: None },
-                        Step::Rig { piece: piece.id, previous: previous_rig },
-                    ],
-                );
-                "Character pose applied".into()
+            Ok(JobResult::CharacterPose { parts, revision }) => {
+                crate::character_pose::finish_pose(&mut self.documents[doc_idx], parts, revision, &job.label)
             }
             Ok(JobResult::SplatBake(done)) => {
                 let crate::splat_ui::BakeResult { source, mut baked } = *done;
@@ -12787,7 +12769,7 @@ mod tests {
     }
 
     #[test]
-    fn applied_character_reposes_sculpt_detail_after_project_round_trip() {
+    fn applied_character_reposes_sculpt_detail_and_outfit_after_reopening() {
         let dir = std::env::temp_dir().join(format!("oxy-applied-rig-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -12799,11 +12781,19 @@ mod tests {
         assert!(ed.wasm_plugin_errors.is_empty(), "{:?}", ed.wasm_plugin_errors);
         let slot = ed.wasm_plugins.iter().position(|p| p.workspace.as_deref() == Some("Character")).unwrap();
         ed.open_addon_workspace(slot);
+        let plugin = ed.wasm_plugins[slot].plugin.as_mut().unwrap();
+        let tee = plugin.manifest.params.iter().position(|param| param.id == "tee").unwrap();
+        plugin.params[tee] = 1.0;
         ed.run_wasm_plugin(slot, 0);
         wait_job(&mut ed);
         ed.accept_plugin_preview(slot);
         let body = ed.scene.active();
         assert_eq!(body.name, "OxyCharacter Body", "{}", ed.status);
+        let body_id = body.id;
+        let shirt = &ed.scene.pieces[0];
+        assert_eq!(shirt.name, "T-shirt");
+        assert_eq!(shirt.parent, Some(body_id));
+        assert!(shirt.follows_parent_pose && shirt.rig.as_ref().unwrap().fits(&shirt.mesh));
         let rig = body.rig.as_ref().expect("applied body retains the guest rig");
         assert!(rig.fits(&body.mesh));
         let arm = rig.names().position(|name| name == "upperarm01.L").unwrap();
@@ -12829,6 +12819,10 @@ mod tests {
         body.mesh.positions[shoulder] += delta;
         body.mesh.update_after_move(&[shoulder as u32]);
         let edited = body.mesh.positions.clone();
+        // An ordinary child of the body remains a separate piece for posing.
+        let prop = Piece { parent: Some(body_id), ..Piece::new("Prop", primitives::icosphere(1, 0.1)) };
+        ed.scene.pieces.push(prop);
+        ed.scene.pieces[0].visible = false;
         let bytes = oxy_doc::format::encode(&ed.scene_data());
 
         let mut reopened = editor();
@@ -12841,6 +12835,12 @@ mod tests {
         assert!(loaded.rig.as_ref().unwrap().fits(&loaded.mesh));
         let before = loaded.mesh.positions.clone();
         let faces = loaded.mesh.triangles.clone();
+        let shirt_id = reopened.scene.pieces[0].id;
+        let shirt = reopened.scene.get(shirt_id).unwrap();
+        assert_eq!(shirt.parent, Some(loaded.id));
+        assert!(shirt.follows_parent_pose && !shirt.visible);
+        let shirt_before = shirt.mesh.positions.clone();
+        let prop_before = reopened.scene.pieces[2].mesh.positions.clone();
 
         reopened.pose_character(angles.clone());
         wait_job(&mut reopened);
@@ -12854,17 +12854,48 @@ mod tests {
         assert!(carried.distance(delta) > 0.0002, "the sculpt offset rotates with the shoulder");
         assert!(before[shoulder].distance(moved) > 0.02);
         let after = body.mesh.positions.clone();
+        let shirt = reopened.scene.get(shirt_id).unwrap();
+        let shirt_after = shirt.mesh.positions.clone();
+        assert!(shirt_before.iter().zip(&shirt_after).any(|(a, b)| a.distance(*b) > 0.02));
+        assert_eq!(shirt.rig.as_ref().unwrap().angles(), angles);
+        assert!(!shirt.visible);
+        assert_eq!(reopened.scene.pieces[2].mesh.positions, prop_before);
 
         reopened.undo();
         assert_eq!(reopened.scene.active().mesh.positions, before);
         assert!(reopened.scene.active().rig.as_ref().unwrap().angles().iter().all(|&angle| angle == Vec3::ZERO));
+        let shirt = reopened.scene.get(shirt_id).unwrap();
+        assert_eq!(shirt.mesh.positions, shirt_before);
+        assert!(shirt.rig.as_ref().unwrap().angles().iter().all(|&angle| angle == Vec3::ZERO));
         reopened.redo();
         assert_eq!(reopened.scene.active().mesh.positions, after);
         assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles);
 
+        assert_eq!(reopened.scene.get(shirt_id).unwrap().mesh.positions, shirt_after);
         let encoded = oxy_doc::format::encode(&reopened.scene_data());
         let decoded = Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
         assert_eq!(decoded.active().rig.as_ref().unwrap().angles(), angles);
+        assert_eq!(decoded.pieces[0].rig.as_ref().unwrap().angles(), angles);
+
+        // Saving a rebuilt garment retains its attachment, so reopening
+        // cannot silently move the body and leave an invalid garment behind.
+        reopened.scene.get_mut(shirt_id).unwrap().mesh = primitives::icosphere(1, 0.5);
+        let encoded = oxy_doc::format::encode(&reopened.scene_data());
+        reopened.replace_document(Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap(), None);
+        let shirt = &reopened.scene.pieces[0];
+        let shirt_id = shirt.id;
+        assert!(shirt.follows_parent_pose && shirt.rig.is_none());
+        assert_eq!(shirt.parent, Some(reopened.scene.active().id));
+        let reset = vec![Vec3::ZERO; angles.len()];
+        reopened.pose_character(reset.clone());
+        assert!(reopened.job.is_none());
+        assert!(reopened.status.contains("T-shirt needs its original rig"));
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles);
+        assert!(reopened.scene.set_parent(shirt_id, None));
+        reopened.pose_character(reset);
+        wait_job(&mut reopened);
+        assert_eq!(reopened.status, "Character pose applied");
+
         let body = reopened.scene.active_mut();
         body.mesh = primitives::icosphere(2, 1.0);
         reopened.pose_character(vec![Vec3::ZERO; angles.len()]);

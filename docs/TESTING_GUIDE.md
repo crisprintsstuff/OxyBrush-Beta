@@ -62,7 +62,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 ## Persistent Character rig smoke test
 
-Install OxyCharacter 0.4.0, start a body in **Character**, and click **Apply**. Sculpt a mark on a shoulder, save and reopen, select the body, and use **Applied body rig** to rotate an upper arm. Check that the mark follows, Undo restores the original pose, and Redo restores the new pose. Save and reopen again to check the offsets. Try Remesh and confirm the original-topology requirement appears in the rig controls.
+Install OxyCharacter 0.5.0 and apply a character with a T-shirt and trousers.
+Sculpt a mark on a shoulder, save and reopen, and select the body. In
+**Applied body rig**, rotate an upper arm and click **Apply pose**. Check
+that the sleeve follows the arm and that Undo and Redo update the body
+and outfit together. Save and reopen to check the offsets and attachment.
+Remesh the shirt and check that posing is blocked. Undo the remesh or
+unparent the shirt, then pose again.
 
 ## Presentation render smoke test
 

@@ -9,7 +9,7 @@ mod wardrobe;
 use character_fit::{fit, Bvh};
 use character_io::{bundle, makehuman, CharacterAsset};
 use character_morph::resolve;
-use character_rig::{pose, skin_with, Rig};
+use character_rig::{pose, skin_with, Influence, Rig};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::{cell::OnceCell, convert::TryInto};
 use wardrobe::Garment;
@@ -22,6 +22,7 @@ extern "C" {
     fn log(ptr: i32, len: i32);
     fn progress(fraction: f32) -> i32;
     fn add_piece_rig(piece: i32, ptr: i32, len: i32) -> i32;
+    fn add_rig_follower(piece: i32, body: i32, ptr: i32, len: i32) -> i32;
     fn add_piece(name_ptr: i32, name_len: i32, pos_ptr: i32, vcount: i32, tri_ptr: i32, tcount: i32) -> i32;
 }
 
@@ -83,6 +84,7 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
     // The fitted garments all use the same morphed body for clearance.
     let surface = OnceCell::new();
     let normals = OnceCell::new();
+    let mut followers = Vec::new();
     for (index, (id, name)) in selected {
         let garment = wardrobe.iter().find(|item| &item.id == id).expect("prepared garment");
         let mesh = garment.mesh();
@@ -99,7 +101,8 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
         if progress(0.4 + 0.1 * index as f32) != 0 {
             return;
         }
-        emit(name, positions, &mesh.flat_indices(), scale, offset);
+        let piece = emit(name, positions, &mesh.flat_indices(), scale, offset);
+        followers.push((piece, &garment.skin));
     }
 
     // Add the body last so the project selects it for sculpting.
@@ -111,6 +114,14 @@ fn generate((asset, wardrobe): &Data, inputs: &[f32; catalog::PARAM_COUNT]) {
         0,
         "OxyBrush rejected the body rig"
     );
+    for (child, skin) in followers {
+        let weights = encode_weights(skin);
+        assert_eq!(
+            add_rig_follower(child, piece, weights.as_ptr() as i32, weights.len() as i32),
+            0,
+            "OxyBrush rejected a fitted piece's rig"
+        );
+    }
     let message = "Created a sculptable character from OxyCharacter";
     log(message.as_ptr() as i32, message.len() as i32);
 }
@@ -186,5 +197,21 @@ fn rig_payload(rig: &Rig, bind: &[Mat4], rotations: &[Quat], placement: Mat4) ->
         out.extend([0; 12]); // No editor-applied local offsets yet.
     }
     out.extend(body_skin::weights());
+    out
+}
+
+fn encode_weights(skin: &[Influence]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(skin.len() * 25);
+    for entry in skin {
+        let weights = entry.weights.iter().copied().filter(|&weight| weight > 0.0);
+        let total = weights.clone().sum::<f32>();
+        out.push(weights.count() as u8);
+        for (bone, weight) in entry.bones.into_iter().zip(entry.weights) {
+            if weight > 0.0 {
+                out.extend(bone.to_le_bytes());
+                out.extend((weight / total).to_le_bytes());
+            }
+        }
+    }
     out
 }

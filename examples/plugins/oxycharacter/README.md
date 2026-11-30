@@ -2,7 +2,7 @@
 
 Shape, pose, and dress a character in OxyBrush Beta.
 
-1. Download [OxyCharacter 0.4.0](OxyCharacter.oxyaddon?raw=true) for a Beta build with persistent body rigs.
+1. Download [OxyCharacter 0.5.0](OxyCharacter.oxyaddon?raw=true) for a Beta build with plugin API 7.
    Install it from **Plugins > Install add-on…**. Installing again replaces
    the previous copy. Check **Settings > Plugins**, then open **Character**.
 2. Click **Start character**. The viewport frames a draft using the current
@@ -16,20 +16,27 @@ Shape, pose, and dress a character in OxyBrush Beta.
 5. After sculpting or reopening a project, select the body in **Pieces**.
    In **Character → Applied body rig**, select a bone, adjust its local
    offsets, and click **Apply pose**. Undo restores both the previous pose
-   and the exact sculpted positions. **Reset offsets** returns the controls
-   to the pose chosen at creation.
+   and the exact sculpted positions of the body and attached outfit.
+   **Reset offsets** returns the controls to the pose chosen at creation.
 
-The rig follows sculpting on the original body topology. Bake editable
-strokes from the Layers panel before applying a new pose. Retopology,
-remeshing, and subdivision can change vertex correspondence. The applied
-rig poses the body. Wardrobe fit, morph sliders, and preset selection are
-available in the creation draft. Post-Apply garment posing and rigged glTF
-export remain future work. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
+The shirt, trousers, skirt, and hair follow their body, including after
+saving and reopening. Select the body to pose the outfit in one step. You
+can **Unparent** an outfit piece in **Pieces** to detach it.
 
-For Beta.4 and earlier workspace builds, use the
-[OxyCharacter 0.3.2 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon).
-Characters applied with that package retain their sculptable meshes. Start a
-new character with 0.4.0 to save its skeleton in the project.
+Re-posing uses the original topology of the body and each attached piece.
+Bake editable strokes from **Layers** before changing the pose. If you
+remesh or subdivide an outfit piece, undo the edit or detach it to continue
+posing the body. Draft morph and wardrobe controls remain available when
+creating a character. Post-Apply morph editing and rigged glTF export are
+future work. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
+
+- For Beta builds with plugin API 6, use the
+  [OxyCharacter 0.4.0 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/a212bf9db5e0f45b70a0c1d24e37d891b440abb5/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
+  for persistent body rigs. Existing body rigs still work. Start a new
+  character in 0.5.0 to attach its fitted outfit.
+- For Beta.4 and earlier workspace builds, use the
+  [OxyCharacter 0.3.2 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
+  for sculptable meshes applied from the preview.
 
 ## Build the package
 

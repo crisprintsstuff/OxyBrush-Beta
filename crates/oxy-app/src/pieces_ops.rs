@@ -26,6 +26,7 @@ pub struct CopiedPiece {
     pub render_material: oxy_mesh::render_material::RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
     pub rig: Option<oxy_mesh::rig::Rig>,
+    pub follows_parent_pose: bool,
     /// Index in the same clipboard batch when its parent was copied alongside it.
     pub parent_in_batch: Option<usize>,
     pub strokes: Vec<crate::living::LivingStroke>,
@@ -708,6 +709,7 @@ impl Editor {
                     render_material: piece.render_material,
                     render_textures: piece.render_textures.clone(),
                     rig: piece.rig.as_ref().filter(|rig| rig.fits(&piece.mesh)).cloned(),
+                    follows_parent_pose: piece.follows_parent_pose,
                     parent_in_batch,
                     strokes,
                     groups,
@@ -757,6 +759,7 @@ impl Editor {
                 render_material: item.render_material,
                 render_textures: item.render_textures.clone(),
                 rig: item.rig.clone(),
+                follows_parent_pose: item.follows_parent_pose,
                 ..Piece::new(name, mesh)
             };
             new_ids.push(piece.id);
