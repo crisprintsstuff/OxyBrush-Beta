@@ -12190,16 +12190,21 @@ mod tests {
         let out = std::env::temp_dir().join(format!("oxy-texture-paint-{}", std::process::id()));
         std::fs::create_dir_all(&out).unwrap();
         let project = out.join("Paint.oxb");
-        let png = out.join("Color.png");
+        let png_path = out.join("Color.png");
         assert!(ed.save(&project));
         let mut reopened = editor();
         reopened.open(&project);
         let reopened = reopened.scene.active().render_textures.base_color.as_ref().unwrap();
         assert_eq!(reopened, &painted);
-        crate::texture_paint::export_png(reopened, &png).unwrap();
-        let image = image::open(&png).unwrap().into_rgb8();
-        assert_eq!(image.dimensions(), (1024, 1024));
-        assert_eq!(image.as_raw(), &*painted.rgb);
+        crate::texture_paint::export_png(reopened, &png_path).unwrap();
+        let bytes = std::fs::read(png_path).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((frame.width, frame.height), (1024, 1024));
+        assert_eq!(frame.color_type, png::ColorType::Rgb);
+        assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+        assert_eq!(&pixels[..frame.buffer_size()], &*painted.rgb);
         std::fs::remove_dir_all(out).unwrap();
     }
 
