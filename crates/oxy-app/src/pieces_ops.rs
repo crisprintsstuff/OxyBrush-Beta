@@ -23,6 +23,8 @@ pub struct CopiedPiece {
     pub multires: Option<oxy_mesh::multires::Multires>,
     pub symmetry_center: Option<Vec3>,
     pub material: Option<String>,
+    pub render_material: oxy_mesh::render_material::RenderMaterial,
+    pub render_textures: oxy_mesh::render_material::RenderTextures,
     /// Index in the same clipboard batch when its parent was copied alongside it.
     pub parent_in_batch: Option<usize>,
     pub strokes: Vec<crate::living::LivingStroke>,
@@ -697,6 +699,8 @@ impl Editor {
                     multires: piece.multires.clone(),
                     symmetry_center: piece.symmetry_center,
                     material: piece.material.clone(),
+                    render_material: piece.render_material,
+                    render_textures: piece.render_textures.clone(),
                     parent_in_batch,
                     strokes,
                     groups,
@@ -743,6 +747,8 @@ impl Editor {
                 multires,
                 symmetry_center: item.symmetry_center,
                 material: item.material.clone(),
+                render_material: item.render_material,
+                render_textures: item.render_textures.clone(),
                 ..Piece::new(name, mesh)
             };
             new_ids.push(piece.id);

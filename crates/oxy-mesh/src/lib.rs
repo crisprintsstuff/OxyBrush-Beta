@@ -31,6 +31,7 @@ pub mod polyedit;
 pub mod polyshape;
 pub mod primitives;
 pub mod raycast;
+pub mod render_material;
 pub mod retopo;
 pub mod topo;
 

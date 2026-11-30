@@ -18,6 +18,7 @@ default = ["updater"]
 updater = ["oxy-update/network"]
 
 [dependencies]
+bytemuck.workspace = true
 oxy-mesh.workspace = true
 oxy-sculpt.workspace = true
 oxy-history.workspace = true
@@ -41,7 +42,7 @@ rfd.workspace = true
 fs4 = "0.13.1"
 dirs.workspace = true
 png.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["hdr", "jpeg", "tiff", "webp"] }
 miniz_oxide.workspace = true
 # JPEG matcaps (pure Rust; MIT OR Apache-2.0 OR Zlib).
 zune-jpeg = "0.5"

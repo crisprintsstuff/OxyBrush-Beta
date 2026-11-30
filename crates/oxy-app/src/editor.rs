@@ -2987,8 +2987,19 @@ impl Editor {
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
         if self.viewing_shot().is_some() {
-            if button == PointerButton::Primary {
+            if button == PointerButton::Primary && self.shot_focus_pick {
                 self.pick_shot_focus(p);
+            } else if self.shot_unlocked {
+                let nav_button = match button {
+                    PointerButton::Primary => NavButton::Left,
+                    PointerButton::Secondary => NavButton::Right,
+                    PointerButton::Middle => NavButton::Middle,
+                };
+                let action = self
+                    .keymap
+                    .nav_action(nav_button, self.active_modifiers())
+                    .or_else(|| (button == PointerButton::Primary).then_some(NavAction::Orbit));
+                self.drag = self.drag_for_nav(action, button);
             }
             return;
         }
@@ -4260,7 +4271,8 @@ impl Editor {
     pub fn pointer_moved(&mut self, pos: Vec2) -> bool {
         let prev = self.pointer.replace(pos);
         if self.viewing_shot().is_some() {
-            return false;
+            let delta = pos - prev.unwrap_or(pos);
+            return self.move_shot_camera(delta);
         }
         if self.split_dragging {
             self.split_ratio = crate::split_view::drag_ratio(self.split, self.canvas_full, pos);
@@ -4745,6 +4757,11 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if self.shot_navigation_active() {
+            self.drag = Drag::None;
+            self.finish_shot_edit();
+            return;
+        }
         if matches!(self.drag, Drag::ClothPull) {
             self.cloth_brush_end(background);
             return;
@@ -5600,6 +5617,9 @@ impl Editor {
     /// passing into it (#419).
     pub fn zoom_camera(&mut self, steps: f32) {
         if self.viewing_shot().is_some() {
+            if self.shot_unlocked && !self.shot_focus_pick {
+                self.zoom_shot(steps, false);
+            }
             return;
         }
         if steps > 0.0 {
@@ -7398,9 +7418,19 @@ impl Editor {
         let base = if reflection.is_some() { format!("{} (mirror)", src.name) } else { src.name.clone() };
         let symmetry_center = src.symmetry_center.map(|c| c * reflection.unwrap_or(Vec3::ONE));
         let material = src.material.clone();
+        let render_material = src.render_material;
+        let render_textures = src.render_textures.clone();
         let name = self.scene.unique_name(&base);
         self.add_piece(
-            Piece { parent: src.parent, symmetry_center, multires, material, ..Piece::new(name.clone(), mesh) },
+            Piece {
+                parent: src.parent,
+                symmetry_center,
+                multires,
+                material,
+                render_material,
+                render_textures,
+                ..Piece::new(name.clone(), mesh)
+            },
             if reflection.is_some() { "Mirror duplicate" } else { "Duplicate" },
         );
         self.status = format!("Created {name}");
@@ -10032,6 +10062,8 @@ impl Editor {
                 let name = doc.scene.unique_name(&format!("{} fur bake", piece.name));
                 let mut baked = Piece::new(name, bake.mesh);
                 baked.material = piece.material.clone();
+                baked.render_material = piece.render_material;
+                baked.render_textures = piece.render_textures.clone();
                 baked.symmetry_center = piece.symmetry_center;
                 let mut steps = Vec::new();
                 if piece.visible {
@@ -11744,6 +11776,47 @@ fn base_mesh(bytes: &[u8]) -> Mesh {
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
+    #[test]
+    fn presentation_material_and_camera_edits_are_undoable() {
+        let mut ed = editor();
+        ed.layout = crate::settings::UiLayout::Workspaces;
+        ed.workspace.selected = crate::workspace::Workspace::Presentation;
+        ed.canvas_full = [0.0, 0.0, 800.0, 600.0];
+        let sculpt = ed.camera;
+        let piece = ed.scene.active().id;
+        let viewport_material = ed.scene.active().material.clone();
+        let initial = ed.scene.active().render_material;
+        let chrome = oxy_mesh::render_material::RenderMaterial { metallic: 1.0, roughness: 0.12, ..initial };
+        ed.set_render_material(piece, chrome, true);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_material, initial);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_material, chrome);
+        assert_eq!(ed.scene.active().material, viewport_material);
+        ed.duplicate_active(None);
+        assert_eq!(ed.scene.active().render_material, chrome);
+
+        ed.create_shot(false);
+        let shot = ed.scene.cameras.clone();
+        ed.pointer = Some(Vec2::new(400.0, 300.0));
+        ed.pointer_down(PointerButton::Primary);
+        assert!(!ed.pointer_moved(Vec2::new(425.0, 320.0)));
+        ed.pointer_up();
+        assert_eq!(ed.scene.cameras, shot);
+        ed.shot_unlocked = true;
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(Vec2::new(460.0, 330.0)));
+        assert!(ed.pointer_moved(Vec2::new(475.0, 347.0)));
+        ed.pointer_up();
+        let moved = ed.scene.cameras.clone();
+        assert_ne!(moved, shot);
+        ed.undo_scene();
+        assert_eq!(ed.scene.cameras, shot);
+        ed.redo_scene();
+        assert_eq!(ed.scene.cameras, moved);
+        assert_eq!(ed.camera, sculpt);
+    }
+
     #[test]
     fn presentation_camera_focus_and_framing_leave_the_sculpt_view_alone() {
         let mut e = editor();

@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Presentation rendering (Beta).** Set per-piece base color, roughness, metallic, emission, and UV maps. Render clear or frosted glass with thickness-based tint and light a shot from the Studio environment or viewport rig. Choose CPU or GPU preview, unlock the saved camera for viewport navigation, and export full-size PNG or Radiance HDR. [RFC 0066](docs/rfcs/0066-path-traced-presentation.md)
+
 ## [5.0.0-beta.4] - 2026-11-29
 
 ### Added

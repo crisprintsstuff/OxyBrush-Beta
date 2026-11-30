@@ -94,6 +94,14 @@ enum Change {
         piece: u64,
         key: Option<String>,
     },
+    RenderMaterial {
+        piece: u64,
+        surface: oxy_mesh::render_material::RenderMaterial,
+    },
+    RenderTextures {
+        piece: u64,
+        textures: Box<oxy_mesh::render_material::RenderTextures>,
+    },
     /// A piece was moved from one position to another in the pieces list.
     Reorder {
         from: usize,
@@ -176,6 +184,14 @@ pub enum Step {
         piece: u64,
         previous: Option<String>,
     },
+    RenderMaterial {
+        piece: u64,
+        previous: oxy_mesh::render_material::RenderMaterial,
+    },
+    RenderTextures {
+        piece: u64,
+        previous: oxy_mesh::render_material::RenderTextures,
+    },
     /// The piece's parent was changed; this is its previous parent id.
     Parent {
         piece: u64,
@@ -208,6 +224,8 @@ impl From<Step> for Change {
             Step::Fur { piece, previous } => Change::Fur { piece, coat: previous },
             Step::Visible { piece, previous } => Change::Visible { piece, visible: previous },
             Step::Material { piece, previous } => Change::Material { piece, key: previous },
+            Step::RenderMaterial { piece, previous } => Change::RenderMaterial { piece, surface: previous },
+            Step::RenderTextures { piece, previous } => Change::RenderTextures { piece, textures: Box::new(previous) },
             Step::Reordered { from, to } => Change::Reorder { from: to, to: from },
             Step::Parent { piece, previous } => Change::Parent { piece, parent: previous },
             Step::Link { piece, previous } => Change::Link { piece, link: previous },
@@ -280,6 +298,8 @@ impl Change {
             | Change::Fur { piece, .. }
             | Change::Visible { piece, .. }
             | Change::Material { piece, .. }
+            | Change::RenderMaterial { piece, .. }
+            | Change::RenderTextures { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. } => Some(*piece),
@@ -311,6 +331,8 @@ impl Change {
             | Change::Fur { piece, .. }
             | Change::Visible { piece, .. }
             | Change::Material { piece, .. }
+            | Change::RenderMaterial { piece, .. }
+            | Change::RenderTextures { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. } => *piece == id,
@@ -350,6 +372,15 @@ impl Change {
             }
             Change::Visible { .. } | Change::Reorder { .. } | Change::Parent { .. } => 16,
             Change::Material { key, .. } => 32 + key.as_ref().map_or(0, String::capacity),
+            Change::RenderMaterial { .. } => 32,
+            Change::RenderTextures { textures, .. } => {
+                [&textures.base_color, &textures.metallic_roughness]
+                    .into_iter()
+                    .flatten()
+                    .map(|texture| texture.rgb.len())
+                    .sum::<usize>()
+                    + 64
+            }
             Change::Link { .. } => 80,
             Change::Piece { piece, .. } => piece.as_ref().map_or(0, |p| mesh_bytes(&p.mesh)),
             Change::Cage { mesh, cage, .. } => {
@@ -453,6 +484,14 @@ impl Change {
             Change::Material { piece, key } => {
                 let p = scene.get_mut(*piece)?;
                 std::mem::swap(&mut p.material, key);
+                Some(*piece)
+            }
+            Change::RenderMaterial { piece, surface } => {
+                std::mem::swap(&mut scene.get_mut(*piece)?.render_material, surface);
+                Some(*piece)
+            }
+            Change::RenderTextures { piece, textures } => {
+                std::mem::swap(&mut scene.get_mut(*piece)?.render_textures, textures.as_mut());
                 Some(*piece)
             }
             Change::Parent { piece, parent } => {

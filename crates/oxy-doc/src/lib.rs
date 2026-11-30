@@ -12,6 +12,7 @@ pub mod splats;
 
 use glam::{Mat4, Vec3};
 use oxy_mesh::multires::Multires;
+use oxy_mesh::render_material::RenderMaterial;
 use oxy_mesh::retopo::Cage;
 use oxy_mesh::{Aabb, Mesh, MeshData};
 use std::sync::Arc;
@@ -63,6 +64,9 @@ pub struct Piece {
     /// The matcap the piece is shown with, if not the scene's: `preset:KEY`
     /// (a built-in matcap) or `custom:NAME` (a matcap the user loaded).
     pub material: Option<String>,
+    /// The per-piece surface used by Presentation. Saved in `PMAT`.
+    pub render_material: RenderMaterial,
+    pub render_textures: oxy_mesh::render_material::RenderTextures,
     /// Surface instances on this piece (RFC 0022): copies of other pieces
     /// placed on its surface, written as the `INST` section.
     pub instancers: Vec<Instancer>,
@@ -319,6 +323,8 @@ impl Piece {
             curve: None,
             strokes: None,
             material: None,
+            render_material: RenderMaterial::default(),
+            render_textures: Default::default(),
             instancers: Vec::new(),
             fur: None,
             parent: None,
@@ -412,6 +418,8 @@ impl Piece {
                     curve: None,
                     strokes: None,
                     material: self.material.clone(),
+                    render_material: self.render_material,
+                    render_textures: self.render_textures.clone(),
                     instancers: Vec::new(),
                     fur: self.fur.clone(),
                     parent: None,
@@ -434,6 +442,8 @@ impl Piece {
                 curve: self.curve.clone(),
                 strokes: None,
                 material: self.material.clone(),
+                render_material: self.render_material,
+                render_textures: self.render_textures.clone(),
                 instancers: Vec::new(),
                 fur: self.fur.clone(),
                 parent: None,
@@ -475,6 +485,9 @@ pub struct PieceData {
     pub strokes: Option<SavedStrokes>,
     /// The `MATL` section: the piece's viewport material key.
     pub material: Option<String>,
+    /// The per-piece surface used by Presentation. Saved in `PMAT`.
+    pub render_material: RenderMaterial,
+    pub render_textures: oxy_mesh::render_material::RenderTextures,
     /// The `INST` section: surface instances. Filled in by
     /// [`Scene::to_data`], which knows the pieces' places in the list.
     pub instancers: Vec<SavedInstancer>,
@@ -608,6 +621,8 @@ impl PieceData {
             curve: self.curve,
             strokes,
             material: self.material,
+            render_material: self.render_material,
+            render_textures: self.render_textures,
             instancers: Vec::new(),
             fur,
             parent: None,

@@ -1,6 +1,6 @@
 # RFC 0066 — Path-traced presentation
 
-- **Status:** Saved cameras, an opaque CPU preview, and full-size PNG renders are implemented for OxyBrush Beta. Render material and lighting controls remain proposed.
+- **Status:** OxyBrush Beta implements saved cameras, opaque metallic-roughness rendering, viewport light rigs, CPU and GPU previews, UV texture maps, glass transmission, and PNG and Radiance HDR export. GPU previews cover opaque surfaces without UV maps. Denoising, fur, and glTF render-material interchange remain follow-up work.
 - **Scope:** Saved cameras, framing, focus, depth of field, exposure, and physically based materials for still images
 - **Builds on:** [Desktop workspaces](0062-desktop-workspaces.md), [viewport materials](0058-transmissive-materials.md), and [screenshot export](0060-screenshot-export.md)
 
@@ -14,10 +14,12 @@ Choose an aspect ratio or enter output dimensions. Offer **Frame piece**,
 Camera edits support Undo. Leaving camera view returns to the previous sculpt
 view. A project can hold several shots of the same sculpture.
 
-The first pass uses a locked camera view. **Frame piece**, **Match
-viewport**, and the camera position fields adjust the shot. Press **Esc** or
-choose **Back to sculpt view** to return to the sculpt view. Focus picking
-uses the displayed frame. Preview applies the saved aperture and exposure.
+Camera view starts locked. Enable **Move camera** to orbit, pan, or zoom
+the saved shot with viewport gestures. Each drag is one Undo step.
+**Frame piece**, **Match viewport**, and the camera position fields also
+adjust the shot. Press **Esc** or choose **Back to sculpt view** to return to
+the previous sculpt view. Focus picking uses the displayed frame. Preview
+applies the saved aperture and exposure.
 
 Set the lens focal length or orthographic size and frame the subject with
 the existing navigation gestures. Enter a focus distance or use **Pick focus**
@@ -26,30 +28,37 @@ camera view. Enable **Depth of field** and adjust the aperture f-number.
 Adjust **Exposure** in stops. The shot can use a shallow focus and a brighter
 exposure independently.
 
-In **Materials**, assign a render material to a piece and adjust base color,
-roughness, metallic, and emission. Presentation shows a quick raster preview
-of the framing. **Render preview** starts progressive path tracing.
-**Render image** uses the chosen output dimensions and sample limit, and
-offers **Save image** when a result is available. The File menu keeps
-**Export screenshot** for capturing the viewport or the entire window.
+In **Materials → Render** or the **Render material** section in Presentation,
+set the active piece's base color, roughness, metallic, and emission.
+**UV textures** accepts PNG or JPEG base color and metallic-roughness maps
+up to 2048 pixels per side. Green controls roughness and blue controls
+metallic. The maps multiply the corresponding material settings. Select
+**Use viewport glass** on a piece with a Clear Glass or Frosted Glass
+material to render its transmission and tint.
 
-The first CPU preview traces visible geometry at the active subdivision
-levels with diffuse surfaces, vertex paint, a studio environment, and up to
-four ray segments per sample. **Render preview** uses 32 samples per pixel
-and scales the saved output frame to at most 512 pixels on its longest side.
-**Save preview PNG…** exports that result. Exposure can update the existing film.
-Camera or mesh edits clear the preview and a new render can be started.
-The preview accepts up to one million input vertices and triangles.
-Glass renders opaque. Fur and surface instances are omitted.
+**Render lights** selects the neutral **Studio** environment or the current
+**Viewport** rig. Camera-relative lights follow the saved shot. The source
+choice saves with the camera, and the viewport rig uses the existing
+lighting settings. **Preview device** chooses CPU or GPU. The GPU path
+renders opaque scenes without texture maps in short compute tiles. Scenes
+with glass or UV maps use the CPU, as do scenes that exceed adapter limits.
 
-**Render image** uses the camera's exact output dimensions, up to 16
-megapixels (4096 × 4096), and a selectable 1–256 samples per pixel.
-The same opaque tracer runs off-thread in scanline batches, accumulating
-each pixel locally so large renders need only a full-size RGB buffer.
-The UI reports completed rows and offers cancellation and **Save image
-PNG…**. The result uses the camera, exposure, and scene captured at
-launch. It stays with the originating project through edits and tab
-switches until cleared or the project closes.
+**Render preview** uses 32 samples per pixel and scales the saved frame to
+at most 512 pixels on its longest side. **Save preview PNG…** exports that
+result. Exposure can update the existing film. Camera, geometry, light, or
+material edits clear the preview so a new render can use the new state.
+The snapshot supports up to one million input vertices and triangles
+including expanded visible instances. Fur is omitted.
+
+Choose PNG or Radiance HDR before **Render image**. The full-size CPU
+renderer uses the camera's exact output dimensions, up to 16 megapixels
+(4096 × 4096), and 1–256 samples per pixel. HDR applies shot exposure and
+preserves linear values above white. PNG tone maps to sRGB. The UI reports
+completed rows and supports cancellation. An image uses the immutable
+snapshot captured at launch and belongs to its originating project through
+subsequent edits and tab switches until cleared or the project closes.
+The File menu keeps **Export screenshot** for capturing the viewport or
+window.
 
 ## 2. Camera and film
 
@@ -77,46 +86,42 @@ switches until cleared or the project closes.
 
 ## 3. Materials and scene
 
-Use the glTF metallic-roughness model for opaque materials. Sample a diffuse
-lobe plus GGX specular with an energy-aware mix. Start with a neutral rough
-dielectric for pieces without a render material. Multiply the base color by
-interpolated vertex paint in linear space when enabled. Keep the viewport's
-matcap assignments in their existing `MATL` fields. A matcap has baked
-lighting, so the render material needs its own controls. UV textures and
-glTF material interchange can share the same parameter conventions later.
+The opaque surface uses the glTF metallic-roughness model with a Lambertian
+diffuse lobe and visible-normal GGX sampling for specular reflection. Pieces
+start with a neutral rough dielectric. The tracer samples base color in
+linear space, multiplies it by vertex paint when enabled, and reads optional
+base color and metallic-roughness maps through each face's saved UVs.
+Emissive geometry contributes to surfaces reached by scattered rays.
+Viewport matcaps stay in the separate `MATL` field.
 
-Capture an immutable render snapshot of visible pieces, their own active
-subdivision levels, visible faces, normals, vertex paint, and supported
-instances. Reuse the scene light positions, colors, and sizes. Translate their
-intensities to the tracer's light conventions and add a neutral environment
-as a starting point. Mask, wireframe, X-ray, grid, references, and cursor
-are viewport aids. The first render uses opaque surfaces. It shows a notice
-when a glass piece uses its opaque render material or a fur coat is omitted.
-A later
-transmission pass can use IOR, surface roughness, and ray-traced path length
-through closed glass for absorption, with thin-walled transmission for open
-sheets. Strand fur follows separately.
+The render snapshot captures visible faces at each piece's active level
+and expands visible surface instances with their source piece's material.
+Sun, point, spot, and disk area lights use the existing rig's positions,
+aim, and colors. A shadow ray checks visibility to each sampled light.
+The tracer weights area and environment samples against BSDF samples
+with multiple importance sampling. Grid, cursor, mask, X-ray,
+and references remain viewport aids.
+
+The CPU transmission path uses Fresnel reflection and refraction, rough
+microfacet normals, and distance-dependent tint inside closed glass.
+The viewport's **Exit refraction** setting selects a closed glass volume.
+With it off, transmission treats the surface as a thin sheet. Transparent
+shadows and caustics from direct-light sampling remain follow-ups.
 
 ## 4. Delivery
 
-| Phase | Deliverable |
+| Phase | Beta implementation |
 |---|---|
-| 1. Cameras | Saved cameras and per-shot controls in Presentation. Match viewport, framing, focus picking, and a raster render gate. Moving the camera with unlocked viewport gestures is follow-up work. |
-| 2. First render | Local CPU reference tracer with a triangle BVH, progressive tiles, area lights and environment lighting. Include direct light sampling, multiple importance sampling with scattering samples, indirect bounces, thin-lens rays, exposure, and opaque per-piece PBR materials. Export PNG through the existing image encoder and safe file-writing path. |
-| 3. Interactive preview | Port the validated tracer to portable wgpu compute. Check the adapter's buffer and texture limits, use tiled work and bounded accumulation storage, and retain the CPU path for smaller renders. Measure build time, preview latency, and peak memory on representative sculpts. |
-| 4. Material expansion | Add clear and frosted transmission, thickness absorption, texture channels and HDR image output. Evaluate fur integration and denoising after the opaque and glass fixtures pass. |
+| 1. Cameras | Named cameras, raster gate, lenses, focus picking, Undo, and optional movement with viewport gestures. |
+| 2. First render | CPU tracer with a triangle BVH. Metallic-roughness surfaces, viewport lights, environment importance sampling, vertex paint, surface instances, and PNG output. |
+| 3. GPU preview | Opt-in wgpu preview of the opaque untextured tracer. Uses the same scene snapshot and BVH, with tiled compute work and bounded preview memory. The CPU handles unsupported scenes or adapter limits. |
+| 4. Material expansion | CPU clear and frosted glass, thickness tint, UV base color and metallic-roughness maps, and Radiance HDR output. |
 
-Build and trace away from the interaction thread. Preview work uses a
-cancellable snapshot keyed to the project, camera, and scene revision.
-Changing the scene discards stale preview results. An explicit final render
-uses the snapshot captured at launch. Pause preview when leaving Presentation
-or sculpting. Report progress and memory limits, and release the render
-resources on cancel or project close. Keep this optional rendering path out
-of the brush engine and backwards-compatible with the existing raster mode.
-
-Store camera and render material data in optional, versioned `.oxb` sections.
-Old projects start with a camera created on demand and the neutral render
-material. Older readers can open the sculpt while skipping the render data.
+The worker uses a cancellable snapshot keyed to the project, camera, and
+render inputs. Changing the scene discards stale preview results. A final
+render keeps the snapshot captured at launch. Closing its project cancels
+the worker and releases its resources. Older readers keep the camera and
+sculpt data when they skip optional `PLIT`, `PMAT`, and `PTEX` sections.
 
 ## 5. Acceptance
 
@@ -141,5 +146,7 @@ material. Older readers can open the sculpt while skipping the render data.
 - [Physically Based Rendering, fourth edition, A Simple Path Tracer](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Simple_Path_Tracer)
 - [Physically Based Rendering, fourth edition, A Better Path Tracer](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer)
 - [Khronos glTF 2.0, Metallic-Roughness Material](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material)
+- [Eric Heitz, Sampling the GGX Distribution of Visible Normals](https://jcgt.org/published/0007/04/01/)
+- [Physically Based Rendering, fourth edition, Dielectric BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
 - [Khronos KHR_materials_volume](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_volume)
 - [wgpu device limits](https://docs.rs/wgpu/latest/wgpu/struct.Limits.html)
