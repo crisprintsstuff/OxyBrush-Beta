@@ -41,8 +41,8 @@ a new-pieces preview command.
 
 These fields are optional, and the WebAssembly API version stays at 7.
 OxyCharacter 0.5.1 declares its rig panel and pose controls in the manifest.
-The editor supplies the equivalent metadata when loading released
-OxyCharacter 0.3.2, 0.4.0, and 0.5.0 installations.
+The editor supplies equivalent metadata when loading earlier packaged
+OxyCharacter installations through 0.5.0.
 
 ## Character workspace
 

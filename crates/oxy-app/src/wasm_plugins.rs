@@ -221,7 +221,10 @@ fn param_key(key: &str, id: &str) -> String {
 fn upgrade_legacy_workspace(key: &str, manifest: &mut Manifest) {
     if key == "oxycharacter"
         && manifest.name == "OxyCharacter"
-        && matches!(manifest.version.as_str(), "0.3.2" | "0.4.0" | "0.5.0")
+        && matches!(
+            manifest.version.as_str(),
+            "0.1.0" | "0.2.0" | "0.2.1" | "0.3.0" | "0.3.1" | "0.3.2" | "0.4.0" | "0.5.0"
+        )
     {
         if manifest.workspace.is_some() && !manifest.workspace_panels.contains(&WorkspacePanel::RigPose) {
             manifest.workspace_panels.push(WorkspacePanel::RigPose);
@@ -1709,6 +1712,13 @@ mod tests {
         upgrade_legacy_workspace("oxycharacter", &mut manifest);
         assert_eq!(manifest.workspace_panels, [WorkspacePanel::RigPose]);
         assert!(!manifest.params[0].draft_only);
+        assert!(manifest.params[1].draft_only);
+
+        manifest.version = "0.2.0".into();
+        manifest.workspace_panels.clear();
+        manifest.params[1].draft_only = false;
+        upgrade_legacy_workspace("oxycharacter", &mut manifest);
+        assert_eq!(manifest.workspace_panels, [WorkspacePanel::RigPose]);
         assert!(manifest.params[1].draft_only);
     }
 
