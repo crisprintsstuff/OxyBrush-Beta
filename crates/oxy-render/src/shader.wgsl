@@ -70,6 +70,8 @@ struct Piece {
 @group(0) @binding(4) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> piece: Piece;
 //PRIM @group(1) @binding(1) var<storage, read> face_colors: array<u32>;
+@group(2) @binding(4) var base_color_map: texture_2d<f32>;
+@group(2) @binding(5) var base_color_sampler: sampler;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -98,6 +100,7 @@ struct VsOut {
     @location(5) paint: vec3<f32>,
     @location(6) world_pos: vec3<f32>,
     @location(7) world_normal: vec3<f32>,
+    @location(8) surface_uv: vec2<f32>,
 };
 
 // Two targets: the shaded color, and view normal (xyz) + linear depth (w)
@@ -107,8 +110,7 @@ struct FsOut {
     @location(1) normal_depth: vec4<f32>,
 };
 
-@vertex
-fn vs_main(v: VsIn) -> VsOut {
+fn mesh_vertex(v: VsIn) -> VsOut {
     var o: VsOut;
     o.clip = u.view_proj * vec4<f32>(v.position, 1.0);
     o.view_normal = (u.view * vec4<f32>(v.normal, 0.0)).xyz;
@@ -121,6 +123,18 @@ fn vs_main(v: VsIn) -> VsOut {
     o.paint = pow(unpack(v.paint), vec3<f32>(2.2));
     o.world_pos = v.position;
     o.world_normal = v.normal;
+    return o;
+}
+
+@vertex
+fn vs_main(v: VsIn) -> VsOut {
+    return mesh_vertex(v);
+}
+
+@vertex
+fn vs_uv(v: VsIn, @location(9) uv: vec2<f32>) -> VsOut {
+    var o = mesh_vertex(v);
+    o.surface_uv = uv;
     return o;
 }
 
@@ -471,6 +485,24 @@ fn fs_main(
     @builtin(front_facing) front: bool,
     //PRIM @builtin(primitive_index) prim: u32,
 ) -> FsOut {
+    var gc = i.group_color;
+    //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
+    return shade_mesh(i, front, gc, vec4<f32>(0.0));
+}
+
+@fragment
+fn fs_uv(
+    i: VsOut,
+    @builtin(front_facing) front: bool,
+    //PRIM @builtin(primitive_index) prim: u32,
+) -> FsOut {
+    var gc = i.group_color;
+    //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
+    let base = textureSample(base_color_map, base_color_sampler, vec2<f32>(i.surface_uv.x, 1.0 - i.surface_uv.y));
+    return shade_mesh(i, front, gc, base);
+}
+
+fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>) -> FsOut {
     var n = normalize(i.view_normal);
     if (!front) {
         n = -n;
@@ -505,9 +537,11 @@ fn fs_main(
         let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
         color = mix(color, i.paint * lum * (1.0 + 0.6 * paint_w), paint_w);
     }
+    if (base.a > 0.0) {
+        let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+        color = base.rgb * lum;
+    }
     if (piece.flags.x > 0.5) {
-        var gc = i.group_color;
-        //PRIM gc = face_colors[prim];
         let g = unpack(gc);
         // Tint by group color while keeping the matcap's shading.
         let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));

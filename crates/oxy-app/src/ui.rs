@@ -29,6 +29,7 @@ pub enum UiAction {
     ExportMorph,
     ExportScreenshot(crate::snapshot::Options),
     ExportCameraViewport,
+    ExportBaseColor,
     SaveShot(crate::shot_preview::RenderOutput),
     LoadRenderTexture(crate::shot_preview::TextureRequest),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
@@ -1171,6 +1172,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         && action.is_none()
     {
         action = Some(UiAction::LoadRenderTexture(request));
+    }
+    if action.is_none() && std::mem::take(&mut ed.export_base_color) {
+        action = Some(UiAction::ExportBaseColor);
     }
     if action.is_none() && ed.character_handoff.is_some() {
         action = Some(UiAction::ContinueCharacter);
@@ -9755,6 +9759,12 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
     }
     if hovered != comparison {
         painter.circle_stroke(pos, ed.brush_radius_pt, EStroke::new(1.0, ed.accent_color()));
+        return;
+    }
+    if ed.texture_paint_active() && !ed.brush_roles().ctrl {
+        if !ed.hide_cursor_during_stroke || !matches!(ed.drag, Drag::TexturePaint(_)) {
+            painter.circle_stroke(pos, ed.brush_radius_pt, EStroke::new(1.0, ed.accent_color()));
+        }
         return;
     }
 

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Texture paint (Beta).** Paint a base color map on the active piece’s existing UVs, save it with the project, and export it as PNG. [RFC 0067](docs/rfcs/0067-texture-paint.md)
+
 - **Retopology (Beta).** Draw a stroke along a sculpt, adjust the quad strip preview, and apply it to the cage in one Undo step. [RFC 0055](docs/rfcs/0055-retopology-contours.md#surface-drawn-strips-beta)
 - **Character starter (Beta).** Shape a body draft in OxyBrush, then apply it for sculpting or save it as an editable standalone character with **Continue in OxyCharacter…**. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
 
