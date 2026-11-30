@@ -57,8 +57,10 @@ preserves linear values above white. PNG tone maps to sRGB. The UI reports
 completed rows and supports cancellation. An image uses the immutable
 snapshot captured at launch and belongs to its originating project through
 subsequent edits and tab switches until cleared or the project closes.
-The File menu keeps **Export screenshot** for capturing the viewport or
-window.
+**Export viewport PNG…** renders the selected camera straight into its saved
+output dimensions with the real-time viewport materials and lighting. It uses
+the clean Camera view and saves up to 16 megapixels. The File menu’s
+**Export screenshot** captures the on-screen viewport or window.
 
 ## 2. Camera and film
 

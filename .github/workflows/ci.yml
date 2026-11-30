@@ -55,6 +55,7 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           cargo test -p oxy-render --test xray -- --ignored
           cargo test -p oxy-render --lib gpu_preview_matches -- --ignored
+          cargo test -p oxy-app --bin oxybrush viewport_camera_export -- --ignored
       - run: cargo build -p oxy-app
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" env XDG_RUNTIME_DIR=/tmp ./target/debug/oxybrush --demo --screenshot screenshot.png
       - uses: actions/upload-artifact@v4
