@@ -6056,6 +6056,9 @@ fn visibility_actions(ui: &mut Ui, ed: &mut Editor) {
     if tips::button_km(ui, &ed.keymap, "Grow visible", Cmd::GrowVisible).clicked() {
         ed.edit_faces("Grow visible", |m| m.grow_visible(true));
     }
+    if tips::button_km(ui, &ed.keymap, "Grow all visibility", Cmd::GrowAllVisible).clicked() {
+        ed.edit_faces("Grow all visibility", Mesh::grow_all_visible);
+    }
     if tips::button_km(ui, &ed.keymap, "Shrink visible", Cmd::ShrinkVisible).clicked() {
         ed.edit_faces("Shrink visible", |m| m.grow_visible(false));
     }
@@ -6350,6 +6353,9 @@ fn mask_actions(ui: &mut Ui, ed: &mut Editor) {
     }
     if tips::button(ui, "Grow", Cmd::GrowMask).clicked() {
         ed.edit_mesh_mask("Grow mask", |m| m.grow_mask(true));
+    }
+    if tips::button_km(ui, &ed.keymap, "Grow all", Cmd::GrowAllMask).clicked() {
+        ed.edit_mesh_mask("Grow all mask", Mesh::grow_all_mask);
     }
     if tips::button(ui, "Shrink", Cmd::ShrinkMask).clicked() {
         ed.edit_mesh_mask("Shrink mask", |m| m.grow_mask(false));

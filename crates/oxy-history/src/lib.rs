@@ -972,6 +972,11 @@ impl History {
         self.redo.iter().rev().map(|e| e.label.as_str())
     }
 
+    /// A new draft edit can replace the redo path without adding a scene edit.
+    pub fn discard_redo(&mut self) {
+        self.redo.clear();
+    }
+
     /// Forget everything (e.g. after opening a different document).
     pub fn clear(&mut self) {
         self.undo.clear();

@@ -227,8 +227,10 @@ commands! {
     QuickMenu => "Quick menu", "Q", "Hold Q, or right-click the view, for size, strength, focal shift and Raise or Carve next to the cursor.";
     ClearGroups => "Clear groups", "", "Put every face back in the same group.";
     GrowVisible => "Grow visible", "", "Show one more ring of faces around what is already visible.";
+    GrowAllVisible => "Grow all visibility", "", "Reveal the whole welded island for every visible face. Disconnected islands stay hidden.";
     ShrinkVisible => "Shrink visible", "", "Hide one ring of faces around the edge of what is visible.";
     GrowMask => "Grow mask", "", "Spread the mask outward by one ring of vertices.";
+    GrowAllMask => "Grow all mask", "", "Fully mask each welded island with any mask. Face visibility stays as it is.";
     ShrinkMask => "Shrink mask", "", "Pull the mask inward by one ring of vertices.";
     SubdivideOnce => "Subdivide (single mesh)", "", "Smooth-subdivide the mesh once. This removes existing subdivision levels.";
     SubdivideMasked => "Subdivide masked", "", "Split only the masked triangles into four, for more resolution where you need it (a feather, a face) without subdividing the whole piece. Their neighbours are split just enough to keep the surface closed. Smooth on curves the new points with the surface; existing points never move. Removes existing subdivision levels.";
@@ -327,6 +329,8 @@ impl Cmd {
             Cmd::LevelDown => CommandId::LevelDown,
             Cmd::Remesh => CommandId::Remesh,
             Cmd::GrowVisible => CommandId::GrowVisible,
+            Cmd::GrowAllVisible => CommandId::GrowAllVisible,
+            Cmd::GrowAllMask => CommandId::GrowAllMask,
             Cmd::ShrinkVisible => CommandId::ShrinkVisible,
             Cmd::GroupVisible => CommandId::GroupVisible,
             Cmd::GroupFromMask => CommandId::GroupFromMask,

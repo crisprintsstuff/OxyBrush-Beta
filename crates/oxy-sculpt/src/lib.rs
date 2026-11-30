@@ -327,9 +327,9 @@ impl BrushKind {
             | BrushKind::PaintGroups
             | BrushKind::PlaneClip
             | BrushKind::LineSplit
-            | BrushKind::CutAway => 1.0,
+            | BrushKind::CutAway
+            | BrushKind::SnakeHook => 1.0,
             BrushKind::Grab
-            | BrushKind::SnakeHook
             | BrushKind::TopoMove
             | BrushKind::KelvinGrab
             | BrushKind::KelvinTwist
@@ -542,6 +542,21 @@ impl AlphaStamp {
             rotate_jitter: 0.0,
             rotate_jitter_per_dab: false,
         }
+    }
+
+    /// Compare the preview inputs without scanning the alpha's pixels.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.alpha, &other.alpha)
+            && self.rotation == other.rotation
+            && self.follow_stroke == other.follow_stroke
+            && self.invert == other.invert
+            && self.up == other.up
+            && self.tile == other.tile
+            && self.tile_repeats == other.tile_repeats
+            && self.roll == other.roll
+            && self.roll_distance == other.roll_distance
+            && self.rotate_jitter == other.rotate_jitter
+            && self.rotate_jitter_per_dab == other.rotate_jitter_per_dab
     }
 
     /// Bilinear sample at `uv` in `-1..=1`. 0 outside unless tiling. If
@@ -1213,6 +1228,24 @@ impl Stroke {
 
     pub fn with_alpha(mut self, alpha: Option<AlphaStamp>) -> Self {
         self.alpha = alpha;
+        self
+    }
+
+    pub fn alpha(&self) -> Option<&AlphaStamp> {
+        self.alpha.as_ref()
+    }
+
+    /// Tile a patterned curve continuously along its length. Reuse Roll
+    /// with the same pitch as the tiling across the brush diameter, so the
+    /// resulting recipe replays identically. Explicit Roll keeps its pitch.
+    pub fn with_curve_tiling(mut self) -> Self {
+        if let Some(alpha) = &mut self.alpha
+            && alpha.tile
+            && !alpha.roll
+        {
+            alpha.roll = true;
+            alpha.roll_distance = alpha.tile_repeats.max(0.05).recip();
+        }
         self
     }
 
@@ -2925,10 +2958,9 @@ mod tests {
     }
 
     #[test]
-    fn movement_brush_defaults_are_moderate_and_front_face_filter_is_off() {
+    fn movement_brush_default_strengths_and_front_face_filter() {
         for kind in [
             BrushKind::Grab,
-            BrushKind::SnakeHook,
             BrushKind::TopoMove,
             BrushKind::KelvinGrab,
             BrushKind::KelvinTwist,
@@ -2937,6 +2969,7 @@ mod tests {
         ] {
             assert_eq!(kind.default_strength(), 0.5, "{kind:?}");
         }
+        assert_eq!(BrushKind::SnakeHook.default_strength(), 1.0);
         assert!(!BrushSettings::default().front_faces_only);
     }
 

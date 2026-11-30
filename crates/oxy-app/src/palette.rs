@@ -651,10 +651,16 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         cmd(ed, Cmd::GrowVisible, "visibility show more expand", |e| {
             e.edit_faces("Grow visible", |m| m.grow_visible(true))
         }),
+        cmd(ed, Cmd::GrowAllVisible, "visibility show connected mesh island", |e| {
+            e.edit_faces("Grow all visibility", oxy_mesh::Mesh::grow_all_visible)
+        }),
         cmd(ed, Cmd::ShrinkVisible, "visibility show less contract", |e| {
             e.edit_faces("Shrink visible", |m| m.grow_visible(false))
         }),
         cmd(ed, Cmd::GrowMask, "masking expand dilate", |e| e.edit_mesh_mask("Grow mask", |m| m.grow_mask(true))),
+        cmd(ed, Cmd::GrowAllMask, "mask connected mesh island", |e| {
+            e.edit_mesh_mask("Grow all mask", oxy_mesh::Mesh::grow_all_mask)
+        }),
         cmd(ed, Cmd::ShrinkMask, "masking contract erode", |e| e.edit_mesh_mask("Shrink mask", |m| m.grow_mask(false))),
         cmd(ed, Cmd::PaintBrush, "vertex color colour paint brush", |e| e.brush_kind = BrushKind::Paint),
         cmd(ed, Cmd::SubdivideOnce, "subdivide single mesh divide resolution no levels", |e| {
