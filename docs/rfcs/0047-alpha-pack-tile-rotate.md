@@ -176,3 +176,12 @@ or RGB PSD composites saved as raw, PackBits or ZIP without
 prediction. Import uses luminance multiplied by opacity and retains
 16-bit values where available. Library entries
 are stored as 16-bit PNGs.
+
+
+### Tiled Curve strokes
+
+In Curve stroke mode, **Tile** carries the repeating pattern along the
+curve at a pitch based on its starting brush size and tile repeats. Tune
+the repeats in the Alpha panel to update the preview. Explicit **Roll**
+keeps the pitch set by **Roll distance**. The applied stroke keeps the
+effective settings in its recipe.

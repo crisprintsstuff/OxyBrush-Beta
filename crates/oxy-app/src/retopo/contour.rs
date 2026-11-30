@@ -5,8 +5,8 @@ use oxy_mesh::retopo::Cage;
 pub struct Anchor {
     pub points: Vec<Vec3>,
     pub attached: bool,
-    generation: u64,
-    revision: u64,
+    pub(super) generation: u64,
+    pub(super) revision: u64,
 }
 
 impl Editor {
@@ -79,8 +79,16 @@ impl Editor {
         } else {
             false
         };
+        if !joined {
+            self.history.discard_redo();
+        }
+        let entry = joined.then(|| self.history.newest_id()).flatten();
         let revision = self.history.revision();
         if let Some(r) = self.retopo.as_mut() {
+            if let Some(id) = entry {
+                r.contour_history.insert(id, r.contour_anchor.take());
+            }
+            r.contour_redo = None;
             r.contour_anchor = Some(Anchor { points: ring, attached: joined, generation: r.generation, revision });
         }
         if joined {

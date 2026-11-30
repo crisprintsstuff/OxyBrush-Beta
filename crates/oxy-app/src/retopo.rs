@@ -24,6 +24,7 @@ use oxy_doc::Piece;
 use oxy_history::Step;
 use oxy_mesh::Mesh;
 use oxy_mesh::retopo::{Cage, corners};
+use std::collections::BTreeMap;
 
 mod contour;
 
@@ -45,6 +46,11 @@ pub struct Retopo {
     edit_surface: Option<Box<Mesh>>,
     /// Loose points placed before the first face.
     pub draft: Cage,
+    draft_undo: Vec<Cage>,
+    draft_redo: Vec<Cage>,
+    draft_transitions: BTreeMap<u64, DraftTransition>,
+    contour_history: BTreeMap<u64, Option<contour::Anchor>>,
+    pub contour_redo: Option<contour::Anchor>,
     /// Relax brush: how much each move relaxes (0..=1), and its radius (points).
     pub relax_strength: f32,
     pub relax_radius_pt: f32,
@@ -66,6 +72,15 @@ pub struct Retopo {
     needs_full: bool,
     /// Bumped on every change to the cage's points.
     generation: u64,
+}
+
+/// A scene step that crosses between a loose draft and a real cage piece.
+struct DraftTransition {
+    piece: u64,
+    creates_piece: bool,
+    cage: Cage,
+    undo: Vec<Cage>,
+    redo: Vec<Cage>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -273,6 +288,11 @@ impl Editor {
             edit_surface: (cage_piece == Some(surface))
                 .then(|| Box::new(self.scene.get(surface).unwrap().mesh.clone())),
             draft: Cage::default(),
+            draft_undo: Vec::new(),
+            draft_redo: Vec::new(),
+            draft_transitions: BTreeMap::new(),
+            contour_history: BTreeMap::new(),
+            contour_redo: None,
             relax_strength: 0.5,
             relax_radius_pt: 40.0,
             mirror: self.symmetry.x,
@@ -386,6 +406,7 @@ impl Editor {
     fn bump_generation(&mut self) {
         if let Some(r) = self.retopo.as_mut() {
             r.generation += 1;
+            r.contour_redo = None;
         }
     }
 
@@ -653,8 +674,21 @@ impl Editor {
                     // No faces left: the piece goes; its loose points stay as the draft.
                     let piece = self.scene.pieces.remove(i);
                     self.history.record(label, Step::Removed { index: i, piece: Box::new(piece) });
+                    let entry = self.history.newest_id().expect("recorded removal");
                     let r = self.retopo.as_mut().unwrap();
+                    r.draft_transitions.insert(
+                        entry,
+                        DraftTransition {
+                            piece: id,
+                            creates_piece: false,
+                            cage: Cage::default(),
+                            undo: Vec::new(),
+                            redo: Vec::new(),
+                        },
+                    );
                     r.cage_piece = None;
+                    r.draft_undo.clear();
+                    r.draft_redo.clear();
                     cage.linked = None;
                     r.draft = cage;
                 }
@@ -663,7 +697,10 @@ impl Editor {
                 if cage.faces.is_empty() {
                     let doc = &mut self.documents[self.active_document];
                     if let Some(r) = doc.retopo.as_mut() {
+                        r.draft_undo.push(before.cage);
+                        r.draft_redo.clear();
                         r.draft = cage;
+                        doc.history.discard_redo();
                     }
                     return true;
                 }
@@ -675,9 +712,21 @@ impl Editor {
                 let index = self.scene.pieces.len();
                 self.scene.pieces.push(piece);
                 self.history.record(label, Step::Inserted { index });
+                let entry = self.history.newest_id().expect("recorded insertion");
                 let r = self.retopo.as_mut().unwrap();
+                r.draft_transitions.insert(
+                    entry,
+                    DraftTransition {
+                        piece: id,
+                        creates_piece: true,
+                        cage: before.cage,
+                        undo: std::mem::take(&mut r.draft_undo),
+                        redo: Vec::new(),
+                    },
+                );
                 r.cage_piece = Some(id);
                 r.draft = Cage::default();
+                r.draft_redo.clear();
                 self.retopo_last = Some((r.surface, id));
             }
         }
@@ -1118,19 +1167,72 @@ impl Editor {
         self.status = format!("Projecting the sculpt onto the retopology mesh ({levels} levels, {tris} triangles)…");
     }
 
-    /// Undo the last loose point placed before the first face. True if there was one.
-    pub(crate) fn retopo_undo_draft_point(&mut self) -> bool {
+    pub(crate) fn retopo_after_history(&mut self) {
+        let revision = self.history.revision();
+        if let Some((entry, undone)) = self.history.last_moved()
+            && let Some(r) = self.retopo.as_mut()
+        {
+            if let Some(transition) = r.draft_transitions.get_mut(&entry) {
+                let draft = transition.creates_piece == undone;
+                r.cage_piece = (!draft).then_some(transition.piece);
+                std::mem::swap(&mut r.draft, &mut transition.cage);
+                std::mem::swap(&mut r.draft_undo, &mut transition.undo);
+                std::mem::swap(&mut r.draft_redo, &mut transition.redo);
+                r.generation += 1;
+                r.view_key = None;
+            }
+            if let Some(prior) = r.contour_history.get_mut(&entry) {
+                std::mem::swap(&mut r.contour_anchor, prior);
+                if let Some(anchor) = &mut r.contour_anchor {
+                    anchor.generation = r.generation;
+                    anchor.revision = revision;
+                }
+            }
+        }
+        self.retopo_sync();
+    }
+
+    pub(crate) fn retopo_draft_can_step(&self, undo: bool) -> bool {
+        let Some(r) = &self.retopo else { return false };
+        if undo {
+            r.contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached)
+                || (r.cage_piece.is_none() && !r.draft_undo.is_empty())
+        } else {
+            r.contour_redo.is_some() || (r.cage_piece.is_none() && !r.draft_redo.is_empty())
+        }
+    }
+
+    /// Undo or redo draft work that has not yet added a face to the scene.
+    pub(crate) fn retopo_step_draft(&mut self, undo: bool) -> bool {
+        let revision = self.history.revision();
         let Some(r) = self.retopo.as_mut() else { return false };
-        if r.contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached) {
-            r.contour_anchor = None;
+        if undo && r.contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached) {
+            r.contour_redo = r.contour_anchor.take();
             self.status = "Undid Retopo: first contour".into();
             return true;
         }
-        if r.cage_piece.is_some() || r.draft.positions.pop().is_none() {
+        if !undo
+            && r.draft_redo.is_empty()
+            && let Some(mut anchor) = r.contour_redo.take()
+        {
+            anchor.generation = r.generation;
+            anchor.revision = revision;
+            r.contour_anchor = Some(anchor);
+            self.status = "Redid Retopo: first contour".into();
+            return true;
+        }
+        if r.cage_piece.is_some() {
             return false;
         }
+        let (from, to, label) = if undo {
+            (&mut r.draft_undo, &mut r.draft_redo, "Undid Retopo draft edit")
+        } else {
+            (&mut r.draft_redo, &mut r.draft_undo, "Redid Retopo draft edit")
+        };
+        let Some(cage) = from.pop() else { return false };
+        to.push(std::mem::replace(&mut r.draft, cage));
         r.generation += 1;
-        self.status = "Undid Retopo: add point".into();
+        self.status = label.into();
         true
     }
 
@@ -1377,8 +1479,21 @@ mod tests {
         cut(&mut e, 270.0);
         assert_eq!(e.scene.pieces.len(), 1);
         assert_eq!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().expect("first ring").points.len(), 12);
+        assert!(e.can_undo());
+        e.undo();
+        assert!(e.retopo.as_ref().unwrap().contour_anchor.is_none());
+        assert!(e.can_redo());
+        e.redo();
+        assert_eq!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().expect("restored ring").points.len(), 12);
+
         cut(&mut e, 300.0);
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 12, "{}", e.status);
+        e.undo();
+        assert!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached));
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.redo();
+        assert!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().is_some_and(|anchor| anchor.attached));
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 12);
         cut(&mut e, 330.0);
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 24, "{}", e.status);
         assert_eq!(e.retopo_cage().unwrap().border_edges().len(), 24);
@@ -1440,10 +1555,14 @@ mod tests {
         }
         assert_eq!(e.scene.pieces.len(), 1, "loose points don't add a piece yet");
         assert_eq!(cage(&e).positions.len(), 4);
-        // Undo takes back a loose point; place it again.
+        // Draft controls are available even with an empty scene history.
+        assert!(e.can_undo() && !e.can_redo());
+        let positions = cage(&e).positions.clone();
         e.undo();
         assert_eq!(cage(&e).positions.len(), 3);
-        click(&mut e, c + Vec2::new(-40.0, 40.0));
+        assert!(e.can_redo());
+        e.redo();
+        assert_eq!(cage(&e).positions, positions);
         assert_eq!(cage(&e).positions.len(), 4);
         assert!(cage(&e).positions.iter().all(|p| (p.length() - 1.0).abs() < 0.02), "on the sphere");
         // Shift shows the quad the four points make.
@@ -1465,12 +1584,30 @@ mod tests {
         assert!(oxy_mesh::retopo::polygon_normal(&pts).dot(centre) > 0.0);
         // One undo step removes it, redo brings it back.
         assert_eq!(e.history.undo_labels().last(), Some("Retopo: add quad"));
+        // Per-piece Undo still reaches the cage created on another piece.
+        e.undo_per_piece = true;
         e.undo();
-        e.retopo_sync();
         assert_eq!(e.scene.pieces.len(), 1);
+        assert_eq!(cage(&e).positions, positions);
         e.redo();
-        e.retopo_sync();
         assert_eq!(cage(&e).quad_count(), 1);
+
+        let piece = e.retopo.as_ref().unwrap().cage_piece.unwrap();
+        assert!(e.retopo_edit("Retopo: delete face", |_, cage| {
+            cage.remove_face(0);
+            true
+        }));
+        let remaining = cage(&e).positions.clone();
+        assert!(e.scene.get(piece).is_none());
+        e.undo();
+        assert_eq!(cage(&e).quad_count(), 1);
+        e.undo();
+        assert_eq!(cage(&e).positions, positions);
+        e.redo();
+        assert_eq!(cage(&e).quad_count(), 1);
+        e.redo();
+        assert!(e.scene.get(piece).is_none());
+        assert_eq!(cage(&e).positions, remaining);
     }
 
     #[test]

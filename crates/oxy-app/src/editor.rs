@@ -336,11 +336,25 @@ impl CurveEdit {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct CurveKey {
     shape: CurveShape,
     settings: BrushSettings,
     paint: Option<(Vec3, oxy_sculpt::PaintJitter)>,
+    alpha: Option<AlphaStamp>,
+}
+
+impl PartialEq for CurveKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.shape == other.shape
+            && self.settings == other.settings
+            && self.paint == other.paint
+            && match (&self.alpha, &other.alpha) {
+                (Some(a), Some(b)) => a.same_layout(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 /// Catmull-Rom through `points` (positions and normals), sampled about
@@ -5689,7 +5703,11 @@ impl Editor {
             self.oxymorph_history_step(false);
             return;
         }
-        if self.undo_per_piece && self.viewing_shot().is_none() { self.undo_piece() } else { self.undo_scene() }
+        if self.undo_per_piece && self.retopo.is_none() && self.viewing_shot().is_none() {
+            self.undo_piece()
+        } else {
+            self.undo_scene()
+        }
     }
 
     /// Redo, following the same choice as [`Self::undo`].
@@ -5706,15 +5724,19 @@ impl Editor {
             self.oxymorph_history_step(true);
             return;
         }
-        if self.undo_per_piece && self.viewing_shot().is_none() { self.redo_piece() } else { self.redo_scene() }
+        if self.undo_per_piece && self.retopo.is_none() && self.viewing_shot().is_none() {
+            self.redo_piece()
+        } else {
+            self.redo_scene()
+        }
     }
 
     pub(crate) fn can_undo(&self) -> bool {
-        self.oxymorph_can_history(false).unwrap_or_else(|| self.history.can_undo())
+        self.oxymorph_can_history(false).unwrap_or_else(|| self.retopo_draft_can_step(true) || self.history.can_undo())
     }
 
     pub(crate) fn can_redo(&self) -> bool {
-        self.oxymorph_can_history(true).unwrap_or_else(|| self.history.can_redo())
+        self.oxymorph_can_history(true).unwrap_or_else(|| self.retopo_draft_can_step(false) || self.history.can_redo())
     }
 
     /// Undo the last change to the active piece only, skipping changes to
@@ -5734,6 +5756,7 @@ impl Editor {
         if let Ok(Some(l)) = &result {
             self.living_after_undo_redo();
             self.poly_after_history(true, l);
+            self.retopo_after_history();
         }
         self.status = match result {
             Ok(Some(l)) => format!("Undid {l} on {name}"),
@@ -5764,6 +5787,7 @@ impl Editor {
         if let Ok(Some(l)) = &result {
             self.living_after_undo_redo();
             self.poly_after_history(false, l);
+            self.retopo_after_history();
         }
         self.status = match result {
             Ok(Some(l)) => format!("Redid {l} on {name}"),
@@ -5788,13 +5812,13 @@ impl Editor {
         if self.spheres.as_ref().is_some_and(|e| e.replace.is_some()) {
             self.cancel_spheres();
         }
-        if undo && self.retopo_undo_draft_point() {
-            return false;
-        }
         self.pointer_up();
         if self.job.is_some() {
             self.status =
                 format!("Wait for the running operation to finish before {}", if undo { "undoing" } else { "redoing" });
+            return false;
+        }
+        if self.retopo_step_draft(undo) {
             return false;
         }
         true
@@ -5803,27 +5827,7 @@ impl Editor {
     /// Undo the last change in the whole scene, whichever piece it was on.
     pub fn undo_scene(&mut self) {
         self.finish_shot_edit();
-        // An unanswered "edit as a curve?" keeps the stroke, which this undoes.
-        self.answer_hold_offer(false);
-        // While a curve is open, undo steps through its edits.
-        if self.curve_undo() {
-            return;
-        }
-        // A tube being edited hides its old faces; put them back first.
-        if self.tube.as_ref().is_some_and(|t| t.replace.is_some()) {
-            self.cancel_tube();
-        }
-        if self.spheres.as_ref().is_some_and(|e| e.replace.is_some()) {
-            self.cancel_spheres();
-        }
-        // Loose retopology points placed before the first face aren't in
-        // the scene yet: undo takes them back one by one.
-        if self.retopo_undo_draft_point() {
-            return;
-        }
-        self.pointer_up();
-        if self.job.is_some() {
-            self.status = "Wait for the running operation to finish before undoing".into();
+        if !self.prepare_undo(true) {
             return;
         }
         self.restore_light_for_history(false, None);
@@ -5832,6 +5836,7 @@ impl Editor {
         if let Some(l) = &result {
             self.living_after_undo_redo();
             self.poly_after_history(true, l);
+            self.retopo_after_history();
         }
         self.status = match result {
             Some(l) => format!("Undid {l}"),
@@ -5842,19 +5847,7 @@ impl Editor {
     /// Redo the last undone change in the whole scene.
     pub fn redo_scene(&mut self) {
         self.finish_shot_edit();
-        self.answer_hold_offer(false);
-        if self.curve_redo() {
-            return;
-        }
-        if self.tube.as_ref().is_some_and(|t| t.replace.is_some()) {
-            self.cancel_tube();
-        }
-        if self.spheres.as_ref().is_some_and(|e| e.replace.is_some()) {
-            self.cancel_spheres();
-        }
-        self.pointer_up();
-        if self.job.is_some() {
-            self.status = "Wait for the running operation to finish before redoing".into();
+        if !self.prepare_undo(false) {
             return;
         }
         self.restore_light_for_history(true, None);
@@ -5863,6 +5856,7 @@ impl Editor {
         if let Some(l) = &result {
             self.living_after_undo_redo();
             self.poly_after_history(false, l);
+            self.retopo_after_history();
         }
         self.status = match result {
             Some(l) => format!("Redid {l}"),
@@ -7902,6 +7896,12 @@ impl Editor {
         }
     }
 
+    fn new_curve_stroke(&self, kind: BrushKind, invert: bool, radius: f32, seed: u64) -> Stroke {
+        self.new_stroke_seeded(kind, invert, radius, 0.0, Some(seed), None)
+            .with_curve_tiling()
+            .with_rotate_jitter_seed(if self.alpha_rotate_jitter_deg > 0.0 { seed } else { 0 })
+    }
+
     /// Rebuild the curve preview if anything it depends on changed, or
     /// drop it if the piece changed underneath. Called every frame.
     pub fn update_curve(&mut self) {
@@ -7926,7 +7926,7 @@ impl Editor {
             (c.piece, c.kind, c.invert, c.world_per_pt, c.paint_seed)
         };
         let radius = self.brush_radius_pt * c_world_per_pt;
-        let mut stroke = self.new_stroke_seeded(c_kind, c_invert, radius, 0.0, Some(paint_seed), None);
+        let mut stroke = self.new_curve_stroke(c_kind, c_invert, radius, paint_seed);
         let settings = *stroke.settings();
         let paint = (c_kind == BrushKind::Paint).then(|| (self.paint_color, self.paint_jitter(c_kind)));
         let dragging = matches!(self.drag, Drag::CurveHandle { .. });
@@ -7940,7 +7940,7 @@ impl Editor {
         }
         let piece = doc.scene.pieces.iter().find(|p| p.id == c_piece).expect("checked");
         if let Some(id) = c.living_stroke {
-            let key = CurveKey { shape, settings, paint };
+            let key = CurveKey { shape, settings, paint, alpha: None };
             if c.built.as_ref() == Some(&key) {
                 return;
             }
@@ -7969,7 +7969,7 @@ impl Editor {
             self.update_curve_move();
             return;
         }
-        let key = CurveKey { shape, settings, paint };
+        let key = CurveKey { shape, settings, paint, alpha: stroke.alpha().cloned() };
         if c.built.as_ref() == Some(&key) {
             return;
         }
@@ -8063,6 +8063,7 @@ impl Editor {
         let built = CurveKey {
             shape: c.shape(),
             paint: None,
+            alpha: None,
             settings: BrushSettings {
                 kind: BrushKind::CurveMove,
                 radius,
@@ -8124,7 +8125,7 @@ impl Editor {
         }
         let Some(c) = self.curve.take() else { return };
         let radius = self.brush_radius_pt * c.world_per_pt;
-        let mut stroke = self.new_stroke_seeded(c.kind, c.invert, radius, 0.0, Some(c.paint_seed), None);
+        let mut stroke = self.new_curve_stroke(c.kind, c.invert, radius, c.paint_seed);
         if c.kind == BrushKind::Paint {
             self.reveal_vertex_color();
         }
@@ -11363,6 +11364,14 @@ impl Editor {
             }
             C::GrowVisible => {
                 self.edit_faces("Grow visible", |m| m.grow_visible(true));
+                E::None
+            }
+            C::GrowAllVisible => {
+                self.edit_faces("Grow all visibility", Mesh::grow_all_visible);
+                E::None
+            }
+            C::GrowAllMask => {
+                self.edit_mesh_mask("Grow all mask", Mesh::grow_all_mask);
                 E::None
             }
             C::ShrinkVisible => {
@@ -16624,6 +16633,66 @@ mod tests {
         assert_eq!(e.scene.active().mesh.positions, bigger, "result matches the preview");
         e.undo();
         assert_eq!(e.scene.active().mesh.positions, before);
+    }
+
+    #[test]
+    fn grow_all_commands_are_undoable() {
+        let mut e = editor();
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ONE, Vec3::ZERO, Vec3::X, Vec3::Y];
+        let mut mesh = Mesh::new(positions, vec![[0, 1, 2], [1, 2, 3], [4, 5, 6]]);
+        let before: Vec<_> = mesh.source_triangles().iter().map(|&face| face != 0).collect();
+        mesh.set_hidden(before.clone());
+        mesh.mask[0] = 0.1;
+        let mask = mesh.mask.clone();
+        e.replace_document(Scene::new(Piece::new("Islands", mesh)), None);
+        e.perform_command(crate::keymap::CommandId::GrowAllVisible);
+        assert_eq!(e.scene.active().mesh.hidden().iter().filter(|&&h| h).count(), 1);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.hidden(), before);
+        e.perform_command(crate::keymap::CommandId::GrowAllMask);
+        assert!(e.scene.active().mesh.mask.contains(&1.0));
+        e.undo();
+        assert_eq!(e.scene.active().mesh.mask, mask);
+    }
+
+    #[test]
+    fn snake_hook_starts_at_full_strength_and_keeps_saved_values() {
+        let mut e = editor();
+        assert_eq!(e.strength(BrushKind::SnakeHook), 1.0);
+        let settings = crate::settings::Settings {
+            remember_brushes: true,
+            brush_strengths: vec![(BrushKind::SnakeHook, 0.65)],
+            ..Default::default()
+        };
+        e.apply_settings(&settings);
+        assert_eq!(e.strength(BrushKind::SnakeHook), 0.65);
+    }
+
+    #[test]
+    fn tiled_curve_keeps_its_alpha_pitch_and_rebuilds_the_preview() {
+        let mut e = editor();
+        e.alpha = e.alphas.iter().position(|alpha| alpha.name == "Stripes");
+        e.alpha_tile = true;
+        e.alpha_tile_repeats = 3.0;
+        e.alpha_roll = false;
+        let stroke = e.new_curve_stroke(BrushKind::Draw, false, 0.3, 17);
+        let alpha = stroke.alpha().unwrap();
+        assert!(alpha.roll);
+        assert_eq!(alpha.roll_distance, 1.0 / 3.0);
+        let first = alpha.weight_at(Vec3::X * 0.03, Vec3::X, Vec3::Y, 0.3, 0.0);
+        let second = alpha.weight_at(Vec3::X * -0.015, Vec3::X, Vec3::Y, 0.3, 0.045);
+        assert!((first - second).abs() < 1e-5, "overlapping dabs agree on phase");
+        assert!(!e.new_stroke(BrushKind::Draw, false, 0.3, 0.0).alpha().unwrap().roll);
+
+        draw_curve(&mut e);
+        e.update_curve();
+        let preview = e.curve.as_ref().unwrap().preview.positions.clone();
+        e.alpha_tile_repeats = 5.0;
+        e.update_curve();
+        let changed = e.curve.as_ref().unwrap().preview.positions.clone();
+        assert_ne!(preview, changed);
+        e.accept_curve();
+        assert_eq!(e.scene.active().mesh.positions, changed);
     }
 
     /// A rod lying along X in front of the camera, to bend.

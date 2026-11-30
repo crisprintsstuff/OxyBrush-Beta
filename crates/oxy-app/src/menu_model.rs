@@ -457,6 +457,7 @@ fn groups_menu() -> Vec<Node> {
         cmd(Cmd::HideMasked, "Hide masked"),
         cmd(Cmd::InvertVisibility, "Invert visibility"),
         cmd(Cmd::GrowVisible, "Grow visible"),
+        cmd(Cmd::GrowAllVisible, "Grow all visibility"),
         cmd(Cmd::ShrinkVisible, "Shrink visible"),
     ]
 }
@@ -473,6 +474,7 @@ fn mask_menu(ed: &Editor) -> Vec<Node> {
         cmd(Cmd::BlurMask, "Blur"),
         cmd(Cmd::SharpenMask, "Sharpen"),
         cmd(Cmd::GrowMask, "Grow"),
+        cmd(Cmd::GrowAllMask, "Grow all"),
         cmd(Cmd::ShrinkMask, "Shrink"),
         Node::Separator,
         cmd(Cmd::MaskCavities, "Mask cavities"),

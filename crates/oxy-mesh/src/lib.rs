@@ -542,6 +542,36 @@ impl Mesh {
         }
     }
 
+    /// Fully mask each welded island with any nonzero mask.
+    pub fn grow_all_mask(&mut self) {
+        let masked = self.connected_vertices(self.mask.iter().map(|&mask| mask > 0.0).collect());
+        for (mask, connected) in self.mask.iter_mut().zip(masked) {
+            if connected {
+                *mask = 1.0;
+            }
+        }
+    }
+
+    /// Walk the mesh's vertex adjacency once from all seeded vertices.
+    fn connected_vertices(&self, mut reached: Vec<bool>) -> Vec<bool> {
+        if reached.iter().all(|&value| value) {
+            return reached;
+        }
+        let mut stack: Vec<u32> =
+            reached.iter().enumerate().filter_map(|(v, &seed)| seed.then_some(v as u32)).collect();
+        while let Some(v) = stack.pop() {
+            for neighbor in self.vertex_triangles.get(v as usize).iter().flat_map(|&face| self.triangles[face as usize])
+            {
+                let seen = &mut reached[neighbor as usize];
+                if !*seen {
+                    *seen = true;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        reached
+    }
+
     /// Mask by surface curvature: `cavities = true` masks concave areas
     /// (creases, pores), otherwise convex peaks. Strength is normalised so
     /// the strongest 5% of the mesh reaches a full mask.
@@ -670,6 +700,23 @@ impl Mesh {
     }
 
     // ---- face groups and visibility ----
+
+    /// Reveal every face on each welded island with a visible face.
+    pub fn grow_all_visible(&mut self) {
+        if self.hidden.iter().all(|&h| h) || self.hidden.iter().all(|&h| !h) {
+            return;
+        }
+        let mut visible = vec![false; self.positions.len()];
+        for (triangle, &hidden) in self.triangles.iter().zip(&self.hidden) {
+            if !hidden {
+                for &vertex in triangle {
+                    visible[vertex as usize] = true;
+                }
+            }
+        }
+        let visible = self.connected_vertices(visible);
+        self.set_hidden(self.triangles.iter().map(|triangle| !visible[triangle[0] as usize]).collect());
+    }
 
     /// Grow the visible area by one ring of triangles (`grow = true`) or
     /// shrink it by hiding triangles on its border.
@@ -2451,6 +2498,27 @@ fn triangulate_cap(poly: &[u32], positions: &[Vec3], normal: Vec3, triangles: &m
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn grow_all_uses_welded_islands_and_seeds_from_any_mask() {
+        // Three faces in a chain, plus a disconnected face whose points
+        // happen to sit at the same positions as the first face.
+        let points = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ONE, Vec3::Z, Vec3::ZERO, Vec3::X, Vec3::Y];
+        let triangles = vec![[0, 1, 2], [1, 2, 3], [2, 3, 4], [5, 6, 7]];
+        let mut mesh = Mesh::new(points, triangles);
+        let before: Vec<_> = mesh.source_triangles().iter().map(|&face| face != 0).collect();
+        let expected: Vec<_> = mesh.source_triangles().iter().map(|&face| face == 3).collect();
+        mesh.set_hidden(before.clone());
+        let seed = mesh.source_vertices().iter().position(|&point| point == 4).unwrap();
+        mesh.mask[seed] = 0.01;
+        mesh.grow_all_mask();
+        for (&mask, &original) in mesh.mask.iter().zip(mesh.source_vertices()) {
+            assert_eq!(mask, if original < 5 { 1.0 } else { 0.0 });
+        }
+        assert_eq!(mesh.hidden(), before);
+        mesh.grow_all_visible();
+        assert_eq!(mesh.hidden(), expected);
+    }
+
     #[test]
     fn relaxing_groups_takes_off_spikes_and_keeps_straight_borders() {
         // #303: Shift with the Paint Groups brush.

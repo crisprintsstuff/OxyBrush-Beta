@@ -121,3 +121,11 @@ step (a topology change); the quads can be edited again after undoing.
 - Snapping loose points onto edges while dragging, and auto-welding nearby
   points.
 - Automatic retopology (still on the roadmap as its own item).
+
+
+### Draft undo
+
+Undo and Redo in the Retopology window cover loose-point edits and the
+first contour before a face exists. Undoing the first face restores the
+loose points so drawing can continue. The tool uses scene history for
+cage edits, including when per-piece Undo is enabled in Preferences.

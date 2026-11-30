@@ -32,6 +32,8 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 > **OxyBrush Beta 5.0.0-beta.4** adds Gaussian PLY references, mesh conversion, sculpt binding, and posed scan export. The Cloth Filter and Cloth Brush add pinned draping and local folds. [5.0.0-beta.4 release notes](docs/releases/v5.0.0-beta.4.md) · [OxyCharacter 0.3.2](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
 >
 > **On Beta main**, OxyCharacter 0.5.0 keeps the applied body rig and the fitted outfit together when re-posing a saved sculpt. [Character add-on and instructions](examples/plugins/oxycharacter/README.md)
+>
+> Grow All expands masks and visibility across welded mesh islands. Retopology has Undo and Redo in its panel. Snake Hook defaults to full strength, and tiled Curve strokes carry the alpha pattern along the path.
 
 **Highlights**
 
