@@ -702,7 +702,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
                                 }
                             });
                             if tips::button_km(ui, &ed.keymap, "New project", Cmd::NewTab).clicked() {
-                                ed.add_tab("sphere");
+                                ed.request_new_tab();
                             }
                             if tips::button_km(ui, &ed.keymap, "Open…", Cmd::Open).clicked() {
                                 action = Some(UiAction::Open);
@@ -1145,6 +1145,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::lights_ui::markers(ui, ed, canvas);
     ed.update_plugin_overlays();
     ed.update_plugin_previews();
+    crate::wasm_plugins::draft_navigation_dialog(ui.ctx(), ed);
     crate::wasm_plugins::overlays(ui, ed, canvas);
     crate::tube_ui::overlay(ui, ed, canvas);
     crate::oxyspheres_ui::overlay(ui, ed, canvas);
@@ -3034,7 +3035,7 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
     // "+" New Tab button, pinned outside the scroll area
     let add_btn = ui.button("+").on_hover_text("New project (Ctrl+T)");
     if add_btn.clicked() {
-        ed.add_tab("sphere");
+        ed.request_new_tab();
     }
 
     #[cfg(test)]
@@ -3048,7 +3049,7 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
     }
 
     if let Some(idx) = switch_to {
-        ed.switch_tab(idx);
+        ed.jump_to_tab(idx);
     }
     if let Some(idx) = close_tab {
         ed.request_close_tab(idx);
@@ -10204,6 +10205,14 @@ mod tests {
         click_at(&mut ed, &ctx, create.center());
         assert!(ed.job.is_some());
         assert!(ed.wasm_plugins[slot].plugin.is_none(), "the guest is on the worker");
+        let sculpt = widgets_labelled(&mut ed, &ctx, "Sculpt")[0];
+        click_at(&mut ed, &ctx, sculpt.center());
+        assert!(ed.pending_draft_navigation.is_some());
+        assert_eq!(ed.workspace.addon(), Some("oxycharacter"));
+        let stay = widgets_labelled(&mut ed, &ctx, "Stay")[0];
+        click_at(&mut ed, &ctx, stay.center());
+        assert!(ed.pending_draft_navigation.is_none());
+        assert_eq!(ed.workspace.addon(), Some("oxycharacter"));
         let shirt = widgets_labelled(&mut ed, &ctx, "T-shirt")[0];
         click_at(&mut ed, &ctx, shirt.center());
         assert_eq!(ed.plugin_params["oxycharacter/tee"], vec![1.0], "the page still takes input during the job");
@@ -10218,8 +10227,16 @@ mod tests {
         assert!(ed.job.is_none());
         assert_eq!(ed.plugin_draft().len(), 2, "the queued shirt is rendered on the next update");
         assert_eq!(ed.scene.pieces.len(), pieces);
-        let apply = widgets_labelled(&mut ed, &ctx, "Apply")[0];
+        click_at(&mut ed, &ctx, sculpt.center());
+        assert!(ed.pending_draft_navigation.is_some());
+        let stay = widgets_labelled(&mut ed, &ctx, "Stay")[0];
+        let apply = widgets_labelled(&mut ed, &ctx, "Apply")
+            .into_iter()
+            .find(|apply| (apply.center().y - stay.center().y).abs() < 2.0)
+            .expect("Apply in the draft confirmation");
         click_at(&mut ed, &ctx, apply.center());
+        assert_eq!(ed.workspace.addon(), None);
+        assert_eq!(ed.workspace.selected, crate::workspace::Workspace::Sculpt);
         assert!(ed.plugin_draft().is_empty());
         assert_eq!(ed.scene.pieces.len(), pieces + 2);
         let _ = std::fs::remove_dir_all(&root);

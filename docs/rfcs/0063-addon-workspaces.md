@@ -38,6 +38,9 @@ the same viewport draft. The worker coalesces slider edits and the viewport
 keeps showing the latest completed shape during each update. **Apply** is
 available when the draft matches the current settings. It adds the body and
 wardrobe as sculptable meshes in one Undo step. **Cancel** discards the draft.
+Switching workspaces or project tabs with a draft open asks whether to apply
+it to the current project, discard it, or stay. Apply becomes available once
+the worker has finished the latest draft.
 The scene and Pieces list contain only applied meshes.
 
 A command declaring `"preview": "new_pieces"` can provide that workflow.

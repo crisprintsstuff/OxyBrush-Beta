@@ -2618,6 +2618,7 @@ impl ApplicationHandler for App {
                 let capture_or_quick = self.editor.keymap_capture.is_some()
                     || (event.state == ElementState::Released && self.editor.quick_menu.is_some_and(|q| q.held));
                 if self.editor.screenshot_options.is_none()
+                    && self.editor.pending_draft_navigation.is_none()
                     && (capture_or_quick || !self.egui_ctx.egui_wants_keyboard_input())
                 {
                     if let Some(a) = self.handle_key(event) {

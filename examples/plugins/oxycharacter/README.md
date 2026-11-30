@@ -13,6 +13,9 @@ Shape, pose, and dress a character in OxyBrush Beta.
 4. Click **Apply** to add the body and outfit as sculptable pieces in one
    Undo step. **Cancel** discards the draft. Press **F** to frame the draft
    or the applied character.
+   If you switch workspaces or projects with a draft open, choose
+   **Apply** to add it to the current project, **Discard** to leave without
+   it, or **Stay** to keep editing.
 5. After sculpting or reopening a project, select the body in **Pieces**.
    In **Character → Applied body rig**, select a bone, adjust its local
    offsets, and click **Apply pose**. Undo restores both the previous pose

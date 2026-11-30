@@ -3,7 +3,7 @@
 
 use crate::editor::{Editor, JobResult};
 use crate::settings::UiLayout;
-use crate::workspace::Panel;
+use crate::workspace::{Panel, Workspace};
 use egui::{Color32, RichText, Stroke, Ui};
 use glam::Vec3;
 use oxy_doc::Piece;
@@ -34,6 +34,20 @@ pub struct WasmPlugin {
 
 type PluginValues = (Vec<f32>, Vec<Vec3>);
 type DraftPieces = Vec<Piece>;
+
+pub(crate) enum DraftNavigation {
+    Workspace(Workspace),
+    Addon { key: String, reveal: bool },
+    Project(u64),
+    NewProject,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DraftChoice {
+    Apply,
+    Discard,
+    Stay,
+}
 
 fn plugin_pieces(added: Vec<NewPiece>) -> DraftPieces {
     let mut pieces = Vec::with_capacity(added.len());
@@ -231,13 +245,94 @@ impl Editor {
     /// Reveal the workspace in any layout without running an add-on command.
     pub fn open_addon_workspace(&mut self, slot: usize) {
         let Some(p) = self.wasm_plugins.get(slot) else { return };
-        let Some(label) = p.workspace.as_deref() else { return };
-        self.layout = UiLayout::Workspaces;
-        self.workspace.select_addon(Some(&p.key));
-        self.workspace.set_open(Panel::Addon, true);
-        self.show_panels = true;
-        self.show_inspector = true;
-        self.status = format!("Opened the {label} workspace");
+        if p.workspace.is_some() {
+            self.navigate_from_draft(DraftNavigation::Addon { key: p.key.clone(), reveal: true });
+        }
+    }
+
+    fn active_addon_draft(&self) -> Option<usize> {
+        self.wasm_plugins.iter().position(|p| {
+            p.workspace.is_some() && p.preview.as_ref().is_some_and(|pv| pv.doc_id == self.id && pv.piece.is_none())
+        })
+    }
+
+    pub(crate) fn navigate_from_draft(&mut self, destination: DraftNavigation) {
+        if self.pending_draft_navigation.is_some() {
+            return;
+        }
+        let leaves = match &destination {
+            DraftNavigation::Workspace(_) => self.workspace.addon().is_some(),
+            DraftNavigation::Addon { key, .. } => self.workspace.addon() != Some(key.as_str()),
+            DraftNavigation::Project(id) => *id != self.id,
+            DraftNavigation::NewProject => true,
+        };
+        if leaves && self.active_addon_draft().is_some() {
+            self.pending_draft_navigation = Some(destination);
+        } else {
+            self.finish_draft_navigation(destination);
+        }
+    }
+
+    pub(crate) fn request_new_tab(&mut self) {
+        self.navigate_from_draft(DraftNavigation::NewProject);
+    }
+
+    pub(crate) fn resolve_draft_navigation(&mut self, choice: DraftChoice) {
+        let Some(destination) = self.pending_draft_navigation.take() else { return };
+        let Some(slot) = self.active_addon_draft() else { return };
+        match choice {
+            DraftChoice::Stay => return,
+            DraftChoice::Discard => self.cancel_plugin_preview(slot),
+            DraftChoice::Apply => {
+                if !self.can_apply_addon_draft(slot) {
+                    self.pending_draft_navigation = Some(destination);
+                    return;
+                }
+                self.accept_plugin_preview(slot);
+            }
+        }
+        self.finish_draft_navigation(destination);
+    }
+
+    fn can_apply_addon_draft(&self, slot: usize) -> bool {
+        let p = &self.wasm_plugins[slot];
+        p.preview.as_ref().zip(p.plugin.as_ref()).is_some_and(|(pv, plugin)| {
+            pv.result.is_some()
+                && pv.matches_values(plugin)
+                && self.history.revision() == pv.revision
+                && self.documents.iter().all(|doc| doc.job.is_none())
+        })
+    }
+
+    fn finish_draft_navigation(&mut self, destination: DraftNavigation) {
+        match destination {
+            DraftNavigation::Workspace(workspace) => {
+                self.workspace.selected = workspace;
+                self.workspace.select_addon(None);
+            }
+            DraftNavigation::Addon { key, reveal } => {
+                let Some(label) = self.wasm_plugins.iter().find(|p| p.key == key).and_then(|p| p.workspace.as_deref())
+                else {
+                    return;
+                };
+                self.workspace.select_addon(Some(&key));
+                if reveal {
+                    self.layout = UiLayout::Workspaces;
+                    self.workspace.set_open(Panel::Addon, true);
+                    self.status = format!("Opened the {label} workspace");
+                }
+                self.show_panels = true;
+                self.show_inspector = true;
+            }
+            DraftNavigation::Project(id) => {
+                if let Some(index) = self.documents.iter().position(|doc| doc.id == id) {
+                    self.switch_tab(index);
+                }
+            }
+            DraftNavigation::NewProject => {
+                self.add_tab("sphere");
+            }
+        }
     }
 
     fn workspace_plugin_slot(&self) -> Option<usize> {
@@ -1279,6 +1374,51 @@ pub fn panels(ctx: &egui::Context, ed: &mut Editor) {
         ed.remember_plugin_params(i);
     }
     apply_panel_action(ed, action);
+}
+
+pub(crate) fn draft_navigation_dialog(ctx: &egui::Context, ed: &mut Editor) {
+    if ed.pending_draft_navigation.is_none() {
+        return;
+    }
+    let Some(slot) = ed.active_addon_draft() else {
+        ed.pending_draft_navigation = None;
+        return;
+    };
+    let name = &ed.wasm_plugins[slot].name;
+    let ready = ed.can_apply_addon_draft(slot);
+    let modal = egui::Modal::new(egui::Id::unique("unapplied_addon_draft")).show(ctx, |ui| {
+        ui.set_max_width(360.0);
+        ui.heading("Unapplied draft");
+        ui.label(format!("Apply the {name} draft to this project before switching?"));
+        if !ready {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Updating the draft…");
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let stay = ui.button("Stay").clicked();
+            let discard = ui.button("Discard").on_hover_text("Discard the draft and switch").clicked();
+            let apply = ui
+                .add_enabled(ready, egui::Button::new("Apply").fill(ui.visuals().selection.bg_fill))
+                .on_hover_text("Add the draft to Pieces and switch")
+                .clicked();
+            if stay {
+                Some(DraftChoice::Stay)
+            } else if discard {
+                Some(DraftChoice::Discard)
+            } else if apply {
+                Some(DraftChoice::Apply)
+            } else {
+                None
+            }
+        })
+        .inner
+    });
+    if let Some(choice) = modal.inner.or_else(|| modal.should_close().then_some(DraftChoice::Stay)) {
+        ed.resolve_draft_navigation(choice);
+    }
 }
 
 pub fn workspace_panel(ui: &mut Ui, ed: &mut Editor) {
