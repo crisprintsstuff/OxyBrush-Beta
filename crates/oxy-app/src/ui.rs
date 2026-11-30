@@ -5969,6 +5969,17 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {
         ed.show_deform = true;
     }
+    if tips::button(ui, "Cloth Filter…", Cmd::ClothFilter).clicked() {
+        ed.cloth_open();
+    }
+    if tips::hover(ui.selectable_label(ed.cloth_brush, "Cloth Brush"), Cmd::ClothBrush.tip_in(&ed.keymap)).clicked() {
+        ed.cloth_toggle_brush();
+    }
+    if tips::hover(ui.selectable_label(ed.cloth_dense, "Allow dense cloth meshes"), Cmd::DenseCloth.tip_in(&ed.keymap))
+        .clicked()
+    {
+        ed.cloth_toggle_dense();
+    }
     if tips::button(ui, "Surface Noise…", Cmd::SurfaceNoiseWindow).clicked() {
         ed.surface_noise_open();
     }

@@ -90,6 +90,9 @@ commands! {
     AddDisc => "Add disc piece", "", "Add a flat disc as a new piece: a round plate of quads, a ring with a hole, or a slice of one. A good start for hard-surface parts in Poly Edit.";
     LivingStrokes => "Strokes…", "", "Open the Strokes panel (Living strokes): the strokes made on this piece, to fade, delete or solo any of them without undoing what came after. Turn Living strokes on in Preferences > General.";
     DeformWindow => "Deform…", "", "Open the Deform window: bend, twist, taper, inflate, polish and more for the whole piece (or its unmasked part). Drag a bar to see it, let go to apply.";
+    ClothFilter => "Cloth Filter…", "", "Preview how the whole piece drapes. Mask a region to pin it and choose an optional collider.";
+    ClothBrush => "Cloth Brush", "", "Toggle the Cloth Brush. Drag on the mesh to pull local folds.";
+    DenseCloth => "Allow dense cloth meshes", "", "Raise the cloth mesh limit from 24,000 to 250,000 triangles for this session. Dense cloth can take longer to preview.";
     SurfaceNoiseWindow => "Surface Noise…", "", "Open Surface Noise: displace the whole piece along its normals with procedural noise (scale, strength, octaves, seed, pattern). Preview live; Apply bakes one undo step. Masked parts stay put.";
     OxyMorph => "OxyMorph (Beta)…", "", "Sculpt matched variants side by side, paint the live blend, and create a new piece from the mix.";
     ScaleCoverWindow => "Scale cover…", "", "Open Scale cover (Dino mode): place overlapping scale plates on the active piece with surface instances. Pick a built-in plate (or types by face group), Flow / scatter-on-mask / scatter-on-group placement, then Apply. Edit source and Make real as with Instances.";

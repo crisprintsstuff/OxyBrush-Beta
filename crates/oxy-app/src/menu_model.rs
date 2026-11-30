@@ -426,6 +426,9 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
     }
     vec![
         cmd(Cmd::DeformWindow, "Deform…"),
+        cmd(Cmd::ClothFilter, "Cloth Filter…"),
+        cmd_check(Cmd::ClothBrush, "Cloth Brush", ed.cloth_brush),
+        cmd_check(Cmd::DenseCloth, "Allow dense cloth meshes", ed.cloth_dense),
         cmd(Cmd::SurfaceNoiseWindow, "Surface Noise…"),
         cmd(Cmd::OxyMorph, "OxyMorph (Beta)…"),
         cmd(Cmd::ScaleCoverWindow, "Scale cover…"),
@@ -803,6 +806,38 @@ mod tests {
             }
             assert_eq!(ed.scene.pieces.len(), 4);
         }
+    }
+
+    #[test]
+    fn tools_menu_opens_cloth_filter_directly_and_toggles_the_brush() {
+        let mut ed = Editor::default();
+        let ctx = egui::Context::default();
+        ed.replace_document(
+            oxy_doc::Scene::new(oxy_doc::Piece::new("Sheet", oxy_mesh::primitives::plane(8, 1.0))),
+            None,
+        );
+        let tools = tools_menu(&ed, false);
+        let find = |command| {
+            tools
+                .iter()
+                .find_map(|node| match node {
+                    Node::Item(item) if item.id == MenuId::Cmd(command) => Some(item),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let filter = find(Cmd::ClothFilter);
+        activate(&mut ed, &ctx, filter.id);
+        assert!(ed.cloth.is_some());
+        assert!(!ed.show_deform);
+        let brush = find(Cmd::ClothBrush);
+        assert_eq!(brush.checked, Some(false));
+        activate(&mut ed, &ctx, brush.id);
+        assert!(ed.cloth.is_none());
+        assert!(ed.cloth_brush);
+        assert!(tools_menu(&ed, false).iter().any(|node| matches!(
+            node, Node::Item(item) if item.id == brush.id && item.checked == Some(true)
+        )));
     }
 
     #[test]

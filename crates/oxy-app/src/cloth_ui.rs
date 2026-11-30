@@ -14,6 +14,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 const MAX_TRIANGLES: usize = 24_000;
+const MAX_DENSE_TRIANGLES: usize = 250_000;
 const MAX_COLLIDER_TRIANGLES: usize = 8_000;
 
 #[derive(Clone, Copy)]
@@ -199,12 +200,12 @@ impl Editor {
             self.status = "Cloth needs a visible, editable mesh without subdivision levels.".into();
             return false;
         }
-        if piece.mesh.triangle_count() > MAX_TRIANGLES || piece.mesh.vertex_count() > MAX_TRIANGLES * 2 {
-            self.status = format!(
-                "Selected mesh must be {},{:03} triangles or less.",
-                MAX_TRIANGLES / 1_000,
-                MAX_TRIANGLES % 1_000
-            );
+        let limit = if self.cloth_dense { MAX_DENSE_TRIANGLES } else { MAX_TRIANGLES };
+        if piece.mesh.triangle_count() > limit || piece.mesh.vertex_count() > limit * 2 {
+            self.status = format!("Selected mesh must be {},{:03} triangles or less.", limit / 1_000, limit % 1_000);
+            if !self.cloth_dense {
+                self.status.push_str(" Tools > Allow dense cloth meshes raises the limit to 250,000.");
+            }
             return false;
         }
         true
@@ -218,6 +219,15 @@ impl Editor {
             self.cloth = Some(Session::new(self, self.scene.active(), None));
             self.show_deform = false;
         }
+    }
+
+    pub(crate) fn cloth_toggle_dense(&mut self) {
+        self.cloth_dense = !self.cloth_dense;
+        self.status = if self.cloth_dense {
+            "Dense cloth enabled for this session. Cloth accepts up to 250,000 triangles.".into()
+        } else {
+            "Cloth mesh limit restored to 24,000 triangles.".into()
+        };
     }
 
     pub(crate) fn cloth_toggle_brush(&mut self) {
@@ -514,7 +524,36 @@ mod tests {
         ed.cloth_open();
 
         assert!(ed.cloth.is_none());
-        assert_eq!(ed.status, "Selected mesh must be 24,000 triangles or less.");
+        assert!(ed.status.starts_with("Selected mesh must be 24,000 triangles or less."));
+        assert!(ed.status.contains("Tools > Allow dense cloth meshes"));
+    }
+
+    #[test]
+    fn cloth_dense_override_drapes_a_256_division_plane() {
+        let mut ed = Editor::default();
+        let mut mesh = oxy_mesh::primitives::plane(256, 1.0);
+        assert_eq!(mesh.triangle_count(), 131_072);
+        for (position, mask) in mesh.positions.iter().zip(&mut mesh.mask) {
+            if position.x <= -0.49 {
+                *mask = 1.0;
+            }
+        }
+        let rest = mesh.positions.clone();
+        ed.scene = Scene::new(Piece::new("Dense sheet", mesh));
+        let start = std::time::Instant::now();
+        ed.cloth_toggle_dense();
+        ed.cloth_open();
+        let session = ed.cloth.as_mut().expect("dense mode opens a 131k triangle sheet");
+        session.settings.steps = 4;
+        wait(&mut ed);
+        let draped = &ed.cloth_preview().expect("dense preview completes").positions;
+        assert!(rest.iter().zip(draped).any(|(a, b)| a.distance(*b) > 1e-5));
+        assert!(rest.iter().zip(draped).all(|(a, b)| a.x > -0.49 || a == b));
+        eprintln!("Dense Cloth Filter preview on 131,072 triangles with four steps: {:?}", start.elapsed());
+        ed.cloth_cancel();
+        ed.cloth_toggle_dense();
+        ed.cloth_open();
+        assert!(ed.cloth.is_none(), "turning dense mode off restores the default limit");
     }
 
     #[test]

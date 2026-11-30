@@ -9,6 +9,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Retopology (Beta).** Draw a stroke along a sculpt, adjust the quad strip preview, and apply it to the cage in one Undo step. [RFC 0055](docs/rfcs/0055-retopology-contours.md#surface-drawn-strips-beta)
 - **Character starter (Beta).** Shape a body draft in OxyBrush, then apply it for sculpting or save it as an editable standalone character with **Continue in OxyCharacter…**. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
 
+### Changed
+
+- **Cloth sculpting (Beta).** Open Cloth Filter and Cloth Brush directly from the Tools menu or command palette. Allow dense cloth meshes raises the default 24,000 triangle limit to 250,000 for the current session. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
+
 ## [5.0.0-beta.5] - 2026-11-30
 
 ### Added

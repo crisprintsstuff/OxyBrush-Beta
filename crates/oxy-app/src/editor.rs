@@ -1477,6 +1477,7 @@ pub struct Editor {
     pub show_deform: bool,
     pub(crate) cloth: Option<crate::cloth_ui::Session>,
     pub(crate) cloth_brush: bool,
+    pub(crate) cloth_dense: bool,
     pub deform: crate::deform_ui::DeformSettings,
     /// The Color Filter window: whole-piece vertex color adjustments.
     pub show_color_filter: bool,
@@ -1891,6 +1892,7 @@ impl Default for Editor {
             show_deform: false,
             cloth: None,
             cloth_brush: false,
+            cloth_dense: false,
             deform: Default::default(),
             show_color_filter: false,
             color_filter_use_mask: true,
