@@ -80,8 +80,10 @@ fn main() {
     let scene_bounds = Some((bounds.min.to_array(), bounds.max.to_array()));
     let xray_only = std::env::args().any(|arg| arg == "--xray");
     let glass_only = std::env::args().any(|arg| arg == "--glass");
+    let aa_only = std::env::args().any(|arg| arg == "--aa");
     for (label, ao, cavity, lighting, xray) in [
         ("plain", 0.0, 0.0, oxy_render::lighting::Lighting::default(), false),
+        ("plain + anti-aliasing", 0.0, 0.0, oxy_render::lighting::Lighting::default(), false),
         ("clear glass", 0.0, 0.0, oxy_render::lighting::Lighting::default(), false),
         ("absorbing glass", 0.0, 0.0, oxy_render::lighting::Lighting::default(), false),
         ("exit refraction", 0.0, 0.0, oxy_render::lighting::Lighting::default(), false),
@@ -109,11 +111,19 @@ fn main() {
             "frosted glass" => Some(GlassMaterial::FROSTED),
             _ => None,
         };
-        if label != "plain" && (glass_only != glass.is_some() || xray_only && !xray) {
+        let anti_aliasing = label == "plain + anti-aliasing";
+        if label != "plain" && (glass_only != glass.is_some() || xray_only && !xray || aa_only && !anti_aliasing) {
             continue;
         }
-        let settings =
-            ViewSettings { ambient_occlusion: ao, cavity, lighting, scene_bounds, xray, ..Default::default() };
+        let settings = ViewSettings {
+            ambient_occlusion: ao,
+            cavity,
+            lighting,
+            scene_bounds,
+            xray,
+            anti_aliasing,
+            ..Default::default()
+        };
         let items = [DrawItem { glass, ..item }];
         let mut run = |n: usize| {
             let t = Instant::now();

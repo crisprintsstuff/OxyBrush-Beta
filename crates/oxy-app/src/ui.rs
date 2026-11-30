@@ -4758,6 +4758,10 @@ pub(crate) fn xray_controls(ui: &mut Ui, ed: &mut Editor) {
 fn shading_controls(ui: &mut Ui, ed: &mut Editor) {
     xray_controls(ui, ed);
     tips::hover(
+        ui.checkbox(&mut ed.view.anti_aliasing, "Anti-aliasing"),
+        "Smooth jagged edges on the model and wireframe. Adds one viewport pass.",
+    );
+    tips::hover(
         ui.add(crate::widgets::Bar(
             egui::Slider::new(&mut ed.view.ambient_occlusion, 0.0..=1.0).text("Ambient occlusion"),
         )),

@@ -2376,6 +2376,7 @@ impl Editor {
             favorite_presets: self.favorite_presets.clone(),
             ambient_occlusion: self.view.ambient_occlusion,
             cavity: self.view.cavity,
+            anti_aliasing: self.view.anti_aliasing,
             updates: self.updater.mode,
             update_channel: self.updater.channel,
             update_last_check: self.updater.last_check,
@@ -2707,6 +2708,7 @@ impl Editor {
         self.favorite_presets = s.favorite_presets.clone();
         self.view.ambient_occlusion = s.ambient_occlusion;
         self.view.cavity = s.cavity;
+        self.view.anti_aliasing = s.anti_aliasing;
         self.updater.mode = s.updates;
         self.updater.channel = s.update_channel;
         self.updater.last_check = s.update_last_check;
@@ -12554,6 +12556,7 @@ mod tests {
             label: "Plugin: Group by Height — Group in bands".into(),
             pieces: vec![e.scene.active().id],
             result: Ok(result),
+            viewport_image: None,
             preview: None,
         };
         e.finish_plugin_job(job, 0.1);
@@ -18482,6 +18485,7 @@ mod tests {
             favorite_presets: vec!["Soft clay".into()],
             ambient_occlusion: 0.3,
             cavity: 0.9,
+            anti_aliasing: true,
             updates: crate::settings::UpdateMode::Download,
             update_channel: oxy_update::ReleaseChannel::Beta,
             update_last_check: 42,
@@ -20698,6 +20702,11 @@ Connections: {
         e.set_instancer_settings(0, settings);
         assert!(e.instance_transforms(host, 0).is_none(), "scatter starts off-thread");
         settings.seed = 91;
+        settings.gradient = Some(oxy_mesh::instances::ScaleGradient {
+            axis: oxy_mesh::instances::GradientAxis::X,
+            size: [0.5, 1.0, 1.5],
+            spacing: [0.5, 1.0, 2.0],
+        });
         e.set_instancer_settings(0, settings);
         e.commit_instancer_edit();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -22695,6 +22704,7 @@ Connections: {
             label: "Plugin: PreviewTest — Mask preview".into(),
             pieces: vec![e.documents[0].scene.active().id],
             result: Ok(wrong_res),
+            viewport_image: None,
             preview: None,
         };
         e.finish_plugin_job(job, 0.1);

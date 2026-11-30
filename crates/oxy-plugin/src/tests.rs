@@ -21,6 +21,7 @@ fn snapshot() -> Snapshot {
         units: Default::default(),
         scene_json: "{\"pieces\":1}".into(),
         strokes_json: "{\"strokes\":[]}".into(),
+        viewport: None,
     }
 }
 
@@ -29,6 +30,40 @@ fn plugin(manifest: &str, wat: &str) -> Result<Plugin, String> {
 }
 
 const BASIC: &str = r#"{"name":"T","api":1,"capabilities":[],"commands":[{"id":"go"}]}"#;
+
+#[test]
+fn viewport_image_requires_capability_matching_token_and_exact_size() {
+    let wat = r#"(module
+        (import "oxybrush" "get_viewport_state" (func $view (param i32 i32) (result i32)))
+        (import "oxybrush" "set_viewport_image" (func $set (param i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "0123456789abcdef")
+        (data (i32.const 32) "\ff\40\20\80")
+        (func $check (param i32 i32)
+            (if (i32.ne (local.get 0) (local.get 1)) (then unreachable)))
+        (func (export "run") (param i32)
+            (if (i32.eq (local.get 0) (i32.const 1))
+                (then (call $check (call $view (i32.const 64) (i32.const 10)) (i32.const -1)))
+                (else
+                    (call $check (call $view (i32.const 64) (i32.const 10)) (i32.const 2))
+                    (call $check (i32.load8_u (i32.const 64)) (i32.const 123))
+                    (call $check (call $set (i32.const 32) (i32.const 3) (i32.const 0)) (i32.const -4))
+                    (call $check (call $set (i32.const 65534) (i32.const 4) (i32.const 0)) (i32.const -3))
+                    (call $check (call $set (i32.const 32) (i32.const 4) (i32.const 16)) (i32.const -5))
+                    (call $check (call $set (i32.const 32) (i32.const 4) (i32.const 0)) (i32.const 0))))))"#;
+    let mut snap = snapshot();
+    snap.viewport = Some(ViewportSnapshot { json: "{}".into(), token: "0123456789abcdef".into(), rgba_bytes: 4 });
+    let manifest =
+        r#"{"name":"Viewport","api":6,"capabilities":["viewport_image"],"commands":[{"id":"go"},{"id":"denied"}]}"#;
+    let mut allowed = plugin(manifest, wat).unwrap();
+    let result = allowed.run(0, snap.clone()).unwrap();
+    assert_eq!(result.viewport_image.as_deref(), Some([255, 64, 32, 128].as_slice()));
+    let mut beta = plugin(&manifest.replace("\"api\":6", "\"api\":7"), wat).unwrap();
+    assert_eq!(beta.run(0, snap.clone()).unwrap().viewport_image, result.viewport_image);
+    let mut denied = plugin(&manifest.replace(r#""viewport_image""#, ""), wat).unwrap();
+    assert!(denied.run(1, snap).unwrap().viewport_image.is_none());
+    assert!(Manifest::parse(&manifest.replace("\"api\":6", "\"api\":5")).is_err());
+}
 
 #[test]
 fn rig_attachment_needs_api_six_and_piece_creation() {
@@ -383,6 +418,7 @@ fn cube_snapshot() -> Snapshot {
         units: Default::default(),
         scene_json: String::new(),
         strokes_json: String::new(),
+        viewport: None,
     }
 }
 
@@ -852,6 +888,7 @@ fn grid_snapshot(n: usize) -> Snapshot {
         units: Default::default(),
         scene_json: String::new(),
         strokes_json: String::new(),
+        viewport: None,
     }
 }
 
@@ -876,6 +913,7 @@ fn octahedron_snapshot() -> Snapshot {
         units: Default::default(),
         scene_json: String::new(),
         strokes_json: String::new(),
+        viewport: None,
     }
 }
 
@@ -1030,6 +1068,7 @@ fn fill_holes_caps_an_opening_without_moving_the_surface() {
         units: Default::default(),
         scene_json: String::new(),
         strokes_json: String::new(),
+        viewport: None,
     };
     p.params[0] = 128.0;
     p.params[1] = 1.0;

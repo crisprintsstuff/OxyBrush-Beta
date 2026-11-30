@@ -75,6 +75,10 @@
 //!   trailer). Written when any instancer needs those modes; replaces
 //!   `INS2`/`INST` on read. Older readers skip `INS3` and still get
 //!   legacy modes through `INST`.
+//! - `ISGR` (optional): scale gradients for the preceding piece's instance
+//!   list. `count:u32` followed by `instancer:u32`, `axis:u8` (X, Y, Z),
+//!   three `size:f32`, and three `spacing:f32` multipliers per record.
+//!   Indices are unique and ascending. Older readers keep uniform instances.
 //! - `PARN` (optional, since 4.0.0-beta.20): parent piece index of the
 //!   **preceding** `PIEC`: `parent:u32`, the parent piece's place among the
 //!   file's pieces (from 0; not this piece). Transforming the parent transforms
@@ -457,6 +461,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             sections.push((*b"INS2", encode_instancers(&p.instancers)));
         } else if !p.instancers.is_empty() {
             sections.push((*b"INST", encode_instancers(&p.instancers)));
+        }
+        if p.instancers.iter().any(|ins| ins.settings.gradient.is_some()) {
+            sections.push((*b"ISGR", encode_instance_gradients(&p.instancers)));
         }
         if let Some(parent) = p.parent {
             sections.push((*b"PARN", parent.to_le_bytes().to_vec()));
@@ -1651,6 +1658,12 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     Err(e) => log::warn!("ignoring damaged surface instances on piece {:?}: {e}", piece.name),
                 }
             }
+            b"ISGR" => {
+                let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("ISGR before any piece".into()))?;
+                if let Err(error) = decode_instance_gradients(&raw, &mut piece.instancers) {
+                    log::warn!("ignoring damaged instance gradients on piece {:?}: {error}", piece.name);
+                }
+            }
             b"PARN" => {
                 let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("PARN before any piece".into()))?;
                 let mut r = Reader { data: &raw, pos: 0 };
@@ -2712,6 +2725,7 @@ fn decode_instancer_record(r: &mut Reader<'_>, extended: bool, v3: bool) -> Resu
             vary_size: vary_size.clamp(0.0, 1.0),
             vary_spin: vary_spin.clamp(0.0, 1.0),
             seed,
+            gradient: None,
         },
     })
 }
@@ -2728,6 +2742,50 @@ fn decode_instancers_v3(raw: &[u8]) -> Result<Vec<crate::SavedInstancer>> {
     let count = r.u32()? as usize;
     r.check(count, INSTANCER_BYTES_V3)?;
     (0..count).map(|_| decode_instancer_record(&mut r, true, true)).collect()
+}
+
+fn encode_instance_gradients(instancers: &[crate::SavedInstancer]) -> Vec<u8> {
+    let count = instancers.iter().filter(|ins| ins.settings.gradient.is_some()).count();
+    let mut bytes = Vec::with_capacity(4 + count * 29);
+    bytes.extend_from_slice(&(count as u32).to_le_bytes());
+    for (index, ins) in instancers.iter().enumerate() {
+        let Some(g) = ins.settings.gradient else { continue };
+        bytes.extend_from_slice(&(index as u32).to_le_bytes());
+        bytes.push(g.axis as u8);
+        for value in g.size.into_iter().chain(g.spacing) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+fn decode_instance_gradients(raw: &[u8], instancers: &mut [crate::SavedInstancer]) -> Result<()> {
+    use oxy_mesh::instances::{GradientAxis, ScaleGradient};
+    let mut r = Reader { data: raw, pos: 0 };
+    let count = r.u32()? as usize;
+    r.check(count, 29)?;
+    if count > instancers.len() {
+        return Err(Error::Corrupt("too many instance gradients".into()));
+    }
+    let mut profiles = Vec::with_capacity(count);
+    for _ in 0..count {
+        let index = r.u32()? as usize;
+        let axis = *GradientAxis::ALL
+            .get(r.u8()? as usize)
+            .ok_or_else(|| Error::Corrupt("invalid instance gradient axis".into()))?;
+        let size = [r.f32()?, r.f32()?, r.f32()?];
+        let spacing = [r.f32()?, r.f32()?, r.f32()?];
+        let gradient = ScaleGradient { axis, size, spacing };
+        if index >= instancers.len() || profiles.last().is_some_and(|(prev, _)| index <= *prev) || !gradient.is_valid()
+        {
+            return Err(Error::Corrupt("invalid instance gradient".into()));
+        }
+        profiles.push((index, gradient));
+    }
+    for (index, gradient) in profiles {
+        instancers[index].settings.gradient = Some(gradient);
+    }
+    Ok(())
 }
 
 /// Bound on a tube's twist, coil and braid numbers in a file: far past
@@ -4649,6 +4707,7 @@ mod tests {
             vary_size: 0.5,
             vary_spin: 1.0,
             seed: 77,
+            gradient: None,
         };
         host.instancers.push(Instancer { source: source.id, settings });
         // The source comes after the host in the list: sources are found by
@@ -4732,6 +4791,25 @@ mod tests {
         let legacy = decode(&bytes).unwrap();
         assert_eq!(legacy.pieces[0].instancers.len(), 1);
         assert!(matches!(legacy.pieces[0].instancers[0].settings.place, Place::Group(1)));
+    }
+
+    #[test]
+    fn instance_gradient_round_trips_and_falls_back_to_uniform() {
+        use oxy_mesh::instances::{GradientAxis, Place, ScaleGradient, Settings};
+        let mut s = sample();
+        let gradient = ScaleGradient { axis: GradientAxis::Z, size: [0.5, 2.0, 4.0], spacing: [2.0, 0.5, 1.0] };
+        let uniform = Settings { place: Place::ScatterGroup { spacing: 0.09, group: 2 }, ..Default::default() };
+        s.pieces[0].instancers = vec![
+            crate::SavedInstancer { source: 1, settings: uniform },
+            crate::SavedInstancer { source: 1, settings: Settings { gradient: Some(gradient), ..uniform } },
+        ];
+        let mut bytes = encode(&s);
+        assert_eq!(decode(&bytes).unwrap().pieces[0].instancers, s.pieces[0].instancers);
+        let tag = bytes.windows(4).position(|w| w == b"ISGR").unwrap();
+        bytes[tag..tag + 4].copy_from_slice(b"ZZZZ");
+        let legacy = decode(&bytes).unwrap();
+        assert_eq!(legacy.pieces[0].instancers.len(), 2);
+        assert!(legacy.pieces[0].instancers.iter().all(|ins| ins.settings == uniform));
     }
 
     #[test]

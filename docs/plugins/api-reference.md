@@ -1,8 +1,8 @@
 # Plugin host API reference
 
 An in-app plugin imports these functions from the module **`oxybrush`**.
-This is API version 5, which adds the rows marked *(5)*, along with *(4)*,
-*(3)* and *(2)* from earlier versions. Older plugins keep working unchanged.
+Beta supports API versions 1 through 7. The viewport image capability
+is available to API 6 and 7 plugins. Older plugins keep working unchanged.
 
 ## Conventions
 
@@ -174,6 +174,25 @@ first reason.
 
 Mesh functions return `ERR_CONTEXT` during `overlay()`, and `draw_line`
 returns it outside.
+
+### Viewport images
+
+Requires API 6 or later and the `viewport_image` capability. Call these functions
+from a regular command. The desktop supplies a view for a single viewport.
+
+- `get_viewport_state(ptr, cap) -> i32` writes up to `cap` bytes of UTF-8
+  JSON and returns the full byte count. The JSON has `width`, `height`,
+  `view_projection` (16 numbers in column-major order), `eye`,
+  `orthographic`, and a 16-character ASCII `view_token`.
+- `set_viewport_image(ptr, len, token_ptr) -> i32` copies exactly
+  width × height × 4 bytes of straight-alpha RGBA8 in sRGB, in rows
+  from top to bottom. Pass the view token at `token_ptr` without a
+  terminator. The payload limit is 64 MiB. Success returns zero.
+
+The last successful image in a command is displayed when the command
+finishes if its view still matches. The image disappears when the
+camera, viewport size, visible geometry or project changes. Installing
+an image adds no Undo entry.
 
 ## Error codes
 

@@ -39,6 +39,7 @@ struct AnchorInputs {
     place: instances::Place,
     orient: instances::Orient,
     scatter_seed: Option<u32>,
+    scatter_gradient: Option<instances::ScaleGradient>,
 }
 
 /// Cached anchors and transforms of one instancer.
@@ -273,6 +274,7 @@ impl Editor {
             place: if matches!(s.place, instances::Place::Mask(_)) { instances::Place::Faces } else { s.place },
             orient: s.orient,
             scatter_seed: scatter.map(|_| s.seed),
+            scatter_gradient: scatter.and_then(|_| s.scatter_gradient()),
         };
         if let Some(spacing) = scatter {
             if let Some((key, result)) = &cache.pending {
@@ -292,6 +294,7 @@ impl Editor {
                 let triangles = hp.mesh.triangles.clone();
                 let hidden = hp.mesh.hidden().to_vec();
                 let (seed, orient) = (s.seed, s.orient);
+                let gradient = anchors_for.scatter_gradient;
                 let mask = match s.place {
                     instances::Place::ScatterMask { threshold, .. } => Some((hp.mesh.mask.clone(), threshold)),
                     _ => None,
@@ -311,6 +314,7 @@ impl Editor {
                             orient,
                             mask: mask.as_ref().map(|(m, t)| (m.as_slice(), *t)),
                             group: group.as_ref().map(|(g, id)| (g.as_slice(), *id)),
+                            gradient,
                         },
                     );
                     let _ = sender.send(anchors);

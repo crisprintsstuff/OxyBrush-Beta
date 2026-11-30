@@ -88,6 +88,15 @@ piece extent) plus absolute / relative **size** and **lift** along the
 normal. Random **spin / scale / offset** use a seed (same as today’s
 instancer vary).
 
+**Vary along axis** adds independent size and spacing multipliers at the
+low end, middle and high end of X, Y or Z. Intermediate positions use
+linear interpolation. Size works in every placement mode. Spacing
+works in the three scatter modes. Scatter checks both samples’ local
+spacing and keeps its existing 20,000-copy limit per instancer. The
+base Size and Spacing controls go down to 0.05% of the longest piece
+dimension. Projects save the profile in the optional `ISGR` section.
+Earlier readers use the saved base size and spacing. [#679](https://github.com/crisprintsstuff/OxyBrush/issues/679)
+
 ### Orientation
 
 Reuse instancer orient knobs, with scale-friendly defaults:

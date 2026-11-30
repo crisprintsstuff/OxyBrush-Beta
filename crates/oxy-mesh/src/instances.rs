@@ -61,6 +61,62 @@ impl Place {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GradientAxis {
+    X,
+    #[default]
+    Y,
+    Z,
+}
+
+impl GradientAxis {
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Z => "Z",
+        }
+    }
+}
+
+/// Multipliers at the low end, middle, and high end of one host axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaleGradient {
+    pub axis: GradientAxis,
+    pub size: [f32; 3],
+    pub spacing: [f32; 3],
+}
+
+impl Default for ScaleGradient {
+    fn default() -> Self {
+        Self { axis: GradientAxis::Y, size: [1.0; 3], spacing: [1.0; 3] }
+    }
+}
+
+impl ScaleGradient {
+    pub const SIZE_RANGE: std::ops::RangeInclusive<f32> = 0.25..=4.0;
+    pub const SPACING_RANGE: std::ops::RangeInclusive<f32> = 0.5..=2.0;
+
+    pub fn is_valid(self) -> bool {
+        self.size.iter().all(|value| Self::SIZE_RANGE.contains(value))
+            && self.spacing.iter().all(|value| Self::SPACING_RANGE.contains(value))
+    }
+
+    fn sample(self, values: [f32; 3], bounds: crate::Aabb, pos: Vec3) -> f32 {
+        let axis = self.axis as usize;
+        let span = bounds.max[axis] - bounds.min[axis];
+        if span <= 0.0 || !span.is_finite() {
+            return values[1];
+        }
+        let t = (pos[axis] - bounds.min[axis]) / span;
+        let t = t.clamp(0.0, 1.0) * 2.0;
+        let segment = usize::from(t >= 1.0);
+        values[segment] + (values[segment + 1] - values[segment]) * (t - segment as f32)
+    }
+}
+
 /// Which way a copy's forward axis (+Z of the source) points, around the
 /// surface normal (its +Y).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -123,6 +179,7 @@ pub struct Settings {
     /// Random spin, 0..=1 (1: any angle).
     pub vary_spin: f32,
     pub seed: u32,
+    pub gradient: Option<ScaleGradient>,
 }
 
 impl Default for Settings {
@@ -138,7 +195,15 @@ impl Default for Settings {
             vary_size: 0.0,
             vary_spin: 0.0,
             seed: 1,
+            gradient: None,
         }
+    }
+}
+
+impl Settings {
+    /// Only spacing changes require resampling the scatter anchors.
+    pub fn scatter_gradient(&self) -> Option<ScaleGradient> {
+        self.gradient.filter(|g| g.is_valid() && g.spacing != [1.0; 3]).map(|g| ScaleGradient { size: [1.0; 3], ..g })
     }
 }
 
@@ -203,6 +268,23 @@ pub fn polygons(host: &Mesh) -> Vec<(Vec<u32>, Vec<u32>)> {
 /// Candidate anchors on `host` for `settings.place`. Mask placement
 /// filters the candidates in [`transforms`], using the live mask.
 pub fn anchors(host: &Mesh, settings: &Settings) -> Vec<Anchor> {
+    if let Some(spacing) = settings.place.scatter_spacing() {
+        let mask = match settings.place {
+            Place::ScatterMask { threshold, .. } => Some((host.mask.as_slice(), threshold)),
+            _ => None,
+        };
+        let group = match settings.place {
+            Place::ScatterGroup { group, .. } => Some((host.groups(), group)),
+            _ => None,
+        };
+        let gradient = settings.scatter_gradient();
+        return scatter_anchors(
+            &host.positions,
+            &host.triangles,
+            host.hidden(),
+            ScatterOpts { spacing, seed: settings.seed, orient: settings.orient, mask, group, gradient },
+        );
+    }
     let mut out = Vec::new();
     match settings.place {
         Place::Faces | Place::Group(_) | Place::Mask(_) => {
@@ -251,42 +333,7 @@ pub fn anchors(host: &Mesh, settings: &Settings) -> Vec<Anchor> {
                 out.push(Anchor { points: [v; 4], weights: [1.0, 0.0, 0.0, 0.0], edge, key: out.len() as u32 });
             }
         }
-        Place::Scatter(spacing) => {
-            return scatter_anchors(
-                &host.positions,
-                &host.triangles,
-                host.hidden(),
-                ScatterOpts { spacing, seed: settings.seed, orient: settings.orient, ..Default::default() },
-            );
-        }
-        Place::ScatterMask { spacing, threshold } => {
-            return scatter_anchors(
-                &host.positions,
-                &host.triangles,
-                host.hidden(),
-                ScatterOpts {
-                    spacing,
-                    seed: settings.seed,
-                    orient: settings.orient,
-                    mask: Some((&host.mask, threshold)),
-                    ..Default::default()
-                },
-            );
-        }
-        Place::ScatterGroup { spacing, group } => {
-            return scatter_anchors(
-                &host.positions,
-                &host.triangles,
-                host.hidden(),
-                ScatterOpts {
-                    spacing,
-                    seed: settings.seed,
-                    orient: settings.orient,
-                    group: Some((host.groups(), group)),
-                    ..Default::default()
-                },
-            );
-        }
+        Place::Scatter(_) | Place::ScatterMask { .. } | Place::ScatterGroup { .. } => unreachable!(),
     }
     out
 }
@@ -301,6 +348,7 @@ pub struct ScatterOpts<'a> {
     pub mask: Option<(&'a [f32], f32)>,
     /// Per-triangle groups + wanted id.
     pub group: Option<(&'a [u32], u32)>,
+    pub gradient: Option<ScaleGradient>,
 }
 
 pub(crate) const MAX_SCATTER_ROOTS: usize = 20_000;
@@ -324,7 +372,7 @@ pub(crate) fn scatter_surface<T>(
     opts: ScatterOpts<'_>,
     mut at_root: impl FnMut(u32, Anchor) -> T,
 ) -> Vec<T> {
-    let ScatterOpts { spacing, seed, orient, mask, group } = opts;
+    let ScatterOpts { spacing, seed, orient, mask, group, gradient } = opts;
     if !spacing.is_finite() || spacing <= 0.0 {
         return Vec::new();
     }
@@ -355,9 +403,11 @@ pub(crate) fn scatter_surface<T>(
     }
     let Some(&(_, first)) = faces.first() else { return Vec::new() };
     let origin = positions[triangles[first][0] as usize];
-    let attempts = (24.0 * area / (spacing as f64).powi(2)).ceil().clamp(64.0, MAX_ATTEMPTS as f64) as u32;
-    let min_distance = spacing * spacing;
-    let mut grid: HashMap<IVec3, Vec<Vec3>> = HashMap::new();
+    let gradient = gradient.filter(|g| g.is_valid()).map(|g| (g, crate::Aabb::from_points(positions.iter().copied())));
+    let smallest = gradient.map_or(spacing, |(g, _)| spacing * g.spacing.into_iter().fold(f32::INFINITY, f32::min));
+    let largest = gradient.map_or(spacing, |(g, _)| spacing * g.spacing.into_iter().fold(0.0, f32::max));
+    let attempts = (24.0 * area / (smallest as f64).powi(2)).ceil().clamp(64.0, MAX_ATTEMPTS as f64) as u32;
+    let mut grid: HashMap<IVec3, Vec<(Vec3, f32)>> = HashMap::new();
     let mut anchors = Vec::new();
     for k in 0..attempts {
         let face = faces.partition_point(|(end, _)| *end <= area * random(seed, k, 0) as f64);
@@ -368,7 +418,8 @@ pub(crate) fn scatter_surface<T>(
         let v = random(seed, k, 2);
         let weights = [1.0 - u, u * (1.0 - v), u * v, 0.0];
         let pos = a * weights[0] + b * weights[1] + c * weights[2];
-        let grid_pos = (pos - origin) / spacing;
+        let local_spacing = gradient.map_or(spacing, |(g, bounds)| spacing * g.sample(g.spacing, bounds, pos));
+        let grid_pos = (pos - origin) / largest;
         if !grid_pos.is_finite() || grid_pos.abs().max_element() >= 1.0e9 {
             continue;
         }
@@ -377,11 +428,11 @@ pub(crate) fn scatter_surface<T>(
             .flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| cell + IVec3::new(x, y, z))))
             .filter_map(|key| grid.get(&key))
             .flatten()
-            .any(|&other| pos.distance_squared(other) < min_distance);
+            .any(|&(other, other_spacing)| pos.distance_squared(other) < local_spacing.max(other_spacing).powi(2));
         if nearby {
             continue;
         }
-        grid.entry(cell).or_default().push(pos);
+        grid.entry(cell).or_default().push((pos, local_spacing));
         let edge = if orient == Orient::LongestEdge {
             [(0, 1), (1, 2), (2, 0)]
                 .into_iter()
@@ -431,6 +482,7 @@ pub fn transforms(host: &Mesh, source: &Mesh, anchors: &[Anchor], settings: &Set
     let (base, extent) = source_frame(source);
     let vc = host.vertex_count() as u32;
     let normals = &host.normals;
+    let gradient = settings.gradient.filter(|g| g.is_valid()).map(|g| (g, host.bounds()));
     use rayon::prelude::*;
     anchors
         .par_iter()
@@ -498,7 +550,8 @@ pub fn transforms(host: &Mesh, source: &Mesh, anchors: &[Anchor], settings: &Set
                 }
             };
             let vary = 1.0 + (random(settings.seed, a.key, 3) - 0.5) * settings.vary_size.clamp(0.0, 1.0);
-            let size = (settings.size * reach * vary).max(0.0);
+            let size_factor = gradient.map_or(1.0, |(g, bounds)| g.sample(g.size, bounds, pos));
+            let size = (settings.size * reach * vary * size_factor).max(0.0);
             let scale = size / extent;
             let lift = up * (settings.offset * size);
             Mat4::from_translation(pos + lift)
@@ -586,6 +639,52 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn scatter_gradient_changes_density_and_respects_both_samples_spacing() {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Z, Vec3::X + Vec3::Z];
+        let bounds = crate::Aabb::from_points(positions);
+        let gradient = ScaleGradient { axis: GradientAxis::X, spacing: [0.5, 1.0, 2.0], ..Default::default() };
+        let opts = ScatterOpts { spacing: 0.1, seed: 7, gradient: Some(gradient), ..Default::default() };
+        let scatter = || scatter_anchors(&positions, &[[0, 1, 2], [1, 3, 2]], &[false; 2], opts);
+        let samples = scatter();
+        assert_eq!(samples, scatter());
+        let points: Vec<Vec3> = samples
+            .iter()
+            .map(|a| a.points.iter().zip(a.weights).map(|(&p, w)| positions[p as usize] * w).sum())
+            .collect();
+        let dense = points.iter().filter(|p| p.x < 0.25).count();
+        let sparse = points.iter().filter(|p| p.x > 0.75).count();
+        assert!(dense > 2 * sparse && sparse > 0);
+        let spacing_at = |p| opts.spacing * gradient.sample(gradient.spacing, bounds, p);
+        for (i, &p) in points.iter().enumerate() {
+            for &q in &points[..i] {
+                assert!(p.distance(q) >= spacing_at(p).max(spacing_at(q)) - 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn scale_gradient_sizes_instances_without_changing_their_anchors() {
+        let host = Mesh::from_data(crate::MeshData {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+            triangles: vec![[0, 1, 2]],
+            ..Default::default()
+        });
+        let source = stud();
+        let uniform = Settings { place: Place::Points, size_mode: SizeMode::Absolute, ..Default::default() };
+        let gradient = ScaleGradient { axis: GradientAxis::X, size: [0.5, 1.0, 2.0], ..Default::default() };
+        let graded = Settings { gradient: Some(gradient), ..uniform };
+        let locations = anchors(&host, &uniform);
+        assert_eq!(locations, anchors(&host, &graded));
+        let original = transforms(&host, &source, &locations, &uniform);
+        let changed = transforms(&host, &source, &locations, &graded);
+        for ((anchor, before), after) in locations.iter().zip(original).zip(changed) {
+            let pos = host.positions[anchor.points[0] as usize];
+            let ratio = after.x_axis.length() / before.x_axis.length();
+            assert!((ratio - if pos.x > 0.5 { 2.0 } else { 0.5 }).abs() < 1e-6);
+        }
     }
 
     #[test]

@@ -28,7 +28,7 @@ or more than it asked for.
 | Field | Required | |
 |---|---|---|
 | `name` | yes | Shown in the Plugins menu, panel title and undo history |
-| `api` | yes | The host API version it was written for: 1 to 5 |
+| `api` | yes | The host API version it was written for: 1 to 7 in Beta |
 | `version` | no | Your plugin's own version (for you and people sharing it) |
 | `description` | no | One or two sentences, shown in menus and the panel |
 | `workspace` | no | Tab label in OxyBrush Beta’s Workspaces layout (1–24 characters). It uses the plugin’s existing panel and commands. |
@@ -72,6 +72,7 @@ parameters. Floating panels show the full list.
 | `read_scene` | the scene as JSON: pieces, versions, camera; the active piece's living strokes (`strokes_state`, 4) | 1 |
 | `edit_strokes` | Strokes window actions on living strokes: strength, groups, delete, bake (`stroke_command`) | 4 |
 | `overlay` | drawing lines over the viewport from `overlay()` | 1 |
+| `viewport_image` | reading the single viewport's view state and displaying a temporary image in it | 6 |
 
 Settings > Plugins shows them in words ("reads meshes", "changes
 topology", …) so people know what they're installing.

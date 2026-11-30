@@ -36,6 +36,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let middle = bent.add_child(0, Vec3::Y * 2.0, 0.3);
     bent.add_child(middle, Vec3::new(1.2, 4.0, 0.0), 0.15);
 
+    let mut side_branch = Armature::new(Vec3::NEG_X * 3.0, 0.44, None);
+    let junction = side_branch.add_child(0, Vec3::ZERO, 0.44);
+    side_branch.add_child(junction, Vec3::X * 3.0, 0.39);
+    side_branch.add_child(junction, Vec3::new(1.4, 2.6, 0.0), 0.32);
+
     let mut two_forks = Armature::new(Vec3::ZERO, 0.4, Some(0.0));
     two_forks.add_child(0, Vec3::new(2.0, -0.8, 0.0), 0.18);
     let bend = two_forks.add_child(0, Vec3::new(0.0, 1.5, 0.35), 0.36);
@@ -55,16 +60,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         hand.add_child(digit, Vec3::new(x * 1.25, y + 0.48, z + 0.13), radius * 0.74);
     }
 
-    for (name, armature) in
-        [("bent", bent), ("acute", fork(0.8, 3.0)), ("wide", fork(2.5, 1.0)), ("two-forks", two_forks), ("hand", hand)]
-    {
+    for (name, armature) in [
+        ("bent", bent),
+        ("acute", fork(0.8, 3.0)),
+        ("wide", fork(2.5, 1.0)),
+        ("side-branch", side_branch),
+        ("two-forks", two_forks),
+        ("hand", hand),
+    ] {
         let cage = quad_skin_armature(&armature, Default::default())?;
         let smooth = subdivide_levels(&cage, 2);
+        let mut valences = vec![0; smooth.positions.len()];
+        for face in &smooth.faces {
+            for &vertex in &face.corners {
+                valences[vertex as usize] += 1;
+            }
+        }
+        let peak = valences.iter().max().copied().unwrap_or_default();
+        let poles = valences.iter().filter(|&&valence| valence > 4).count();
         println!(
-            "{name}: {} quads, {} triangles, {} faces after two levels",
+            "{name}: {} cage quads, {} cage triangles, {} level-two quads, {poles} poles above four faces, peak {peak}",
             cage.quad_count(),
             cage.triangle_count(),
-            smooth.faces.len()
+            smooth.faces.len(),
         );
         write_obj(&out.join(format!("{name}-cage.obj")), &cage)?;
         write_obj(&out.join(format!("{name}-smooth.obj")), &smooth)?;
