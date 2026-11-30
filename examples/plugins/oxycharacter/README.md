@@ -2,29 +2,34 @@
 
 Shape, pose, and dress a character in OxyBrush Beta.
 
-1. Download [OxyCharacter.oxyaddon](OxyCharacter.oxyaddon?raw=true) and install
-   it from **Plugins > Install add-on…**. Installing again replaces the
-   previous copy. Check the version in **Settings > Plugins** and open the
-   **Character** workspace.
+1. Download [OxyCharacter 0.4.0](OxyCharacter.oxyaddon?raw=true) for a Beta build with persistent body rigs.
+   Install it from **Plugins > Install add-on…**. Installing again replaces
+   the previous copy. Check **Settings > Plugins**, then open **Character**.
 2. Click **Start character**. The viewport frames a draft using the current
-   controls. On first use it starts with the default adult body.
-3. In **Body**, adjust the height and body and face sliders. In **Pose**,
-   pick a pose or rotate one bone. In **Wardrobe**, choose clothing and hair
-   or adjust their tightness. Watch the same draft update as you edit.
+   controls, starting with the default adult body on first use.
+3. In **Body**, adjust the height and morph sliders. In **Pose**, choose a
+   preset or rotate a bone. In **Wardrobe**, choose clothing and hair or
+   adjust their tightness. The same draft updates as you edit.
 4. Click **Apply** to add the body and outfit as sculptable pieces in one
-   Undo step. The pose and bone rotations reset for the next draft. **Cancel** dismisses the draft. Press **F** to frame the draft
+   Undo step. **Cancel** discards the draft. Press **F** to frame the draft
    or the applied character.
+5. After sculpting or reopening a project, select the body in **Pieces**.
+   In **Character → Applied body rig**, select a bone, adjust its local
+   offsets, and click **Apply pose**. Undo restores both the previous pose
+   and the exact sculpted positions. **Reset offsets** returns the controls
+   to the pose chosen at creation.
 
-**Reset page** restores just the controls on the open page. The live draft
-requires a Beta build with additive previews. Older Beta builds expose
-**Create character** for direct creation.
+The rig follows sculpting on the original body topology. Bake editable
+strokes from the Layers panel before applying a new pose. Retopology,
+remeshing, and subdivision can change vertex correspondence. The applied
+rig poses the body. Wardrobe fit, morph sliders, and preset selection are
+available in the creation draft. Post-Apply garment posing and rigged glTF
+export remain future work. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
 
-Morphs use an adult starter catalog. Apply bakes the pose and fit into regular
-OxyBrush meshes. To get the smoother T-pose and Wave in 0.3.2, install the updated
-add-on and start a new draft. Hair comes in as sculptable cards, and close-fitting
-clothing can intersect the body in some poses. Reopening a character for live rig and
-morph editing, the full morph catalog, imported garments, and rigged glTF
-export are still pending. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
+For Beta.4 and earlier workspace builds, use the
+[OxyCharacter 0.3.2 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon).
+Characters applied with that package retain their sculptable meshes. Start a
+new character with 0.4.0 to save its skeleton in the project.
 
 ## Build the package
 

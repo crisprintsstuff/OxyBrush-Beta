@@ -44,17 +44,28 @@ A command declaring `"preview": "new_pieces"` can provide that workflow.
 The host draws only the pieces returned by `add_piece`, including in an empty
 project. Drafts belong to the project and history revision where they started.
 The host keeps the manifest's regular command label for direct creation in
-older beta builds. The generated pose and fit are baked into the applied
-mesh positions. Input values remain add-on settings.
+hosts that offer classic panels. The applied body keeps its rig alongside
+the posed mesh. Draft inputs remain add-on settings.
 
-### Persistent character editing
+### Persistent body posing
 
-For live character editing, store a versioned character recipe alongside the
-project. It needs the topology fingerprint, stable body and wardrobe piece IDs,
-the pinned asset revision, the full morph values, bone rotations, and garment
-fit settings. Apply one recipe edit to its owned pieces as a scene transaction.
-Use original vertex order to maintain morph correspondence and stop applying a
-recipe to a body whose topology has changed. Save and undo those edits with the
-project, and carry the rig and skin weights through a separate rigged export
-path. Imported clothing, garment visibility masking, expression controls, and
-skinned export build on that persistent model.
+OxyCharacter 0.4.0 attaches the fitted bind skeleton, creation pose, and full
+skin weights to the new body with plugin API 6. The mesh builder maps those
+weights to its vertex order. The optional `RIGG` project section stores the
+rig, current local offsets, and the source mesh signature. Loading remaps the
+weights again to match the mesh. Older readers can skip this section and open
+the sculpt as a regular mesh.
+
+Select the body and open **Applied body rig** in the Character workspace.
+Adjust the local rotation offsets for one or more bones and click **Apply
+pose**. Each vertex moves from its previous blended skin frame into the new
+one, carrying sculpt edits with it. The operation runs in the background.
+Undo and Redo restore the exact surface and corresponding pose. Whole-piece
+gizmo transforms also move the skeleton. Changed topology or additional
+subdivision levels suspend posing. Bake editable strokes before re-posing so
+the current sculpt is carried as geometry.
+
+A future character recipe can retain morph inputs, pinned asset revision,
+body and wardrobe identities, and fit settings. That would let morphing and
+garment adjustments update their pieces together after Apply. Imported
+clothing, facial expressions, and skinned export build on that recipe.

@@ -2741,6 +2741,7 @@ dependencies = [
  "crc32fast",
  "glam",
  "miniz_oxide 0.9.1",
+ "oxy-mesh",
  "serde_json",
  "wasmi",
 ]

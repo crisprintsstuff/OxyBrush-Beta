@@ -141,8 +141,13 @@ fn soften_shoulders(rig: &character_rig::Rig, neighbors: &[Vec<usize>], weights:
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn weights() -> &'static [u8] {
+    include_bytes!(concat!(env!("OXY_CHARACTER_ASSET_DIR"), "/body-skin.bin"))
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn skin(body: &[glam::Vec3], transforms: &[glam::Mat4]) -> Vec<glam::Vec3> {
-    let mut data = &include_bytes!(concat!(env!("OXY_CHARACTER_ASSET_DIR"), "/body-skin.bin"))[..];
+    let mut data = weights();
     body.iter()
         .map(|&point| {
             let (&count, rest) = data.split_first().expect("prepared skin weight count");

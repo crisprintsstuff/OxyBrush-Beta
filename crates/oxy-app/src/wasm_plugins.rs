@@ -6,8 +6,9 @@ use crate::settings::UiLayout;
 use crate::workspace::Panel;
 use egui::{Color32, RichText, Stroke, Ui};
 use glam::Vec3;
+use oxy_doc::Piece;
 use oxy_mesh::{Aabb, Mesh, MeshData};
-use oxy_plugin::{Line, Manifest, NewMesh, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot};
+use oxy_plugin::{Line, Manifest, NewMesh, NewPiece, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,7 +33,13 @@ pub struct WasmPlugin {
 }
 
 type PluginValues = (Vec<f32>, Vec<Vec3>);
-type DraftPieces = Vec<(String, Mesh)>;
+type DraftPieces = Vec<Piece>;
+
+fn plugin_piece(piece: NewPiece) -> Piece {
+    let mesh = Mesh::new(piece.positions, piece.triangles);
+    let rig = piece.rig.and_then(|rig| rig.bind(&mesh));
+    Piece { rig, ..Piece::new(piece.name, mesh) }
+}
 
 struct DraftControls {
     manifest: Manifest,
@@ -438,7 +445,7 @@ impl Editor {
         })
     }
 
-    pub(crate) fn plugin_draft(&self) -> &[(String, Mesh)] {
+    pub(crate) fn plugin_draft(&self) -> &[Piece] {
         let doc_id = self.documents[self.active_document].id;
         self.wasm_plugins
             .iter()
@@ -452,7 +459,7 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    pub(crate) fn plugin_draft_mut(&mut self) -> &mut [(String, Mesh)] {
+    pub(crate) fn plugin_draft_mut(&mut self) -> &mut [Piece] {
         let doc_id = self.documents[self.active_document].id;
         self.wasm_plugins
             .iter_mut()
@@ -566,7 +573,7 @@ impl Editor {
                         .ok()
                         .into_iter()
                         .flat_map(|out| std::mem::take(&mut out.new_pieces))
-                        .map(|p| (p.name, Mesh::new(p.positions, p.triangles)))
+                        .map(plugin_piece)
                         .collect()
                 });
                 PreviewRun { params, draft }
@@ -654,7 +661,7 @@ impl Editor {
                 return;
             }
             let first = pv.result.is_none();
-            let bounds = meshes.iter().fold(Aabb::EMPTY, |bounds, (_, mesh)| bounds.union(&mesh.bounds()));
+            let bounds = meshes.iter().fold(Aabb::EMPTY, |bounds, piece| bounds.union(&piece.mesh.bounds()));
             pv.result = Some(PreviewResult::Draft(meshes, bounds));
             if first && !bounds.is_empty() {
                 self.orbit_pivot = None;
@@ -765,12 +772,7 @@ impl Editor {
             }
             applied += 1;
         }
-        applied += self.add_plugin_pieces(
-            label,
-            std::mem::take(&mut result.new_pieces)
-                .into_iter()
-                .map(|piece| (piece.name, Mesh::new(piece.positions, piece.triangles))),
-        );
+        applied += self.add_plugin_pieces(label, std::mem::take(&mut result.new_pieces).into_iter().map(plugin_piece));
         // Strokes window actions, in order, each its own undo step labelled
         // with the plugin.
         let mut stroke_errors = Vec::new();
@@ -808,12 +810,12 @@ impl Editor {
         }
     }
 
-    fn add_plugin_pieces(&mut self, label: &str, pieces: impl IntoIterator<Item = (String, Mesh)>) -> usize {
+    fn add_plugin_pieces(&mut self, label: &str, pieces: impl IntoIterator<Item = Piece>) -> usize {
         let mut steps = Vec::new();
-        for (name, mesh) in pieces {
-            let name = self.scene.unique_name(&name);
+        for mut piece in pieces {
+            piece.name = self.scene.unique_name(&piece.name);
             let index = self.scene.pieces.len();
-            self.scene.pieces.push(oxy_doc::Piece::new(name, mesh));
+            self.scene.pieces.push(piece);
             steps.push(oxy_history::Step::Inserted { index });
         }
         let count = steps.len();
@@ -1179,6 +1181,9 @@ fn capability_text(p: &Plugin) -> String {
     if c.add_pieces {
         v.push("adds pieces");
     }
+    if c.add_rigs {
+        v.push("adds rigs to new pieces");
+    }
     if c.edit_topology {
         v.push("changes topology");
     }
@@ -1270,6 +1275,9 @@ pub fn workspace_panel(ui: &mut Ui, ed: &mut Editor) {
     let Some(i) = ed.workspace_plugin_slot() else { return };
     let busy = ed.documents.iter().any(|d| d.job.is_some());
     let active_doc = ed.documents[ed.active_document].id;
+    if ed.wasm_plugins[i].preview.is_none() && ed.wasm_plugins[i].key == "oxycharacter" {
+        crate::character_pose::controls(ui, ed, busy);
+    }
     let mut action = None;
     if panel_contents(ui, &mut ed.wasm_plugins[i], i, busy, active_doc, true, &mut action) {
         ed.remember_plugin_params(i);

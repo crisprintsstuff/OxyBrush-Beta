@@ -1138,7 +1138,8 @@ impl App {
         }
 
         if draft_count > 0 {
-            for (id, (_, mesh)) in draft_ids.zip(ed.plugin_draft_mut()) {
+            for (id, draft) in draft_ids.zip(ed.plugin_draft_mut()) {
+                let mesh = &mut draft.mesh;
                 let wire = all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
                 g.viewport.sync(&g.device, &g.queue, id, mesh, hard_edge_angle, wire);
                 items.push(oxy_render::DrawItem {

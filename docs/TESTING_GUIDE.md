@@ -60,6 +60,10 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 3. **Presentation.** Add a camera from the viewport, lock its frame, and pick focus on the sculpt. Adjust exposure and depth of field, render a preview, and export PNG. Save and reopen the project to check the named camera, framing, and focus.
 4. **Updates.** In **Preferences > Updates**, verify that Beta is selected on a fresh install. Use **Check now** on each channel and confirm the status identifies the selected feed. Automatic checks start off.
 
+## Persistent Character rig smoke test
+
+Install OxyCharacter 0.4.0, start a body in **Character**, and click **Apply**. Sculpt a mark on a shoulder, save and reopen, select the body, and use **Applied body rig** to rotate an upper arm. Check that the mark follows, Undo restores the original pose, and Redo restores the new pose. Save and reopen again to check the offsets. Try Remesh and confirm the original-topology requirement appears in the rig controls.
+
 ## Presentation render smoke test
 
 1. Set a portrait output in **Presentation**. Enable **Move camera** and orbit or pan, then Undo. Return to the sculpt view and check that its framing stayed in place.

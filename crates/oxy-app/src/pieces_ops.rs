@@ -25,6 +25,7 @@ pub struct CopiedPiece {
     pub material: Option<String>,
     pub render_material: oxy_mesh::render_material::RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
+    pub rig: Option<oxy_mesh::rig::Rig>,
     /// Index in the same clipboard batch when its parent was copied alongside it.
     pub parent_in_batch: Option<usize>,
     pub strokes: Vec<crate::living::LivingStroke>,
@@ -312,8 +313,13 @@ impl Editor {
                 previous: part.before,
                 previous_multires: piece.multires.clone(),
             });
+            if part.weights.iter().all(|&weight| weight == 1.0)
+                && let Some(previous) = crate::character_pose::move_rig(piece, g.pivot, &g.current)
+            {
+                steps.push(Step::Rig { piece: part.id, previous });
+            }
         }
-        let n = steps.len();
+        let n = steps.iter().filter(|step| matches!(step, Step::Topology { .. })).count();
         let layer_pieces: Vec<_> = if self.living.enabled {
             steps
                 .iter()
@@ -701,6 +707,7 @@ impl Editor {
                     material: piece.material.clone(),
                     render_material: piece.render_material,
                     render_textures: piece.render_textures.clone(),
+                    rig: piece.rig.as_ref().filter(|rig| rig.fits(&piece.mesh)).cloned(),
                     parent_in_batch,
                     strokes,
                     groups,
@@ -749,6 +756,7 @@ impl Editor {
                 material: item.material.clone(),
                 render_material: item.render_material,
                 render_textures: item.render_textures.clone(),
+                rig: item.rig.clone(),
                 ..Piece::new(name, mesh)
             };
             new_ids.push(piece.id);

@@ -163,3 +163,22 @@ One file to share and install a plugin, of either kind:
   exactly, and draws its overlay.
 - In the app (Linux, Xvfb): the Squash panel and the Plugins settings tab,
   with a run's status message.
+
+## API 6 — Skeletons on new pieces
+
+Declare `"api": 6` and both `add_pieces` and `add_rigs`. After a successful
+`add_piece`, call `add_piece_rig(new_piece, ptr, len)` with that call's
+returned index and a payload in guest memory. The host validates the payload
+before attaching it to the pending piece and commits it with the new piece.
+It returns 0 on success. The operation is available from command runs,
+including additive previews. Earlier manifests still load.
+
+The little-endian payload starts with version byte 1, the column-major
+bind-to-scene 4 × 4 float matrix, then a u16 bone count. Each bone stores a
+u8 name length, a UTF-8 name, its u16 parent index (65535 for a root), a
+column-major 4 × 4 bind matrix, a normalized local quaternion in x, y, z, w
+order, and three float local offset angles in degrees. Parents precede their children.
+For each source vertex, store a u8 influence count followed by that many
+u16 bone and f32 weight pairs. The weights sum to one. Zero influences keep
+a vertex fixed in the rig frame. The payload is limited to 8 MiB,
+100,000 vertices, and 256 bones.
