@@ -30,6 +30,8 @@ impl Default for RenderMaterial {
 }
 
 pub const MAX_RENDER_TEXTURE_SIDE: u32 = 2048;
+/// Bounds the corner preview buffer and the triangle work of a paint dab.
+pub const MAX_TEXTURE_PAINT_TRIANGLES: usize = 500_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderTexture {

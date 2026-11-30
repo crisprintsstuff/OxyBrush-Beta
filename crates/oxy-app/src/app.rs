@@ -997,7 +997,12 @@ impl App {
         // wireframe, so the surface in front hides the edges behind it.
         let poly_wire = ed.poly_wire_piece();
         let all_wires = ed.view.wireframe && ed.view.wireframe_opacity > 0.001;
-        for p in ed.scene.pieces.iter_mut() {
+        let paint_piece = (ed.texture_paint_active() && compare.is_none()).then_some(active);
+        if paint_piece.is_none() || !ed.scene.get(active).is_some_and(shown) {
+            g.viewport.clear_base_color_preview();
+        }
+        let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active);
+        for p in &mut ed.documents[ed.active_document].scene.pieces {
             if !shown(p) && !sources.contains(&p.id) {
                 continue;
             }
@@ -1005,6 +1010,11 @@ impl App {
                 && (all_wires || Some(p.id) == poly_wire)
                 && p.mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
             g.viewport.sync(&g.device, &g.queue, p.id, &mut p.mesh, hard_edge_angle, piece_wire);
+            if paint_piece == Some(p.id) {
+                let preview = texture_stroke
+                    .or_else(|| p.render_textures.base_color.as_ref().map(oxy_render::BaseColorPreview::Stored));
+                g.viewport.sync_base_color(&g.device, &g.queue, p.id, &p.mesh, preview);
+            }
             if let Some([a, _]) = compare {
                 compare_items[if p.id == a { 0 } else { 2 }] = Some(oxy_render::DrawItem {
                     id: p.id,
@@ -1031,7 +1041,7 @@ impl App {
                     instances: None,
                     wireframe: Some(p.id) == poly_wire,
                     color_map: false,
-                    glass: glass.get(&p.id).copied(),
+                    glass: glass.get(&p.id).copied().filter(|_| paint_piece != Some(p.id)),
                 });
             }
         }
@@ -1795,6 +1805,32 @@ impl App {
                     format,
                     source,
                     path,
+                });
+            }
+            UiAction::ExportBaseColor => {
+                if self.dialog_active {
+                    return;
+                }
+                if matches!(ed.drag, crate::editor::Drag::TexturePaint(_)) {
+                    ed.pointer_up();
+                }
+                let Some(texture) = ed.scene.try_active().and_then(|p| p.render_textures.base_color.clone()) else {
+                    return;
+                };
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export base color texture")
+                    .add_filter("PNG", &["png"])
+                    .set_file_name("base-color.png");
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.save_file(), move |path| DialogReply::SavedShot {
+                    label: "base color texture",
+                    result: path.map(|path| {
+                        let path = crate::snapshot::Format::Png.export_path(path)?;
+                        crate::texture_paint::export_png(&texture, &path)?;
+                        Ok(path)
+                    }),
                 });
             }
             UiAction::LoadRenderTexture(request) => {

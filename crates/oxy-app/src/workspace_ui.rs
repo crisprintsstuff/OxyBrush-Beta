@@ -599,8 +599,15 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         return;
     }
     match ed.workspace.selected {
-        Workspace::Sculpt | Workspace::Paint => {
+        Workspace::Sculpt => {
             brush_controls(ui, ed);
+            return;
+        }
+        Workspace::Paint => {
+            crate::texture_paint::controls(ui, ed);
+            if !ed.texture_paint {
+                brush_controls(ui, ed);
+            }
             return;
         }
         Workspace::Retopology => {
@@ -703,6 +710,10 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
             } else if tips::button_on(ui, !busy, "Draw quads", Cmd::Retopology).clicked() {
                 ed.start_retopo();
             }
+        }
+        Panel::Brush if ed.texture_paint_active() => {
+            ui.label("Base color texture");
+            ui.small("Paint on the active piece’s UVs. Mask areas to protect them.");
         }
         Panel::Brush => brush_section(ui, ed),
         Panel::Stroke => stroke_section(ui, ed),

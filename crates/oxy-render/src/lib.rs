@@ -57,6 +57,42 @@ struct GpuVertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct UvVertex {
+    vertex: GpuVertex,
+    uv: [f32; 2],
+}
+
+struct UvPreview {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    mesh: Option<(u64, UvMesh)>,
+}
+
+struct UvMesh {
+    vertices: wgpu::Buffer,
+    geometry: (u64, u64, u64, u32),
+    image: wgpu::Texture,
+    group: wgpu::BindGroup,
+    size: [u32; 2],
+    source: Option<BaseColorSource>,
+}
+
+/// The committed image is shared with the document. A changing stroke is
+/// identified by its editor revision and borrows its working pixels.
+#[derive(Clone, Copy)]
+pub enum BaseColorPreview<'a> {
+    Stored(&'a oxy_mesh::render_material::RenderTexture),
+    Stroke { size: [u32; 2], rgb: &'a [u8], revision: u64 },
+}
+
+enum BaseColorSource {
+    Stored(std::sync::Arc<[u8]>),
+    Stroke(u64),
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     view: [[f32; 4]; 4],
@@ -527,6 +563,7 @@ pub struct ViewportRenderer {
     piece_layout: wgpu::BindGroupLayout,
     matcap: wgpu::Texture,
     meshes: HashMap<u64, GpuMesh>,
+    uv_preview: UvPreview,
     /// Instance sets by key (surface instances, RFC 0022).
     instance_sets: HashMap<u64, InstanceSet>,
     depth: Option<(wgpu::TextureView, u32, u32)>,
@@ -832,6 +869,23 @@ impl ViewportRenderer {
             blend: None,
             write_mask: wgpu::ColorWrites::RED,
         })];
+        let uv_attributes = [
+            attributes[0],
+            attributes[1],
+            attributes[2],
+            attributes[3],
+            attributes[4],
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: std::mem::offset_of!(UvVertex, uv) as u64,
+                shader_location: 9,
+            },
+        ];
+        let uv_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<UvVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &uv_attributes,
+        })];
         let make_pipeline = |entry: &'static str, fragment, instanced: bool, layout: &wgpu::PipelineLayout| {
             let (targets, cull_mode) = match fragment {
                 "fs_glass" => (&mesh_targets[..1], None),
@@ -846,7 +900,13 @@ impl ViewportRenderer {
                     module: &shader,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    buffers: if instanced { &buffers_pipeline[..] } else { &buffers_pipeline[..1] },
+                    buffers: if entry == "vs_uv" {
+                        &uv_buffers
+                    } else if instanced {
+                        &buffers_pipeline[..]
+                    } else {
+                        &buffers_pipeline[..1]
+                    },
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -873,6 +933,43 @@ impl ViewportRenderer {
         };
         let pipeline = make_pipeline("vs_main", "fs_main", false, &pipeline_layout);
         let pipeline_instanced = make_pipeline("vs_main_instanced", "fs_main", true, &pipeline_layout);
+        let uv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("oxy base color preview"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let uv_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("oxy base color preview pipeline layout"),
+            bind_group_layouts: &[Some(&layout), Some(&piece_layout), Some(&uv_layout)],
+            immediate_size: 0,
+        });
+        let uv_preview = UvPreview {
+            pipeline: make_pipeline("vs_uv", "fs_uv", false, &uv_pipeline_layout),
+            layout: uv_layout,
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("oxy base color sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            mesh: None,
+        };
 
         // Floor grid: a quad drawn after the pieces, blended over the color
         // target and depth-tested (not written), so the model hides it. It
@@ -1195,6 +1292,7 @@ impl ViewportRenderer {
             piece_layout,
             matcap,
             meshes: HashMap::new(),
+            uv_preview,
             instance_sets: HashMap::new(),
             depth: None,
             exact_face_colors,
@@ -1252,6 +1350,9 @@ impl ViewportRenderer {
     /// Drop GPU meshes for pieces that no longer exist.
     pub fn retain(&mut self, alive: impl Fn(u64) -> bool) {
         self.meshes.retain(|id, _| alive(*id));
+        if self.uv_preview.mesh.as_ref().is_some_and(|(id, _)| !alive(*id)) {
+            self.uv_preview.mesh = None;
+        }
     }
 
     /// Upload the transforms of instance set `key` (surface instances): a
@@ -1354,21 +1455,8 @@ impl ViewportRenderer {
             let vertex_lut: &[u32] =
                 if self.exact_face_colors && mesh.triangle_count() <= max_faces { &[] } else { &lut };
             let m: &Mesh = mesh;
-            let mut verts: Vec<GpuVertex> =
-                (0..mesh.vertex_count()).into_par_iter().map(|i| vertex(m, i, vertex_lut)).collect();
-            // Hard edges: each fan's own normal, the copies after the vertices.
             let hard = hard_edges::HardEdges::find(m, split_angle_deg);
-            for i in 0..hard.fans.len() {
-                let f = &hard.fans[i];
-                let mut v = verts[f.vertex as usize];
-                v.normal = hard.normal(m, i).to_array();
-                if f.gpu == f.vertex {
-                    verts[f.vertex as usize] = v;
-                } else {
-                    debug_assert_eq!(f.gpu as usize, verts.len());
-                    verts.push(v);
-                }
-            }
+            let verts = gpu_vertices(m, vertex_lut, &hard);
             let max_buf_size = device.limits().max_buffer_size;
             let verts_bytes = (verts.len() * std::mem::size_of::<GpuVertex>()) as u64;
             if verts_bytes > max_buf_size {
@@ -1597,6 +1685,82 @@ impl ViewportRenderer {
         dirty.len()
     }
 
+    pub fn clear_base_color_preview(&mut self) {
+        self.uv_preview.mesh = None;
+    }
+
+    /// Called after the ordinary mesh sync. The optional Paint preview
+    /// keeps its own corner vertices, leaving sculpt mesh buffers untouched.
+    pub fn sync_base_color(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &Mesh,
+        preview: Option<BaseColorPreview<'_>>,
+    ) {
+        let Some((preview, gpu)) = preview.zip(self.meshes.get(&id)).filter(|_| {
+            mesh.has_uvs() && mesh.triangle_count() <= oxy_mesh::render_material::MAX_TEXTURE_PAINT_TRIANGLES
+        }) else {
+            self.uv_preview.mesh = None;
+            return;
+        };
+        if gpu.total_index_count == 0
+            || gpu.topology_version != mesh.topology_version()
+            || gpu.face_version != mesh.face_version()
+        {
+            self.uv_preview.mesh = None;
+            return;
+        }
+        let (size, rgb, source) = match preview {
+            BaseColorPreview::Stored(texture) => {
+                (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()))
+            }
+            BaseColorPreview::Stroke { size, rgb, revision } => (size, rgb, BaseColorSource::Stroke(revision)),
+        };
+        if oxy_mesh::render_material::RenderTexture::byte_count(size) != Some(rgb.len()) {
+            self.uv_preview.mesh = None;
+            return;
+        }
+        let geometry = (mesh.topology_version(), mesh.face_version(), mesh.edit_version(), gpu.split_angle.to_bits());
+        let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+        let uv = &mut self.uv_preview;
+        if uv.mesh.as_ref().is_none_or(|(piece, _)| *piece != id) {
+            let image = uv_image(device, extent);
+            let group = uv_image_group(device, &uv.layout, &uv.sampler, &image);
+            uv.mesh = Some((
+                id,
+                UvMesh { vertices: uv_vertices(device, mesh, gpu), geometry, image, group, size, source: None },
+            ));
+        }
+        let (_, current) = uv.mesh.as_mut().expect("preview created above");
+        if current.geometry != geometry {
+            current.vertices = uv_vertices(device, mesh, gpu);
+            current.geometry = geometry;
+        }
+        if current.size != size {
+            current.image = uv_image(device, extent);
+            current.group = uv_image_group(device, &uv.layout, &uv.sampler, &current.image);
+            current.size = size;
+            current.source = None;
+        }
+        let unchanged = match (&current.source, &source) {
+            (Some(BaseColorSource::Stored(a)), BaseColorSource::Stored(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Some(BaseColorSource::Stroke(a)), BaseColorSource::Stroke(b)) => a == b,
+            _ => false,
+        };
+        if !unchanged {
+            let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
+            queue.write_texture(
+                current.image.as_image_copy(),
+                &rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: None },
+                extent,
+            );
+            current.source = Some(source);
+        }
+    }
+
     /// Shadow maps of `size` (or the 1x1 stand-in when no light casts
     /// shadows), rebuilding the viewport bind group when they change.
     fn ensure_shadow_maps(&mut self, device: &wgpu::Device, size: u32) {
@@ -1746,11 +1910,32 @@ impl ViewportRenderer {
         pass: &mut wgpu::RenderPass<'p>,
         items: impl Iterator<Item = &'p DrawItem>,
         pipelines: [&'p wgpu::RenderPipeline; 2],
+        show_uv: bool,
     ) {
         let mut instanced = None;
         for item in items {
             let Some(gpu) = self.meshes.get(&item.id) else { continue };
             if gpu.total_index_count == 0 {
+                continue;
+            }
+            if show_uv
+                && item.instances.is_none()
+                && !item.preview
+                && !item.color_map
+                && let Some((_, uv)) = self.uv_preview.mesh.as_ref().filter(|(id, _)| *id == item.id)
+            {
+                pass.set_pipeline(&self.uv_preview.pipeline);
+                pass.set_bind_group(2, &uv.group, &[]);
+                pass.set_vertex_buffer(0, uv.vertices.slice(..));
+                let mut first = 0;
+                for part in &gpu.partitions {
+                    if part.index_count > 0 {
+                        pass.set_bind_group(1, &part.bind_group, &[]);
+                        pass.draw(first..first + part.index_count, 0..1);
+                        first += part.index_count;
+                    }
+                }
+                instanced = None;
                 continue;
             }
             let Some(count) = self.bind_instances(pass, item, &mut instanced, pipelines) else {
@@ -2052,7 +2237,7 @@ impl ViewportRenderer {
             }
             self.references.draw(&mut pass, false);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            self.draw_meshes(&mut pass, opaque(), mesh_pipelines);
+            self.draw_meshes(&mut pass, opaque(), mesh_pipelines, true);
             if !behind && settings.floor.is_some() {
                 // After the pieces, so the model hides the grid behind it.
                 pass.set_pipeline(&self.floor_pipeline);
@@ -2122,6 +2307,7 @@ impl ViewportRenderer {
                         &mut pass,
                         batch.iter().filter(|item| back.is_some() || simple_glass(item)),
                         glass_pipelines,
+                        false,
                     );
                 };
             if items.iter().any(simple_glass) {
@@ -2149,7 +2335,7 @@ impl ViewportRenderer {
                         });
                         pass.set_viewport(x, y, vw, vh, 0.0, 1.0);
                         pass.set_bind_group(0, &self.bind_group, &[]);
-                        self.draw_meshes(&mut pass, std::iter::once(item), [pipeline; 2]);
+                        self.draw_meshes(&mut pass, std::iter::once(item), [pipeline; 2], false);
                     }
                     draw_fronts(encoder, std::slice::from_ref(item), Some(back));
                 }
@@ -2176,7 +2362,7 @@ impl ViewportRenderer {
                 });
                 pass.set_viewport(x, y, vw, vh, 0.0, 1.0);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                self.draw_meshes(&mut pass, items.iter().filter(|item| ghosted(item)), mesh_pipelines);
+                self.draw_meshes(&mut pass, items.iter().filter(|item| ghosted(item)), mesh_pipelines, true);
                 self.draw_wires(&mut pass, items.iter().filter(|item| ghosted(item)), all_wires);
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2305,6 +2491,75 @@ fn wire_lines(mesh: &Mesh) -> Vec<[u32; 2]> {
         }
     }
     lines
+}
+
+fn uv_image(device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("oxy base color preview"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn uv_image_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    image: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let view = image.create_view(&Default::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("oxy base color image"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+fn uv_vertices(device: &wgpu::Device, mesh: &Mesh, gpu: &GpuMesh) -> wgpu::Buffer {
+    let vertices = gpu_vertices(mesh, &gpu.group_lut, &gpu.hard);
+    let corner_vertices: Vec<_> = mesh
+        .triangles
+        .par_iter()
+        .zip(mesh.uvs())
+        .zip(mesh.hidden())
+        .enumerate()
+        .filter(|(_, (_, hidden))| !**hidden)
+        .flat_map_iter(|(face, ((&triangle, &uv), _))| {
+            gpu.hard
+                .remap(face as u32, triangle)
+                .into_iter()
+                .zip(uv)
+                .map(|(index, uv)| UvVertex { vertex: vertices[index as usize], uv: uv.to_array() })
+        })
+        .collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("oxy UV preview corners"),
+        contents: bytemuck::cast_slice(&corner_vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    })
+}
+
+fn gpu_vertices(mesh: &Mesh, lut: &[u32], hard: &hard_edges::HardEdges) -> Vec<GpuVertex> {
+    let mut vertices: Vec<_> = (0..mesh.vertex_count()).into_par_iter().map(|i| vertex(mesh, i, lut)).collect();
+    for (i, fan) in hard.fans.iter().enumerate() {
+        let mut vertex = vertices[fan.vertex as usize];
+        vertex.normal = hard.normal(mesh, i).to_array();
+        if fan.gpu == fan.vertex {
+            vertices[fan.vertex as usize] = vertex;
+        } else {
+            debug_assert_eq!(fan.gpu as usize, vertices.len());
+            vertices.push(vertex);
+        }
+    }
+    vertices
 }
 
 fn vertex(mesh: &Mesh, i: usize, lut: &[u32]) -> GpuVertex {

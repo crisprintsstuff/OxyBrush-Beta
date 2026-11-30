@@ -60,6 +60,7 @@ mod splat_ui;
 mod split_view;
 mod support;
 mod surface_noise_ui;
+mod texture_paint;
 mod tips;
 mod title_bar;
 mod tube;

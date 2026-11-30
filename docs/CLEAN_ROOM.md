@@ -21,6 +21,7 @@ When a feature is inspired by another product, the rule is:
 
 | Date | Source consulted | What was taken | Features |
 |---|---|---|---|
+| 2026-11-30 | [TextureCraft workflows](https://craft.wiki/apps/texturecraft/workflows/) and [UvCraft user guide](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md) | Paint on a 3D mesh, keep editable material maps, and inspect UVs with linked views and checker | Original base color brush and follow-up UV workflow ([RFC 0067](rfcs/0067-texture-paint.md)) |
 | 2026-11-29 | Macklin, Müller & Chentanez, *XPBD: Position-Based Simulation of Compliant Constrained Dynamics* (2016) | Fixed-step position integration and constraint compliance with accumulated multipliers from the paper | Cloth Filter and Cloth Brush ([RFC 0065](rfcs/0065-cloth-sculpting.md)) |
 | 2026-11-29 | Waczyńska et al., [GaMeS](https://arxiv.org/abs/2402.01459) (2024) | Parameterize Gaussian centers and axes by the vertices of a mesh triangle | Gaussian scan binding ([RFC 0021](rfcs/0021-gaussian-splats.md)) |
 | 2026-11-29 | Kerbl et al., *3D Gaussian Splatting for Real-Time Radiance Field Rendering* (2023) and the PLY field layout in RFC 0021 | Project the Gaussian covariance onto the image plane, evaluate ellipses, and composite from back to front | Gaussian scan references ([RFC 0021](rfcs/0021-gaussian-splats.md)) |

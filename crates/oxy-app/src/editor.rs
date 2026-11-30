@@ -837,6 +837,7 @@ pub enum SelectAction {
 pub enum Drag {
     None,
     OxyMorphPaint,
+    TexturePaint(Box<crate::texture_paint::Stroke>),
     ClothPull,
     FurComb(Box<crate::fur::CombStroke>),
     /// A Paint Groups stroke: painting face group `group` on `piece`, whose
@@ -1585,6 +1586,8 @@ pub struct Editor {
     pub request_export_keymap: bool,
     pub pressure: f32,
     pub drag: Drag,
+    pub(crate) texture_paint: bool,
+    pub(crate) export_base_color: bool,
     pub status: String,
     /// A short message shown over the viewport for a few seconds.
     pub toast: Option<Toast>,
@@ -1953,6 +1956,8 @@ impl Default for Editor {
             request_export_keymap: false,
             pressure: 1.0,
             drag: Drag::None,
+            texture_paint: false,
+            export_base_color: false,
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
             toast: None,
             autosaver: autosave::Autosaver::new(None, Duration::from_secs(120)),
@@ -2269,6 +2274,7 @@ impl Editor {
                 | Drag::ShapeCut { .. }
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
+                | Drag::TexturePaint(_)
                 | Drag::ClothPull
                 | Drag::FurComb(_)
         )
@@ -2285,6 +2291,7 @@ impl Editor {
                 | Drag::ShapeCut { .. }
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
+                | Drag::TexturePaint(_)
                 | Drag::ClothPull
                 | Drag::FurComb(_)
                 | Drag::Gizmo(_)
@@ -2919,6 +2926,8 @@ impl Editor {
         let m = self.brush_roles();
         if m.ctrl {
             (BrushKind::Mask, m.alt)
+        } else if self.texture_paint_active() {
+            (BrushKind::Paint, false)
         } else if m.shift {
             if self.brush_kind == BrushKind::Paint { (BrushKind::Paint, false) } else { (BrushKind::Smooth, false) }
         } else {
@@ -3029,7 +3038,7 @@ impl Editor {
             }
             return;
         }
-        if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_)) {
+        if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_)) {
             self.pointer_up();
         }
         let comparison = self.oxymorph_comparison().is_some();
@@ -3135,6 +3144,14 @@ impl Editor {
             } else {
                 self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
             };
+            return;
+        }
+        if self.texture_paint_active() && !self.brush_roles().ctrl {
+            let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
+            if action.is_none() && !comparison && self.begin_texture_paint(p) {
+                return;
+            }
+            self.drag = self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button);
             return;
         }
         // Nothing to sculpt: a press orbits (or pans, if the keymap says so).
@@ -4362,6 +4379,7 @@ impl Editor {
                 self.oxymorph_paint_move(pos);
                 true
             }
+            Drag::TexturePaint(_) => self.move_texture_paint(pos),
             Drag::Orbit => {
                 // Orbit around the cursor: the pivot is picked where the
                 // press was, on the drag's first move.
@@ -4801,6 +4819,10 @@ impl Editor {
             self.oxymorph_paint_end(false);
             return;
         }
+        if matches!(self.drag, Drag::TexturePaint(_)) {
+            self.finish_texture_paint(false);
+            return;
+        }
         if std::mem::take(&mut self.split_dragging) {
             return;
         }
@@ -5023,6 +5045,10 @@ impl Editor {
         if matches!(self.drag, Drag::OxyMorphPaint) {
             self.drag = Drag::None;
             self.oxymorph_paint_end(true);
+            return;
+        }
+        if matches!(self.drag, Drag::TexturePaint(_)) {
+            self.finish_texture_paint(true);
             return;
         }
         self.insert_preview = None;
@@ -7053,7 +7079,9 @@ impl Editor {
 
     /// Save document at `doc_idx` to `path`.
     pub fn save_doc(&mut self, doc_idx: usize, path: &Path) -> bool {
-        if doc_idx == self.active_document && matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_)) {
+        if doc_idx == self.active_document
+            && matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_))
+        {
             self.pointer_up();
         }
         let Some(doc) = self.documents.get(doc_idx) else { return false };
@@ -12086,6 +12114,93 @@ mod tests {
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e
+    }
+
+    #[test]
+    fn texture_paint_crosses_a_uv_seam_and_survives_save_export_and_undo() {
+        let mut ed = editor();
+        let positions = vec![
+            Vec3::new(-1.0, -0.8, 0.0),
+            Vec3::new(0.0, -0.8, 0.0),
+            Vec3::new(1.0, -0.8, 0.0),
+            Vec3::new(-1.0, 0.8, 0.0),
+            Vec3::new(0.0, 0.8, 0.0),
+            Vec3::new(1.0, 0.8, 0.0),
+        ];
+        let triangles = vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]];
+        let mut data = Mesh::with_mask(positions, triangles, vec![0.0; 6]).to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|tri| {
+                let right = tri.iter().any(|&v| data.positions[v as usize].x > 0.0);
+                tri.map(|index| {
+                    let p = data.positions[index as usize];
+                    Vec2::new(if right { 0.6 + p.x * 0.4 } else { (1.0 + p.x) * 0.4 }, 0.5 + 0.5 * p.y)
+                })
+            })
+            .collect();
+        ed.scene = Scene::new(Piece::new("Seam card", Mesh::from_data(data)));
+        ed.layout = crate::settings::UiLayout::Workspaces;
+        ed.workspace.selected = crate::workspace::Workspace::Paint;
+        ed.texture_paint = true;
+        ed.camera.snap(0.0, 0.0);
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        ed.brush_radius_pt = 70.0;
+        ed.paint_color = Vec3::new(1.0, 0.0, 0.0);
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let center = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+        let original_mesh = ed.scene.active().mesh.positions.clone();
+
+        ed.pointer = Some(center);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::TexturePaint(_)));
+        assert!(ed.scene.active().render_textures.base_color.is_none(), "the unfinished stroke is a preview");
+        ed.cancel_drag();
+        assert!(!ed.can_undo());
+
+        let start = std::time::Instant::now();
+        ed.pointer_down(PointerButton::Primary);
+        let press = start.elapsed();
+        let move_start = std::time::Instant::now();
+        ed.pointer_moved(center + Vec2::new(0.0, 14.0));
+        let move_time = move_start.elapsed();
+        eprintln!("Texture paint on a two-quad card at 1024 px: press {press:?}, one drag event {move_time:?}");
+        ed.pointer_released();
+        let painted = ed.scene.active().render_textures.base_color.clone().expect("stroke commits a map");
+        assert_eq!(ed.scene.active().mesh.positions, original_mesh);
+        assert!(!ed.scene.active().mesh.is_painted());
+        let rgb = |x: usize, y: usize| &painted.rgb[(y * 1024 + x) * 3..][..3];
+        assert!(rgb(403, 512)[1] < 100, "left chart receives paint");
+        assert!(rgb(622, 512)[1] < 100, "right chart receives paint");
+        assert_eq!(rgb(512, 512), [255; 3], "blank gutter stays blank");
+        ed.undo_scene();
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+        assert!(!ed.can_undo(), "one history step for the whole stroke");
+        ed.redo_scene();
+        let before = ed.history.revision();
+        ed.scene.active_mut().mesh.mask.fill(1.0);
+        ed.paint_color = Vec3::Z;
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        assert_eq!(ed.history.revision(), before, "a fully masked dab adds no history entry");
+        assert_eq!(ed.scene.active().render_textures.base_color.as_ref(), Some(&painted));
+
+        let out = std::env::temp_dir().join(format!("oxy-texture-paint-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        let project = out.join("Paint.oxb");
+        let png = out.join("Color.png");
+        assert!(ed.save(&project));
+        let mut reopened = editor();
+        reopened.open(&project);
+        let reopened = reopened.scene.active().render_textures.base_color.as_ref().unwrap();
+        assert_eq!(reopened, &painted);
+        crate::texture_paint::export_png(reopened, &png).unwrap();
+        let image = image::open(&png).unwrap().into_rgb8();
+        assert_eq!(image.dimensions(), (1024, 1024));
+        assert_eq!(image.as_raw(), &*painted.rgb);
+        std::fs::remove_dir_all(out).unwrap();
     }
 
     #[test]
