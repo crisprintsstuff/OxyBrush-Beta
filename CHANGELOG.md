@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Retopology (Beta).** Draw a stroke along a sculpt, adjust the quad strip preview, and apply it to the cage in one Undo step. [RFC 0055](docs/rfcs/0055-retopology-contours.md#surface-drawn-strips-beta)
+
 ## [5.0.0-beta.5] - 2026-11-30
 
 ### Added

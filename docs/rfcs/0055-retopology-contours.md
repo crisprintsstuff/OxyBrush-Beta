@@ -1,6 +1,6 @@
 # RFC 0055 — Retopology contours
 
-**Status:** Implemented for closed sections and quad strips
+**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips.
 **Issue:** [#576](https://github.com/crisprintsstuff/OxyBrush/issues/576)
 
 ## Summary
@@ -31,6 +31,30 @@ cut on the same limb extends the cage with a strip of quads.
 Cover closed and open inputs, hidden faces, the selected shell in a
 multi-shell source, consistent ring spacing, consecutive quad strips,
 and Undo and Redo through the normal Retopology tool.
+
+## Surface-drawn strips (Beta)
+
+Choose **Draw strip** in Retopology and drag along the visible source mesh.
+Release to preview one row of connected quads. Adjust **Width** and
+**Segments**, then click **Apply strip** to add the row to the active cage
+in one Undo step. **Cancel strip** or Esc discards the preview.
+
+Resample the viewport stroke at equal intervals and project both sides of
+each section onto the source. Width is measured in screen points in the
+view where the stroke was drawn. Intermediate samples help detect gaps
+and abrupt surface changes. Tight turns that fold the rails and sections
+that miss the visible surface leave the cage untouched. Reducing the
+width or drawing a smoother stroke can produce a valid preview. Dense
+source meshes are sampled in a background job. The preview expires if
+the source or cage changes.
+
+The first pass adds one row on the drawn side. It shares edges between
+its own quads. Connecting the strip to an existing border, mirroring
+strips, and filling a patch from multiple strokes are follow-ups.
+
+Verify width and segment changes before Apply, cancellation, and both
+directions of Undo. Check that the preview follows a curved surface and
+that a stroke across empty space leaves the scene unchanged. [Issue #690](https://github.com/crisprintsstuff/OxyBrush/issues/690)
 
 ## Reference
 
