@@ -1,48 +1,26 @@
-# OxyCharacter workspace add-on
+# OxyCharacter starter workspace
 
-Shape, pose, and dress a character in OxyBrush Beta.
+Start a body in OxyBrush Beta and continue character authoring in OxyCharacter.
 
-1. Download [OxyCharacter 0.5.1](OxyCharacter.oxyaddon?raw=true) for a Beta build with plugin API 7.
-   Install it from **Plugins > Install add-on…**. Installing again replaces
-   the previous copy. Check **Settings > Plugins**, then open **Character**.
-2. Click **Start character**. The viewport frames a draft using the current
-   controls, starting with the default adult body on first use.
-3. In **Body**, adjust the height and morph sliders. In **Pose**, choose a
-   preset or rotate a bone. In **Wardrobe**, choose clothing and hair or
-   adjust their tightness. The same draft updates as you edit.
-4. Click **Apply** to add the body and outfit as sculptable pieces in one
-   Undo step. **Cancel** discards the draft. Press **F** to frame the draft
-   or the applied character.
-   If you switch workspaces or projects with a draft open, choose
-   **Apply** to add it to the current project, **Discard** to leave without
-   it, or **Stay** to keep editing.
-5. After sculpting or reopening a project, select the body in **Pieces**.
-   In **Character → Applied rig**, select a bone, adjust its local
-   offsets, and click **Apply pose**. Undo restores both the previous pose
-   and the exact sculpted positions of the body and attached outfit.
-   **Reset offsets** returns the controls to the pose chosen at creation.
+1. Download [OxyCharacter 0.5.1](OxyCharacter.oxyaddon?raw=true) and install it
+   from **Plugins > Install add-on…**. Open the **Character** workspace.
+2. Click **Start character**. Adjust the body shape and proportions while
+   the viewport shows the draft.
+3. **Apply** adds the body as one sculptable piece in OxyBrush. To continue
+   the draft in the standalone editor, click **Continue in OxyCharacter…**
+   and choose where to save the `.oxyc` project.
 
-The shirt, trousers, skirt, and hair follow their body, including after
-saving and reopening. Select the body to pose the outfit in one step. You
-can **Unparent** an outfit piece in **Pieces** to detach it.
+The saved character uses the draft’s body sliders in OxyCharacter’s native
+scale and rest pose. OxyBrush checks the default Windows or macOS install
+location and searches PATH. For a portable app or a custom install, set
+`OXYCHARACTER_BIN` to the standalone executable. You can also open the saved
+file from OxyCharacter’s File menu. The existing **Send to OxyBrush**
+and **Send back to OxyCharacter** flow carries sculpts from sessions started
+in OxyCharacter.
 
-Re-posing uses the original topology of the body and each attached piece.
-Bake editable strokes from **Layers** before changing the pose. If you
-remesh or subdivide an outfit piece, undo the edit or detach it to continue
-posing the body. Draft morph and wardrobe controls remain available when
-creating a character. Post-Apply morph editing and rigged glTF export are
-future work. [Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
+[Character workspace RFC](../../../docs/rfcs/0063-addon-workspaces.md)
 
-OxyCharacter 0.5.1 declares its rig tools and draft-only pose controls in
-`plugin.json`. Its body, wardrobe, and WebAssembly engine come from 0.5.0.
-
-- For Beta builds with plugin API 6, use the
-  [OxyCharacter 0.4.0 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/a212bf9db5e0f45b70a0c1d24e37d891b440abb5/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
-  for persistent body rigs. Existing body rigs still work. Start a new
-  character in 0.5.0 to attach its fitted outfit.
-- For Beta.4 and earlier workspace builds, use the
-  [OxyCharacter 0.3.2 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
-  for sculptable meshes applied from the preview.
+Earlier Beta builds can use the archived [0.4.0 add-on for plugin API 6](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/a212bf9db5e0f45b70a0c1d24e37d891b440abb5/examples/plugins/oxycharacter/OxyCharacter.oxyaddon) or [0.3.2 add-on for Beta.4 and earlier workspace builds](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.4/examples/plugins/oxycharacter/OxyCharacter.oxyaddon).
 
 ## Build the package
 
@@ -64,3 +42,7 @@ python3 build.py --assets /path/to/makehuman/data \
 
 The resulting add-on uses OxyBrush's existing mesh plug-in API and includes
 the asset license and credits.
+
+To regenerate the native starter template, run the `prepare` binary against
+the pinned starter assets and copy its `Starter.oxyc` output into this
+directory. The writer lives in the pinned standalone OxyCharacter source.

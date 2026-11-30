@@ -179,6 +179,7 @@ enum DialogReply {
     },
     RunScript(Option<PathBuf>),
     InstallAddon(Option<PathBuf>),
+    ContinueCharacter(Option<Result<(PathBuf, bool), String>>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1847,6 +1848,25 @@ impl App {
                 }
                 self.spawn_dialog(dialog.pick_file(), DialogReply::RunScript);
             }
+            UiAction::ContinueCharacter => {
+                let Some(project) = ed.character_handoff.take() else { return };
+                if self.dialog_active {
+                    ed.status = "Wait for the current file operation to finish".into();
+                    return;
+                }
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Continue in OxyCharacter")
+                    .add_filter("OxyCharacter project", &["oxyc"])
+                    .set_file_name("Character.oxyc");
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.save_file(), move |path| {
+                    DialogReply::ContinueCharacter(
+                        path.map(|path| crate::character_handoff::save_and_open(path, &project)),
+                    )
+                });
+            }
             UiAction::InstallAddon => {
                 if self.dialog_active {
                     return;
@@ -1996,6 +2016,13 @@ impl App {
                 }
                 DialogReply::RunScript(Some(p)) => {
                     self.run_python_script(&p);
+                }
+                DialogReply::ContinueCharacter(Some(result)) => {
+                    self.editor.status = match result {
+                        Ok((path, true)) => format!("Sent {} to OxyCharacter", path.display()),
+                        Ok((path, false)) => format!("Saved {}. Open it in OxyCharacter to continue.", path.display()),
+                        Err(error) => format!("Could not save the character: {error}"),
+                    };
                 }
                 DialogReply::InstallAddon(Some(p)) => {
                     self.editor.install_addon(&p);

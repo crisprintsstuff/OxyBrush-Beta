@@ -1685,6 +1685,7 @@ pub struct Editor {
     pub request_run_script: bool,
     /// Set by the UI to ask for an `.oxyaddon` file to install.
     pub request_install_addon: bool,
+    pub(crate) character_handoff: Option<Vec<u8>>,
     /// A plugin whose Remove was clicked once (click again to confirm).
     pub confirm_remove_plugin: Option<PathBuf>,
     /// Set by the UI to run a specific discovered plugin script.
@@ -2000,6 +2001,7 @@ impl Default for Editor {
             plugins: crate::plugins::discover_plugins(),
             request_run_script: false,
             request_install_addon: false,
+            character_handoff: None,
             confirm_remove_plugin: None,
             request_run_plugin: None,
             request_open_plugins_dir: false,
@@ -12739,6 +12741,36 @@ mod tests {
         e.install_addon_into(&root.join("bad.oxyaddon"), &plugins);
         assert!(e.status.starts_with("Could not install the add-on"), "{}", e.status);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn character_starter_exports_body_morphs_without_changing_the_brush_document() {
+        let dir = std::env::temp_dir().join(format!("oxy-character-handoff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let addon = dir.join("character.oxyaddon");
+        std::fs::write(&addon, include_bytes!("../../../examples/plugins/oxycharacter/OxyCharacter.oxyaddon")).unwrap();
+        let mut ed = editor();
+        ed.plugin_params.insert("oxycharacter/tee".into(), vec![1.0]);
+        ed.plugin_params.insert("oxycharacter/gender".into(), vec![0.75]);
+        ed.install_addon_into(&addon, &dir.join("plugins"));
+        let slot = ed.wasm_plugins.iter().position(|p| p.key == "oxycharacter").unwrap();
+        let plugin = ed.wasm_plugins[slot].plugin.as_ref().unwrap();
+        let count = crate::character_handoff::starter_params("oxycharacter", &plugin.manifest).unwrap();
+        let tee = plugin.manifest.params.iter().position(|p| p.id == "tee").unwrap();
+        assert_eq!(plugin.params[tee], 0.0, "the starter ignores an outfit saved by an earlier workspace");
+        let project: serde_json::Value =
+            serde_json::from_slice(&crate::character_handoff::project_bytes(plugin, count)).unwrap();
+        assert_eq!(project["format"], "oxycharacter-project");
+        assert_eq!(project["base"]["vertices"], 13380);
+        assert_eq!(project["params"]["gender"], 0.75);
+        assert_eq!(project["params"].as_object().unwrap().len(), 8);
+        for id in ["pose", "tee", "height", "offset"] {
+            assert!(project["params"].get(id).is_none(), "{id}");
+        }
+        assert_eq!(ed.scene.pieces.len(), 1);
+        assert!(!ed.can_undo());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
