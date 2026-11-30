@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 5.0.0-beta.4](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.4).
+Download [OxyBrush Beta 5.0.0-beta.5](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.5).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.4](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.4-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.5-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 5.0.0-beta.5 smoke test
+
+1. **Camera PNG.** Set a portrait output such as 900 × 1200 in Presentation. Turn Camera view off, change the sculpt view, and click **Export viewport PNG…**. Open the PNG and check that it has the saved camera’s frame, dimensions, and viewport materials.
+2. **Path tracing.** Run the [Presentation render smoke test](#presentation-render-smoke-test) for lights, UV maps, glass, CPU and GPU previews, PNG, and HDR.
+3. **OxyCharacter.** Install 0.5.1 from the release notes, start a character with an outfit, and switch workspaces. Try **Stay**, then **Apply**. Sculpt a mark on a shoulder and follow the [persistent rig smoke test](#persistent-character-rig-smoke-test).
+4. **Stable fixes.** Check Scale Cover size and Scatter spacing along an axis, Undo and Redo in Retopology, and **View > Shading > Anti-aliasing**.
 
 ## 5.0.0-beta.4 smoke test
 
@@ -62,9 +69,9 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 ## Persistent Character rig smoke test
 
-Install OxyCharacter 0.5.0 and apply a character with a T-shirt and trousers.
+Install OxyCharacter 0.5.1 and apply a character with a T-shirt and trousers.
 Sculpt a mark on a shoulder, save and reopen, and select the body. In
-**Applied body rig**, rotate an upper arm and click **Apply pose**. Check
+**Applied rig**, rotate an upper arm and click **Apply pose**. Check
 that the sleeve follows the arm and that Undo and Redo update the body
 and outfit together. Save and reopen to check the offsets and attachment.
 Remesh the shirt and check that posing is blocked. Undo the remesh or

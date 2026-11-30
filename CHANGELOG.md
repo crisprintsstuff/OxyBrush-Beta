@@ -4,10 +4,14 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.5] - 2026-11-30
+
 ### Added
 
 - **Presentation viewport export.** Save a PNG from a named camera at its saved output dimensions using the real-time renderer.
 - **Presentation rendering (Beta).** Set per-piece base color, roughness, metallic, emission, and UV maps. Render clear or frosted glass with thickness-based tint and light a shot from the Studio environment or viewport rig. Choose CPU or GPU preview, unlock the saved camera for viewport navigation, and export full-size PNG or Radiance HDR. [RFC 0066](docs/rfcs/0066-path-traced-presentation.md)
+- **OxyCharacter 0.5.1.** Applied body rigs stay editable after sculpting and reopening the project. Fitted clothes and hair follow the body pose in one Undo step. Add-ons can declare rig panels and draft-only controls. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
+- **Grow All.** Expand masks or visibility across connected mesh islands. [Stable #691](https://github.com/crisprintsstuff/OxyBrush/issues/691)
 - **Viewport anti-aliasing.** Smooth jagged edges from **View > Shading > Anti-aliasing**. [Stable #632](https://github.com/crisprintsstuff/OxyBrush/issues/632)
 - In-app WebAssembly plugins can display temporary viewport renders with the `viewport_image` capability. [Stable #555](https://github.com/crisprintsstuff/OxyBrush/issues/555)
 
@@ -15,6 +19,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Scale Cover.** Set size and spacing as low as 0.05% of the piece extent and vary them independently along an axis. [Stable #679](https://github.com/crisprintsstuff/OxyBrush/issues/679)
 - **OxySpheres.** Reduce high-valence poles at quad junctions while preserving limb loops. [Stable #693](https://github.com/crisprintsstuff/OxyBrush/pull/693)
+- **Snake Hook** defaults to full strength. [#674](https://github.com/crisprintsstuff/OxyBrush/issues/674)
+
+### Fixed
+
+- **Retopology.** Undo and Redo work while drawing or editing a cage, including before the new piece is applied. [#689](https://github.com/crisprintsstuff/OxyBrush/issues/689)
+- **Curve strokes.** Repeated alpha tiles continue along the path instead of resetting for each stamp. [#677](https://github.com/crisprintsstuff/OxyBrush/issues/677)
+- **Character drafts.** Switching workspaces or projects prompts you to apply or discard the draft, or stay and finish it. Earlier OxyCharacter packages keep their workspace controls. [Beta #40](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/40) · [Beta #41](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/41)
 
 ## [5.0.0-beta.4] - 2026-11-29
 
@@ -1499,7 +1510,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.5...HEAD
+[5.0.0-beta.5]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...v5.0.0-beta.5
 [5.0.0-beta.4]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...v5.0.0-beta.4
 [5.0.0-beta.3]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...v5.0.0-beta.3
 [5.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.1...v5.0.0-beta.2

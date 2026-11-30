@@ -52,6 +52,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.0.0~beta.5" date="2026-11-30" type="development">
+      <description>
+        <p>Export named cameras with the viewport renderer or path trace with per-piece materials, glass, textures, and HDR.</p>
+        <p>Re-pose OxyCharacter bodies and fitted outfits after sculpting, and keep control of unapplied drafts.</p>
+        <p>Includes Stable sculpting, topology, and viewport fixes.</p>
+      </description>
+    </release>
     <release version="5.0.0~beta.4" date="2026-11-29" type="development">
       <description>
         <p>Import Gaussian PLY scans, crop a subject, and generate a sculptable mesh with vertex colors.</p>
