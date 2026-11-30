@@ -55,7 +55,7 @@ Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke a
 ## 5.0.0-beta.4 smoke test
 
 1. **Gaussian scans.** Import a Gaussian PLY from **View > References**. Adjust the crop and click **Apply**. Choose **Make Mesh**, select the new piece, and bind the scan to it. Sculpt a small area and check that nearby splats follow while distant splats stay in place. Remesh, check the pose, then bake the posed crop. Export it with **Export Gaussian PLY** and import the file in a fresh project. Confirm that it contains the crop and preserves the pose and color. A public test capture is available in the [Voxel51 dataset](https://huggingface.co/datasets/Voxel51/gaussian_splatting).
-2. **Cloth.** On a single-level sheet with up to 24,000 triangles, mask the top edge and open **Tools > Deform > Cloth Filter**. Change gravity and bend resistance. Confirm that the masked edge holds steady and the rest drapes. Try a separate collider, then apply and undo. Enable **Cloth Brush** from the same menu and drag to pull a local fold, then undo the stroke.
+2. **Cloth.** On a single-level sheet with up to 24,000 triangles, mask the top edge and open **Tools > Cloth Filter…**. Change gravity and bend resistance. Confirm that the masked edge holds steady and the rest drapes. Try a separate collider, then apply and undo. Enable **Cloth Brush** from the same menu and drag to pull a local fold, then undo the stroke. Toggle **Tools > Allow dense cloth meshes** and repeat on a sheet with 256 divisions. Restart to check that the default limit is restored.
 
 ## 5.0.0-beta.3 smoke test
 

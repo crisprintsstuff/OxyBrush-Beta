@@ -11,8 +11,10 @@ hold parts of the piece in place.
 
 ## Phase 1 — Cloth Filter
 
-- Open **Cloth Filter** from **Tools > Deform** on a visible mesh with up to 24,000 triangles. Mask an
+- Open **Tools > Cloth Filter…** on a visible mesh with up to 24,000 triangles. Mask an
   attachment such as a waistband or the top of a curtain before previewing.
+  In Beta, **Tools > Allow dense cloth meshes** raises the limit to 250,000
+  triangles for the current session. Dense previews can take longer.
 - Set **Gravity**, **Stretch resistance**, **Bend resistance**, and the
   **Steps** to preview. The gravity direction follows scene down. The
   controls adjust the preview from the same starting shape, so changing
@@ -47,7 +49,7 @@ hold parts of the piece in place.
 
 ## Local brush and contact
 
-1. Turn on **Cloth Brush** in **Tools > Deform**. Drag to pull a connected
+1. Turn on **Tools > Cloth Brush**. Drag to pull a connected
    patch within the brush radius. Its rim, fully masked vertices, and
    hidden boundaries stay pinned. Releasing applies the finished preview
    in one Undo step. Press Esc to leave the brush.
@@ -77,3 +79,18 @@ hold parts of the piece in place.
 
 - Macklin, Müller, and Chentanez (2016), *XPBD: Position-Based Simulation of Compliant Constrained Dynamics*. [Paper](https://mmacklin.com/xpbd.pdf)
 - The feature request describes the whole-piece filter and local brush and links to Blender’s user manuals. [#669](https://github.com/crisprintsstuff/OxyBrush/issues/669)
+
+## Filter modes
+
+Keep Gravity as the default drape. Add modes to the Cloth Filter window
+that reuse the current preview, masking, collider, and Undo behavior.
+
+- **Inflate** applies pressure along the cloth’s surface normals.
+- **Expand** lengthens the rest edges and lets the constraints create folds
+  around pinned regions.
+- **Scale** guides the cloth toward scaled positions around the piece pivot,
+  with the simulation shaping folds around the held areas.
+- **Pinch** draws the cloth toward a picked point on the surface.
+
+Use the public [Blender Cloth Filter manual](https://docs.blender.org/manual/id/4.5/sculpt_paint/sculpting/tools/cloth_filter.html)
+as a reference for the mode behavior. These modes are planned.

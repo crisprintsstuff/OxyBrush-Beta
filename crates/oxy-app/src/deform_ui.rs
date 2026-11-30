@@ -359,14 +359,6 @@ pub fn deform_window(ctx: &egui::Context, ed: &mut Editor) {
                 .small(),
             );
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cloth Filter…").clicked() {
-                    ed.cloth_open();
-                }
-                if ui.selectable_label(ed.cloth_brush, "Cloth Brush").clicked() {
-                    ed.cloth_toggle_brush();
-                }
-            });
             ui.horizontal_wrapped(|ui| {
                 if tips::button(ui, "Fit to standard size", Cmd::DeformFit).clicked() {
                     ed.deform_fit_standard_size();
