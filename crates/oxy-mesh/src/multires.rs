@@ -641,6 +641,47 @@ impl Multires {
         &self.levels[0].positions
     }
 
+    /// Build a level-zero collision proxy without cloning or changing the subdivision stack.
+    pub(crate) fn base_collision_data(&self, mesh: &Mesh) -> Option<MeshData> {
+        if self.active == 0 || !self.is_bound_to(mesh) {
+            return None;
+        }
+        let base = &self.levels[0];
+        let mut positions = base.positions.clone();
+        let active = &self.levels[self.active];
+        // Inherited vertices keep their IDs when subdividing. Carry any
+        // unsynced movement of those vertices onto the stored base.
+        for (&id, &point) in mesh.source_vertices().iter().zip(&mesh.positions) {
+            if let Some(coarse) = positions.get_mut(id as usize) {
+                *coarse += point - active.positions[id as usize];
+            }
+        }
+        let hidden = if mesh.hidden().iter().any(|&h| h) {
+            let mut hidden = vec![false; active.triangles.len()];
+            for (&id, &is_hidden) in mesh.source_triangles().iter().zip(mesh.hidden()) {
+                hidden[id as usize] = is_hidden;
+            }
+            for parent in self.levels[..self.active].iter().rev() {
+                hidden = if let Some(polys) = &parent.polys {
+                    let mut coarse = vec![false; parent.triangles.len()];
+                    for (face, children) in cc_child_triangles(polys) {
+                        let is_hidden = hidden[children].iter().all(|&h| h);
+                        for triangle in polys.tris(face) {
+                            coarse[triangle as usize] = is_hidden;
+                        }
+                    }
+                    coarse
+                } else {
+                    hidden.as_chunks::<4>().0.iter().map(|children| children.iter().all(|&h| h)).collect()
+                };
+            }
+            hidden
+        } else {
+            vec![false; base.triangles.len()]
+        };
+        Some(MeshData { positions, triangles: base.triangles.clone(), hidden, ..Default::default() })
+    }
+
     /// Subdivided positions of level `k − 1`, in level `k` order, by the
     /// rules level `k` was made with (smooth or not).
     fn smooth_from(&self, k: usize) -> Vec<Vec3> {
@@ -2014,6 +2055,15 @@ fn cc_attributes_up(polys: &Polys, r: &CcRefinement, a: Attributes) -> Attribute
     Attributes { mask, color: a.color, groups, hidden }
 }
 
+/// Child triangle ranges in Catmull–Clark face order.
+fn cc_child_triangles(polys: &Polys) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> + '_ {
+    (0..polys.len()).scan(0, |next, face| {
+        let first = *next;
+        *next += 2 * polys.corners(face).len();
+        Some((face, first..*next))
+    })
+}
+
 /// Attributes of a Catmull–Clark level carried down to the coarse level
 /// with `polys`, `n_prev` points and `n_tris` triangles: points keep their
 /// own values; a coarse face takes its first quad's group and is hidden
@@ -2025,16 +2075,13 @@ fn cc_attributes_down(polys: &Polys, n_prev: usize, n_tris: usize, a: Attributes
     color.truncate(n_prev);
     let mut groups = vec![0u32; n_tris];
     let mut hidden = vec![false; n_tris];
-    let mut q0 = 0;
-    for f in 0..polys.len() {
-        let m = polys.corners(f).len();
-        let g = a.groups[2 * q0];
-        let h = a.hidden[2 * q0..2 * (q0 + m)].iter().all(|&h| h);
-        for t in polys.tris(f) {
-            groups[t as usize] = g;
-            hidden[t as usize] = h;
+    for (face, children) in cc_child_triangles(polys) {
+        let g = a.groups[children.start];
+        let h = a.hidden[children].iter().all(|&h| h);
+        for triangle in polys.tris(face) {
+            groups[triangle as usize] = g;
+            hidden[triangle as usize] = h;
         }
-        q0 += m;
     }
     Attributes { mask, color, groups, hidden }
 }
@@ -2224,6 +2271,37 @@ mod tests {
             out.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
         }
         (out, edges)
+    }
+
+    #[test]
+    fn base_collider_carries_live_coarse_vertices_and_visibility_for_both_schemes() {
+        let mut base = crate::primitives::plane(2, 1.0);
+        let hidden =
+            base.triangles.iter().map(|face| face.iter().all(|&v| base.positions[v as usize].x <= 0.0)).collect();
+        base.set_hidden(hidden);
+        for mut levels in [Multires::new(&base), Multires::new_catmull_clark(&base, None)] {
+            let mut fine = Mesh::from_data(levels.add_level_linear(&base));
+            levels.bind(&fine);
+            fine = Mesh::from_data(levels.add_level_linear(&fine));
+            levels.bind(&fine);
+            let before = levels.base_positions().to_vec();
+            let offset = Vec3::Y * 0.25;
+            let positions = fine
+                .positions
+                .iter()
+                .zip(fine.source_vertices())
+                .map(|(&p, &id)| p + offset + if id as usize >= before.len() { 2.0 * Vec3::Y } else { Vec3::ZERO })
+                .collect();
+            fine.replace_positions(positions);
+
+            let proxy = levels.base_collision_data(&fine).unwrap();
+
+            assert_eq!(proxy.triangles, base.triangles);
+            assert_eq!(proxy.hidden, base.hidden());
+            assert!(proxy.positions.iter().zip(&before).all(|(&p, &b)| p.abs_diff_eq(b + offset, 1e-5)));
+            assert_eq!(levels.base_positions(), before);
+            assert_eq!(levels.active(), 2);
+        }
     }
 
     #[test]

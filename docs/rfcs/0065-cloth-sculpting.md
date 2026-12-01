@@ -59,7 +59,10 @@ hold parts of the piece in place.
    appears at 100,000 combined collider triangles because denser selections
    can slow the preview and use more memory. Moving vertices hit the closest
    surface along their path and can slide tangentially around it. Start
-   the cloth outside the selected pieces.
+   the cloth outside the selected pieces. Enable **Use base levels for
+   colliders** before selecting a dense subdivided piece to use its lowest
+   subdivision level while viewing the higher level. The triangle count
+   and warning reflect the collision geometry.
 3. Enable **Ground plane** to drape against a horizontal plane. Its **Height**
    is a scene Y coordinate and defaults to zero.
 4. Self-contact, sliding existing folds, and directional wrinkle gestures

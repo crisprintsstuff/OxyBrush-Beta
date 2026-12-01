@@ -124,6 +124,7 @@ pub(crate) struct Session {
     picking_pinch: bool,
     pull: Option<Pull>,
     colliders: Vec<(Source, Arc<Collider>)>,
+    base_colliders: bool,
     ground: bool,
     ground_height: f32,
     cloth: Option<Arc<Cloth>>,
@@ -149,6 +150,7 @@ impl Session {
             picking_pinch: false,
             pull,
             colliders: Vec::new(),
+            base_colliders: false,
             ground: false,
             ground_height: 0.0,
             cloth: None,
@@ -432,7 +434,7 @@ impl Editor {
         session.worker.is_some()
     }
 
-    fn cloth_set_colliders(&mut self, ids: &BTreeSet<u64>) {
+    fn cloth_set_colliders(&mut self, ids: &BTreeSet<u64>, base_colliders: bool) {
         let Some(session) = &self.cloth else { return };
         let colliders = self
             .scene
@@ -440,16 +442,22 @@ impl Editor {
             .iter()
             .filter(|piece| ids.contains(&piece.id) && collider_candidate(piece, session.source.piece))
             .map(|piece| {
-                session
-                    .colliders
-                    .iter()
-                    .find(|(source, _)| source.matches(piece))
-                    .cloned()
-                    .unwrap_or_else(|| (Source::new(piece), Arc::new(Collider::new(&piece.mesh))))
+                let levels = collider_levels(piece);
+                let same_level = session.base_colliders == base_colliders || levels.is_none();
+                if same_level && let Some(collider) = session.colliders.iter().find(|(source, _)| source.matches(piece))
+                {
+                    return collider.clone();
+                }
+                let geometry = levels
+                    .filter(|_| base_colliders)
+                    .and_then(|levels| Collider::from_base_level(&piece.mesh, levels))
+                    .unwrap_or_else(|| Collider::new(&piece.mesh));
+                (Source::new(piece), Arc::new(geometry))
             })
             .collect();
         if let Some(session) = &mut self.cloth {
             session.colliders = colliders;
+            session.base_colliders = base_colliders;
             session.changed();
         }
     }
@@ -503,6 +511,10 @@ fn collider_candidate(piece: &Piece, cloth: u64) -> bool {
     piece.id != cloth && piece.visible && piece.mesh.triangle_count() > 0
 }
 
+fn collider_levels(piece: &Piece) -> Option<&oxy_mesh::multires::Multires> {
+    piece.multires.as_ref().filter(|levels| levels.active() > 0 && levels.is_bound_to(&piece.mesh))
+}
+
 pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     let Some(session) = ed.cloth.as_ref().filter(|s| s.mode == FilterMode::Pinch && !s.picking_pinch && s.matches(ed))
     else {
@@ -528,6 +540,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut pick_point = false;
     let initial_colliders: BTreeSet<_> = session.colliders.iter().map(|(src, _)| src.piece).collect();
     let mut colliders = initial_colliders.clone();
+    let mut base_colliders = session.base_colliders;
     let mut ground = session.ground;
     let mut ground_height = session.ground_height;
     let mut open = true;
@@ -601,13 +614,30 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     .response
                     .on_hover_text("Choose visible pieces. Dense colliders can increase preview time and memory.");
             });
-            let collider_triangles: usize =
-                colliders.iter().filter_map(|&id| ed.scene.get(id)).map(|piece| piece.mesh.triangle_count()).sum();
+            let pieces = || colliders.iter().filter_map(|&id| ed.scene.get(id));
+            let offers_base = ed.scene.pieces.iter().any(|piece| {
+                collider_candidate(piece, session.source.piece) && collider_levels(piece).is_some()
+            });
+            if offers_base {
+                ui.checkbox(&mut base_colliders, "Use base levels for colliders")
+                    .on_hover_text("Use the lowest subdivision level to speed up collision. The coarse surface may differ from the sculpt.");
+            }
+            let collider_triangles: usize = pieces().map(|piece| {
+                collider_levels(piece)
+                    .filter(|_| base_colliders)
+                    .map_or_else(|| piece.mesh.triangle_count(), |levels| levels.triangle_count(0))
+            }).sum();
             if collider_triangles >= DENSE_COLLIDER_WARNING_TRIANGLES {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!("{collider_triangles} collider triangles. Previews may take longer and use more memory."),
                 );
+            }
+            if base_colliders
+                && collider_triangles < DENSE_COLLIDER_WARNING_TRIANGLES
+                && pieces().any(|piece| collider_levels(piece).is_some())
+            {
+                ui.weak(format!("{collider_triangles} collider triangles"));
             }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut ground, "Ground plane");
@@ -656,8 +686,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         ctx.request_repaint();
         apply = false;
     }
-    if colliders != initial_colliders {
-        ed.cloth_set_colliders(&colliders);
+    if colliders != initial_colliders || base_colliders != session.base_colliders {
+        ed.cloth_set_colliders(&colliders, base_colliders);
         ctx.request_repaint();
         apply = false;
     }
@@ -813,6 +843,43 @@ mod tests {
     }
 
     #[test]
+    fn filter_can_collide_at_the_base_level_while_showing_the_fine_level() {
+        let mut ed = sheet();
+        let cloth = &mut ed.scene.active_mut().mesh;
+        cloth.mask.fill(0.0);
+        cloth.replace_positions(cloth.positions.iter().map(|&p| p + Vec3::Y * 0.8).collect());
+        let base = oxy_mesh::primitives::plane(1, 2.0);
+        let mut levels = oxy_mesh::multires::Multires::new(&base);
+        let mut fine = Mesh::from_data(levels.add_level_linear(&base));
+        levels.bind(&fine);
+        let positions = fine
+            .positions
+            .iter()
+            .zip(fine.source_vertices())
+            .map(|(&p, &id)| if (id as usize) < base.vertex_count() { p } else { p + Vec3::Y * 0.3 })
+            .collect();
+        fine.replace_positions(positions);
+        let displayed = fine.positions.clone();
+        let mut collider = Piece::new("Subdivided support", fine);
+        collider.multires = Some(levels);
+        let id = collider.id;
+        ed.scene.pieces.push(collider);
+
+        ed.cloth_open();
+        let ids = BTreeSet::from([id]);
+        ed.cloth_set_colliders(&ids, false);
+        wait(&mut ed);
+        let top = ed.cloth_preview().unwrap().positions.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        ed.cloth_set_colliders(&ids, true);
+        wait(&mut ed);
+        let low = ed.cloth_preview().unwrap().positions.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(top > 0.15 && low < 0.01, "fine {top}, base {low}");
+        let collider = ed.scene.get(id).unwrap();
+        assert_eq!(collider.mesh.positions, displayed);
+        assert_eq!(collider.multires.as_ref().unwrap().active(), 1);
+    }
+
+    #[test]
     fn changing_any_selected_collider_invalidates_the_preview() {
         let mut ed = sheet();
         ed.scene.pieces.push(Piece::new("Seat", oxy_mesh::primitives::plane(2, 1.0)));
@@ -823,7 +890,7 @@ mod tests {
         let before = ed.scene.active().mesh.positions.clone();
 
         ed.cloth_open();
-        ed.cloth_set_colliders(&ids);
+        ed.cloth_set_colliders(&ids, false);
         assert_eq!(ed.cloth.as_ref().unwrap().colliders.len(), 2);
         ed.cloth_poll();
         let moved = ed.scene.pieces[2].mesh.positions.iter().map(|p| *p + Vec3::Y).collect();
