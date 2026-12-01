@@ -603,14 +603,63 @@ impl Cage {
         let groups = if groups.iter().all(|&g| g == 0) { Vec::new() } else { groups };
         let mesh =
             Mesh::from_data(MeshData { positions: self.positions.clone(), triangles, groups, ..Default::default() });
+        let perm = self.link_with_edges(&mesh, &diagonals, &ngon_edges);
+        Some((mesh, perm))
+    }
+
+    /// Reverse selected polygons and all their existing triangles. Corner
+    /// UVs turn with the triangles, so the surface keeps its texture and
+    /// even a non-planar polygon keeps its original triangulation.
+    pub fn flip_face_normals(&mut self, mesh: &Mesh, faces: &[usize]) -> Option<(Mesh, Vec<u32>)> {
+        if faces.is_empty() {
+            return None;
+        }
+        let mut faces = faces.to_vec();
+        faces.sort_unstable();
+        faces.dedup();
+        let mut selected = Vec::new();
+        for &face in &faces {
+            let triangles = self.mesh_face_triangles(mesh, face);
+            if triangles.is_empty() {
+                return None;
+            }
+            selected.extend(triangles);
+        }
+        selected.sort_unstable();
+        selected.dedup();
+        let mut data = mesh.to_data();
+        for face in selected {
+            let face = face as usize;
+            data.triangles[face].swap(1, 2);
+            if let Some(uv) = data.uv.get_mut(face) {
+                uv.swap(1, 2);
+            }
+        }
+        for face in faces {
+            // Keep corner zero and the diagonal between corners 0 and 2
+            // on quads. The vertex and boundary sets stay the same.
+            self.faces[face].corners[1..].reverse();
+        }
+        let order: Vec<u32> = (0..mesh.triangle_count() as u32).collect();
+        let flipped = Mesh::from_data_in_order(data, Some(&order));
+        let perm = self.link_with_edges(&flipped, mesh.quad_diagonals_ref(), mesh.ngon_edges());
+        Some((flipped, perm))
+    }
+
+    fn link_with_edges(
+        &mut self,
+        mesh: &Mesh,
+        diagonals: &HashSet<[u32; 2]>,
+        ngon_edges: &HashSet<[u32; 2]>,
+    ) -> Vec<u32> {
         let perm = self.adopt_order(mesh.source_vertices());
-        let renumber = |e: HashSet<[u32; 2]>| -> HashSet<[u32; 2]> {
-            e.into_iter().map(|[a, b]| edge_key(perm[a as usize], perm[b as usize])).collect()
+        let renumber = |edges: &HashSet<[u32; 2]>| -> HashSet<[u32; 2]> {
+            edges.iter().map(|&[a, b]| edge_key(perm[a as usize], perm[b as usize])).collect()
         };
         mesh.set_quad_diagonals(renumber(diagonals));
         mesh.set_ngon_edges(renumber(ngon_edges));
         self.linked = Some(mesh.topology_version());
-        Some((mesh, perm))
+        perm
     }
 
     /// Renumber so that cage vertex `source[i]` becomes `i`; the others
@@ -917,6 +966,60 @@ mod tests {
         let open = c.open_vertices();
         assert!(open.iter().all(|o| *o), "every vertex of a strip is on its border, and dots are open");
         assert!(open[dot as usize]);
+    }
+
+    #[test]
+    fn flipping_an_ngon_keeps_its_triangles_and_attributes() {
+        let mut cage = Cage {
+            positions: vec![
+                Vec3::new(-1.0, -1.0, 0.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.1),
+                Vec3::new(-1.0, 1.0, 0.0),
+                Vec3::new(-1.4, 0.0, 0.0),
+                Vec3::new(1.0, -1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            faces: vec![Face::with_group(vec![0, 1, 2, 3, 4], 3), Face::with_group(vec![1, 5, 6, 2], 5)],
+            ..Default::default()
+        };
+        let bare = cage.build_mesh().unwrap();
+        let mut data = bare.to_data();
+        let selected = cage.mesh_face_triangles(&bare, 0);
+        assert_eq!(selected.len(), 3);
+        data.uv = data.triangles.iter().map(|t| t.map(|v| data.positions[v as usize].truncate())).collect();
+        data.mask = (0..data.positions.len()).map(|v| v as f32 * 0.1).collect();
+        data.color = data.mask.iter().map(|&m| Vec3::new(1.0, m, 0.2)).collect();
+        data.hidden = data.groups.iter().map(|&g| g == 5).collect();
+        let order: Vec<u32> = (0..bare.triangle_count() as u32).collect();
+        let mesh = Mesh::from_data_in_order(data, Some(&order));
+        cage.link_with_edges(&mesh, bare.quad_diagonals_ref(), bare.ngon_edges());
+
+        let invalid = cage.clone();
+        assert!(cage.flip_face_normals(&mesh, &[0, 10]).is_none());
+        assert_eq!(cage, invalid);
+        let (flipped, perm) = cage.flip_face_normals(&mesh, &[0, 0]).unwrap();
+        for (i, &triangle) in mesh.triangles.iter().enumerate() {
+            let mut vertices = triangle.map(|v| perm[v as usize]);
+            let mut uv = mesh.uvs()[i];
+            if selected.contains(&(i as u32)) {
+                vertices.swap(1, 2);
+                uv.swap(1, 2);
+            }
+            assert_eq!(flipped.triangles[i], vertices);
+            assert_eq!(flipped.uvs()[i], uv);
+        }
+        for (old, &new) in perm.iter().enumerate() {
+            assert_eq!(flipped.positions[new as usize], mesh.positions[old]);
+            assert_eq!(flipped.mask[new as usize], mesh.mask[old]);
+            assert_eq!(flipped.color[new as usize], mesh.color[old]);
+        }
+        assert_eq!(flipped.groups(), mesh.groups());
+        assert_eq!(flipped.hidden(), mesh.hidden());
+        assert_eq!(flipped.quad_diagonals_ref().len(), 1);
+        assert_eq!(flipped.ngon_edges().len(), 2);
+        assert_eq!(cage.mesh_face_triangles(&flipped, 0).len(), 3);
+        assert_eq!(cage.mesh_face_triangles(&flipped, 1).len(), 2);
     }
 
     #[test]

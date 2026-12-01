@@ -210,6 +210,8 @@ fn poly_edit_body(ui: &mut egui::Ui, ed: &mut Editor, subdivide: &mut Option<(u3
     } else if ed.gizmo.is_some() {
         ui.label(RichText::new("Shift+drag the gizmo to extrude (or inset, when scaling).").weak().small());
     }
+    let faces_picked = !ed.poly_selection().is_empty();
+    let mut flip_normals = false;
     let Some(pe) = ed.poly_edit.as_mut() else {
         return;
     };
@@ -222,6 +224,10 @@ fn poly_edit_body(ui: &mut egui::Ui, ed: &mut Editor, subdivide: &mut Option<(u3
                     pe.pending = None;
                 }
             }
+            flip_normals = ui
+                .add_enabled(faces_picked, egui::Button::new("Flip Normals"))
+                .on_hover_text("Reverse selected polygons. Ctrl/Cmd+click faces to select them.")
+                .clicked();
         });
         ui.label(RichText::new(pe.action.help()).weak().small());
         if pe.action != FaceAction::PaintGroup {
@@ -416,6 +422,9 @@ fn poly_edit_body(ui: &mut egui::Ui, ed: &mut Editor, subdivide: &mut Option<(u3
             .weak()
             .small(),
         );
+    }
+    if flip_normals {
+        ed.poly_flip_selected_normals();
     }
 }
 

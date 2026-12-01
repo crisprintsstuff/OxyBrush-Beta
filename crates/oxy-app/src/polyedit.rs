@@ -2802,6 +2802,37 @@ impl Editor {
         self.status = format!("{} (one undo step)", g.what);
     }
 
+    pub(crate) fn poly_flip_selected_normals(&mut self) {
+        let faces = self.poly_selection().to_vec();
+        if faces.is_empty() {
+            return;
+        }
+        let Some(i) = self.poly_piece_index() else { return };
+        if self.job_blocks_piece(self.scene.pieces[i].id) {
+            self.status = "Wait for the running operation before flipping normals".into();
+            return;
+        }
+        let Some((_, before_mesh, before_cage)) = self.poly_before() else { return };
+        let Some(mut cage) = before_cage.clone() else { return };
+        let Some((mesh, order)) = cage.flip_face_normals(&before_mesh, &faces) else {
+            self.status = "Poly Edit could not find the selected polygons on the mesh".into();
+            return;
+        };
+        let topology = mesh.topology_version();
+        self.poly_install_cage(i, "Poly Edit: flip normals", before_mesh, before_cage, mesh, cage);
+        if let Some(pe) = self.poly_edit.as_mut() {
+            pe.selected_topology = topology;
+            for edge in &mut pe.picked_edges {
+                *edge = edge_key(order[edge[0] as usize], order[edge[1] as usize]);
+            }
+            for point in &mut pe.picked_points {
+                *point = order[*point as usize];
+            }
+            pe.pivot = None;
+        }
+        self.status = format!("Flipped normals on {} polygon(s)", faces.len());
+    }
+
     /// Put `cage` in place (rebuilding the mesh) as one undo step.
     pub(crate) fn poly_commit(&mut self, label: &str, before_mesh: Mesh, before_cage: Option<Cage>, cage: Cage) {
         self.poly_commit_order(label, before_mesh, before_cage, cage);
@@ -2848,6 +2879,19 @@ impl Editor {
             self.status = "Poly Edit can't delete every face of a piece; delete the piece instead".into();
             return None;
         };
+        self.poly_install_cage(i, label, before_mesh, before_cage, mesh, cage);
+        Some(order)
+    }
+
+    fn poly_install_cage(
+        &mut self,
+        i: usize,
+        label: &str,
+        before_mesh: Mesh,
+        before_cage: Option<Cage>,
+        mesh: Mesh,
+        cage: Cage,
+    ) {
         self.poly_remember_pick_before_edit();
         let piece = &mut self.scene.pieces[i];
         piece.mesh = mesh;
@@ -2859,7 +2903,6 @@ impl Editor {
         if let Some(pe) = self.poly_edit.as_mut() {
             pe.pending = None;
         }
-        Some(order)
     }
 }
 
@@ -3806,6 +3849,35 @@ mod tests {
         assert_eq!(cage(&e).faces.len(), 10, "shown while dragging");
         e.cancel_drag();
         assert_eq!(cage(&e).faces.len(), 6);
+    }
+
+    #[test]
+    fn flip_normals_keeps_the_selected_polygons_and_undoes_once() {
+        let mut e = editor();
+        start(&mut e);
+        e.poly_flip_selected_normals();
+        assert!(!e.can_undo());
+        let picked = [face_towards(&e, Vec3::Z), face_towards(&e, Vec3::Y)];
+        for face in picked {
+            e.poly_toggle_pick(Some(Element::Face(face, [0, 0])));
+        }
+        let before = cage(&e).clone();
+        e.poly_flip_selected_normals();
+        let facing =
+            |editor: &Editor, face| polyedit::face_normal(cage(editor), face).dot(polyedit::face_normal(&before, face));
+        for face in 0..before.faces.len() {
+            let sign = if picked.contains(&face) { -1.0 } else { 1.0 };
+            assert!(facing(&e, face) * sign > 0.99);
+        }
+        assert_eq!(e.poly_selection().len(), 2);
+        assert!(picked.iter().all(|face| e.poly_selection().contains(face)));
+        e.undo();
+        assert!(!e.can_undo());
+        assert_eq!(cage(&e), &before);
+        assert_eq!(e.poly_selection().len(), 2);
+        e.redo();
+        assert!(picked.iter().all(|&face| facing(&e, face) < -0.99));
+        assert_eq!(e.poly_selection().len(), 2);
     }
 
     #[test]
