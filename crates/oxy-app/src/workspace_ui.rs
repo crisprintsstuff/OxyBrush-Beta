@@ -733,8 +733,7 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
             }
         }
         Panel::Brush if ed.texture_paint_active() => {
-            ui.label("Base color texture");
-            ui.small("Paint on the active piece’s UVs. Mask areas to protect them.");
+            crate::texture_paint::layer_controls(ui, ed);
         }
         Panel::Brush => brush_section(ui, ed),
         Panel::Stroke => stroke_section(ui, ed),

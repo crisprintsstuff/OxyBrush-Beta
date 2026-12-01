@@ -12285,6 +12285,53 @@ mod tests {
     }
 
     #[test]
+    fn base_color_layers_are_editable_and_undo_restores_sources_and_composite() {
+        use oxy_mesh::render_material::RenderTexture;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 70.0;
+        ed.paint_color = Vec3::X;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let base = RenderTexture { size: [64; 2], rgb: vec![0; 64 * 64 * 3].into() };
+        ed.scene.active_mut().render_textures.base_color = Some(base.clone());
+        let start = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        let painted = ed.scene.active().render_textures.clone();
+        assert_eq!(painted.base_color_layers.as_ref().unwrap().base.as_ref(), Some(&base));
+        assert_ne!(painted.base_color.as_ref(), Some(&base));
+
+        crate::texture_paint::edit_layers(&mut ed, "Fill", |stack| stack.add(Some([0, 0, 250])));
+        let filled = ed.scene.active().render_textures.clone();
+        assert_eq!(&filled.base_color.as_ref().unwrap().rgb[..3], &[0, 0, 250]);
+        crate::texture_paint::edit_layers(&mut ed, "Opacity", |stack| {
+            stack.layers[1].opacity = 50;
+            true
+        });
+        let half_fill = ed.scene.active().render_textures.clone();
+        assert_eq!(&half_fill.base_color.as_ref().unwrap().rgb[..3], &[0, 0, 125]);
+        assert_ne!(half_fill.base_color, filled.base_color);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, filled);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, painted);
+        ed.undo_scene();
+        assert!(ed.scene.active().render_textures.base_color_layers.is_none());
+        assert_eq!(ed.scene.active().render_textures.base_color, Some(base));
+        ed.redo_scene();
+        ed.redo_scene();
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_textures, half_fill);
+        crate::texture_paint::edit_layers(&mut ed, "Hide", |stack| {
+            stack.layers[1].visible = false;
+            true
+        });
+        assert_eq!(ed.scene.active().render_textures.base_color, painted.base_color);
+    }
+
+    #[test]
     fn retopo_strip_preview_resizes_and_commits_as_one_edit() {
         use crate::retopo::DrawMode;
         let mut e = editor();

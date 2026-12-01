@@ -151,6 +151,7 @@ impl TraceScene {
                     let valid = |slot: &Option<RenderTexture>| slot.as_ref().filter(|texture| texture.valid()).cloned();
                     RenderTextures {
                         base_color: valid(&material.textures.base_color),
+                        base_color_layers: None,
                         metallic_roughness: valid(&material.textures.metallic_roughness),
                     }
                 })

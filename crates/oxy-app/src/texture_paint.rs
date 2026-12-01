@@ -1,13 +1,16 @@
-//! Paint one RGB base color map on the active piece's existing UVs.
+//! Paint and composite base color layers on the active piece's existing UVs.
 
 use crate::editor::{Drag, Editor};
 use crate::workspace::Workspace;
 use glam::{Vec2, Vec3};
-use oxy_mesh::render_material::{MAX_TEXTURE_PAINT_TRIANGLES, RenderTexture};
+use oxy_mesh::render_material::{
+    BaseColorLayerSource, BaseColorLayers, MAX_TEXTURE_PAINT_TRIANGLES, RenderTexture, RenderTextures,
+};
 use oxy_mesh::{Mesh, RayHit};
 use oxy_render::BaseColorPreview;
 use oxy_sculpt::BrushKind;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const NEW_MAP_SIZE: [u32; 2] = [1024; 2];
@@ -15,7 +18,7 @@ static PREVIEW_REVISION: AtomicU64 = AtomicU64::new(0);
 
 pub struct Stroke {
     target: (u64, u64, u64),
-    size: [u32; 2],
+    stack: BaseColorLayers,
     rgb: Vec<u8>,
     coverage: Vec<f32>,
     touched: Vec<usize>,
@@ -41,16 +44,32 @@ impl Stroke {
                 }
             }
         }
+        if self.touched.is_empty() {
+            return;
+        }
+        let BaseColorLayerSource::Paint(rgba) = &mut self.stack.layers[self.stack.selected].source else {
+            unreachable!("the stroke starts on a paint layer");
+        };
+        let pixels = Arc::make_mut(rgba).as_chunks_mut::<4>().0;
         let mut changed = false;
-        for index in self.touched.drain(..) {
+        for &index in &self.touched {
             let weight = std::mem::replace(&mut self.coverage[index], 0.0);
-            let dst = &mut self.rgb[index * 3..][..3];
-            for (channel, add) in dst.iter_mut().zip(self.color.to_array()) {
-                let old = f32::from(*channel);
-                let new = (old + (add - old) * weight).round() as u8;
-                changed |= new != *channel;
-                *channel = new;
+            let dst = &mut pixels[index];
+            let old_alpha = f32::from(dst[3]) / 255.0 * (1.0 - weight);
+            let alpha = old_alpha + weight;
+            let next_alpha = (alpha * 255.0).round() as u8;
+            if next_alpha == 0 {
+                continue;
             }
+            let mut next = [0, 0, 0, next_alpha];
+            for ((channel, old), add) in next.iter_mut().zip(*dst).zip(self.color.to_array()) {
+                *channel = ((f32::from(old) * old_alpha + add * weight) / alpha).round() as u8;
+            }
+            changed |= next != *dst;
+            *dst = next;
+        }
+        for index in self.touched.drain(..) {
+            self.rgb.as_chunks_mut::<3>().0[index] = self.stack.pixel(index);
         }
         if changed {
             self.revision = PREVIEW_REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
@@ -73,7 +92,7 @@ impl Stroke {
             return;
         }
 
-        let extent = Vec2::new(self.size[0] as f32, self.size[1] as f32);
+        let extent = Vec2::new(self.stack.size[0] as f32, self.stack.size[1] as f32);
         let [uv0, uv1, uv2] = mesh.uvs()[face].map(|uv| Vec2::new(uv.x, 1.0 - uv.y) * extent);
         let (e1, e2) = (uv1 - uv0, uv2 - uv0);
         let det = e1.perp_dot(e2);
@@ -111,7 +130,7 @@ impl Stroke {
                 let protected = (mask[0] * u + mask[1] * v + mask[2] * w).clamp(0.0, 1.0);
                 let falloff = 1.0 - distance_sq / radius_sq;
                 let weight = falloff * falloff * dab.strength * (1.0 - protected);
-                let index = y * self.size[0] as usize + x;
+                let index = y * self.stack.size[0] as usize + x;
                 let covered = &mut self.coverage[index];
                 if weight > *covered {
                     if *covered == 0.0 {
@@ -158,13 +177,23 @@ impl Editor {
             self.status = "Texture painting uses UVs within a single 0–1 tile".into();
             return true;
         }
-        let (size, rgb) = piece.render_textures.base_color.as_ref().filter(|map| map.valid()).map_or_else(
-            || (NEW_MAP_SIZE, vec![255; (NEW_MAP_SIZE[0] * NEW_MAP_SIZE[1] * 3) as usize]),
-            |map| (map.size, map.rgb.to_vec()),
+        let mut stack = editable_stack(&piece.render_textures);
+        if stack.layers.is_empty() && !stack.add(None) {
+            self.status = "This texture is too large to add a paint layer".into();
+            return true;
+        }
+        let layer = &stack.layers[stack.selected];
+        if !matches!(layer.source, BaseColorLayerSource::Paint(_)) || !layer.visible {
+            self.status = "Select a visible paint layer before painting".into();
+            return true;
+        }
+        let rgb = piece.render_textures.base_color.as_ref().filter(|map| map.valid()).map_or_else(
+            || vec![255; RenderTexture::byte_count(stack.size).expect("valid texture size")],
+            |map| map.rgb.to_vec(),
         );
         let mut stroke = Stroke {
             target: (self.id, piece.id, self.history.revision()),
-            size,
+            stack,
             coverage: vec![0.0; rgb.len() / 3],
             rgb,
             touched: Vec::new(),
@@ -220,7 +249,8 @@ impl Editor {
         }
         let piece = self.scene.active_mut();
         let previous = piece.render_textures.clone();
-        piece.render_textures.base_color = Some(RenderTexture { size: stroke.size, rgb: stroke.rgb.into() });
+        piece.render_textures.base_color = Some(RenderTexture { size: stroke.stack.size, rgb: stroke.rgb.into() });
+        piece.render_textures.base_color_layers = Some(Box::new(stroke.stack));
         let piece = piece.id;
         self.history.record("Paint base color texture", oxy_history::Step::RenderTextures { piece, previous });
     }
@@ -229,7 +259,7 @@ impl Editor {
 pub(crate) fn live_preview(drag: &Drag, document: u64, piece: u64) -> Option<BaseColorPreview<'_>> {
     let Drag::TexturePaint(stroke) = drag else { return None };
     (stroke.target.0 == document && stroke.target.1 == piece && stroke.revision != 0)
-        .then_some(BaseColorPreview::Stroke { size: stroke.size, rgb: &stroke.rgb, revision: stroke.revision })
+        .then_some(BaseColorPreview::Stroke { size: stroke.stack.size, rgb: &stroke.rgb, revision: stroke.revision })
 }
 
 pub(crate) fn export_png(texture: &RenderTexture, path: &Path) -> Result<(), String> {
@@ -238,14 +268,167 @@ pub(crate) fn export_png(texture: &RenderTexture, path: &Path) -> Result<(), Str
     oxy_io::write_atomic(path, &png).map_err(|e| e.to_string())
 }
 
+fn editable_stack(textures: &RenderTextures) -> BaseColorLayers {
+    textures.base_color_layers.as_deref().filter(|layers| layers.valid()).cloned().unwrap_or_else(|| {
+        let base = textures.base_color.as_ref().filter(|map| map.valid()).cloned();
+        BaseColorLayers::new(base.as_ref().map_or(NEW_MAP_SIZE, |map| map.size), base)
+    })
+}
+
+pub(crate) fn edit_layers(ed: &mut Editor, label: &'static str, edit: impl FnOnce(&mut BaseColorLayers) -> bool) {
+    let Some(piece) = ed.scene.try_active() else { return };
+    let mut stack = editable_stack(&piece.render_textures);
+    if !edit(&mut stack) {
+        return;
+    }
+    let piece = ed.scene.active_mut();
+    let previous = piece.render_textures.clone();
+    if stack.layers.is_empty() {
+        piece.render_textures.base_color = stack.base;
+        piece.render_textures.base_color_layers = None;
+    } else {
+        piece.render_textures.base_color = Some(stack.composite());
+        piece.render_textures.base_color_layers = Some(Box::new(stack));
+    }
+    let piece = piece.id;
+    ed.history.record(label, oxy_history::Step::RenderTextures { piece, previous });
+}
+
+pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
+    let Some(piece) = ed.scene.try_active() else { return };
+    let piece_id = piece.id;
+    let has_uvs = piece.mesh.has_uvs();
+    let color = brush_rgb(ed);
+    let stack = editable_stack(&piece.render_textures);
+    let enabled = !ed.job_blocks_active();
+    let mut selected = stack.selected;
+    let mut visibility = None;
+    ui.label("Base color layers");
+    for (index, layer) in stack.layers.iter().enumerate().rev() {
+        ui.horizontal(|ui| {
+            let mut visible = layer.visible;
+            if ui
+                .add_enabled(enabled, egui::Checkbox::without_text(&mut visible))
+                .on_hover_text("Layer visibility")
+                .changed()
+            {
+                visibility = Some((index, visible));
+            }
+            let kind = match layer.source {
+                BaseColorLayerSource::Paint(_) => "Paint",
+                BaseColorLayerSource::Fill(_) => "Fill",
+            };
+            if ui.selectable_label(selected == index, format!("{kind} {}", index + 1)).clicked() {
+                selected = index;
+            }
+            if let BaseColorLayerSource::Fill([r, g, b]) = layer.source {
+                ui.colored_label(egui::Color32::from_rgb(r, g, b), "■");
+            }
+        });
+    }
+    if selected != stack.selected
+        && let Some(stack) = &mut ed.scene.active_mut().render_textures.base_color_layers
+    {
+        stack.selected = selected;
+    }
+    if let Some((index, visible)) = visibility {
+        edit_layers(ed, "Texture layer visibility", |stack| {
+            stack.layers[index].visible = visible;
+            true
+        });
+    }
+    if let Some(layer) = stack.layers.get(selected) {
+        let id = ui.scope_id().with(("layer-opacity", ed.id, piece_id, selected, ed.history.revision()));
+        let mut opacity = ui.data_mut(|data| data.get_temp::<u8>(id)).unwrap_or(layer.opacity);
+        let response = ui.add_enabled(
+            enabled,
+            egui::Slider::new(&mut opacity, 0..=100).suffix("%").text("Opacity").update_while_editing(false),
+        );
+        if response.is_pointer_button_down_on() {
+            ui.data_mut(|data| data.insert_temp(id, opacity));
+        } else {
+            ui.data_mut(|data| data.remove::<u8>(id));
+            if enabled && opacity != layer.opacity {
+                edit_layers(ed, "Texture layer opacity", |stack| {
+                    stack.layers[selected].opacity = opacity;
+                    true
+                });
+            }
+        }
+        selected_layer_actions(ui, ed, &stack, selected, enabled, color);
+    }
+    ui.horizontal(|ui| {
+        for (label, fill) in [("Add paint", None), ("Add fill", Some(color))] {
+            if ui.add_enabled(enabled && has_uvs, egui::Button::new(label)).clicked() {
+                let mut added = false;
+                edit_layers(ed, "Add texture layer", |stack| {
+                    added = stack.add(fill);
+                    added
+                });
+                if !added {
+                    ed.status = "This piece has reached its texture layer limit".into();
+                }
+            }
+        }
+    });
+}
+
+fn selected_layer_actions(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    stack: &BaseColorLayers,
+    selected: usize,
+    enabled: bool,
+    color: [u8; 3],
+) {
+    ui.horizontal_wrapped(|ui| {
+        for (label, other) in [("Up", selected + 1), ("Down", selected.wrapping_sub(1))] {
+            if ui.add_enabled(enabled && other < stack.layers.len(), egui::Button::new(label)).clicked() {
+                edit_layers(ed, "Move texture layer", |stack| {
+                    stack.layers.swap(selected, other);
+                    stack.selected = other;
+                    true
+                });
+            }
+        }
+        if ui.add_enabled(enabled, egui::Button::new("Remove layer")).clicked() {
+            edit_layers(ed, "Remove texture layer", |stack| {
+                stack.layers.remove(selected);
+                stack.selected = selected.min(stack.layers.len().saturating_sub(1));
+                true
+            });
+        }
+        if let BaseColorLayerSource::Fill(fill) = stack.layers[selected].source
+            && ui
+                .add_enabled(enabled && fill != color, egui::Button::new("Use brush color"))
+                .on_hover_text("Set this fill layer to the color above")
+                .clicked()
+        {
+            edit_layers(ed, "Texture fill color", |stack| {
+                stack.layers[selected].source = BaseColorLayerSource::Fill(color);
+                true
+            });
+        }
+    });
+}
+
+fn brush_rgb(ed: &Editor) -> [u8; 3] {
+    ed.paint_color.to_array().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
 pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     ui.selectable_value(&mut ed.texture_paint, false, "Vertex color");
-    ui.selectable_value(&mut ed.texture_paint, true, "Base color texture");
+    let changed = ui.selectable_value(&mut ed.texture_paint, true, "Base color texture").changed();
+    if ed.texture_paint && (ui.button("Texture layers").clicked() || changed) {
+        use crate::workspace::Panel;
+        ed.show_inspector = true;
+        ed.workspace.select_tab(&[Panel::Brush, Panel::Stroke, Panel::Alpha, Panel::Symmetry], Some(Panel::Brush));
+    }
     ui.separator();
     if !ed.texture_paint {
         return;
     }
-    let mut color = ed.paint_color.to_array().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut color = brush_rgb(ed);
     if ui.color_edit_button_srgb(&mut color).changed() {
         ed.paint_color = Vec3::from_array(color.map(|c| f32::from(c) / 255.0));
     }

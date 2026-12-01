@@ -1,6 +1,6 @@
 # RFC 0067 · Texture painting in Beta
 
-**Status** · Base color painting merged. Linked UV inspection for review. Builds on [per-corner UVs](0020-uvs.md),
+**Status** · Base color painting and linked UV inspection merged. Paint and fill layers for review. Builds on [per-corner UVs](0020-uvs.md),
 the [Paint workspace](0062-desktop-workspaces.md), and
 [Presentation texture maps](0066-path-traced-presentation.md).
 
@@ -36,12 +36,31 @@ triangles. Dense layouts favor island outlines over internal edges. A 3D pick
 can distinguish overlapping charts that occupy the same coordinates. The
 2D view keeps the current chart selected when it is among the hits.
 
+## Base color layers
+
+In **Paint > Base color texture**, open **Texture layers** to add a transparent
+**Paint** layer or a **Fill** with the current brush color. The first stroke creates a Paint layer
+if the piece has none. Choose a visible Paint layer to receive strokes.
+Select any layer to change opacity, move it up or down, or remove it. Use the
+checkbox next to a layer to toggle visibility. Select a Fill and click **Use
+brush color** to update its color. Each stroke or layer edit is one Undo step.
+
+Each piece can hold up to eight editable layers, within a 64 MiB source-data
+budget. Imported and older flattened maps start underneath the layers at
+their original resolution. A piece without a map starts on white at
+1024 × 1024. Replacing or removing the base color map from **UV textures**
+also replaces or removes its layer stack and can be undone.
+
+The optional `PLAY` project section stores editable layers. `PTEX` holds
+their flattened RGB result so earlier versions can open the project with the
+composite intact. Current versions use the same composite in the viewport,
+Presentation, and PNG export. Texture paint keeps the single UV tile and
+triangle limits above.
+
 ## Follow-up
 
-Add seam marking, unwrap, and pack.
-Extend the paint target with separate paint and fill layers, masks, projected
-stencils, and additional material channels. Plan for viewport updates from
-the resulting composite and a consistent set of maps in Presentation.
+Add seam marking, unwrap, and pack, then layer masks, projected stencils,
+and additional material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

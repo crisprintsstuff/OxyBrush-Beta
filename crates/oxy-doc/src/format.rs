@@ -14,6 +14,7 @@
 //! - `PMAT` (optional): render material of the most recent piece, separate
 //!   from its viewport material. See `encode_render_material`.
 //! - `PTEX` (optional): UV texture for the most recent piece.
+//! - `PLAY` (optional): Editable source layers of the PTEX base color composite.
 //! - `PIEC`: one piece: `name_len:u32 name:utf8 visible:u8 vcount:u32
 //!   tcount:u32 positions:f32*3v triangles:u32*3t mask:f32*v groups:u32*t
 //!   hidden:u8*t`.
@@ -432,6 +433,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
                 sections.push((*b"PTEX", raw));
             }
         }
+        if let Some(layers) = p.render_textures.base_color_layers.as_ref().filter(|layers| layers.valid()) {
+            sections.push((*b"PLAY", encode_base_color_layers(layers)));
+        }
         if p.follows_parent_pose {
             sections.push((*b"RIGF", vec![1]));
         }
@@ -729,6 +733,72 @@ fn decode_render_texture(data: &[u8]) -> Option<(u8, oxy_mesh::render_material::
     }
     let rgb = r.take(r.remaining()).ok()?.into();
     Some((slot, RenderTexture { size, rgb }))
+}
+
+/// PLAY v1: version, width/height LE u32, base flag, selected layer index,
+/// count, optional base RGB8, then each layer's kind, visibility, opacity
+/// percent and RGB8 fill or top-left RGBA8 paint pixels.
+fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) -> Vec<u8> {
+    use oxy_mesh::render_material::BaseColorLayerSource;
+    let mut raw = Vec::with_capacity(12 + stack.layers.len() * 3 + stack.bytes());
+    raw.push(1);
+    for side in stack.size {
+        raw.extend(side.to_le_bytes());
+    }
+    raw.extend([u8::from(stack.base.is_some()), stack.selected as u8, stack.layers.len() as u8]);
+    if let Some(base) = &stack.base {
+        raw.extend_from_slice(&base.rgb);
+    }
+    for layer in &stack.layers {
+        let visible = u8::from(layer.visible);
+        match &layer.source {
+            BaseColorLayerSource::Paint(rgba) => {
+                raw.extend([0, visible, layer.opacity]);
+                raw.extend_from_slice(rgba);
+            }
+            BaseColorLayerSource::Fill(rgb) => {
+                raw.extend([1, visible, layer.opacity]);
+                raw.extend(rgb);
+            }
+        }
+    }
+    raw
+}
+
+fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::BaseColorLayers> {
+    use oxy_mesh::render_material::{
+        BaseColorLayer, BaseColorLayerSource, BaseColorLayers, MAX_BASE_COLOR_LAYERS, RenderTexture,
+    };
+    let mut r = Reader { data, pos: 0 };
+    if r.u8().ok()? != 1 {
+        return None;
+    }
+    let size = [r.u32().ok()?, r.u32().ok()?];
+    let len = RenderTexture::byte_count(size)?;
+    let has_base = r.u8().ok()?;
+    let selected = r.u8().ok()? as usize;
+    let count = r.u8().ok()? as usize;
+    if has_base > 1 || count > MAX_BASE_COLOR_LAYERS || selected >= count {
+        return None;
+    }
+    let base = if has_base == 1 { Some(RenderTexture { size, rgb: r.take(len).ok()?.into() }) } else { None };
+    let mut stack = BaseColorLayers::new(size, base);
+    for _ in 0..count {
+        let kind = r.u8().ok()?;
+        let visible = r.u8().ok()?;
+        let opacity = r.u8().ok()?;
+        if visible > 1 || opacity > 100 {
+            return None;
+        }
+        let source = match kind {
+            0 => BaseColorLayerSource::Paint(r.take(len / 3 * 4).ok()?.into()),
+            1 => BaseColorLayerSource::Fill(r.take(3).ok()?.try_into().ok()?),
+            _ => return None,
+        };
+        stack.layers.push(BaseColorLayer { visible: visible == 1, opacity, source });
+    }
+    stack.selected = selected;
+    (r.remaining() == 0 && stack.valid()).then_some(stack)
 }
 
 /// CAMR v1: version, selected id (0 for none), and camera count as u32.
@@ -1247,6 +1317,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let render_material = &tag == b"PMAT";
         let shot_lights = &tag == b"PLIT";
         let render_texture = &tag == b"PTEX";
+        let paint_layers = &tag == b"PLAY";
         let splats = &tag == b"SPLT";
         let splat_binding = &tag == b"SPBD";
         let rig = &tag == b"RIGG";
@@ -1258,6 +1329,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             || render_material
             || shot_lights
             || render_texture
+            || paint_layers
             || rig
             || rig_follower;
         if !optional && raw_len > MAX_SECTION_BYTES {
@@ -1302,6 +1374,15 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             let side = oxy_mesh::render_material::MAX_RENDER_TEXTURE_SIDE as u64;
             if raw_len > 10 + side * side * 3 || scene.pieces.is_empty() {
                 log::warn!("ignoring oversized or orphaned render texture");
+                continue;
+            }
+        }
+        if paint_layers {
+            use oxy_mesh::render_material::{MAX_BASE_COLOR_LAYER_BYTES, MAX_BASE_COLOR_LAYERS};
+            if raw_len > (12 + MAX_BASE_COLOR_LAYERS * 3 + MAX_BASE_COLOR_LAYER_BYTES) as u64
+                || !scene.pieces.last().is_some_and(|piece| piece.render_textures.base_color_layers.is_none())
+            {
+                log::warn!("ignoring oversized, repeated or orphaned base color layers");
                 continue;
             }
         }
@@ -1612,12 +1693,22 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             b"PTEX" => {
                 if let (Some(piece), Some((slot, texture))) = (scene.pieces.last_mut(), decode_render_texture(&raw)) {
                     if slot == 0 {
-                        piece.render_textures.base_color = Some(texture);
+                        if piece.render_textures.base_color_layers.is_none() {
+                            piece.render_textures.base_color = Some(texture);
+                        }
                     } else {
                         piece.render_textures.metallic_roughness = Some(texture);
                     }
                 } else {
                     log::warn!("ignoring unsupported or damaged render texture");
+                }
+            }
+            b"PLAY" => {
+                if let (Some(piece), Some(stack)) = (scene.pieces.last_mut(), decode_base_color_layers(&raw)) {
+                    piece.render_textures.base_color = Some(stack.composite());
+                    piece.render_textures.base_color_layers = Some(Box::new(stack));
+                } else {
+                    log::warn!("ignoring unsupported or damaged base color layers");
                 }
             }
             b"RIGF" => {
@@ -3293,6 +3384,31 @@ mod tests {
         let loaded = crate::Scene::from_data(decode(&bytes).unwrap()).unwrap();
         assert_eq!(loaded.active().render_material, RenderMaterial::default());
         assert_eq!(loaded.active().material, scene.active().material);
+    }
+
+    #[test]
+    fn base_color_layers_round_trip_and_a_damaged_stack_leaves_the_composite() {
+        use oxy_mesh::render_material::{BaseColorLayerSource, BaseColorLayers, RenderTexture};
+
+        let mut piece = crate::Piece::new("Layered", oxy_mesh::primitives::icosphere(1, 1.0));
+        let base = RenderTexture { size: [2, 1], rgb: [10, 20, 30, 40, 50, 60].into() };
+        let mut layers = BaseColorLayers::new(base.size, Some(base));
+        assert!(layers.add(Some([30, 60, 90])));
+        assert!(layers.add(None));
+        layers.layers[0].opacity = 55;
+        layers.layers[1].source = BaseColorLayerSource::Paint([100, 20, 30, 128, 0, 0, 0, 0].into());
+        piece.render_textures.base_color = Some(layers.composite());
+        piece.render_textures.base_color_layers = Some(Box::new(layers));
+        let scene = crate::Scene::new(piece);
+        let mut bytes = encode(&scene.to_data());
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.pieces[0].render_textures, scene.active().render_textures);
+
+        let section = bytes.windows(4).position(|tag| tag == b"PLAY").unwrap();
+        bytes[section + 20] ^= 1;
+        let loaded = decode(&bytes).unwrap();
+        assert!(loaded.pieces[0].render_textures.base_color_layers.is_none());
+        assert_eq!(loaded.pieces[0].render_textures.base_color, scene.active().render_textures.base_color);
     }
 
     #[test]

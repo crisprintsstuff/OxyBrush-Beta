@@ -1,5 +1,8 @@
 //! Per-piece metallic-roughness parameters for Presentation renders.
 
+mod layers;
+pub use layers::*;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderMaterial {
     /// sRGB base color. Vertex paint multiplies it after both are linearized.
@@ -55,6 +58,7 @@ impl RenderTexture {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RenderTextures {
     pub base_color: Option<RenderTexture>,
+    pub base_color_layers: Option<Box<BaseColorLayers>>,
     /// glTF channel convention: green roughness, blue metallic.
     pub metallic_roughness: Option<RenderTexture>,
 }
