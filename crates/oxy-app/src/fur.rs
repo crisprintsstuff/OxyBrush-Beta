@@ -151,7 +151,10 @@ enum GroomAction {
     Comb,
     Grab,
     Smooth,
+    Pinch,
 }
+
+const FUR_BRUSHES: [BrushKind; 3] = [BrushKind::Grab, BrushKind::Smooth, BrushKind::Pinch];
 
 pub(crate) struct CombMode {
     piece: u64,
@@ -214,7 +217,7 @@ impl Editor {
 
     pub(crate) fn toggle_fur_brushes(&mut self) {
         self.toggle_groom_target(GroomTarget::Brushes);
-        if self.fur_brushes_active() && !matches!(self.brush_kind, BrushKind::Grab | BrushKind::Smooth) {
+        if self.fur_brushes_active() && !FUR_BRUSHES.contains(&self.brush_kind) {
             self.brush_kind = BrushKind::Grab;
         }
     }
@@ -238,7 +241,7 @@ impl Editor {
             self.fur_comb = Some(mode);
             self.status = match target {
                 GroomTarget::Comb(_) => "Drag on the surface to comb the coat",
-                GroomTarget::Brushes => "Fur brush target active. Use Grab or Smooth to groom.",
+                GroomTarget::Brushes => "Fur brush target active. Use Grab, Smooth, or Pinch to groom.",
             }
             .into();
             return;
@@ -269,8 +272,9 @@ impl Editor {
             match (self.brush_kind, self.brush_roles().shift) {
                 (_, true) | (BrushKind::Smooth, _) => GroomAction::Smooth,
                 (BrushKind::Grab, _) => GroomAction::Grab,
+                (BrushKind::Pinch, _) => GroomAction::Pinch,
                 _ => {
-                    self.status = "Choose Grab or Smooth while the fur brush target is active".into();
+                    self.status = "Choose Grab, Smooth, or Pinch while the fur brush target is active".into();
                     return None;
                 }
             }
@@ -327,6 +331,7 @@ impl Editor {
             GroomAction::Comb => self.brush_kind,
             GroomAction::Grab => BrushKind::Grab,
             GroomAction::Smooth => BrushKind::Smooth,
+            GroomAction::Pinch => BrushKind::Pinch,
         });
         let center = self.symmetry_center();
         let Drag::FurComb(stroke) = &mut self.drag else { return };
@@ -363,6 +368,7 @@ impl Editor {
                 coat.grab_guides(&piece.mesh, &segments, initial, radius, strength)
             }
             GroomAction::Smooth => coat.smooth_guides(&piece.mesh, &segments, radius, strength),
+            GroomAction::Pinch => coat.pinch_guides(&piece.mesh, &segments, radius, strength),
         };
     }
 
@@ -381,6 +387,7 @@ impl Editor {
                 GroomAction::Comb => "Comb fur",
                 GroomAction::Grab => "Grab fur",
                 GroomAction::Smooth => "Smooth fur",
+                GroomAction::Pinch => "Pinch fur",
             };
             doc.history.record(label, Step::Fur { piece: stroke.piece, previous: Some(stroke.before) });
             self.status = label.into();
@@ -565,13 +572,13 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
         });
         if brushes {
             ui.horizontal(|ui| {
-                for brush in [BrushKind::Grab, BrushKind::Smooth] {
+                for brush in FUR_BRUSHES {
                     if ui.selectable_label(ed.brush_kind == brush, brush.label()).clicked() {
                         ed.pick_brush_from_key(brush);
                     }
                 }
             });
-            ui.small("Grab bends the strands. Hold Shift to smooth. Press Esc to return to sculpting.");
+            ui.small("Pinch draws strand tips inward. Hold Shift to smooth. Press Esc to return to sculpting.");
         } else if combing {
             ui.small("Drag on the surface to comb the fur. Press Esc when done.");
         }

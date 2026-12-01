@@ -1,6 +1,6 @@
 # RFC 0059 — Surface fur
 
-- **Status:** Viewport coats, guide combing, Beta Grab and Smooth, adaptive preview density, rebinding, and print baking implemented
+- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented
 - **Scope:** Short groomable coats on sculpt pieces.
 
 ## Workflow
@@ -16,11 +16,12 @@ coat. The current brush size and strength set its reach and influence. Release
 to record one undo step. Escape cancels a drag or leaves Comb when idle.
 
 In Beta, **Sculpt fur** in the same panel targets the coat with the regular
-**Grab** and **Smooth** brushes. Start a Grab on the surface beneath the fur,
-then drag to bend the nearby guide tips from their starting directions.
-Pick **Smooth** or hold Shift to blend neighboring directions. Fully masked
-guides stay in place. Mirror copies use the piece’s symmetry. Press Esc
-during a stroke to cancel or when idle to return to the sculpt.
+**Grab**, **Smooth**, and **Pinch** brushes. Start a Grab on the surface
+beneath the fur, then drag to bend the nearby guide tips from their starting
+directions. Pick **Smooth** or hold Shift to blend neighboring directions.
+Use **Pinch** to draw the guide tips toward the center of the stroke. Fully
+masked guides stay in place. Mirror copies use the piece’s symmetry. Press
+Esc during a stroke to cancel or when idle to return to the sculpt.
 
 The piece owns its coat. Roots follow position edits and appear only on visible
 faces. Save and reopen the project to continue with the same roots. After a
@@ -120,6 +121,37 @@ longest side. The worker checks the output for a closed, connected surface
 before it adds the piece. Check the exported scale and tuft thickness in
 the slicer for the printer and material you use.
 
+## Proposed length tools
+
+- **Scissors** shortens strands along the stroke to the chosen length. Strands
+  that are already shorter keep their length.
+- **Razor** reduces length toward the surface as you brush. Strength and
+  falloff control the transition from short stubble to a clean shave.
+- **Extend** lengthens strands toward the chosen length. It can regrow a
+  shaved patch from its original roots or lengthen a lock.
+
+Keep the edited lengths on the coat as per-root data in an optional project
+section. Older coats start at their existing lengths. The tools use sculpt
+masks, hidden faces, and symmetry. Each stroke has one Undo step, and rebind
+transfers each matched root’s length. Viewport rendering and print baking
+use the edited lengths, so a shaved strand contributes geometry only after
+it grows again.
+
+## Proposed lock tools
+
+A lock groups selected roots around an editable guide path. Strands follow
+the guide while keeping their root attachments and individual lengths.
+The preview should show how the lock shape changes before applying it.
+
+- **Twist** winds a lock around its guide. Adjust the number of turns and
+  choose the direction of the twist.
+- **Braid** interleaves three selected locks along a guide. Adjust the
+  spacing between crossings and the tightness before applying.
+
+Save guide paths and lock membership so the shapes can be adjusted after
+reopening the project. Keep roots fixed through the first crossing and
+test that the preview and the saved shapes agree.
+
 ## Acceptance
 
 - Two coats grown on the same mesh with the same seed have the same roots.
@@ -134,7 +166,7 @@ the slicer for the printer and material you use.
   that the groom returns. Undo and Redo switch between paused and rebound.
 - Comb changes local guide headings and leaves the roots and sculpt geometry
   attached to the same surface. Undo, Redo, and reopening preserve the groom.
-- Grab and Smooth edit the coat with one Undo step and preserve the root positions and sculpt geometry.
+- Grab, Smooth, and Pinch edit the coat with one Undo step and preserve the root positions and sculpt geometry.
 - Zooming away reduces the number of drawn strands. Zooming back restores the
   same coat, and split panes choose density independently.
 - Baking a groomed coat adds one closed piece with solid tufts. It exports

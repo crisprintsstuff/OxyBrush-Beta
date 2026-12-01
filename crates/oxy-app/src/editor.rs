@@ -3149,7 +3149,7 @@ impl Editor {
                 self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
             };
             if self.fur_brushes_active()
-                && (self.brush_kind == BrushKind::Smooth || self.brush_roles().shift)
+                && (matches!(self.brush_kind, BrushKind::Smooth | BrushKind::Pinch) || self.brush_roles().shift)
                 && matches!(self.drag, Drag::FurComb(_))
             {
                 self.move_fur_comb(p);
@@ -16310,6 +16310,7 @@ mod tests {
         e.brush_radius_world = 0.42;
         *e.strength_mut(BrushKind::Grab) = 0.9;
         *e.strength_mut(BrushKind::Smooth) = 1.0;
+        *e.strength_mut(BrushKind::Pinch) = 1.0;
         let mesh = &e.scene.active().mesh;
         let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
         coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
@@ -16357,14 +16358,30 @@ mod tests {
         e.pointer_down(PointerButton::Primary);
         let smooth_time = start.elapsed();
         e.pointer_up();
-        let smoothed = e.scene.active().fur.as_ref().unwrap();
-        assert_ne!(smoothed, &grabbed);
-        eprintln!("Fur with {} strands: Grab update {grab_time:?}, Smooth dab {smooth_time:?}", rest.roots.len());
-        assert_eq!(smoothed.roots, rest.roots);
+        let smoothed = e.scene.active().fur.clone().unwrap();
+        assert_ne!(smoothed, grabbed);
+        e.pick_brush_from_key(BrushKind::Pinch);
+        assert!(e.fur_brushes_active());
+        let start = std::time::Instant::now();
+        e.pointer_down(PointerButton::Primary);
+        let pinch_time = start.elapsed();
+        e.pointer_moved(motion);
+        e.pointer_up();
+        let pinched = e.scene.active().fur.clone().unwrap();
+        assert_ne!(pinched, smoothed);
+        e.undo_scene();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&smoothed));
+        e.redo_scene();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&pinched));
+        eprintln!(
+            "Fur with {} strands: Grab {grab_time:?}, Smooth {smooth_time:?}, Pinch {pinch_time:?}",
+            rest.roots.len()
+        );
+        assert_eq!(pinched.roots, rest.roots);
         assert_eq!(e.scene.active().mesh.positions, positions);
         assert_eq!(e.scene.active().mesh.normals, normals);
         let reopened = Scene::from_data(format::decode(&format::encode(&e.scene_data())).unwrap()).unwrap();
-        assert_eq!(reopened.active().fur.as_ref().unwrap().groom, smoothed.groom);
+        assert_eq!(reopened.active().fur.as_ref().unwrap().groom, pinched.groom);
 
         e.layout = crate::settings::UiLayout::Workspaces;
         e.workspace.selected = crate::workspace::Workspace::Paint;
