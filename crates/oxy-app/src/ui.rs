@@ -1108,7 +1108,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         action = Some(a);
     }
 
-    let canvas = ui.available_rect_before_wrap();
+    let canvas = ed.uv_view_canvas(ui, ui.available_rect_before_wrap());
     crate::viewport_image::paint(ui, ed, canvas);
     if let Some((pane, _)) = ed.oxymorph_comparison() {
         oxymorph_panes(ui, canvas, pane, ed.pixels_per_point);
@@ -9736,6 +9736,10 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
     };
     let pos = egui::pos2(p.x, p.y) / ed.pixels_per_point;
     if !canvas.contains(pos) || ui.ctx().is_pointer_over_egui() {
+        return;
+    }
+    if ed.uv_picking() && matches!(ed.drag, Drag::None) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         return;
     }
     match ed.drag {

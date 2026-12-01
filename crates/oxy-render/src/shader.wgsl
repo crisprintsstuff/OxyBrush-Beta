@@ -72,6 +72,7 @@ struct Piece {
 //PRIM @group(1) @binding(1) var<storage, read> face_colors: array<u32>;
 @group(2) @binding(4) var base_color_map: texture_2d<f32>;
 @group(2) @binding(5) var base_color_sampler: sampler;
+@group(2) @binding(6) var<uniform> uv_display: vec4<u32>;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -101,6 +102,7 @@ struct VsOut {
     @location(6) world_pos: vec3<f32>,
     @location(7) world_normal: vec3<f32>,
     @location(8) surface_uv: vec2<f32>,
+    @location(9) @interpolate(flat) uv_island: u32,
 };
 
 // Two targets: the shaded color, and view normal (xyz) + linear depth (w)
@@ -132,9 +134,10 @@ fn vs_main(v: VsIn) -> VsOut {
 }
 
 @vertex
-fn vs_uv(v: VsIn, @location(9) uv: vec2<f32>) -> VsOut {
+fn vs_uv(v: VsIn, @location(9) uv: vec2<f32>, @location(10) island: u32) -> VsOut {
     var o = mesh_vertex(v);
     o.surface_uv = uv;
+    o.uv_island = island;
     return o;
 }
 
@@ -498,8 +501,24 @@ fn fs_uv(
 ) -> FsOut {
     var gc = i.group_color;
     //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
-    let base = textureSample(base_color_map, base_color_sampler, vec2<f32>(i.surface_uv.x, 1.0 - i.surface_uv.y));
-    return shade_mesh(i, front, gc, base);
+    var base = vec4<f32>(0.0);
+    if (uv_display.x != 0u) {
+        base = textureSample(base_color_map, base_color_sampler, vec2<f32>(i.surface_uv.x, 1.0 - i.surface_uv.y));
+    }
+    let uv = i.surface_uv * 10.0;
+    let frequency = max(fwidth(uv.x), fwidth(uv.y));
+    if (uv_display.y != 0u && i.uv_island != 0u) {
+        let parity = (i32(floor(uv.x)) ^ i32(floor(uv.y))) & 1;
+        // Fade to the average where the checker is too fine to resolve.
+        let fade = smoothstep(0.25, 0.9, frequency);
+        let gray = mix(select(0.13, 0.86, parity == 0), 0.495, fade);
+        base = vec4<f32>(vec3<f32>(gray), 1.0);
+    }
+    var shaded = shade_mesh(i, front, gc, base);
+    if (i.uv_island != 0u && i.uv_island == uv_display.z) {
+        shaded.color = vec4<f32>(mix(shaded.color.rgb, vec3<f32>(0.08, 0.53, 0.95), 0.45), shaded.color.a);
+    }
+    return shaded;
 }
 
 fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>) -> FsOut {

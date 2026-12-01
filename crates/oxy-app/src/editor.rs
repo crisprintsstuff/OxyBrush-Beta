@@ -1588,6 +1588,7 @@ pub struct Editor {
     pub pressure: f32,
     pub drag: Drag,
     pub(crate) texture_paint: bool,
+    pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_base_color: bool,
     pub status: String,
     /// A short message shown over the viewport for a few seconds.
@@ -1959,6 +1960,7 @@ impl Default for Editor {
             pressure: 1.0,
             drag: Drag::None,
             texture_paint: false,
+            uv_view: Default::default(),
             export_base_color: false,
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
             toast: None,
@@ -3152,6 +3154,15 @@ impl Editor {
             {
                 self.move_fur_comb(p);
             }
+            return;
+        }
+        if self.uv_picking() {
+            let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
+            self.drag = if action.is_none() && self.pick_uv_island(p) {
+                Drag::None
+            } else {
+                self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
+            };
             return;
         }
         if self.texture_paint_active() && !self.brush_roles().ctrl {
@@ -12124,8 +12135,7 @@ mod tests {
         e
     }
 
-    #[test]
-    fn texture_paint_crosses_a_uv_seam_and_survives_save_export_and_undo() {
+    fn editor_with_uv_card() -> Editor {
         let mut ed = editor();
         let positions = vec![
             Vec3::new(-1.0, -0.8, 0.0),
@@ -12151,10 +12161,58 @@ mod tests {
         ed.scene = Scene::new(Piece::new("Seam card", Mesh::from_data(data)));
         ed.layout = crate::settings::UiLayout::Workspaces;
         ed.workspace.selected = crate::workspace::Workspace::Paint;
-        ed.texture_paint = true;
         ed.camera.snap(0.0, 0.0);
         let bounds = ed.scene.bounds();
         ed.camera.frame(bounds);
+        ed
+    }
+
+    #[test]
+    fn picking_a_uv_island_in_the_viewport_leaves_the_project_untouched() {
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        let mut target = None;
+        for _ in 0..50 {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            let mut frame = ctx.run_ui(raw, |ui| {
+                let available = ui.available_rect_before_wrap();
+                assert!(ed.uv_view_canvas(ui, available).width() < available.width());
+                assert_eq!(ui.available_rect_before_wrap(), available, "the 3D viewport must receive pointer input");
+            });
+            frame.textures_delta.clear();
+            target = ed.uv_target();
+            if target.is_some_and(|target| ed.uv_view.enable_test_picking(target)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        assert!(ed.uv_picking());
+        let target = target.unwrap();
+        let uvs = ed.scene.active().mesh.uvs();
+        let left = uvs.iter().position(|triangle| triangle[0].x < 0.5).unwrap();
+        let right = uvs.iter().position(|triangle| triangle[0].x > 0.5).unwrap();
+        for (x, expected_index) in [(-0.5, left), (0.5, right)] {
+            ed.pointer = ed.camera.project(Vec3::new(x, 0.0, 0.0), ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+            let overlay = ed.uv_view.inspection(target).unwrap();
+            assert_eq!(overlay.selected, Some(overlay.islands[expected_index]));
+            assert_ne!(overlay.islands[left], overlay.islands[right]);
+        }
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+        assert!(!ed.can_undo());
+        ed.scene = Scene::new(Piece::new("New", primitives::icosphere(1, 1.0)));
+        assert!(!ed.uv_picking(), "changing pieces invalidates the layout immediately");
+    }
+
+    #[test]
+    fn texture_paint_crosses_a_uv_seam_and_survives_save_export_and_undo() {
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
         ed.brush_radius_pt = 70.0;
         ed.paint_color = Vec3::new(1.0, 0.0, 0.0);
         *ed.strength_mut(BrushKind::Paint) = 1.0;
