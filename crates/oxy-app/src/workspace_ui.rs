@@ -604,6 +604,7 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             return;
         }
         Workspace::Paint => {
+            ui.toggle_value(&mut ed.uv_view.open, "UV view");
             crate::texture_paint::controls(ui, ed);
             if !ed.texture_paint {
                 brush_controls(ui, ed);

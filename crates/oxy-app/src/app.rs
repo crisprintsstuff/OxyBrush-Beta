@@ -998,7 +998,10 @@ impl App {
         let poly_wire = ed.poly_wire_piece();
         let all_wires = ed.view.wireframe && ed.view.wireframe_opacity > 0.001;
         let paint_piece = (ed.texture_paint_active() && compare.is_none()).then_some(active);
-        if paint_piece.is_none() || !ed.scene.get(active).is_some_and(shown) {
+        let uv_target = ed.uv_target();
+        let uv_inspection = uv_target.and_then(|target| ed.uv_view.inspection(target));
+        let uv_piece = (paint_piece.is_some() || uv_inspection.is_some()).then_some(active);
+        if uv_piece.is_none() || !ed.scene.get(active).is_some_and(shown) {
             g.viewport.clear_base_color_preview();
         }
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active);
@@ -1010,10 +1013,12 @@ impl App {
                 && (all_wires || Some(p.id) == poly_wire)
                 && p.mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
             g.viewport.sync(&g.device, &g.queue, p.id, &mut p.mesh, hard_edge_angle, piece_wire);
-            if paint_piece == Some(p.id) {
-                let preview = texture_stroke
-                    .or_else(|| p.render_textures.base_color.as_ref().map(oxy_render::BaseColorPreview::Stored));
-                g.viewport.sync_base_color(&g.device, &g.queue, p.id, &p.mesh, preview);
+            if uv_piece == Some(p.id) {
+                let preview = paint_piece.filter(|&id| id == p.id).and_then(|_| {
+                    texture_stroke
+                        .or_else(|| p.render_textures.base_color.as_ref().map(oxy_render::BaseColorPreview::Stored))
+                });
+                g.viewport.sync_base_color(&g.device, &g.queue, p.id, &p.mesh, preview, uv_inspection);
             }
             if let Some([a, _]) = compare {
                 compare_items[if p.id == a { 0 } else { 2 }] = Some(oxy_render::DrawItem {
@@ -1041,7 +1046,7 @@ impl App {
                     instances: None,
                     wireframe: Some(p.id) == poly_wire,
                     color_map: false,
-                    glass: glass.get(&p.id).copied().filter(|_| paint_piece != Some(p.id)),
+                    glass: glass.get(&p.id).copied().filter(|_| uv_piece != Some(p.id)),
                 });
             }
         }
