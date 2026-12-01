@@ -2,13 +2,6 @@ use super::{CLICK_PT, DrawMode, Editor, Vec2, Vec3};
 use crate::editor::JobResult;
 use oxy_mesh::retopo::Cage;
 
-pub struct Anchor {
-    pub points: Vec<Vec3>,
-    pub attached: bool,
-    pub(super) generation: u64,
-    pub(super) revision: u64,
-}
-
 impl Editor {
     pub(super) fn retopo_cut_contour(&mut self, start: Vec2, end: Vec2, background: bool) {
         if start.distance(end) < CLICK_PT * self.pixels_per_point.max(0.5) {
@@ -66,9 +59,9 @@ impl Editor {
         if ring.len() != retopo.contour_points {
             return "Contour cancelled because the point count changed".into();
         }
-        let joined = if let Some(anchor) = retopo.contour_anchor.as_ref().filter(|anchor| {
-            anchor.points.len() == ring.len() && anchor.generation == generation && anchor.revision == revision
-        }) {
+        let joined = if let Some(anchor) =
+            retopo.guide.as_ref().filter(|anchor| anchor.matches(DrawMode::Contour, ring.len(), generation, revision))
+        {
             let prior = anchor.points.clone();
             let attached = anchor.attached;
             self.status = "Could not bridge these contours. Cut a new strip on a single limb.".into();
@@ -79,18 +72,7 @@ impl Editor {
         } else {
             false
         };
-        if !joined {
-            self.history.discard_redo();
-        }
-        let entry = joined.then(|| self.history.newest_id()).flatten();
-        let revision = self.history.revision();
-        if let Some(r) = self.retopo.as_mut() {
-            if let Some(id) = entry {
-                r.contour_history.insert(id, r.contour_anchor.take());
-            }
-            r.contour_redo = None;
-            r.contour_anchor = Some(Anchor { points: ring, attached: joined, generation: r.generation, revision });
-        }
+        self.retopo_set_guide(DrawMode::Contour, ring, joined);
         if joined {
             "Contour bridged with quads. Draw another cut to continue the strip.".into()
         } else {

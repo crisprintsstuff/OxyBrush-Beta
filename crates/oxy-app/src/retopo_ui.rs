@@ -59,6 +59,7 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         (DrawMode::Points, "Points", "Place and edit points on the source mesh"),
         (DrawMode::Contour, "Contour", "Drag two cuts across a limb to bridge their rings with quads"),
         (DrawMode::Strip, "Draw strip", "Drag along the source mesh and resize the preview before applying"),
+        (DrawMode::Strokes, "Strokes", "Draw successive boundaries to fill the space between them with quads"),
     ] {
         ui.selectable_value(&mut r.mode, mode, label).on_hover_text(help);
     }
@@ -71,8 +72,19 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         DrawMode::Contour => {
             let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
             if ui.button("New strip").clicked() || changed {
-                r.contour_anchor = None;
-                r.contour_redo = None;
+                r.guide = None;
+                r.guide_redo = None;
+            }
+        }
+        DrawMode::Strokes => {
+            let changed = ui
+                .add_enabled(!busy, egui::DragValue::new(&mut r.stroke_segments).range(1..=48).prefix("Segments "))
+                .changed();
+            let reset =
+                ui.add_enabled(!busy, egui::Button::new("New patch")).on_hover_text("Start a separate patch").clicked();
+            if changed || reset {
+                r.guide = None;
+                r.guide_redo = None;
             }
         }
         DrawMode::Strip => {
@@ -113,7 +125,7 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
 
 pub(crate) fn mirror_control(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
     ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
-        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour and Draw strip follow the stroke you draw.",
+        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour, Draw strip, and Strokes follow the side you draw.",
     );
 }
 
@@ -257,8 +269,10 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     let at = |v: u32| r.screen.get(v as usize).copied().flatten().map(to_ui);
     let accent = ed.accent_color();
 
-    if let Some(anchor) = r.contour_anchor.as_ref().filter(|a| !a.attached) {
-        for (&a, &b) in anchor.points.iter().zip(anchor.points.iter().cycle().skip(1)) {
+    if let Some(guide) = r.guide.as_ref().filter(|g| !g.attached && g.mode == r.mode) {
+        let points = &guide.points;
+        let edge_count = if guide.mode == DrawMode::Contour { points.len() } else { points.len() - 1 };
+        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)).take(edge_count) {
             if let (Some(a), Some(b)) = (ed.retopo_project(a), ed.retopo_project(b)) {
                 painter.line_segment([to_ui(a), to_ui(b)], Stroke::new(2.0, accent));
             }
@@ -299,8 +313,8 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         }
     }
 
-    let drawing_strip = matches!(&ed.drag, Drag::Retopo(drag) if matches!(**drag, RetopoDrag::Strip(_)));
-    if !drawing_strip && let Some(rows) = r.strip.as_ref().and_then(|preview| preview.rows.as_ref()) {
+    let drawing_path = matches!(&ed.drag, Drag::Retopo(drag) if matches!(**drag, RetopoDrag::Path(_)));
+    if !drawing_path && let Some(rows) = r.strip.as_ref().and_then(|preview| preview.rows.as_ref()) {
         for pair in rows.windows(2) {
             let [a, b] = pair[0].sides;
             let [d, c] = pair[1].sides;
@@ -316,7 +330,7 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     // A drag in progress.
     if let Drag::Retopo(d) = &ed.drag {
         match d.as_ref() {
-            RetopoDrag::Strip(stroke) => {
+            RetopoDrag::Path(stroke) => {
                 painter.add(egui::Shape::line(
                     stroke.points.iter().copied().map(to_ui).collect(),
                     Stroke::new(2.0, accent),

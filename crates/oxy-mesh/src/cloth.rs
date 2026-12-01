@@ -2,8 +2,11 @@
 //! Compliance and accumulated multipliers follow Macklin, Müller and Chentanez,
 //! XPBD (2016): https://mmacklin.com/xpbd.pdf.
 
-use crate::{Mesh, Vec3};
-use std::collections::BTreeMap;
+use crate::{Mesh, Vec3, raycast::RaycastIndex};
+use std::{collections::BTreeMap, sync::OnceLock};
+
+mod size;
+use size::SizeConstraints;
 
 const DT: f32 = 1.0 / 60.0;
 const ITERATIONS: usize = 4;
@@ -15,11 +18,12 @@ pub struct ClothSettings {
     pub stretch: f32,
     pub bend: f32,
     pub steps: u32,
+    pub preserve_size: bool,
 }
 
 impl Default for ClothSettings {
     fn default() -> Self {
-        Self { gravity: 1.0, stretch: 0.85, bend: 0.4, steps: 32 }
+        Self { gravity: 1.0, stretch: 0.85, bend: 0.4, steps: 32, preserve_size: false }
     }
 }
 
@@ -37,6 +41,7 @@ struct Bend {
 struct Edge {
     opposite: [usize; 2],
     faces: usize,
+    winding: i32,
 }
 
 /// Cloth constraints on a snapshot, normalized to the longest side of its bounds.
@@ -48,6 +53,9 @@ pub struct Cloth {
     neighbors: Vec<Vec<usize>>,
     stretch: Vec<Stretch>,
     bend: Vec<Bend>,
+    triangles: Vec<[usize; 3]>,
+    open: Vec<bool>,
+    size_constraints: OnceLock<SizeConstraints>,
     scale: f32,
     center: Vec3,
 }
@@ -62,6 +70,7 @@ impl Cloth {
         let center = bounds.center();
         let rest: Vec<_> = mesh.positions.iter().map(|p| (*p - center) / scale).collect();
         let mut edges = BTreeMap::<[usize; 2], Edge>::new();
+        let mut triangles = Vec::with_capacity(mesh.triangle_count());
         let mut mass = vec![0.0; rest.len()];
         let mut hidden = vec![false; rest.len()];
         for (i, tri) in mesh.triangles.iter().enumerate() {
@@ -76,12 +85,14 @@ impl Cloth {
             if area <= EPSILON || !area.is_finite() {
                 continue;
             }
+            triangles.push([a, b, c]);
             for (edge, opposite) in [([a, b], c), ([b, c], a), ([c, a], b)] {
                 let item = edges.entry([edge[0].min(edge[1]), edge[0].max(edge[1])]).or_default();
                 if item.faces < 2 {
                     item.opposite[item.faces] = opposite;
                 }
                 item.faces += 1;
+                item.winding += if edge[0] < edge[1] { 1 } else { -1 };
                 mass[opposite] += area / 3.0;
             }
         }
@@ -108,8 +119,13 @@ impl Cloth {
         let mut stretch = Vec::with_capacity(edges.len());
         let mut neighbors = vec![Vec::new(); rest.len()];
         let mut bend = Vec::new();
+        let mut open = vec![false; rest.len()];
         for (edge, item) in edges {
             let [a, b] = edge;
+            if item.faces != 2 || item.winding != 0 {
+                open[a] = true;
+                open[b] = true;
+            }
             neighbors[a].push(b);
             neighbors[b].push(a);
             stretch.push(Stretch { edge, rest: rest[a].distance(rest[b]) });
@@ -129,6 +145,9 @@ impl Cloth {
             neighbors,
             stretch,
             bend,
+            triangles,
+            open,
+            size_constraints: OnceLock::new(),
             scale,
             center,
         })
@@ -147,30 +166,37 @@ impl Cloth {
         self.solve(settings, None, None, cancelled)
     }
 
-    /// Sweep moving vertices against a separate, static mesh. A small offset
-    /// on the incident side keeps a resting vertex from tunneling next step.
+    /// Drape against a single static mesh.
     pub fn drape_against(
         &self,
         settings: ClothSettings,
         collider: &Mesh,
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<Vec3>> {
-        let skin = self.scale * 0.001;
-        let bounds = collider.bounds();
-        let contact = |from: Vec3, to: Vec3| {
-            let movement = to - from;
-            let length = movement.length();
-            if length <= EPSILON {
-                return to;
+        self.drape_with_collisions(settings, &[collider], None, cancelled)
+    }
+
+    /// Drape against visible triangles and an optional scene-space Y plane.
+    pub fn drape_with_collisions(
+        &self,
+        settings: ClothSettings,
+        colliders: &[&Mesh],
+        ground: Option<f32>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<Vec3>> {
+        let ground = ground.filter(|y| y.is_finite());
+        if colliders.is_empty() && ground.is_none() {
+            return self.drape(settings, cancelled);
+        }
+        let mut surfaces = Vec::with_capacity(colliders.len());
+        for &mesh in colliders {
+            if cancelled() {
+                return None;
             }
-            let direction = movement / length;
-            if bounds.ray_entry(from, direction.recip()).is_none_or(|entry| entry > length) {
-                return to;
-            }
-            let Some(hit) = collider.raycast(from, direction).filter(|hit| hit.t <= length) else { return to };
-            let side = if hit.normal.dot(direction) > 0.0 { -hit.normal } else { hit.normal };
-            hit.point + side * skin
-        };
+            surfaces.push((mesh, RaycastIndex::new(mesh)));
+        }
+        let clearance = self.scale * 0.001;
+        let contact = |from, to| slide_contact(from, to, &surfaces, ground, clearance);
         self.solve(settings, None, Some(&contact), cancelled)
     }
 
@@ -238,6 +264,11 @@ impl Cloth {
         let gravity = Vec3::NEG_Y * (settings.gravity.clamp(0.0, 4.0) * 9.81 * DT * DT);
         let stretch_compliance = compliance(settings.stretch, 0.025);
         let bend_compliance = compliance(settings.bend, 8.0);
+        let size = settings.preserve_size.then(|| {
+            self.size_constraints
+                .get_or_init(|| SizeConstraints::new(&self.rest, &self.triangles, &self.neighbors, &self.open))
+        });
+        let mut gradients = size.map_or_else(Vec::new, |size| size.gradient_buffer(positions.len()));
         let steps = settings.steps.clamp(1, 80);
         for step in 0..steps {
             if cancelled() {
@@ -296,6 +327,9 @@ impl Cloth {
                         );
                     }
                 }
+                if let Some(size) = size {
+                    size.project(&mut positions, &weights, &mut gradients);
+                }
             }
             if let Some(contact) = contact {
                 for ((p, old), &weight) in positions.iter_mut().zip(&mut previous).zip(&weights) {
@@ -314,6 +348,46 @@ impl Cloth {
             .collect();
         result.iter().all(|p| p.is_finite()).then_some(result)
     }
+}
+
+/// Resolve the nearest contact along the move, then spend the remaining
+/// tangential motion on the surface. Repeat to catch corners between pieces.
+fn slide_contact(
+    mut from: Vec3,
+    mut to: Vec3,
+    surfaces: &[(&Mesh, RaycastIndex)],
+    ground: Option<f32>,
+    clearance: f32,
+) -> Vec3 {
+    let above_ground = |mut point: Vec3| {
+        if let Some(y) = ground {
+            point.y = point.y.max(y + clearance);
+        }
+        point
+    };
+    from = above_ground(from);
+    for _ in 0..3 {
+        let delta = to - from;
+        let length = delta.length();
+        if length <= EPSILON {
+            return from;
+        }
+        let direction = delta / length;
+        let mut contact = ground.filter(|&y| to.y < y).map(|y| ((y - from.y) / direction.y, Vec3::Y));
+        for (mesh, index) in surfaces {
+            let reach = contact.map_or(length, |(distance, _)| distance);
+            if let Some(hit) = index.first_on_segment(mesh, from, direction, reach) {
+                let normal = if hit.normal.dot(direction) > 0.0 { -hit.normal } else { hit.normal };
+                contact = Some((hit.t, normal));
+            }
+        }
+        let Some((distance, normal)) = contact else { return to };
+        let point = from + direction * distance;
+        let remaining = to - point;
+        from = above_ground(point + normal * clearance);
+        to = from + remaining - normal * remaining.dot(normal).min(0.0);
+    }
+    from
 }
 
 struct Pull {
@@ -436,6 +510,122 @@ mod tests {
         assert!(cleared.iter().any(|p| p.y < -0.2));
         assert!(hit.iter().all(|p| p.y >= -0.121));
         assert!(hit.iter().any(|p| p.y < -0.115));
+    }
+
+    #[test]
+    fn collision_uses_the_edited_surface_and_slides_along_the_first_hit() {
+        let lower = crate::primitives::plane(2, 2.0);
+        let mut edited = crate::primitives::plane(8, 2.0);
+        edited.replace_positions(
+            edited.positions.iter().map(|&p| Vec3::new(p.x, if p.x < 0.0 { 0.8 } else { 0.3 }, p.z)).collect(),
+        );
+        let surfaces = [(&lower, RaycastIndex::new(&lower)), (&edited, RaycastIndex::new(&edited))];
+        let from = Vec3::new(-0.65, 1.0, -0.2);
+        let to = Vec3::new(-0.45, -0.1, 0.2);
+        let hit = slide_contact(from, to, &surfaces, Some(-0.2), 0.001);
+        assert!(hit.abs_diff_eq(Vec3::new(to.x, 0.801, to.z), 1e-5), "{hit:?}");
+
+        let low_hit = slide_contact(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.5, -0.1, 0.0), &surfaces, None, 0.001);
+        assert!((low_hit.y - 0.301).abs() < 1e-5, "{low_hit:?}");
+
+        edited.set_hidden(vec![true; edited.triangle_count()]);
+        let surfaces = [(&lower, RaycastIndex::new(&lower)), (&edited, RaycastIndex::new(&edited))];
+        let hidden_hit = slide_contact(from, to, &surfaces, None, 0.001);
+        assert!((hidden_hit.y - 0.001).abs() < 1e-5, "{hidden_hit:?}");
+    }
+
+    #[test]
+    fn separate_pieces_and_the_ground_support_the_same_drape() {
+        let positions = [-1.0, 0.0, 1.0]
+            .into_iter()
+            .flat_map(|x| [Vec3::new(x - 0.1, 1.0, -0.1), Vec3::new(x, 1.0, 0.1), Vec3::new(x + 0.1, 1.0, -0.1)])
+            .collect();
+        let mesh = Mesh::from_data(crate::MeshData {
+            positions,
+            triangles: vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]],
+            ..Default::default()
+        });
+        let platform = |offset: Vec3| {
+            let mut p = crate::primitives::plane(2, 0.6);
+            p.replace_positions(p.positions.iter().map(|v| *v + offset).collect());
+            p
+        };
+        let a = platform(Vec3::new(-1.0, 0.6, 0.0));
+        let b = platform(Vec3::new(0.0, 0.3, 0.0));
+        let cloth = Cloth::new(&mesh).unwrap();
+        let settings = ClothSettings { steps: 55, ..ClothSettings::default() };
+        let result = cloth.drape_with_collisions(settings, &[&a, &b], Some(0.1), || false).unwrap();
+        let reverse = cloth.drape_with_collisions(settings, &[&b, &a], Some(0.1), || false).unwrap();
+        assert_eq!(result, reverse);
+        for p in result {
+            let expected = if p.x < -0.5 {
+                0.6
+            } else if p.x < 0.5 {
+                0.3
+            } else {
+                0.1
+            };
+            assert!((p.y - expected).abs() < 0.004, "{p:?} expected {expected}");
+        }
+    }
+
+    #[test]
+    fn preserve_size_reduces_area_drift_over_an_edited_support() {
+        let mut cloth_mesh = crate::primitives::plane(24, 1.6);
+        cloth_mesh.replace_positions(cloth_mesh.positions.iter().map(|p| *p + Vec3::Y * 0.65).collect());
+        cloth_mesh.mask[0] = 1.0;
+        let mut support = crate::primitives::plane(10, 0.7);
+        support.replace_positions(
+            support.positions.iter().map(|p| Vec3::new(p.x, if p.z < 0.0 { 0.42 } else { 0.22 }, p.z)).collect(),
+        );
+        let cloth = Cloth::new(&cloth_mesh).unwrap();
+        let settings = ClothSettings { steps: 48, ..ClothSettings::default() };
+        let regular = cloth.drape_with_collisions(settings, &[&support], Some(0.0), || false).unwrap();
+        let preserve = ClothSettings { preserve_size: true, ..settings };
+        let retained = cloth.drape_with_collisions(preserve, &[&support], Some(0.0), || false).unwrap();
+        let area_error = |positions: &[Vec3]| {
+            cloth_mesh
+                .triangles
+                .iter()
+                .map(|face| {
+                    let area = |points: &[Vec3]| {
+                        let [a, b, c] = face.map(|v| points[v as usize]);
+                        (b - a).cross(c - a).length() * 0.5
+                    };
+                    (area(positions) - area(&cloth_mesh.positions)).abs()
+                })
+                .sum::<f32>()
+                / cloth_mesh.surface_area()
+        };
+        let before = area_error(&regular);
+        let after = area_error(&retained);
+        assert!(after < before * 0.65, "local area drift: {before} -> {after}");
+        assert_eq!(retained[0], cloth_mesh.positions[0]);
+        assert!(retained.iter().all(|p| p.y >= -1e-5));
+        assert!(retained.iter().any(|p| p.y < 0.01));
+        assert_eq!(retained, cloth.drape_with_collisions(preserve, &[&support], Some(0.0), || false).unwrap());
+    }
+
+    #[test]
+    fn preserve_size_keeps_enclosed_volume_as_cloth_hits_the_ground() {
+        let mut mesh = crate::primitives::icosphere(2, 0.5);
+        mesh.replace_positions(mesh.positions.iter().map(|p| *p + Vec3::Y * 0.8).collect());
+        let rest_volume = mesh.signed_volume();
+        let cloth = Cloth::new(&mesh).unwrap();
+        let settings = ClothSettings { steps: 48, ..ClothSettings::default() };
+        let error = |preserve_size| {
+            let positions = cloth
+                .drape_with_collisions(ClothSettings { preserve_size, ..settings }, &[], Some(0.0), || false)
+                .unwrap();
+            assert!(positions.iter().all(|p| p.y >= -1e-5));
+            assert!(positions.iter().any(|p| p.y < 0.01));
+            let mut deformed = mesh.clone();
+            deformed.replace_positions(positions);
+            ((deformed.signed_volume() - rest_volume) / rest_volume).abs()
+        };
+        let before = error(false);
+        let after = error(true);
+        assert!(after < 0.04 && after < before * 0.5, "relative volume drift: {before} -> {after}");
     }
 
     #[test]

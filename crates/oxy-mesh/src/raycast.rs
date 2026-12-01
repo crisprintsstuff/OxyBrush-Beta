@@ -47,6 +47,11 @@ impl RaycastIndex {
         self.nearest_matching(mesh, origin, direction, f32::INFINITY, |hit| hit.t != 0.0)
     }
 
+    /// Closest visible hit along a forward segment on the indexed mesh.
+    pub(crate) fn first_on_segment(&self, mesh: &Mesh, origin: Vec3, direction: Vec3, length: f32) -> Option<RayHit> {
+        self.nearest_matching(mesh, origin, direction, length, |hit| hit.t >= 0.0)
+    }
+
     /// Project onto a nearby, similarly oriented visible triangle. Unlike
     /// brush rays, reprojection includes hits exactly on the source point.
     pub(crate) fn project_normal(

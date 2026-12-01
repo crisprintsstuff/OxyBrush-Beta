@@ -5547,6 +5547,7 @@ pub fn context_hint(ed: &Editor) -> String {
             _ if ed.tab_held => "Retopology: drag a border edge to pull out a quad",
             _ if retopo.mode == DrawMode::Contour => "Retopology: drag across a limb to cut a contour",
             _ if retopo.mode == DrawMode::Strip => "Retopology: drag on the surface to preview a row of quads",
+            _ if retopo.mode == DrawMode::Strokes => "Retopology: draw successive boundaries to bridge quads",
             _ => "Retopology: click to place a point · drag to move · drag empty space: orbit",
         }
         .into();

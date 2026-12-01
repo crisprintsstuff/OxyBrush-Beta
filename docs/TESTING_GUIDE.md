@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 5.0.0-beta.6](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.6).
+Download [OxyBrush Beta 5.0.0-beta.7](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.7).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.6](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.6-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.7-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -44,6 +44,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 ## Retopology strip smoke test
 
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
+
+## 5.0.0-beta.7 smoke test
+
+1. **Workspaces.** Open the brush thumbnail picker and the Space brush finder. Resize the application. Check that each picker grows to the window edge when it needs to scroll. Toggle mirror axes and add or change a subdivision level with the controls beside the workflow tabs or in the row below.
+2. **Cloth.** Drop a sheet over two edited colliders and enable **Ground plane**. Compare **Preserve size** off and on with the same settings. Repeat with a closed shell. Check pins, Apply, and Undo. Try the dense-mesh toggle above 24,000 triangles in the same session.
+3. **Retopology.** In **Strokes**, sketch two boundaries to make a row of quads. Draw the second in reverse, extend the patch with a third, and undo and redo the draft and bridges. Switch to **Draw strip** and check Width, Segments, Apply, and Cancel.
+4. **Fur.** Grow a coat and lower Spacing. Check that denser coats can exceed 20,000 roots and the panel shows when it hits the 60,000-strand cap.
 
 ## 5.0.0-beta.6 smoke test
 
