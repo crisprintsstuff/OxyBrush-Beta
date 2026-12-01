@@ -299,7 +299,12 @@ fn piece_material(piece: &oxy_doc::Piece) -> Material {
     } else {
         None
     };
-    Material { surface, glass, textures: piece.render_textures.clone() }
+    let textures = RenderTextures {
+        base_color: piece.render_textures.base_color.clone(),
+        metallic_roughness: piece.render_textures.metallic_roughness.clone(),
+        base_color_layers: None,
+    };
+    Material { surface, glass, textures }
 }
 
 fn instancers(scene: &Scene) -> impl Iterator<Item = (u64, &oxy_doc::Instancer)> {
@@ -727,10 +732,14 @@ impl TextureRequest {
         }
         let previous = piece.render_textures.clone();
         let slot = self.slot.get(&mut piece.render_textures);
-        if *slot == texture {
+        let replaces_layers = self.slot == TextureSlot::BaseColor && previous.base_color_layers.is_some();
+        if *slot == texture && !replaces_layers {
             return;
         }
         *slot = texture;
+        if replaces_layers {
+            piece.render_textures.base_color_layers = None;
+        }
         doc.history.record("Render texture", oxy_history::Step::RenderTextures { piece: self.piece, previous });
     }
 }
@@ -748,18 +757,19 @@ fn texture_controls(ui: &mut egui::Ui, ed: &mut Editor, piece: u64) {
             ui.small("This mesh needs UVs for render textures.");
         }
         for slot in [TextureSlot::BaseColor, TextureSlot::MetallicRoughness] {
+            let layered = slot == TextureSlot::BaseColor && textures.base_color_layers.is_some();
             let texture = slot.get(&mut textures);
             let request = TextureRequest { document, piece, slot };
             ui.label(slot.label());
             ui.horizontal_wrapped(|ui| {
-                let button = if texture.is_some() { "Replace…" } else { "Load…" };
+                let button = if layered { "Replace map and layers…" } else if texture.is_some() { "Replace…" } else { "Load…" };
                 if ui.add_enabled(has_uvs, egui::Button::new(button)).clicked() {
                     ed.shot_preview.texture_requested = Some(request);
                 }
                 if let Some(texture) = texture {
                     let [width, height] = texture.size;
                     ui.small(format!("{width} × {height}"));
-                    if ui.button("Remove").clicked() {
+                    if ui.button(if layered { "Remove map and layers" } else { "Remove" }).clicked() {
                         request.apply(ed, None);
                     }
                 }

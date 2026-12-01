@@ -392,6 +392,7 @@ impl Change {
                     .flatten()
                     .map(|texture| texture.rgb.len())
                     .sum::<usize>()
+                    + textures.base_color_layers.as_ref().map_or(0, |layers| layers.bytes())
                     + 64
             }
             Change::Link { .. } => 80,
