@@ -55,6 +55,7 @@ fn main() {
         instances: None,
         wireframe: false,
         color_map: false,
+        fur_colors: None,
         glass: None,
     };
     // The viewport between the default panels.

@@ -20,6 +20,13 @@ pub enum Region {
     Group(u32),
 }
 
+/// Fur colors picked in sRGB. A missing tip uses the root color throughout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colors {
+    pub root: [u8; 3],
+    pub tip: Option<[u8; 3]>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub region: Region,

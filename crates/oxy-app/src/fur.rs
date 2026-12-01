@@ -5,7 +5,7 @@ use crate::instances::InstanceDraw;
 use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
-use oxy_mesh::fur::{Coat, CombSegment, LengthTool, MAX_ROOTS, Region, Settings};
+use oxy_mesh::fur::{Coat, Colors, CombSegment, LengthTool, MAX_ROOTS, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_sculpt::BrushKind;
@@ -511,6 +511,18 @@ impl Editor {
         });
     }
 
+    pub(crate) fn set_fur_colors(&mut self, colors: Option<Colors>, new_edit: bool) {
+        let Some(piece) = self.scene.try_active_mut() else { return };
+        if piece.fur_colors == colors {
+            return;
+        }
+        let previous = std::mem::replace(&mut piece.fur_colors, colors);
+        let piece = piece.id;
+        if new_edit {
+            self.history.record("Change fur color", Step::FurColors { piece, previous });
+        }
+    }
+
     fn remove_fur(&mut self) {
         self.pointer_up();
         let Some(piece) = self.scene.try_active_mut() else { return };
@@ -523,17 +535,58 @@ impl Editor {
     }
 }
 
+fn color_controls(ui: &mut egui::Ui, ed: &mut Editor, before: Option<Colors>, key: egui::Id) {
+    let mut custom = before.is_some();
+    let mut colors = before.unwrap_or(Colors { root: [111, 70, 48], tip: None });
+    ui.strong("Coat color");
+    ui.checkbox(&mut custom, "Custom color").on_hover_text("Give the fur a color independent of the piece material.");
+    if custom {
+        ui.horizontal(|ui| {
+            ui.label(if colors.tip.is_some() { "Root color" } else { "Color" });
+            ui.color_edit_button_srgb(&mut colors.root);
+        });
+        let mut gradient = colors.tip.is_some();
+        if ui.checkbox(&mut gradient, "Separate tip color").changed() {
+            colors.tip = gradient.then_some(colors.root);
+        }
+        if let Some(tip) = &mut colors.tip {
+            ui.horizontal(|ui| {
+                ui.label("Tip color");
+                ui.color_edit_button_srgb(tip);
+            });
+        }
+    }
+    let value = custom.then_some(colors);
+    let key = key.with("color_drag");
+    let gesture = ui.ctx().dragged_id();
+    if before != value {
+        let revision = ed.history.revision();
+        let prior = ui.data(|data| data.get_temp::<(egui::Id, u64, Option<Colors>)>(key));
+        // A continuous picker drag updates the viewport but adds just one undo step.
+        let first = gesture.is_none_or(|id| prior != Some((id, revision, before)));
+        ed.set_fur_colors(value, first);
+        if let Some(id) = gesture {
+            let revision = ed.history.revision();
+            ui.data_mut(|data| data.insert_temp(key, (id, revision, value)));
+        }
+    }
+    if gesture.is_none() {
+        ui.data_mut(|data| data.remove::<(egui::Id, u64, Option<Colors>)>(key));
+    }
+}
+
 pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
     const VISIBLE_FACES: &str = "Visible faces";
     let Some(piece) = ed.scene.try_active() else { return };
     let stored = piece.fur.as_ref().map(|coat| coat.settings);
+    let colors = piece.fur_colors;
     let editable = !piece.is_spheres() && piece.multires.is_none() && piece.link.is_none();
     if !editable && stored.is_none() {
         ui.label("Select a sculpt piece at a single subdivision level to grow fur.");
         return;
     }
     let span = piece.mesh.bounds().extent().max_element().max(0.001);
-    let key = ui.scope_id().with(("fur_settings", piece.id));
+    let key = ui.scope_id().with(("fur_settings", ed.id, piece.id));
     let mut draft = ui
         .data_mut(|data| data.get_temp::<(Option<Settings>, Settings)>(key))
         .filter(|(original, _)| *original == stored)
@@ -558,6 +611,73 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
     });
     let count = piece.fur.as_ref().map_or(0, |coat| coat.roots.len());
     let rebindable = coat_needs_binding && editable && piece.fur.as_ref().is_some_and(|c| c.rebind_source.is_some());
+    if coat_needs_binding {
+        ui.label(if rebindable {
+            "The saved coat is paused. Rebind it to the current surface to keep its groom."
+        } else {
+            "The saved coat is paused until its surface is restored or you grow it again."
+        });
+    } else if count == MAX_ROOTS {
+        ui.label(format!("{count} strands · coat limit"))
+            .on_hover_text("Grow fur on a smaller region to concentrate density once the coat reaches its limit.");
+    } else if stored.is_some() {
+        ui.label(format!("{count} strands"));
+    }
+    if count > 0 {
+        let brushes = ed.fur_brushes_active();
+        let active = ed.fur_comb.as_ref().filter(|_| ed.fur_comb_active()).map(|mode| mode.target);
+        let combing = matches!(active, Some(GroomTarget::Comb(_)));
+        let can_groom = editable && !coat_needs_binding && !busy && ed.oxymorph_preview_pair().is_none();
+        ui.strong("Grooming");
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(combing || can_groom, egui::Button::selectable(combing, "Comb")).clicked() {
+                ed.toggle_fur_comb();
+            }
+            if ui.add_enabled(brushes || can_groom, egui::Button::selectable(brushes, "Sculpt fur")).clicked() {
+                ed.toggle_fur_brushes();
+            }
+        });
+        if brushes {
+            ui.horizontal(|ui| {
+                for brush in FUR_BRUSHES {
+                    if ui.selectable_label(ed.brush_kind == brush, brush.label()).clicked() {
+                        ed.pick_brush_from_key(brush);
+                    }
+                }
+            });
+            ui.small("Pinch draws strand tips inward. Hold Shift to smooth. Press Esc to return to sculpting.");
+        } else if combing {
+            ui.small("Drag on the surface to comb the fur. Press Esc when done.");
+        }
+        ui.strong("Length tools");
+        ui.horizontal_wrapped(|ui| {
+            for (tool, label, tip) in [
+                (LengthTool::Scissors, "Scissors", "Trim the strands you brush to the target length."),
+                (LengthTool::Razor, "Razor", "Gradually shave the strands you brush."),
+                (LengthTool::Extend, "Extend", "Lengthen strands or regrow a shaved patch toward the target length."),
+            ] {
+                let selected = active == Some(GroomTarget::Length(tool));
+                if ui
+                    .add_enabled(selected || can_groom, egui::Button::selectable(selected, label))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    ed.toggle_fur_length_tool(tool);
+                }
+            }
+        });
+        if let Some(mode) = &mut ed.fur_comb
+            && let GroomTarget::Length(tool) = mode.target
+        {
+            if tool != LengthTool::Razor {
+                let maximum = stored.map_or(0.0, |settings| settings.length * 4.0).max(mode.length);
+                ui.add(crate::widgets::Bar(egui::Slider::new(&mut mode.length, 0.0..=maximum).text("Target length")));
+            }
+            ui.small("Drag on the surface. Press Esc when done.");
+        }
+    }
+    ui.separator();
+    ui.strong("Growth settings");
     ui.add_enabled_ui(!busy && editable, |ui| {
         let selected = match draft.region {
             Region::Whole => VISIBLE_FACES,
@@ -594,74 +714,23 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
             ui.add(egui::DragValue::new(&mut draft.seed));
         });
     });
-    if coat_needs_binding {
-        ui.label(if rebindable {
-            "The saved coat is paused. Rebind it to the current surface to keep its groom."
-        } else {
-            "The saved coat is paused until its surface is restored or you grow it again."
-        });
-    } else if count == MAX_ROOTS {
-        ui.label(format!("{count} strands · coat limit"))
-            .on_hover_text("Grow fur on a smaller region to concentrate density once the coat reaches its limit.");
-    } else if stored.is_some() {
-        ui.label(format!("{count} strands"));
-    }
-    if count > 0 {
-        let brushes = ed.fur_brushes_active();
-        let active = ed.fur_comb.as_ref().filter(|_| ed.fur_comb_active()).map(|mode| mode.target);
-        let combing = matches!(active, Some(GroomTarget::Comb(_)));
-        let can_groom = editable && !coat_needs_binding && !busy && ed.oxymorph_preview_pair().is_none();
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(combing || can_groom, egui::Button::selectable(combing, "Comb")).clicked() {
-                ed.toggle_fur_comb();
-            }
-            if ui.add_enabled(brushes || can_groom, egui::Button::selectable(brushes, "Sculpt fur")).clicked() {
-                ed.toggle_fur_brushes();
-            }
-        });
-        if brushes {
-            ui.horizontal(|ui| {
-                for brush in FUR_BRUSHES {
-                    if ui.selectable_label(ed.brush_kind == brush, brush.label()).clicked() {
-                        ed.pick_brush_from_key(brush);
-                    }
-                }
-            });
-            ui.small("Pinch draws strand tips inward. Hold Shift to smooth. Press Esc to return to sculpting.");
-        } else if combing {
-            ui.small("Drag on the surface to comb the fur. Press Esc when done.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            for (tool, label) in
-                [(LengthTool::Scissors, "Scissors"), (LengthTool::Razor, "Razor"), (LengthTool::Extend, "Extend")]
-            {
-                let selected = active == Some(GroomTarget::Length(tool));
-                if ui.add_enabled(selected || can_groom, egui::Button::selectable(selected, label)).clicked() {
-                    ed.toggle_fur_length_tool(tool);
-                }
-            }
-        });
-        if let Some(mode) = &mut ed.fur_comb
-            && let GroomTarget::Length(tool) = mode.target
-        {
-            if tool != LengthTool::Razor {
-                let maximum = stored.map_or(0.0, |settings| settings.length * 4.0).max(mode.length);
-                ui.add(crate::widgets::Bar(egui::Slider::new(&mut mode.length, 0.0..=maximum).text("Target length")));
-            }
-            ui.small("Drag on the surface. Press Esc when done.");
-        }
-    }
     ui.horizontal_wrapped(|ui| {
         if rebindable && ui.add_enabled(!busy, egui::Button::new("Rebind coat")).clicked() {
             ed.rebind_fur();
         }
-        if ui.add_enabled(!busy && editable, egui::Button::new("Grow fur")).clicked() {
+        if ui
+            .add_enabled(!busy && editable, egui::Button::new("Grow fur"))
+            .on_hover_text("Apply the growth settings to this piece. Use Extend in Length tools to regrow a patch.")
+            .clicked()
+        {
             ed.generate_fur(draft);
         }
         if stored.is_some() && ui.add_enabled(!busy, egui::Button::new("Remove coat")).clicked() {
             ed.remove_fur();
         }
     });
+    ui.separator();
+    ui.add_enabled_ui(!busy && editable, |ui| color_controls(ui, ed, colors, key));
     if stored.is_some() {
         ui.collapsing("Print bake", |ui| {
             ui.label("Creates a solid piece and hides the groomed source.");

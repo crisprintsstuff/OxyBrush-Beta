@@ -82,6 +82,7 @@ fn xray_and_glass_respect_opaque_depth() {
         instances: None,
         wireframe: false,
         color_map: false,
+        fur_colors: None,
         glass: None,
     };
     let rear = DrawItem { id: 2, active: false, ..item };
@@ -158,6 +159,17 @@ fn xray_and_glass_respect_opaque_depth() {
     }
     let instance_card = DrawItem { id: 6, instances: Some(1), ..item };
     assert_ne!(center(&render(&culled, &[instance_card], None)), center(&bg), "surface instances stay double sided");
+
+    let gradient = oxy_mesh::fur::Colors { root: [255, 0, 0], tip: Some([0, 0, 255]) };
+    let strand = DrawItem { id: 4, instances: Some(1), fur_colors: Some(gradient), ..item };
+    let no_paint = ViewSettings { show_vertex_color: false, ..settings };
+    let dyed = render(&no_paint, &[strand], None);
+    let root = sample(&dyed, 32, 42);
+    let tip = sample(&dyed, 32, 18);
+    assert!(root[0] > root[2], "root should be red: {root:?}");
+    assert!(tip[2] > tip[0], "tip should be blue: {tip:?}");
+    let undyed = render(&no_paint, &[DrawItem { fur_colors: None, ..strand }], None);
+    assert_ne!(sample(&undyed, 32, 42), root, "clearing custom colors restores the piece material");
 
     assert_ne!(center(&solid), center(&ghost));
     assert_ne!(center(&bg), center(&ghost));

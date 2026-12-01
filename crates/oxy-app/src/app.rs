@@ -1029,6 +1029,7 @@ impl App {
                     instances: None,
                     wireframe: false,
                     color_map: false,
+                    fur_colors: None,
                     glass: glass.get(&p.id).copied(),
                 });
             } else if p.visible
@@ -1046,6 +1047,7 @@ impl App {
                     instances: None,
                     wireframe: Some(p.id) == poly_wire,
                     color_map: false,
+                    fur_colors: None,
                     glass: glass.get(&p.id).copied().filter(|_| uv_piece != Some(p.id)),
                 });
             }
@@ -1086,14 +1088,16 @@ impl App {
                 g.viewport.set_instances(&g.device, &g.queue, d.key, &d.transforms);
                 self.instance_uploaded.insert(d.key, d.generation);
             }
+            let strand_host = crate::fur::strand_host(d.source);
             items.push(oxy_render::DrawItem {
                 id: d.source,
                 active: d.host == active,
                 preview: false,
-                material: slot_of(crate::fur::strand_host(d.source).unwrap_or(d.source)),
+                material: slot_of(strand_host.unwrap_or(d.source)),
                 instances: Some(d.key),
                 wireframe: false,
                 color_map: false,
+                fur_colors: strand_host.and_then(|id| ed.scene.get(id)?.fur_colors),
                 glass: glass.get(&d.source).copied(),
             });
         }
@@ -1120,6 +1124,7 @@ impl App {
                 instances: None,
                 wireframe: false,
                 color_map: morph_map,
+                fur_colors: None,
                 glass: mix_glass,
             });
         }
@@ -1141,6 +1146,7 @@ impl App {
                 instances: None,
                 wireframe: force_preview_wire,
                 color_map: single_mix && morph_map,
+                fur_colors: None,
                 glass: if single_mix { mix_glass } else { curve_piece.and_then(|id| glass.get(&id).copied()) },
             };
             if let Some([a, b]) = compare {
@@ -1167,6 +1173,7 @@ impl App {
                     instances: None,
                     wireframe: false,
                     color_map: false,
+                    fur_colors: None,
                     glass: None,
                 });
             }

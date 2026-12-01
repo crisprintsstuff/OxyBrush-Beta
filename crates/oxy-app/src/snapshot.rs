@@ -306,6 +306,7 @@ mod tests {
             instances: None,
             wireframe: false,
             color_map: false,
+            fur_colors: None,
             glass: None,
         }];
         let settings = ViewSettings {
