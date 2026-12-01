@@ -1,6 +1,6 @@
 //! Command palette (Ctrl+K) and type-to-pick brush finder (Space).
 //!
-//! Both are the same small window: a search field over a list of entries,
+//! Both use a window with a search field over a list of entries,
 //! filtered by a fuzzy match as you type. Up/Down move, Enter runs, Esc
 //! closes. Everything in it is also reachable from the menus; the palette
 //! is just the fast path for people who know what they want.
@@ -29,11 +29,12 @@ pub struct Palette {
     pub query: String,
     pub selected: usize,
     anchor: Option<egui::Rect>,
+    first_frame: bool,
 }
 
 impl Palette {
     pub fn new(mode: PaletteMode) -> Self {
-        Self { mode, query: String::new(), selected: 0, anchor: None }
+        Self { mode, query: String::new(), selected: 0, anchor: None, first_frame: true }
     }
 
     pub fn below(mut self, anchor: egui::Rect) -> Self {
@@ -880,7 +881,9 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
     };
     let screen = ctx.content_rect();
     let width = 460.0_f32.min(screen.width() - 32.0);
+    let frame = egui::Frame::window(&ctx.global_style());
     let window = egui::Window::new(title)
+        .frame(frame)
         .id(egui::Id::unique("command_palette"))
         .title_bar(false)
         .collapsible(false)
@@ -893,6 +896,11 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         window.anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 72.0))
     };
     window.show(ctx, |ui| {
+        let brush_finder = p.mode == PaletteMode::Brushes;
+        if brush_finder {
+            let height = screen.bottom() - ui.next_widget_position().y - frame.total_margin().bottom;
+            ui.set_max_height(height.max(0.0));
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).strong());
             ui.label(RichText::new("Up/Down move · Enter choose · Esc close").weak().small());
@@ -907,7 +915,8 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         if p.query.starts_with(' ') {
             p.query = p.query.trim_start().to_owned();
         }
-        if p.query != before {
+        let query_changed = p.query != before;
+        if query_changed {
             p.selected = 0;
         }
         let list = ranked(entries(ed, p.mode), &p.query);
@@ -925,9 +934,17 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         if list.is_empty() {
             ui.label(RichText::new("Nothing matches").weak());
         }
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        let first_frame = std::mem::take(&mut p.first_frame);
+        let reveal_selection = !brush_finder || first_frame || query_changed || up || down;
+        let height = if brush_finder { f32::INFINITY } else { 360.0 };
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             for (i, e) in list.iter().enumerate() {
-                if entry_row(ui, e, i == p.selected).clicked() {
+                let selected = i == p.selected;
+                let row = entry_row(ui, e, selected);
+                if selected && reveal_selection {
+                    row.scroll_to_me(None);
+                }
+                if row.clicked() {
                     chosen = Some(e.clone());
                 }
             }
@@ -950,9 +967,7 @@ fn entry_row(ui: &mut Ui, e: &Entry, selected: bool) -> egui::Response {
             if selected { v.selection.bg_fill } else { v.widgets.hovered.bg_fill },
         );
     }
-    if selected {
-        r.scroll_to_me(None);
-    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &e.label));
     let text_color = if selected { v.selection.stroke.color } else { v.text_color() };
     let font = egui::TextStyle::Body.resolve(ui.style());
     ui.painter().text(

@@ -21,10 +21,15 @@ brightness settings. **Find command** opens an anchored command palette
 from the right side of the menu bar. A narrow window can show a magnifier
 in its place, and systems with a native menu bar put it on the workflow row.
 The key hint follows the assigned shortcut.
-Use **Scene** for mirror axes, subdivision levels, and linked-project actions.
+Mirror axes and subdivision levels stay visible beside the workflow tabs.
+On narrow windows they move to a row below the tabs. **Scene** keeps
+scene status, help, and linked-project actions.
 
 The Sculpt and Paint strips keep the current brush picker, alpha, material,
-favorites, selection shape, and the most-used sliders together. **Brushes**
+favorites, selection shape, and the most-used sliders together. The brush
+picker opens toward the edge with more room, and scrolls only when its
+grid exceeds the available height. The keyboard brush finder also grows
+to fill the available height. **Brushes**
 shows or hides the full shelf in its saved dock. The shelf starts hidden in
 new workspace layouts.
 
@@ -72,7 +77,10 @@ its first launch, so switching editions preserves each edition's preferences.
 
 ## Acceptance
 
+- Open the brush picker at the top and bottom of the window. The last row
+  is clickable without scrolling when it fits.
 - Toggle the full brush shelf, drag it to an empty bottom dock, and keep choosing brushes.
+- Check mirror axes and levels at desktop width and in a narrow window.
 - Start and finish Retopology from its workflow strip.
 - Reorder a panel or tab in its current dock or move it to another edge.
 - Switch an inspector tab, change workspaces, and return to the same inspector tab.
