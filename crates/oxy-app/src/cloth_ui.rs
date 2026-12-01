@@ -5,7 +5,7 @@ use crate::editor::{Drag, Editor};
 use glam::{Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_mesh::Mesh;
-use oxy_mesh::cloth::{Cloth, ClothSettings};
+use oxy_mesh::cloth::{Cloth, ClothSettings, Collider};
 use std::collections::BTreeSet;
 use std::sync::{
     Arc,
@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 
 const MAX_TRIANGLES: usize = 24_000;
 const MAX_DENSE_TRIANGLES: usize = 250_000;
-const MAX_COLLIDER_TRIANGLES: usize = 8_000;
+const DENSE_COLLIDER_WARNING_TRIANGLES: usize = 100_000;
 
 #[derive(Clone, Copy)]
 struct Source {
@@ -76,7 +76,7 @@ pub(crate) struct Session {
     original: Arc<Mesh>,
     settings: ClothSettings,
     pull: Option<Pull>,
-    colliders: Vec<(Source, Arc<Mesh>)>,
+    colliders: Vec<(Source, Arc<Collider>)>,
     ground: bool,
     ground_height: f32,
     cloth: Option<Arc<Cloth>>,
@@ -155,14 +155,15 @@ impl Session {
                 let positions = match pull {
                     Some(pull) => cloth.pull(pull.seed, pull.center, pull.radius, pull.displacement, cancelled),
                     None => {
-                        let meshes: Vec<_> = colliders.iter().map(Arc::as_ref).collect();
-                        cloth.drape_with_collisions(settings, &meshes, ground, cancelled)
+                        let colliders: Vec<_> = colliders.iter().map(Arc::as_ref).collect();
+                        cloth.drape_with_colliders(settings, &colliders, ground, cancelled)
                     }
                 };
                 if cancelled() {
                     return Err("Cloth preview cancelled.");
                 }
-                let positions = positions.ok_or("Cloth could not produce a finite preview.")?;
+                let positions =
+                    positions.ok_or("Cloth could not produce a stable preview. Try fewer steps or lower gravity.")?;
                 let mut mesh = (*original).clone();
                 mesh.replace_positions(positions);
                 Ok(mesh)
@@ -379,7 +380,7 @@ impl Editor {
                     .iter()
                     .find(|(source, _)| source.matches(piece))
                     .cloned()
-                    .unwrap_or_else(|| (Source::new(piece), Arc::new(piece.mesh.clone())))
+                    .unwrap_or_else(|| (Source::new(piece), Arc::new(Collider::new(&piece.mesh))))
             })
             .collect();
         if let Some(session) = &mut self.cloth {
@@ -434,10 +435,7 @@ fn take_response(mut job: Worker) -> std::thread::Result<Response> {
 }
 
 fn collider_candidate(piece: &Piece, cloth: u64) -> bool {
-    piece.id != cloth
-        && piece.visible
-        && (1..=MAX_COLLIDER_TRIANGLES).contains(&piece.mesh.triangle_count())
-        && piece.mesh.vertex_count() <= MAX_COLLIDER_TRIANGLES * 2
+    piece.id != cloth && piece.visible && piece.mesh.triangle_count() > 0
 }
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
@@ -500,10 +498,16 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         }
                     })
                     .response
-                    .on_hover_text(format!(
-                        "Choose visible pieces with up to {MAX_COLLIDER_TRIANGLES} triangles each."
-                    ));
+                    .on_hover_text("Choose visible pieces. Dense colliders can increase preview time and memory.");
             });
+            let collider_triangles: usize =
+                colliders.iter().filter_map(|&id| ed.scene.get(id)).map(|piece| piece.mesh.triangle_count()).sum();
+            if collider_triangles >= DENSE_COLLIDER_WARNING_TRIANGLES {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("{collider_triangles} collider triangles. Previews may take longer and use more memory."),
+                );
+            }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut ground, "Ground plane");
                 if ground {
@@ -660,9 +664,10 @@ mod tests {
     #[test]
     fn changing_any_selected_collider_invalidates_the_preview() {
         let mut ed = sheet();
-        for name in ["Seat", "Back"] {
-            ed.scene.pieces.push(Piece::new(name, oxy_mesh::primitives::plane(2, 1.0)));
-        }
+        ed.scene.pieces.push(Piece::new("Seat", oxy_mesh::primitives::plane(2, 1.0)));
+        let dense = oxy_mesh::primitives::plane(80, 1.0);
+        assert!(dense.triangle_count() > 8_000);
+        ed.scene.pieces.push(Piece::new("Back", dense));
         let ids: BTreeSet<_> = ed.scene.pieces[1..].iter().map(|piece| piece.id).collect();
         let before = ed.scene.active().mesh.positions.clone();
 
