@@ -42,13 +42,16 @@ previous groom.
 
 Evaluate a root position and normal from its current triangle. Draw a shared
 tapered strand ribbon at each root with the viewport instancing path. Cap a
-coat at 20,000 preview strands. Cache the transforms by topology, face state,
-and mesh edits. Generation runs as a background job. Strand geometry stays in
+coat at 60,000 strands in Beta. The Fur panel shows when the count reaches
+this limit so the artist knows when narrower spacing stops adding strands.
+Surface instance scatter has its own 20,000-root budget. Cache the transforms
+by topology, face state, and mesh edits. Generation runs as a background job. Strand geometry stays in
 the viewport, so the original sculpt remains the piece in the outliner.
 
 The optional `FUR1` project section stores parameters, a topology signature,
-and bounded root records. Loading remaps face indices as meshes are packed
-into chunks. An older reader can skip the section and open the sculpt.
+and up to 20,000 roots. Denser coats use the optional `FUR2` section with the
+same record layout and the higher bound. Loading remaps face indices as meshes
+are packed into chunks. Older versions open the sculpt and skip a dense coat.
 
 ## Guide grooming
 

@@ -362,7 +362,7 @@ pub fn scatter_anchors(
     hidden: &[bool],
     opts: ScatterOpts<'_>,
 ) -> Vec<Anchor> {
-    scatter_surface(positions, triangles, hidden, opts, |_, anchor| anchor)
+    scatter_surface(positions, triangles, hidden, opts, MAX_SCATTER_ROOTS, |_, anchor| anchor)
 }
 
 pub(crate) fn scatter_surface<T>(
@@ -370,10 +370,11 @@ pub(crate) fn scatter_surface<T>(
     triangles: &[[u32; 3]],
     hidden: &[bool],
     opts: ScatterOpts<'_>,
+    max_roots: usize,
     mut at_root: impl FnMut(u32, Anchor) -> T,
 ) -> Vec<T> {
     let ScatterOpts { spacing, seed, orient, mask, group, gradient } = opts;
-    if !spacing.is_finite() || spacing <= 0.0 {
+    if max_roots == 0 || !spacing.is_finite() || spacing <= 0.0 {
         return Vec::new();
     }
     const MAX_ATTEMPTS: u32 = 200_000;
@@ -447,7 +448,7 @@ pub(crate) fn scatter_surface<T>(
         };
         anchors
             .push(at_root(triangle as u32, Anchor { points: [tri[0], tri[1], tri[2], tri[0]], weights, edge, key: k }));
-        if anchors.len() == MAX_SCATTER_ROOTS {
+        if anchors.len() == max_roots {
             break;
         }
     }
