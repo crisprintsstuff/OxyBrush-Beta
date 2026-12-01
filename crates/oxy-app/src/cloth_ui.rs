@@ -5,7 +5,7 @@ use crate::editor::{Drag, Editor};
 use glam::{Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_mesh::Mesh;
-use oxy_mesh::cloth::{Cloth, ClothSettings, Collider};
+use oxy_mesh::cloth::{Cloth, ClothForce, ClothSettings, Collider};
 use std::collections::BTreeSet;
 use std::sync::{
     Arc,
@@ -16,6 +16,49 @@ use std::thread::JoinHandle;
 const MAX_TRIANGLES: usize = 24_000;
 const MAX_DENSE_TRIANGLES: usize = 250_000;
 const DENSE_COLLIDER_WARNING_TRIANGLES: usize = 100_000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum FilterMode {
+    Gravity,
+    Inflate,
+    Expand,
+    Scale,
+    Pinch,
+}
+
+impl FilterMode {
+    const ALL: [Self; 5] = [Self::Gravity, Self::Inflate, Self::Expand, Self::Scale, Self::Pinch];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Gravity => "Gravity",
+            Self::Inflate => "Inflate",
+            Self::Expand => "Expand",
+            Self::Scale => "Scale",
+            Self::Pinch => "Pinch",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Gravity => "Positive pulls down. Negative pulls up.",
+            Self::Inflate => "Positive pushes outward along the cloth surface. Negative pulls inward.",
+            Self::Expand => "Positive adds room for folds. Negative contracts the cloth's rest size.",
+            Self::Scale => "Positive scales out from the piece center. Negative scales in.",
+            Self::Pinch => "Positive pulls toward the picked point. Negative pushes away.",
+        }
+    }
+
+    fn force(self, amount: f32, pivot: Vec3, pinch_point: Option<Vec3>) -> Option<ClothForce> {
+        Some(match self {
+            Self::Gravity => ClothForce::Gravity,
+            Self::Inflate => ClothForce::Inflate(amount),
+            Self::Expand => ClothForce::Expand(amount),
+            Self::Scale => ClothForce::Scale { amount, pivot },
+            Self::Pinch => ClothForce::Pinch { amount, point: pinch_point? },
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Source {
@@ -75,6 +118,10 @@ pub(crate) struct Session {
     source: Source,
     original: Arc<Mesh>,
     settings: ClothSettings,
+    mode: FilterMode,
+    amount: f32,
+    pinch_point: Option<Vec3>,
+    picking_pinch: bool,
     pull: Option<Pull>,
     colliders: Vec<(Source, Arc<Collider>)>,
     ground: bool,
@@ -96,6 +143,10 @@ impl Session {
             source: Source::new(piece),
             original: Arc::new(piece.mesh.clone()),
             settings: ClothSettings::default(),
+            mode: FilterMode::Gravity,
+            amount: 0.35,
+            pinch_point: None,
+            picking_pinch: false,
             pull,
             colliders: Vec::new(),
             ground: false,
@@ -133,14 +184,15 @@ impl Session {
     }
 
     fn kick(&mut self) {
-        if self.worker.is_some() || self.shown == self.generation {
+        if self.worker.is_some() || self.shown == self.generation || self.picking_pinch {
             return;
         }
         let original = Arc::clone(&self.original);
         let cloth = self.cloth.clone();
         let colliders: Vec<_> = self.colliders.iter().map(|(_, mesh)| Arc::clone(mesh)).collect();
         let ground = self.ground.then_some(self.ground_height);
-        let settings = self.settings;
+        let Some(force) = self.mode.force(self.amount, original.bounds().center(), self.pinch_point) else { return };
+        let settings = ClothSettings { force, ..self.settings };
         let pull = self.pull;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
@@ -162,8 +214,8 @@ impl Session {
                 if cancelled() {
                     return Err("Cloth preview cancelled.");
                 }
-                let positions =
-                    positions.ok_or("Cloth could not produce a stable preview. Try fewer steps or lower gravity.")?;
+                let positions = positions
+                    .ok_or("Cloth could not produce a stable preview. Try fewer steps or a smaller effect.")?;
                 let mut mesh = (*original).clone();
                 mesh.replace_positions(positions);
                 Ok(mesh)
@@ -246,6 +298,19 @@ impl Editor {
         } else {
             self.status = "Cloth Brush off.".into();
         }
+    }
+
+    pub(crate) fn cloth_picking_pinch(&self) -> bool {
+        self.cloth.as_ref().is_some_and(|session| session.picking_pinch && session.matches(self))
+    }
+
+    pub(crate) fn cloth_pick_pinch_point(&mut self, pos: Vec2) -> bool {
+        let Some(hit) = self.surface_hit_at(pos) else { return false };
+        let Some(session) = &mut self.cloth else { return false };
+        session.pinch_point = Some(hit.point);
+        session.picking_pinch = false;
+        session.changed();
+        true
     }
 
     pub(crate) fn cloth_brush_down(&mut self, pos: Vec2) -> bool {
@@ -438,6 +503,19 @@ fn collider_candidate(piece: &Piece, cloth: u64) -> bool {
     piece.id != cloth && piece.visible && piece.mesh.triangle_count() > 0
 }
 
+pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
+    let Some(session) = ed.cloth.as_ref().filter(|s| s.mode == FilterMode::Pinch && !s.picking_pinch && s.matches(ed))
+    else {
+        return;
+    };
+    if let Some(pos) = session.pinch_point.and_then(|point| crate::ui::project_point(ed, point)) {
+        let painter = ui.painter().with_clip_rect(canvas);
+        let color = ui.visuals().selection.stroke.color;
+        painter.circle_filled(pos, 5.0, color);
+        painter.circle_stroke(pos, 7.0, egui::Stroke::new(1.0, color));
+    }
+}
+
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.cloth_poll();
     if busy {
@@ -445,6 +523,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     }
     let Some(session) = ed.cloth.as_ref().filter(|s| s.pull.is_none()) else { return };
     let mut settings = session.settings;
+    let mut mode = session.mode;
+    let mut amount = session.amount;
+    let mut pick_point = false;
     let initial_colliders: BTreeSet<_> = session.colliders.iter().map(|(src, _)| src.piece).collect();
     let mut colliders = initial_colliders.clone();
     let mut ground = session.ground;
@@ -460,7 +541,27 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if session.cloth.as_ref().is_none_or(|cloth| !cloth.has_pins()) {
                 ui.label("Mask a region before opening the filter to pin it in place.");
             }
-            ui.add(egui::Slider::new(&mut settings.gravity, 0.0..=4.0).text("Gravity"));
+            ui.horizontal(|ui| {
+                ui.label("Mode");
+                egui::ComboBox::from_id_salt("cloth_mode").selected_text(mode.label()).show_ui(ui, |ui| {
+                    for choice in FilterMode::ALL {
+                        ui.selectable_value(&mut mode, choice, choice.label()).on_hover_text(choice.hint());
+                    }
+                });
+            });
+            let strength = if mode == FilterMode::Gravity {
+                egui::Slider::new(&mut settings.gravity, -4.0..=4.0).text("Gravity")
+            } else {
+                egui::Slider::new(&mut amount, -1.0..=1.0).text("Amount")
+            };
+            ui.add(strength).on_hover_text(mode.hint());
+            if mode == FilterMode::Pinch {
+                if session.picking_pinch || session.pinch_point.is_none() {
+                    ui.label("Click the cloth to place the pinch point.");
+                } else {
+                    pick_point = ui.button("Move pinch point").clicked();
+                }
+            }
             ui.add(egui::Slider::new(&mut settings.stretch, 0.0..=1.0).text("Stretch resistance"));
             ui.add(egui::Slider::new(&mut settings.bend, 0.0..=1.0).text("Bend resistance"));
             ui.add(egui::Slider::new(&mut settings.steps, 1..=80).text("Steps"));
@@ -531,7 +632,23 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     let session = ed.cloth.as_mut().unwrap();
-    if session.settings != settings || session.ground != ground || session.ground_height != ground_height {
+    if session.settings != settings
+        || session.mode != mode
+        || session.amount != amount
+        || session.ground != ground
+        || session.ground_height != ground_height
+        || pick_point
+    {
+        if session.mode != mode {
+            session.picking_pinch = mode == FilterMode::Pinch && session.pinch_point.is_none();
+        }
+        session.picking_pinch |= pick_point;
+        if session.picking_pinch {
+            session.preview = None;
+            session.error = None;
+        }
+        session.mode = mode;
+        session.amount = amount;
         session.settings = settings;
         session.ground = ground;
         session.ground_height = ground_height;
@@ -639,6 +756,40 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.positions, rest);
         ed.redo();
         assert_eq!(ed.scene.active().mesh.positions, preview);
+    }
+
+    #[test]
+    fn pinch_waits_for_a_viewport_hit_before_preview_and_apply() {
+        let mut ed = sheet();
+        let rest = ed.scene.active().mesh.positions.clone();
+        ed.canvas = [0.0, 0.0, 800.0, 600.0];
+        ed.canvas_full = ed.canvas;
+        ed.camera.pitch = 0.4;
+        ed.cloth_open();
+        let session = ed.cloth.as_mut().unwrap();
+        session.mode = FilterMode::Pinch;
+        session.picking_pinch = true;
+
+        assert!(!ed.cloth_poll());
+        assert!(ed.cloth_preview().is_none());
+        assert!(ed.cloth_picking_pinch());
+
+        let point = Vec3::new(-0.25, 0.0, 0.1);
+        ed.pointer = ed.camera.project(point, ed.canvas_size());
+        ed.pointer_down(crate::editor::PointerButton::Primary);
+        ed.pointer_up();
+        let session = ed.cloth.as_ref().unwrap();
+        assert!(!session.picking_pinch);
+        assert!(session.pinch_point.unwrap().abs_diff_eq(point, 1e-4));
+        wait(&mut ed);
+
+        let preview = ed.cloth_preview().unwrap().positions.clone();
+        assert_ne!(preview, rest);
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+        ed.cloth_apply();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, rest);
     }
 
     #[test]

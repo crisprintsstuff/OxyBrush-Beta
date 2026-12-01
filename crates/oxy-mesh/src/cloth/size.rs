@@ -69,7 +69,8 @@ impl SizeConstraints {
         if self.volumes.is_empty() { Vec::new() } else { vec![Vec3::ZERO; vertices] }
     }
 
-    pub(super) fn project(&self, positions: &mut [Vec3], weights: &[f32], gradients: &mut [Vec3]) {
+    pub(super) fn project(&self, positions: &mut [Vec3], weights: &[f32], gradients: &mut [Vec3], rest_scale: f32) {
+        let area_scale = rest_scale * rest_scale;
         for &(face, rest, max_motion) in &self.areas {
             let [a, b, c] = face.map(|v| positions[v]);
             let normal = area_vector([a, b, c]);
@@ -77,11 +78,11 @@ impl SizeConstraints {
             if area > EPSILON {
                 let n = normal / area;
                 let derivatives = [(b - c).cross(n), (c - a).cross(n), (a - b).cross(n)];
-                project(positions, weights, face, derivatives, area - rest, (0.0, max_motion), &mut 0.0);
+                project(positions, weights, face, derivatives, area - rest * area_scale, (0.0, max_motion), &mut 0.0);
             }
         }
         for shell in &self.volumes {
-            shell.project(positions, weights, gradients);
+            shell.project(positions, weights, gradients, area_scale * rest_scale);
         }
     }
 }
@@ -90,7 +91,7 @@ impl Volume {
     // PBD (Müller et al., 2007, §4.4), at unity pressure. The signed sum is six
     // times the volume. Subtracting a local origin reduces cancellation. The
     // derivative of that origin cancels over a closed, oriented surface.
-    fn project(&self, positions: &mut [Vec3], weights: &[f32], gradients: &mut [Vec3]) {
+    fn project(&self, positions: &mut [Vec3], weights: &[f32], gradients: &mut [Vec3], volume_scale: f32) {
         for &v in &self.vertices {
             gradients[v] = Vec3::ZERO;
         }
@@ -112,7 +113,7 @@ impl Volume {
             denominator += weight * gradient_sq;
             largest = largest.max(weight * weight * gradient_sq);
         }
-        let correction = limit_motion((self.rest - volume) / denominator, largest, self.max_motion);
+        let correction = limit_motion((self.rest * volume_scale - volume) / denominator, largest, self.max_motion);
         if correction.is_finite() {
             for &v in &self.vertices {
                 positions[v] += gradients[v] * (weights[v] * correction);

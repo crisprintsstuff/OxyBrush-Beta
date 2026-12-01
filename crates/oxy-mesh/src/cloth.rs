@@ -18,8 +18,49 @@ const EPSILON: f32 = 1e-8;
 // Bound one projection to a fraction of the local rest span after contact.
 const PROJECTION_STEP_FRACTION: f32 = 0.20;
 
+/// Whole-piece cloth drive. Amounts range from -1 to 1. Points are in scene space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClothForce {
+    Gravity,
+    Inflate(f32),
+    Expand(f32),
+    Scale { amount: f32, pivot: Vec3 },
+    Pinch { amount: f32, point: Vec3 },
+}
+
+impl ClothForce {
+    fn normalized(self, center: Vec3, span: f32) -> Option<Self> {
+        let amount = match self {
+            Self::Gravity => return Some(Self::Gravity),
+            Self::Inflate(amount) | Self::Expand(amount) | Self::Scale { amount, .. } | Self::Pinch { amount, .. } => {
+                amount
+            }
+        };
+        if !amount.is_finite() {
+            return None;
+        }
+        let amount = amount.clamp(-1.0, 1.0);
+        Some(match self {
+            Self::Inflate(_) => Self::Inflate(amount),
+            Self::Expand(_) => Self::Expand(amount),
+            Self::Scale { pivot, .. } if pivot.is_finite() => Self::Scale { amount, pivot: (pivot - center) / span },
+            Self::Pinch { point, .. } if point.is_finite() => Self::Pinch { amount, point: (point - center) / span },
+            _ => return None,
+        })
+    }
+
+    fn fold_seed(self) -> f32 {
+        match self {
+            Self::Expand(amount) | Self::Pinch { amount, .. } => amount.max(0.0),
+            Self::Scale { amount, .. } => (-amount).max(0.0),
+            _ => 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClothSettings {
+    pub force: ClothForce,
     pub gravity: f32,
     pub stretch: f32,
     pub bend: f32,
@@ -29,7 +70,7 @@ pub struct ClothSettings {
 
 impl Default for ClothSettings {
     fn default() -> Self {
-        Self { gravity: 1.0, stretch: 0.85, bend: 0.4, steps: 32, preserve_size: false }
+        Self { force: ClothForce::Gravity, gravity: 1.0, stretch: 0.85, bend: 0.4, steps: 32, preserve_size: false }
     }
 }
 
@@ -325,7 +366,20 @@ impl Cloth {
             targets.retain(|&(v, _, _)| weights[v] > 0.0);
             targets
         });
-        let gravity = Vec3::NEG_Y * (settings.gravity.clamp(0.0, 4.0) * 9.81 * DT * DT);
+        let force = settings.force.normalized(self.center, self.scale)?;
+        let gravity = if force == ClothForce::Gravity { settings.gravity.clamp(-4.0, 4.0) } else { 0.0 };
+        let gravity = Vec3::NEG_Y * (gravity * 9.81 * DT * DT);
+        let pressure = if let ClothForce::Inflate(amount) = force { amount * 4.0 * 9.81 * DT * DT } else { 0.0 };
+        let seed = force.fold_seed();
+        let seed_height = if seed > 0.0 {
+            // Give a perfectly flat, compressed sheet a direction in which to buckle.
+            let average_edge = self.stretch.iter().map(|edge| edge.rest).sum::<f32>() / self.stretch.len() as f32;
+            seed * average_edge * 0.10
+        } else {
+            0.0
+        };
+        let mut normals =
+            if pressure != 0.0 || seed_height > 0.0 { vec![Vec3::ZERO; positions.len()] } else { Vec::new() };
         let stretch_compliance = compliance(settings.stretch, 0.025);
         let bend_compliance = compliance(settings.bend, 8.0);
         let size = settings.preserve_size.then(|| {
@@ -338,20 +392,45 @@ impl Cloth {
             if cancelled() {
                 return None;
             }
+            let progress = (step + 1) as f32 / steps as f32;
+            let rest_scale = match force {
+                ClothForce::Expand(amount) => 1.0 + 0.5 * amount * progress,
+                _ => 1.0,
+            };
+            let guide = match force {
+                ClothForce::Scale { amount, pivot } if amount != 0.0 => Some((pivot, 1.0 + 0.5 * amount * progress)),
+                ClothForce::Pinch { amount, point } if amount != 0.0 => Some((point, 1.0 - 0.5 * amount * progress)),
+                _ => None,
+            };
+            let seed_height = if step == 0 { seed_height } else { 0.0 };
+            if pressure != 0.0 || seed_height > 0.0 {
+                face_normals(&positions, &self.triangles, &mut normals);
+            }
             for (v, ((p, old), &weight)) in positions.iter_mut().zip(&mut previous).zip(&weights).enumerate() {
                 if weight > 0.0 {
                     let velocity = (*p - *old) * 0.98;
                     *old = *p;
-                    *p += velocity + gravity * self.mobility[v];
+                    let mut acceleration = gravity;
+                    if pressure != 0.0 || seed_height > 0.0 {
+                        let wave =
+                            if seed_height > 0.0 { self.rest[v].dot(Vec3::new(23.0, 41.0, 31.0)).sin() } else { 0.0 };
+                        acceleration += normals[v].normalize_or_zero() * (pressure + seed_height * wave);
+                    }
+                    *p += velocity + acceleration * self.mobility[v];
                 }
             }
             stretch_lambdas.fill(0.0);
             bend_lambdas.fill(0.0);
             for _ in 0..ITERATIONS {
                 if let Some(targets) = &targets {
-                    let fraction = (step + 1) as f32 / steps as f32;
                     for &(v, displacement, influence) in targets {
-                        positions[v] = positions[v].lerp(self.rest[v] + displacement * fraction, influence);
+                        positions[v] = positions[v].lerp(self.rest[v] + displacement * progress, influence);
+                    }
+                }
+                if let Some((center, factor)) = guide {
+                    for (v, p) in positions.iter_mut().enumerate() {
+                        let target = self.rest[v] + (self.rest[v] - center) * (factor - 1.0);
+                        *p = p.lerp(target, self.mobility[v] * 0.15);
                     }
                 }
                 for (constraint, lambda) in self.stretch.iter().zip(&mut stretch_lambdas) {
@@ -368,7 +447,7 @@ impl Cloth {
                             &weights,
                             constraint.edge,
                             [-n, n],
-                            length - constraint.rest,
+                            length - constraint.rest * rest_scale,
                             (stretch_compliance, f32::INFINITY),
                             lambda,
                         );
@@ -392,7 +471,7 @@ impl Cloth {
                     }
                 }
                 if let Some(size) = size {
-                    size.project(&mut positions, &weights, &mut gradients);
+                    size.project(&mut positions, &weights, &mut gradients, rest_scale);
                 }
             }
             if let Some(contact) = contact {
@@ -414,6 +493,18 @@ impl Cloth {
             .map(|((p, &weight), &original)| if weight == 0.0 { original } else { p * self.scale + self.center })
             .collect();
         result.iter().all(|p| p.is_finite()).then_some(result)
+    }
+}
+
+/// Area-weighted directions from the visible cloth faces at the current step.
+fn face_normals(positions: &[Vec3], triangles: &[[usize; 3]], normals: &mut [Vec3]) {
+    normals.fill(Vec3::ZERO);
+    for &face in triangles {
+        let [a, b, c] = face.map(|v| positions[v]);
+        let normal = (b - a).cross(c - a);
+        for v in face {
+            normals[v] += normal;
+        }
     }
 }
 
@@ -735,7 +826,14 @@ mod tests {
         };
         let left = translated(crate::primitives::cube(3, 0.55), Vec3::new(-0.28, 0.22, 0.11));
         let right = translated(crate::primitives::icosphere(2, 0.32), Vec3::new(0.39, 0.2, -0.15));
-        let settings = ClothSettings { gravity: 0.55, stretch: 1.0, bend: 0.94, steps: 80, preserve_size: true };
+        let settings = ClothSettings {
+            gravity: 0.55,
+            stretch: 1.0,
+            bend: 0.94,
+            steps: 80,
+            preserve_size: true,
+            ..Default::default()
+        };
         let shell = crate::primitives::icosphere(4, 0.6);
         let sheet = translated(crate::primitives::plane(48, 1.8), Vec3::Y * 0.92);
         for mesh in [shell, sheet] {
@@ -752,6 +850,69 @@ mod tests {
                 .fold(0.0, f32::max);
             assert!(max_stretch < 5.0, "maximum stretch: {max_stretch}");
             assert!(draped.iter().zip(&mesh.positions).any(|(a, b)| a.distance(*b) > 0.05));
+        }
+    }
+
+    #[test]
+    fn negative_gravity_lifts_and_negative_pressure_deflates() {
+        let mesh = crate::primitives::icosphere(2, 0.5);
+        let cloth = Cloth::new(&mesh).unwrap();
+        let settings = ClothSettings { steps: 18, ..Default::default() };
+        let centroid_height = |points: &[Vec3]| points.iter().map(|p| p.y).sum::<f32>() / points.len() as f32;
+        let average_radius = |points: &[Vec3]| points.iter().map(|p| p.length()).sum::<f32>() / points.len() as f32;
+        for sign in [-1.0, 1.0] {
+            let gravity = cloth.drape(ClothSettings { gravity: sign, ..settings }, || false).unwrap();
+            assert!(sign * (centroid_height(&gravity) - centroid_height(&mesh.positions)) < -0.05);
+            let inflate =
+                cloth.drape(ClothSettings { force: ClothForce::Inflate(sign), ..settings }, || false).unwrap();
+            let radius_change = average_radius(&inflate) - average_radius(&mesh.positions);
+            assert!(sign * radius_change > 0.015, "pressure {sign}: radius changed by {radius_change}");
+        }
+    }
+
+    #[test]
+    fn expand_reverses_rest_size_with_preserve_size_enabled() {
+        let mesh = crate::primitives::plane(8, 1.0);
+        let cloth = Cloth::new(&mesh).unwrap();
+        let area = |points: &[Vec3]| {
+            mesh.triangles
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|v| points[v as usize]);
+                    (b - a).cross(c - a).length() * 0.5
+                })
+                .sum::<f32>()
+        };
+        let settings = ClothSettings { force: ClothForce::Expand(0.8), preserve_size: true, ..Default::default() };
+        let expanded = cloth.drape(settings, || false).unwrap();
+        assert!(area(&expanded) > 1.5 * area(&mesh.positions));
+        let contracted = cloth.drape(ClothSettings { force: ClothForce::Expand(-0.8), ..settings }, || false).unwrap();
+        assert!(area(&contracted) < 0.6 * area(&mesh.positions));
+        assert_eq!(expanded, cloth.drape(settings, || false).unwrap());
+    }
+
+    #[test]
+    fn scale_and_pinch_reverse_their_guides_and_keep_pins() {
+        let mesh = sheet(1.0);
+        let cloth = Cloth::new(&mesh).unwrap();
+        let pivot = Vec3::new(-0.5, 0.0, 0.0);
+        let mean_x = |points: &[Vec3]| points.iter().map(|p| p.x).sum::<f32>() / points.len() as f32;
+        for sign in [-1.0, 1.0] {
+            let drives = [
+                (ClothForce::Scale { amount: sign, pivot }, sign),
+                (ClothForce::Pinch { amount: sign, point: pivot }, -sign),
+            ];
+            for (force, sign) in drives {
+                let result = cloth.drape(ClothSettings { force, ..Default::default() }, || false).unwrap();
+                assert!(sign * (mean_x(&result) - mean_x(&mesh.positions)) > 0.02, "{force:?}");
+                assert!(
+                    result
+                        .iter()
+                        .zip(&mesh.positions)
+                        .zip(&mesh.mask)
+                        .all(|((moved, rest), &mask)| mask < 1.0 || moved == rest)
+                );
+            }
         }
     }
 

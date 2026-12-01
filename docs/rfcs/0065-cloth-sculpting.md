@@ -1,6 +1,6 @@
 # RFC 0065 — Cloth sculpting
 
-**Status:** Cloth Filter, local Cloth Brush, scene colliders, and optional size retention are implemented in OxyBrush Beta. Tracks [#669](https://github.com/crisprintsstuff/OxyBrush/issues/669) and [Beta #56](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/56).
+**Status:** Cloth Filter, local Cloth Brush, scene colliders, optional size retention, and reversible filter modes are implemented in OxyBrush Beta. Tracks [#669](https://github.com/crisprintsstuff/OxyBrush/issues/669) and [Beta #56](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/56).
 
 ## Summary
 
@@ -114,15 +114,23 @@ exact pin positions. Cloth self-contact remains a separate phase.
 
 ## Filter modes
 
-Keep Gravity as the default drape. Add modes to the Cloth Filter window
-that reuse the current preview, masking, collider, and Undo behavior.
+Choose **Mode** in the Cloth Filter window. **Gravity** is the default.
+All five modes reuse the preview, masking, colliders, and Apply and Undo
+workflow. Change the sign of the slider to reverse the effect.
 
-- **Inflate** applies pressure along the cloth’s surface normals.
-- **Expand** lengthens the rest edges and lets the constraints create folds
-  around pinned regions.
-- **Scale** guides the cloth toward scaled positions around the piece pivot,
-  with the simulation shaping folds around the held areas.
-- **Pinch** draws the cloth toward a picked point on the surface.
+| Mode | Positive | Negative |
+| --- | --- | --- |
+| Gravity | Pulls cloth down | Lifts cloth up |
+| Inflate | Pushes out along the surface normals | Pulls in along the normals |
+| Expand | Lengthens rest edges so restrained cloth folds | Shortens rest edges |
+| Scale | Guides the cloth away from the piece center | Guides the cloth toward the piece center |
+| Pinch | Pulls toward a point you click on the cloth | Pushes away from that point |
 
-Use the public [Blender Cloth Filter manual](https://docs.blender.org/manual/id/4.5/sculpt_paint/sculpting/tools/cloth_filter.html)
-as a reference for the mode behavior. These modes are planned.
+**Move pinch point** lets you pick again on the starting shape. The new
+point is marked in the viewport. Expand scales the area and volume targets
+when **Preserve size** is on so the cloth retains the new rest size.
+Scale and Pinch apply soft position targets as the solver keeps the cloth
+connected and resolves contact.
+
+The [Blender Cloth Filter manual](https://projects.blender.org/blender/blender-manual/src/branch/main/manual/sculpt_paint/sculpting/tools/cloth_filter.rst)
+describes the reference behavior.
