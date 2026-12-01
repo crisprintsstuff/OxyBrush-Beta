@@ -4,22 +4,6 @@ use super::*;
 use crate::workspace::{Dock, Panel, Workspace};
 use egui::{Align2, DragAndDrop, Id, LayerId, Order, Rect, Sense, StrokeKind};
 
-pub(super) fn palette() -> Palette {
-    Palette {
-        bg: Color32::from_rgb(18, 22, 30),
-        panel: Color32::from_rgb(25, 30, 39),
-        window: Color32::from_rgb(33, 40, 50),
-        faint: Color32::from_rgb(30, 36, 46),
-        text: Color32::from_rgb(224, 229, 236),
-        inactive_weak: Color32::from_rgb(32, 39, 49),
-        inactive_fill: Color32::from_rgb(39, 47, 58),
-        hovered_weak: Color32::from_rgb(43, 51, 64),
-        hovered_fill: Color32::from_rgb(49, 59, 74),
-        stroke: Color32::from_rgb(70, 81, 97),
-        window_stroke: Color32::from_rgb(51, 62, 76),
-    }
-}
-
 pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
     let available = ui.available_width() - reserve;
     if available < 28.0 {
@@ -261,6 +245,10 @@ fn layout_menu(ui: &mut Ui, ed: &mut Editor) {
                 }
             }
         });
+        if tips::button(ui, "Appearance…", Cmd::ThemeWindow).clicked() {
+            ed.open_theme(ed.theme_tab);
+            ui.close();
+        }
         if ui.button("Reset this workspace").on_hover_text("Restore its default docks and open panels.").clicked() {
             ed.workspace.reset();
             ui.close();
