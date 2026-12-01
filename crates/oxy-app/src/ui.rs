@@ -480,11 +480,7 @@ pub fn apply_theme(
         egui::Visuals::dark()
     };
 
-    let mut p = if layout == UiLayout::Workspaces && theme == ThemePreset::Graphite && !is_high_contrast {
-        workspaces::palette()
-    } else {
-        theme_palette(theme, is_high_contrast)
-    };
+    let mut p = theme_palette(theme, is_high_contrast);
     if !is_high_contrast {
         p = p.adjusted(ui_tint_color, ui_tint_intensity, ui_brightness);
     }
@@ -12186,6 +12182,32 @@ mod tests {
         assert_eq!(filtered[0].index, 0); // Root (ancestor preserved)
         assert_eq!(filtered[1].index, 1); // Child (ancestor preserved)
         assert_eq!(filtered[2].index, 2); // Grandchild (matches)
+    }
+
+    #[test]
+    fn workspaces_use_the_neutral_graphite_palette() {
+        let ctx = egui::Context::default();
+        apply_theme(
+            &ctx,
+            ThemePreset::Graphite,
+            Default::default(),
+            AccentPreset::Terracotta,
+            [0; 3],
+            CornerStyle::Rounded,
+            SliderSize::Normal,
+            None,
+            false,
+            1.0,
+            UiLayout::Workspaces,
+            None,
+            0.0,
+            0.0,
+        );
+        let graphite = theme_palette(ThemePreset::Graphite, false);
+        let visuals = &ctx.global_style().visuals;
+        assert_eq!(visuals.panel_fill, graphite.panel);
+        assert_eq!(visuals.window_fill, graphite.window);
+        assert_eq!(visuals.extreme_bg_color, graphite.bg);
     }
 
     #[test]
