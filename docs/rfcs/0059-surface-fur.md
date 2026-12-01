@@ -1,6 +1,6 @@
 # RFC 0059 — Surface fur
 
-- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented
+- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented. Coat color and grouped length tools in Beta
 - **Scope:** Short groomable coats on sculpt pieces.
 
 ## Workflow
@@ -9,7 +9,7 @@ Select a sculpt piece and open **Materials > Fur** in the inspector. Choose
 **Visible faces**, **Masked**, or **Face group**. All three respect faces hidden
 with the Visibility tools. **Visible faces** includes every unhidden face on the
 piece, including those facing away from the camera. Set **Spacing**, **Length**,
-**Width**, and **Seed**, then click **Grow fur**. Smaller spacing makes a denser coat.
+**Width**, and **Seed** under **Growth settings**, then click **Grow fur**. Smaller spacing makes a denser coat.
 **Remove coat** clears the preview. Growing, resizing, and removing a coat
 each support Undo and Redo. Click **Comb** and drag on the surface to groom the
 coat. The current brush size and strength set its reach and influence. Release
@@ -133,7 +133,7 @@ the slicer for the printer and material you use.
 - **Extend** lengthens strands toward the chosen length. It can regrow a
   shaved patch from its original roots or lengthen a lock.
 
-Choose the tool in **Materials > Fur** and brush on the surface. Scissors
+Choose the tool in **Materials > Fur > Length tools** and brush on the surface. Scissors
 and Extend share a **Target length** in scene units. The current brush size
 and strength control reach and influence. The tools respect sculpt masks,
 hidden faces, and symmetry. Each stroke records one Undo step.
@@ -142,6 +142,18 @@ Edited lengths save per root in the optional `FTR1` project section. Older
 coats keep their generated lengths. Rebind transfers each matched root’s
 length. The viewport and print bake use the edited lengths. A shaved root
 can grow hair again with Extend.
+
+## Coat color
+
+In **Materials > Fur > Coat color**, turn on **Custom color** for a solid
+coat. Enable **Separate tip color** for a gradient from root to tip.
+The viewport updates while you drag in the color picker. A color edit can
+be undone without changing the strands or groom.
+
+Colors belong to the piece and carry through regrowth, rebinding, and
+save and reopen. The optional `FCL1` project section stores the sRGB
+root and optional tip. Projects with no override use the piece material.
+Colors appear in the viewport and viewport image export.
 
 ## Proposed lock tools
 

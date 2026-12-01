@@ -151,6 +151,9 @@ struct PieceUniforms {
     glass_tint: [f32; 4],
     /// Roughness, encoded frost seed, absorption, and exit refraction.
     glass_surface: [f32; 4],
+    /// Linear strand colors. Root alpha enables the override.
+    fur_root: [f32; 4],
+    fur_tip: [f32; 4],
 }
 
 /// How pieces other than the active one are shown when there are several
@@ -483,6 +486,8 @@ pub struct DrawItem {
     /// Display vertex colors as a diagnostic map on this item, independent
     /// of the viewport's paint, face-group and mask visibility settings.
     pub color_map: bool,
+    /// For an instanced strand mesh with local y from root (0) to tip (1).
+    pub fur_colors: Option<oxy_mesh::fur::Colors>,
     pub glass: Option<GlassMaterial>,
 }
 
@@ -779,7 +784,7 @@ impl ViewportRenderer {
         let piece_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("oxy piece layout"),
             entries: &[
-                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -2162,10 +2167,25 @@ impl ViewportRenderer {
                 let inactive_color = [c[0], c[1], c[2], 0.0];
                 let (glass_tint, glass_surface) =
                     item.glass.map_or(([0.0; 4], [0.0; 4]), |glass| glass.uniforms(item.instances.is_some()));
+                let (fur_root, fur_tip) = item.fur_colors.map_or(([0.0; 4], [0.0; 4]), |colors| {
+                    let linear = |rgb: [u8; 3]| {
+                        let [r, g, b] = rgb.map(|value| (f32::from(value) / 255.0).powf(2.2));
+                        [r, g, b, 1.0]
+                    };
+                    (linear(colors.root), linear(colors.tip.unwrap_or(colors.root)))
+                });
                 queue.write_buffer(
                     &gpu.piece_uniforms,
                     0,
-                    bytemuck::bytes_of(&PieceUniforms { flags, material, inactive_color, glass_tint, glass_surface }),
+                    bytemuck::bytes_of(&PieceUniforms {
+                        flags,
+                        material,
+                        inactive_color,
+                        glass_tint,
+                        glass_surface,
+                        fur_root,
+                        fur_tip,
+                    }),
                 );
             }
         }

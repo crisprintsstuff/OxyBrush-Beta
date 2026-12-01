@@ -89,6 +89,10 @@ enum Change {
         piece: u64,
         coat: Option<Arc<oxy_mesh::fur::Coat>>,
     },
+    FurColors {
+        piece: u64,
+        colors: Option<oxy_mesh::fur::Colors>,
+    },
     /// The piece is shown or hidden (used with instancers, whose source is hidden).
     Visible {
         piece: u64,
@@ -182,6 +186,10 @@ pub enum Step {
         piece: u64,
         previous: Option<Arc<oxy_mesh::fur::Coat>>,
     },
+    FurColors {
+        piece: u64,
+        previous: Option<oxy_mesh::fur::Colors>,
+    },
     /// The piece was shown or hidden; this is whether it was visible.
     Visible {
         piece: u64,
@@ -231,6 +239,7 @@ impl From<Step> for Change {
             }
             Step::Instancers { piece, previous } => Change::Instancers { piece, list: previous },
             Step::Fur { piece, previous } => Change::Fur { piece, coat: previous },
+            Step::FurColors { piece, previous } => Change::FurColors { piece, colors: previous },
             Step::Visible { piece, previous } => Change::Visible { piece, visible: previous },
             Step::Material { piece, previous } => Change::Material { piece, key: previous },
             Step::RenderMaterial { piece, previous } => Change::RenderMaterial { piece, surface: previous },
@@ -305,6 +314,7 @@ impl Change {
             | Change::CompressedFaces { piece, .. }
             | Change::Instancers { piece, .. }
             | Change::Fur { piece, .. }
+            | Change::FurColors { piece, .. }
             | Change::Visible { piece, .. }
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
@@ -339,6 +349,7 @@ impl Change {
             | Change::CompressedFaces { piece, .. }
             | Change::Instancers { piece, .. }
             | Change::Fur { piece, .. }
+            | Change::FurColors { piece, .. }
             | Change::Visible { piece, .. }
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
@@ -372,6 +383,7 @@ impl Change {
             Change::CompressedFaces { data, .. } => data.len() + 32,
             Change::Rig { previous, .. } => 96 + previous.angles().len() * 12,
             Change::Instancers { list, .. } => list.len() * 64 + 32,
+            Change::FurColors { .. } => 16,
             Change::Fur { coat, .. } => {
                 32 + coat.as_ref().map_or(0, |coat| {
                     coat.roots.len() * std::mem::size_of::<oxy_mesh::fur::Root>()
@@ -488,6 +500,10 @@ impl Change {
             Change::Instancers { piece, list } => {
                 let p = scene.get_mut(*piece)?;
                 std::mem::swap(&mut p.instancers, list);
+                Some(*piece)
+            }
+            Change::FurColors { piece, colors } => {
+                std::mem::swap(&mut scene.get_mut(*piece)?.fur_colors, colors);
                 Some(*piece)
             }
             Change::Fur { piece, coat } => {

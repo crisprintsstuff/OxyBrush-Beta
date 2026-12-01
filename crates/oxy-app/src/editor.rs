@@ -7504,6 +7504,7 @@ impl Editor {
                 material,
                 render_material,
                 render_textures,
+                fur_colors: src.fur_colors,
                 rig,
                 follows_parent_pose: src.follows_parent_pose,
                 ..Piece::new(name.clone(), mesh)
@@ -16490,6 +16491,33 @@ mod tests {
         assert_eq!(e.scene.active().mesh.positions, positions);
         e.undo_scene();
         assert_eq!(e.scene.active().fur.as_ref(), Some(&shaved));
+    }
+
+    #[test]
+    fn fur_color_changes_are_undoable_without_replacing_the_coat() {
+        use oxy_mesh::fur::{Coat, Colors, Settings};
+
+        let mut e = editor();
+        let piece = e.scene.active_mut();
+        let coat = Arc::new(Coat::generate(&piece.mesh.to_data(), Settings::for_span(2.0)));
+        piece.fur = Some(Arc::clone(&coat));
+
+        let solid = Colors { root: [69, 40, 22], tip: None };
+        let gradient = Colors { tip: Some([226, 145, 76]), ..solid };
+        e.set_fur_colors(Some(solid), true);
+        e.set_fur_colors(Some(gradient), false);
+        assert_eq!(e.scene.active().fur_colors, Some(gradient));
+        e.undo_scene();
+        assert_eq!(e.scene.active().fur_colors, None);
+        assert!(!e.can_undo());
+        e.redo_scene();
+        assert_eq!(e.scene.active().fur_colors, Some(gradient));
+        assert!(Arc::ptr_eq(e.scene.active().fur.as_ref().unwrap(), &coat));
+
+        let saved = format::decode(&format::encode(&e.scene_data())).unwrap();
+        let reopened = Scene::from_data(saved).unwrap();
+        assert_eq!(reopened.active().fur_colors, Some(gradient));
+        assert_eq!(reopened.active().fur.as_ref().unwrap().roots.len(), coat.roots.len());
     }
 
     #[test]
