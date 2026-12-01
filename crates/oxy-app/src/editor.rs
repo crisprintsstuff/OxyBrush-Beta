@@ -2398,6 +2398,7 @@ impl Editor {
             update_skip: self.updater.skip.clone(),
             update_beta_skip: self.updater.beta_skip.clone(),
             flat_shading: self.view.flat_shading,
+            backface_culling: self.view.backface_culling,
             hard_edge_angle: self.view.hard_edge_angle,
             show_vertex_color: self.view.show_vertex_color,
             inactive_look: self.view.inactive_look,
@@ -2730,6 +2731,7 @@ impl Editor {
         self.updater.skip = s.update_skip.clone();
         self.updater.beta_skip = s.update_beta_skip.clone();
         self.view.flat_shading = s.flat_shading;
+        self.view.backface_culling = s.backface_culling;
         self.view.hard_edge_angle = s.hard_edge_angle;
         self.view.show_vertex_color = s.show_vertex_color;
         self.view.inactive_look = s.inactive_look;
@@ -18917,6 +18919,7 @@ mod tests {
             update_skip: "1.2.3".into(),
             update_beta_skip: "1.2.4-beta.1".into(),
             flat_shading: true,
+            backface_culling: true,
             hard_edge_angle: 75.0,
             show_vertex_color: false,
             inactive_look: oxy_render::InactiveLook::Tint,
@@ -19011,6 +19014,8 @@ mod tests {
         // Reset does not put the other preferences back.
         assert_eq!(e.layout, UiLayout::Touch);
         assert!(e.view.flat_shading);
+        assert!(e.view.backface_culling);
+        assert!(e.settings().backface_culling);
         assert_eq!(e.view.hard_edge_angle, 75.0);
         assert!(!e.view.show_vertex_color);
         assert_eq!(e.view.inactive_look, oxy_render::InactiveLook::Tint);

@@ -403,6 +403,7 @@ pub struct Settings {
     pub update_beta_skip: String,
     /// Faceted instead of smooth shading in the viewport.
     pub flat_shading: bool,
+    pub backface_culling: bool,
     /// View > Shading > Hard edge angle, in degrees. 180 keeps every edge smooth.
     pub hard_edge_angle: f32,
     /// View > Show vertex color.
@@ -1203,6 +1204,7 @@ impl Default for Settings {
             update_skip: String::new(),
             update_beta_skip: String::new(),
             flat_shading: false,
+            backface_culling: false,
             hard_edge_angle: DEFAULT_SPLIT_ANGLE_DEG,
             show_vertex_color: true,
             inactive_look: oxy_render::InactiveLook::GreyOut,
@@ -1357,7 +1359,7 @@ impl Settings {
         format!(
             "# OxyBrush settings. Safe to delete: defaults are used for anything missing.\n\
              layout = {}\nui_scale = {}\nhigh_contrast = {}\nwelcome_at_startup = {}\n\
-             autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nanti_aliasing = {}\nupdates = {}\nupdate_channel = {}\nupdate_last_check = {}\nupdate_skip = {}\nupdate_beta_skip = {}\nflat_shading = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
+             autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nanti_aliasing = {}\nupdates = {}\nupdate_channel = {}\nupdate_last_check = {}\nupdate_skip = {}\nupdate_beta_skip = {}\nflat_shading = {}\nbackface_culling = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
             self.layout.key(),
             self.ui_scale,
             self.high_contrast,
@@ -1377,6 +1379,7 @@ impl Settings {
             self.update_skip,
             self.update_beta_skip,
             self.flat_shading,
+            self.backface_culling,
             self.hard_edge_angle,
             self.wireframe,
             self.wireframe_opacity,
@@ -1653,6 +1656,7 @@ impl Settings {
                     s.update_channel = oxy_update::ReleaseChannel::from_key(v).unwrap_or(s.update_channel);
                 }
                 "flat_shading" => s.flat_shading = v.parse().unwrap_or(s.flat_shading),
+                "backface_culling" => s.backface_culling = v.parse().unwrap_or(s.backface_culling),
                 "hard_edge_angle" => {
                     if let Ok(x) = v.parse::<f32>()
                         && x.is_finite()
@@ -2079,6 +2083,14 @@ mod tests {
     }
 
     #[test]
+    fn backface_culling_defaults_off_and_round_trips() {
+        assert!(!Settings::from_text("").backface_culling);
+        let enabled = Settings::from_text("backface_culling = true");
+        assert!(enabled.backface_culling);
+        assert!(Settings::from_text(&enabled.to_text()).backface_culling);
+    }
+
+    #[test]
     fn hard_edge_angle_defaults_to_40_and_is_remembered() {
         assert_eq!(Settings::default().hard_edge_angle, DEFAULT_SPLIT_ANGLE_DEG);
         let off = Settings::from_text("hard_edge_angle = 180\n");
@@ -2183,6 +2195,7 @@ mod tests {
             update_skip: "0.4.0".into(),
             update_beta_skip: "0.4.0-beta.1".into(),
             flat_shading: true,
+            backface_culling: true,
             hard_edge_angle: 75.0,
             show_vertex_color: false,
             inactive_look: oxy_render::InactiveLook::Darken,

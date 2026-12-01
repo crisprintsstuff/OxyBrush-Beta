@@ -65,6 +65,7 @@ struct UvVertex {
 
 struct UvPreview {
     pipeline: wgpu::RenderPipeline,
+    pipeline_culled: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     mesh: Option<(u64, UvMesh)>,
@@ -274,6 +275,8 @@ pub struct ViewSettings {
     /// Shade each triangle flat (faceted) instead of smoothing normals
     /// across the surface.
     pub flat_shading: bool,
+    /// Cull back faces when drawing non-instanced viewport mesh surfaces.
+    pub backface_culling: bool,
     /// Hard edges: faces meeting at more than this angle (degrees) get
     /// their own normals at the shared corner. 180 keeps every edge smooth.
     /// A view setting only: it is not stored in the project.
@@ -388,6 +391,7 @@ impl Default for ViewSettings {
             anti_aliasing: false,
             cavity: 0.6,
             flat_shading: false,
+            backface_culling: false,
             hard_edge_angle: DEFAULT_SPLIT_ANGLE_DEG,
             wireframe: false,
             wireframe_opacity: 0.7,
@@ -557,6 +561,7 @@ struct GpuMesh {
 
 pub struct ViewportRenderer {
     pipeline: wgpu::RenderPipeline,
+    pipeline_culled: wgpu::RenderPipeline,
     wireframe_pipeline: wgpu::RenderPipeline,
     modeling: modeling::ModelingPass,
     /// The same three for instanced items (surface instances), so ordinary
@@ -903,12 +908,12 @@ impl ViewportRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &uv_attributes,
         })];
-        let make_pipeline = |entry: &'static str, fragment, instanced: bool, layout: &wgpu::PipelineLayout| {
-            let (targets, cull_mode) = match fragment {
-                "fs_glass" => (&mesh_targets[..1], None),
-                "fs_glass_back" => (&glass_back_targets[..], Some(wgpu::Face::Front)),
-                "fs_glass_exit" => (&mesh_targets[1..], Some(wgpu::Face::Front)),
-                _ => (&mesh_targets[..], None),
+        let make_pipeline = |entry: &str, fragment, instanced, layout: &wgpu::PipelineLayout, cull_mode| {
+            let targets = match fragment {
+                "fs_glass" => &mesh_targets[..1],
+                "fs_glass_back" => &glass_back_targets[..],
+                "fs_glass_exit" => &mesh_targets[1..],
+                _ => &mesh_targets[..],
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("oxy viewport pipeline"),
@@ -948,8 +953,9 @@ impl ViewportRenderer {
                 cache: None,
             })
         };
-        let pipeline = make_pipeline("vs_main", "fs_main", false, &pipeline_layout);
-        let pipeline_instanced = make_pipeline("vs_main_instanced", "fs_main", true, &pipeline_layout);
+        let pipeline = make_pipeline("vs_main", "fs_main", false, &pipeline_layout, None);
+        let pipeline_culled = make_pipeline("vs_main", "fs_main", false, &pipeline_layout, Some(wgpu::Face::Back));
+        let pipeline_instanced = make_pipeline("vs_main_instanced", "fs_main", true, &pipeline_layout, None);
         let uv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("oxy base color preview"),
             entries: &[
@@ -987,7 +993,8 @@ impl ViewportRenderer {
             immediate_size: 0,
         });
         let uv_preview = UvPreview {
-            pipeline: make_pipeline("vs_uv", "fs_uv", false, &uv_pipeline_layout),
+            pipeline: make_pipeline("vs_uv", "fs_uv", false, &uv_pipeline_layout, None),
+            pipeline_culled: make_pipeline("vs_uv", "fs_uv", false, &uv_pipeline_layout, Some(wgpu::Face::Back)),
             layout: uv_layout,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("oxy base color sampler"),
@@ -1140,10 +1147,12 @@ impl ViewportRenderer {
             bind_group_layouts: &[Some(&layout), Some(&piece_layout), Some(&post_layout)],
             immediate_size: 0,
         });
-        let glass_back_pipeline = make_pipeline("vs_glass_back", "fs_glass_back", false, &pipeline_layout);
-        let glass_exit_pipeline = make_pipeline("vs_glass_exit", "fs_glass_exit", false, &pipeline_layout);
-        let glass_pipeline = make_pipeline("vs_main", "fs_glass", false, &glass_layout);
-        let glass_pipeline_instanced = make_pipeline("vs_main_instanced", "fs_glass", true, &glass_layout);
+        let glass_back_pipeline =
+            make_pipeline("vs_glass_back", "fs_glass_back", false, &pipeline_layout, Some(wgpu::Face::Front));
+        let glass_exit_pipeline =
+            make_pipeline("vs_glass_exit", "fs_glass_exit", false, &pipeline_layout, Some(wgpu::Face::Front));
+        let glass_pipeline = make_pipeline("vs_main", "fs_glass", false, &glass_layout, None);
+        let glass_pipeline_instanced = make_pipeline("vs_main_instanced", "fs_glass", true, &glass_layout, None);
         let post_pipeline = |label, entry, format, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -1293,6 +1302,7 @@ impl ViewportRenderer {
             shadow_matrices,
             shadow_group,
             pipeline,
+            pipeline_culled,
             wireframe_pipeline,
             modeling: modeling::ModelingPass::new(device, &background_layout, &wireframe_shader, color_format),
             pipeline_instanced,
@@ -1972,7 +1982,7 @@ impl ViewportRenderer {
         pass: &mut wgpu::RenderPass<'p>,
         items: impl Iterator<Item = &'p DrawItem>,
         pipelines: [&'p wgpu::RenderPipeline; 2],
-        show_uv: bool,
+        uv_pipeline: Option<&'p wgpu::RenderPipeline>,
     ) {
         let mut instanced = None;
         for item in items {
@@ -1980,13 +1990,13 @@ impl ViewportRenderer {
             if gpu.total_index_count == 0 {
                 continue;
             }
-            if show_uv
+            if let Some(pipeline) = uv_pipeline
                 && item.instances.is_none()
                 && !item.preview
                 && !item.color_map
                 && let Some((_, uv)) = self.uv_preview.mesh.as_ref().filter(|(id, _)| *id == item.id)
             {
-                pass.set_pipeline(&self.uv_preview.pipeline);
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(2, &uv.group, &[]);
                 pass.set_vertex_buffer(0, uv.vertices.slice(..));
                 let mut first = 0;
@@ -2216,7 +2226,12 @@ impl ViewportRenderer {
         let draw_xray = opacity > 0.0 && items.iter().any(ghosted);
         let draw_glass = items.iter().any(refractive);
         let draw_modeling = self.modeling.shown(items.iter().filter(|item| !ghosted(item) || opacity > 0.0));
-        let mesh_pipelines = [&self.pipeline, &self.pipeline_instanced];
+        let (mesh_pipeline, uv_pipeline) = if settings.backface_culling {
+            (&self.pipeline_culled, &self.uv_preview.pipeline_culled)
+        } else {
+            (&self.pipeline, &self.uv_preview.pipeline)
+        };
+        let mesh_pipelines = [mesh_pipeline, &self.pipeline_instanced];
         let all_wires = settings.wireframe && settings.wireframe_opacity > 0.001;
         // 0. Shadow maps: the opaque pieces, depth only, from each light.
         for (i, _) in shadows.iter().enumerate() {
@@ -2299,7 +2314,7 @@ impl ViewportRenderer {
             }
             self.references.draw(&mut pass, false);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            self.draw_meshes(&mut pass, opaque(), mesh_pipelines, true);
+            self.draw_meshes(&mut pass, opaque(), mesh_pipelines, Some(uv_pipeline));
             if !behind && settings.floor.is_some() {
                 // After the pieces, so the model hides the grid behind it.
                 pass.set_pipeline(&self.floor_pipeline);
@@ -2369,7 +2384,7 @@ impl ViewportRenderer {
                         &mut pass,
                         batch.iter().filter(|item| back.is_some() || simple_glass(item)),
                         glass_pipelines,
-                        false,
+                        None,
                     );
                 };
             if items.iter().any(simple_glass) {
@@ -2397,7 +2412,7 @@ impl ViewportRenderer {
                         });
                         pass.set_viewport(x, y, vw, vh, 0.0, 1.0);
                         pass.set_bind_group(0, &self.bind_group, &[]);
-                        self.draw_meshes(&mut pass, std::iter::once(item), [pipeline; 2], false);
+                        self.draw_meshes(&mut pass, std::iter::once(item), [pipeline; 2], None);
                     }
                     draw_fronts(encoder, std::slice::from_ref(item), Some(back));
                 }
@@ -2424,7 +2439,12 @@ impl ViewportRenderer {
                 });
                 pass.set_viewport(x, y, vw, vh, 0.0, 1.0);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                self.draw_meshes(&mut pass, items.iter().filter(|item| ghosted(item)), mesh_pipelines, true);
+                self.draw_meshes(
+                    &mut pass,
+                    items.iter().filter(|item| ghosted(item)),
+                    mesh_pipelines,
+                    Some(uv_pipeline),
+                );
                 self.draw_wires(&mut pass, items.iter().filter(|item| ghosted(item)), all_wires);
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

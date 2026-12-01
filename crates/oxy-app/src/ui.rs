@@ -4785,6 +4785,10 @@ fn shading_controls(ui: &mut Ui, ed: &mut Editor) {
     );
     hard_edge_angle_slider(ui, &mut ed.view.hard_edge_angle);
     tips::check(ui, &mut ed.view.flat_shading, "Flat shading", Cmd::FlatShading);
+    tips::hover(
+        ui.checkbox(&mut ed.view.backface_culling, "Backface culling"),
+        "Hide mesh faces that point away from the camera. Glass and surface instances use their own shading.",
+    );
     tips::check(ui, &mut ed.view.show_vertex_color, "Show vertex color", Cmd::ShowVertexColor);
     tips::check(ui, &mut ed.view.lighting.enabled, "Light the viewport", Cmd::LightViewport);
     if tips::button(ui, "Lights…", Cmd::LightsWindow).clicked() {

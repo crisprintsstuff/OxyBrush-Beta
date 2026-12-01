@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Backface culling (Beta).** Toggle it under View > Shading to hide reverse-facing mesh surfaces. The setting defaults off and is remembered.
+
 - **Linked UV view (Beta).** Inspect the active piece’s UV islands beside the model. Select in either view and toggle a checker to reveal stretching. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
 
 - **Texture paint (Beta).** Paint a base color map on the active piece’s existing UVs, save it with the project, and export it as PNG. [RFC 0067](docs/rfcs/0067-texture-paint.md)
