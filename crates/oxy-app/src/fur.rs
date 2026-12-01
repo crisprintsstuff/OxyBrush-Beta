@@ -5,7 +5,7 @@ use crate::instances::InstanceDraw;
 use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
-use oxy_mesh::fur::{Coat, CombSegment, Region, Settings};
+use oxy_mesh::fur::{Coat, CombSegment, LengthTool, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_sculpt::BrushKind;
@@ -144,6 +144,13 @@ pub fn versions(mesh: &Mesh) -> [u64; 3] {
 enum GroomTarget {
     Comb(BrushKind),
     Brushes,
+    Length(LengthTool),
+}
+
+impl GroomTarget {
+    fn needs_guides(self) -> bool {
+        !matches!(self, Self::Length(_))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,6 +159,7 @@ enum GroomAction {
     Grab,
     Smooth,
     Pinch,
+    Length(LengthTool),
 }
 
 const FUR_BRUSHES: [BrushKind; 3] = [BrushKind::Grab, BrushKind::Smooth, BrushKind::Pinch];
@@ -160,6 +168,7 @@ pub(crate) struct CombMode {
     piece: u64,
     topology: u64,
     target: GroomTarget,
+    length: f32,
 }
 
 pub struct CombStroke {
@@ -169,6 +178,7 @@ pub struct CombStroke {
     start: RayHit,
     last: Option<RayHit>,
     radius: f32,
+    target_length: f32,
     changed: bool,
 }
 
@@ -176,7 +186,7 @@ impl Editor {
     pub(crate) fn fur_comb_active(&self) -> bool {
         self.fur_comb.as_ref().is_some_and(|armed| {
             !self.texture_paint_active()
-                && (armed.target == GroomTarget::Brushes || armed.target == GroomTarget::Comb(self.brush_kind))
+                && !matches!(armed.target, GroomTarget::Comb(brush) if brush != self.brush_kind)
                 && self.poly_edit.is_none()
                 && self.retopo.is_none()
                 && self.spheres.is_none()
@@ -199,9 +209,10 @@ impl Editor {
     }
 
     pub(crate) fn sync_fur_comb(&mut self) {
-        if self.fur_comb.is_some()
+        if let Some(armed) = &self.fur_comb
             && (!self.fur_comb_active()
-                || (!self.job_blocks_active()
+                || (armed.target.needs_guides()
+                    && !self.job_blocks_active()
                     && self.scene.active().fur.as_ref().is_some_and(|coat| coat.groom.is_none())))
         {
             if matches!(self.drag, Drag::FurComb(_)) {
@@ -222,6 +233,10 @@ impl Editor {
         }
     }
 
+    pub(crate) fn toggle_fur_length_tool(&mut self, tool: LengthTool) {
+        self.toggle_groom_target(GroomTarget::Length(tool));
+    }
+
     fn toggle_groom_target(&mut self, target: GroomTarget) {
         self.pointer_up();
         if self.fur_comb_active() && self.fur_comb.as_ref().is_some_and(|mode| mode.target == target) {
@@ -235,13 +250,21 @@ impl Editor {
             self.status = "Grow fur on the current surface before grooming".into();
             return;
         }
-        let mode = CombMode { piece: piece.id, topology: piece.mesh.topology_version(), target };
-        if coat.groom.is_some() {
+        let length = self
+            .fur_comb
+            .as_ref()
+            .filter(|mode| mode.piece == piece.id)
+            .map_or(coat.settings.length, |mode| mode.length);
+        let mode = CombMode { piece: piece.id, topology: piece.mesh.topology_version(), target, length };
+        if !target.needs_guides() || coat.groom.is_some() {
             self.texture_paint = false;
             self.fur_comb = Some(mode);
             self.status = match target {
                 GroomTarget::Comb(_) => "Drag on the surface to comb the coat",
                 GroomTarget::Brushes => "Fur brush target active. Use Grab, Smooth, or Pinch to groom.",
+                GroomTarget::Length(LengthTool::Scissors) => "Drag on the surface to trim strands",
+                GroomTarget::Length(LengthTool::Razor) => "Drag on the surface to shave strands",
+                GroomTarget::Length(LengthTool::Extend) => "Drag on the surface to lengthen strands",
             }
             .into();
             return;
@@ -264,12 +287,21 @@ impl Editor {
         self.fur_comb = Some(mode);
     }
 
+    pub(crate) fn dab_fur_on_press(&mut self, pixel: Vec2) {
+        if matches!(&self.drag, Drag::FurComb(stroke) if matches!(
+            stroke.action, GroomAction::Smooth | GroomAction::Pinch | GroomAction::Length(_)
+        )) {
+            self.move_fur_comb(pixel);
+        }
+    }
+
     pub(crate) fn start_fur_comb(&mut self, pixel: Vec2) -> Option<CombStroke> {
         if self.job_blocks_active() || !self.pointer_in_canvas() {
             return None;
         }
-        let action = if self.fur_brushes_active() {
-            match (self.brush_kind, self.brush_roles().shift) {
+        let mode = self.fur_comb.as_ref()?;
+        let action = match mode.target {
+            GroomTarget::Brushes => match (self.brush_kind, self.brush_roles().shift) {
                 (_, true) | (BrushKind::Smooth, _) => GroomAction::Smooth,
                 (BrushKind::Grab, _) => GroomAction::Grab,
                 (BrushKind::Pinch, _) => GroomAction::Pinch,
@@ -277,13 +309,15 @@ impl Editor {
                     self.status = "Choose Grab, Smooth, or Pinch while the fur brush target is active".into();
                     return None;
                 }
-            }
-        } else {
-            GroomAction::Comb
+            },
+            GroomTarget::Comb(_) => GroomAction::Comb,
+            GroomTarget::Length(tool) => GroomAction::Length(tool),
         };
         let piece = self.scene.try_active()?;
         let coat = piece.fur.as_ref()?;
-        coat.groom.as_ref()?;
+        if mode.target.needs_guides() {
+            coat.groom.as_ref()?;
+        }
         let hit = self.surface_hit_at(pixel)?;
         Some(CombStroke {
             piece: piece.id,
@@ -292,6 +326,7 @@ impl Editor {
             start: hit,
             last: Some(hit),
             radius: self.fur_brush_radius(hit.point),
+            target_length: mode.length,
             changed: false,
         })
     }
@@ -328,7 +363,7 @@ impl Editor {
             (hit, hit.map_or(0.0, |hit| self.fur_brush_radius(hit.point)))
         };
         let strength = self.strength(match action {
-            GroomAction::Comb => self.brush_kind,
+            GroomAction::Comb | GroomAction::Length(_) => self.brush_kind,
             GroomAction::Grab => BrushKind::Grab,
             GroomAction::Smooth => BrushKind::Smooth,
             GroomAction::Pinch => BrushKind::Pinch,
@@ -369,6 +404,9 @@ impl Editor {
             }
             GroomAction::Smooth => coat.smooth_guides(&piece.mesh, &segments, radius, strength),
             GroomAction::Pinch => coat.pinch_guides(&piece.mesh, &segments, radius, strength),
+            GroomAction::Length(tool) => {
+                coat.edit_lengths(&piece.mesh, &segments, radius, strength, tool, stroke.target_length)
+            }
         };
     }
 
@@ -382,12 +420,19 @@ impl Editor {
         if cancel {
             piece.fur = Some(stroke.before);
             self.status = "Groom stroke cancelled".into();
-        } else if piece.fur.as_ref().is_some_and(|coat| coat.groom != stroke.before.groom) {
+        } else if piece
+            .fur
+            .as_ref()
+            .is_some_and(|coat| coat.groom != stroke.before.groom || coat.lengths != stroke.before.lengths)
+        {
             let label = match stroke.action {
                 GroomAction::Comb => "Comb fur",
                 GroomAction::Grab => "Grab fur",
                 GroomAction::Smooth => "Smooth fur",
                 GroomAction::Pinch => "Pinch fur",
+                GroomAction::Length(LengthTool::Scissors) => "Trim fur",
+                GroomAction::Length(LengthTool::Razor) => "Shave fur",
+                GroomAction::Length(LengthTool::Extend) => "Extend fur",
             };
             doc.history.record(label, Step::Fur { piece: stroke.piece, previous: Some(stroke.before) });
             self.status = label.into();
@@ -560,7 +605,8 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
     }
     if count > 0 {
         let brushes = ed.fur_brushes_active();
-        let combing = ed.fur_comb_active() && !brushes;
+        let active = ed.fur_comb.as_ref().filter(|_| ed.fur_comb_active()).map(|mode| mode.target);
+        let combing = matches!(active, Some(GroomTarget::Comb(_)));
         let can_groom = editable && !coat_needs_binding && !busy && ed.oxymorph_preview_pair().is_none();
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(combing || can_groom, egui::Button::selectable(combing, "Comb")).clicked() {
@@ -581,6 +627,25 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
             ui.small("Pinch draws strand tips inward. Hold Shift to smooth. Press Esc to return to sculpting.");
         } else if combing {
             ui.small("Drag on the surface to comb the fur. Press Esc when done.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (tool, label) in
+                [(LengthTool::Scissors, "Scissors"), (LengthTool::Razor, "Razor"), (LengthTool::Extend, "Extend")]
+            {
+                let selected = active == Some(GroomTarget::Length(tool));
+                if ui.add_enabled(selected || can_groom, egui::Button::selectable(selected, label)).clicked() {
+                    ed.toggle_fur_length_tool(tool);
+                }
+            }
+        });
+        if let Some(mode) = &mut ed.fur_comb
+            && let GroomTarget::Length(tool) = mode.target
+        {
+            if tool != LengthTool::Razor {
+                let maximum = stored.map_or(0.0, |settings| settings.length * 4.0).max(mode.length);
+                ui.add(crate::widgets::Bar(egui::Slider::new(&mut mode.length, 0.0..=maximum).text("Target length")));
+            }
+            ui.small("Drag on the surface. Press Esc when done.");
         }
     }
     ui.horizontal_wrapped(|ui| {

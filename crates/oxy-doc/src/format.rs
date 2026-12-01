@@ -52,6 +52,7 @@
 //!   triangle order. Older readers open the piece without the coat.
 //! - `FGR1` (optional, follows `FUR1`): guide roots and tangent headings,
 //!   followed by three weighted guide indices for each `FUR1` root.
+//! - `FTR1` (optional, follows `FUR1`): the topology signature and an edited length per root.
 //! - `FRB1` (optional, follows `FUR1`): the prior surface point, normal,
 //!   and world guide heading of each paused coat root.
 //! - `INST` (optional, since 4.0.0-beta.12): surface instances on the
@@ -442,6 +443,14 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             sections.push((*b"FUR1", encode_fur(coat)));
             if let Some(groom) = coat.groom.as_ref().filter(|groom| groom.is_combed()) {
                 sections.push((*b"FGR1", encode_groom(groom)));
+            }
+            if let Some(lengths) = &coat.lengths {
+                let mut edited = Vec::with_capacity(8 + lengths.len() * 4);
+                edited.extend_from_slice(&coat.topology.to_le_bytes());
+                for &length in lengths.iter() {
+                    edited.extend_from_slice(&length.to_le_bytes());
+                }
+                sections.push((*b"FTR1", edited));
             }
             if let Some(source) = &coat.rebind_source {
                 sections.push((*b"FRB1", encode_fur_rebind(coat.topology, source)));
@@ -1641,6 +1650,14 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     }
                 }
             }
+            b"FTR1" => {
+                if let Some(coat) = scene.pieces.last_mut().and_then(|piece| piece.fur.as_mut()) {
+                    match decode_fur_lengths(&raw, coat) {
+                        Ok(lengths) => std::sync::Arc::make_mut(coat).lengths = Some(lengths.into()),
+                        Err(e) => log::warn!("ignoring damaged fur lengths: {e}"),
+                    }
+                }
+            }
             b"FRB1" => {
                 if let Some(coat) = scene.pieces.last_mut().and_then(|piece| piece.fur.as_mut()) {
                     match decode_fur_rebind(&raw, coat) {
@@ -2499,7 +2516,23 @@ fn decode_fur(raw: &[u8]) -> Result<oxy_mesh::fur::Coat> {
         }
         roots.push(Root { triangle, weights, key: r.u32()? });
     }
-    Ok(Coat { settings, topology, roots: roots.into(), groom: None, rebind_source: None })
+    Ok(Coat { settings, topology, roots: roots.into(), groom: None, lengths: None, rebind_source: None })
+}
+
+fn decode_fur_lengths(raw: &[u8], coat: &oxy_mesh::fur::Coat) -> Result<Vec<f32>> {
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u64()? != coat.topology || r.remaining() != coat.roots.len() * 4 {
+        return Err(Error::Corrupt("fur lengths do not match the saved roots".into()));
+    }
+    (0..coat.roots.len())
+        .map(|_| {
+            let length = r.f32()?;
+            if !length.is_finite() || length < 0.0 {
+                return Err(Error::Corrupt("invalid fur length".into()));
+            }
+            Ok(length)
+        })
+        .collect()
 }
 
 /// The coat's topology signature followed by three f32 vectors per root.
@@ -3445,6 +3478,32 @@ mod tests {
         let mut record = encode_groom(coat.groom.as_ref().unwrap());
         record[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_groom(&record, coat.roots.len()).is_err());
+    }
+
+    #[test]
+    fn edited_fur_lengths_round_trip_and_missing_lengths_keep_the_coat() {
+        use oxy_mesh::fur::{Coat, Settings};
+        let mut scene = sample();
+        let mut coat = Coat::generate(&scene.pieces[0].mesh, Settings::for_span(2.0));
+        let mut edited = vec![coat.settings.length * 1.25; coat.roots.len()];
+        edited[0] = 0.0;
+        coat.lengths = Some(edited.into());
+        scene.pieces[0].fur = Some(coat.clone().into());
+        let mut bytes = encode(&scene);
+        assert_eq!(decode(&bytes).unwrap().pieces[0].fur.as_deref(), Some(&coat));
+        let i = bytes.windows(4).position(|w| w == b"FTR1").unwrap();
+        bytes[i..i + 4].copy_from_slice(b"OLD!");
+        let old = decode(&bytes).unwrap();
+        let old_coat = old.pieces[0].fur.as_ref().unwrap();
+        assert_eq!(old_coat.roots, coat.roots);
+        assert!(old_coat.lengths.is_none());
+
+        let mut damaged = coat.topology.to_le_bytes().to_vec();
+        damaged.extend(std::iter::repeat_n(0, coat.roots.len() * 4));
+        damaged[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_fur_lengths(&damaged, &coat).is_err());
+        damaged.truncate(8);
+        assert!(decode_fur_lengths(&damaged, &coat).is_err());
     }
 
     #[test]

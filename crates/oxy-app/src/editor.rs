@@ -3148,12 +3148,7 @@ impl Editor {
             } else {
                 self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
             };
-            if self.fur_brushes_active()
-                && (matches!(self.brush_kind, BrushKind::Smooth | BrushKind::Pinch) || self.brush_roles().shift)
-                && matches!(self.drag, Drag::FurComb(_))
-            {
-                self.move_fur_comb(p);
-            }
+            self.dab_fur_on_press(p);
             return;
         }
         if self.uv_picking() {
@@ -16391,6 +16386,48 @@ mod tests {
         e.toggle_fur_brushes();
         assert!(e.fur_brushes_active());
         assert!(!e.texture_paint_active());
+    }
+
+    #[test]
+    fn razor_and_extend_edit_an_ungroomed_coat_with_undo_and_cancel() {
+        use oxy_mesh::fur::{Coat, LengthTool, Settings};
+        let mut e = editor();
+        e.symmetry = Symmetry::default();
+        e.camera.snap(0.0, 0.0);
+        e.radius_on_model = true;
+        e.brush_radius_world = 0.42;
+        *e.strength_mut(e.brush_kind) = 1.0;
+        let mesh = &e.scene.active().mesh;
+        let rest = Arc::new(Coat::generate(&mesh.to_data(), Settings::for_span(2.0)));
+        let positions = mesh.positions.clone();
+        e.scene.active_mut().fur = Some(rest.clone());
+        let center = e.camera.project(Vec3::Z, e.canvas_size()).unwrap();
+        e.pointer = Some(center);
+
+        e.toggle_fur_length_tool(LengthTool::Razor);
+        assert!(e.fur_comb_active());
+        e.pointer_down(PointerButton::Primary);
+        e.cancel_drag();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&rest));
+
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        let shaved = e.scene.active().fur.clone().unwrap();
+        assert!(shaved.lengths.is_some());
+        assert!(shaved.groom.is_none());
+        e.undo_scene();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&rest));
+        e.redo_scene();
+
+        e.toggle_fur_length_tool(LengthTool::Extend);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        let extended = e.scene.active().fur.clone().unwrap();
+        assert_ne!(extended, shaved);
+        assert_eq!(extended.roots, rest.roots);
+        assert_eq!(e.scene.active().mesh.positions, positions);
+        e.undo_scene();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&shaved));
     }
 
     #[test]
