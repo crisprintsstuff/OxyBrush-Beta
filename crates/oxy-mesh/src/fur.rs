@@ -118,6 +118,32 @@ impl Frame {
     fn world(self, direction: Vec2) -> Vec3 {
         self.tangent * direction.x + self.bitangent() * direction.y
     }
+
+    fn local(self, heading: Vec3) -> Vec2 {
+        Vec2::new(heading.dot(self.tangent), heading.dot(self.bitangent()))
+    }
+}
+
+/// An anchored brush footprint uses the root's position and side of the
+/// sculpt. The same footprint can follow a short sweep for smoothing.
+fn guide_weight(pose: Frame, segment: &CombSegment, radius: f32, swept: bool) -> f32 {
+    if pose.normal.dot(segment.normal) <= 0.25 {
+        return 0.0;
+    }
+    let motion = segment.to - segment.from;
+    let amount = if swept && motion.length_squared() > 1e-12 {
+        ((pose.point - segment.from).dot(motion) / motion.length_squared()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let distance = pose.point.distance(segment.from + motion * amount);
+    let u = (distance / radius).min(1.0);
+    (1.0 - u).powi(2) * (1.0 + 2.0 * u)
+}
+
+fn guide_mask(root: &Root, mesh: &Mesh) -> f32 {
+    let [a, b, c] = mesh.triangles[root.triangle as usize].map(|v| mesh.mask[v as usize]);
+    Vec3::new(a, b, c).dot(Vec3::from_array(root.weights)).clamp(0.0, 1.0)
 }
 
 fn frame(root: &Root, positions: &[Vec3], normals: &[Vec3], triangles: &[[u32; 3]]) -> Option<Frame> {
@@ -394,6 +420,105 @@ impl Coat {
         changed
     }
 
+    /// Drag the guide tips from their original headings over a footprint
+    /// fixed at press time. Sweeps supply the drag and its symmetry copies.
+    pub fn grab_guides(
+        &mut self,
+        mesh: &Mesh,
+        sweeps: &[CombSegment],
+        initial: &Groom,
+        radius: f32,
+        strength: f32,
+    ) -> bool {
+        let Some(groom) = &mut self.groom else { return false };
+        if !radius.is_finite() || radius <= 0.0 || strength <= 0.0 {
+            return false;
+        }
+        let length = (self.settings.length * 0.64).max(1e-6);
+        let mut changed = false;
+        for ((&id, direction), &start) in groom.guide_roots.iter().zip(&mut groom.directions).zip(&initial.directions) {
+            let root = &self.roots[id as usize];
+            if mesh.hidden()[root.triangle as usize] {
+                continue;
+            }
+            let Some(pose) = frame(root, &mesh.positions, &mesh.normals, &mesh.triangles) else { continue };
+            let Some((sweep, weight)) = sweeps
+                .iter()
+                .map(|s| (s, guide_weight(pose, s, radius, false)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, w)| *w > 0.0)
+            else {
+                continue;
+            };
+            let influence = weight * strength.clamp(0.0, 1.0) * (1.0 - guide_mask(root, mesh));
+            let delta = pose.local(sweep.to - sweep.from) * (influence / length);
+            let heading = (start + delta).clamp_length_max(1.0);
+            if heading.distance_squared(*direction) > 1e-8 {
+                *direction = heading;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Average each swept footprint in world space before updating any guide.
+    /// Masked guides help define that average, while their own headings stay fixed.
+    pub fn smooth_guides(&mut self, mesh: &Mesh, sweeps: &[CombSegment], radius: f32, strength: f32) -> bool {
+        let Some(groom) = &mut self.groom else { return false };
+        if !radius.is_finite() || radius <= 0.0 || strength <= 0.0 {
+            return false;
+        }
+        let poses: Vec<_> = groom
+            .guide_roots
+            .iter()
+            .map(|&id| {
+                let root = &self.roots[id as usize];
+                if mesh.hidden()[root.triangle as usize] {
+                    return None;
+                }
+                frame(root, &mesh.positions, &mesh.normals, &mesh.triangles)
+            })
+            .collect();
+        let averages: Vec<_> = sweeps
+            .iter()
+            .filter_map(|sweep| {
+                let (sum, weight) = poses
+                    .iter()
+                    .zip(&groom.directions)
+                    .filter_map(|(pose, direction)| {
+                        let pose = (*pose)?;
+                        let w = guide_weight(pose, sweep, radius, true);
+                        (w > 0.0).then(|| (pose.world(*direction) * w, w))
+                    })
+                    .fold((Vec3::ZERO, 0.0), |(sum, weight), (value, w)| (sum + value, weight + w));
+                (weight > 0.0).then(|| {
+                    let amount = (sweep.from.distance(sweep.to) / radius * 3.0).clamp(0.16, 0.55);
+                    (sweep, sum / weight, amount)
+                })
+            })
+            .collect();
+
+        let mut changed = false;
+        for ((&id, direction), pose) in groom.guide_roots.iter().zip(&mut groom.directions).zip(poses) {
+            let Some(pose) = pose else { continue };
+            let Some((target, weight)) = averages
+                .iter()
+                .map(|(sweep, average, amount)| (*average, *amount * guide_weight(pose, sweep, radius, true)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, w)| *w > 0.0)
+            else {
+                continue;
+            };
+            let influence = weight * strength.clamp(0.0, 1.0) * (1.0 - guide_mask(&self.roots[id as usize], mesh));
+            let heading = direction.lerp(pose.local(target).clamp_length_max(1.0), influence);
+            if heading.distance_squared(*direction) > 1e-8 {
+                *direction = heading;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Called after checking the topology signature. Hidden faces are filtered
     /// at draw time so toggling visibility keeps the same roots.
     pub fn transforms(&self, mesh: &Mesh) -> Vec<Mat4> {
@@ -497,6 +622,21 @@ fn rebind_groom(groom: &Groom, mapped: &[Option<(u32, Frame)>], samples: &[Rebin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groom_brushes_keep_masked_guide_headings() {
+        let mut mesh = crate::primitives::plane(16, 2.0);
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        let start = coat.groom.as_ref().unwrap().clone();
+        let sweeps = [CombSegment { from: Vec3::ZERO, to: Vec3::X * 0.15, normal: Vec3::Y }];
+        assert!(coat.grab_guides(&mesh, &sweeps, &start, 0.65, 1.0));
+        let grabbed = coat.groom.as_ref().unwrap().clone();
+        mesh.mask.fill(1.0);
+        assert!(!coat.grab_guides(&mesh, &sweeps, &grabbed, 0.65, 1.0));
+        assert!(!coat.smooth_guides(&mesh, &sweeps, 0.65, 1.0));
+        assert_eq!(coat.groom.as_ref(), Some(&grabbed));
+    }
 
     #[test]
     fn rebind_projects_roots_and_preserves_the_groom_across_new_triangle_frames() {

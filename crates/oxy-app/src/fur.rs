@@ -8,6 +8,7 @@ use oxy_history::Step;
 use oxy_mesh::fur::{Coat, CombSegment, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
+use oxy_sculpt::BrushKind;
 use oxy_topo::fur_bake;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -139,23 +140,40 @@ pub fn versions(mesh: &Mesh) -> [u64; 3] {
     [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroomTarget {
+    Comb(BrushKind),
+    Brushes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroomAction {
+    Comb,
+    Grab,
+    Smooth,
+}
+
 pub(crate) struct CombMode {
     piece: u64,
     topology: u64,
-    brush: oxy_sculpt::BrushKind,
+    target: GroomTarget,
 }
 
 pub struct CombStroke {
     piece: u64,
     before: Arc<Coat>,
+    action: GroomAction,
+    start: RayHit,
     last: Option<RayHit>,
+    radius: f32,
     changed: bool,
 }
 
 impl Editor {
     pub(crate) fn fur_comb_active(&self) -> bool {
         self.fur_comb.as_ref().is_some_and(|armed| {
-            armed.brush == self.brush_kind
+            !self.texture_paint_active()
+                && (armed.target == GroomTarget::Brushes || armed.target == GroomTarget::Comb(self.brush_kind))
                 && self.poly_edit.is_none()
                 && self.retopo.is_none()
                 && self.spheres.is_none()
@@ -173,6 +191,10 @@ impl Editor {
         })
     }
 
+    pub(crate) fn fur_brushes_active(&self) -> bool {
+        self.fur_comb_active() && self.fur_comb.as_ref().is_some_and(|mode| mode.target == GroomTarget::Brushes)
+    }
+
     pub(crate) fn sync_fur_comb(&mut self) {
         if self.fur_comb.is_some()
             && (!self.fur_comb_active()
@@ -187,22 +209,38 @@ impl Editor {
     }
 
     pub(crate) fn toggle_fur_comb(&mut self) {
+        self.toggle_groom_target(GroomTarget::Comb(self.brush_kind));
+    }
+
+    pub(crate) fn toggle_fur_brushes(&mut self) {
+        self.toggle_groom_target(GroomTarget::Brushes);
+        if self.fur_brushes_active() && !matches!(self.brush_kind, BrushKind::Grab | BrushKind::Smooth) {
+            self.brush_kind = BrushKind::Grab;
+        }
+    }
+
+    fn toggle_groom_target(&mut self, target: GroomTarget) {
         self.pointer_up();
-        if self.fur_comb_active() {
+        if self.fur_comb_active() && self.fur_comb.as_ref().is_some_and(|mode| mode.target == target) {
             self.fur_comb = None;
-            self.status = "Done combing".into();
+            self.status = "Done grooming fur".into();
             return;
         }
         let Some(piece) = self.scene.try_active() else { return };
         let Some(coat) = piece.fur.as_ref() else { return };
         if !piece.visible || piece.multires.is_some() || piece.link.is_some() || !coat.fits(&piece.mesh) {
-            self.status = "Grow fur on the current surface before combing".into();
+            self.status = "Grow fur on the current surface before grooming".into();
             return;
         }
-        let mode = CombMode { piece: piece.id, topology: piece.mesh.topology_version(), brush: self.brush_kind };
+        let mode = CombMode { piece: piece.id, topology: piece.mesh.topology_version(), target };
         if coat.groom.is_some() {
+            self.texture_paint = false;
             self.fur_comb = Some(mode);
-            self.status = "Drag on the surface to comb the coat".into();
+            self.status = match target {
+                GroomTarget::Comb(_) => "Drag on the surface to comb the coat",
+                GroomTarget::Brushes => "Fur brush target active. Use Grab or Smooth to groom.",
+            }
+            .into();
             return;
         }
         if self.documents.iter().any(|doc| doc.job.is_some()) {
@@ -219,18 +257,43 @@ impl Editor {
                 .ok_or_else(|| "The coat has no surface guides".to_owned())?;
             Ok(JobResult::FurGuides { groom, coat, source })
         });
+        self.texture_paint = false;
         self.fur_comb = Some(mode);
     }
 
-    pub(crate) fn start_fur_comb(&self, pixel: Vec2) -> Option<CombStroke> {
+    pub(crate) fn start_fur_comb(&mut self, pixel: Vec2) -> Option<CombStroke> {
         if self.job_blocks_active() || !self.pointer_in_canvas() {
             return None;
         }
+        let action = if self.fur_brushes_active() {
+            match (self.brush_kind, self.brush_roles().shift) {
+                (_, true) | (BrushKind::Smooth, _) => GroomAction::Smooth,
+                (BrushKind::Grab, _) => GroomAction::Grab,
+                _ => {
+                    self.status = "Choose Grab or Smooth while the fur brush target is active".into();
+                    return None;
+                }
+            }
+        } else {
+            GroomAction::Comb
+        };
         let piece = self.scene.try_active()?;
         let coat = piece.fur.as_ref()?;
         coat.groom.as_ref()?;
         let hit = self.surface_hit_at(pixel)?;
-        Some(CombStroke { piece: piece.id, before: Arc::clone(coat), last: Some(hit), changed: false })
+        Some(CombStroke {
+            piece: piece.id,
+            before: Arc::clone(coat),
+            action,
+            start: hit,
+            last: Some(hit),
+            radius: self.fur_brush_radius(hit.point),
+            changed: false,
+        })
+    }
+
+    fn fur_brush_radius(&self, point: Vec3) -> f32 {
+        if self.radius_on_model { self.brush_radius_world } else { self.world_radius(point, self.brush_radius_pt) }
     }
 
     pub(crate) fn move_fur_comb(&mut self, pixel: Vec2) {
@@ -238,23 +301,47 @@ impl Editor {
             self.finish_fur_comb(false);
             return;
         }
-        let hit = self.pointer_in_canvas().then(|| self.surface_hit_at(pixel)).flatten();
-        let radius = hit.map_or(0.0, |hit| {
-            if self.radius_on_model {
-                self.brush_radius_world
-            } else {
-                self.world_radius(hit.point, self.brush_radius_pt)
+        let picking = self.pointer_in_canvas();
+        let Drag::FurComb(stroke) = &self.drag else { return };
+        let action = stroke.action;
+        let (hit, radius) = if action == GroomAction::Grab {
+            if !picking {
+                return;
             }
+            let forward = self.camera.forward();
+            let (origin, direction) = self.camera.ray(self.canvas_local(pixel), self.canvas_size());
+            let depth = (stroke.start.point - origin).dot(forward) / direction.dot(forward);
+            if !depth.is_finite() {
+                return;
+            }
+            let mut point = origin + direction * depth;
+            if point.distance_squared(stroke.start.point) <= (stroke.radius * 1e-5).powi(2) {
+                point = stroke.start.point;
+            }
+            (Some(RayHit { point, ..stroke.start }), stroke.radius)
+        } else {
+            let hit = picking.then(|| self.surface_hit_at(pixel)).flatten();
+            (hit, hit.map_or(0.0, |hit| self.fur_brush_radius(hit.point)))
+        };
+        let strength = self.strength(match action {
+            GroomAction::Comb => self.brush_kind,
+            GroomAction::Grab => BrushKind::Grab,
+            GroomAction::Smooth => BrushKind::Smooth,
         });
-        let strength = self.strength(self.brush_kind);
         let center = self.symmetry_center();
         let Drag::FurComb(stroke) = &mut self.drag else { return };
-        let Some(previous) = std::mem::replace(&mut stroke.last, hit) else { return };
+        let previous = std::mem::replace(&mut stroke.last, hit);
         let Some(hit) = hit else { return };
-        // A miss or a jump across the surface starts a new segment.
-        if hit.point.distance(previous.point) > radius * 3.0 || previous.normal.dot(hit.normal) <= 0.0 {
-            return;
-        }
+        let previous = if action == GroomAction::Grab {
+            stroke.start
+        } else {
+            let Some(previous) = previous else { return };
+            // A miss or a jump across the surface starts a new segment.
+            if hit.point.distance(previous.point) > radius * 3.0 || previous.normal.dot(hit.normal) <= 0.0 {
+                return;
+            }
+            previous
+        };
         let doc = &mut self.documents[self.active_document];
         let Some(piece) = doc.scene.get_mut(stroke.piece) else { return };
         let Some(coat) = piece.fur.as_mut() else { return };
@@ -268,7 +355,15 @@ impl Editor {
                 normal: matrix * hit.normal,
             })
             .collect();
-        stroke.changed |= Arc::make_mut(coat).comb_segments(&piece.mesh, &segments, radius, strength);
+        let coat = Arc::make_mut(coat);
+        stroke.changed |= match action {
+            GroomAction::Comb => coat.comb_segments(&piece.mesh, &segments, radius, strength),
+            GroomAction::Grab => {
+                let Some(initial) = &stroke.before.groom else { return };
+                coat.grab_guides(&piece.mesh, &segments, initial, radius, strength)
+            }
+            GroomAction::Smooth => coat.smooth_guides(&piece.mesh, &segments, radius, strength),
+        };
     }
 
     pub(crate) fn finish_fur_comb(&mut self, cancel: bool) {
@@ -280,10 +375,15 @@ impl Editor {
         let Some(piece) = doc.scene.get_mut(stroke.piece) else { return };
         if cancel {
             piece.fur = Some(stroke.before);
-            self.status = "Comb stroke cancelled".into();
-        } else {
-            doc.history.record("Comb fur", Step::Fur { piece: stroke.piece, previous: Some(stroke.before) });
-            self.status = "Combed fur".into();
+            self.status = "Groom stroke cancelled".into();
+        } else if piece.fur.as_ref().is_some_and(|coat| coat.groom != stroke.before.groom) {
+            let label = match stroke.action {
+                GroomAction::Comb => "Comb fur",
+                GroomAction::Grab => "Grab fur",
+                GroomAction::Smooth => "Smooth fur",
+            };
+            doc.history.record(label, Step::Fur { piece: stroke.piece, previous: Some(stroke.before) });
+            self.status = label.into();
         }
     }
 
@@ -452,16 +552,28 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
         ui.label(format!("{count} strands"));
     }
     if count > 0 {
-        let combing = ed.fur_comb_active();
-        let can_comb = editable && !coat_needs_binding && !busy && ed.oxymorph_preview_pair().is_none();
-        if ui
-            .add_enabled(combing || can_comb, egui::Button::new(if combing { "Done combing" } else { "Comb" }))
-            .clicked()
-        {
-            ed.toggle_fur_comb();
-        }
-        if combing {
-            ui.label("Drag on the surface to groom. Brush size and strength control the comb.");
+        let brushes = ed.fur_brushes_active();
+        let combing = ed.fur_comb_active() && !brushes;
+        let can_groom = editable && !coat_needs_binding && !busy && ed.oxymorph_preview_pair().is_none();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(combing || can_groom, egui::Button::selectable(combing, "Comb")).clicked() {
+                ed.toggle_fur_comb();
+            }
+            if ui.add_enabled(brushes || can_groom, egui::Button::selectable(brushes, "Sculpt fur")).clicked() {
+                ed.toggle_fur_brushes();
+            }
+        });
+        if brushes {
+            ui.horizontal(|ui| {
+                for brush in [BrushKind::Grab, BrushKind::Smooth] {
+                    if ui.selectable_label(ed.brush_kind == brush, brush.label()).clicked() {
+                        ed.pick_brush_from_key(brush);
+                    }
+                }
+            });
+            ui.small("Grab bends the strands. Hold Shift to smooth. Press Esc to return to sculpting.");
+        } else if combing {
+            ui.small("Drag on the surface to comb the fur. Press Esc when done.");
         }
     }
     ui.horizontal_wrapped(|ui| {
