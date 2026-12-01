@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.6] - 2026-12-01
+
 ### Added
 
 - **Poly Edit Flip Normals.** Pick polygons and choose Flip Normals to reverse their facing in one Undo step. UVs and face groups follow the same geometry.
@@ -21,7 +23,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
-- **Cloth sculpting (Beta).** Open Cloth Filter and Cloth Brush directly from the Tools menu or command palette. Allow dense cloth meshes raises the default 24,000 triangle limit to 250,000 for the current session. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
+- **Cloth sculpting (Beta).** Open Cloth Filter and Cloth Brush directly from the Tools menu or command palette. The triangle limit warning identifies the selected mesh. Allow dense cloth meshes raises the default 24,000 triangle limit to 250,000 for the current session. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
 
 ## [5.0.0-beta.5] - 2026-11-30
 
@@ -1529,7 +1531,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.5...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.6...HEAD
+[5.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.5...v5.0.0-beta.6
 [5.0.0-beta.5]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...v5.0.0-beta.5
 [5.0.0-beta.4]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...v5.0.0-beta.4
 [5.0.0-beta.3]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.2...v5.0.0-beta.3
