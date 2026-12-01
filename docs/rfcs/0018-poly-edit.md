@@ -40,6 +40,10 @@ interaction, names and UI below are OxyBrush's own.
 Edit**, "targets" are **reach**, polygroups are **face groups**, and there
 is no "QMesh": that behaviour is **Extrude > Join touching faces**.
 
+Pick polygons in **Poly Edit**, then choose **Faces → Flip Normals** to
+reverse their facing in one Undo step. Each polygon keeps its existing
+triangulation, and its UVs follow its corners.
+
 ## Design
 
 ### 1. The data: a polygon cage for any piece
