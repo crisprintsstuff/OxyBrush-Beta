@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 5.0.0-beta.5](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.5).
+Download [OxyBrush Beta 5.0.0-beta.6](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.6).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.5](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.5-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.6-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -44,6 +44,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 ## Retopology strip smoke test
 
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
+
+## 5.0.0-beta.6 smoke test
+
+1. **Texture paint and UVs.** Import an OBJ or glTF with multiple UV islands in one tile. Open **Paint > UV view** and turn on Checker. Pick one island in the pane, then enable Pick islands and select another on the model. Check that both views highlight the same island. Turn off Pick islands and Checker, paint with **Base color texture**, save and reopen, then export and inspect the PNG.
+2. **Fur.** Grow a coat in **Materials > Fur**. Try Grab, Smooth, and Pinch with **Sculpt fur**, then shorten a patch with Scissors, shave it with Razor, and regrow it with Extend. Check Undo and save/reopen. Where the surface supports Print bake, verify that shaved patches contribute no tufts.
+3. **Retopology and normals.** Draw a strip across a curved surface, adjust Width and Segments, then apply it and Undo. On a flat mesh, pick a polygon in Poly Edit and use **Flip Normals**. Enable **View > Shading > Backface culling** and check that the picked surface disappears from the original side. Undo to restore it.
+4. **Character starter.** Install the OxyCharacter add-on, start a draft, and adjust the body sliders. Use **Continue in OxyCharacter…** and check that the saved `.oxyc` opens with the chosen body values. Return to OxyBrush and Apply the draft to make a sculptable piece.
+5. **Cloth.** Open Cloth Filter and Cloth Brush from Tools. On an eligible cloth mesh above 24,000 triangles, check the selected-mesh warning, then enable **Allow dense cloth meshes** and verify the filter can start.
 
 ## 5.0.0-beta.5 smoke test
 
@@ -73,7 +81,7 @@ Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke a
 
 ## Persistent Character rig smoke test
 
-Install OxyCharacter 0.5.1 and apply a character with a T-shirt and trousers.
+In OxyBrush Beta 5.0.0-beta.5, install OxyCharacter 0.5.1 and apply a character with a T-shirt and trousers.
 Sculpt a mark on a shoulder, save and reopen, and select the body. In
 **Applied rig**, rotate an upper arm and click **Apply pose**. Check
 that the sleeve follows the arm and that Undo and Redo update the body

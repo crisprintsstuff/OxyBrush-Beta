@@ -2,7 +2,7 @@
 
 A look ahead for testers. Nothing here is promised or dated: plans change as
 we learn from you. The newest Beta release is
-[5.0.0-beta.5](releases/v5.0.0-beta.5.md).
+[5.0.0-beta.6](releases/v5.0.0-beta.6.md).
 The detailed engineering plan is in the [roadmap](ROADMAP.md).
 
 Tell us what you think, and what you'd want first, on
@@ -110,6 +110,7 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
 
 ## Recently shipped (for context)
 
+- **5.0.0-beta.6.** Texture paint, linked UVs, fur grooming and length tools, and surface-drawn retopology strips. [Release notes](releases/v5.0.0-beta.6.md)
 - **5.0.0-beta.5.** Named camera exports, improved path tracing, and persistent OxyCharacter rigs with fitted outfits. [Release notes](releases/v5.0.0-beta.5.md)
 
 - **5.0.0-beta.4.** Gaussian PLY references, mesh conversion, sculpt binding, posed export, and cloth sculpting. [Release notes](releases/v5.0.0-beta.4.md)
