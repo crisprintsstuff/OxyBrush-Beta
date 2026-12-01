@@ -124,21 +124,27 @@ impl Frame {
     }
 }
 
-/// An anchored brush footprint uses the root's position and side of the
-/// sculpt. The same footprint can follow a short sweep for smoothing.
+fn guide_offset(point: Vec3, segment: &CombSegment, swept: bool) -> Vec3 {
+    let motion = segment.to - segment.from;
+    let amount = if swept && motion.length_squared() > 1e-12 {
+        ((point - segment.from).dot(motion) / motion.length_squared()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    segment.from + motion * amount - point
+}
+
+/// An anchored or swept brush footprint uses the root's position and side of the sculpt.
 fn guide_weight(pose: Frame, segment: &CombSegment, radius: f32, swept: bool) -> f32 {
     if pose.normal.dot(segment.normal) <= 0.25 {
         return 0.0;
     }
-    let motion = segment.to - segment.from;
-    let amount = if swept && motion.length_squared() > 1e-12 {
-        ((pose.point - segment.from).dot(motion) / motion.length_squared()).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let distance = pose.point.distance(segment.from + motion * amount);
-    let u = (distance / radius).min(1.0);
+    let u = (guide_offset(pose.point, segment, swept).length() / radius).min(1.0);
     (1.0 - u).powi(2) * (1.0 + 2.0 * u)
+}
+
+fn groom_dab_amount(sweep: &CombSegment, radius: f32) -> f32 {
+    (sweep.from.distance(sweep.to) / radius * 3.0).clamp(0.16, 0.55)
 }
 
 fn guide_mask(root: &Root, mesh: &Mesh) -> f32 {
@@ -492,7 +498,7 @@ impl Coat {
                     })
                     .fold((Vec3::ZERO, 0.0), |(sum, weight), (value, w)| (sum + value, weight + w));
                 (weight > 0.0).then(|| {
-                    let amount = (sweep.from.distance(sweep.to) / radius * 3.0).clamp(0.16, 0.55);
+                    let amount = groom_dab_amount(sweep, radius);
                     (sweep, sum / weight, amount)
                 })
             })
@@ -511,6 +517,41 @@ impl Coat {
             };
             let influence = weight * strength.clamp(0.0, 1.0) * (1.0 - guide_mask(&self.roots[id as usize], mesh));
             let heading = direction.lerp(pose.local(target).clamp_length_max(1.0), influence);
+            if heading.distance_squared(*direction) > 1e-8 {
+                *direction = heading;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Lean guide tips toward the nearest point along the brush path. Each
+    /// guide responds to the strongest symmetry copy in a dab.
+    pub fn pinch_guides(&mut self, mesh: &Mesh, sweeps: &[CombSegment], radius: f32, strength: f32) -> bool {
+        let Some(groom) = &mut self.groom else { return false };
+        if !radius.is_finite() || radius <= 0.0 || strength <= 0.0 {
+            return false;
+        }
+        let length = (self.settings.length * 0.64).max(1e-6);
+        let sweeps: Vec<_> = sweeps.iter().map(|sweep| (sweep, groom_dab_amount(sweep, radius))).collect();
+        let mut changed = false;
+        for (&id, direction) in groom.guide_roots.iter().zip(&mut groom.directions) {
+            let root = &self.roots[id as usize];
+            if mesh.hidden()[root.triangle as usize] {
+                continue;
+            }
+            let Some(pose) = frame(root, &mesh.positions, &mesh.normals, &mesh.triangles) else { continue };
+            let Some((sweep, weight)) = sweeps
+                .iter()
+                .map(|&(sweep, amount)| (sweep, guide_weight(pose, sweep, radius, true) * amount))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, weight)| *weight > 0.0)
+            else {
+                continue;
+            };
+            let target = (pose.local(guide_offset(pose.point, sweep, true)) / length).clamp_length_max(1.0);
+            let influence = weight * strength.clamp(0.0, 1.0) * (1.0 - guide_mask(root, mesh));
+            let heading = direction.lerp(target, influence);
             if heading.distance_squared(*direction) > 1e-8 {
                 *direction = heading;
                 changed = true;
@@ -635,7 +676,36 @@ mod tests {
         mesh.mask.fill(1.0);
         assert!(!coat.grab_guides(&mesh, &sweeps, &grabbed, 0.65, 1.0));
         assert!(!coat.smooth_guides(&mesh, &sweeps, 0.65, 1.0));
+        assert!(!coat.pinch_guides(&mesh, &sweeps, 0.65, 1.0));
         assert_eq!(coat.groom.as_ref(), Some(&grabbed));
+    }
+
+    #[test]
+    fn pinch_draws_guides_toward_the_sweep_on_both_sides() {
+        let mesh = crate::primitives::plane(16, 2.0);
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        let start = coat.groom.clone().unwrap();
+        let sweep = CombSegment { from: -Vec3::Z * 0.45, to: Vec3::Z * 0.45, normal: Vec3::Y };
+        let then = std::time::Instant::now();
+        assert!(coat.pinch_guides(&mesh, std::slice::from_ref(&sweep), 0.42, 1.0));
+        eprintln!("Fur Pinch on {} guides: {:?}", start.guide_roots.len(), then.elapsed());
+        let groom = coat.groom.as_ref().unwrap();
+        assert_eq!(groom.influences, start.influences);
+        assert_eq!(groom.guide_roots, start.guide_roots);
+        let mut sides = [false; 2];
+        for (&index, &heading) in groom.guide_roots.iter().zip(&groom.directions) {
+            let root = &coat.roots[index as usize];
+            let pose = frame(root, &mesh.positions, &mesh.normals, &mesh.triangles).unwrap();
+            let offset = guide_offset(pose.point, &sweep, true);
+            if offset.length() >= 0.42 {
+                assert_eq!(heading, Vec2::ZERO);
+            } else if heading != Vec2::ZERO {
+                assert!(pose.world(heading).dot(offset) > 0.0);
+                sides[usize::from(pose.point.x > 0.0)] = true;
+            }
+        }
+        assert_eq!(sides, [true; 2]);
     }
 
     #[test]
