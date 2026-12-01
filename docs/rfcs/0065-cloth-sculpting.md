@@ -53,15 +53,21 @@ hold parts of the piece in place.
    patch within the brush radius. Its rim, fully masked vertices, and
    hidden boundaries stay pinned. Releasing applies the finished preview
    in one Undo step. Press Esc to leave the brush.
-2. Choose **Colliders** for the filter from the separate visible meshes
-   with up to 8,000 triangles per piece. The filter uses their edited
-   surfaces and ignores hidden faces. Moving vertices hit the closest
+2. Choose **Colliders** from the other visible pieces. The filter uses
+   their edited surfaces and ignores hidden faces. It caches a collision
+   index for each selected surface across preview updates. A warning
+   appears at 100,000 combined collider triangles because denser selections
+   can slow the preview and use more memory. Moving vertices hit the closest
    surface along their path and can slide tangentially around it. Start
    the cloth outside the selected pieces.
 3. Enable **Ground plane** to drape against a horizontal plane. Its **Height**
    is a scene Y coordinate and defaults to zero.
 4. Self-contact, sliding existing folds, and directional wrinkle gestures
    remain follow-up work.
+
+Collision clearance moves vertices out of contact without increasing their
+motion. During each solve iteration, bend, area, and volume corrections are
+bounded by the local rest scale to reduce spikes in stiff cloth.
 
 ## Phase 2 — Preserve size
 

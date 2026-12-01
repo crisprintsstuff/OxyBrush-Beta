@@ -2,7 +2,10 @@
 //! Compliance and accumulated multipliers follow Macklin, Müller and Chentanez,
 //! XPBD (2016): https://mmacklin.com/xpbd.pdf.
 
-use crate::{Mesh, Vec3, raycast::RaycastIndex};
+use crate::{
+    Mesh, Vec3,
+    raycast::{RaycastIndex, TriangleSurface},
+};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 mod size;
@@ -11,6 +14,9 @@ use size::SizeConstraints;
 const DT: f32 = 1.0 / 60.0;
 const ITERATIONS: usize = 4;
 const EPSILON: f32 = 1e-8;
+// Linearized bend and size constraints are reliable near the current pose.
+// Bound one projection to a fraction of the local rest span after contact.
+const PROJECTION_STEP_FRACTION: f32 = 0.20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClothSettings {
@@ -35,6 +41,7 @@ struct Stretch {
 struct Bend {
     points: [usize; 4],
     rest: f32,
+    max_motion: f32,
 }
 
 #[derive(Default)]
@@ -43,6 +50,33 @@ struct Edge {
     faces: usize,
     winding: i32,
 }
+
+/// Immutable collider geometry. The worker builds the ray hierarchy once
+/// for all previews using this surface, without copying sculpt attributes.
+pub struct Collider {
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    hidden: Vec<bool>,
+    index: OnceLock<RaycastIndex>,
+}
+
+impl Collider {
+    pub fn new(mesh: &Mesh) -> Self {
+        Self {
+            positions: mesh.positions.clone(),
+            triangles: mesh.triangles.clone(),
+            hidden: mesh.hidden().to_vec(),
+            index: OnceLock::new(),
+        }
+    }
+
+    fn surface(&self) -> ContactSurface<'_> {
+        let surface = TriangleSurface { positions: &self.positions, triangles: &self.triangles, hidden: &self.hidden };
+        (surface, self.index.get_or_init(|| RaycastIndex::from_surface(surface)))
+    }
+}
+
+type ContactSurface<'a> = (TriangleSurface<'a>, &'a RaycastIndex);
 
 /// Cloth constraints on a snapshot, normalized to the longest side of its bounds.
 pub struct Cloth {
@@ -128,12 +162,13 @@ impl Cloth {
             }
             neighbors[a].push(b);
             neighbors[b].push(a);
-            stretch.push(Stretch { edge, rest: rest[a].distance(rest[b]) });
+            let edge_length = rest[a].distance(rest[b]);
+            stretch.push(Stretch { edge, rest: edge_length });
             if item.faces == 2 && item.opposite[0] != item.opposite[1] {
                 let [c, d] = item.opposite;
                 let points = [a, b, c, d];
                 if let Some((angle, _)) = dihedral(points.map(|p| rest[p])) {
-                    bend.push(Bend { points, rest: angle });
+                    bend.push(Bend { points, rest: angle, max_motion: edge_length * PROJECTION_STEP_FRACTION });
                 }
             }
         }
@@ -184,19 +219,48 @@ impl Cloth {
         ground: Option<f32>,
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<Vec3>> {
-        let ground = ground.filter(|y| y.is_finite());
-        if colliders.is_empty() && ground.is_none() {
-            return self.drape(settings, cancelled);
-        }
-        let mut surfaces = Vec::with_capacity(colliders.len());
+        let mut indexes = Vec::with_capacity(colliders.len());
         for &mesh in colliders {
             if cancelled() {
                 return None;
             }
-            surfaces.push((mesh, RaycastIndex::new(mesh)));
+            indexes.push(RaycastIndex::new(mesh));
+        }
+        let surfaces: Vec<_> = colliders.iter().zip(&indexes).map(|(&mesh, index)| (mesh.into(), index)).collect();
+        self.solve_with_contacts(settings, &surfaces, ground, cancelled)
+    }
+
+    /// Drape against snapshots that can be reused across slider changes.
+    pub fn drape_with_colliders(
+        &self,
+        settings: ClothSettings,
+        colliders: &[&Collider],
+        ground: Option<f32>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<Vec3>> {
+        let mut surfaces = Vec::with_capacity(colliders.len());
+        for &collider in colliders {
+            if cancelled() {
+                return None;
+            }
+            surfaces.push(collider.surface());
+        }
+        self.solve_with_contacts(settings, &surfaces, ground, cancelled)
+    }
+
+    fn solve_with_contacts(
+        &self,
+        settings: ClothSettings,
+        surfaces: &[ContactSurface<'_>],
+        ground: Option<f32>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<Vec3>> {
+        let ground = ground.filter(|y| y.is_finite());
+        if surfaces.is_empty() && ground.is_none() {
+            return self.drape(settings, cancelled);
         }
         let clearance = self.scale * 0.001;
-        let contact = |from, to| slide_contact(from, to, &surfaces, ground, clearance);
+        let contact = |from, to| slide_contact(from, to, surfaces, ground, clearance);
         self.solve(settings, None, Some(&contact), cancelled)
     }
 
@@ -229,7 +293,7 @@ impl Cloth {
         &self,
         settings: ClothSettings,
         pull: Option<Pull>,
-        contact: Option<&dyn Fn(Vec3, Vec3) -> Vec3>,
+        contact: Option<&dyn Fn(Vec3, Vec3) -> Option<Contact>>,
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<Vec3>> {
         let mut positions = self.rest.clone();
@@ -305,7 +369,7 @@ impl Cloth {
                             constraint.edge,
                             [-n, n],
                             length - constraint.rest,
-                            stretch_compliance,
+                            (stretch_compliance, f32::INFINITY),
                             lambda,
                         );
                     }
@@ -322,7 +386,7 @@ impl Cloth {
                             constraint.points,
                             gradients,
                             delta.sin().atan2(delta.cos()),
-                            bend_compliance,
+                            (bend_compliance, constraint.max_motion),
                             lambda,
                         );
                     }
@@ -333,9 +397,12 @@ impl Cloth {
             }
             if let Some(contact) = contact {
                 for ((p, old), &weight) in positions.iter_mut().zip(&mut previous).zip(&weights) {
-                    if weight > 0.0 {
-                        *p = (contact(*old * self.scale + self.center, *p * self.scale + self.center) - self.center)
-                            / self.scale;
+                    if weight > 0.0
+                        && let Some(hit) = contact(*old * self.scale + self.center, *p * self.scale + self.center)
+                    {
+                        *p = (hit.position - self.center) / self.scale;
+                        // Positional separation from a collider is not momentum.
+                        *old = *p - hit.motion / self.scale;
                     }
                 }
             }
@@ -350,44 +417,56 @@ impl Cloth {
     }
 }
 
+struct Contact {
+    position: Vec3,
+    motion: Vec3,
+}
+
 /// Resolve the nearest contact along the move, then spend the remaining
 /// tangential motion on the surface. Repeat to catch corners between pieces.
 fn slide_contact(
     mut from: Vec3,
     mut to: Vec3,
-    surfaces: &[(&Mesh, RaycastIndex)],
+    surfaces: &[ContactSurface<'_>],
     ground: Option<f32>,
     clearance: f32,
-) -> Vec3 {
+) -> Option<Contact> {
     let above_ground = |mut point: Vec3| {
         if let Some(y) = ground {
             point.y = point.y.max(y + clearance);
         }
         point
     };
-    from = above_ground(from);
+    let start = above_ground(from);
+    let mut corrected = start != from;
+    from = start;
+    let mut motion = to - from;
     for _ in 0..3 {
         let delta = to - from;
         let length = delta.length();
         if length <= EPSILON {
-            return from;
+            return corrected.then_some(Contact { position: from, motion });
         }
         let direction = delta / length;
         let mut contact = ground.filter(|&y| to.y < y).map(|y| ((y - from.y) / direction.y, Vec3::Y));
-        for (mesh, index) in surfaces {
+        for &(surface, index) in surfaces {
             let reach = contact.map_or(length, |(distance, _)| distance);
-            if let Some(hit) = index.first_on_segment(mesh, from, direction, reach) {
+            if let Some(hit) = index.first_on_segment(surface, from, direction, reach) {
                 let normal = if hit.normal.dot(direction) > 0.0 { -hit.normal } else { hit.normal };
                 contact = Some((hit.t, normal));
             }
         }
-        let Some((distance, normal)) = contact else { return to };
+        let Some((distance, normal)) = contact else {
+            return corrected.then_some(Contact { position: to, motion });
+        };
+        corrected = true;
+        motion -= normal * motion.dot(normal).min(0.0);
         let point = from + direction * distance;
         let remaining = to - point;
         from = above_ground(point + normal * clearance);
         to = from + remaining - normal * remaining.dot(normal).min(0.0);
     }
-    from
+    Some(Contact { position: from, motion })
 }
 
 struct Pull {
@@ -407,16 +486,31 @@ fn project<const N: usize>(
     points: [usize; N],
     gradients: [Vec3; N],
     error: f32,
-    compliance: f32,
+    (compliance, max_motion): (f32, f32),
     lambda: &mut f32,
 ) {
-    let denominator = points.iter().zip(gradients).fold(compliance, |d, (&p, g)| d + weights[p] * g.length_squared());
+    let mut denominator = compliance;
+    let mut largest: f32 = 0.0;
+    for (&p, g) in points.iter().zip(gradients) {
+        let weight = weights[p];
+        let gradient_sq = g.length_squared();
+        denominator += weight * gradient_sq;
+        largest = largest.max(weight * weight * gradient_sq);
+    }
     if denominator > EPSILON {
-        let correction = (-error - compliance * *lambda) / denominator;
+        let correction = limit_motion((-error - compliance * *lambda) / denominator, largest, max_motion);
         *lambda += correction;
         for (p, g) in points.into_iter().zip(gradients) {
             positions[p] += g * (weights[p] * correction);
         }
+    }
+}
+
+fn limit_motion(correction: f32, largest_weighted_gradient_sq: f32, max_motion: f32) -> f32 {
+    if correction * correction * largest_weighted_gradient_sq > max_motion * max_motion {
+        correction.signum() * max_motion / largest_weighted_gradient_sq.sqrt()
+    } else {
+        correction
     }
 }
 
@@ -519,18 +613,23 @@ mod tests {
         edited.replace_positions(
             edited.positions.iter().map(|&p| Vec3::new(p.x, if p.x < 0.0 { 0.8 } else { 0.3 }, p.z)).collect(),
         );
-        let surfaces = [(&lower, RaycastIndex::new(&lower)), (&edited, RaycastIndex::new(&edited))];
+        let indexes = [RaycastIndex::new(&lower), RaycastIndex::new(&edited)];
+        let surfaces = [((&lower).into(), &indexes[0]), ((&edited).into(), &indexes[1])];
         let from = Vec3::new(-0.65, 1.0, -0.2);
         let to = Vec3::new(-0.45, -0.1, 0.2);
-        let hit = slide_contact(from, to, &surfaces, Some(-0.2), 0.001);
-        assert!(hit.abs_diff_eq(Vec3::new(to.x, 0.801, to.z), 1e-5), "{hit:?}");
+        let hit = slide_contact(from, to, &surfaces, Some(-0.2), 0.001).unwrap();
+        assert!(hit.position.abs_diff_eq(Vec3::new(to.x, 0.801, to.z), 1e-5));
+        assert!(hit.motion.abs_diff_eq(Vec3::new(to.x - from.x, 0.0, to.z - from.z), 1e-5));
 
-        let low_hit = slide_contact(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.5, -0.1, 0.0), &surfaces, None, 0.001);
+        let low_hit = slide_contact(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.5, -0.1, 0.0), &surfaces, None, 0.001)
+            .unwrap()
+            .position;
         assert!((low_hit.y - 0.301).abs() < 1e-5, "{low_hit:?}");
 
         edited.set_hidden(vec![true; edited.triangle_count()]);
-        let surfaces = [(&lower, RaycastIndex::new(&lower)), (&edited, RaycastIndex::new(&edited))];
-        let hidden_hit = slide_contact(from, to, &surfaces, None, 0.001);
+        let indexes = [RaycastIndex::new(&lower), RaycastIndex::new(&edited)];
+        let surfaces = [((&lower).into(), &indexes[0]), ((&edited).into(), &indexes[1])];
+        let hidden_hit = slide_contact(from, to, &surfaces, None, 0.001).unwrap().position;
         assert!((hidden_hit.y - 0.001).abs() < 1e-5, "{hidden_hit:?}");
     }
 
@@ -626,6 +725,50 @@ mod tests {
         let before = error(false);
         let after = error(true);
         assert!(after < 0.04 && after < before * 0.5, "relative volume drift: {before} -> {after}");
+    }
+
+    #[test]
+    fn stiff_size_preserving_cloth_stays_bounded_with_two_colliders_and_ground() {
+        let translated = |mut mesh: Mesh, offset: Vec3| {
+            mesh.replace_positions(mesh.positions.iter().map(|p| *p + offset).collect());
+            mesh
+        };
+        let left = translated(crate::primitives::cube(3, 0.55), Vec3::new(-0.28, 0.22, 0.11));
+        let right = translated(crate::primitives::icosphere(2, 0.32), Vec3::new(0.39, 0.2, -0.15));
+        let settings = ClothSettings { gravity: 0.55, stretch: 1.0, bend: 0.94, steps: 80, preserve_size: true };
+        let shell = crate::primitives::icosphere(4, 0.6);
+        let sheet = translated(crate::primitives::plane(48, 1.8), Vec3::Y * 0.92);
+        for mesh in [shell, sheet] {
+            let cloth = Cloth::new(&mesh).unwrap();
+            let draped = cloth.drape_with_collisions(settings, &[&left, &right], Some(0.0), || false).unwrap();
+            assert!(draped.iter().all(|p| p.y >= -1e-5));
+            let max_stretch = cloth
+                .stretch
+                .iter()
+                .map(|edge| {
+                    let [a, b] = edge.edge;
+                    draped[a].distance(draped[b]) / (edge.rest * cloth.scale)
+                })
+                .fold(0.0, f32::max);
+            assert!(max_stretch < 5.0, "maximum stretch: {max_stretch}");
+            assert!(draped.iter().zip(&mesh.positions).any(|(a, b)| a.distance(*b) > 0.05));
+        }
+    }
+
+    #[test]
+    fn a_dense_collider_snapshot_reuses_its_index_and_matches_the_live_surface() {
+        let cloth = Cloth::new(&sheet(1.0)).unwrap();
+        let mut dense = crate::primitives::plane(80, 2.0);
+        dense.replace_positions(dense.positions.iter().map(|&p| p - Vec3::Y * 0.1).collect());
+        let settings = ClothSettings { steps: 28, ..ClothSettings::default() };
+        let collider = Collider::new(&dense);
+        assert!(collider.index.get().is_none());
+        let first = cloth.drape_with_colliders(settings, &[&collider], None, || false).unwrap();
+        let index = collider.index.get().unwrap();
+        assert_eq!(first, cloth.drape_against(settings, &dense, || false).unwrap());
+        let next = ClothSettings { steps: 29, ..settings };
+        assert!(cloth.drape_with_colliders(next, &[&collider], None, || false).is_some());
+        assert!(std::ptr::eq(index, collider.index.get().unwrap()));
     }
 
     #[test]

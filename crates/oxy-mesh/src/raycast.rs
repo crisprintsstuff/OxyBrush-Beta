@@ -5,6 +5,20 @@ use rayon::prelude::*;
 
 const LEAF_TRIANGLES: usize = 32;
 
+/// Borrowed triangle geometry in the order used by the ray hierarchy.
+#[derive(Clone, Copy)]
+pub(crate) struct TriangleSurface<'a> {
+    pub positions: &'a [Vec3],
+    pub triangles: &'a [[u32; 3]],
+    pub hidden: &'a [bool],
+}
+
+impl<'a> From<&'a Mesh> for TriangleSurface<'a> {
+    fn from(mesh: &'a Mesh) -> Self {
+        Self { positions: &mesh.positions, triangles: &mesh.triangles, hidden: mesh.hidden() }
+    }
+}
+
 /// A hierarchy over contiguous ranges of the mesh's Morton-ordered
 /// triangles. The scene projection brush reuses it across every dab and
 /// preview in a gesture.
@@ -15,16 +29,20 @@ pub struct RaycastIndex {
 
 impl RaycastIndex {
     pub fn new(mesh: &Mesh) -> Self {
-        let leaves = mesh.triangle_count().div_ceil(LEAF_TRIANGLES);
+        Self::from_surface(mesh.into())
+    }
+
+    pub(crate) fn from_surface(surface: TriangleSurface<'_>) -> Self {
+        let leaves = surface.triangles.len().div_ceil(LEAF_TRIANGLES);
         let leaf_start = leaves.next_power_of_two();
         let mut nodes = vec![Aabb::EMPTY; 2 * leaf_start];
         let fill_leaf = |(i, bounds): (usize, &mut Aabb)| {
             let start = i * LEAF_TRIANGLES;
-            let end = (start + LEAF_TRIANGLES).min(mesh.triangle_count());
+            let end = (start + LEAF_TRIANGLES).min(surface.triangles.len());
             for t in start..end {
-                if !mesh.hidden[t] {
-                    for &v in &mesh.triangles[t] {
-                        bounds.grow(mesh.positions[v as usize]);
+                if !surface.hidden[t] {
+                    for &v in &surface.triangles[t] {
+                        bounds.grow(surface.positions[v as usize]);
                     }
                 }
             }
@@ -44,12 +62,18 @@ impl RaycastIndex {
     /// Closest visible hit in either direction. The returned `t` is signed.
     /// Pass the same unchanged mesh used to build the index.
     pub fn nearest_on_line(&self, mesh: &Mesh, origin: Vec3, direction: Vec3) -> Option<RayHit> {
-        self.nearest_matching(mesh, origin, direction, f32::INFINITY, |hit| hit.t != 0.0)
+        self.nearest_matching(mesh.into(), origin, direction, f32::INFINITY, |hit| hit.t != 0.0)
     }
 
     /// Closest visible hit along a forward segment on the indexed mesh.
-    pub(crate) fn first_on_segment(&self, mesh: &Mesh, origin: Vec3, direction: Vec3, length: f32) -> Option<RayHit> {
-        self.nearest_matching(mesh, origin, direction, length, |hit| hit.t >= 0.0)
+    pub(crate) fn first_on_segment(
+        &self,
+        surface: TriangleSurface<'_>,
+        origin: Vec3,
+        direction: Vec3,
+        length: f32,
+    ) -> Option<RayHit> {
+        self.nearest_matching(surface, origin, direction, length, |hit| hit.t >= 0.0)
     }
 
     /// Project onto a nearby, similarly oriented visible triangle. Unlike
@@ -62,7 +86,7 @@ impl RaycastIndex {
         reach: f32,
         accepts_face: impl Fn(u32) -> bool,
     ) -> Option<(u32, [f32; 3])> {
-        let hit = self.nearest_matching(mesh, origin, normal, reach, |hit| {
+        let hit = self.nearest_matching(mesh.into(), origin, normal, reach, |hit| {
             hit.normal.dot(normal) >= 0.5 && accepts_face(hit.triangle)
         })?;
         let [a, b, c] = mesh.triangles[hit.triangle as usize].map(|v| mesh.positions[v as usize]);
@@ -72,7 +96,7 @@ impl RaycastIndex {
 
     fn nearest_matching(
         &self,
-        mesh: &Mesh,
+        surface: TriangleSurface<'_>,
         origin: Vec3,
         direction: Vec3,
         reach: f32,
@@ -81,13 +105,13 @@ impl RaycastIndex {
         let ray = Ray { origin, direction, inverse: direction.recip(), parallel: direction.cmpeq(Vec3::ZERO), reach };
         let entry = ray.entry(self.nodes[1])?;
         let mut hit = None;
-        self.visit(mesh, 1, entry, &ray, &accept, &mut hit);
+        self.visit(surface, 1, entry, &ray, &accept, &mut hit);
         hit
     }
 
     fn visit(
         &self,
-        mesh: &Mesh,
+        surface: TriangleSurface<'_>,
         node: usize,
         entry: f32,
         ray: &Ray,
@@ -99,12 +123,12 @@ impl RaycastIndex {
         }
         if node >= self.leaf_start {
             let start = (node - self.leaf_start) * LEAF_TRIANGLES;
-            let end = (start + LEAF_TRIANGLES).min(mesh.triangle_count());
+            let end = (start + LEAF_TRIANGLES).min(surface.triangles.len());
             for t in start..end {
-                if mesh.hidden[t] {
+                if surface.hidden[t] {
                     continue;
                 }
-                let [a, b, c] = mesh.triangles[t].map(|v| mesh.positions[v as usize]);
+                let [a, b, c] = surface.triangles[t].map(|v| surface.positions[v as usize]);
                 if let Some(distance) = line_triangle(ray.origin, ray.direction, a, b, c)
                     && distance.is_finite()
                     && distance.abs() <= ray.reach
@@ -132,15 +156,15 @@ impl RaycastIndex {
         let right = left + 1;
         match (ray.entry(self.nodes[left]), ray.entry(self.nodes[right])) {
             (Some(a), Some(b)) if a <= b => {
-                self.visit(mesh, left, a, ray, accept, hit);
-                self.visit(mesh, right, b, ray, accept, hit);
+                self.visit(surface, left, a, ray, accept, hit);
+                self.visit(surface, right, b, ray, accept, hit);
             }
             (Some(a), Some(b)) => {
-                self.visit(mesh, right, b, ray, accept, hit);
-                self.visit(mesh, left, a, ray, accept, hit);
+                self.visit(surface, right, b, ray, accept, hit);
+                self.visit(surface, left, a, ray, accept, hit);
             }
-            (Some(a), None) => self.visit(mesh, left, a, ray, accept, hit),
-            (None, Some(b)) => self.visit(mesh, right, b, ray, accept, hit),
+            (Some(a), None) => self.visit(surface, left, a, ray, accept, hit),
+            (None, Some(b)) => self.visit(surface, right, b, ray, accept, hit),
             (None, None) => {}
         }
     }

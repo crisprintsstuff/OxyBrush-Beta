@@ -1,7 +1,7 @@
-use super::{EPSILON, Vec3, project};
+use super::{EPSILON, PROJECTION_STEP_FRACTION, Vec3, limit_motion, project};
 
 pub(super) struct SizeConstraints {
-    areas: Vec<([usize; 3], f32)>,
+    areas: Vec<([usize; 3], f32, f32)>,
     volumes: Vec<Volume>,
 }
 
@@ -9,11 +9,18 @@ struct Volume {
     vertices: Vec<usize>,
     faces: Vec<[usize; 3]>,
     rest: f32,
+    max_motion: f32,
 }
 
 impl SizeConstraints {
     pub(super) fn new(rest: &[Vec3], triangles: &[[usize; 3]], neighbors: &[Vec<usize>], open: &[bool]) -> Self {
-        let areas = triangles.iter().map(|&face| (face, area_vector(face.map(|v| rest[v])).length())).collect();
+        let areas = triangles
+            .iter()
+            .map(|&face| {
+                let rest = area_vector(face.map(|v| rest[v])).length();
+                (face, rest, rest.sqrt() * PROJECTION_STEP_FRACTION)
+            })
+            .collect();
         let mut component = vec![usize::MAX; rest.len()];
         let mut islands: Vec<_> = Vec::new();
         for (seed, adjacent) in neighbors.iter().enumerate() {
@@ -34,7 +41,7 @@ impl SizeConstraints {
                 cursor += 1;
             }
             let closed = vertices.iter().all(|&v| !open[v]);
-            islands.push((closed, Volume { vertices, faces: Vec::new(), rest: 0.0 }));
+            islands.push((closed, Volume { vertices, faces: Vec::new(), rest: 0.0, max_motion: 0.0 }));
         }
         for &face in triangles {
             let (closed, volume) = &mut islands[component[face[0]]];
@@ -50,6 +57,8 @@ impl SizeConstraints {
                 }
                 let origin = rest[shell.vertices[0]];
                 shell.rest = shell.faces.iter().map(|face| six_times_volume(face.map(|v| rest[v] - origin))).sum();
+                let area: f32 = shell.faces.iter().map(|face| area_vector(face.map(|v| rest[v])).length()).sum();
+                shell.max_motion = (area / shell.faces.len() as f32).sqrt() * PROJECTION_STEP_FRACTION;
                 (shell.rest.is_finite() && shell.rest != 0.0).then_some(shell)
             })
             .collect();
@@ -61,14 +70,14 @@ impl SizeConstraints {
     }
 
     pub(super) fn project(&self, positions: &mut [Vec3], weights: &[f32], gradients: &mut [Vec3]) {
-        for &(face, rest) in &self.areas {
+        for &(face, rest, max_motion) in &self.areas {
             let [a, b, c] = face.map(|v| positions[v]);
             let normal = area_vector([a, b, c]);
             let area = normal.length();
             if area > EPSILON {
                 let n = normal / area;
                 let derivatives = [(b - c).cross(n), (c - a).cross(n), (a - b).cross(n)];
-                project(positions, weights, face, derivatives, area - rest, 0.0, &mut 0.0);
+                project(positions, weights, face, derivatives, area - rest, (0.0, max_motion), &mut 0.0);
             }
         }
         for shell in &self.volumes {
@@ -95,8 +104,15 @@ impl Volume {
             gradients[j] += c.cross(a);
             gradients[k] += a.cross(b);
         }
-        let denominator: f32 = self.vertices.iter().map(|&v| weights[v] * gradients[v].length_squared()).sum();
-        let correction = (self.rest - volume) / denominator;
+        let mut denominator = 0.0;
+        let mut largest: f32 = 0.0;
+        for &v in &self.vertices {
+            let weight = weights[v];
+            let gradient_sq = gradients[v].length_squared();
+            denominator += weight * gradient_sq;
+            largest = largest.max(weight * weight * gradient_sq);
+        }
+        let correction = limit_motion((self.rest - volume) / denominator, largest, self.max_motion);
         if correction.is_finite() {
             for &v in &self.vertices {
                 positions[v] += gradients[v] * (weights[v] * correction);
