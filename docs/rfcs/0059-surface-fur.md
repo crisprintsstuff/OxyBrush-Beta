@@ -1,6 +1,6 @@
 # RFC 0059 — Surface fur
 
-- **Status:** Viewport coats, guide combing, adaptive preview density, rebinding, and print baking implemented
+- **Status:** Viewport coats, guide combing, Beta Grab and Smooth, adaptive preview density, rebinding, and print baking implemented
 - **Scope:** Short groomable coats on sculpt pieces.
 
 ## Workflow
@@ -14,6 +14,13 @@ piece, including those facing away from the camera. Set **Spacing**, **Length**,
 each support Undo and Redo. Click **Comb** and drag on the surface to groom the
 coat. The current brush size and strength set its reach and influence. Release
 to record one undo step. Escape cancels a drag or leaves Comb when idle.
+
+In Beta, **Sculpt fur** in the same panel targets the coat with the regular
+**Grab** and **Smooth** brushes. Start a Grab on the surface beneath the fur,
+then drag to bend the nearby guide tips from their starting directions.
+Pick **Smooth** or hold Shift to blend neighboring directions. Fully masked
+guides stay in place. Mirror copies use the piece’s symmetry. Press Esc
+during a stroke to cancel or when idle to return to the sculpt.
 
 The piece owns its coat. Roots follow position edits and appear only on visible
 faces. Save and reopen the project to continue with the same roots. After a
@@ -44,12 +51,18 @@ into chunks. An older reader can skip the section and open the sculpt.
 
 ## Guide grooming
 
-Prepare a sparse set of guides on a worker when Comb is first used. Pick
+Prepare a sparse set of guides on a worker when grooming is first used. Pick
 guide roots in spatial cells, with separate guides for opposed normals.
 Each strand stores weights for up to three nearby guides on its side of
 the surface. A swept brush stroke updates the nearby guides in their
 surface tangent frames. Guide influence leans strands toward the stroke
 direction as the host deforms.
+
+Grab keeps the brush footprint at the starting hit and turns screen-plane
+movement into a change in the local guide heading. Smooth averages the world
+directions under its current footprint, then projects the result to each
+guide’s tangent frame. Both edit the existing headings. Roots and strand
+length stay fixed. A completed gesture is one Undo step.
 
 The optional `FGR1` section stores the guide headings and strand weights
 with the coat. Binding indices refer to the saved root order, so the
@@ -121,6 +134,7 @@ the slicer for the printer and material you use.
   that the groom returns. Undo and Redo switch between paused and rebound.
 - Comb changes local guide headings and leaves the roots and sculpt geometry
   attached to the same surface. Undo, Redo, and reopening preserve the groom.
+- Grab and Smooth edit the coat with one Undo step and preserve the root positions and sculpt geometry.
 - Zooming away reduces the number of drawn strands. Zooming back restores the
   same coat, and split panes choose density independently.
 - Baking a groomed coat adds one closed piece with solid tufts. It exports
