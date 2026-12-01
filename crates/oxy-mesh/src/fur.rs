@@ -9,6 +9,9 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod locks;
+pub use locks::{Lock, MAX_LOCKS, valid_locks};
+
 // Each root can become a guide, and groom influence indices are u16.
 pub const MAX_ROOTS: usize = 60_000;
 
@@ -70,6 +73,7 @@ pub struct Coat {
     pub topology: u64,
     pub roots: Arc<[Root]>,
     pub groom: Option<Groom>,
+    pub locks: Arc<Vec<Lock>>,
     pub lengths: Option<Arc<[f32]>>,
     pub rebind_source: Option<Arc<[RebindSample]>>,
 }
@@ -224,6 +228,7 @@ impl Coat {
             topology: topology_signature(mesh.positions.len(), &mesh.triangles),
             roots: roots.into(),
             groom: None,
+            locks: Arc::default(),
             lengths: None,
             rebind_source: None,
         }
@@ -255,6 +260,7 @@ impl Coat {
                 }
             }
         }
+        self.remember_locks(&poses);
         self.rebind_source = Some(samples.into());
     }
 
@@ -313,6 +319,7 @@ impl Coat {
             topology: topology_signature(mesh.vertex_count(), &mesh.triangles),
             roots: roots.into(),
             groom,
+            locks: self.rebind_locks(&mapped),
             lengths,
             rebind_source: None,
         })
@@ -677,6 +684,7 @@ impl Coat {
                 })
                 .collect()
         });
+        let lock_flows = self.lock_flows(mesh);
         self.roots
             .iter()
             .enumerate()
@@ -693,14 +701,19 @@ impl Coat {
                 let tangent = up.any_orthonormal_vector();
                 let bitangent = up.cross(tangent);
                 let mut forward = tangent * cos + bitangent * sin;
-                if let Some(groom) = groom {
+                let flow = lock_flows.get(index).copied().flatten().or_else(|| {
+                    let groom = groom?;
                     let influence = &groom.influences[index];
-                    let mut flow: Vec3 = influence
-                        .guides
-                        .iter()
-                        .zip(influence.weights)
-                        .map(|(&guide, weight)| guide_world[guide as usize] * weight)
-                        .sum();
+                    Some(
+                        influence
+                            .guides
+                            .iter()
+                            .zip(influence.weights)
+                            .map(|(&guide, weight)| guide_world[guide as usize] * weight)
+                            .sum(),
+                    )
+                });
+                if let Some(mut flow) = flow {
                     flow -= up * flow.dot(up);
                     if let Some(heading) = flow.try_normalize() {
                         let lean = flow.length().min(1.0);

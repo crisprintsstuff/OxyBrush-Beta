@@ -155,11 +155,32 @@ save and reopen. The optional `FCL1` project section stores the sRGB
 root and optional tip. Projects with no override use the piece material.
 Colors appear in the viewport and viewport image export.
 
-## Proposed lock tools
+## Editable locks in Beta
 
-A lock groups selected roots around an editable guide path. Strands follow
-the guide while keeping their root attachments and individual lengths.
-The preview should show how the lock shape changes before applying it.
+**Materials > Fur > Locks > New lock** arms a circular selection. Click the
+sculpt to collect visible, unmasked roots inside the brush radius on that side
+of the surface. A root belongs to at most one lock. Pick a saved lock to see
+its guide, then drag on the surface to lay the lock in that direction. Press
+Esc to finish editing. **Remove lock** returns its strands to the original
+groom. Creating, moving, and removing a lock each records one Undo step.
+
+The first guide has two points. Its base follows a root near the center of
+the selection. Its tip follows the lock’s tangent direction. The lock can
+lay the member strands in a shared direction while each strand retains its
+own root and length. The viewport updates during the drag. The viewport
+and print bake use the same strand transforms.
+
+An optional `FLK1` section stores the coat’s topology signature, the guide
+anchor, tangent direction, and root indices for each lock. Retain matches
+when rebinding and replace a lost anchor with a surviving root from the
+same lock. Regrowing with new root placement starts a new coat. Older
+versions can load the saved coat and groom.
+
+## Proposed twist and braid
+
+Twist and Braid require multisegment guides and strands that can follow a
+curved or winding path. The preview should show how each edit changes the
+lock shape before applying it.
 
 - **Twist** winds a lock around its guide. Adjust the number of turns and
   choose the direction of the twist.
