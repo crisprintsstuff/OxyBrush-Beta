@@ -9,7 +9,8 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const MAX_ROOTS: usize = instances::MAX_SCATTER_ROOTS;
+// Each root can become a guide, and groom influence indices are u16.
+pub const MAX_ROOTS: usize = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Region {
@@ -201,6 +202,7 @@ impl Coat {
                 &mesh.triangles,
                 &mesh.hidden,
                 ScatterOpts { spacing: settings.spacing, seed: settings.seed, mask, group, ..Default::default() },
+                MAX_ROOTS,
                 |triangle, anchor| Root {
                     triangle,
                     weights: [anchor.weights[0], anchor.weights[1], anchor.weights[2]],
@@ -753,6 +755,28 @@ fn rebind_groom(groom: &Groom, mapped: &[Option<(u32, Frame)>], samples: &[Rebin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_fur_spacing_adds_roots_past_the_instance_limit() {
+        let plane = crate::primitives::plane(1, 1.0);
+        let mesh = plane.to_data();
+        let settings = Settings { spacing: 0.005, ..Settings::for_span(1.0) };
+        let close = Coat::generate(&mesh, settings);
+        let denser = Coat::generate(&mesh, Settings { spacing: 0.001, ..settings });
+        assert!(close.roots.len() > instances::MAX_SCATTER_ROOTS);
+        assert!(close.roots.len() < denser.roots.len());
+        assert_eq!(denser.roots.len(), MAX_ROOTS);
+        assert_eq!(
+            instances::scatter_anchors(
+                &mesh.positions,
+                &mesh.triangles,
+                &mesh.hidden,
+                ScatterOpts { spacing: denser.settings.spacing, ..Default::default() },
+            )
+            .len(),
+            instances::MAX_SCATTER_ROOTS,
+        );
+    }
 
     #[test]
     fn groom_brushes_keep_masked_guide_headings() {

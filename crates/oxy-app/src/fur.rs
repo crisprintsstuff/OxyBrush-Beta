@@ -5,7 +5,7 @@ use crate::instances::InstanceDraw;
 use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
-use oxy_mesh::fur::{Coat, CombSegment, LengthTool, Region, Settings};
+use oxy_mesh::fur::{Coat, CombSegment, LengthTool, MAX_ROOTS, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_sculpt::BrushKind;
@@ -584,7 +584,7 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
         ui.add(crate::widgets::Bar(
             egui::Slider::new(&mut draft.spacing, span * 0.001..=span * 0.15).logarithmic(true).text("Spacing"),
         ))
-        .on_hover_text("Smaller spacing grows a denser coat.");
+        .on_hover_text(format!("Grow fur again to apply spacing. Each coat supports up to {MAX_ROOTS} strands."));
         ui.add(crate::widgets::Bar(egui::Slider::new(&mut draft.length, span * 0.005..=span * 0.2).text("Length")));
         ui.add(crate::widgets::Bar(
             egui::Slider::new(&mut draft.width, span * 0.0002..=span * 0.02).logarithmic(true).text("Width"),
@@ -600,6 +600,9 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
         } else {
             "The saved coat is paused until its surface is restored or you grow it again."
         });
+    } else if count == MAX_ROOTS {
+        ui.label(format!("{count} strands · coat limit"))
+            .on_hover_text("Grow fur on a smaller region to concentrate density once the coat reaches its limit.");
     } else if stored.is_some() {
         ui.label(format!("{count} strands"));
     }
