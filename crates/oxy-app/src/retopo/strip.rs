@@ -2,8 +2,8 @@
 
 use super::{DrawMode, Editor, Vec2, Vec3};
 use crate::editor::JobResult;
-use oxy_mesh::Mesh;
 use oxy_mesh::retopo::Cage;
+use oxy_mesh::{Mesh, RayHit};
 use oxy_render::Camera;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ impl Surface {
     }
 
     fn matches(&self, ed: &Editor) -> bool {
-        ed.retopo.as_ref().is_some_and(|r| r.mode == DrawMode::Strip && r.surface == self.piece)
+        ed.retopo.as_ref().is_some_and(|r| r.surface == self.piece)
             && ed.surface_piece().is_some_and(|p| p.visible)
             && ed.snapping_surface().is_some_and(|mesh| {
                 mesh.topology_version() == self.topology
@@ -35,8 +35,9 @@ impl Surface {
 
 pub struct Stroke {
     pub points: Vec<Vec2>,
+    pub(super) mode: DrawMode,
     camera: Camera,
-    canvas: [f32; 4],
+    pub(super) canvas: [f32; 4],
     scale: f32,
     revision: u64,
     surface: Surface,
@@ -48,6 +49,7 @@ impl Stroke {
         ed.retopo_surface_at(point)?;
         Some(Self {
             points: vec![point],
+            mode: ed.retopo.as_ref()?.mode,
             camera: ed.camera,
             canvas: ed.canvas,
             scale: ed.pixels_per_point.max(0.5),
@@ -70,8 +72,20 @@ impl Stroke {
         self.points.push(point);
     }
 
-    fn matches(&self, ed: &Editor) -> bool {
-        self.revision == ed.history.revision() && self.surface.matches(ed)
+    pub(super) fn matches(&self, ed: &Editor) -> bool {
+        self.revision == ed.history.revision()
+            && ed.retopo.as_ref().is_some_and(|r| r.mode == self.mode)
+            && self.surface.matches(ed)
+    }
+
+    pub(super) fn hit(&self, mesh: &Mesh, point: Vec2) -> Option<RayHit> {
+        let [x, y, width, height] = self.canvas;
+        let p = point - Vec2::new(x, y);
+        if p.min_element() < 0.0 || p.x >= width || p.y >= height {
+            return None;
+        }
+        let (origin, direction) = self.camera.ray(p, Vec2::new(width, height));
+        mesh.raycast(origin, direction)
     }
 }
 
@@ -170,7 +184,7 @@ impl Editor {
     }
 }
 
-fn sample(points: &[Vec2], intervals: usize) -> Option<Vec<Vec2>> {
+pub(super) fn sample(points: &[Vec2], intervals: usize) -> Option<Vec<Vec2>> {
     let mut distances = vec![0.0];
     for pair in points.windows(2) {
         distances.push(distances.last()? + pair[0].distance(pair[1]));
@@ -194,17 +208,8 @@ fn sample(points: &[Vec2], intervals: usize) -> Option<Vec<Vec2>> {
 }
 
 fn project(stroke: &Stroke, mesh: &Mesh, width: f32, segments: usize) -> Option<Vec<Section>> {
-    let [x, y, w, h] = stroke.canvas;
-    let viewport = Vec2::new(w, h);
-    let offset = Vec2::new(x, y);
-    let cast = |point: Vec2| {
-        let p = point - offset;
-        if p.min_element() < 0.0 || p.x >= w || p.y >= h {
-            return None;
-        }
-        let (origin, direction) = stroke.camera.ray(p, viewport);
-        mesh.raycast(origin, direction)
-    };
+    let h = stroke.canvas[3];
+    let cast = |point| stroke.hit(mesh, point);
     let steps = segments.clamp(1, MAX_SEGMENTS) * 2;
     let samples = sample(&stroke.points, steps)?;
     let half_width = 0.5 * width * stroke.scale;

@@ -1258,6 +1258,13 @@ pub enum JobResult {
     },
     /// A projected strip draft, ready for review.
     RetopoStrip(crate::retopo::strip::Built),
+    /// The projected boundary of a freehand retopology stroke.
+    RetopoStroke {
+        surface: u64,
+        generation: u64,
+        revision: u64,
+        samples: Option<Vec<crate::retopo::StrokeSample>>,
+    },
     /// A Scene Project stamp evaluated on a copy of the original mesh.
     SceneStamp {
         source: Box<SceneStamp>,
@@ -10008,6 +10015,12 @@ impl Editor {
             Ok(JobResult::RetopoStrip(built)) => {
                 let previous = std::mem::replace(&mut self.active_document, doc_idx);
                 let status = self.retopo_install_strip(built);
+                self.active_document = previous;
+                status
+            }
+            Ok(JobResult::RetopoStroke { surface, generation, revision, samples }) => {
+                let previous = std::mem::replace(&mut self.active_document, doc_idx);
+                let status = self.retopo_finish_stroke(surface, generation, revision, samples);
                 self.active_document = previous;
                 status
             }

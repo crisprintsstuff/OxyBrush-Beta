@@ -1,6 +1,6 @@
 # RFC 0055 — Retopology contours
 
-**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips.
+**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips and freehand boundary bridges.
 **Issue:** [#576](https://github.com/crisprintsstuff/OxyBrush/issues/576)
 
 ## Summary
@@ -61,3 +61,11 @@ that a stroke across empty space leaves the scene unchanged. [Issue #690](https:
 [RetopoFlow's public Contours manual](https://docs.retopoflow.com/v4/contours.html)
 describes cutting loops across cylindrical forms. The mesh intersection,
 ring alignment, controls and artwork are implemented in OxyBrush.
+
+### Freehand boundaries
+
+Choose **Strokes** in Retopology and set **Segments**. Draw two boundaries
+along the visible surface to bridge them with a row of quads. Further strokes
+extend the patch from its last edge, and **New patch** starts a separate area.
+Draw in either direction. Undo and Redo cover the draft boundary and each bridge.
+**Draw strip** still uses its adjustable preview and Apply step.

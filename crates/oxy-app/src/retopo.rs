@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 
 mod contour;
 pub(crate) mod strip;
+mod strokes;
+pub use strokes::StrokeSample;
 
 /// Screen distance (logical points) within which a press picks a point or edge.
 pub const PICK_PT: f32 = 9.0;
@@ -50,8 +52,8 @@ pub struct Retopo {
     draft_undo: Vec<Cage>,
     draft_redo: Vec<Cage>,
     draft_transitions: BTreeMap<u64, DraftTransition>,
-    contour_history: BTreeMap<u64, Option<contour::Anchor>>,
-    pub contour_redo: Option<contour::Anchor>,
+    guide_history: BTreeMap<u64, Option<Guide>>,
+    pub guide_redo: Option<Guide>,
     /// Relax brush: how much each move relaxes (0..=1), and its radius (points).
     pub relax_strength: f32,
     pub relax_radius_pt: f32,
@@ -62,9 +64,10 @@ pub struct Retopo {
     pub mode: DrawMode,
     pub strip_width: f32,
     pub strip_segments: usize,
+    pub stroke_segments: usize,
     pub strip: Option<strip::Preview>,
     pub contour_points: usize,
-    pub contour_anchor: Option<contour::Anchor>,
+    pub guide: Option<Guide>,
     /// Where each cage vertex is on screen (window px), None when hidden
     /// behind the surface or off screen. Recomputed when the view or the
     /// cage changes.
@@ -87,6 +90,25 @@ struct DraftTransition {
     redo: Vec<Cage>,
 }
 
+/// The last boundary in an ongoing contour or freehand patch.
+pub struct Guide {
+    pub mode: DrawMode,
+    pub points: Vec<Vec3>,
+    pub attached: bool,
+    generation: u64,
+    revision: u64,
+}
+
+impl Guide {
+    fn label(&self) -> &str {
+        if self.mode == DrawMode::Contour { "first contour" } else { "first stroke" }
+    }
+
+    fn matches(&self, mode: DrawMode, count: usize, generation: u64, revision: u64) -> bool {
+        self.mode == mode && self.points.len() == count && self.generation == generation && self.revision == revision
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct ViewKey {
     camera: oxy_render::Camera,
@@ -101,6 +123,7 @@ pub enum DrawMode {
     Points,
     Contour,
     Strip,
+    Strokes,
 }
 
 /// A drag in the retopology tool.
@@ -130,7 +153,7 @@ pub enum RetopoDrag {
     Contour {
         start: Vec2,
     },
-    Strip(strip::Stroke),
+    Path(strip::Stroke),
 }
 
 /// The cage (and the piece's mesh) before a drag, for its undo step.
@@ -320,8 +343,8 @@ impl Editor {
             draft_undo: Vec::new(),
             draft_redo: Vec::new(),
             draft_transitions: BTreeMap::new(),
-            contour_history: BTreeMap::new(),
-            contour_redo: None,
+            guide_history: BTreeMap::new(),
+            guide_redo: None,
             relax_strength: 0.5,
             relax_radius_pt: 40.0,
             mirror: self.symmetry.x,
@@ -329,9 +352,10 @@ impl Editor {
             mode: DrawMode::Points,
             strip_width: 32.0,
             strip_segments: 12,
+            stroke_segments: 6,
             strip: None,
             contour_points: 12,
-            contour_anchor: None,
+            guide: None,
             screen: Vec::new(),
             view_key: None,
             occluded: Vec::new(),
@@ -439,7 +463,7 @@ impl Editor {
         if let Some(r) = self.retopo.as_mut() {
             r.generation += 1;
             r.strip = None;
-            r.contour_redo = None;
+            r.guide_redo = None;
         }
     }
 
@@ -953,7 +977,7 @@ impl Editor {
             } else if mode == DrawMode::Contour {
                 self.drag = Drag::Retopo(Box::new(RetopoDrag::Contour { start: p }));
             } else if let Some(stroke) = strip::Stroke::start(self, p) {
-                self.drag = Drag::Retopo(Box::new(RetopoDrag::Strip(stroke)));
+                self.drag = Drag::Retopo(Box::new(RetopoDrag::Path(stroke)));
             } else {
                 self.drag = Drag::Orbit;
             }
@@ -1089,7 +1113,7 @@ impl Editor {
                 self.retopo_relax_at(pos);
                 true
             }
-            RetopoDrag::Strip(stroke) => {
+            RetopoDrag::Path(stroke) => {
                 stroke.push(pos);
                 true
             }
@@ -1209,6 +1233,21 @@ impl Editor {
         self.status = format!("Projecting the sculpt onto the retopology mesh ({levels} levels, {tris} triangles)…");
     }
 
+    fn retopo_set_guide(&mut self, mode: DrawMode, points: Vec<Vec3>, attached: bool) {
+        if !attached {
+            self.history.discard_redo();
+        }
+        let entry = attached.then(|| self.history.newest_id()).flatten();
+        let revision = self.history.revision();
+        if let Some(r) = self.retopo.as_mut() {
+            if let Some(id) = entry {
+                r.guide_history.insert(id, r.guide.take());
+            }
+            r.guide_redo = None;
+            r.guide = Some(Guide { mode, points, attached, generation: r.generation, revision });
+        }
+    }
+
     pub(crate) fn retopo_after_history(&mut self) {
         let revision = self.history.revision();
         if let Some((entry, undone)) = self.history.last_moved()
@@ -1223,9 +1262,9 @@ impl Editor {
                 r.generation += 1;
                 r.view_key = None;
             }
-            if let Some(prior) = r.contour_history.get_mut(&entry) {
-                std::mem::swap(&mut r.contour_anchor, prior);
-                if let Some(anchor) = &mut r.contour_anchor {
+            if let Some(prior) = r.guide_history.get_mut(&entry) {
+                std::mem::swap(&mut r.guide, prior);
+                if let Some(anchor) = &mut r.guide {
                     anchor.generation = r.generation;
                     anchor.revision = revision;
                 }
@@ -1237,10 +1276,10 @@ impl Editor {
     pub(crate) fn retopo_draft_can_step(&self, undo: bool) -> bool {
         let Some(r) = &self.retopo else { return false };
         if undo {
-            r.contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached)
+            r.guide.as_ref().is_some_and(|anchor| !anchor.attached)
                 || (r.cage_piece.is_none() && !r.draft_undo.is_empty())
         } else {
-            r.contour_redo.is_some() || (r.cage_piece.is_none() && !r.draft_redo.is_empty())
+            r.guide_redo.is_some() || (r.cage_piece.is_none() && !r.draft_redo.is_empty())
         }
     }
 
@@ -1248,19 +1287,22 @@ impl Editor {
     pub(crate) fn retopo_step_draft(&mut self, undo: bool) -> bool {
         let revision = self.history.revision();
         let Some(r) = self.retopo.as_mut() else { return false };
-        if undo && r.contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached) {
-            r.contour_redo = r.contour_anchor.take();
-            self.status = "Undid Retopo: first contour".into();
+        if undo && r.guide.as_ref().is_some_and(|anchor| !anchor.attached) {
+            let guide = r.guide.take().unwrap();
+            let status = format!("Undid Retopo: {}", guide.label());
+            r.guide_redo = Some(guide);
+            self.status = status;
             return true;
         }
         if !undo
             && r.draft_redo.is_empty()
-            && let Some(mut anchor) = r.contour_redo.take()
+            && let Some(mut anchor) = r.guide_redo.take()
         {
             anchor.generation = r.generation;
             anchor.revision = revision;
-            r.contour_anchor = Some(anchor);
-            self.status = "Redid Retopo: first contour".into();
+            let status = format!("Redid Retopo: {}", anchor.label());
+            r.guide = Some(anchor);
+            self.status = status;
             return true;
         }
         if r.cage_piece.is_some() {
@@ -1283,7 +1325,7 @@ impl Editor {
         let Drag::Retopo(d) = std::mem::replace(&mut self.drag, Drag::None) else { return };
         let before = match *d {
             RetopoDrag::Move { before, .. } | RetopoDrag::Shift { before, .. } => before,
-            RetopoDrag::Extend { .. } | RetopoDrag::Contour { .. } | RetopoDrag::Strip(_) => {
+            RetopoDrag::Extend { .. } | RetopoDrag::Contour { .. } | RetopoDrag::Path(_) => {
                 self.status = "Cancelled".into();
                 return;
             }
@@ -1360,10 +1402,14 @@ impl Editor {
                     self.retopo_make_face(p);
                 }
             }
-            RetopoDrag::Strip(mut stroke) => {
+            RetopoDrag::Path(mut stroke) => {
                 if let Some(end) = pos {
                     stroke.push(end);
-                    self.retopo_finish_strip_stroke(stroke);
+                    if stroke.mode == DrawMode::Strokes {
+                        self.retopo_draw_stroke(stroke, background);
+                    } else {
+                        self.retopo_finish_strip_stroke(stroke);
+                    }
                 }
                 return true;
             }
@@ -1527,21 +1573,21 @@ mod tests {
         let cut = |e: &mut Editor, y| drag(e, Vec2::new(320.0, y), Vec2::new(480.0, y));
         cut(&mut e, 270.0);
         assert_eq!(e.scene.pieces.len(), 1);
-        assert_eq!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().expect("first ring").points.len(), 12);
+        assert_eq!(e.retopo.as_ref().unwrap().guide.as_ref().expect("first ring").points.len(), 12);
         assert!(e.can_undo());
         e.undo();
-        assert!(e.retopo.as_ref().unwrap().contour_anchor.is_none());
+        assert!(e.retopo.as_ref().unwrap().guide.is_none());
         assert!(e.can_redo());
         e.redo();
-        assert_eq!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().expect("restored ring").points.len(), 12);
+        assert_eq!(e.retopo.as_ref().unwrap().guide.as_ref().expect("restored ring").points.len(), 12);
 
         cut(&mut e, 300.0);
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 12, "{}", e.status);
         e.undo();
-        assert!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().is_some_and(|anchor| !anchor.attached));
+        assert!(e.retopo.as_ref().unwrap().guide.as_ref().is_some_and(|anchor| !anchor.attached));
         assert_eq!(e.scene.pieces.len(), 1);
         e.redo();
-        assert!(e.retopo.as_ref().unwrap().contour_anchor.as_ref().is_some_and(|anchor| anchor.attached));
+        assert!(e.retopo.as_ref().unwrap().guide.as_ref().is_some_and(|anchor| anchor.attached));
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 12);
         cut(&mut e, 330.0);
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 24, "{}", e.status);
@@ -1550,6 +1596,45 @@ mod tests {
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 12);
         e.redo();
         assert_eq!(e.retopo_cage().unwrap().quad_count(), 24);
+    }
+
+    #[test]
+    fn freehand_boundaries_bridge_and_extend_the_same_cage() {
+        let mut e = editor();
+        e.retopo.as_mut().unwrap().mode = DrawMode::Strokes;
+        let stroke = |e: &mut Editor, y, reverse| {
+            let points = [Vec2::new(355.0, y), Vec2::new(445.0, y)];
+            let [a, b] = if reverse { [points[1], points[0]] } else { points };
+            drag(e, a, b);
+        };
+        stroke(&mut e, 270.0, false);
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert!(e.retopo.as_ref().unwrap().guide.is_some());
+        e.undo();
+        assert!(e.retopo.as_ref().unwrap().guide.is_none());
+        e.redo();
+        assert!(e.retopo.as_ref().unwrap().guide.is_some());
+
+        stroke(&mut e, 300.0, true);
+        let cage = e.retopo_cage().unwrap();
+        assert_eq!(cage.quad_count(), 6, "{}", e.status);
+        assert_eq!(cage.positions.len(), 14);
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        assert!(e.retopo.as_ref().unwrap().guide.as_ref().is_some_and(|g| !g.attached));
+        e.redo();
+        stroke(&mut e, 270.0, false);
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 6, "backtracking must not overlap the existing faces");
+        drag(&mut e, Vec2::new(370.0, 330.0), Vec2::new(25.0, 25.0));
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 6, "off-surface stroke must leave the cage intact");
+        stroke(&mut e, 330.0, false);
+        let cage = e.retopo_cage().unwrap();
+        assert_eq!(cage.quad_count(), 12, "{}", e.status);
+        assert_eq!(cage.positions.len(), 21, "the second bridge must reuse the seven previous boundary vertices");
+        e.undo();
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 6);
+        e.redo();
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 12);
     }
 
     /// Press or release Tab the way the app does for a real key event.

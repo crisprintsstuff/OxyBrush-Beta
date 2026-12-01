@@ -76,7 +76,9 @@ pub(crate) struct Session {
     original: Arc<Mesh>,
     settings: ClothSettings,
     pull: Option<Pull>,
-    collider: Option<(Source, Arc<Mesh>)>,
+    colliders: Vec<(Source, Arc<Mesh>)>,
+    ground: bool,
+    ground_height: f32,
     cloth: Option<Arc<Cloth>>,
     generation: u64,
     shown: u64,
@@ -95,7 +97,9 @@ impl Session {
             original: Arc::new(piece.mesh.clone()),
             settings: ClothSettings::default(),
             pull,
-            collider: None,
+            colliders: Vec::new(),
+            ground: false,
+            ground_height: 0.0,
             cloth: None,
             generation: 1,
             shown: 0,
@@ -111,9 +115,9 @@ impl Session {
             && self.revision == ed.history.revision()
             && ed.scene.try_active().is_some_and(|piece| piece.visible && self.source.matches(piece))
             && self
-                .collider
-                .as_ref()
-                .is_none_or(|(src, _)| ed.scene.get(src.piece).is_some_and(|piece| piece.visible && src.matches(piece)))
+                .colliders
+                .iter()
+                .all(|(src, _)| ed.scene.get(src.piece).is_some_and(|piece| piece.visible && src.matches(piece)))
             && !ed.job_blocks_active()
     }
 
@@ -134,7 +138,8 @@ impl Session {
         }
         let original = Arc::clone(&self.original);
         let cloth = self.cloth.clone();
-        let collider = self.collider.as_ref().map(|(_, mesh)| Arc::clone(mesh));
+        let colliders: Vec<_> = self.colliders.iter().map(|(_, mesh)| Arc::clone(mesh)).collect();
+        let ground = self.ground.then_some(self.ground_height);
         let settings = self.settings;
         let pull = self.pull;
         let stop = Arc::new(AtomicBool::new(false));
@@ -147,10 +152,12 @@ impl Session {
                     return Err("Unmask part of the cloth to let it move.");
                 }
                 let cancelled = || cancelled.load(Ordering::Relaxed);
-                let positions = match (pull, collider) {
-                    (Some(pull), _) => cloth.pull(pull.seed, pull.center, pull.radius, pull.displacement, cancelled),
-                    (None, Some(collider)) => cloth.drape_against(settings, &collider, cancelled),
-                    (None, None) => cloth.drape(settings, cancelled),
+                let positions = match pull {
+                    Some(pull) => cloth.pull(pull.seed, pull.center, pull.radius, pull.displacement, cancelled),
+                    None => {
+                        let meshes: Vec<_> = colliders.iter().map(Arc::as_ref).collect();
+                        cloth.drape_with_collisions(settings, &meshes, ground, cancelled)
+                    }
                 };
                 if cancelled() {
                     return Err("Cloth preview cancelled.");
@@ -359,11 +366,24 @@ impl Editor {
         session.worker.is_some()
     }
 
-    fn cloth_set_collider(&mut self, id: Option<u64>) {
-        let collider =
-            id.and_then(|id| self.scene.get(id)).map(|piece| (Source::new(piece), Arc::new(piece.mesh.clone())));
+    fn cloth_set_colliders(&mut self, ids: &BTreeSet<u64>) {
+        let Some(session) = &self.cloth else { return };
+        let colliders = self
+            .scene
+            .pieces
+            .iter()
+            .filter(|piece| ids.contains(&piece.id) && collider_candidate(piece, session.source.piece))
+            .map(|piece| {
+                session
+                    .colliders
+                    .iter()
+                    .find(|(source, _)| source.matches(piece))
+                    .cloned()
+                    .unwrap_or_else(|| (Source::new(piece), Arc::new(piece.mesh.clone())))
+            })
+            .collect();
         if let Some(session) = &mut self.cloth {
-            session.collider = collider;
+            session.colliders = colliders;
             session.changed();
         }
     }
@@ -413,6 +433,13 @@ fn take_response(mut job: Worker) -> std::thread::Result<Response> {
     job.thread.take().unwrap().join()
 }
 
+fn collider_candidate(piece: &Piece, cloth: u64) -> bool {
+    piece.id != cloth
+        && piece.visible
+        && (1..=MAX_COLLIDER_TRIANGLES).contains(&piece.mesh.triangle_count())
+        && piece.mesh.vertex_count() <= MAX_COLLIDER_TRIANGLES * 2
+}
+
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.cloth_poll();
     if busy {
@@ -420,8 +447,10 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     }
     let Some(session) = ed.cloth.as_ref().filter(|s| s.pull.is_none()) else { return };
     let mut settings = session.settings;
-    let initial_collider = session.collider.as_ref().map(|(src, _)| src.piece);
-    let mut collider = initial_collider;
+    let initial_colliders: BTreeSet<_> = session.colliders.iter().map(|(src, _)| src.piece).collect();
+    let mut colliders = initial_colliders.clone();
+    let mut ground = session.ground;
+    let mut ground_height = session.ground_height;
     let mut open = true;
     let mut apply = false;
     let mut cancel = false;
@@ -437,26 +466,50 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             ui.add(egui::Slider::new(&mut settings.stretch, 0.0..=1.0).text("Stretch resistance"));
             ui.add(egui::Slider::new(&mut settings.bend, 0.0..=1.0).text("Bend resistance"));
             ui.add(egui::Slider::new(&mut settings.steps, 1..=80).text("Steps"));
+            ui.checkbox(&mut settings.preserve_size, "Preserve size")
+                .on_hover_text("Resist changes in surface area and preserve enclosed volume on closed cloth.");
             ui.horizontal_wrapped(|ui| {
-                ui.label("Collider");
-                egui::ComboBox::from_id_salt("cloth_collider")
-                    .selected_text(collider.and_then(|id| ed.scene.get(id)).map_or("None", |p| p.name.as_str()))
+                ui.label("Colliders");
+                let summary = match colliders.len() {
+                    0 => "None".into(),
+                    1 => colliders
+                        .iter()
+                        .next()
+                        .and_then(|&id| ed.scene.get(id))
+                        .map_or_else(|| "1 selected".into(), |p| p.name.clone()),
+                    count => format!("{count} selected"),
+                };
+                egui::ComboBox::from_id_salt("cloth_colliders")
+                    .selected_text(summary)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut collider, None, "None");
-                        for piece in &ed.scene.pieces {
-                            if piece.id != session.source.piece
-                                && piece.visible
-                                && (1..=MAX_COLLIDER_TRIANGLES).contains(&piece.mesh.triangle_count())
-                                && piece.mesh.vertex_count() <= MAX_COLLIDER_TRIANGLES * 2
-                            {
-                                ui.selectable_value(&mut collider, Some(piece.id), &piece.name);
+                        let mut any = false;
+                        for piece in ed.scene.pieces.iter().filter(|p| collider_candidate(p, session.source.piece)) {
+                            any = true;
+                            let mut checked = colliders.contains(&piece.id);
+                            if ui.push_id(piece.id, |ui| ui.checkbox(&mut checked, &piece.name)).inner.changed() {
+                                if checked {
+                                    colliders.insert(piece.id);
+                                } else {
+                                    colliders.remove(&piece.id);
+                                }
                             }
+                        }
+                        if !any {
+                            ui.label("No eligible pieces");
                         }
                     })
                     .response
                     .on_hover_text(format!(
-                        "Choose a separate visible mesh with up to {MAX_COLLIDER_TRIANGLES} triangles."
+                        "Choose visible pieces with up to {MAX_COLLIDER_TRIANGLES} triangles each."
                     ));
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut ground, "Ground plane");
+                if ground {
+                    ui.label("Height");
+                    ui.add(egui::DragValue::new(&mut ground_height).speed(0.02));
+                }
             });
             if let Some(error) = session.error {
                 ui.label(error);
@@ -474,14 +527,16 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     let session = ed.cloth.as_mut().unwrap();
-    if session.settings != settings {
+    if session.settings != settings || session.ground != ground || session.ground_height != ground_height {
         session.settings = settings;
+        session.ground = ground;
+        session.ground_height = ground_height;
         session.changed();
         ctx.request_repaint();
         apply = false;
     }
-    if collider != initial_collider {
-        ed.cloth_set_collider(collider);
+    if colliders != initial_colliders {
+        ed.cloth_set_colliders(&colliders);
         ctx.request_repaint();
         apply = false;
     }
@@ -563,7 +618,14 @@ mod tests {
         let revision = ed.history.revision();
         ed.cloth_open();
         wait(&mut ed);
+        let before = ed.cloth_preview().unwrap().positions.clone();
+        let session = ed.cloth.as_mut().unwrap();
+        session.settings.preserve_size = true;
+        session.changed();
+        assert!(!session.can_apply());
+        wait(&mut ed);
         let preview = ed.cloth_preview().unwrap().positions.clone();
+        assert_ne!(preview, before);
         assert_ne!(preview, rest);
         assert_eq!(ed.scene.active().mesh.positions, rest);
         assert_eq!(ed.history.revision(), revision);
@@ -592,6 +654,28 @@ mod tests {
         wait(&mut ed);
         assert!(ed.cloth.is_none());
         ed.switch_tab(0);
+        assert_eq!(ed.scene.active().mesh.positions, before);
+    }
+
+    #[test]
+    fn changing_any_selected_collider_invalidates_the_preview() {
+        let mut ed = sheet();
+        for name in ["Seat", "Back"] {
+            ed.scene.pieces.push(Piece::new(name, oxy_mesh::primitives::plane(2, 1.0)));
+        }
+        let ids: BTreeSet<_> = ed.scene.pieces[1..].iter().map(|piece| piece.id).collect();
+        let before = ed.scene.active().mesh.positions.clone();
+
+        ed.cloth_open();
+        ed.cloth_set_colliders(&ids);
+        assert_eq!(ed.cloth.as_ref().unwrap().colliders.len(), 2);
+        ed.cloth_poll();
+        let moved = ed.scene.pieces[2].mesh.positions.iter().map(|p| *p + Vec3::Y).collect();
+        ed.scene.pieces[2].mesh.replace_positions(moved);
+        wait(&mut ed);
+
+        assert!(ed.cloth.is_none());
+        ed.cloth_apply();
         assert_eq!(ed.scene.active().mesh.positions, before);
     }
 

@@ -4,6 +4,18 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.7] - 2026-12-01
+
+### Added
+
+- **Retopology Strokes.** Draw successive boundaries to build connected rows of quads. Use Undo and Redo on the draft boundary and each bridge. [Stable #704](https://github.com/crisprintsstuff/OxyBrush/pull/704)
+- **Cloth Filter.** Select multiple edited colliders, set a ground plane, and enable **Preserve size** to retain sheet area or enclosed volume. [Stable #702](https://github.com/crisprintsstuff/OxyBrush/pull/702) · [Stable #705](https://github.com/crisprintsstuff/OxyBrush/pull/705)
+
+### Fixed
+
+- **Workspaces.** The brush grid and keyboard finder use the available window height. Mirror axes and subdivision controls stay visible in the toolbar or a row below it. [Beta #58](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/58)
+- **Fur spacing.** Tight spacing can produce up to 60,000 strands per coat. The Fur panel shows when the cap is reached. [Beta #57](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/57)
+
 ### Fixed
 
 - **Workspaces.** The brush picker and keyboard finder grow to fit the window before it needs to scroll. Mirror axes and subdivision controls stay visible beside the workflow tabs or in a second row on narrow windows.
@@ -1535,7 +1547,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.6...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.7...HEAD
+[5.0.0-beta.7]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.6...v5.0.0-beta.7
 [5.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.5...v5.0.0-beta.6
 [5.0.0-beta.5]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...v5.0.0-beta.5
 [5.0.0-beta.4]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.3...v5.0.0-beta.4
