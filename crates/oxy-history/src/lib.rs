@@ -387,6 +387,11 @@ impl Change {
             Change::Fur { coat, .. } => {
                 32 + coat.as_ref().map_or(0, |coat| {
                     coat.roots.len() * std::mem::size_of::<oxy_mesh::fur::Root>()
+                        + coat
+                            .locks
+                            .iter()
+                            .map(|lock| std::mem::size_of_val(lock) + std::mem::size_of_val(&*lock.roots))
+                            .sum::<usize>()
                         + coat.rebind_source.as_deref().map_or(0, std::mem::size_of_val)
                         + coat.lengths.as_deref().map_or(0, std::mem::size_of_val)
                         + coat.groom.as_ref().map_or(0, |groom| {

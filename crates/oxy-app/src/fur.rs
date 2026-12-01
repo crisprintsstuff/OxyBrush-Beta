@@ -5,7 +5,7 @@ use crate::instances::InstanceDraw;
 use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
-use oxy_mesh::fur::{Coat, Colors, CombSegment, LengthTool, MAX_ROOTS, Region, Settings};
+use oxy_mesh::fur::{Coat, Colors, CombSegment, LengthTool, MAX_LOCKS, MAX_ROOTS, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_sculpt::BrushKind;
@@ -145,11 +145,13 @@ enum GroomTarget {
     Comb(BrushKind),
     Brushes,
     Length(LengthTool),
+    PickLock,
+    Lock(usize),
 }
 
 impl GroomTarget {
     fn needs_guides(self) -> bool {
-        !matches!(self, Self::Length(_))
+        matches!(self, Self::Comb(_) | Self::Brushes)
     }
 }
 
@@ -160,6 +162,7 @@ enum GroomAction {
     Smooth,
     Pinch,
     Length(LengthTool),
+    LayLock(usize),
 }
 
 const FUR_BRUSHES: [BrushKind; 3] = [BrushKind::Grab, BrushKind::Smooth, BrushKind::Pinch];
@@ -167,6 +170,7 @@ const FUR_BRUSHES: [BrushKind; 3] = [BrushKind::Grab, BrushKind::Smooth, BrushKi
 pub(crate) struct CombMode {
     piece: u64,
     topology: u64,
+    coat_topology: u64,
     target: GroomTarget,
     length: f32,
 }
@@ -196,7 +200,10 @@ impl Editor {
                 && self.scene.try_active().is_some_and(|piece| {
                     piece.id == armed.piece
                         && piece.visible
-                        && piece.fur.is_some()
+                        && piece.fur.as_ref().is_some_and(|coat| {
+                            coat.topology == armed.coat_topology
+                                && !matches!(armed.target, GroomTarget::Lock(index) if index >= coat.locks.len())
+                        })
                         && piece.mesh.topology_version() == armed.topology
                         && piece.multires.is_none()
                         && piece.link.is_none()
@@ -255,7 +262,13 @@ impl Editor {
             .as_ref()
             .filter(|mode| mode.piece == piece.id)
             .map_or(coat.settings.length, |mode| mode.length);
-        let mode = CombMode { piece: piece.id, topology: piece.mesh.topology_version(), target, length };
+        let mode = CombMode {
+            piece: piece.id,
+            topology: piece.mesh.topology_version(),
+            coat_topology: coat.topology,
+            target,
+            length,
+        };
         if !target.needs_guides() || coat.groom.is_some() {
             self.texture_paint = false;
             self.fur_comb = Some(mode);
@@ -265,6 +278,8 @@ impl Editor {
                 GroomTarget::Length(LengthTool::Scissors) => "Drag on the surface to trim strands",
                 GroomTarget::Length(LengthTool::Razor) => "Drag on the surface to shave strands",
                 GroomTarget::Length(LengthTool::Extend) => "Drag on the surface to lengthen strands",
+                GroomTarget::PickLock => "Click the sculpt to collect strands inside the brush circle",
+                GroomTarget::Lock(_) => "Drag on the surface to lay the selected lock",
             }
             .into();
             return;
@@ -285,6 +300,46 @@ impl Editor {
         });
         self.texture_paint = false;
         self.fur_comb = Some(mode);
+    }
+
+    pub(crate) fn toggle_fur_lock_picker(&mut self) {
+        self.toggle_groom_target(GroomTarget::PickLock);
+    }
+
+    pub(crate) fn place_fur_lock(&mut self, pixel: Vec2) -> bool {
+        if self.fur_comb.as_ref().is_none_or(|mode| mode.target != GroomTarget::PickLock) || self.job_blocks_active() {
+            return false;
+        }
+        let Some(hit) = self.surface_hit_at(pixel) else { return false };
+        let radius = self.fur_brush_radius(hit.point);
+        let piece = self.scene.active_mut();
+        let Some(before) = piece.fur.as_ref().cloned() else { return false };
+        let mut coat = (*before).clone();
+        let Some(index) = coat.add_lock(&piece.mesh, hit, radius) else {
+            self.status = if coat.locks.len() == MAX_LOCKS {
+                "This coat has reached its lock limit".into()
+            } else {
+                "No free, unmasked strands in the brush circle".into()
+            };
+            return true;
+        };
+        piece.fur = Some(Arc::new(coat));
+        let piece = piece.id;
+        self.history.record("Create fur lock", Step::Fur { piece, previous: Some(before) });
+        self.toggle_groom_target(GroomTarget::Lock(index));
+        true
+    }
+
+    fn remove_fur_lock(&mut self, index: usize) {
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active_mut() else { return };
+        let Some(coat) = piece.fur.as_mut().filter(|coat| index < coat.locks.len()) else { return };
+        let before = Arc::clone(coat);
+        Arc::make_mut(&mut Arc::make_mut(coat).locks).remove(index);
+        let piece = piece.id;
+        self.fur_comb = None;
+        self.history.record("Remove fur lock", Step::Fur { piece, previous: Some(before) });
+        self.status = "Removed fur lock".into();
     }
 
     pub(crate) fn dab_fur_on_press(&mut self, pixel: Vec2) {
@@ -312,6 +367,8 @@ impl Editor {
             },
             GroomTarget::Comb(_) => GroomAction::Comb,
             GroomTarget::Length(tool) => GroomAction::Length(tool),
+            GroomTarget::Lock(index) => GroomAction::LayLock(index),
+            GroomTarget::PickLock => return None,
         };
         let piece = self.scene.try_active()?;
         let coat = piece.fur.as_ref()?;
@@ -343,7 +400,8 @@ impl Editor {
         let picking = self.pointer_in_canvas();
         let Drag::FurComb(stroke) = &self.drag else { return };
         let action = stroke.action;
-        let (hit, radius) = if action == GroomAction::Grab {
+        let anchored = matches!(action, GroomAction::Grab | GroomAction::LayLock(_));
+        let (hit, radius) = if anchored {
             if !picking {
                 return;
             }
@@ -363,7 +421,7 @@ impl Editor {
             (hit, hit.map_or(0.0, |hit| self.fur_brush_radius(hit.point)))
         };
         let strength = self.strength(match action {
-            GroomAction::Comb | GroomAction::Length(_) => self.brush_kind,
+            GroomAction::Comb | GroomAction::Length(_) | GroomAction::LayLock(_) => self.brush_kind,
             GroomAction::Grab => BrushKind::Grab,
             GroomAction::Smooth => BrushKind::Smooth,
             GroomAction::Pinch => BrushKind::Pinch,
@@ -372,7 +430,7 @@ impl Editor {
         let Drag::FurComb(stroke) = &mut self.drag else { return };
         let previous = std::mem::replace(&mut stroke.last, hit);
         let Some(hit) = hit else { return };
-        let previous = if action == GroomAction::Grab {
+        let previous = if anchored {
             stroke.start
         } else {
             let Some(previous) = previous else { return };
@@ -404,6 +462,10 @@ impl Editor {
             }
             GroomAction::Smooth => coat.smooth_guides(&piece.mesh, &segments, radius, strength),
             GroomAction::Pinch => coat.pinch_guides(&piece.mesh, &segments, radius, strength),
+            GroomAction::LayLock(index) => {
+                let Some(lock) = stroke.before.locks.get(index) else { return };
+                coat.lay_lock(&piece.mesh, index, lock.direction, hit.point - stroke.start.point, stroke.radius)
+            }
             GroomAction::Length(tool) => {
                 coat.edit_lengths(&piece.mesh, &segments, radius, strength, tool, stroke.target_length)
             }
@@ -420,16 +482,17 @@ impl Editor {
         if cancel {
             piece.fur = Some(stroke.before);
             self.status = "Groom stroke cancelled".into();
-        } else if piece
-            .fur
-            .as_ref()
-            .is_some_and(|coat| coat.groom != stroke.before.groom || coat.lengths != stroke.before.lengths)
-        {
+        } else if piece.fur.as_ref().is_some_and(|coat| {
+            coat.groom != stroke.before.groom
+                || coat.lengths != stroke.before.lengths
+                || coat.locks != stroke.before.locks
+        }) {
             let label = match stroke.action {
                 GroomAction::Comb => "Comb fur",
                 GroomAction::Grab => "Grab fur",
                 GroomAction::Smooth => "Smooth fur",
                 GroomAction::Pinch => "Pinch fur",
+                GroomAction::LayLock(_) => "Lay fur lock",
                 GroomAction::Length(LengthTool::Scissors) => "Trim fur",
                 GroomAction::Length(LengthTool::Razor) => "Shave fur",
                 GroomAction::Length(LengthTool::Extend) => "Extend fur",
@@ -575,6 +638,69 @@ fn color_controls(ui: &mut egui::Ui, ed: &mut Editor, before: Option<Colors>, ke
     }
 }
 
+fn lock_controls(ui: &mut egui::Ui, ed: &mut Editor, can_groom: bool, active: Option<GroomTarget>) {
+    let Some(coat) = ed.scene.try_active().and_then(|piece| piece.fur.as_ref().cloned()) else { return };
+    ui.collapsing("Locks", |ui| {
+        let picking = active == Some(GroomTarget::PickLock);
+        let selected = active.and_then(|target| match target {
+            GroomTarget::Lock(index) => Some(index),
+            _ => None,
+        });
+        if ui
+            .add_enabled(
+                picking || (can_groom && coat.locks.len() < MAX_LOCKS),
+                egui::Button::selectable(picking, "New lock"),
+            )
+            .clicked()
+        {
+            ed.toggle_fur_lock_picker();
+        }
+        if !coat.locks.is_empty() {
+            ui.add_enabled_ui(can_groom, |ui| {
+                egui::ComboBox::from_id_salt("fur_lock")
+                    .selected_text(selected.map_or_else(|| "Choose lock".into(), |index| format!("Lock {}", index + 1)))
+                    .show_ui(ui, |ui| {
+                        for (index, lock) in coat.locks.iter().enumerate() {
+                            let label = format!("Lock {} · {} strands", index + 1, lock.roots.len());
+                            if ui.selectable_label(selected == Some(index), label).clicked() && selected != Some(index)
+                            {
+                                ed.toggle_groom_target(GroomTarget::Lock(index));
+                            }
+                        }
+                    });
+                if let Some(index) = selected
+                    && ui.button("Remove lock").clicked()
+                {
+                    ed.remove_fur_lock(index);
+                }
+            });
+        }
+        if picking {
+            ui.small("Set the brush size, then click on the sculpt to collect strands.");
+        } else if selected.is_some() {
+            ui.small("Drag on the surface to lay the lock. Press Esc when done.");
+        }
+    });
+}
+
+pub fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
+    if !ed.fur_comb_active() {
+        return;
+    }
+    let Some(GroomTarget::Lock(index)) = ed.fur_comb.as_ref().map(|mode| mode.target) else { return };
+    let piece = ed.scene.active();
+    let Some([base, tip]) = piece.fur.as_ref().and_then(|coat| coat.lock_guide(&piece.mesh, index)) else { return };
+    let (Some(base), Some(tip)) = (crate::ui::project_point(ed, base), crate::ui::project_point(ed, tip)) else {
+        return;
+    };
+    let painter = ui.painter().with_clip_rect(canvas);
+    let color = ui.visuals().selection.stroke.color;
+    painter.line_segment([base, tip], (4.0, egui::Color32::BLACK));
+    painter.line_segment([base, tip], (2.0, color));
+    painter.circle_filled(base, 3.0, color);
+    painter.circle_filled(tip, 4.0, color);
+}
+
 pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
     const VISIBLE_FACES: &str = "Visible faces";
     let Some(piece) = ed.scene.try_active() else { return };
@@ -675,6 +801,7 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
             }
             ui.small("Drag on the surface. Press Esc when done.");
         }
+        lock_controls(ui, ed, can_groom, active);
     }
     ui.separator();
     ui.strong("Growth settings");

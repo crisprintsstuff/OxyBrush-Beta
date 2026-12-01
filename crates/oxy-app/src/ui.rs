@@ -1153,6 +1153,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::tube_ui::overlay(ui, ed, canvas);
     crate::oxyspheres_ui::overlay(ui, ed, canvas);
     crate::retopo_ui::overlay(ui, ed, canvas);
+    if !viewing_shot {
+        crate::fur::overlay(ui, ed, canvas);
+    }
     crate::polyedit_ui::overlay(ui, ed, canvas);
     draw_poly_area_outline(ui, ed, canvas);
     remesh_density_overlay(ui, ed, canvas);
