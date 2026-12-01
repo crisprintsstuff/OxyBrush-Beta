@@ -1155,6 +1155,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::retopo_ui::overlay(ui, ed, canvas);
     if !viewing_shot {
         crate::fur::overlay(ui, ed, canvas);
+        crate::cloth_ui::overlay(ui, ed, canvas);
     }
     crate::polyedit_ui::overlay(ui, ed, canvas);
     draw_poly_area_outline(ui, ed, canvas);

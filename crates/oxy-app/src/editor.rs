@@ -3101,6 +3101,19 @@ impl Editor {
             return;
         }
         let cloth_modifiers = self.active_modifiers();
+        if self.cloth_picking_pinch() {
+            let nav = self.keymap.nav_action(NavButton::Left, cloth_modifiers);
+            if nav.is_none()
+                && !cloth_modifiers.ctrl
+                && !cloth_modifiers.shift
+                && !cloth_modifiers.alt
+                && self.cloth_pick_pinch_point(p)
+            {
+                return;
+            }
+            self.drag = self.drag_for_nav(nav.or(Some(NavAction::Orbit)), button);
+            return;
+        }
         if self.cloth_brush
             && !cloth_modifiers.ctrl
             && !cloth_modifiers.shift
