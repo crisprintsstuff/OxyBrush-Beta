@@ -3989,9 +3989,7 @@ fn current_pickers(ui: &mut Ui, ed: &mut Editor, stacked: bool, compact: bool) {
             plain::BRUSH_TILE,
             compact,
         );
-        egui::Popup::from_toggle_button_response(&r).show(|ui| {
-            brush_picker(ui, ed);
-        });
+        brush_picker(&r, ui.style(), ed);
 
         if compact {
             for index in 0..ed.favorite_brushes.len() {
@@ -4432,25 +4430,43 @@ fn materials_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, tab: Option<Mate
     }
 }
 
-fn brush_picker(ui: &mut Ui, ed: &mut Editor) {
-    let ctx = ui.ctx().clone();
-    ui.label(RichText::new("Brushes").strong());
-    let height = (ctx.content_rect().height() * 0.55).max(100.0);
-    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
-        egui::Grid::new("brush_picker").spacing([6.0, 6.0]).show(ui, |ui| {
-            for (i, k) in BrushKind::ALL.into_iter().enumerate() {
-                let t = widgets::brush_texture(&ctx, k);
-                let tip = tips::brush_tip(k, ed.number_key(k).as_deref());
-                if widgets::thumb(ui, Some(&t), k.label(), ed.brush_kind == k, &tip).clicked() {
-                    ed.brush_kind = k;
-                    ui.close();
-                }
-                if i % 4 == 3 {
-                    ui.end_row();
-                }
-            }
+fn brush_picker(button: &egui::Response, style: &egui::Style, ed: &mut Editor) {
+    let screen = button.ctx.content_rect();
+    let above = button.rect.top() - screen.top();
+    let below = screen.bottom() - button.rect.bottom();
+    let (align, alternate) = if above > below {
+        (egui::RectAlign::TOP_START, egui::RectAlign::TOP_END)
+    } else {
+        (egui::RectAlign::BOTTOM_START, egui::RectAlign::BOTTOM_END)
+    };
+    const GAP: f32 = 3.0;
+    let frame = egui::Frame::popup(style);
+    let content_height = above.max(below) - GAP - frame.total_margin().sum().y;
+    egui::Popup::from_toggle_button_response(button)
+        .align(align)
+        .align_alternatives(&[alternate])
+        .gap(GAP)
+        .frame(frame)
+        .show(|ui| {
+            // Give the popup a real layout budget before the scroll area measures it.
+            ui.set_max_height(content_height.max(0.0));
+            ui.label(RichText::new("Brushes").strong());
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("brush_picker").spacing([6.0, 6.0]).show(ui, |ui| {
+                    for (i, k) in BrushKind::ALL.into_iter().enumerate() {
+                        let t = widgets::brush_texture(ui.ctx(), k);
+                        let tip = tips::brush_tip(k, ed.number_key(k).as_deref());
+                        if widgets::thumb(ui, Some(&t), k.label(), ed.brush_kind == k, &tip).clicked() {
+                            ed.brush_kind = k;
+                            ui.close();
+                        }
+                        if i % 4 == 3 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
         });
-    });
 }
 
 /// Scene-wide surface settings used by viewport lighting, regardless of the
@@ -11188,6 +11204,85 @@ mod tests {
         assert_eq!(brushes(&ed), Dock::Left);
         ed.workspace.selected = Workspace::Sculpt;
         assert_eq!(brushes(&ed), Dock::Bottom);
+    }
+
+    #[test]
+    fn keyboard_brush_finder_uses_the_available_window_height() {
+        use crate::palette::{Palette, PaletteMode};
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_panels = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        ed.palette = Some(Palette::new(PaletteMode::Brushes));
+        let brush = BrushKind::ALL[21];
+        let row = widgets_labelled(&mut ed, &ctx, brush.label())[0];
+        click_at(&mut ed, &ctx, row.center());
+        assert_eq!(ed.brush_kind, brush);
+        assert!(ed.palette.is_none());
+    }
+
+    #[test]
+    fn brush_picker_last_row_is_clickable_from_top_and_bottom_docks() {
+        use crate::workspace::{Dock, Panel};
+        for dock in [Dock::Top, Dock::Bottom] {
+            let mut ed = Editor::for_tests();
+            ed.layout = UiLayout::Workspaces;
+            ed.show_welcome = false;
+            ed.show_inspector = false;
+            ed.workspace.place(Panel::StrokeControls, dock, None);
+            let ctx = egui::Context::default();
+            test_apply_theme(&ctx, false, 1.0, ed.layout);
+            let picker = widgets_labelled(&mut ed, &ctx, plain::BRUSH_TILE)[0];
+            click_at(&mut ed, &ctx, picker.center());
+            let last = *BrushKind::ALL.last().unwrap();
+            let thumb = widgets_labelled(&mut ed, &ctx, last.label())[0];
+            match dock {
+                Dock::Top => assert!(thumb.top() > picker.bottom()),
+                Dock::Bottom => assert!(thumb.bottom() < picker.top()),
+                _ => unreachable!(),
+            }
+            click_at(&mut ed, &ctx, thumb.center());
+            assert_eq!(ed.brush_kind, last, "last row should be visible in {dock:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_mirror_and_levels_are_visible_without_opening_scene() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        for width in [1440.0, 610.0] {
+            let size = egui::vec2(width, 800.0);
+            let widgets = |ed: &mut Editor, label| {
+                widgets_in_screen(ed, &ctx, size, |node| node.label().or_else(|| node.value()) == Some(label))
+            };
+            let mirror = widgets(&mut ed, "Mirror")[0];
+            let levels = widgets(&mut ed, "No levels")[0];
+            let scene = widgets(&mut ed, "Scene")[0];
+            assert!(mirror.top() < 110.0 && levels.top() < 110.0);
+            assert!(levels.right() <= size.x && mirror.center().x < levels.center().x);
+            if width > 1000.0 {
+                assert!((mirror.center().y - scene.center().y).abs() < 8.0, "mirror should share the workflow row");
+            } else {
+                assert!(mirror.top() > scene.bottom(), "mirror should move below the workflow row");
+            }
+            let x = widgets(&mut ed, "X")
+                .into_iter()
+                .find(|r| {
+                    r.left() >= mirror.right()
+                        && r.right() <= levels.left()
+                        && (r.center().y - mirror.center().y).abs() < 8.0
+                })
+                .expect("X axis in the toolbar");
+            let on = ed.symmetry.x;
+            click_in_screen(&mut ed, &ctx, x.center(), size);
+            assert_ne!(ed.symmetry.x, on);
+        }
     }
 
     #[test]

@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **Workspaces.** The brush picker and keyboard finder grow to fit the window before it needs to scroll. Mirror axes and subdivision controls stay visible beside the workflow tabs or in a second row on narrow windows.
+
 ## [5.0.0-beta.6] - 2026-12-01
 
 ### Added

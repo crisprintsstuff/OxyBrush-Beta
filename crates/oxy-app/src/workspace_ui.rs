@@ -79,7 +79,7 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
         ed.load_wasm_plugins();
     }
     let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(6, 3));
-    egui::Panel::top("workspaces_toolbar").frame(frame).show(ui, |ui| {
+    let toolbar = egui::Panel::top("workspaces_toolbar").frame(frame).show(ui, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_min_height(32.0);
             if show_search {
@@ -92,8 +92,6 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
                 ed.workspace.set_open(Panel::Brushes, !shelf_open);
             }
             ui.menu_button("Scene", |ui| {
-                ui.horizontal(|ui| scene_controls(ui, ed));
-                ui.separator();
                 ui.horizontal(|ui| scene_status(ui, ed));
             });
             let icon_size = ui.spacing().interact_size.y.max(26.0);
@@ -103,11 +101,30 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
                 |ui| history_controls(ui, ed),
             );
             ui.separator();
+            let tabs_width = workflow_tabs_width(ui, ed);
+            // Reserve space for the mirror chips, a level count, and three level buttons.
+            const SCENE_WIDTH: f32 = 340.0;
+            let inline_scene = ui.available_width() >= tabs_width + SCENE_WIDTH;
+            if inline_scene {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SCENE_WIDTH, icon_size),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| scene_controls(ui, ed),
+                );
+                ui.separator();
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                workflow_tabs(ui, ed);
+                workflow_tabs(ui, ed, tabs_width);
             });
-        });
+            inline_scene
+        })
+        .inner
     });
+    if !toolbar.inner {
+        egui::Panel::top("workspace_scene_controls").frame(frame).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| scene_controls(ui, ed));
+        });
+    }
 }
 
 const WORKFLOW_HEIGHT: f32 = 32.0;
@@ -150,7 +167,7 @@ fn workflow_tab(ui: &mut Ui, label: &str, icon: Icon, active: bool) -> egui::Res
     response
 }
 
-fn workflow_tabs(ui: &mut Ui, ed: &mut Editor) {
+fn workflow_tabs_width(ui: &Ui, ed: &Editor) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let spacing = ui.spacing().item_spacing.x;
     let tab_width = |label: &str| {
@@ -159,8 +176,11 @@ fn workflow_tabs(ui: &mut Ui, ed: &mut Editor) {
     };
     let builtin_width: f32 = Workspace::ALL.iter().map(|workspace| tab_width(workspace.label())).sum();
     let addon_width: f32 = ed.wasm_plugins.iter().filter_map(|p| p.workspace.as_deref()).map(tab_width).sum();
-    let required = builtin_width + addon_width;
-    if required - spacing <= ui.available_width() {
+    builtin_width + addon_width - spacing
+}
+
+fn workflow_tabs(ui: &mut Ui, ed: &mut Editor, required_width: f32) {
+    if required_width <= ui.available_width() {
         workflow_choices(ui, ed, false);
     } else {
         let label = ed
