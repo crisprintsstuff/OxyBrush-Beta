@@ -2398,6 +2398,7 @@ impl Editor {
             update_skip: self.updater.skip.clone(),
             update_beta_skip: self.updater.beta_skip.clone(),
             flat_shading: self.view.flat_shading,
+            backface_culling: self.view.backface_culling,
             hard_edge_angle: self.view.hard_edge_angle,
             show_vertex_color: self.view.show_vertex_color,
             inactive_look: self.view.inactive_look,
@@ -2730,6 +2731,7 @@ impl Editor {
         self.updater.skip = s.update_skip.clone();
         self.updater.beta_skip = s.update_beta_skip.clone();
         self.view.flat_shading = s.flat_shading;
+        self.view.backface_culling = s.backface_culling;
         self.view.hard_edge_angle = s.hard_edge_angle;
         self.view.show_vertex_color = s.show_vertex_color;
         self.view.inactive_look = s.inactive_look;
@@ -3148,12 +3150,7 @@ impl Editor {
             } else {
                 self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
             };
-            if self.fur_brushes_active()
-                && (matches!(self.brush_kind, BrushKind::Smooth | BrushKind::Pinch) || self.brush_roles().shift)
-                && matches!(self.drag, Drag::FurComb(_))
-            {
-                self.move_fur_comb(p);
-            }
+            self.dab_fur_on_press(p);
             return;
         }
         if self.uv_picking() {
@@ -16394,6 +16391,48 @@ mod tests {
     }
 
     #[test]
+    fn razor_and_extend_edit_an_ungroomed_coat_with_undo_and_cancel() {
+        use oxy_mesh::fur::{Coat, LengthTool, Settings};
+        let mut e = editor();
+        e.symmetry = Symmetry::default();
+        e.camera.snap(0.0, 0.0);
+        e.radius_on_model = true;
+        e.brush_radius_world = 0.42;
+        *e.strength_mut(e.brush_kind) = 1.0;
+        let mesh = &e.scene.active().mesh;
+        let rest = Arc::new(Coat::generate(&mesh.to_data(), Settings::for_span(2.0)));
+        let positions = mesh.positions.clone();
+        e.scene.active_mut().fur = Some(rest.clone());
+        let center = e.camera.project(Vec3::Z, e.canvas_size()).unwrap();
+        e.pointer = Some(center);
+
+        e.toggle_fur_length_tool(LengthTool::Razor);
+        assert!(e.fur_comb_active());
+        e.pointer_down(PointerButton::Primary);
+        e.cancel_drag();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&rest));
+
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        let shaved = e.scene.active().fur.clone().unwrap();
+        assert!(shaved.lengths.is_some());
+        assert!(shaved.groom.is_none());
+        e.undo_scene();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&rest));
+        e.redo_scene();
+
+        e.toggle_fur_length_tool(LengthTool::Extend);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        let extended = e.scene.active().fur.clone().unwrap();
+        assert_ne!(extended, shaved);
+        assert_eq!(extended.roots, rest.roots);
+        assert_eq!(e.scene.active().mesh.positions, positions);
+        e.undo_scene();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&shaved));
+    }
+
+    #[test]
     fn grow_fur_is_undoable_and_preserves_roots_across_save_and_reopen() {
         let mut e = editor();
         use oxy_mesh::fur::Settings;
@@ -18880,6 +18919,7 @@ mod tests {
             update_skip: "1.2.3".into(),
             update_beta_skip: "1.2.4-beta.1".into(),
             flat_shading: true,
+            backface_culling: true,
             hard_edge_angle: 75.0,
             show_vertex_color: false,
             inactive_look: oxy_render::InactiveLook::Tint,
@@ -18974,6 +19014,8 @@ mod tests {
         // Reset does not put the other preferences back.
         assert_eq!(e.layout, UiLayout::Touch);
         assert!(e.view.flat_shading);
+        assert!(e.view.backface_culling);
+        assert!(e.settings().backface_culling);
         assert_eq!(e.view.hard_edge_angle, 75.0);
         assert!(!e.view.show_vertex_color);
         assert_eq!(e.view.inactive_look, oxy_render::InactiveLook::Tint);

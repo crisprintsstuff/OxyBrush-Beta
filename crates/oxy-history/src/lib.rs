@@ -375,7 +375,8 @@ impl Change {
             Change::Fur { coat, .. } => {
                 32 + coat.as_ref().map_or(0, |coat| {
                     coat.roots.len() * std::mem::size_of::<oxy_mesh::fur::Root>()
-                        + coat.rebind_source.as_ref().map_or(0, |source| std::mem::size_of_val(&**source))
+                        + coat.rebind_source.as_deref().map_or(0, std::mem::size_of_val)
+                        + coat.lengths.as_deref().map_or(0, std::mem::size_of_val)
                         + coat.groom.as_ref().map_or(0, |groom| {
                             groom.guide_roots.len() * 12
                                 + groom.influences.len() * std::mem::size_of::<oxy_mesh::fur::Influence>()

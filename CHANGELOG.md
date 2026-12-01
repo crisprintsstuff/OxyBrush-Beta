@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Backface culling (Beta).** Toggle it under View > Shading to hide reverse-facing mesh surfaces. The setting defaults off and is remembered.
+
 - **Linked UV view (Beta).** Inspect the active piece’s UV islands beside the model. Select in either view and toggle a checker to reveal stretching. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
 
 - **Texture paint (Beta).** Paint a base color map on the active piece’s existing UVs, save it with the project, and export it as PNG. [RFC 0067](docs/rfcs/0067-texture-paint.md)
@@ -13,6 +15,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Retopology (Beta).** Draw a stroke along a sculpt, adjust the quad strip preview, and apply it to the cage in one Undo step. [RFC 0055](docs/rfcs/0055-retopology-contours.md#surface-drawn-strips-beta)
 - **Character starter (Beta).** Shape a body draft in OxyBrush, then apply it for sculpting or save it as an editable standalone character with **Continue in OxyCharacter…**. [RFC 0063](docs/rfcs/0063-addon-workspaces.md)
 - **Fur brushes (Beta).** In Materials > Fur, choose Sculpt fur to bend the coat with Grab, blend guide directions with Smooth, or draw strand tips together with Pinch. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+- **Fur length tools (Beta).** Use Scissors, Razor, and Extend to trim, shave, or regrow strands on a coat. Local lengths save with the project and carry through rebind and print bake. [RFC 0059](docs/rfcs/0059-surface-fur.md#length-tools)
 
 ### Changed
 

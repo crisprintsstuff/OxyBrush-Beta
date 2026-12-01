@@ -53,6 +53,21 @@ fn xray_and_glass_respect_opaque_depth() {
         vec![[0, 1, 2], [0, 2, 3]],
     );
     viewport.sync(&device, &queue, 4, &mut open, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let mut reversed = open.to_data();
+    reversed.triangles.iter_mut().for_each(|triangle| triangle.swap(1, 2));
+    reversed.uv = vec![[glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::Y]; reversed.triangles.len()];
+    let mut reversed = oxy_mesh::Mesh::from_data(reversed);
+    for id in [6, 7] {
+        viewport.sync(&device, &queue, id, &mut reversed, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
+    }
+    viewport.sync_base_color(
+        &device,
+        &queue,
+        7,
+        &reversed,
+        None,
+        Some(oxy_render::UvInspection { islands: &[1, 1], checker: true, selected: None }),
+    );
     let mut pane = oxy_mesh::primitives::cube(1, 2.0);
     let tilt = glam::Quat::from_rotation_y(40.0_f32.to_radians());
     pane.replace_positions(pane.positions.iter().map(|p| tilt * (*p * Vec3::new(1.2, 1.1, 0.02))).collect());
@@ -133,6 +148,17 @@ fn xray_and_glass_respect_opaque_depth() {
     let mut xray = ViewSettings { xray: true, xray_scope: XrayScope::AllVisible, ..settings };
     let ghost = render(&xray, &[item], None);
     let center = |frame: &[u8]| sample(frame, SIDE / 2, SIDE / 2).to_vec();
+    let culled = ViewSettings { backface_culling: true, ..settings };
+    let front_card = DrawItem { id: 4, ..item };
+    assert_ne!(center(&render(&culled, &[front_card], None)), center(&bg), "front faces remain visible");
+    for id in [6, 7] {
+        let back_card = DrawItem { id, ..item };
+        assert_ne!(center(&render(&settings, &[back_card], None)), center(&bg), "off draws both sides");
+        assert_eq!(center(&render(&culled, &[back_card], None)), center(&bg), "on culls the back face");
+    }
+    let instance_card = DrawItem { id: 6, instances: Some(1), ..item };
+    assert_ne!(center(&render(&culled, &[instance_card], None)), center(&bg), "surface instances stay double sided");
+
     assert_ne!(center(&solid), center(&ghost));
     assert_ne!(center(&bg), center(&ghost));
     let srgb_to_linear = |byte: u8| {

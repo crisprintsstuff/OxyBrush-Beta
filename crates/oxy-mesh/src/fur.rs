@@ -34,6 +34,10 @@ impl Settings {
         Self { region: Region::Whole, spacing: span * 0.025, length: span * 0.045, width: span * 0.0025, seed: 1 }
     }
 
+    fn strand_length(self, root: &Root) -> f32 {
+        self.length * (0.75 + 0.5 * instances::random(self.seed, root.key, 9))
+    }
+
     pub fn valid(self) -> bool {
         [self.spacing, self.length, self.width].into_iter().all(|value| value.is_finite() && value > 0.0)
     }
@@ -58,7 +62,16 @@ pub struct Coat {
     pub topology: u64,
     pub roots: Arc<[Root]>,
     pub groom: Option<Groom>,
+    pub lengths: Option<Arc<[f32]>>,
     pub rebind_source: Option<Arc<[RebindSample]>>,
+}
+
+/// Local strand length changes that leave the binding and groom intact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LengthTool {
+    Scissors,
+    Razor,
+    Extend,
 }
 
 /// A saved root in the last compatible surface pose. Heading is in world
@@ -202,6 +215,7 @@ impl Coat {
             topology: topology_signature(mesh.positions.len(), &mesh.triangles),
             roots: roots.into(),
             groom: None,
+            lengths: None,
             rebind_source: None,
         }
     }
@@ -281,11 +295,16 @@ impl Coat {
             return None;
         }
         let groom = self.groom.as_ref().and_then(|groom| rebind_groom(groom, &mapped, samples));
+        let lengths = self
+            .lengths
+            .as_ref()
+            .map(|lengths| lengths.iter().zip(&mapped).filter_map(|(&length, hit)| hit.map(|_| length)).collect());
         Some(Self {
             settings: self.settings,
             topology: topology_signature(mesh.vertex_count(), &mesh.triangles),
             roots: roots.into(),
             groom,
+            lengths,
             rebind_source: None,
         })
     }
@@ -560,6 +579,76 @@ impl Coat {
         changed
     }
 
+    /// Edit rooted strand lengths on the same visible surface as the dab.
+    pub fn edit_lengths(
+        &mut self,
+        mesh: &Mesh,
+        sweeps: &[CombSegment],
+        radius: f32,
+        strength: f32,
+        tool: LengthTool,
+        target: f32,
+    ) -> bool {
+        if !radius.is_finite()
+            || radius <= 0.0
+            || !strength.is_finite()
+            || strength <= 0.0
+            || !target.is_finite()
+            || target < 0.0
+        {
+            return false;
+        }
+        let strength = strength.min(1.0);
+        let updates: Vec<_> = self
+            .roots
+            .par_iter()
+            .enumerate()
+            .filter_map(|(index, root)| {
+                if mesh.hidden()[root.triangle as usize] {
+                    return None;
+                }
+                let protection = guide_mask(root, mesh);
+                if protection >= 1.0 - f32::EPSILON {
+                    return None;
+                }
+                let tri = mesh.triangles[root.triangle as usize];
+                let point = interpolate(tri, root.weights, &mesh.positions);
+                let normal = interpolate(tri, root.weights, &mesh.normals).try_normalize()?;
+                let u = sweeps
+                    .iter()
+                    .filter(|sweep| normal.dot(sweep.normal) > 0.25)
+                    .map(|sweep| guide_offset(point, sweep, true).length() / radius)
+                    .fold(1.0, f32::min);
+                let influence = (1.0 - u).powi(2) * (1.0 + 2.0 * u) * strength * (1.0 - protection);
+                if influence <= 0.0 {
+                    return None;
+                }
+                let nominal = self.settings.strand_length(root);
+                let current = self.lengths.as_ref().map_or(nominal, |lengths| lengths[index]);
+                let blend = |desired| {
+                    if influence >= 1.0 { desired } else { current + (desired - current) * influence }
+                };
+                let next = match tool {
+                    LengthTool::Scissors => blend(target.min(current)),
+                    LengthTool::Razor => (current - nominal * influence).max(0.0),
+                    LengthTool::Extend => blend(target.max(current)),
+                };
+                (next != current).then_some((index, next))
+            })
+            .collect();
+        if updates.is_empty() {
+            return false;
+        }
+        let lengths = self
+            .lengths
+            .get_or_insert_with(|| self.roots.iter().map(|root| self.settings.strand_length(root)).collect());
+        let lengths = Arc::make_mut(lengths);
+        for (index, length) in updates {
+            lengths[index] = length;
+        }
+        true
+    }
+
     /// Called after checking the topology signature. Hidden faces are filtered
     /// at draw time so toggling visibility keeps the same roots.
     pub fn transforms(&self, mesh: &Mesh) -> Vec<Mat4> {
@@ -583,7 +672,9 @@ impl Coat {
             .iter()
             .enumerate()
             .filter_map(|(index, root)| {
-                if mesh.hidden().get(root.triangle as usize).copied()? {
+                let length =
+                    self.lengths.as_ref().map_or_else(|| settings.strand_length(root), |lengths| lengths[index]);
+                if length <= 0.0 || mesh.hidden().get(root.triangle as usize).copied()? {
                     return None;
                 }
                 let tri = mesh.triangles[root.triangle as usize];
@@ -610,7 +701,6 @@ impl Coat {
                     }
                 }
                 let right = up.cross(forward);
-                let length = settings.length * (0.75 + 0.5 * instances::random(settings.seed, root.key, 9));
                 Some(Mat4::from_cols(
                     (right * settings.width).extend(0.0),
                     (up * length).extend(0.0),
@@ -709,11 +799,45 @@ mod tests {
     }
 
     #[test]
+    fn length_tools_trim_shave_and_regrow_the_same_root() {
+        let mut mesh = crate::primitives::plane(16, 2.0);
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        let roots = coat.roots.clone();
+        let root = &roots[0];
+        let point = interpolate(mesh.triangles[root.triangle as usize], root.weights, &mesh.positions);
+        let sweep = [CombSegment { from: point, to: point, normal: Vec3::Y }];
+        let original_length = coat.settings.strand_length(root);
+        let short = original_length * 0.5;
+        let time = std::time::Instant::now();
+        assert!(coat.edit_lengths(&mesh, &sweep, 0.15, 1.0, LengthTool::Scissors, short));
+        eprintln!("Fur Scissors on {} roots: {:?}", roots.len(), time.elapsed());
+        assert_eq!(coat.lengths.as_ref().unwrap()[0], short);
+        coat.edit_lengths(&mesh, &sweep, 0.15, 1.0, LengthTool::Scissors, original_length);
+        assert_eq!(coat.lengths.as_ref().unwrap()[0], short);
+        assert!(coat.edit_lengths(&mesh, &sweep, 0.15, 1.0, LengthTool::Razor, 0.0));
+        assert_eq!(coat.lengths.as_ref().unwrap()[0], 0.0);
+        assert!(coat.transforms(&mesh).iter().all(|strand| strand.w_axis.truncate() != point));
+        assert!(coat.edit_lengths(&mesh, &sweep, 0.15, 1.0, LengthTool::Extend, original_length * 2.0));
+        assert_eq!(coat.lengths.as_ref().unwrap()[0], original_length * 2.0);
+        assert_eq!(coat.roots, roots);
+
+        let edited = coat.lengths.clone();
+        mesh.mask.fill(1.0);
+        assert!(!coat.edit_lengths(&mesh, &sweep, 0.15, 1.0, LengthTool::Razor, 0.0));
+        mesh.mask.fill(0.0);
+        mesh.set_hidden(vec![true; mesh.triangle_count()]);
+        assert!(!coat.edit_lengths(&mesh, &sweep, 0.15, 1.0, LengthTool::Razor, 0.0));
+        assert_eq!(coat.lengths, edited);
+    }
+
+    #[test]
     fn rebind_projects_roots_and_preserves_the_groom_across_new_triangle_frames() {
         let original = crate::primitives::plane(8, 2.0);
         let mut coat = Coat::generate(&original.to_data(), Settings::for_span(2.0));
         coat.groom = coat.bind_groom(&original.positions, &original.normals, &original.triangles);
         assert!(coat.comb(&original, -Vec3::X * 0.35, Vec3::X * 0.35, Vec3::Y, 0.35, 1.0));
+        let sweep = [CombSegment { from: -Vec3::X * 0.35, to: Vec3::X * 0.35, normal: Vec3::Y }];
+        assert!(coat.edit_lengths(&original, &sweep, 0.35, 0.7, LengthTool::Scissors, 0.02));
         coat.remember_surface(&original);
         let before = coat.transforms(&original);
 
@@ -724,6 +848,7 @@ mod tests {
         assert!(rebound.fits(&target));
         assert!(rebound.rebind_source.is_none());
         assert_eq!(rebound.roots.len(), coat.roots.len());
+        assert_eq!(rebound.lengths, coat.lengths);
         assert!(rebound.roots.iter().zip(&*coat.roots).all(|(new, old)| new.key == old.key));
         for (old, new) in before.iter().zip(rebound.transforms(&target)) {
             assert!((old.w_axis.truncate() + shift).distance(new.w_axis.truncate()) < 1e-5);

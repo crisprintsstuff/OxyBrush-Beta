@@ -121,7 +121,7 @@ longest side. The worker checks the output for a closed, connected surface
 before it adds the piece. Check the exported scale and tuft thickness in
 the slicer for the printer and material you use.
 
-## Proposed length tools
+## Length tools
 
 - **Scissors** shortens strands along the stroke to the chosen length. Strands
   that are already shorter keep their length.
@@ -130,12 +130,15 @@ the slicer for the printer and material you use.
 - **Extend** lengthens strands toward the chosen length. It can regrow a
   shaved patch from its original roots or lengthen a lock.
 
-Keep the edited lengths on the coat as per-root data in an optional project
-section. Older coats start at their existing lengths. The tools use sculpt
-masks, hidden faces, and symmetry. Each stroke has one Undo step, and rebind
-transfers each matched root’s length. Viewport rendering and print baking
-use the edited lengths, so a shaved strand contributes geometry only after
-it grows again.
+Choose the tool in **Materials > Fur** and brush on the surface. Scissors
+and Extend share a **Target length** in scene units. The current brush size
+and strength control reach and influence. The tools respect sculpt masks,
+hidden faces, and symmetry. Each stroke records one Undo step.
+
+Edited lengths save per root in the optional `FTR1` project section. Older
+coats keep their generated lengths. Rebind transfers each matched root’s
+length. The viewport and print bake use the edited lengths. A shaved root
+can grow hair again with Extend.
 
 ## Proposed lock tools
 
