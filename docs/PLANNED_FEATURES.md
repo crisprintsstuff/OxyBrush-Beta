@@ -2,7 +2,7 @@
 
 A look ahead for testers. Nothing here is promised or dated: plans change as
 we learn from you. The newest Beta release is
-[5.0.0-beta.8](releases/v5.0.0-beta.8.md).
+[5.0.0-beta.9](releases/v5.0.0-beta.9.md).
 The detailed engineering plan is in the [roadmap](ROADMAP.md).
 
 Tell us what you think, and what you'd want first, on
@@ -110,6 +110,7 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
 
 ## Recently shipped (for context)
 
+- **5.0.0-beta.9.** Stack Cloth Filter effects in a single preview and reduce clipping against thin surfaces. [Release notes](releases/v5.0.0-beta.9.md)
 - **5.0.0-beta.8.** Reversible cloth filters, base-level colliders, editable fur locks and color, base-color paint layers, and Workspaces appearance controls. [Release notes](releases/v5.0.0-beta.8.md)
 - **5.0.0-beta.7.** Taller brush pickers, visible mirror and level controls, stable cloth improvements, freehand retopology Strokes, and denser fur. [Release notes](releases/v5.0.0-beta.7.md)
 - **5.0.0-beta.6.** Texture paint, linked UVs, fur grooming and length tools, and surface-drawn retopology strips. [Release notes](releases/v5.0.0-beta.6.md)

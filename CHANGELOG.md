@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.9] - 2026-12-02
+
 ### Fixed
 
 - **Cloth Filter** keeps each mode’s settings and previews the effects in order. Apply commits the stack in one undo step. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
