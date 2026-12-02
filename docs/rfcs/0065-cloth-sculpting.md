@@ -60,8 +60,10 @@ hold parts of the piece in place.
    can slow the preview and use more memory. Moving vertices hit the closest
    surface along their path and can slide tangentially around it. The solver
    also sweeps edge midpoints and triangle centers against mesh colliders to
-   catch features between cloth vertices. It shares those corrections across
-   the movable corners. Very small features can still fall between samples.
+   catch features between cloth vertices. It gathers sample contacts from
+   the same vertex-corrected positions and averages each corner's corrections.
+   This prevents one sample from multiplying the next sample's motion within
+   the same step. Very small features can still fall between samples.
    Start the cloth outside the selected pieces. Enable **Use base levels for
    colliders** before selecting a dense subdivided piece to use its lowest
    subdivision level while viewing the higher level. The triangle count
@@ -88,6 +90,12 @@ open edge, inconsistent winding, or hidden face can open a component and
 leave it with area preservation alone. Constraints use the existing
 mobility weights and run before scene contact, so the solver can still
 fold the cloth and respect masks and colliders.
+
+Preserve size also stiffens the edge length constraints. During gravity
+drapes with a collider or ground plane, the solver subdivides each step
+into smaller time steps so contact and size corrections act sooner. The
+Steps control still sets the total simulated duration. The smaller steps
+improve size retention and take longer to compute.
 
 The checkbox is off by default. Each preview starts from the last
 committed shape and follows the same Apply and Cancel workflow. Compare an open
@@ -117,6 +125,7 @@ exact pin positions. Cloth self-contact remains a separate phase.
 ## References
 
 - Macklin, Müller, and Chentanez (2016), *XPBD: Position-Based Simulation of Compliant Constrained Dynamics*. [Paper](https://mmacklin.com/xpbd.pdf)
+- Macklin et al. (2019), *Small Steps in Physics Simulation*. [Paper](https://doi.org/10.1145/3309486.3340247)
 - Müller, Heidelberger, Hennix, and Ratcliff (2007), *Position Based Dynamics*, §4.4 on cloth balloons. [Paper](https://matthias-research.github.io/pages/publications/posBasedDyn.pdf)
 - The volume and area retention request includes a picture of a sheet draped over a chair shape. [#701](https://github.com/crisprintsstuff/OxyBrush/issues/701)
 - The feature request describes the whole-piece filter and local brush and links to Blender’s user manuals. [#669](https://github.com/crisprintsstuff/OxyBrush/issues/669)

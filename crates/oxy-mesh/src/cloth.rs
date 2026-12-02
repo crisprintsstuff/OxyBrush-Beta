@@ -344,8 +344,7 @@ impl Cloth {
     ) -> Option<Vec<Vec3>> {
         let mut positions = self.rest.clone();
         let mut previous = self.rest.clone();
-        let mut contact_starts = Vec::new();
-        let mut vertex_contacts = Vec::new();
+        let mut contact_scratch = ContactScratch::default();
         let mut stretch_lambdas = vec![0.0; self.stretch.len()];
         let mut bend_lambdas = vec![0.0; self.bend.len()];
         let mut weights = self.inverse_mass.clone();
@@ -374,9 +373,19 @@ impl Cloth {
             targets
         });
         let force = settings.force.normalized(self.center, self.scale)?;
+        // Shorter steps enforce size and collision constraints closer to the
+        // contact pose. Keep Steps in units of the same 1/60 s duration.
+        // Macklin et al., Small Steps in Physics Simulation (2019).
+        let (substeps, iterations) = if settings.preserve_size && force == ClothForce::Gravity && contact.is_some() {
+            (3, 3)
+        } else {
+            (1, ITERATIONS)
+        };
+        let dt = DT / substeps as f32;
+        let damping = 0.98_f32.powf(1.0 / substeps as f32);
         let gravity = if force == ClothForce::Gravity { settings.gravity.clamp(-4.0, 4.0) } else { 0.0 };
-        let gravity = Vec3::NEG_Y * (gravity * 9.81 * DT * DT);
-        let pressure = if let ClothForce::Inflate(amount) = force { amount * 4.0 * 9.81 * DT * DT } else { 0.0 };
+        let gravity = Vec3::NEG_Y * (gravity * 9.81 * dt * dt);
+        let pressure = if let ClothForce::Inflate(amount) = force { amount * 4.0 * 9.81 * dt * dt } else { 0.0 };
         let seed = force.fold_seed();
         let seed_height = if seed > 0.0 {
             // Give a perfectly flat, compressed sheet a direction in which to buckle.
@@ -387,14 +396,18 @@ impl Cloth {
         };
         let mut normals =
             if pressure != 0.0 || seed_height > 0.0 { vec![Vec3::ZERO; positions.len()] } else { Vec::new() };
-        let stretch_compliance = compliance(settings.stretch, 0.025);
-        let bend_compliance = compliance(settings.bend, 8.0);
+        // Area alone allows a triangle to become long and narrow. Keep the
+        // distance constraints stiff as well, with stretch resistance still
+        // determining their compliance.
+        let stretch_range = if settings.preserve_size { 0.0001 } else { 0.025 };
+        let stretch_compliance = compliance(settings.stretch, stretch_range, dt);
+        let bend_compliance = compliance(settings.bend, 8.0, dt);
         let size = settings.preserve_size.then(|| {
             self.size_constraints
                 .get_or_init(|| SizeConstraints::new(&self.rest, &self.triangles, &self.neighbors, &self.open))
         });
         let mut gradients = size.map_or_else(Vec::new, |size| size.gradient_buffer(positions.len()));
-        let steps = settings.steps.clamp(1, 80);
+        let steps = settings.steps.clamp(1, 80) * substeps;
         for step in 0..steps {
             if cancelled() {
                 return None;
@@ -415,7 +428,7 @@ impl Cloth {
             }
             for (v, ((p, old), &weight)) in positions.iter_mut().zip(&mut previous).zip(&weights).enumerate() {
                 if weight > 0.0 {
-                    let velocity = (*p - *old) * 0.98;
+                    let velocity = (*p - *old) * damping;
                     *old = *p;
                     let mut acceleration = gravity;
                     if pressure != 0.0 || seed_height > 0.0 {
@@ -428,7 +441,7 @@ impl Cloth {
             }
             stretch_lambdas.fill(0.0);
             bend_lambdas.fill(0.0);
-            for _ in 0..ITERATIONS {
+            for _ in 0..iterations {
                 if let Some(targets) = &targets {
                     for &(v, displacement, influence) in targets {
                         positions[v] = positions[v].lerp(self.rest[v] + displacement * progress, influence);
@@ -482,14 +495,7 @@ impl Cloth {
                 }
             }
             if let Some(contact) = &contact {
-                self.resolve_contacts(
-                    contact,
-                    &weights,
-                    &mut positions,
-                    &mut previous,
-                    &mut contact_starts,
-                    &mut vertex_contacts,
-                );
+                self.resolve_contacts(contact, &weights, &mut positions, &mut previous, &mut contact_scratch);
             }
         }
         let result: Vec<_> = positions
@@ -507,8 +513,7 @@ impl Cloth {
         weights: &[f32],
         positions: &mut [Vec3],
         previous: &mut [Vec3],
-        starts: &mut Vec<Vec3>,
-        vertex_contacts: &mut Vec<Vec3>,
+        scratch: &mut ContactScratch,
     ) {
         let clearance = self.scale * 0.001;
         let sweep = |from: Vec3, to: Vec3, motion: Option<Vec3>, ground: Option<f32>| {
@@ -525,8 +530,8 @@ impl Cloth {
         };
 
         if !contact.mesh_bounds.is_empty() {
-            starts.clear();
-            starts.extend_from_slice(previous);
+            scratch.starts.clear();
+            scratch.starts.extend_from_slice(previous);
         }
         for ((p, old), &weight) in positions.iter_mut().zip(previous.iter_mut()).zip(weights) {
             if weight > 0.0
@@ -541,21 +546,46 @@ impl Cloth {
             return;
         }
 
-        // Check the gaps after the ordinary vertex contacts have settled.
-        // Ground needs vertices only. Keep each sample's start fixed while
-        // corrections change the position and velocity of its vertices.
-        vertex_contacts.clear();
-        vertex_contacts.extend_from_slice(positions);
+        // Gather edge and face contacts from the same vertex-corrected
+        // positions. Applying them immediately lets one sample's correction
+        // create another sweep across the same collider in this step.
+        scratch.corrections.clear();
+        scratch.corrections.resize(positions.len(), SampleCorrection::default());
         let sweep_sample = |from, to, motion| sweep(from, to, Some(motion), None);
         for edge in &self.stretch {
-            resolve_sample(edge.edge, weights, starts, positions, previous, &sweep_sample);
+            resolve_sample(
+                edge.edge,
+                weights,
+                &scratch.starts,
+                positions,
+                previous,
+                &mut scratch.corrections,
+                &sweep_sample,
+            );
         }
         for &face in &self.triangles {
-            resolve_sample(face, weights, starts, positions, previous, &sweep_sample);
+            resolve_sample(
+                face,
+                weights,
+                &scratch.starts,
+                positions,
+                previous,
+                &mut scratch.corrections,
+                &sweep_sample,
+            );
         }
 
-        // A sample correction can push one of its vertices into another surface.
-        for ((p, old), &from) in positions.iter_mut().zip(previous).zip(vertex_contacts.iter()) {
+        // Average overlapping sample corrections so the impulse cannot grow
+        // with the number of neighboring contacts. Sweep each corrected
+        // vertex again because the correction may encounter another surface.
+        for ((p, old), correction) in positions.iter_mut().zip(previous).zip(&scratch.corrections) {
+            if correction.count == 0 {
+                continue;
+            }
+            let from = *p;
+            let scale = (correction.count as f32).recip();
+            *p += correction.position * scale;
+            *old += correction.previous * scale;
             if *p != from
                 && let Some(hit) = sweep(from, *p, Some(*p - *old), contact.ground)
             {
@@ -572,14 +602,28 @@ struct ClothContacts<'a, 'data> {
     mesh_bounds: Aabb,
 }
 
-/// Sweep the center of a cloth edge or triangle. Distribute the correction
-/// with the same inverse masses as the cloth constraints, so pins never move.
+#[derive(Default)]
+struct ContactScratch {
+    starts: Vec<Vec3>,
+    corrections: Vec<SampleCorrection>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SampleCorrection {
+    position: Vec3,
+    previous: Vec3,
+    count: u32,
+}
+
+/// Gather an edge or triangle contact using the cloth's inverse masses,
+/// so only movable vertices receive corrections.
 fn resolve_sample<const N: usize>(
     vertices: [usize; N],
     weights: &[f32],
     starts: &[Vec3],
-    positions: &mut [Vec3],
-    previous: &mut [Vec3],
+    positions: &[Vec3],
+    previous: &[Vec3],
+    corrections: &mut [SampleCorrection],
     sweep: &impl Fn(Vec3, Vec3, Vec3) -> Option<Contact>,
 ) {
     let total = vertices.iter().map(|&v| weights[v]).sum::<f32>();
@@ -596,8 +640,12 @@ fn resolve_sample<const N: usize>(
     let previous_offset = offset + motion - hit.motion;
     for v in vertices {
         let share = N as f32 * weights[v] / total;
-        positions[v] += offset * share;
-        previous[v] += previous_offset * share;
+        if share > 0.0 {
+            let correction = &mut corrections[v];
+            correction.position += offset * share;
+            correction.previous += previous_offset * share;
+            correction.count += 1;
+        }
     }
 }
 
@@ -673,8 +721,8 @@ struct Pull {
     displacement: Vec3,
 }
 
-fn compliance(resistance: f32, range: f32) -> f32 {
-    (1.0 - resistance.clamp(0.0, 1.0)).powi(3) * range / (DT * DT)
+fn compliance(resistance: f32, range: f32, dt: f32) -> f32 {
+    (1.0 - resistance.clamp(0.0, 1.0)).powi(3) * range / (dt * dt)
 }
 
 fn project<const N: usize>(
@@ -997,6 +1045,58 @@ mod tests {
             assert!(max_stretch < 5.0, "maximum stretch: {max_stretch}");
             assert!(draped.iter().zip(&mesh.positions).any(|(a, b)| a.distance(*b) > 0.05));
         }
+    }
+
+    #[test]
+    fn dense_sheet_contact_stays_bounded_at_nearby_ground_heights() {
+        let mut mesh = crate::primitives::plane(100, 6.0);
+        mesh.replace_positions(mesh.positions.iter().map(|&p| p + Vec3::Y * 1.2306762).collect());
+        let sphere = Collider::new(&crate::primitives::icosphere(6, 1.0));
+        let cloth = Cloth::new(&mesh).unwrap();
+        let solve = |settings, ground| cloth.drape_with_colliders(settings, &[&sphere], ground, || false).unwrap();
+        let max_stretch = |positions: &[Vec3]| {
+            cloth
+                .stretch
+                .iter()
+                .map(|edge| {
+                    let [a, b] = edge.edge;
+                    positions[a].distance(positions[b]) / (edge.rest * cloth.scale)
+                })
+                .fold(0.0, f32::max)
+        };
+        let settings = ClothSettings::default();
+        for floor in [None, Some(-1.16), Some(-1.30)] {
+            let points = solve(settings, floor);
+            let stretch = max_stretch(&points);
+            assert!(stretch < 3.0, "collider spikes at {floor:?}: {stretch:.2}x");
+            assert!(points.iter().all(|p| p.length() >= 0.99));
+            if let Some(y) = floor {
+                assert!(points.iter().all(|p| p.y >= y - 1e-5));
+            }
+        }
+
+        let preserve = ClothSettings { gravity: 0.5, preserve_size: true, ..settings };
+        let area = |positions: &[Vec3]| {
+            mesh.triangles
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| positions[v as usize]);
+                    (b - a).cross(c - a).length() * 0.5
+                })
+                .sum::<f32>()
+        };
+        let rest_area = area(&mesh.positions);
+        let high = solve(preserve, Some(-1.16));
+        let low = solve(preserve, Some(-1.30));
+        for points in [&high, &low] {
+            let ratio = area(points) / rest_area;
+            assert!((0.89..1.11).contains(&ratio), "preserved area ratio {ratio:.3}");
+            let stretch = max_stretch(points);
+            assert!(stretch < 2.8, "preserved edge stretch {stretch:.2}x");
+            assert!(points.iter().all(|p| p.length() >= 0.99));
+            assert!(points.iter().any(|p| p.y > 0.95));
+        }
+        assert_eq!(high, solve(preserve, Some(-1.16)));
     }
 
     #[test]

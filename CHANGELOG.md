@@ -10,6 +10,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
+- **Cloth Filter.** Prevent neighboring contact corrections from amplifying into spikes. Preserve size better resists edge stretch and area drift when draping against colliders or the ground. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
 - **Cloth Filter.** Catch grazing contacts at shared edges of collider triangles, including when the ground plane is active. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
 
 ## [5.0.0-beta.9] - 2026-12-02
