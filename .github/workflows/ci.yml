@@ -30,13 +30,22 @@ jobs:
       matrix:
         # All three supported platforms must pass.
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          # Keep the required test (macos-latest) check name while using the Intel runner pool.
+          - os: macos-latest
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
       - run: cargo build --release -p oxy-app
+      - name: Build Apple Silicon app
+        if: matrix.os == 'macos-latest'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --locked --profile dist -p oxy-app --target aarch64-apple-darwin
 
   screenshot:
     name: headless render smoke test
