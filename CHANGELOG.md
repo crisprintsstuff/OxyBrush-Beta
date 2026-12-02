@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.10] - 2026-12-02
+
 ### Changed
 
 - **Cloth Filter.** Apply keeps the window open. Repeat runs the selected effect on the committed shape with its previous settings and creates a separate undo step.
@@ -1578,7 +1580,9 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.8...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.10...HEAD
+[5.0.0-beta.10]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.9...v5.0.0-beta.10
+[5.0.0-beta.9]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.8...v5.0.0-beta.9
 [5.0.0-beta.8]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.7...v5.0.0-beta.8
 [5.0.0-beta.7]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.6...v5.0.0-beta.7
 [5.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.5...v5.0.0-beta.6
