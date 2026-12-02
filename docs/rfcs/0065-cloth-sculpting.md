@@ -124,6 +124,16 @@ Choose **Mode** in the Cloth Filter window. **Gravity** is the default.
 All five modes reuse the preview, masking, colliders, and Apply and Undo
 workflow. Change the sign of the slider to reverse the effect.
 
+Each mode keeps its amount, resistance, steps, and Preserve size setting
+while the window is open. Gravity starts active. Enable another effect by
+moving its amount away from zero. The preview runs active effects in the
+order you first enable them, with each effect starting on the result of the
+previous one. Set an amount to zero to omit that effect. The preview reuses
+earlier results when their settings, colliders, and ground agree.
+
+**Apply** commits the combined preview in one undo step. **Cancel** discards
+the preview. Colliders and the ground plane are shared by all effects.
+
 | Mode | Positive | Negative |
 | --- | --- | --- |
 | Gravity | Pulls cloth down | Lifts cloth up |
