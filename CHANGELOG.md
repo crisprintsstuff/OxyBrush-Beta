@@ -4,6 +4,21 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.8] - 2026-12-02
+
+### Added
+
+- **Tools > Cloth Filter… > Mode** offers Gravity, Inflate, Expand, Scale, and Pinch. Negative values reverse each effect. Set Gravity below zero to lift cloth, or click the cloth to set the point for Pinch. All modes use the existing pins, live preview, and undoable Apply. [Beta #65](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/65)
+- Enable **Use base levels for colliders** before choosing a dense subdivided piece. Cloth collides with the lowest level while you view the detailed sculpt. The count and warning reflect the mesh used for collision. [Beta #67](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/67)
+- In **Materials > Fur > Coat color**, set a solid custom color or choose a separate tip color for a root-to-tip gradient. Changes preview live, support Undo, and save with the piece. [Beta #62](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/62)
+- In **Materials > Fur > Locks**, select roots into a lock and drag its guide on the surface to shape the strands as a group. The guides save with the project and affect both the viewport and print bake. [Beta #63](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/63)
+- **Paint > Base color texture > Texture layers** adds editable paint and solid fill layers above the base map. Adjust visibility, opacity, and order. The editable stack saves with the project, and the composited texture feeds the viewport, Presentation, and PNG export. [Beta #60](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/60)
+
+### Changed
+
+- Choose visible colliders of any mesh density. At 100,000 combined collision triangles, the filter shows a performance warning. The solver also reduces spikes that can occur with stiff cloth and contact. [Beta #64](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/64)
+- **Layout > Appearance…** opens the shared themes, color pickers, tint and brightness sliders, and interface scale. Graphite uses the same neutral gray palette in Workspaces and Standard. [Beta #66](https://github.com/crisprintsstuff/OxyBrush-Beta/pull/66)
+
 ## [5.0.0-beta.7] - 2026-12-01
 
 ### Added
@@ -1547,7 +1562,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.7...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.8...HEAD
+[5.0.0-beta.8]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.7...v5.0.0-beta.8
 [5.0.0-beta.7]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.6...v5.0.0-beta.7
 [5.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.5...v5.0.0-beta.6
 [5.0.0-beta.5]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.4...v5.0.0-beta.5
