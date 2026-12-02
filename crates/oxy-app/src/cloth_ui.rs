@@ -1,5 +1,5 @@
 //! Cloth Filter and local Cloth Brush (RFC 0065). The scene stays untouched
-//! while a cancellable worker builds a preview from the original mesh.
+//! while a cancellable worker builds the ordered preview from the original mesh.
 
 use crate::editor::{Drag, Editor};
 use glam::{Vec2, Vec3};
@@ -60,6 +60,31 @@ impl FilterMode {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ModeSettings {
+    physics: ClothSettings,
+    amount: f32,
+}
+
+impl ModeSettings {
+    fn strength(self, mode: FilterMode) -> f32 {
+        if mode == FilterMode::Gravity { self.physics.gravity } else { self.amount }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Stage {
+    mode: FilterMode,
+    settings: ModeSettings,
+    pinch_point: Option<Vec3>,
+}
+
+#[derive(Clone)]
+struct StagePreview {
+    stage: Stage,
+    positions: Arc<Vec<Vec3>>,
+}
+
 #[derive(Clone, Copy)]
 struct Source {
     piece: u64,
@@ -98,6 +123,7 @@ struct Pull {
 struct Response {
     cloth: Option<Arc<Cloth>>,
     preview: Result<Mesh, &'static str>,
+    stages: Vec<StagePreview>,
 }
 
 struct Worker {
@@ -117,9 +143,10 @@ pub(crate) struct Session {
     revision: u64,
     source: Source,
     original: Arc<Mesh>,
-    settings: ClothSettings,
+    modes: [ModeSettings; FilterMode::ALL.len()],
+    order: Vec<FilterMode>,
+    stages: Vec<StagePreview>,
     mode: FilterMode,
-    amount: f32,
     pinch_point: Option<Vec3>,
     picking_pinch: bool,
     pull: Option<Pull>,
@@ -143,9 +170,10 @@ impl Session {
             revision: ed.history.revision(),
             source: Source::new(piece),
             original: Arc::new(piece.mesh.clone()),
-            settings: ClothSettings::default(),
+            modes: [ModeSettings::default(); FilterMode::ALL.len()],
+            order: vec![FilterMode::Gravity],
+            stages: Vec::new(),
             mode: FilterMode::Gravity,
-            amount: 0.35,
             pinch_point: None,
             picking_pinch: false,
             pull,
@@ -185,16 +213,52 @@ impl Session {
         }
     }
 
+    fn mode_settings(&self, mode: FilterMode) -> ModeSettings {
+        self.modes[mode as usize]
+    }
+
+    fn set_mode_settings(&mut self, mode: FilterMode, settings: ModeSettings) {
+        if self.mode_settings(mode) == settings {
+            return;
+        }
+        self.modes[mode as usize] = settings;
+        if settings.strength(mode) != 0.0 && !self.order.contains(&mode) {
+            self.order.push(mode);
+        }
+        self.changed();
+    }
+
+    fn select_mode(&mut self, mode: FilterMode) {
+        self.mode = mode;
+        self.picking_pinch = mode == FilterMode::Pinch && self.pinch_point.is_none();
+    }
+
+    fn active_stages(&self) -> impl Iterator<Item = Stage> + '_ {
+        self.order.iter().copied().filter_map(|mode| {
+            let settings = self.mode_settings(mode);
+            if settings.strength(mode) == 0.0 {
+                return None;
+            }
+            let pinch_point = if mode == FilterMode::Pinch { Some(self.pinch_point?) } else { None };
+            Some(Stage { mode, settings, pinch_point })
+        })
+    }
+
     fn kick(&mut self) {
-        if self.worker.is_some() || self.shown == self.generation || self.picking_pinch {
+        if self.worker.is_some() || self.shown == self.generation {
             return;
         }
         let original = Arc::clone(&self.original);
         let cloth = self.cloth.clone();
         let colliders: Vec<_> = self.colliders.iter().map(|(_, mesh)| Arc::clone(mesh)).collect();
         let ground = self.ground.then_some(self.ground_height);
-        let Some(force) = self.mode.force(self.amount, original.bounds().center(), self.pinch_point) else { return };
-        let settings = ClothSettings { force, ..self.settings };
+        let stages: Vec<_> = self.active_stages().collect();
+        if self.picking_pinch && stages.is_empty() && self.preview.is_none() {
+            return;
+        }
+        let mut cached = self.stages.clone();
+        let prefix = cached.iter().zip(&stages).take_while(|(cached, stage)| cached.stage == **stage).count();
+        cached.truncate(prefix);
         let pull = self.pull;
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
@@ -206,29 +270,54 @@ impl Session {
                     return Err("Unmask part of the cloth to let it move.");
                 }
                 let cancelled = || cancelled.load(Ordering::Relaxed);
-                let positions = match pull {
-                    Some(pull) => cloth.pull(pull.seed, pull.center, pull.radius, pull.displacement, cancelled),
-                    None => {
-                        let colliders: Vec<_> = colliders.iter().map(Arc::as_ref).collect();
-                        cloth.drape_with_colliders(settings, &colliders, ground, cancelled)
+                let mut mesh = (*original).clone();
+                if let Some(pull) = pull {
+                    let positions = cloth
+                        .pull(pull.seed, pull.center, pull.radius, pull.displacement, cancelled)
+                        .ok_or("Cloth could not produce a stable preview. Try fewer steps or a smaller effect.")?;
+                    mesh.replace_positions(positions);
+                } else {
+                    let colliders: Vec<_> = colliders.iter().map(Arc::as_ref).collect();
+                    if let Some(previous) = cached.last() {
+                        mesh.replace_positions((*previous.positions).clone());
                     }
-                };
+                    for stage in stages.into_iter().skip(prefix) {
+                        if cancelled() {
+                            return Err("Cloth preview cancelled.");
+                        }
+                        let force = stage
+                            .mode
+                            .force(stage.settings.amount, mesh.bounds().center(), stage.pinch_point)
+                            .ok_or("Choose a pinch point before applying Pinch.")?;
+                        let settings = ClothSettings { force, ..stage.settings.physics };
+                        let next;
+                        let solver = if cached.is_empty() {
+                            cloth.as_ref()
+                        } else {
+                            next = Cloth::new(&mesh).ok_or("The previous cloth effect left no usable faces.")?;
+                            &next
+                        };
+                        let positions = solver
+                            .drape_with_colliders(settings, &colliders, ground, cancelled)
+                            .ok_or("Cloth could not produce a stable preview. Try fewer steps or a smaller effect.")?;
+                        cached.push(StagePreview { stage, positions: Arc::new(positions.clone()) });
+                        mesh.replace_positions(positions);
+                    }
+                }
                 if cancelled() {
                     return Err("Cloth preview cancelled.");
                 }
-                let positions = positions
-                    .ok_or("Cloth could not produce a stable preview. Try fewer steps or a smaller effect.")?;
-                let mut mesh = (*original).clone();
-                mesh.replace_positions(positions);
                 Ok(mesh)
             })();
-            Response { cloth, preview }
+            Response { cloth, preview, stages: cached }
         });
         self.worker = Some(Worker { generation: self.generation, stop, thread: Some(thread) });
     }
 
     fn can_apply(&self) -> bool {
-        self.shown == self.generation && self.preview.is_some()
+        self.shown == self.generation
+            && self.preview.is_some()
+            && (self.mode_settings(FilterMode::Pinch).amount == 0.0 || self.pinch_point.is_some())
     }
 }
 
@@ -307,8 +396,10 @@ impl Editor {
     }
 
     pub(crate) fn cloth_pick_pinch_point(&mut self, pos: Vec2) -> bool {
-        let Some(hit) = self.surface_hit_at(pos) else { return false };
+        let (origin, direction) = self.camera.ray(self.canvas_local(pos), self.canvas_size());
         let Some(session) = &mut self.cloth else { return false };
+        let visible = session.preview.as_ref().unwrap_or(&session.original);
+        let Some(hit) = visible.raycast(origin, direction) else { return false };
         session.pinch_point = Some(hit.point);
         session.picking_pinch = false;
         session.changed();
@@ -402,6 +493,7 @@ impl Editor {
                     session.shown = generation;
                     match response.preview {
                         Ok(mesh) => {
+                            session.stages = response.stages;
                             session.preview = Some(mesh);
                             session.error = None;
                         }
@@ -457,6 +549,7 @@ impl Editor {
             .collect();
         if let Some(session) = &mut self.cloth {
             session.colliders = colliders;
+            session.stages.clear();
             session.base_colliders = base_colliders;
             session.changed();
         }
@@ -534,9 +627,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
     let Some(session) = ed.cloth.as_ref().filter(|s| s.pull.is_none()) else { return };
-    let mut settings = session.settings;
     let mut mode = session.mode;
-    let mut amount = session.amount;
+    let mut settings = session.mode_settings(mode);
     let mut pick_point = false;
     let initial_colliders: BTreeSet<_> = session.colliders.iter().map(|(src, _)| src.piece).collect();
     let mut colliders = initial_colliders.clone();
@@ -562,10 +654,17 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                 });
             });
+            if mode != session.mode {
+                settings = session.mode_settings(mode);
+            }
+            let active_modes: Vec<_> = session.active_stages().map(|stage| stage.mode.label()).collect();
+            if !active_modes.is_empty() {
+                ui.small(format!("Effect order: {}", active_modes.join(", ")));
+            }
             let strength = if mode == FilterMode::Gravity {
-                egui::Slider::new(&mut settings.gravity, -4.0..=4.0).text("Gravity")
+                egui::Slider::new(&mut settings.physics.gravity, -4.0..=4.0).text("Gravity")
             } else {
-                egui::Slider::new(&mut amount, -1.0..=1.0).text("Amount")
+                egui::Slider::new(&mut settings.amount, -1.0..=1.0).text("Amount")
             };
             ui.add(strength).on_hover_text(mode.hint());
             if mode == FilterMode::Pinch {
@@ -575,10 +674,10 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     pick_point = ui.button("Move pinch point").clicked();
                 }
             }
-            ui.add(egui::Slider::new(&mut settings.stretch, 0.0..=1.0).text("Stretch resistance"));
-            ui.add(egui::Slider::new(&mut settings.bend, 0.0..=1.0).text("Bend resistance"));
-            ui.add(egui::Slider::new(&mut settings.steps, 1..=80).text("Steps"));
-            ui.checkbox(&mut settings.preserve_size, "Preserve size")
+            ui.add(egui::Slider::new(&mut settings.physics.stretch, 0.0..=1.0).text("Stretch resistance"));
+            ui.add(egui::Slider::new(&mut settings.physics.bend, 0.0..=1.0).text("Bend resistance"));
+            ui.add(egui::Slider::new(&mut settings.physics.steps, 1..=80).text("Steps"));
+            ui.checkbox(&mut settings.physics.preserve_size, "Preserve size")
                 .on_hover_text("Resist changes in surface area and preserve enclosed volume on closed cloth.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Colliders");
@@ -646,11 +745,18 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     ui.add(egui::DragValue::new(&mut ground_height).speed(0.02));
                 }
             });
+            if mode != FilterMode::Pinch
+                && session.mode_settings(FilterMode::Pinch).amount != 0.0
+                && session.pinch_point.is_none()
+            {
+                ui.label("Switch to Pinch to place its point before applying.");
+            }
             if let Some(error) = session.error {
                 ui.label(error);
             }
             ui.horizontal(|ui| {
-                apply = ui.add_enabled(!busy && session.can_apply(), egui::Button::new("Apply")).clicked();
+                apply = ui.add_enabled(!busy && session.can_apply(), egui::Button::new("Apply"))
+                    .on_hover_text("Apply all previewed effects as one undo step.").clicked();
                 cancel = ui.button("Cancel").clicked();
                 if busy {
                     ui.spinner();
@@ -662,26 +768,24 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     let session = ed.cloth.as_mut().unwrap();
-    if session.settings != settings
-        || session.mode != mode
-        || session.amount != amount
-        || session.ground != ground
-        || session.ground_height != ground_height
-        || pick_point
-    {
-        if session.mode != mode {
-            session.picking_pinch = mode == FilterMode::Pinch && session.pinch_point.is_none();
-        }
-        session.picking_pinch |= pick_point;
-        if session.picking_pinch {
-            session.preview = None;
-            session.error = None;
-        }
-        session.mode = mode;
-        session.amount = amount;
-        session.settings = settings;
+    if session.mode != mode {
+        session.select_mode(mode);
+        ctx.request_repaint();
+        apply = false;
+    }
+    if pick_point {
+        session.picking_pinch = true;
+        ctx.request_repaint();
+    }
+    if session.mode_settings(mode) != settings {
+        session.set_mode_settings(mode, settings);
+        ctx.request_repaint();
+        apply = false;
+    }
+    if session.ground != ground || session.ground_height != ground_height {
         session.ground = ground;
         session.ground_height = ground_height;
+        session.stages.clear();
         session.changed();
         ctx.request_repaint();
         apply = false;
@@ -750,7 +854,9 @@ mod tests {
         ed.cloth_toggle_dense();
         ed.cloth_open();
         let session = ed.cloth.as_mut().expect("dense mode opens a 131k triangle sheet");
-        session.settings.steps = 4;
+        let mut gravity = session.mode_settings(FilterMode::Gravity);
+        gravity.physics.steps = 4;
+        session.set_mode_settings(FilterMode::Gravity, gravity);
         wait(&mut ed);
         let draped = &ed.cloth_preview().expect("dense preview completes").positions;
         assert!(rest.iter().zip(draped).any(|(a, b)| a.distance(*b) > 1e-5));
@@ -771,8 +877,9 @@ mod tests {
         wait(&mut ed);
         let before = ed.cloth_preview().unwrap().positions.clone();
         let session = ed.cloth.as_mut().unwrap();
-        session.settings.preserve_size = true;
-        session.changed();
+        let mut gravity = session.mode_settings(FilterMode::Gravity);
+        gravity.physics.preserve_size = true;
+        session.set_mode_settings(FilterMode::Gravity, gravity);
         assert!(!session.can_apply());
         wait(&mut ed);
         let preview = ed.cloth_preview().unwrap().positions.clone();
@@ -789,6 +896,54 @@ mod tests {
     }
 
     #[test]
+    fn filter_modes_keep_their_settings_and_apply_the_stack_in_one_undo() {
+        let mut ed = sheet();
+        let rest = ed.scene.active().mesh.clone();
+        let revision = ed.history.revision();
+        ed.cloth_open();
+        let session = ed.cloth.as_mut().unwrap();
+        let mut gravity = session.mode_settings(FilterMode::Gravity);
+        gravity.physics.gravity = 0.7;
+        gravity.physics.steps = 16;
+        session.set_mode_settings(FilterMode::Gravity, gravity);
+        wait(&mut ed);
+        let draped = ed.cloth_preview().unwrap().clone();
+
+        let session = ed.cloth.as_mut().unwrap();
+        let first = Arc::clone(&session.stages[0].positions);
+        session.select_mode(FilterMode::Inflate);
+        assert_eq!(session.mode_settings(FilterMode::Inflate).amount, 0.0);
+        assert!(!ed.cloth_poll(), "viewing another mode keeps the current preview");
+        assert_eq!(ed.cloth_preview().unwrap().positions, draped.positions);
+
+        let mut inflate = ModeSettings { amount: 0.55, ..Default::default() };
+        inflate.physics.steps = 19;
+        ed.cloth.as_mut().unwrap().set_mode_settings(FilterMode::Inflate, inflate);
+        wait(&mut ed);
+        let preview = ed.cloth_preview().unwrap().positions.clone();
+        let settings = ClothSettings { force: ClothForce::Inflate(inflate.amount), ..inflate.physics };
+        let expected = Cloth::new(&draped).unwrap().drape(settings, || false).unwrap();
+        assert_eq!(preview, expected);
+        assert_ne!(preview, draped.positions);
+
+        let session = ed.cloth.as_mut().unwrap();
+        assert!(Arc::ptr_eq(&session.stages[0].positions, &first), "reused unchanged gravity stage");
+        session.select_mode(FilterMode::Gravity);
+        assert!(session.mode_settings(session.mode) == gravity);
+        session.select_mode(FilterMode::Inflate);
+        assert!(session.mode_settings(session.mode) == inflate);
+        assert_eq!(ed.scene.active().mesh.positions, rest.positions);
+        assert_eq!(ed.history.revision(), revision);
+
+        ed.cloth_apply();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, rest.positions);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
+    }
+
+    #[test]
     fn pinch_waits_for_a_viewport_hit_before_preview_and_apply() {
         let mut ed = sheet();
         let rest = ed.scene.active().mesh.positions.clone();
@@ -797,8 +952,12 @@ mod tests {
         ed.camera.pitch = 0.4;
         ed.cloth_open();
         let session = ed.cloth.as_mut().unwrap();
-        session.mode = FilterMode::Pinch;
-        session.picking_pinch = true;
+        let mut gravity = session.mode_settings(FilterMode::Gravity);
+        gravity.physics.gravity = 0.0;
+        session.set_mode_settings(FilterMode::Gravity, gravity);
+        let pinch = ModeSettings { amount: 0.35, ..Default::default() };
+        session.set_mode_settings(FilterMode::Pinch, pinch);
+        session.select_mode(FilterMode::Pinch);
 
         assert!(!ed.cloth_poll());
         assert!(ed.cloth_preview().is_none());
