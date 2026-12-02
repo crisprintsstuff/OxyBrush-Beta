@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.8](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.8-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.9-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -44,6 +44,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 ## Retopology strip smoke test
 
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
+
+## 5.0.0-beta.9 smoke test
+
+1. **Cloth stack.** Mask one edge of a sheet and add Gravity. Switch to Inflate, adjust it, then switch back to Gravity. Check that both effects stay visible. Apply and Undo the combined edit.
+2. **Mesh contact.** Drape cloth across a narrow support that crosses an edge or face between vertices. Repeat with a subdivided support and **Use base levels for colliders**.
+3. **OxyCharacter.** In standalone [OxyCharacter 0.0.2-alpha](https://github.com/crisprintsstuff/OxyCharacter/releases/tag/v0.0.2-alpha), choose **File → Send to OxyBrush Beta**. Sculpt the linked body or add pieces, then choose **File → Send back to OxyCharacter** in OxyBrush. Keep the sending document open to review the sculpt as a morph and new pieces as accessories. Use subdivision levels to preserve the body topology for morph transfer. Repeat after saving the OxyBrush project to another path.
 
 ## 5.0.0-beta.8 smoke test
 
