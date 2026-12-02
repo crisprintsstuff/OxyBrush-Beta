@@ -111,6 +111,12 @@ impl Collider {
         }
     }
 
+    /// Use a subdivided mesh's base geometry as a cloth collider.
+    pub fn from_base_level(mesh: &Mesh, levels: &crate::multires::Multires) -> Option<Self> {
+        let data = levels.base_collision_data(mesh)?;
+        Some(Self { positions: data.positions, triangles: data.triangles, hidden: data.hidden, index: OnceLock::new() })
+    }
+
     fn surface(&self) -> ContactSurface<'_> {
         let surface = TriangleSurface { positions: &self.positions, triangles: &self.triangles, hidden: &self.hidden };
         (surface, self.index.get_or_init(|| RaycastIndex::from_surface(surface)))
