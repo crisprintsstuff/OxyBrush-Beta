@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cloth Filter** checks mesh contacts along cloth edges and across faces to reduce clipping against thin features. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
+
 ## [5.0.0-beta.8] - 2026-12-02
 
 ### Added
