@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="5.0.0~beta.8" date="2026-12-02" type="development">
+      <description>
+        <p>Adds reversible Cloth Filter modes, base-level colliders, editable fur locks and coat colors, base-color layers, and appearance settings for Workspaces.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.8</url>
+    </release>
     <release version="5.0.0~beta.7" date="2026-12-01" type="development">
       <description>
         <p>Taller brush pickers, visible mirror and level controls, freehand retopology Strokes, and cloth draping with multiple colliders and size retention.</p>

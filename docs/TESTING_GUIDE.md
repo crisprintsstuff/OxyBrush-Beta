@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 5.0.0-beta.7](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.7).
+Download [OxyBrush Beta 5.0.0-beta.8](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.8).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.7](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.7-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.8-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -44,6 +44,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 ## Retopology strip smoke test
 
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
+
+## 5.0.0-beta.8 smoke test
+
+- **Cloth modes.** Mask one edge of a sheet. Open **Tools > Cloth Filter…** and set Gravity to a negative value. The free edge lifts. Try positive and negative Inflate, Expand, Scale, and Pinch. Click the cloth to set the Pinch point, then Apply and Undo.
+- **Dense and base-level colliders.** Use a subdivided support with more than 100,000 displayed triangles. Toggle **Use base levels for colliders** and check that the preview and triangle count update while the detailed support stays visible.
+- **Fur.** Grow a coat in **Materials > Fur**. Set a custom root and tip color, create a lock, and drag its guide. Save and reopen the project and check that the coat color and guide return.
+- **Texture layers.** On a UV-mapped piece, enable **Paint > Base color texture**, add a paint layer and fill layer, adjust opacity and reorder them. Check that reopening the project preserves the layers and that the PNG matches the visible composite.
+- **Workspaces appearance.** Open **Layout > Appearance…**, check that Graphite is neutral, and adjust a color picker and tint slider. Restart and verify the appearance settings persisted.
 
 ## 5.0.0-beta.7 smoke test
 

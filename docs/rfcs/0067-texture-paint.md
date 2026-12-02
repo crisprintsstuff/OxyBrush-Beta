@@ -1,6 +1,6 @@
 # RFC 0067 · Texture painting in Beta
 
-**Status** · Base color painting and linked UV inspection merged. Paint and fill layers for review. Builds on [per-corner UVs](0020-uvs.md),
+**Status** · Base color painting and linked UV inspection merged. Editable paint and fill layers are implemented in Beta. Builds on [per-corner UVs](0020-uvs.md),
 the [Paint workspace](0062-desktop-workspaces.md), and
 [Presentation texture maps](0066-path-traced-presentation.md).
 
