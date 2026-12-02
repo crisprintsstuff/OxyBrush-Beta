@@ -58,8 +58,11 @@ hold parts of the piece in place.
    index for each selected surface across preview updates. A warning
    appears at 100,000 combined collider triangles because denser selections
    can slow the preview and use more memory. Moving vertices hit the closest
-   surface along their path and can slide tangentially around it. Start
-   the cloth outside the selected pieces. Enable **Use base levels for
+   surface along their path and can slide tangentially around it. The solver
+   also sweeps edge midpoints and triangle centers against mesh colliders to
+   catch features between cloth vertices. It shares those corrections across
+   the movable corners. Very small features can still fall between samples.
+   Start the cloth outside the selected pieces. Enable **Use base levels for
    colliders** before selecting a dense subdivided piece to use its lowest
    subdivision level while viewing the higher level. The triangle count
    and warning reflect the collision geometry.

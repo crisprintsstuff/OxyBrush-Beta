@@ -59,6 +59,10 @@ impl RaycastIndex {
         Self { nodes, leaf_start }
     }
 
+    pub(crate) fn bounds(&self) -> Aabb {
+        self.nodes[1]
+    }
+
     /// Closest visible hit in either direction. The returned `t` is signed.
     /// Pass the same unchanged mesh used to build the index.
     pub fn nearest_on_line(&self, mesh: &Mesh, origin: Vec3, direction: Vec3) -> Option<RayHit> {

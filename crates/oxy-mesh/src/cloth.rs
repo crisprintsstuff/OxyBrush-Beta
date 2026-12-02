@@ -3,7 +3,7 @@
 //! XPBD (2016): https://mmacklin.com/xpbd.pdf.
 
 use crate::{
-    Mesh, Vec3,
+    Aabb, Mesh, Vec3,
     raycast::{RaycastIndex, TriangleSurface},
 };
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -303,12 +303,11 @@ impl Cloth {
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<Vec3>> {
         let ground = ground.filter(|y| y.is_finite());
-        if surfaces.is_empty() && ground.is_none() {
+        let mesh_bounds = surfaces.iter().fold(Aabb::EMPTY, |bounds, (_, index)| bounds.union(&index.bounds()));
+        if mesh_bounds.is_empty() && ground.is_none() {
             return self.drape(settings, cancelled);
         }
-        let clearance = self.scale * 0.001;
-        let contact = |from, to| slide_contact(from, to, surfaces, ground, clearance);
-        self.solve(settings, None, Some(&contact), cancelled)
+        self.solve(settings, None, Some(ClothContacts { surfaces, ground, mesh_bounds }), cancelled)
     }
 
     /// Pull a patch while its rim and any masked vertices stay pinned.
@@ -340,11 +339,13 @@ impl Cloth {
         &self,
         settings: ClothSettings,
         pull: Option<Pull>,
-        contact: Option<&dyn Fn(Vec3, Vec3) -> Option<Contact>>,
+        contact: Option<ClothContacts<'_, '_>>,
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<Vec3>> {
         let mut positions = self.rest.clone();
         let mut previous = self.rest.clone();
+        let mut contact_starts = Vec::new();
+        let mut vertex_contacts = Vec::new();
         let mut stretch_lambdas = vec![0.0; self.stretch.len()];
         let mut bend_lambdas = vec![0.0; self.bend.len()];
         let mut weights = self.inverse_mass.clone();
@@ -480,16 +481,15 @@ impl Cloth {
                     size.project(&mut positions, &weights, &mut gradients, rest_scale);
                 }
             }
-            if let Some(contact) = contact {
-                for ((p, old), &weight) in positions.iter_mut().zip(&mut previous).zip(&weights) {
-                    if weight > 0.0
-                        && let Some(hit) = contact(*old * self.scale + self.center, *p * self.scale + self.center)
-                    {
-                        *p = (hit.position - self.center) / self.scale;
-                        // Positional separation from a collider is not momentum.
-                        *old = *p - hit.motion / self.scale;
-                    }
-                }
+            if let Some(contact) = &contact {
+                self.resolve_contacts(
+                    contact,
+                    &weights,
+                    &mut positions,
+                    &mut previous,
+                    &mut contact_starts,
+                    &mut vertex_contacts,
+                );
             }
         }
         let result: Vec<_> = positions
@@ -499,6 +499,105 @@ impl Cloth {
             .map(|((p, &weight), &original)| if weight == 0.0 { original } else { p * self.scale + self.center })
             .collect();
         result.iter().all(|p| p.is_finite()).then_some(result)
+    }
+
+    fn resolve_contacts(
+        &self,
+        contact: &ClothContacts<'_, '_>,
+        weights: &[f32],
+        positions: &mut [Vec3],
+        previous: &mut [Vec3],
+        starts: &mut Vec<Vec3>,
+        vertex_contacts: &mut Vec<Vec3>,
+    ) {
+        let clearance = self.scale * 0.001;
+        let sweep = |from: Vec3, to: Vec3, motion: Option<Vec3>, ground: Option<f32>| {
+            let from = from * self.scale + self.center;
+            let to = to * self.scale + self.center;
+            if ground.is_none()
+                && (from.min(to).cmpgt(contact.mesh_bounds.max).any()
+                    || from.max(to).cmplt(contact.mesh_bounds.min).any())
+            {
+                return None;
+            }
+            let hit = slide_contact(from, to, contact.surfaces, ground, clearance, motion.map(|v| v * self.scale))?;
+            Some(Contact { position: (hit.position - self.center) / self.scale, motion: hit.motion / self.scale })
+        };
+
+        if !contact.mesh_bounds.is_empty() {
+            starts.clear();
+            starts.extend_from_slice(previous);
+        }
+        for ((p, old), &weight) in positions.iter_mut().zip(previous.iter_mut()).zip(weights) {
+            if weight > 0.0
+                && let Some(hit) = sweep(*old, *p, None, contact.ground)
+            {
+                *p = hit.position;
+                // Positional separation from a collider is not momentum.
+                *old = *p - hit.motion;
+            }
+        }
+        if contact.mesh_bounds.is_empty() {
+            return;
+        }
+
+        // Check the gaps after the ordinary vertex contacts have settled.
+        // Ground needs vertices only. Keep each sample's start fixed while
+        // corrections change the position and velocity of its vertices.
+        vertex_contacts.clear();
+        vertex_contacts.extend_from_slice(positions);
+        let sweep_sample = |from, to, motion| sweep(from, to, Some(motion), None);
+        for edge in &self.stretch {
+            resolve_sample(edge.edge, weights, starts, positions, previous, &sweep_sample);
+        }
+        for &face in &self.triangles {
+            resolve_sample(face, weights, starts, positions, previous, &sweep_sample);
+        }
+
+        // A sample correction can push one of its vertices into another surface.
+        for ((p, old), &from) in positions.iter_mut().zip(previous).zip(vertex_contacts.iter()) {
+            if *p != from
+                && let Some(hit) = sweep(from, *p, Some(*p - *old), contact.ground)
+            {
+                *p = hit.position;
+                *old = *p - hit.motion;
+            }
+        }
+    }
+}
+
+struct ClothContacts<'a, 'data> {
+    surfaces: &'a [ContactSurface<'data>],
+    ground: Option<f32>,
+    mesh_bounds: Aabb,
+}
+
+/// Sweep the center of a cloth edge or triangle. Distribute the correction
+/// with the same inverse masses as the cloth constraints, so pins never move.
+fn resolve_sample<const N: usize>(
+    vertices: [usize; N],
+    weights: &[f32],
+    starts: &[Vec3],
+    positions: &mut [Vec3],
+    previous: &mut [Vec3],
+    sweep: &impl Fn(Vec3, Vec3, Vec3) -> Option<Contact>,
+) {
+    let total = vertices.iter().map(|&v| weights[v]).sum::<f32>();
+    if total == 0.0 {
+        return;
+    }
+    let average = |points: &[Vec3]| vertices.iter().map(|&v| points[v]).sum::<Vec3>() / N as f32;
+    let to = average(positions);
+    let motion = to - average(previous);
+    let Some(hit) = sweep(average(starts), to, motion) else {
+        return;
+    };
+    let offset = hit.position - to;
+    let previous_offset = offset + motion - hit.motion;
+    for v in vertices {
+        let share = N as f32 * weights[v] / total;
+        positions[v] += offset * share;
+        previous[v] += previous_offset * share;
     }
 }
 
@@ -527,6 +626,7 @@ fn slide_contact(
     surfaces: &[ContactSurface<'_>],
     ground: Option<f32>,
     clearance: f32,
+    motion: Option<Vec3>,
 ) -> Option<Contact> {
     let above_ground = |mut point: Vec3| {
         if let Some(y) = ground {
@@ -537,7 +637,7 @@ fn slide_contact(
     let start = above_ground(from);
     let mut corrected = start != from;
     from = start;
-    let mut motion = to - from;
+    let mut motion = motion.unwrap_or(to - from);
     for _ in 0..3 {
         let delta = to - from;
         let length = delta.length();
@@ -704,6 +804,31 @@ mod tests {
     }
 
     #[test]
+    fn cloth_edges_and_faces_catch_on_a_collider_between_vertices() {
+        let mesh = Mesh::from_data(crate::MeshData {
+            positions: vec![Vec3::new(-0.5, 0.04, -0.5), Vec3::new(-0.5, 0.04, 0.5), Vec3::new(0.5, 0.04, -0.5)],
+            triangles: vec![[0, 1, 2]],
+            ..Default::default()
+        });
+        let cloth = Cloth::new(&mesh).unwrap();
+        let settings = ClothSettings { steps: 6, ..Default::default() };
+        let free = cloth.drape(settings, || false).unwrap();
+        assert!(free.iter().all(|p| p.y < -0.01));
+
+        for indices in [&[0, 1][..], &[0, 1, 2]] {
+            let center = indices.iter().map(|&v| mesh.positions[v]).sum::<Vec3>() / indices.len() as f32;
+            let mut square = crate::primitives::plane(1, 0.08);
+            square.replace_positions(square.positions.iter().map(|&p| p + center.with_y(0.02)).collect());
+            let caught = cloth.drape_against(settings, &square, || false).unwrap();
+            let sample = indices.iter().map(|&v| caught[v]).sum::<Vec3>() / indices.len() as f32;
+            assert!(sample.y >= 0.019, "cloth sample {indices:?} passed through: {sample:?}");
+
+            square.set_hidden(vec![true; square.triangle_count()]);
+            assert_eq!(cloth.drape_against(settings, &square, || false).unwrap(), free);
+        }
+    }
+
+    #[test]
     fn collision_uses_the_edited_surface_and_slides_along_the_first_hit() {
         let lower = crate::primitives::plane(2, 2.0);
         let mut edited = crate::primitives::plane(8, 2.0);
@@ -714,11 +839,11 @@ mod tests {
         let surfaces = [((&lower).into(), &indexes[0]), ((&edited).into(), &indexes[1])];
         let from = Vec3::new(-0.65, 1.0, -0.2);
         let to = Vec3::new(-0.45, -0.1, 0.2);
-        let hit = slide_contact(from, to, &surfaces, Some(-0.2), 0.001).unwrap();
+        let hit = slide_contact(from, to, &surfaces, Some(-0.2), 0.001, None).unwrap();
         assert!(hit.position.abs_diff_eq(Vec3::new(to.x, 0.801, to.z), 1e-5));
         assert!(hit.motion.abs_diff_eq(Vec3::new(to.x - from.x, 0.0, to.z - from.z), 1e-5));
 
-        let low_hit = slide_contact(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.5, -0.1, 0.0), &surfaces, None, 0.001)
+        let low_hit = slide_contact(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.5, -0.1, 0.0), &surfaces, None, 0.001, None)
             .unwrap()
             .position;
         assert!((low_hit.y - 0.301).abs() < 1e-5, "{low_hit:?}");
@@ -726,7 +851,7 @@ mod tests {
         edited.set_hidden(vec![true; edited.triangle_count()]);
         let indexes = [RaycastIndex::new(&lower), RaycastIndex::new(&edited)];
         let surfaces = [((&lower).into(), &indexes[0]), ((&edited).into(), &indexes[1])];
-        let hidden_hit = slide_contact(from, to, &surfaces, None, 0.001).unwrap().position;
+        let hidden_hit = slide_contact(from, to, &surfaces, None, 0.001, None).unwrap().position;
         assert!((hidden_hit.y - 0.001).abs() < 1e-5, "{hidden_hit:?}");
     }
 
