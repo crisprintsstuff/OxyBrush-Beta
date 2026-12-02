@@ -18,13 +18,13 @@ hold parts of the piece in place.
 - Set **Gravity**, **Stretch resistance**, **Bend resistance**, and the
   **Steps** to preview. The gravity direction follows scene down. The
   controls adjust the preview from the same starting shape, so changing
-  a setting and changing it back reproduces the earlier drape.
+  a setting and changing it back reproduces the earlier drape until you apply it.
 - A fully masked vertex stays at its original position. Partially masked
   vertices move less. Hidden regions and the vertices on their boundary
   stay in place. The status text can suggest a pinned region when the
   piece would otherwise fall freely.
-- **Apply** writes the preview as one undoable shape edit. **Cancel**
-  drops the preview. Faces, mask, vertex colors, UVs, and face group IDs
+- **Apply** writes the preview as one undoable shape edit and keeps the
+  filter open. **Cancel** drops pending changes. Faces, mask, vertex colors, UVs, and face group IDs
   carry through the edit. The first pass targets a single mesh without
   subdivision levels or Dynamic detail enabled.
 
@@ -89,8 +89,8 @@ leave it with area preservation alone. Constraints use the existing
 mobility weights and run before scene contact, so the solver can still
 fold the cloth and respect masks and colliders.
 
-The checkbox is off by default. Each preview starts from the original
-shape and follows the same Apply and Cancel workflow. Compare an open
+The checkbox is off by default. Each preview starts from the last
+committed shape and follows the same Apply and Cancel workflow. Compare an open
 sheet over a stepped support with the setting off and on, then compare a
 closed shell draping against the ground. Check area or volume drift and
 exact pin positions. Cloth self-contact remains a separate phase.
@@ -134,8 +134,12 @@ order you first enable them, with each effect starting on the result of the
 previous one. Set an amount to zero to omit that effect. The preview reuses
 earlier results when their settings, colliders, and ground agree.
 
-**Apply** commits the combined preview in one undo step. **Cancel** discards
-the preview. Colliders and the ground plane are shared by all effects.
+**Apply** commits the combined preview in one undo step and clears the
+pending effects. The filter stays open and retains the mode settings,
+colliders, ground plane, and pinch point. On the resulting shape, adjust a
+setting to preview another effect or click **Repeat** to apply the selected
+mode again at its saved strength. Each repeat has its own undo step.
+**Cancel** discards the current preview or stops an unfinished repeat.
 
 | Mode | Positive | Negative |
 | --- | --- | --- |
