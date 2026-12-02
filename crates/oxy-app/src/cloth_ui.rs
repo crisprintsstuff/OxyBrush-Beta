@@ -1,5 +1,5 @@
 //! Cloth Filter and local Cloth Brush (RFC 0065). The scene stays untouched
-//! while a cancellable worker builds the ordered preview from the original mesh.
+//! while a cancellable worker builds the ordered preview from the last committed mesh.
 
 use crate::editor::{Drag, Editor};
 use glam::{Vec2, Vec3};
@@ -206,10 +206,11 @@ impl Session {
         self.generation += 1;
         // Let brush previews finish while the pointer moves, then solve the
         // newest target. The final stroke always waits for its exact generation.
-        if self.pull.is_none()
-            && let Some(worker) = &self.worker
-        {
-            worker.stop.store(true, Ordering::Relaxed);
+        if self.pull.is_none() {
+            self.apply_when_ready = false;
+            if let Some(worker) = &self.worker {
+                worker.stop.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -244,18 +245,32 @@ impl Session {
         })
     }
 
+    fn has_pending_effects(&self) -> bool {
+        self.order.iter().any(|&mode| self.mode_settings(mode).strength(mode) != 0.0)
+    }
+
+    fn can_repeat(&self) -> bool {
+        !self.has_pending_effects()
+            && self.mode_settings(self.mode).strength(self.mode) != 0.0
+            && (self.mode != FilterMode::Pinch || (!self.picking_pinch && self.pinch_point.is_some()))
+    }
+
     fn kick(&mut self) {
         if self.worker.is_some() || self.shown == self.generation {
+            return;
+        }
+        let stages: Vec<_> = self.active_stages().collect();
+        if self.pull.is_none() && stages.is_empty() {
+            self.shown = self.generation;
+            self.preview = None;
+            self.stages.clear();
+            self.error = None;
             return;
         }
         let original = Arc::clone(&self.original);
         let cloth = self.cloth.clone();
         let colliders: Vec<_> = self.colliders.iter().map(|(_, mesh)| Arc::clone(mesh)).collect();
         let ground = self.ground.then_some(self.ground_height);
-        let stages: Vec<_> = self.active_stages().collect();
-        if self.picking_pinch && stages.is_empty() && self.preview.is_none() {
-            return;
-        }
         let mut cached = self.stages.clone();
         let prefix = cached.iter().zip(&stages).take_while(|(cached, stage)| cached.stage == **stage).count();
         cached.truncate(prefix);
@@ -317,7 +332,9 @@ impl Session {
     fn can_apply(&self) -> bool {
         self.shown == self.generation
             && self.preview.is_some()
-            && (self.mode_settings(FilterMode::Pinch).amount == 0.0 || self.pinch_point.is_some())
+            && (!self.order.contains(&FilterMode::Pinch)
+                || self.mode_settings(FilterMode::Pinch).amount == 0.0
+                || (!self.picking_pinch && self.pinch_point.is_some()))
     }
 }
 
@@ -455,8 +472,13 @@ impl Editor {
     }
 
     pub(crate) fn cloth_cancel(&mut self) {
-        if self.cloth.take().is_some() {
-            self.status = "Cloth preview cancelled.".into();
+        if let Some(session) = self.cloth.take() {
+            self.status = if session.pull.is_some() || session.has_pending_effects() {
+                "Cloth preview cancelled."
+            } else {
+                "Cloth Filter closed."
+            }
+            .into();
         }
         if matches!(self.drag, Drag::ClothPull) {
             self.drag = Drag::None;
@@ -514,7 +536,11 @@ impl Editor {
                 self.cloth_apply();
             } else {
                 let error = session.error.unwrap_or("Cloth preview did not finish.");
-                self.cloth_cancel();
+                if session.pull.is_some() {
+                    self.cloth_cancel();
+                } else {
+                    session.apply_when_ready = false;
+                }
                 self.status = error.into();
             }
             return false;
@@ -555,12 +581,24 @@ impl Editor {
         }
     }
 
+    fn cloth_repeat(&mut self) {
+        if self.cloth.as_ref().is_none_or(|s| !s.can_repeat() || !s.matches(self) || s.worker.is_some()) {
+            return;
+        }
+        let session = self.cloth.as_mut().unwrap();
+        session.order.clear();
+        session.order.push(session.mode);
+        session.changed();
+        session.apply_when_ready = true;
+    }
+
     fn cloth_apply(&mut self) {
         if self.cloth.as_ref().is_none_or(|s| !s.can_apply() || !s.matches(self)) {
             return;
         }
         let mut session = self.cloth.take().unwrap();
-        let positions = session.preview.take().unwrap().positions;
+        let preview = session.preview.take().unwrap();
+        let positions = &preview.positions;
         let label = if session.pull.is_some() { "Cloth Brush" } else { "Cloth Filter" };
         let doc = &mut self.documents[self.active_document];
         let piece = doc.scene.active_mut();
@@ -568,29 +606,41 @@ impl Editor {
             .mesh
             .positions
             .iter()
-            .zip(&positions)
+            .zip(positions)
             .enumerate()
             .filter_map(|(v, (a, b))| (a != b).then_some(v as u32))
             .collect();
-        if moved.is_empty() {
-            return;
-        }
-        doc.history.begin(label, piece.id, &piece.mesh);
-        let touched: BTreeSet<_> = moved.iter().map(|&v| piece.mesh.vertex_chunk(v)).collect();
-        for chunk in touched {
-            doc.history.touch(&piece.mesh, chunk);
-        }
-        if session.pull.is_some() {
-            for &v in &moved {
-                piece.mesh.positions[v as usize] = positions[v as usize];
+        if !moved.is_empty() {
+            doc.history.begin(label, piece.id, &piece.mesh);
+            let touched: BTreeSet<_> = moved.iter().map(|&v| piece.mesh.vertex_chunk(v)).collect();
+            for chunk in touched {
+                doc.history.touch(&piece.mesh, chunk);
             }
-            piece.mesh.update_after_move(&moved);
-            piece.mesh.tighten_bounds();
+            if session.pull.is_some() {
+                for &v in &moved {
+                    piece.mesh.positions[v as usize] = positions[v as usize];
+                }
+                piece.mesh.update_after_move(&moved);
+                piece.mesh.tighten_bounds();
+            } else {
+                piece.mesh.replace_positions(positions.clone());
+                session.original = Arc::new(preview);
+                session.cloth = None;
+            }
+            doc.history.commit();
+            self.status = format!("{label} applied.");
         } else {
-            piece.mesh.replace_positions(positions);
+            self.status = format!("{label} made no change.");
         }
-        doc.history.commit();
-        self.status = format!("{label} applied.");
+        if session.pull.is_none() {
+            // Build the next pass's rest constraints from the committed shape.
+            session.source = Source::new(piece);
+            session.revision = doc.history.revision();
+            session.order.clear();
+            session.stages.clear();
+            session.apply_when_ready = false;
+            self.cloth = Some(session);
+        }
     }
 }
 
@@ -637,6 +687,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut ground_height = session.ground_height;
     let mut open = true;
     let mut apply = false;
+    let repeat = session.can_repeat();
     let mut cancel = false;
     egui::Window::new("Cloth Filter (Beta)")
         .open(&mut open)
@@ -755,9 +806,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label(error);
             }
             ui.horizontal(|ui| {
-                apply = ui.add_enabled(!busy && session.can_apply(), egui::Button::new("Apply"))
-                    .on_hover_text("Apply all previewed effects as one undo step.").clicked();
-                cancel = ui.button("Cancel").clicked();
+                let (label, hint) = if repeat {
+                    (format!("Repeat {}", session.mode.label()), "Apply this effect again to the committed shape.")
+                } else {
+                    ("Apply".into(), "Commit the preview as one undo step and keep the filter open.")
+                };
+                apply = ui.add_enabled(!busy && (repeat || session.can_apply()), egui::Button::new(label))
+                    .on_hover_text(hint).clicked();
+                cancel = ui.button(if session.has_pending_effects() { "Cancel" } else { "Close" }).clicked();
                 if busy {
                     ui.spinner();
                 }
@@ -775,7 +831,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     }
     if pick_point {
         session.picking_pinch = true;
+        session.apply_when_ready = false;
         ctx.request_repaint();
+        apply = false;
     }
     if session.mode_settings(mode) != settings {
         session.set_mode_settings(mode, settings);
@@ -796,7 +854,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         apply = false;
     }
     if apply {
-        ed.cloth_apply();
+        if repeat {
+            ed.cloth_repeat();
+        } else {
+            ed.cloth_apply();
+        }
+        ctx.request_repaint();
     }
 }
 
@@ -893,6 +956,62 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.positions, rest);
         ed.redo();
         assert_eq!(ed.scene.active().mesh.positions, preview);
+    }
+
+    #[test]
+    fn cloth_filter_repeats_the_selected_effect_on_each_committed_shape() {
+        let mut ed = sheet();
+        let rest = ed.scene.active().mesh.positions.clone();
+        let mut plane = oxy_mesh::primitives::plane(1, 2.0);
+        plane.replace_positions(plane.positions.iter().map(|&p| p - Vec3::Y * 0.8).collect());
+        let support = Piece::new("Support", plane);
+        let id = support.id;
+        ed.scene.pieces.push(support);
+        ed.cloth_open();
+        ed.cloth_set_colliders(&BTreeSet::from([id]), false);
+        let session = ed.cloth.as_mut().unwrap();
+        session.ground = true;
+        session.ground_height = -1.0;
+        let mut gravity = session.mode_settings(FilterMode::Gravity);
+        gravity.physics.steps = 12;
+        session.set_mode_settings(FilterMode::Gravity, gravity);
+        wait(&mut ed);
+
+        ed.cloth_apply();
+        let first = ed.scene.active().mesh.positions.clone();
+        assert_ne!(first, rest);
+        let session = ed.cloth.as_ref().expect("Apply keeps Cloth Filter open");
+        assert!(session.can_repeat());
+        assert!(session.mode_settings(session.mode) == gravity);
+        assert!(session.ground && session.ground_height == -1.0);
+        let collider = Arc::clone(&session.colliders[0].1);
+        assert!(ed.cloth_preview().is_none(), "no unasked-for second pass after Apply");
+        assert!(!ed.cloth_poll());
+
+        let expected = Cloth::new(&ed.scene.active().mesh)
+            .unwrap()
+            .drape_with_colliders(gravity.physics, &[&collider], Some(-1.0), || false)
+            .unwrap();
+        ed.cloth_repeat();
+        assert_eq!(ed.scene.active().mesh.positions, first, "Repeat runs on the worker");
+        wait(&mut ed);
+        let second = ed.scene.active().mesh.positions.clone();
+        assert!(Arc::ptr_eq(&ed.cloth.as_ref().unwrap().colliders[0].1, &collider));
+        assert_eq!(second, expected);
+        assert_ne!(second, first);
+
+        ed.cloth_repeat();
+        ed.cloth_poll();
+        ed.cloth_cancel();
+        assert_eq!(ed.scene.active().mesh.positions, second);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, first);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, first);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, second);
     }
 
     #[test]

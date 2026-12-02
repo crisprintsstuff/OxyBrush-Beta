@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Cloth Filter.** Apply keeps the window open. Repeat runs the selected effect on the committed shape with its previous settings and creates a separate undo step.
+
 ## [5.0.0-beta.9] - 2026-12-02
 
 ### Fixed
