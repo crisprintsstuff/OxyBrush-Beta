@@ -8,6 +8,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Cloth Filter.** Apply keeps the window open. Repeat runs the selected effect on the committed shape with its previous settings and creates a separate undo step.
 
+### Fixed
+
+- **Cloth Filter.** Catch grazing contacts at shared edges of collider triangles, including when the ground plane is active. [RFC 0065](docs/rfcs/0065-cloth-sculpting.md)
+
 ## [5.0.0-beta.9] - 2026-12-02
 
 ### Fixed
