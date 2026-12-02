@@ -115,9 +115,9 @@ jobs:
 
   macos:
     needs: version
-    # Apple Silicon runner; the Intel binary is cross-compiled and both are
-    # combined into one universal app.
-    runs-on: macos-latest
+    # Build the native Intel and cross-compiled Apple Silicon binaries into
+    # one universal app on the Intel runner pool.
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -132,9 +132,8 @@ jobs:
         run: packaging/macos/make_app.sh "${{ needs.version.outputs.version }}"
       - name: Smoke test
         run: |
-          lipo -archs dist/OxyBrush.app/Contents/MacOS/oxybrush | grep -q "x86_64 arm64"
-          dist/OxyBrush.app/Contents/MacOS/oxybrush --version
-          if /usr/bin/pgrep -q oahd; then arch -x86_64 dist/OxyBrush.app/Contents/MacOS/oxybrush --version; else echo "Rosetta not available on this runner; skipping Intel run"; fi
+          lipo dist/OxyBrush.app/Contents/MacOS/oxybrush -verify_arch x86_64 arm64
+          arch -x86_64 dist/OxyBrush.app/Contents/MacOS/oxybrush --version
       - name: Headless render (informational)
         # macOS has no `timeout`; the app exits by itself after the screenshot.
         continue-on-error: true
