@@ -856,6 +856,21 @@ mod tests {
     }
 
     #[test]
+    fn grazing_sphere_sweep_catches_a_shared_edge_with_ground_enabled() {
+        let sphere = crate::primitives::icosphere(5, 1.0);
+        let index = RaycastIndex::new(&sphere);
+        let surfaces = [((&sphere).into(), &index)];
+        // The first missed contact from a dense sheet draping over this
+        // sphere. In single precision both adjacent faces reject the hit.
+        let from = Vec3::new(-0.5551624, 0.18511909, 0.81171274);
+        let to = Vec3::new(-0.5564759, 0.15315336, 0.8159273);
+        for ground in [-1.16, -1.30] {
+            let hit = slide_contact(from, to, &surfaces, Some(ground), 0.002, None).expect("sphere contact");
+            assert!(hit.position.length() >= 1.0, "{:?}", hit.position);
+        }
+    }
+
+    #[test]
     fn separate_pieces_and_the_ground_support_the_same_drape() {
         let positions = [-1.0, 0.0, 1.0]
             .into_iter()

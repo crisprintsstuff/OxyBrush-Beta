@@ -71,6 +71,9 @@ hold parts of the piece in place.
 4. Self-contact, sliding existing folds, and directional wrinkle gestures
    remain follow-up work.
 
+Mesh sweeps compute the triangle edge tests in double precision so grazing
+motion does not slip between adjacent faces.
+
 Collision clearance moves vertices out of contact without increasing their
 motion. During each solve iteration, bend, area, and volume corrections are
 bounded by the local rest scale to reduce spikes in stiff cloth.
