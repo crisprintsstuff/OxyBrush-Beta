@@ -108,18 +108,33 @@ impl Drop for Pending {
 struct Preview {
     stack: BaseColorLayers,
     composite: RenderTexture,
+    material: Option<RenderTexture>,
     revision: u64,
 }
 
 impl Draft {
     pub(crate) fn preview(&self) -> Option<BaseColorPreview<'_>> {
         let State::Ready(preview) = &self.state else { return None };
+        if !preview.stack.has_color() {
+            return None;
+        }
         let map = &preview.composite;
         Some(BaseColorPreview::Stroke {
             size: map.size,
             rgb: &map.rgb,
             revision: preview.revision,
             baked_vertex_color: preview.stack.has_vertex_color_bake(),
+        })
+    }
+
+    pub(crate) fn material_preview(&self) -> Option<BaseColorPreview<'_>> {
+        let State::Ready(preview) = &self.state else { return None };
+        let map = preview.material.as_ref()?;
+        Some(BaseColorPreview::Stroke {
+            size: map.size,
+            rgb: &map.rgb,
+            revision: preview.revision,
+            baked_vertex_color: false,
         })
     }
 }
@@ -246,7 +261,8 @@ fn prepare(
         return Err("Texture bake canceled");
     }
     let composite = stack.composite();
-    Ok(Preview { stack, composite, revision: preview_revision() })
+    let material = stack.composite_material();
+    Ok(Preview { stack, composite, material, revision: preview_revision() })
 }
 
 pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
@@ -289,7 +305,7 @@ pub(crate) fn apply(ed: &mut Editor) -> bool {
         Kind::Mask => ("Generate texture layer mask", "Applied layer mask", Some(MaskMode::Hide)),
         Kind::VertexColor => ("Bake vertex color", "Baked vertex color to a Paint layer", None),
     };
-    commit_layers(ed, preview.stack, preview.composite, label);
+    commit_layers(ed, preview.stack, Some(preview.composite), preview.material, label);
     ed.set_texture_mask_mode(mode);
     ed.texture_retouch.tool = crate::texture_retouch::Tool::Paint;
     ed.status = status.into();

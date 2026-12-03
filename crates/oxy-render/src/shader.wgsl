@@ -75,6 +75,7 @@ struct Piece {
 @group(2) @binding(4) var base_color_map: texture_2d<f32>;
 @group(2) @binding(5) var base_color_sampler: sampler;
 @group(2) @binding(6) var<uniform> uv_display: vec4<u32>;
+@group(2) @binding(7) var material_map: texture_2d<f32>;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -358,7 +359,8 @@ struct LightSum {
     n_dot_v: f32,
 };
 
-fn light_sum(n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn_in: vec3<f32>, front: bool, pix: vec2<f32>) -> LightSum {
+fn light_sum(n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn_in: vec3<f32>, front: bool, pix: vec2<f32>,
+    roughness: f32, f0: vec3<f32>) -> LightSum {
     let L = u.lighting;
     var view_dir = normalize(-vp);
     if (L.up.w > 0.5) {
@@ -368,9 +370,8 @@ fn light_sum(n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn_in: vec3<f32>, front
     if (!front) {
         wn = -wn;
     }
-    let rough = clamp(L.surface.w, 0.04, 1.0);
+    let rough = clamp(roughness, 0.04, 1.0);
     let alpha = rough * rough;
-    let f0 = vec3<f32>(mix(0.02, 0.08, L.sky.w));
     let n_dot_v = max(dot(n, view_dir), 1e-4);
     let hemi = dot(n, L.up.xyz) * 0.5 + 0.5;
     var out: LightSum;
@@ -476,7 +477,7 @@ fn lit_matcap(matcap: vec3<f32>, s: LightSum) -> vec3<f32> {
 // fit of the ACES curve (2015).
 fn lit_color(n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn_in: vec3<f32>, front: bool, pix: vec2<f32>) -> vec3<f32> {
     let L = u.lighting;
-    let s = light_sum(n, vp, wp, wn_in, front, pix);
+    let s = light_sum(n, vp, wp, wn_in, front, pix, L.surface.w, vec3<f32>(mix(0.02, 0.08, L.sky.w)));
     var color = (s.ambient + s.diffuse) * L.surface.rgb + s.spec;
     // Rim: edges turning away from the viewer catch a little sky light.
     let rim = pow(1.0 - s.n_dot_v, 3.0) * L.params.w;
@@ -496,7 +497,7 @@ fn fs_main(
 ) -> FsOut {
     var gc = i.group_color;
     //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
-    return shade_mesh(i, front, gc, vec4<f32>(0.0), false);
+    return shade_mesh(i, front, gc, vec4<f32>(0.0), false, vec2<f32>(-1.0));
 }
 
 @fragment
@@ -520,14 +521,18 @@ fn fs_uv(
         let gray = mix(select(0.13, 0.86, parity == 0), 0.495, fade);
         base = vec4<f32>(vec3<f32>(gray), 1.0);
     }
-    var shaded = shade_mesh(i, front, gc, base, uv_display.w != 0u);
+    var material = vec2<f32>(-1.0);
+    if ((uv_display.w & 2u) != 0u && uv_display.y == 0u) {
+        material = textureSample(material_map, base_color_sampler, vec2<f32>(i.surface_uv.x, 1.0 - i.surface_uv.y)).gb;
+    }
+    var shaded = shade_mesh(i, front, gc, base, (uv_display.w & 1u) != 0u, material);
     if (i.uv_island != 0u && i.uv_island == uv_display.z) {
         shaded.color = vec4<f32>(mix(shaded.color.rgb, vec3<f32>(0.08, 0.53, 0.95), 0.45), shaded.color.a);
     }
     return shaded;
 }
 
-fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_color: bool) -> FsOut {
+fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_color: bool, material: vec2<f32>) -> FsOut {
     var n = normalize(i.view_normal);
     if (!front) {
         n = -n;
@@ -541,9 +546,10 @@ fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_colo
     let uv = vec2<f32>(n.x * 0.49 + 0.5, 0.5 - n.y * 0.49);
     // Sampled in uniform control flow either way, then replaced when lit.
     var color = textureSample(matcap_tex, matcap_sampler, uv, i32(piece.material.x + 0.5)).rgb;
-    if (u.lighting.params.x > 1.5) {
-        color = lit_matcap(color, light_sum(n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy));
-    } else if (u.lighting.params.x > 0.5) {
+    if (material.x < 0.0 && u.lighting.params.x > 1.5) {
+        let f0 = vec3<f32>(mix(0.02, 0.08, u.lighting.sky.w));
+        color = lit_matcap(color, light_sum(n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy, u.lighting.surface.w, f0));
+    } else if (material.x < 0.0 && u.lighting.params.x > 0.5) {
         color = lit_color(n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy);
     }
     // Vertex color: tint by the paint while keeping the material's shading.
@@ -559,13 +565,24 @@ fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_colo
     let color_map = piece.material.w > 0.5;
     let paint_w = smoothstep(0.0, 0.9, distance(i.paint, vec3<f32>(1.0))) * u.floor_center.z;
     let has_fur_colors = piece.fur_root.w > 0.5;
-    if (paint_w > 0.0 && !has_fur_colors && !baked_vertex_color) {
+    if (material.x < 0.0 && paint_w > 0.0 && !has_fur_colors && !baked_vertex_color) {
         let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
         color = mix(color, i.paint * lum * (1.0 + 0.6 * paint_w), paint_w);
     }
-    if (base.a > 0.0 || has_fur_colors) {
+    if (material.x < 0.0 && (base.a > 0.0 || has_fur_colors)) {
         let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
         color = select(base.rgb, i.paint, has_fur_colors) * lum;
+    }
+    if (material.x >= 0.0) {
+        let L = u.lighting;
+        let tint = select(mix(vec3<f32>(1.0), i.paint, u.floor_center.z), vec3<f32>(1.0), baked_vertex_color);
+        let albedo = select(L.surface.rgb, base.rgb, base.a > 0.0) * tint;
+        let metal = material.y;
+        let f0 = mix(vec3<f32>(0.04), albedo, metal);
+        let lights = light_sum(n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy, material.x, f0);
+        let reflected_sky = L.sky.rgb * f0 * metal;
+        color = tone_map(((lights.ambient + lights.diffuse) * albedo * (1.0 - metal)
+            + lights.spec + reflected_sky) * L.params.z);
     }
     if (piece.flags.x > 0.5 && !has_fur_colors) {
         let g = unpack(gc);

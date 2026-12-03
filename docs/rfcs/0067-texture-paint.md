@@ -1,12 +1,12 @@
 # RFC 0067 · Texture painting in Beta
 
-**Status** · Base color painting and linked UV inspection merged. Editable paint and fill layers are implemented in Beta. Builds on [per-corner UVs](0020-uvs.md),
+**Status** · Base color painting and linked UV inspection merged. Editable paint and fill layers support base color, roughness, and metallic in Beta. Builds on [per-corner UVs](0020-uvs.md),
 the [Paint workspace](0062-desktop-workspaces.md), and
 [Presentation texture maps](0066-path-traced-presentation.md).
 
 ## First slice
 
-In **Paint**, choose **Base color texture**. Paint on the active piece in the
+In **Paint**, choose **Texture paint**. Paint on the active piece in the
 3D viewport using its existing UVs. Create a 1024 × 1024 map or edit the
 piece’s loaded base color map. Newly created maps start white. RGB PNG export
 writes the current map directly. The same map is saved in the project and
@@ -38,7 +38,7 @@ can distinguish overlapping charts that occupy the same coordinates. The
 
 ## Base color layers
 
-In **Paint > Base color texture**, open **Texture layers** to add a transparent
+In **Paint > Texture paint**, open **Texture layers** to add a transparent
 **Paint** layer or a **Fill** with the current brush color. The first stroke creates a Paint layer
 if the piece has none. Choose a visible Paint layer to receive strokes.
 Select any layer to change opacity, move it up or down, or remove it. Use the
@@ -85,7 +85,7 @@ nondegenerate triangles.
 
 ## Paintable layer masks
 
-In **Paint > Base color texture > Texture layers**, select a Paint or Fill
+In **Paint > Texture paint > Texture layers**, select a Paint or Fill
 layer and click **Add mask**. Brush on the model with **Hide** or **Reveal**.
 Size and Strength control the brush, and partial strokes blend gradually.
 Use **Layer color** to resume color editing. **Remove mask** restores the
@@ -100,7 +100,7 @@ can be undone.
 
 ## Projected stencils
 
-In **Paint > Base color texture > Stencil**, load a PNG or JPEG. Position
+In **Paint > Texture paint > Stencil**, load a PNG or JPEG. Position
 the image in the current view with **Horizontal**, **Vertical**, **Scale**,
 **Rotation**, and the flip controls. **Overlay opacity** adjusts the guide.
 
@@ -123,7 +123,7 @@ and their face visibility for occlusion.
 
 ## Texture retouching
 
-In **Paint > Base color texture > Texture layers**, select **Eyedropper**
+In **Paint > Texture paint > Texture layers**, select **Eyedropper**
 and click the model to sample its composited base color and return to
 Paint. **Clone** starts with a source click, then copies from the
 composited texture into the selected visible Paint layer. Use **Pick new
@@ -144,7 +144,7 @@ the existing texture layers.
 
 ## Layer masks from sculpt detail
 
-Under **Paint > Base color texture > Texture layers**, choose **Mask from…**
+Under **Paint > Texture paint > Texture layers**, choose **Mask from…**
 on a visible Paint or Fill layer. **Sculpt mask** reveals areas protected
 by the current sculpt mask, including its soft edges. **Face group…**
 lets you click a visible face to reveal its entire visible group. Choose
@@ -165,7 +165,7 @@ adjust the layer opacity after applying.
 
 ## Bake vertex color to a Paint layer
 
-After unwrapping a vertex-painted piece, open **Paint > Base color texture >
+After unwrapping a vertex-painted piece, open **Paint > Texture paint >
 Texture layers** and click **Bake vertex color…**. A worker transfers the
 visible surface colors to the current UV tile, previews a new **Vertex bake**
 Paint layer, and pads its chart edges by one texel. The bake uses the current
@@ -179,9 +179,29 @@ composited base color PNG. The original colors are still editable in
 preview and path-traced Presentation use the stack for color without
 adding the source vertex tint. Removing the last baked layer restores the tint.
 
-## Follow-up
+## Roughness and metallic
 
-Add paintable material channels, starting with roughness.
+In **Paint > Texture paint**, select **Roughness** or **Metallic** beside
+**Texture layers**. Set a brush **Value** from 0 to 1. Paint on a visible
+Paint layer, or use **Add fill** to cover the UV tile with that value.
+On a selected Fill layer, **Use brush value** sets the current channel.
+One layer can contain all three channels with independent paint coverage
+and shared visibility, opacity, order, and mask. Stack a low-roughness,
+high-metallic Fill over matte paint and use **Mask from > Peaks** to reveal
+it on raised details.
+
+The Paint viewport lights the active material with the viewport light rig
+or the default studio rig. Path-traced Presentation uses the flattened
+roughness and metallic values. In **Texture layers**, **Export metallic-roughness PNG…** writes a
+linear RGB map with roughness in green and metallic in blue.
+
+The first material channel captures the piece’s roughness and metallic
+sliders and any imported factor map as the layer stack’s base. Removing
+the last material channel restores the original map. A versioned optional
+project section stores the editable channels and shared masks. Previous
+Beta builds can open the project and read flattened maps, with the older
+factor-map interpretation for roughness and metallic. Stencil and retouch
+tools operate on base color.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

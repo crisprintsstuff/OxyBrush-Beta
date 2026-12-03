@@ -760,10 +760,14 @@ fn decode_render_texture(data: &[u8]) -> Option<(u8, oxy_mesh::render_material::
 /// PLAY v2 adds a mask presence byte after each layer's source, followed
 /// by top-left coverage bytes when present.
 /// PLAY v3 also recognizes kind 2, a Paint source baked from vertex color.
-/// PTEX retains the flattened map for readers without editable layer support.
+/// PLAY v4 adds the material base (two linear values, optional factor map)
+/// before the layers, then a color flag and optional linear channels after each mask.
+/// PTEX retains the flattened maps for readers without editable layer support.
 fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) -> Vec<u8> {
-    use oxy_mesh::render_material::BaseColorLayerSource;
-    let version = if stack.has_vertex_color_bake() {
+    use oxy_mesh::render_material::{BaseColorLayerSource, MaterialLayerSource};
+    let version = if stack.material_base.is_some() || stack.layers.iter().any(|layer| !layer.color_enabled) {
+        4
+    } else if stack.has_vertex_color_bake() {
         3
     } else if stack.layers.iter().any(|layer| layer.mask.is_some()) {
         2
@@ -779,6 +783,19 @@ fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) 
     raw.extend([u8::from(stack.base.is_some()), stack.selected as u8, stack.layers.len() as u8]);
     if let Some(base) = &stack.base {
         raw.extend_from_slice(&base.rgb);
+    }
+    if version >= 4 {
+        raw.push(u8::from(stack.material_base.is_some()));
+        if let Some(base) = &stack.material_base {
+            raw.extend(base.values);
+            raw.push(u8::from(base.map.is_some()));
+            if let Some(map) = &base.map {
+                for side in map.size {
+                    raw.extend(side.to_le_bytes());
+                }
+                raw.extend_from_slice(&map.rgb);
+            }
+        }
     }
     for layer in &stack.layers {
         let visible = u8::from(layer.visible);
@@ -798,17 +815,29 @@ fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) 
                 raw.extend_from_slice(mask);
             }
         }
+        if version >= 4 {
+            raw.push(u8::from(layer.color_enabled));
+            for source in &layer.material {
+                raw.push(u8::from(source.is_some()));
+                match source {
+                    None => {}
+                    Some(MaterialLayerSource::Paint(pixels)) => raw.extend_from_slice(pixels),
+                    Some(MaterialLayerSource::Fill(value)) => raw.push(*value),
+                }
+            }
+        }
     }
     raw
 }
 
 fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::BaseColorLayers> {
     use oxy_mesh::render_material::{
-        BaseColorLayer, BaseColorLayerSource, BaseColorLayers, MAX_BASE_COLOR_LAYERS, RenderTexture,
+        BaseColorLayer, BaseColorLayerSource, BaseColorLayers, MAX_BASE_COLOR_LAYERS, MaterialLayerBase,
+        MaterialLayerSource, RenderTexture,
     };
     let mut r = Reader { data, pos: 0 };
     let version = r.u8().ok()?;
-    if !(1..=3).contains(&version) {
+    if !(1..=4).contains(&version) {
         return None;
     }
     let size = [r.u32().ok()?, r.u32().ok()?];
@@ -821,6 +850,24 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
     }
     let base = if has_base == 1 { Some(RenderTexture { size, rgb: r.take(len).ok()?.into() }) } else { None };
     let mut stack = BaseColorLayers::new(size, base);
+    if version >= 4 {
+        stack.material_base = match r.u8().ok()? {
+            0 => None,
+            1 => {
+                let values = r.take(2).ok()?.try_into().ok()?;
+                let map = match r.u8().ok()? {
+                    0 => None,
+                    1 => {
+                        let size = [r.u32().ok()?, r.u32().ok()?];
+                        Some(RenderTexture { size, rgb: r.take(RenderTexture::byte_count(size)?).ok()?.into() })
+                    }
+                    _ => return None,
+                };
+                Some(MaterialLayerBase { values, map })
+            }
+            _ => return None,
+        };
+    }
     for _ in 0..count {
         let kind = r.u8().ok()?;
         let visible = r.u8().ok()?;
@@ -828,7 +875,7 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
         if visible > 1 || opacity > 100 {
             return None;
         }
-        let from_vertex_color = kind == 2 && version == 3;
+        let from_vertex_color = kind == 2 && version >= 3;
         let source = match kind {
             0 | 2 if kind == 0 || from_vertex_color => BaseColorLayerSource::Paint(r.take(len / 3 * 4).ok()?.into()),
             1 => BaseColorLayerSource::Fill(r.take(3).ok()?.try_into().ok()?),
@@ -843,7 +890,34 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
         } else {
             None
         };
-        stack.layers.push(BaseColorLayer { visible: visible == 1, opacity, source, from_vertex_color, mask });
+        let mut material = [None, None];
+        let mut color_enabled = true;
+        if version >= 4 {
+            color_enabled = match r.u8().ok()? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            for channel in &mut material {
+                *channel = match r.u8().ok()? {
+                    0 => None,
+                    1 => Some(match source {
+                        BaseColorLayerSource::Paint(_) => MaterialLayerSource::Paint(r.take(len / 3 * 2).ok()?.into()),
+                        BaseColorLayerSource::Fill(_) => MaterialLayerSource::Fill(r.u8().ok()?),
+                    }),
+                    _ => return None,
+                };
+            }
+        }
+        stack.layers.push(BaseColorLayer {
+            visible: visible == 1,
+            opacity,
+            source,
+            from_vertex_color,
+            mask,
+            color_enabled,
+            material,
+        });
     }
     stack.selected = selected;
     (r.remaining() == 0 && stack.valid()).then_some(stack)
@@ -1437,7 +1511,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         if paint_layers {
             use oxy_mesh::render_material::{MAX_BASE_COLOR_LAYER_BYTES, MAX_BASE_COLOR_LAYERS};
-            if raw_len > (12 + MAX_BASE_COLOR_LAYERS * 4 + MAX_BASE_COLOR_LAYER_BYTES) as u64
+            if raw_len > (24 + MAX_BASE_COLOR_LAYERS * 7 + MAX_BASE_COLOR_LAYER_BYTES) as u64
                 || !scene.pieces.last().is_some_and(|piece| piece.render_textures.base_color_layers.is_none())
             {
                 log::warn!("ignoring oversized, repeated or orphaned base color layers");
@@ -1770,7 +1844,10 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             }
             b"PLAY" => {
                 if let (Some(piece), Some(stack)) = (scene.pieces.last_mut(), decode_base_color_layers(&raw)) {
-                    piece.render_textures.base_color = Some(stack.composite());
+                    piece.render_textures.base_color = stack.has_color().then(|| stack.composite());
+                    if stack.material_base.is_some() {
+                        piece.render_textures.metallic_roughness = stack.composite_material();
+                    }
                     piece.render_textures.base_color_layers = Some(Box::new(stack));
                 } else {
                     log::warn!("ignoring unsupported or damaged base color layers");

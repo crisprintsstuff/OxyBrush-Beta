@@ -1013,6 +1013,9 @@ impl App {
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
             .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten())
             .or_else(|| mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.preview())).flatten());
+        let material_stroke = crate::texture_paint::live_material_preview(&ed.drag, ed.id, active).or_else(|| {
+            mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.material_preview())).flatten()
+        });
         for p in &mut ed.documents[ed.active_document].scene.pieces {
             if !shown(p) && !sources.contains(&p.id) {
                 continue;
@@ -1034,7 +1037,20 @@ impl App {
                         })
                     })
                 });
-                g.viewport.sync_base_color(&g.device, &g.queue, p.id, &p.mesh, preview, uv_inspection);
+                let material = paint_piece.filter(|&id| id == p.id).and_then(|_| {
+                    material_stroke.or_else(|| {
+                        let layers = p.render_textures.base_color_layers.as_ref()?;
+                        if !layers.has_material_channels() {
+                            return None;
+                        }
+                        p.render_textures
+                            .metallic_roughness
+                            .as_ref()
+                            .map(|texture| oxy_render::BaseColorPreview::Stored { texture, baked_vertex_color: false })
+                    })
+                });
+                let previews = oxy_render::TexturePreviews { base_color: preview, material };
+                g.viewport.sync_base_color(&g.device, &g.queue, p.id, &p.mesh, previews, uv_inspection);
             }
             if let Some([a, _]) = compare {
                 compare_items[if p.id == a { 0 } else { 2 }] = Some(oxy_render::DrawItem {
@@ -1853,25 +1869,31 @@ impl App {
                     imported: path.map(|path| crate::references::load(&path)),
                 });
             }
-            UiAction::ExportBaseColor => {
+            UiAction::ExportPaintTexture { material } => {
                 if self.dialog_active {
                     return;
                 }
                 if matches!(ed.drag, crate::editor::Drag::TexturePaint(_)) {
                     ed.pointer_up();
                 }
-                let Some(texture) = ed.scene.try_active().and_then(|p| p.render_textures.base_color.clone()) else {
+                let Some(texture) = ed.scene.try_active().and_then(|p| {
+                    if material {
+                        p.render_textures.metallic_roughness.clone()
+                    } else {
+                        p.render_textures.base_color.clone()
+                    }
+                }) else {
                     return;
                 };
                 let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Export base color texture")
+                    .set_title(if material { "Export metallic-roughness texture" } else { "Export base color texture" })
                     .add_filter("PNG", &["png"])
-                    .set_file_name("base-color.png");
+                    .set_file_name(if material { "metallic-roughness.png" } else { "base-color.png" });
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
                 self.spawn_dialog(dialog.save_file(), move |path| DialogReply::SavedShot {
-                    label: "base color texture",
+                    label: if material { "metallic-roughness texture" } else { "base color texture" },
                     result: path.map(|path| {
                         let path = crate::snapshot::Format::Png.export_path(path)?;
                         crate::texture_paint::export_png(&texture, &path)?;
