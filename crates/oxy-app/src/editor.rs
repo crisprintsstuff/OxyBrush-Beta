@@ -12398,6 +12398,75 @@ mod tests {
     }
 
     #[test]
+    fn retopo_strip_snaps_to_a_border_and_reuses_vertices_after_resizing() {
+        use crate::retopo::DrawMode;
+        use oxy_mesh::retopo::edge_key;
+        let mut e = editor();
+        e.start_retopo();
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Strip;
+        r.mirror = false;
+        r.strip_segments = 4;
+        let draw = |ed: &mut Editor, start, end| {
+            ed.pointer = Some(start);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(end);
+            ed.pointer_released();
+        };
+        let rows = |ed: &Editor| ed.retopo.as_ref().unwrap().strip.as_ref().unwrap().rows.clone().expect(&ed.status);
+
+        draw(&mut e, Vec2::new(320.0, 300.0), Vec2::new(400.0, 300.0));
+        let border = rows(&e).last().unwrap().sides;
+        let [a, b] = border.map(|p| e.retopo_project(p).unwrap());
+        let start = (a + b) / 2.0;
+        e.retopo_apply_strip();
+        let original = e.retopo_cage().unwrap().positions.clone();
+        // Building the cage mesh can reorder vertices for spatial chunks.
+        let shared_faces = |ed: &Editor| {
+            let cage = ed.retopo_cage().unwrap();
+            let [a, b] = border.map(|p| cage.positions.iter().position(|&q| p == q).unwrap() as u32);
+            cage.edge_faces()[&edge_key(a, b)].len()
+        };
+        assert_eq!(shared_faces(&e), 1);
+
+        draw(&mut e, start, start - Vec2::X * 60.0);
+        assert!(e.status.contains("away from the border"), "{}", e.status);
+        e.retopo_apply_strip();
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 4);
+
+        e.retopo.as_mut().unwrap().mirror = true;
+        draw(&mut e, start, start + Vec2::X * 80.0);
+        assert!(e.status.contains("matching mirrored border edges"), "{}", e.status);
+        assert!(e.retopo.as_ref().unwrap().strip.is_none());
+        e.retopo.as_mut().unwrap().mirror = false;
+        draw(&mut e, start + Vec2::Y * 5.0, start + Vec2::new(80.0, 5.0));
+        let initial = rows(&e);
+        assert!(border.iter().all(|p| initial[0].sides.contains(p)));
+        let r = e.retopo.as_mut().unwrap();
+        r.strip_segments = 6;
+        r.strip_width = 16.0;
+        e.retopo_refresh_strip();
+        let resized = rows(&e);
+        assert_eq!(resized.len(), 7);
+        assert_eq!(initial[0].sides, resized[0].sides);
+        assert!(resized[1].sides[0].distance(resized[1].sides[1]) < initial[1].sides[0].distance(initial[1].sides[1]));
+        assert_eq!(e.retopo_cage().unwrap().positions, original);
+
+        e.retopo_apply_strip();
+        let cage = e.retopo_cage().unwrap();
+        assert_eq!(cage.quad_count(), 10, "{}", e.status);
+        assert_eq!(cage.positions.len(), original.len() + 12);
+        assert!(original.iter().all(|p| cage.positions.contains(p)));
+        assert_eq!(shared_faces(&e), 2);
+        e.undo();
+        assert_eq!(e.retopo_cage().unwrap().positions, original);
+        assert_eq!(shared_faces(&e), 1);
+        e.redo();
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 10);
+        assert_eq!(shared_faces(&e), 2);
+    }
+
+    #[test]
     fn retopo_strip_can_cancel_and_rejects_a_stale_surface() {
         use crate::retopo::DrawMode;
         let mut e = editor();
@@ -12470,6 +12539,40 @@ mod tests {
         assert!(e.status.contains("one side"), "{}", e.status);
         e.retopo_apply_strip();
         assert_retopo_mirror_seam(&e, 8, 15, 4);
+    }
+
+    #[test]
+    fn retopo_strip_snaps_to_matching_mirrored_borders() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        e.start_retopo();
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Strip;
+        r.mirror = true;
+        r.strip_segments = 4;
+        let draw = |ed: &mut Editor, start, end| {
+            ed.pointer = Some(start);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(end);
+            ed.pointer_released();
+        };
+
+        draw(&mut e, Vec2::new(416.0, 250.0), Vec2::new(416.0, 350.0));
+        let end = e.retopo.as_ref().unwrap().strip.as_ref().unwrap().rows.as_ref().unwrap().last().unwrap().sides;
+        let [a, b] = end.map(|p| e.retopo_project(p).unwrap());
+        let start = (a + b) / 2.0;
+        e.retopo_apply_strip();
+        assert_retopo_mirror_seam(&e, 8, 15, 4);
+
+        draw(&mut e, start, start + Vec2::Y * 70.0);
+        assert!(e.status.contains("snapped to the border"), "{}", e.status);
+        e.retopo_apply_strip();
+        assert_retopo_mirror_seam(&e, 16, 27, 8);
+        assert_eq!(e.retopo_cage().unwrap().border_edges().len(), 20);
+        e.undo();
+        assert_retopo_mirror_seam(&e, 8, 15, 4);
+        e.redo();
+        assert_retopo_mirror_seam(&e, 16, 27, 8);
     }
 
     #[test]

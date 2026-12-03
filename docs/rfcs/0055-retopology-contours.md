@@ -49,12 +49,20 @@ source meshes are sampled in a background job. The preview expires if
 the source or cage changes.
 
 Draw strip adds one row of connected quads, with an optional mirrored row.
-Connecting the strip to an existing border is a follow-up. Use **Strokes**
-to build a patch from multiple boundaries.
+Start on a visible cage border edge and drag outward to extend the cage.
+The first cross section snaps to the center of the edge and reuses its
+two vertices. Width changes resize the rest of the strip. The joined
+strip is previewed before Apply and committed in one Undo step. With
+**Mirror across X** enabled, start on a border with a matching reflected
+edge so both sides can attach together. Start away from the cage to draw
+a separate strip, or use **Strokes** to bridge multiple boundaries.
 
 Verify width and segment changes before Apply, cancellation, and both
-directions of Undo. Check that the preview follows a curved surface and
-that a stroke across empty space leaves the scene unchanged. [Issue #690](https://github.com/crisprintsstuff/OxyBrush/issues/690)
+directions of Undo. For a joined strip, check that the first edge stays
+in place during width and segment changes, that its two vertex indices
+are reused, and that Undo restores the open border. Check that the
+preview follows a curved surface and that a stroke across empty space
+leaves the scene unchanged. [Issue #690](https://github.com/crisprintsstuff/OxyBrush/issues/690)
 
 ## Reference
 
