@@ -1,5 +1,5 @@
 use super::{
-    DrawMode, Editor, Vec3,
+    DrawMode, Editor, Mirror, Vec3, add_path_quad, add_path_vertex,
     strip::{Stroke, sample},
 };
 use crate::editor::JobResult;
@@ -26,14 +26,15 @@ impl Editor {
         let Some(mesh) = self.snapping_surface() else { return };
         let (surface, generation, revision) = (r.surface, r.generation, self.history.revision());
         let segments = r.stroke_segments;
+        let mirror = stroke.mirror;
         let project = move |mesh: &Mesh| project_stroke(mesh, &stroke, segments);
         if background && mesh.triangle_count() > 100_000 {
             let mesh = mesh.clone();
             self.start_job("Project retopology stroke".into(), Vec::new(), move || {
-                Ok(JobResult::RetopoStroke { surface, generation, revision, samples: project(&mesh) })
+                Ok(JobResult::RetopoStroke { surface, generation, revision, mirror, samples: project(&mesh) })
             });
         } else {
-            self.status = self.retopo_finish_stroke(surface, generation, revision, project(mesh));
+            self.status = self.retopo_finish_stroke(surface, generation, revision, mirror, project(mesh));
         }
     }
 
@@ -42,18 +43,33 @@ impl Editor {
         surface: u64,
         generation: u64,
         revision: u64,
+        mirror: Option<Mirror>,
         samples: Option<Vec<StrokeSample>>,
     ) -> String {
         let mode = DrawMode::Strokes;
         let Some(r) = self.retopo.as_ref() else { return "Retopology was closed".into() };
-        if r.mode != mode || r.surface != surface || r.generation != generation || self.history.revision() != revision {
+        if r.mode != mode
+            || r.surface != surface
+            || r.generation != generation
+            || self.history.revision() != revision
+            || self.retopo_mirror() != mirror
+        {
             return "Stroke cancelled because the retopology changed".into();
         }
         let Some(mut samples) = samples else { return "Part of the stroke missed the visible surface".into() };
         if samples.len() != r.stroke_segments + 1 {
             return "Stroke cancelled because the segment count changed".into();
         }
-        let Some(prior) = r.guide.as_ref().filter(|g| g.matches(mode, samples.len(), generation, revision)) else {
+        let prior =
+            r.guide.as_ref().filter(|g| g.mirror == mirror && g.matches(mode, samples.len(), generation, revision));
+        if let Some(mirror) = mirror
+            && mirror.path_crosses_plane(
+                samples.iter().map(|s| s.point).chain(prior.into_iter().flat_map(|g| g.points.iter().copied())),
+            )
+        {
+            return "Draw both boundaries on the same side of the mirror plane, or turn off Mirror across X.".into();
+        }
+        let Some(prior) = prior else {
             self.retopo_set_guide(mode, samples.into_iter().map(|s| s.point).collect(), false);
             return "Boundary placed. Draw the next stroke to bridge it.".into();
         };
@@ -65,12 +81,12 @@ impl Editor {
         }
         let points = prior.points.clone();
         let attached = prior.attached;
-        if !self.retopo_edit("Retopo: bridge strokes", |_, cage| bridge(cage, &points, attached, &samples)) {
+        if !self.retopo_edit("Retopo: bridge strokes", |_, cage| bridge(cage, &points, attached, &samples, mirror)) {
             return "Could not bridge these strokes. Draw a line beside the last boundary.".into();
         }
-        let segments = samples.len() - 1;
+        let quads = (samples.len() - 1) * if mirror.is_some() { 2 } else { 1 };
         self.retopo_set_guide(mode, samples.into_iter().map(|s| s.point).collect(), true);
-        format!("Bridged the strokes with {segments} quads")
+        format!("Bridged the strokes with {quads} quads")
     }
 }
 
@@ -81,24 +97,33 @@ fn project_stroke(mesh: &Mesh, stroke: &Stroke, segments: usize) -> Option<Vec<S
         let hit = stroke.hit(mesh, point)?;
         // Check the points between vertices too, to catch gaps in the surface.
         if i % 2 == 0 {
-            samples.push(StrokeSample { point: hit.point, normal: hit.normal });
+            samples.push(StrokeSample { point: stroke.snap_to_mirror(hit.point), normal: hit.normal });
         }
     }
     Some(samples)
 }
 
-fn bridge(cage: &mut Cage, prior: &[Vec3], attached: bool, stroke: &[StrokeSample]) -> bool {
+fn bridge(cage: &mut Cage, prior: &[Vec3], attached: bool, stroke: &[StrokeSample], mirror: Option<Mirror>) -> bool {
     let base: Vec<_> = if attached {
-        let Some(vertices) =
-            prior.iter().map(|p| cage.positions.iter().position(|q| p == q).map(|i| i as u32)).collect()
+        let Some(vertices) = prior
+            .iter()
+            .map(|p| {
+                let v = cage.positions.iter().position(|q| p == q)? as u32;
+                let partner = match mirror {
+                    Some(m) if p.x != m.cx => m.partner(cage, v)?,
+                    _ => v,
+                };
+                Some([v, partner])
+            })
+            .collect()
         else {
             return false;
         };
         vertices
     } else {
-        prior.iter().map(|&p| cage.add_vertex(p)).collect()
+        prior.iter().map(|&p| add_path_vertex(cage, p, mirror)).collect()
     };
-    let top: Vec<_> = stroke.iter().map(|s| cage.add_vertex(s.point)).collect();
+    let top: Vec<_> = stroke.iter().map(|s| add_path_vertex(cage, s.point, mirror)).collect();
     for (i, samples) in stroke.windows(2).enumerate() {
         let a = prior[i];
         let b = prior[i + 1];
@@ -110,9 +135,10 @@ fn bridge(cage: &mut Cage, prior: &[Vec3], attached: bool, stroke: &[StrokeSampl
         if front * back <= 0.0 {
             return false;
         }
-        let Some(face) = cage.add_face(&[base[i], base[i + 1], top[i + 1], top[i]], normal) else { return false };
+        let vertices = [base[i], base[i + 1], top[i + 1], top[i]];
+        let Some(face) = add_path_quad(cage, vertices, normal, mirror) else { return false };
         // An extension must agree with both the source normal and the existing edge winding.
-        if (corners(&cage.faces[face])[0] == base[i]) != (front > 0.0) {
+        if (corners(&cage.faces[face])[0] == base[i][0]) != (front > 0.0) {
             return false;
         }
     }

@@ -45,6 +45,8 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
+Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
 ## 5.0.0-beta.10 smoke test
 
 1. **Repeat a cloth effect.** Open **Tools > Cloth Filter…** on a sheet above a sphere. Enable that collider, set Gravity, and Apply. With the filter still open, use **Repeat** twice at the same strength. Close the filter and Undo each pass separately.

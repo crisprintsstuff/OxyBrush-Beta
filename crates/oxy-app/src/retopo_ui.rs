@@ -124,9 +124,21 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
 }
 
 pub(crate) fn mirror_control(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
-    ui.checkbox(&mut r.mirror, "Mirror across X").on_hover_text(
-        "Mirror point and face editing across the piece's X symmetry plane. Points close to the plane are shared by both sides. Contour, Draw strip, and Strokes follow the side you draw.",
-    );
+    let changed = ui
+        .checkbox(&mut r.mirror, "Mirror across X")
+        .on_hover_text(
+            "Mirror points, faces, Strokes, and Draw strip across the piece's X symmetry plane. Draw on one side to share points at the seam. Contour still builds a full ring.",
+        )
+        .changed();
+    if changed {
+        r.strip = None;
+        if r.guide.as_ref().is_some_and(|g| g.mode == DrawMode::Strokes) {
+            r.guide = None;
+        }
+        if r.guide_redo.as_ref().is_some_and(|g| g.mode == DrawMode::Strokes) {
+            r.guide_redo = None;
+        }
+    }
 }
 
 pub fn controls(ui: &mut egui::Ui, ed: &mut Editor, show_help: bool) {
@@ -269,12 +281,21 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     let at = |v: u32| r.screen.get(v as usize).copied().flatten().map(to_ui);
     let accent = ed.accent_color();
 
-    if let Some(guide) = r.guide.as_ref().filter(|g| !g.attached && g.mode == r.mode) {
+    let active_mirror = if r.mode == DrawMode::Strokes { ed.retopo_mirror() } else { None };
+    if let Some(guide) = r.guide.as_ref().filter(|g| !g.attached && g.mode == r.mode && g.mirror == active_mirror) {
         let points = &guide.points;
         let edge_count = if guide.mode == DrawMode::Contour { points.len() } else { points.len() - 1 };
-        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)).take(edge_count) {
+        let line = |a, b| {
             if let (Some(a), Some(b)) = (ed.retopo_project(a), ed.retopo_project(b)) {
                 painter.line_segment([to_ui(a), to_ui(b)], Stroke::new(2.0, accent));
+            }
+        };
+        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)).take(edge_count) {
+            line(a, b);
+            if let Some(mirror) = guide.mirror
+                && (a.x != mirror.cx || b.x != mirror.cx)
+            {
+                line(mirror.reflect(a), mirror.reflect(b));
             }
         }
     }
@@ -314,11 +335,9 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     }
 
     let drawing_path = matches!(&ed.drag, Drag::Retopo(drag) if matches!(**drag, RetopoDrag::Path(_)));
-    if !drawing_path && let Some(rows) = r.strip.as_ref().and_then(|preview| preview.rows.as_ref()) {
-        for pair in rows.windows(2) {
-            let [a, b] = pair[0].sides;
-            let [d, c] = pair[1].sides;
-            let pts: Option<Vec<_>> = [a, b, c, d].into_iter().map(|p| ed.retopo_project(p).map(to_ui)).collect();
+    if !drawing_path && let Some(preview) = r.strip.as_ref() {
+        for quad in preview.quads() {
+            let pts: Option<Vec<_>> = quad.into_iter().map(|p| ed.retopo_project(p).map(to_ui)).collect();
             if let Some(pts) = pts {
                 painter.add(egui::Shape::convex_polygon(pts, QUAD_PREVIEW, Stroke::new(1.5, accent)));
             }

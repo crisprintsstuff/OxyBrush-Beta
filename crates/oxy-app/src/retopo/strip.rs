@@ -1,6 +1,6 @@
 //! A single row of quads projected from a viewport stroke (RFC 0055).
 
-use super::{DrawMode, Editor, Vec2, Vec3};
+use super::{DrawMode, Editor, Mirror, Vec2, Vec3, add_path_quad, add_path_vertex};
 use crate::editor::JobResult;
 use oxy_mesh::retopo::Cage;
 use oxy_mesh::{Mesh, RayHit};
@@ -41,6 +41,7 @@ pub struct Stroke {
     scale: f32,
     revision: u64,
     surface: Surface,
+    pub(super) mirror: Option<Mirror>,
 }
 
 impl Stroke {
@@ -55,6 +56,7 @@ impl Stroke {
             scale: ed.pixels_per_point.max(0.5),
             revision: ed.history.revision(),
             surface: Surface::capture(surface, ed.snapping_surface()?),
+            mirror: ed.retopo_mirror(),
         })
     }
 
@@ -75,7 +77,18 @@ impl Stroke {
     pub(super) fn matches(&self, ed: &Editor) -> bool {
         self.revision == ed.history.revision()
             && ed.retopo.as_ref().is_some_and(|r| r.mode == self.mode)
+            && self.mirror == ed.retopo_mirror()
             && self.surface.matches(ed)
+    }
+
+    pub(super) fn snap_to_mirror(&self, mut point: Vec3) -> Vec3 {
+        if let Some(mirror) = self.mirror {
+            let reach = 6.0 * self.scale * self.camera.world_per_pixel(point, self.canvas[3]);
+            if (point.x - mirror.cx).abs() <= reach.max(mirror.tol) {
+                point.x = mirror.cx;
+            }
+        }
+        point
     }
 
     pub(super) fn hit(&self, mesh: &Mesh, point: Vec2) -> Option<RayHit> {
@@ -100,9 +113,21 @@ pub struct Preview {
     pub rows: Option<Vec<Section>>,
 }
 
+impl Preview {
+    pub fn quads(&self) -> impl Iterator<Item = [Vec3; 4]> + '_ {
+        self.rows.as_deref().unwrap_or_default().windows(2).flat_map(|pair| {
+            let [a, b] = pair[0].sides;
+            let [d, c] = pair[1].sides;
+            let original = [a, b, c, d];
+            let reflected = self.stroke.mirror.map(|m| [d, c, b, a].map(|p| m.reflect(p)));
+            std::iter::once(original).chain(reflected)
+        })
+    }
+}
+
 pub struct Built {
     stroke: Arc<Stroke>,
-    rows: Option<Vec<Section>>,
+    rows: Result<Vec<Section>, &'static str>,
 }
 
 impl Editor {
@@ -130,7 +155,7 @@ impl Editor {
         preview.rows = None;
         let (stroke, width, segments) = (Arc::clone(&preview.stroke), r.strip_width, r.strip_segments);
         let Some(mesh) = self.snapping_surface() else { return };
-        let build = move |mesh: &Mesh| Built { rows: project(&stroke, mesh, width, segments), stroke };
+        let build = move |mesh: &Mesh| Built { rows: build_rows(&stroke, mesh, width, segments), stroke };
         if mesh.triangle_count() > 100_000 {
             let mesh = mesh.clone();
             self.start_job("Preview retopology strip".into(), Vec::new(), move || {
@@ -146,11 +171,16 @@ impl Editor {
         self.retopo_prune_strip();
         let preview = self.retopo.as_mut().and_then(|r| r.strip.as_mut());
         if let Some(preview) = preview.filter(|p| Arc::ptr_eq(&p.stroke, &built.stroke)) {
-            preview.rows = built.rows;
-            if preview.rows.is_some() {
-                return "Strip preview ready. Adjust width or segments, then apply.".into();
-            }
-            return "Strip could not fit the visible surface. Narrow it or draw a smoother stroke.".into();
+            return match built.rows {
+                Ok(rows) => {
+                    preview.rows = Some(rows);
+                    "Strip preview ready. Adjust width or segments, then apply.".into()
+                }
+                Err(message) => {
+                    preview.rows = None;
+                    message.into()
+                }
+            };
         }
         "Strip preview cancelled".into()
     }
@@ -174,12 +204,13 @@ impl Editor {
         if self.job.is_some() {
             return;
         }
-        let Some(rows) = self.retopo.as_ref().and_then(|r| r.strip.as_ref()).and_then(|p| p.rows.clone()) else {
-            return;
-        };
+        let Some(preview) = self.retopo.as_ref().and_then(|r| r.strip.as_ref()) else { return };
+        let Some(rows) = preview.rows.clone() else { return };
+        let mirror = preview.stroke.mirror;
         self.status = "Could not add the strip to the retopology cage".into();
-        if self.retopo_edit("Retopo: add strip", |_, cage| append_strip(&rows, cage)) {
-            self.status = format!("Added a strip of {} quads", rows.len() - 1);
+        if self.retopo_edit("Retopo: add strip", |_, cage| append_strip(&rows, cage, mirror)) {
+            let quads = (rows.len() - 1) * if mirror.is_some() { 2 } else { 1 };
+            self.status = format!("Added {quads} strip quads");
         }
     }
 }
@@ -253,12 +284,28 @@ fn project(stroke: &Stroke, mesh: &Mesh, width: f32, segments: usize) -> Option<
     Some(rows)
 }
 
-fn append_strip(rows: &[Section], cage: &mut Cage) -> bool {
-    let base = cage.positions.len() as u32;
-    cage.positions.extend(rows.iter().flat_map(|r| r.sides));
+fn build_rows(stroke: &Stroke, mesh: &Mesh, width: f32, segments: usize) -> Result<Vec<Section>, &'static str> {
+    let mut rows = project(stroke, mesh, width, segments)
+        .ok_or("Strip could not fit the visible surface. Narrow it or draw a smoother stroke.")?;
+    if let Some(mirror) = stroke.mirror {
+        for row in &mut rows {
+            row.sides = row.sides.map(|p| stroke.snap_to_mirror(p));
+        }
+        if mirror.path_crosses_plane(rows.iter().flat_map(|row| row.sides))
+            || rows.iter().any(|row| row.sides.iter().all(|p| p.x == mirror.cx))
+        {
+            return Err("Draw the strip on one side of the mirror plane, or turn off Mirror across X.");
+        }
+    }
+    Ok(rows)
+}
+
+fn append_strip(rows: &[Section], cage: &mut Cage, mirror: Option<Mirror>) -> bool {
+    let vertices: Vec<_> = rows.iter().map(|r| r.sides.map(|p| add_path_vertex(cage, p, mirror))).collect();
     for (i, rows) in rows.windows(2).enumerate() {
-        let a = base + 2 * i as u32;
-        if cage.add_face(&[a, a + 1, a + 3, a + 2], rows[0].normal + rows[1].normal).is_none() {
+        let [a, b] = vertices[i];
+        let [d, c] = vertices[i + 1];
+        if add_path_quad(cage, [a, b, c, d], rows[0].normal + rows[1].normal, mirror).is_none() {
             return false;
         }
     }
@@ -282,7 +329,7 @@ mod tests {
         let mut cage = Cage::default();
         let rows = [0.0, 1.0, 2.0]
             .map(|x| Section { sides: [Vec3::new(x, -0.5, 0.0), Vec3::new(x, 0.5, 0.0)], normal: Vec3::Z });
-        assert!(append_strip(&rows, &mut cage));
+        assert!(append_strip(&rows, &mut cage, None));
         assert_eq!(cage.quad_count(), 2);
         assert_eq!(cage.border_edges().len(), 6);
         assert!(cage.faces.iter().all(|face| {

@@ -1,6 +1,6 @@
 # RFC 0055 — Retopology contours
 
-**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips and freehand boundary bridges.
+**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips and freehand boundary bridges with X mirroring.
 **Issue:** [#576](https://github.com/crisprintsstuff/OxyBrush/issues/576)
 
 ## Summary
@@ -48,9 +48,9 @@ width or drawing a smoother stroke can produce a valid preview. Dense
 source meshes are sampled in a background job. The preview expires if
 the source or cage changes.
 
-The first pass adds one row on the drawn side. It shares edges between
-its own quads. Connecting the strip to an existing border, mirroring
-strips, and filling a patch from multiple strokes are follow-ups.
+Draw strip adds one row of connected quads, with an optional mirrored row.
+Connecting the strip to an existing border is a follow-up. Use **Strokes**
+to build a patch from multiple boundaries.
 
 Verify width and segment changes before Apply, cancellation, and both
 directions of Undo. Check that the preview follows a curved surface and
@@ -69,3 +69,18 @@ along the visible surface to bridge them with a row of quads. Further strokes
 extend the patch from its last edge, and **New patch** starts a separate area.
 Draw in either direction. Undo and Redo cover the draft boundary and each bridge.
 **Draw strip** still uses its adjustable preview and Apply step.
+
+## Mirrored strokes and strips
+
+Enable **Mirror across X** in Retopology and draw on one side of the source.
+**Draw strip** previews both rows. **Strokes** shows both draft boundaries
+and extends both sides of the patch as you draw. The opposite side reflects
+the drawn side across the source piece’s X symmetry plane. Points close
+to the plane snap to it and both sides use the same vertices there.
+
+Keep the strip rails or successive boundaries on the same side of the
+plane. For a stroke that crosses the plane, turn mirroring off and draw
+across the surface. Changing the mirror setting clears the pending path
+preview. Each Apply or bridge commits both sides together in one Undo step.
+Contour continues to produce closed rings. Half-ring contours that meet on
+the centerline are a follow-up. [Beta #61](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/61)
