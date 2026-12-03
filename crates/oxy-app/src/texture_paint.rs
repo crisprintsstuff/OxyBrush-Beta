@@ -30,6 +30,7 @@ pub struct Stroke {
 enum Ink {
     Color(Vec3),
     Mask(MaskMode),
+    Stencil(Arc<crate::texture_stencil::StencilPixels>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,7 @@ impl Stroke {
             return;
         }
         let layer = &mut self.stack.layers[self.stack.selected];
-        match self.ink {
+        match &self.ink {
             Ink::Color(color) => {
                 let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
                     unreachable!("a color stroke starts on a paint layer");
@@ -83,34 +84,37 @@ impl Stroke {
                     Arc::make_mut(rgba).as_chunks_mut::<4>().0,
                     &mut self.coverage,
                     &mut self.touched,
-                    |dst, weight| {
-                        let old_alpha = f32::from(dst[3]) / 255.0 * (1.0 - weight);
-                        let alpha = old_alpha + weight;
-                        let next_alpha = (alpha * 255.0).round() as u8;
-                        if next_alpha == 0 {
-                            return dst;
-                        }
-                        let mut next = [0, 0, 0, next_alpha];
-                        for ((channel, old), add) in next.iter_mut().zip(dst).zip(color) {
-                            *channel = ((f32::from(old) * old_alpha + add * weight) / alpha).round() as u8;
-                        }
-                        next
-                    },
+                    |_, dst, weight| blend_color(dst, color, weight),
                 );
             }
             Ink::Mask(mode) => {
                 let mask = layer.mask.as_mut().expect("a mask stroke starts on an existing mask");
                 let target = mode.value();
-                write_texels(Arc::make_mut(mask), &mut self.coverage, &mut self.touched, |dst, weight| {
+                write_texels(Arc::make_mut(mask), &mut self.coverage, &mut self.touched, |_, dst, weight| {
                     (f32::from(dst) + (target - f32::from(dst)) * weight).round() as u8
                 });
+            }
+            Ink::Stencil(ink) => {
+                ink.extend_dab(self.stack.size[0] as usize, &mut self.coverage, &mut self.touched);
+                let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+                    unreachable!("a stencil stroke starts on a paint layer");
+                };
+                write_texels(
+                    Arc::make_mut(rgba).as_chunks_mut::<4>().0,
+                    &mut self.coverage,
+                    &mut self.touched,
+                    |index, dst, weight| {
+                        let [r, g, b, alpha] = ink.rgba[index];
+                        blend_color(dst, [r, g, b].map(f32::from), weight * f32::from(alpha) / 255.0)
+                    },
+                );
             }
         }
         if !self.touched.is_empty() {
             for index in self.touched.drain(..) {
                 self.rgb.as_chunks_mut::<3>().0[index] = self.stack.pixel(index);
             }
-            self.revision = PREVIEW_REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            self.revision = preview_revision();
         }
     }
 
@@ -150,7 +154,8 @@ impl Stroke {
         if lo.x > hi.x || lo.y > hi.y {
             return;
         }
-        let mask = indices.map(|i| mesh.mask[i]);
+        // Projection already samples the sculpt mask at each texel.
+        let mask = if matches!(self.ink, Ink::Stencil(_)) { [0.0; 3] } else { indices.map(|i| mesh.mask[i]) };
         let inv_det = det.recip();
         for y in lo.y as usize..=hi.y as usize {
             for x in lo.x as usize..=hi.x as usize {
@@ -185,16 +190,73 @@ fn write_texels<T: Copy + PartialEq>(
     pixels: &mut [T],
     coverage: &mut [f32],
     touched: &mut Vec<usize>,
-    blend: impl Fn(T, f32) -> T,
+    blend: impl Fn(usize, T, f32) -> T,
 ) {
     touched.retain(|&index| {
         let weight = std::mem::replace(&mut coverage[index], 0.0);
         let dst = &mut pixels[index];
-        let next = blend(*dst, weight);
+        let next = blend(index, *dst, weight);
         let changed = *dst != next;
         *dst = next;
         changed
     });
+}
+
+pub(crate) fn preview_revision() -> u64 {
+    PREVIEW_REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+pub(crate) fn blend_color(dst: [u8; 4], color: [f32; 3], weight: f32) -> [u8; 4] {
+    if weight == 0.0 {
+        return dst;
+    }
+    let old_alpha = f32::from(dst[3]) / 255.0 * (1.0 - weight);
+    let alpha = old_alpha + weight;
+    let next_alpha = (alpha * 255.0).round() as u8;
+    if next_alpha == 0 {
+        return dst;
+    }
+    let mut next = [0, 0, 0, next_alpha];
+    for ((channel, old), add) in next.iter_mut().zip(dst).zip(color) {
+        *channel = ((f32::from(old) * old_alpha + add * weight) / alpha).round() as u8;
+    }
+    next
+}
+
+fn paint_uvs(mesh: &Mesh) -> Result<(), &'static str> {
+    let uvs = mesh.uvs();
+    if uvs.is_empty() {
+        return Err("The selected piece needs UVs for texture painting");
+    }
+    if mesh.triangle_count() > MAX_TEXTURE_PAINT_TRIANGLES {
+        return Err("Use a piece with 500,000 triangles or fewer for texture painting");
+    }
+    if !uvs.iter().flatten().all(|uv| uv.is_finite() && uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all()) {
+        return Err("Texture painting uses UVs within a single 0–1 tile");
+    }
+    Ok(())
+}
+
+fn stack_for_stroke(textures: &RenderTextures) -> Result<BaseColorLayers, &'static str> {
+    let mut stack = editable_stack(textures);
+    if stack.layers.is_empty() && !stack.add(None) {
+        return Err("This texture is too large to add a paint layer");
+    }
+    Ok(stack)
+}
+
+pub(crate) fn paint_stack(textures: &RenderTextures, mesh: &Mesh) -> Result<BaseColorLayers, &'static str> {
+    paint_uvs(mesh)?;
+    let stack = stack_for_stroke(textures)?;
+    if !visible_paint_layer(&stack) {
+        return Err("Select a visible Paint layer for stencil projection");
+    }
+    Ok(stack)
+}
+
+fn visible_paint_layer(stack: &BaseColorLayers) -> bool {
+    let layer = &stack.layers[stack.selected];
+    layer.visible && matches!(layer.source, BaseColorLayerSource::Paint(_))
 }
 
 impl Editor {
@@ -243,38 +305,37 @@ impl Editor {
             return true;
         }
         let piece = self.scene.active();
-        let uvs = piece.mesh.uvs();
-        if uvs.is_empty() {
-            self.status = "The selected piece needs UVs for texture painting".into();
-            return true;
-        }
-        if piece.mesh.triangle_count() > MAX_TEXTURE_PAINT_TRIANGLES {
-            self.status = "Use a piece with 500,000 triangles or fewer for texture painting".into();
-            return true;
-        }
-        if !uvs.iter().flatten().all(|uv| uv.is_finite() && uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all()) {
-            self.status = "Texture painting uses UVs within a single 0–1 tile".into();
-            return true;
-        }
-        let mut stack = editable_stack(&piece.render_textures);
-        if stack.layers.is_empty() && !stack.add(None) {
-            self.status = "This texture is too large to add a paint layer".into();
-            return true;
-        }
-        let layer = &stack.layers[stack.selected];
-        let ink = if let Some(mode) = self.texture_mask_mode() {
-            if !layer.visible {
+        let stencil = self.texture_stencil.owns_brush(self.id);
+        let ink = if stencil {
+            let Some(ink) = crate::texture_stencil::brush_ink(self) else { return true };
+            Ink::Stencil(ink)
+        } else if let Some(mode) = self.texture_mask_mode() {
+            Ink::Mask(mode)
+        } else {
+            Ink::Color(self.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0)
+        };
+        let stack = if stencil {
+            // The prepared projection already validated this mesh's UVs.
+            stack_for_stroke(&piece.render_textures)
+        } else {
+            paint_uvs(&piece.mesh).and_then(|()| stack_for_stroke(&piece.render_textures))
+        };
+        let stack = match stack {
+            Ok(stack) => stack,
+            Err(reason) => {
+                self.status = reason.into();
+                return true;
+            }
+        };
+        if matches!(ink, Ink::Mask(_)) {
+            if !stack.layers[stack.selected].visible {
                 self.status = "Show the selected layer before painting its mask".into();
                 return true;
             }
-            Ink::Mask(mode)
-        } else {
-            if !matches!(layer.source, BaseColorLayerSource::Paint(_)) || !layer.visible {
-                self.status = "Select a visible paint layer before painting".into();
-                return true;
-            }
-            Ink::Color(self.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0)
-        };
+        } else if !visible_paint_layer(&stack) {
+            self.status = "Select a visible paint layer before painting".into();
+            return true;
+        }
         let rgb = piece.render_textures.base_color.as_ref().filter(|map| map.valid()).map_or_else(
             || vec![255; RenderTexture::byte_count(stack.size).expect("valid texture size")],
             |map| map.rgb.to_vec(),
@@ -335,20 +396,29 @@ impl Editor {
         if cancel || stroke.revision == 0 || !self.texture_target_matches(&stroke) {
             return;
         }
-        let piece = self.scene.active_mut();
-        let previous = piece.render_textures.clone();
-        piece.render_textures.base_color = Some(RenderTexture { size: stroke.stack.size, rgb: stroke.rgb.into() });
-        piece.render_textures.base_color_layers = Some(Box::new(stroke.stack));
-        let piece = piece.id;
         let label = match stroke.ink {
             Ink::Color(_) => "Paint base color texture",
             Ink::Mask(_) => "Paint texture layer mask",
+            Ink::Stencil(_) => "Paint through stencil",
         };
-        self.history.record(label, oxy_history::Step::RenderTextures { piece, previous });
-        if let Ink::Mask(mode) = stroke.ink {
-            self.set_texture_mask_mode(Some(mode));
+        let map = RenderTexture { size: stroke.stack.size, rgb: stroke.rgb.into() };
+        let layer = stroke.stack.selected;
+        commit_layers(self, stroke.stack, map, label);
+        match stroke.ink {
+            Ink::Mask(mode) => self.set_texture_mask_mode(Some(mode)),
+            Ink::Stencil(_) => self.texture_stencil.refresh_brush_history(self.history.revision(), layer),
+            Ink::Color(_) => {}
         }
     }
+}
+
+pub(crate) fn commit_layers(ed: &mut Editor, stack: BaseColorLayers, map: RenderTexture, label: &'static str) {
+    let piece = ed.scene.active_mut();
+    let previous = piece.render_textures.clone();
+    piece.render_textures.base_color = Some(map);
+    piece.render_textures.base_color_layers = Some(Box::new(stack));
+    let piece = piece.id;
+    ed.history.record(label, oxy_history::Step::RenderTextures { piece, previous });
 }
 
 pub(crate) fn live_preview(drag: &Drag, document: u64, piece: u64) -> Option<BaseColorPreview<'_>> {
@@ -468,6 +538,7 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
             }
         }
     });
+    crate::texture_stencil::controls(ui, ed);
 }
 
 fn selected_layer_actions(
@@ -554,7 +625,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         ed.set_texture_mask_mode(None);
     }
     let changed = ui.selectable_value(&mut ed.texture_paint, true, "Base color texture").changed();
-    if ed.texture_paint && (ui.button("Texture layers").clicked() || changed) {
+    let stencil_opened = ed.texture_paint
+        && ui.toggle_value(&mut ed.texture_stencil.open, "Stencil").changed()
+        && ed.texture_stencil.open;
+    if ed.texture_paint && (ui.button("Texture layers").clicked() || changed || stencil_opened) {
         use crate::workspace::Panel;
         ed.show_inspector = true;
         ed.workspace.select_tab(&[Panel::Brush, Panel::Stroke, Panel::Alpha, Panel::Symmetry], Some(Panel::Brush));

@@ -143,6 +143,10 @@ enum DialogReply {
         imported: Option<Result<oxy_doc::splats::SplatReference, String>>,
     },
     ExportSplatReference(Option<Result<PathBuf, String>>),
+    LoadStencil {
+        doc_id: u64,
+        imported: Option<Result<oxy_doc::ReferenceImage, String>>,
+    },
     LoadReference {
         doc_id: u64,
         imported: Option<Result<oxy_doc::ReferenceImage, String>>,
@@ -1004,7 +1008,9 @@ impl App {
         if uv_piece.is_none() || !ed.scene.get(active).is_some_and(shown) {
             g.viewport.clear_base_color_preview();
         }
-        let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active);
+        let stencil_preview = crate::texture_stencil::preview_active(ed);
+        let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
+            .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten());
         for p in &mut ed.documents[ed.active_document].scene.pieces {
             if !shown(p) && !sources.contains(&p.id) {
                 continue;
@@ -1821,6 +1827,22 @@ impl App {
                     path,
                 });
             }
+            UiAction::LoadStencil => {
+                if self.dialog_active {
+                    return;
+                }
+                let doc_id = ed.id;
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Load stencil image")
+                    .add_filter("Image", &["png", "jpg", "jpeg"]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadStencil {
+                    doc_id,
+                    imported: path.map(|path| crate::references::load(&path)),
+                });
+            }
             UiAction::ExportBaseColor => {
                 if self.dialog_active {
                     return;
@@ -1979,6 +2001,11 @@ impl App {
                     }
                 }
                 DialogReply::ExportAlpha(Some(p)) => self.editor.export_alpha(&p),
+                DialogReply::LoadStencil { doc_id, imported: Some(result) } if self.editor.id == doc_id => match result
+                {
+                    Ok(image) => self.editor.texture_stencil.load(doc_id, image),
+                    Err(error) => self.editor.status = error,
+                },
                 DialogReply::LoadRenderTexture { request, texture: Some(result) } => match result {
                     Ok(texture) => request.apply(&mut self.editor, Some(texture)),
                     Err(error) => self.editor.status = format!("Could not load the render texture: {error}"),

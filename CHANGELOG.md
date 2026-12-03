@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Projected stencils (Beta).** Position a PNG or JPEG in the Paint workspace. Preview and apply the image as a stamp or brush through it onto a Paint layer. Projection respects occlusion, face visibility, and the sculpt mask. [RFC 0067](docs/rfcs/0067-texture-paint.md#projected-stencils)
+
 - **Paintable layer masks (Beta).** Use **Add mask** on any Paint or Fill layer to brush its coverage with **Hide** and **Reveal**. Masks support Undo and save with the project. [RFC 0067](docs/rfcs/0067-texture-paint.md#paintable-layer-masks)
 
 - **Unwrap and pack (Beta).** Preview a checker and packed UV islands from the marked seams in **Paint > UV view**, then apply the layout in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#unwrap-and-pack)

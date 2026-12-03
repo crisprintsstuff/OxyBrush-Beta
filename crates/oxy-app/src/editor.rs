@@ -1600,6 +1600,7 @@ pub struct Editor {
     pub(crate) texture_mask: Option<crate::texture_paint::MaskTool>,
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_base_color: bool,
+    pub(crate) texture_stencil: crate::texture_stencil::Stencil,
     pub status: String,
     /// A short message shown over the viewport for a few seconds.
     pub toast: Option<Toast>,
@@ -1973,6 +1974,7 @@ impl Default for Editor {
             texture_mask: None,
             uv_view: Default::default(),
             export_base_color: false,
+            texture_stencil: crate::texture_stencil::Stencil::default(),
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
             toast: None,
             autosaver: autosave::Autosaver::new(None, Duration::from_secs(120)),
@@ -12426,6 +12428,80 @@ mod tests {
         assert_eq!(frame.bit_depth, png::BitDepth::Eight);
         assert_eq!(&pixels[..frame.buffer_size()], &*painted.rgb);
         std::fs::remove_dir_all(out).unwrap();
+    }
+
+    #[test]
+    fn stencil_preview_crosses_a_bent_uv_seam_and_brush_strokes_remain_editable() {
+        use crate::texture_stencil::{self, Mode};
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 60.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let bent = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, -p.x.abs() * 0.4)).collect();
+        mesh.replace_positions(bent);
+        let ctx = egui::Context::default();
+        ed.texture_stencil.load(ed.id, texture_stencil::test_image([255, 20, 40, 255]));
+        let ready = |ed: &mut Editor, mode| {
+            let start = std::time::Instant::now();
+            texture_stencil::prepare(ed, mode);
+            loop {
+                texture_stencil::tick(ed, &ctx);
+                if texture_stencil::preview_active(ed) || texture_stencil::brush_ink(ed).is_some() {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(15), "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            eprintln!("1024 px stencil prepared in {:?} ({mode:?})", start.elapsed());
+        };
+        let texel = |rgb: &[u8], x: usize| rgb.as_chunks::<3>().0[512 * 1024 + x];
+        ready(&mut ed, Mode::Stamp);
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = ed.texture_stencil.preview() else {
+            panic!("ready stamp should have a viewport preview");
+        };
+        assert_eq!(texel(rgb, 399), [255, 20, 40]);
+        assert_eq!(texel(rgb, 625), [255, 20, 40]);
+        assert_eq!(texel(rgb, 410), [255, 20, 40], "bilinear sampling has one padded texel");
+        assert_eq!(texel(rgb, 512), [255; 3], "gutter between charts stays blank");
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+        ed.texture_stencil.cancel();
+        assert!(!texture_stencil::apply(&mut ed));
+        assert!(!ed.can_undo());
+
+        ready(&mut ed, Mode::Stamp);
+        ed.camera.yaw += 0.01;
+        assert!(!texture_stencil::apply(&mut ed), "a changed view invalidates the stamp");
+        ed.camera.yaw -= 0.01;
+        ready(&mut ed, Mode::Stamp);
+        assert!(texture_stencil::apply(&mut ed));
+        let stamped = ed.scene.active().render_textures.clone();
+        assert_eq!(texel(&stamped.base_color.as_ref().unwrap().rgb, 399), [255, 20, 40]);
+        let data = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(data.pieces[0].render_textures, stamped);
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+
+        ed.texture_stencil.open = true;
+        ready(&mut ed, Mode::Brush);
+        let center = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+        ed.pointer = Some(center);
+        let start = std::time::Instant::now();
+        ed.pointer_down(PointerButton::Primary);
+        let press = start.elapsed();
+        let move_start = std::time::Instant::now();
+        ed.pointer_moved(center + Vec2::new(0.0, 14.0));
+        eprintln!("1024 px stencil brush: press {press:?}, drag {:?}", move_start.elapsed());
+        ed.pointer_released();
+        assert!(texture_stencil::brush_ink(&ed).is_some(), "the next stroke can reuse the projection");
+        let brush = ed.scene.active().render_textures.base_color.as_ref().unwrap();
+        assert!(texel(&brush.rgb, 399)[1] < 100);
+        assert_eq!(brush.rgb.as_chunks::<3>().0[335 * 1024 + 399], [255; 3]);
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+        assert!(ed.scene.active().render_textures.base_color.is_none());
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub enum UiAction {
     ExportScreenshot(crate::snapshot::Options),
     ExportCameraViewport,
     ExportBaseColor,
+    LoadStencil,
     SaveShot(crate::shot_preview::RenderOutput),
     LoadRenderTexture(crate::shot_preview::TextureRequest),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
@@ -1132,6 +1133,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         transform_gizmo(ui.ctx(), ed, canvas);
     }
     crate::references::alignment_overlay(ui, ed, canvas);
+    crate::texture_stencil::overlay(ui, ed, canvas);
     draw_curve(ui, ed, canvas);
     if viewing_shot {
         crate::shot_camera::overlay(ui, ed, canvas);
@@ -1171,6 +1173,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         && action.is_none()
     {
         action = Some(UiAction::LoadRenderTexture(request));
+    }
+    if action.is_none() && std::mem::take(&mut ed.texture_stencil.load_requested) {
+        action = Some(UiAction::LoadStencil);
     }
     if action.is_none() && std::mem::take(&mut ed.export_base_color) {
         action = Some(UiAction::ExportBaseColor);

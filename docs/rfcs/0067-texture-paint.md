@@ -98,9 +98,33 @@ previews mask strokes as you paint, and the committed result is available
 in Presentation and PNG export. Adding or removing a mask and each stroke
 can be undone.
 
+## Projected stencils
+
+In **Paint > Base color texture > Stencil**, load a PNG or JPEG. Position
+the image in the current view with **Horizontal**, **Vertical**, **Scale**,
+**Rotation**, and the flip controls. **Overlay opacity** adjusts the guide.
+
+**Preview stamp** shows the projected result on the model. **Apply** writes
+it to the selected visible Paint layer, or creates a Paint layer if the
+piece has no layers. **Cancel** discards the preview. **Brush through**
+prepares the same projection and lets you brush parts of it onto the
+layer using the current size and strength. An applied stamp or each
+brush stroke is one Undo step. Changes to the view, mesh, or target layer
+require a fresh projection. The stencil image is a session tool and the
+applied paint saves in the same layer stack as other texture paint.
+
+A worker maps per-corner UV texels into the view, tests depth against the
+scene's visible piece triangles, and samples the image with alpha. The
+projection respects hidden faces and the sculpt mask. Separate UV charts
+receive paint across a seam, with one texel of padding for texture filtering. Overlapping UVs share pixels. This slice uses
+one viewport, the existing single-tile texture limits, and a one-million
+triangle budget across the visible pieces. Projection uses piece meshes
+and their face visibility for occlusion.
+
 ## Follow-up
 
-Add projected stencils and additional material channels.
+Add texture retouching, masks from sculpt detail, a vertex-color bake,
+and additional material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).
