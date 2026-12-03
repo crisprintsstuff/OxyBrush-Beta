@@ -1,6 +1,7 @@
 //! Camera projection into the active piece's base-color texture layer.
 use crate::editor::Editor;
 use crate::texture_paint::{blend_color, commit_layers, paint_stack};
+use crate::texture_raster::{self, NEIGHBORS};
 use glam::{Mat2, Mat4, Vec2, Vec3, Vec4};
 use oxy_doc::ReferenceImage;
 use oxy_mesh::render_material::{BaseColorLayerSource, BaseColorLayers, MAX_TEXTURE_PAINT_TRIANGLES, RenderTexture};
@@ -107,8 +108,6 @@ pub(crate) struct StencilPixels {
     // A bit for each neighboring gutter texel that copies this texel.
     padding: Vec<u8>,
 }
-
-const NEIGHBORS: [[isize; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [1, -1], [-1, 1]];
 
 impl StencilPixels {
     pub(crate) fn extend_dab(&self, width: usize, coverage: &mut [f32], touched: &mut Vec<usize>) {
@@ -569,88 +568,49 @@ fn project(
     }
     let (center, axes) = placement;
     let inverse = axes.inverse();
-    let extent = Vec2::new(size[0] as f32, size[1] as f32);
     let mut texels = vec![[0; 4]; size[0] as usize * size[1] as usize];
     let mut occupied = vec![false; texels.len()];
-    for (face, corners) in uv.iter().enumerate() {
-        let [a, b, c] = corners.map(|uv| Vec2::new(uv.x, 1.0 - uv.y) * extent);
-        let axes = Mat2::from_cols(b - a, c - a);
-        if axes.determinant().abs() < 1e-8 {
-            continue;
-        }
-        let bary = axes.inverse();
-        let lo = (a.min(b).min(c) - Vec2::splat(0.5)).ceil().max(Vec2::ZERO);
-        let hi = (a.max(b).max(c) - Vec2::splat(0.5)).floor().min(extent - Vec2::ONE);
-        if lo.cmpgt(hi).any() {
-            continue;
-        }
+    for (face, &corners) in uv.iter().enumerate() {
         let mask = Vec3::from_array(surfaces[0].triangles[face].map(|v| masks[v as usize]));
-        for y in lo.y as usize..=hi.y as usize {
-            if cancelled.load(Ordering::Relaxed) {
-                return None;
+        texture_raster::visit_triangle(size, corners, cancelled, |index, weight| {
+            occupied[index] = true;
+            let Some(clip) = target[face] else { return };
+            let unmasked = (1.0 - mask.dot(weight)).clamp(0.0, 1.0);
+            let point = clip[0] * weight.x + clip[1] * weight.y + clip[2] * weight.z;
+            if unmasked <= 0.0 || point.w <= 0.0 || point.z < 0.0 || point.z > point.w {
+                return;
             }
-            for x in lo.x as usize..=hi.x as usize {
-                let uv = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let bc = bary * (uv - a);
-                let weight = Vec3::new(1.0 - bc.x - bc.y, bc.x, bc.y);
-                if weight.min_element() < -1e-6 {
-                    continue;
-                }
-                let index = y * size[0] as usize + x;
-                occupied[index] = true;
-                let Some(clip) = target[face] else { continue };
-                let unmasked = (1.0 - mask.dot(weight)).clamp(0.0, 1.0);
-                let point = clip[0] * weight.x + clip[1] * weight.y + clip[2] * weight.z;
-                if unmasked <= 0.0 || point.w <= 0.0 || point.z < 0.0 || point.z > point.w {
-                    continue;
-                }
-                let point = screen(point);
-                if !point.is_finite()
-                    || point.truncate().cmplt(Vec2::ZERO).any()
-                    || point.truncate().cmpgt(Vec2::ONE).any()
-                {
-                    continue;
-                }
-                let sample = inverse * (point.truncate() - center) + Vec2::splat(0.5);
-                if sample.cmplt(Vec2::ZERO).any() || sample.cmpgt(Vec2::ONE).any() {
-                    continue;
-                }
-                let rgb = bilinear(image, sample);
-                let alpha = (rgb.w * unmasked).round() as u8;
-                let dst = &mut texels[index];
-                if alpha > dst[3] && !depth.occluded(point, face) {
-                    *dst = [rgb.x.round() as u8, rgb.y.round() as u8, rgb.z.round() as u8, alpha];
-                }
+            let point = screen(point);
+            if !point.is_finite() || point.truncate().cmplt(Vec2::ZERO).any() || point.truncate().cmpgt(Vec2::ONE).any()
+            {
+                return;
             }
-        }
+            let sample = inverse * (point.truncate() - center) + Vec2::splat(0.5);
+            if sample.cmplt(Vec2::ZERO).any() || sample.cmpgt(Vec2::ONE).any() {
+                return;
+            }
+            let rgb = bilinear(image, sample);
+            let alpha = (rgb.w * unmasked).round() as u8;
+            let dst = &mut texels[index];
+            if alpha > dst[3] && !depth.occluded(point, face) {
+                *dst = [rgb.x.round() as u8, rgb.y.round() as u8, rgb.z.round() as u8, alpha];
+            }
+        })?;
     }
     let padding = pad_gutter(&mut texels, &occupied, size);
     Some(StencilPixels { rgba: texels, padding })
 }
 
-fn pad_gutter(texels: &mut [[u8; 4]], occupied: &[bool], [w, h]: [u32; 2]) -> Vec<u8> {
-    let (w, h) = (w as isize, h as isize);
+fn pad_gutter(texels: &mut [[u8; 4]], occupied: &[bool], size: [u32; 2]) -> Vec<u8> {
     let mut padding = vec![0; texels.len()];
-    // Only use texels inside a chart as sources. This gives bilinear filtering
-    // one pixel of breathing room and never touches another chart's coverage.
-    for (index, &inside) in occupied.iter().enumerate() {
-        if inside {
-            continue;
+    texture_raster::pad_gutter(size, occupied, |from, to, direction| {
+        if texels[from][3] == 0 {
+            return false;
         }
-        let (x, y) = (index as isize % w, index as isize / w);
-        for (direction, [dx, dy]) in NEIGHBORS.into_iter().enumerate() {
-            let (nx, ny) = (x + dx, y + dy);
-            if !(0..w).contains(&nx) || !(0..h).contains(&ny) {
-                continue;
-            }
-            let from = (ny * w + nx) as usize;
-            if occupied[from] && texels[from][3] != 0 {
-                texels[index] = texels[from];
-                padding[from] |= 1 << (direction ^ 1);
-                break;
-            }
-        }
-    }
+        texels[to] = texels[from];
+        padding[from] |= 1 << direction;
+        true
+    });
     padding
 }
 

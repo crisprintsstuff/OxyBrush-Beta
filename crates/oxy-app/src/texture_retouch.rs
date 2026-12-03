@@ -162,6 +162,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor, has_map: bool) {
                 .on_hover_text(hint)
                 .clicked()
             {
+                ed.texture_mask_bake = None;
                 ed.set_texture_mask_mode(None);
                 ed.texture_stencil.open = false;
                 ed.texture_stencil.cancel();

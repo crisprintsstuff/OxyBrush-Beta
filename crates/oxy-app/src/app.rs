@@ -1009,8 +1009,12 @@ impl App {
             g.viewport.clear_base_color_preview();
         }
         let stencil_preview = crate::texture_stencil::preview_active(ed);
+        let mask_preview = crate::texture_mask_bake::active(ed);
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
-            .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten());
+            .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten())
+            .or_else(|| {
+                mask_preview.then(|| ed.texture_mask_bake.as_ref().and_then(|draft| draft.preview())).flatten()
+            });
         for p in &mut ed.documents[ed.active_document].scene.pieces {
             if !shown(p) && !sources.contains(&p.id) {
                 continue;
