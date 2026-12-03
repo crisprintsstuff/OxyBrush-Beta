@@ -29,7 +29,9 @@ pub enum UiAction {
     ExportMorph,
     ExportScreenshot(crate::snapshot::Options),
     ExportCameraViewport,
-    ExportBaseColor,
+    ExportPaintTexture {
+        material: bool,
+    },
     LoadStencil,
     SaveShot(crate::shot_preview::RenderOutput),
     LoadRenderTexture(crate::shot_preview::TextureRequest),
@@ -1178,8 +1180,10 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     if action.is_none() && std::mem::take(&mut ed.texture_stencil.load_requested) {
         action = Some(UiAction::LoadStencil);
     }
-    if action.is_none() && std::mem::take(&mut ed.export_base_color) {
-        action = Some(UiAction::ExportBaseColor);
+    if action.is_none()
+        && let Some(material) = ed.export_paint_texture.take()
+    {
+        action = Some(UiAction::ExportPaintTexture { material });
     }
     if action.is_none() && ed.character_handoff.is_some() {
         action = Some(UiAction::ContinueCharacter);

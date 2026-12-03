@@ -297,7 +297,14 @@ struct Instances {
 }
 
 fn piece_material(piece: &oxy_doc::Piece) -> Material {
-    let surface = piece.render_material;
+    let mut surface = piece.render_material;
+    if piece.mesh.has_uvs()
+        && piece.render_textures.base_color_layers.as_ref().is_some_and(|stack| stack.has_material_channels())
+    {
+        // Painted maps carry absolute values. The renderer multiplies map texels by these factors.
+        surface.roughness = 1.0;
+        surface.metallic = 1.0;
+    }
     let glass = if surface.use_viewport_glass {
         piece.material.as_deref().and_then(oxy_render::GlassMaterial::from_key)
     } else {
@@ -742,6 +749,11 @@ impl TextureRequest {
             return;
         }
         let previous = piece.render_textures.clone();
+        if self.slot == TextureSlot::MetallicRoughness
+            && previous.base_color_layers.as_ref().is_some_and(|stack| stack.has_material_channels())
+        {
+            return;
+        }
         let slot = self.slot.get(&mut piece.render_textures);
         let replaces_layers = self.slot == TextureSlot::BaseColor && previous.base_color_layers.is_some();
         if *slot == texture && !replaces_layers {
@@ -749,6 +761,9 @@ impl TextureRequest {
         }
         *slot = texture;
         if replaces_layers {
+            if let Some(base) = previous.base_color_layers.as_ref().and_then(|stack| stack.material_base.as_ref()) {
+                piece.render_textures.metallic_roughness = base.map.clone();
+            }
             piece.render_textures.base_color_layers = None;
         }
         doc.history.record("Render texture", oxy_history::Step::RenderTextures { piece: self.piece, previous });
@@ -762,12 +777,17 @@ fn texture_controls(ui: &mut egui::Ui, ed: &mut Editor, piece: u64) {
     if !has_uvs && textures.is_empty() {
         return;
     }
+    let paints_material = textures.base_color_layers.as_ref().is_some_and(|stack| stack.has_material_channels());
     let document = ed.documents[ed.active_document].id;
     egui::CollapsingHeader::new("UV textures").show(ui, |ui| {
         if !has_uvs {
             ui.small("This mesh needs UVs for render textures.");
         }
         for slot in [TextureSlot::BaseColor, TextureSlot::MetallicRoughness] {
+            if slot == TextureSlot::MetallicRoughness && paints_material {
+                ui.small("Roughness and metallic come from the Paint workspace texture layers.");
+                continue;
+            }
             let layered = slot == TextureSlot::BaseColor && textures.base_color_layers.is_some();
             let texture = slot.get(&mut textures);
             let request = TextureRequest { document, piece, slot };
@@ -810,6 +830,8 @@ pub(crate) fn material_controls(ui: &mut egui::Ui, ed: &mut Editor) {
     };
     let id = piece.id;
     let before = piece.render_material;
+    let paints_material =
+        piece.render_textures.base_color_layers.as_ref().is_some_and(|stack| stack.has_material_channels());
     let mut value = before;
     let glass = piece.material.as_deref().and_then(oxy_render::GlassMaterial::from_key);
     ui.strong(&piece.name);
@@ -825,8 +847,11 @@ pub(crate) fn material_controls(ui: &mut egui::Ui, ed: &mut Editor) {
             ui.label("Base color");
             ui.color_edit_button_srgb(&mut value.base_color);
         });
-        ui.add(egui::Slider::new(&mut value.roughness, RenderMaterial::MIN_ROUGHNESS..=1.0).text("Roughness"));
-        ui.add(egui::Slider::new(&mut value.metallic, 0.0..=1.0).text("Metallic"));
+        ui.add_enabled(
+            !paints_material,
+            egui::Slider::new(&mut value.roughness, RenderMaterial::MIN_ROUGHNESS..=1.0).text("Roughness"),
+        );
+        ui.add_enabled(!paints_material, egui::Slider::new(&mut value.metallic, 0.0..=1.0).text("Metallic"));
         ui.add(egui::Slider::new(&mut value.emission, 0.0..=RenderMaterial::MAX_EMISSION).text("Emission"))
             .on_hover_text("Light emitted in the base color. Reflections and nearby surfaces can pick it up.");
     }
