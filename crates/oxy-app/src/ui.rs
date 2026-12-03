@@ -5561,7 +5561,7 @@ pub fn context_hint(ed: &Editor) -> String {
     if ed.uv_draft_active() {
         return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
     }
-    if let Some(hint) = ed.uv_seam_hint() {
+    if let Some(hint) = ed.uv_seam_hint().or_else(|| ed.texture_mask_hint()) {
         return hint.into();
     }
     let m = ed.brush_roles();

@@ -757,10 +757,15 @@ fn decode_render_texture(data: &[u8]) -> Option<(u8, oxy_mesh::render_material::
 /// PLAY v1: version, width/height LE u32, base flag, selected layer index,
 /// count, optional base RGB8, then each layer's kind, visibility, opacity
 /// percent and RGB8 fill or top-left RGBA8 paint pixels.
+/// PLAY v2 adds a mask presence byte after each layer's source, followed
+/// by top-left coverage bytes when present. PTEX retains the flattened map
+/// for readers that only understand PLAY v1.
 fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) -> Vec<u8> {
     use oxy_mesh::render_material::BaseColorLayerSource;
-    let mut raw = Vec::with_capacity(12 + stack.layers.len() * 3 + stack.bytes());
-    raw.push(1);
+    let masked = stack.layers.iter().any(|layer| layer.mask.is_some());
+    let layer_header = if masked { 4 } else { 3 };
+    let mut raw = Vec::with_capacity(12 + stack.layers.len() * layer_header + stack.bytes());
+    raw.push(if masked { 2 } else { 1 });
     for side in stack.size {
         raw.extend(side.to_le_bytes());
     }
@@ -780,6 +785,12 @@ fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) 
                 raw.extend(rgb);
             }
         }
+        if masked {
+            raw.push(u8::from(layer.mask.is_some()));
+            if let Some(mask) = &layer.mask {
+                raw.extend_from_slice(mask);
+            }
+        }
     }
     raw
 }
@@ -789,7 +800,8 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
         BaseColorLayer, BaseColorLayerSource, BaseColorLayers, MAX_BASE_COLOR_LAYERS, RenderTexture,
     };
     let mut r = Reader { data, pos: 0 };
-    if r.u8().ok()? != 1 {
+    let version = r.u8().ok()?;
+    if !matches!(version, 1 | 2) {
         return None;
     }
     let size = [r.u32().ok()?, r.u32().ok()?];
@@ -814,7 +826,16 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
             1 => BaseColorLayerSource::Fill(r.take(3).ok()?.try_into().ok()?),
             _ => return None,
         };
-        stack.layers.push(BaseColorLayer { visible: visible == 1, opacity, source });
+        let mask = if version == 2 {
+            match r.u8().ok()? {
+                0 => None,
+                1 => Some(r.take(len / 3).ok()?.into()),
+                _ => return None,
+            }
+        } else {
+            None
+        };
+        stack.layers.push(BaseColorLayer { visible: visible == 1, opacity, source, mask });
     }
     stack.selected = selected;
     (r.remaining() == 0 && stack.valid()).then_some(stack)
@@ -1408,7 +1429,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         if paint_layers {
             use oxy_mesh::render_material::{MAX_BASE_COLOR_LAYER_BYTES, MAX_BASE_COLOR_LAYERS};
-            if raw_len > (12 + MAX_BASE_COLOR_LAYERS * 3 + MAX_BASE_COLOR_LAYER_BYTES) as u64
+            if raw_len > (12 + MAX_BASE_COLOR_LAYERS * 4 + MAX_BASE_COLOR_LAYER_BYTES) as u64
                 || !scene.pieces.last().is_some_and(|piece| piece.render_textures.base_color_layers.is_none())
             {
                 log::warn!("ignoring oversized, repeated or orphaned base color layers");
@@ -3514,25 +3535,32 @@ mod tests {
     fn base_color_layers_round_trip_and_a_damaged_stack_leaves_the_composite() {
         use oxy_mesh::render_material::{BaseColorLayerSource, BaseColorLayers, RenderTexture};
 
-        let mut piece = crate::Piece::new("Layered", oxy_mesh::primitives::icosphere(1, 1.0));
-        let base = RenderTexture { size: [2, 1], rgb: [10, 20, 30, 40, 50, 60].into() };
-        let mut layers = BaseColorLayers::new(base.size, Some(base));
-        assert!(layers.add(Some([30, 60, 90])));
-        assert!(layers.add(None));
-        layers.layers[0].opacity = 55;
-        layers.layers[1].source = BaseColorLayerSource::Paint([100, 20, 30, 128, 0, 0, 0, 0].into());
-        piece.render_textures.base_color = Some(layers.composite());
-        piece.render_textures.base_color_layers = Some(Box::new(layers));
-        let scene = crate::Scene::new(piece);
-        let mut bytes = encode(&scene.to_data());
-        let loaded = decode(&bytes).unwrap();
-        assert_eq!(loaded.pieces[0].render_textures, scene.active().render_textures);
+        for masked in [false, true] {
+            let mut piece = crate::Piece::new("Layered", oxy_mesh::primitives::icosphere(1, 1.0));
+            let base = RenderTexture { size: [2, 1], rgb: [10, 20, 30, 40, 50, 60].into() };
+            let mut layers = BaseColorLayers::new(base.size, Some(base));
+            assert!(layers.add(Some([30, 60, 90])));
+            assert!(layers.add(None));
+            layers.layers[0].opacity = 55;
+            layers.layers[1].source = BaseColorLayerSource::Paint([100, 20, 30, 128, 0, 0, 0, 0].into());
+            if masked {
+                layers.layers[0].mask = Some([175, 255].into());
+                layers.layers[1].mask = Some([0, 255].into());
+            }
+            assert_eq!(encode_base_color_layers(&layers)[0], if masked { 2 } else { 1 });
+            piece.render_textures.base_color = Some(layers.composite());
+            piece.render_textures.base_color_layers = Some(Box::new(layers));
+            let scene = crate::Scene::new(piece);
+            let mut bytes = encode(&scene.to_data());
+            let loaded = decode(&bytes).unwrap();
+            assert_eq!(loaded.pieces[0].render_textures, scene.active().render_textures);
 
-        let section = bytes.windows(4).position(|tag| tag == b"PLAY").unwrap();
-        bytes[section + 20] ^= 1;
-        let loaded = decode(&bytes).unwrap();
-        assert!(loaded.pieces[0].render_textures.base_color_layers.is_none());
-        assert_eq!(loaded.pieces[0].render_textures.base_color, scene.active().render_textures.base_color);
+            let section = bytes.windows(4).position(|tag| tag == b"PLAY").unwrap();
+            bytes[section + 20] ^= 1;
+            let loaded = decode(&bytes).unwrap();
+            assert!(loaded.pieces[0].render_textures.base_color_layers.is_none());
+            assert_eq!(loaded.pieces[0].render_textures.base_color, scene.active().render_textures.base_color);
+        }
     }
 
     #[test]

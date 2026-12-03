@@ -23,8 +23,33 @@ pub struct Stroke {
     coverage: Vec<f32>,
     touched: Vec<usize>,
     last: Option<Vec2>,
-    color: Vec3,
+    ink: Ink,
     revision: u64,
+}
+
+enum Ink {
+    Color(Vec3),
+    Mask(MaskMode),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaskMode {
+    Hide,
+    Reveal,
+}
+
+impl MaskMode {
+    fn value(self) -> f32 {
+        match self {
+            Self::Hide => 0.0,
+            Self::Reveal => 255.0,
+        }
+    }
+}
+
+pub(crate) struct MaskTool {
+    target: (u64, u64, usize, u64),
+    mode: MaskMode,
 }
 
 struct Dab {
@@ -47,31 +72,44 @@ impl Stroke {
         if self.touched.is_empty() {
             return;
         }
-        let BaseColorLayerSource::Paint(rgba) = &mut self.stack.layers[self.stack.selected].source else {
-            unreachable!("the stroke starts on a paint layer");
-        };
-        let pixels = Arc::make_mut(rgba).as_chunks_mut::<4>().0;
-        let mut changed = false;
-        for &index in &self.touched {
-            let weight = std::mem::replace(&mut self.coverage[index], 0.0);
-            let dst = &mut pixels[index];
-            let old_alpha = f32::from(dst[3]) / 255.0 * (1.0 - weight);
-            let alpha = old_alpha + weight;
-            let next_alpha = (alpha * 255.0).round() as u8;
-            if next_alpha == 0 {
-                continue;
+        let layer = &mut self.stack.layers[self.stack.selected];
+        match self.ink {
+            Ink::Color(color) => {
+                let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+                    unreachable!("a color stroke starts on a paint layer");
+                };
+                let color = color.to_array();
+                write_texels(
+                    Arc::make_mut(rgba).as_chunks_mut::<4>().0,
+                    &mut self.coverage,
+                    &mut self.touched,
+                    |dst, weight| {
+                        let old_alpha = f32::from(dst[3]) / 255.0 * (1.0 - weight);
+                        let alpha = old_alpha + weight;
+                        let next_alpha = (alpha * 255.0).round() as u8;
+                        if next_alpha == 0 {
+                            return dst;
+                        }
+                        let mut next = [0, 0, 0, next_alpha];
+                        for ((channel, old), add) in next.iter_mut().zip(dst).zip(color) {
+                            *channel = ((f32::from(old) * old_alpha + add * weight) / alpha).round() as u8;
+                        }
+                        next
+                    },
+                );
             }
-            let mut next = [0, 0, 0, next_alpha];
-            for ((channel, old), add) in next.iter_mut().zip(*dst).zip(self.color.to_array()) {
-                *channel = ((f32::from(old) * old_alpha + add * weight) / alpha).round() as u8;
+            Ink::Mask(mode) => {
+                let mask = layer.mask.as_mut().expect("a mask stroke starts on an existing mask");
+                let target = mode.value();
+                write_texels(Arc::make_mut(mask), &mut self.coverage, &mut self.touched, |dst, weight| {
+                    (f32::from(dst) + (target - f32::from(dst)) * weight).round() as u8
+                });
             }
-            changed |= next != *dst;
-            *dst = next;
         }
-        for index in self.touched.drain(..) {
-            self.rgb.as_chunks_mut::<3>().0[index] = self.stack.pixel(index);
-        }
-        if changed {
+        if !self.touched.is_empty() {
+            for index in self.touched.drain(..) {
+                self.rgb.as_chunks_mut::<3>().0[index] = self.stack.pixel(index);
+            }
             self.revision = PREVIEW_REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         }
     }
@@ -143,7 +181,48 @@ impl Stroke {
     }
 }
 
+fn write_texels<T: Copy + PartialEq>(
+    pixels: &mut [T],
+    coverage: &mut [f32],
+    touched: &mut Vec<usize>,
+    blend: impl Fn(T, f32) -> T,
+) {
+    touched.retain(|&index| {
+        let weight = std::mem::replace(&mut coverage[index], 0.0);
+        let dst = &mut pixels[index];
+        let next = blend(*dst, weight);
+        let changed = *dst != next;
+        *dst = next;
+        changed
+    });
+}
+
 impl Editor {
+    fn texture_mask_target(&self) -> Option<(u64, u64, usize, u64)> {
+        let piece = self.scene.try_active()?;
+        let stack = piece.render_textures.base_color_layers.as_ref()?;
+        stack.layers.get(stack.selected)?.mask.as_ref()?;
+        Some((self.id, piece.id, stack.selected, self.history.revision()))
+    }
+
+    pub(crate) fn texture_mask_mode(&self) -> Option<MaskMode> {
+        self.texture_mask.as_ref().filter(|tool| self.texture_mask_target() == Some(tool.target)).map(|tool| tool.mode)
+    }
+
+    pub(crate) fn set_texture_mask_mode(&mut self, mode: Option<MaskMode>) {
+        self.texture_mask = mode.zip(self.texture_mask_target()).map(|(mode, target)| MaskTool { target, mode });
+    }
+
+    pub(crate) fn texture_mask_hint(&self) -> Option<&'static str> {
+        if !self.texture_paint_active() || self.brush_roles().ctrl {
+            return None;
+        }
+        match self.texture_mask_mode()? {
+            MaskMode::Hide => Some("Layer mask · drag to hide paint"),
+            MaskMode::Reveal => Some("Layer mask · drag to reveal paint"),
+        }
+    }
+
     pub(crate) fn texture_paint_active(&self) -> bool {
         self.texture_paint
             && self.layout == crate::settings::UiLayout::Workspaces
@@ -183,10 +262,19 @@ impl Editor {
             return true;
         }
         let layer = &stack.layers[stack.selected];
-        if !matches!(layer.source, BaseColorLayerSource::Paint(_)) || !layer.visible {
-            self.status = "Select a visible paint layer before painting".into();
-            return true;
-        }
+        let ink = if let Some(mode) = self.texture_mask_mode() {
+            if !layer.visible {
+                self.status = "Show the selected layer before painting its mask".into();
+                return true;
+            }
+            Ink::Mask(mode)
+        } else {
+            if !matches!(layer.source, BaseColorLayerSource::Paint(_)) || !layer.visible {
+                self.status = "Select a visible paint layer before painting".into();
+                return true;
+            }
+            Ink::Color(self.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0)
+        };
         let rgb = piece.render_textures.base_color.as_ref().filter(|map| map.valid()).map_or_else(
             || vec![255; RenderTexture::byte_count(stack.size).expect("valid texture size")],
             |map| map.rgb.to_vec(),
@@ -198,7 +286,7 @@ impl Editor {
             rgb,
             touched: Vec::new(),
             last: Some(position),
-            color: self.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0,
+            ink,
             revision: 0,
         };
         stroke.paint(&piece.mesh, &self.texture_dab(hit, direction));
@@ -252,7 +340,14 @@ impl Editor {
         piece.render_textures.base_color = Some(RenderTexture { size: stroke.stack.size, rgb: stroke.rgb.into() });
         piece.render_textures.base_color_layers = Some(Box::new(stroke.stack));
         let piece = piece.id;
-        self.history.record("Paint base color texture", oxy_history::Step::RenderTextures { piece, previous });
+        let label = match stroke.ink {
+            Ink::Color(_) => "Paint base color texture",
+            Ink::Mask(_) => "Paint texture layer mask",
+        };
+        self.history.record(label, oxy_history::Step::RenderTextures { piece, previous });
+        if let Ink::Mask(mode) = stroke.ink {
+            self.set_texture_mask_mode(Some(mode));
+        }
     }
 }
 
@@ -330,6 +425,7 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         && let Some(stack) = &mut ed.scene.active_mut().render_textures.base_color_layers
     {
         stack.selected = selected;
+        ed.set_texture_mask_mode(None);
     }
     if let Some((index, visible)) = visibility {
         edit_layers(ed, "Texture layer visibility", |stack| {
@@ -357,6 +453,7 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         }
         selected_layer_actions(ui, ed, &stack, selected, enabled, color);
     }
+    layer_mask_controls(ui, ed, enabled && has_uvs);
     ui.horizontal(|ui| {
         for (label, fill) in [("Add paint", None), ("Add fill", Some(color))] {
             if ui.add_enabled(enabled && has_uvs, egui::Button::new(label)).clicked() {
@@ -412,12 +509,50 @@ fn selected_layer_actions(
     });
 }
 
+fn layer_mask_controls(ui: &mut egui::Ui, ed: &mut Editor, enabled: bool) {
+    let Some(stack) = ed.scene.active().render_textures.base_color_layers.as_ref() else { return };
+    if stack.layers[stack.selected].mask.is_none() {
+        if ui
+            .add_enabled(enabled, egui::Button::new("Add mask"))
+            .on_hover_text("Brush to hide or reveal parts of this layer")
+            .clicked()
+        {
+            let mut added = false;
+            edit_layers(ed, "Add texture layer mask", |stack| {
+                added = stack.add_mask();
+                added
+            });
+            if added {
+                ed.set_texture_mask_mode(Some(MaskMode::Hide));
+            } else {
+                ed.status = "This piece has reached its texture layer memory limit".into();
+            }
+        }
+        return;
+    }
+    let mode = ed.texture_mask_mode();
+    ui.horizontal_wrapped(|ui| {
+        for (label, next) in [("Layer color", None), ("Hide", Some(MaskMode::Hide)), ("Reveal", Some(MaskMode::Reveal))]
+        {
+            if ui.add_enabled(enabled, egui::Button::selectable(mode == next, label)).clicked() {
+                ed.set_texture_mask_mode(next);
+            }
+        }
+        if ui.add_enabled(enabled, egui::Button::new("Remove mask")).clicked() {
+            edit_layers(ed, "Remove texture layer mask", |stack| stack.layers[stack.selected].mask.take().is_some());
+            ed.set_texture_mask_mode(None);
+        }
+    });
+}
+
 fn brush_rgb(ed: &Editor) -> [u8; 3] {
     ed.paint_color.to_array().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
-    ui.selectable_value(&mut ed.texture_paint, false, "Vertex color");
+    if ui.selectable_value(&mut ed.texture_paint, false, "Vertex color").changed() {
+        ed.set_texture_mask_mode(None);
+    }
     let changed = ui.selectable_value(&mut ed.texture_paint, true, "Base color texture").changed();
     if ed.texture_paint && (ui.button("Texture layers").clicked() || changed) {
         use crate::workspace::Panel;

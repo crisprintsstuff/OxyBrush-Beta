@@ -1597,6 +1597,7 @@ pub struct Editor {
     pub pressure: f32,
     pub drag: Drag,
     pub(crate) texture_paint: bool,
+    pub(crate) texture_mask: Option<crate::texture_paint::MaskTool>,
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_base_color: bool,
     pub status: String,
@@ -1969,6 +1970,7 @@ impl Default for Editor {
             pressure: 1.0,
             drag: Drag::None,
             texture_paint: false,
+            texture_mask: None,
             uv_view: Default::default(),
             export_base_color: false,
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
@@ -12424,6 +12426,81 @@ mod tests {
         assert_eq!(frame.bit_depth, png::BitDepth::Eight);
         assert_eq!(&pixels[..frame.buffer_size()], &*painted.rgb);
         std::fs::remove_dir_all(out).unwrap();
+    }
+
+    #[test]
+    fn texture_layer_masks_preview_hide_and_reveal_without_overwriting_color() {
+        use crate::texture_paint::{MaskMode, edit_layers, live_preview};
+
+        for fill in [None, Some([255, 0, 0])] {
+            let mut ed = editor_with_uv_card();
+            ed.texture_paint = true;
+            ed.brush_radius_pt = 70.0;
+            ed.paint_color = Vec3::X;
+            *ed.strength_mut(BrushKind::Paint) = 1.0;
+            let center = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+            ed.pointer = Some(center);
+            if let Some(color) = fill {
+                edit_layers(&mut ed, "Fill", |stack| stack.add(Some(color)));
+            } else {
+                ed.pointer_down(PointerButton::Primary);
+                ed.pointer_released();
+            }
+
+            let original = ed.scene.active().render_textures.clone();
+            edit_layers(&mut ed, "Add mask", |stack| stack.add_mask());
+            let clear_mask = ed.scene.active().render_textures.clone();
+            assert_eq!(clear_mask.base_color, original.base_color);
+
+            ed.set_texture_mask_mode(Some(MaskMode::Hide));
+            let piece = ed.scene.active().id;
+            let start = std::time::Instant::now();
+            ed.pointer_down(PointerButton::Primary);
+            let press = start.elapsed();
+            let move_start = std::time::Instant::now();
+            ed.pointer_moved(center + Vec2::new(0.0, 14.0));
+            let move_time = move_start.elapsed();
+            eprintln!(
+                "Texture mask ({fill:?}) on a two-quad card at 1024 px: press {press:?}, one drag event {move_time:?}"
+            );
+            assert_eq!(ed.scene.active().render_textures, clear_mask);
+            let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = live_preview(&ed.drag, ed.id, piece) else {
+                panic!("the mask brush previews the composite");
+            };
+            assert_ne!(rgb, &*clear_mask.base_color.as_ref().unwrap().rgb);
+            ed.cancel_drag();
+            assert_eq!(ed.scene.active().render_textures, clear_mask);
+
+            ed.pointer = Some(center);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+            let hidden = ed.scene.active().render_textures.clone();
+            let texel = 512 * 1024 + 403;
+            let hidden_layer = &hidden.base_color_layers.as_ref().unwrap().layers[0];
+            let hidden_mask = hidden_layer.mask.as_ref().unwrap();
+            assert!(hidden_mask[texel] < 60);
+            assert_eq!(hidden_mask[512 * 1024 + 512], 255, "the gutter stays untouched");
+            assert_eq!(hidden_layer.source, original.base_color_layers.as_ref().unwrap().layers[0].source);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().render_textures, clear_mask);
+            ed.redo_scene();
+            assert_eq!(ed.scene.active().render_textures, hidden);
+
+            ed.set_texture_mask_mode(Some(MaskMode::Reveal));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+            let revealed = ed.scene.active().render_textures.clone();
+            let layer = &revealed.base_color_layers.as_ref().unwrap().layers[0];
+            assert!(layer.mask.as_ref().unwrap()[texel] > hidden_mask[texel]);
+            assert_eq!(layer.source, hidden_layer.source);
+
+            let data = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+            assert_eq!(data.pieces[0].render_textures, revealed);
+            edit_layers(&mut ed, "Remove mask", |stack| stack.layers[stack.selected].mask.take().is_some());
+            assert_eq!(ed.scene.active().render_textures, original);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().render_textures, revealed);
+        }
     }
 
     #[test]
