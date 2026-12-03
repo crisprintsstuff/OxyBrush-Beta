@@ -163,9 +163,25 @@ layer saves with the existing paint stack.
 For a dry-brush highlight, add a light Fill layer, choose **Peaks**, and
 adjust the layer opacity after applying.
 
+## Bake vertex color to a Paint layer
+
+After unwrapping a vertex-painted piece, open **Paint > Base color texture >
+Texture layers** and click **Bake vertex color…**. A worker transfers the
+visible surface colors to the current UV tile, previews a new **Vertex bake**
+Paint layer, and pads its chart edges by one texel. The bake uses the current
+stack resolution or starts a 1024 × 1024 map. Overlapping UVs share the
+first visible face's color at each texel.
+
+**Apply bake** adds the layer over the existing stack in one Undo step.
+You can paint or mask the new layer, save it in the project, or export the
+composited base color PNG. The original colors are still editable in
+**Vertex color** mode. While the stack includes a baked layer, texture
+preview and path-traced Presentation use the stack for color without
+adding the source vertex tint. Removing the last baked layer restores the tint.
+
 ## Follow-up
 
-Bake vertex color into an editable Paint layer, then add material channels.
+Add paintable material channels, starting with roughness.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

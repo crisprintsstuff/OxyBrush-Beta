@@ -496,7 +496,7 @@ fn fs_main(
 ) -> FsOut {
     var gc = i.group_color;
     //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
-    return shade_mesh(i, front, gc, vec4<f32>(0.0));
+    return shade_mesh(i, front, gc, vec4<f32>(0.0), false);
 }
 
 @fragment
@@ -520,14 +520,14 @@ fn fs_uv(
         let gray = mix(select(0.13, 0.86, parity == 0), 0.495, fade);
         base = vec4<f32>(vec3<f32>(gray), 1.0);
     }
-    var shaded = shade_mesh(i, front, gc, base);
+    var shaded = shade_mesh(i, front, gc, base, uv_display.w != 0u);
     if (i.uv_island != 0u && i.uv_island == uv_display.z) {
         shaded.color = vec4<f32>(mix(shaded.color.rgb, vec3<f32>(0.08, 0.53, 0.95), 0.45), shaded.color.a);
     }
     return shaded;
 }
 
-fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>) -> FsOut {
+fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_color: bool) -> FsOut {
     var n = normalize(i.view_normal);
     if (!front) {
         n = -n;
@@ -559,7 +559,7 @@ fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>) -> FsOut {
     let color_map = piece.material.w > 0.5;
     let paint_w = smoothstep(0.0, 0.9, distance(i.paint, vec3<f32>(1.0))) * u.floor_center.z;
     let has_fur_colors = piece.fur_root.w > 0.5;
-    if (paint_w > 0.0 && !has_fur_colors) {
+    if (paint_w > 0.0 && !has_fur_colors && !baked_vertex_color) {
         let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
         color = mix(color, i.paint * lum * (1.0 + 0.6 * paint_w), paint_w);
     }

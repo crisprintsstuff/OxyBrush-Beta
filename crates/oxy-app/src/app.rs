@@ -1009,12 +1009,10 @@ impl App {
             g.viewport.clear_base_color_preview();
         }
         let stencil_preview = crate::texture_stencil::preview_active(ed);
-        let mask_preview = crate::texture_mask_bake::active(ed);
+        let mask_preview = crate::texture_bake::active(ed);
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
             .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten())
-            .or_else(|| {
-                mask_preview.then(|| ed.texture_mask_bake.as_ref().and_then(|draft| draft.preview())).flatten()
-            });
+            .or_else(|| mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.preview())).flatten());
         for p in &mut ed.documents[ed.active_document].scene.pieces {
             if !shown(p) && !sources.contains(&p.id) {
                 continue;
@@ -1025,8 +1023,16 @@ impl App {
             g.viewport.sync(&g.device, &g.queue, p.id, &mut p.mesh, hard_edge_angle, piece_wire);
             if uv_piece == Some(p.id) {
                 let preview = paint_piece.filter(|&id| id == p.id).and_then(|_| {
-                    texture_stroke
-                        .or_else(|| p.render_textures.base_color.as_ref().map(oxy_render::BaseColorPreview::Stored))
+                    texture_stroke.or_else(|| {
+                        p.render_textures.base_color.as_ref().map(|texture| oxy_render::BaseColorPreview::Stored {
+                            texture,
+                            baked_vertex_color: p
+                                .render_textures
+                                .base_color_layers
+                                .as_ref()
+                                .is_some_and(|s| s.has_vertex_color_bake()),
+                        })
+                    })
                 });
                 g.viewport.sync_base_color(&g.device, &g.queue, p.id, &p.mesh, preview, uv_inspection);
             }

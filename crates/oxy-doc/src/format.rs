@@ -758,14 +758,21 @@ fn decode_render_texture(data: &[u8]) -> Option<(u8, oxy_mesh::render_material::
 /// count, optional base RGB8, then each layer's kind, visibility, opacity
 /// percent and RGB8 fill or top-left RGBA8 paint pixels.
 /// PLAY v2 adds a mask presence byte after each layer's source, followed
-/// by top-left coverage bytes when present. PTEX retains the flattened map
-/// for readers that only understand PLAY v1.
+/// by top-left coverage bytes when present.
+/// PLAY v3 also recognizes kind 2, a Paint source baked from vertex color.
+/// PTEX retains the flattened map for readers without editable layer support.
 fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) -> Vec<u8> {
     use oxy_mesh::render_material::BaseColorLayerSource;
-    let masked = stack.layers.iter().any(|layer| layer.mask.is_some());
-    let layer_header = if masked { 4 } else { 3 };
+    let version = if stack.has_vertex_color_bake() {
+        3
+    } else if stack.layers.iter().any(|layer| layer.mask.is_some()) {
+        2
+    } else {
+        1
+    };
+    let layer_header = if version >= 2 { 4 } else { 3 };
     let mut raw = Vec::with_capacity(12 + stack.layers.len() * layer_header + stack.bytes());
-    raw.push(if masked { 2 } else { 1 });
+    raw.push(version);
     for side in stack.size {
         raw.extend(side.to_le_bytes());
     }
@@ -777,7 +784,7 @@ fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) 
         let visible = u8::from(layer.visible);
         match &layer.source {
             BaseColorLayerSource::Paint(rgba) => {
-                raw.extend([0, visible, layer.opacity]);
+                raw.extend([if layer.from_vertex_color { 2 } else { 0 }, visible, layer.opacity]);
                 raw.extend_from_slice(rgba);
             }
             BaseColorLayerSource::Fill(rgb) => {
@@ -785,7 +792,7 @@ fn encode_base_color_layers(stack: &oxy_mesh::render_material::BaseColorLayers) 
                 raw.extend(rgb);
             }
         }
-        if masked {
+        if version >= 2 {
             raw.push(u8::from(layer.mask.is_some()));
             if let Some(mask) = &layer.mask {
                 raw.extend_from_slice(mask);
@@ -801,7 +808,7 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
     };
     let mut r = Reader { data, pos: 0 };
     let version = r.u8().ok()?;
-    if !matches!(version, 1 | 2) {
+    if !(1..=3).contains(&version) {
         return None;
     }
     let size = [r.u32().ok()?, r.u32().ok()?];
@@ -821,12 +828,13 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
         if visible > 1 || opacity > 100 {
             return None;
         }
+        let from_vertex_color = kind == 2 && version == 3;
         let source = match kind {
-            0 => BaseColorLayerSource::Paint(r.take(len / 3 * 4).ok()?.into()),
+            0 | 2 if kind == 0 || from_vertex_color => BaseColorLayerSource::Paint(r.take(len / 3 * 4).ok()?.into()),
             1 => BaseColorLayerSource::Fill(r.take(3).ok()?.try_into().ok()?),
             _ => return None,
         };
-        let mask = if version == 2 {
+        let mask = if version >= 2 {
             match r.u8().ok()? {
                 0 => None,
                 1 => Some(r.take(len / 3).ok()?.into()),
@@ -835,7 +843,7 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
         } else {
             None
         };
-        stack.layers.push(BaseColorLayer { visible: visible == 1, opacity, source, mask });
+        stack.layers.push(BaseColorLayer { visible: visible == 1, opacity, source, from_vertex_color, mask });
     }
     stack.selected = selected;
     (r.remaining() == 0 && stack.valid()).then_some(stack)
@@ -3535,7 +3543,7 @@ mod tests {
     fn base_color_layers_round_trip_and_a_damaged_stack_leaves_the_composite() {
         use oxy_mesh::render_material::{BaseColorLayerSource, BaseColorLayers, RenderTexture};
 
-        for masked in [false, true] {
+        for (masked, baked, version) in [(false, false, 1), (true, false, 2), (false, true, 3), (true, true, 3)] {
             let mut piece = crate::Piece::new("Layered", oxy_mesh::primitives::icosphere(1, 1.0));
             let base = RenderTexture { size: [2, 1], rgb: [10, 20, 30, 40, 50, 60].into() };
             let mut layers = BaseColorLayers::new(base.size, Some(base));
@@ -3547,7 +3555,8 @@ mod tests {
                 layers.layers[0].mask = Some([175, 255].into());
                 layers.layers[1].mask = Some([0, 255].into());
             }
-            assert_eq!(encode_base_color_layers(&layers)[0], if masked { 2 } else { 1 });
+            layers.layers[1].from_vertex_color = baked;
+            assert_eq!(encode_base_color_layers(&layers)[0], version);
             piece.render_textures.base_color = Some(layers.composite());
             piece.render_textures.base_color_layers = Some(Box::new(layers));
             let scene = crate::Scene::new(piece);

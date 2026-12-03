@@ -1598,7 +1598,7 @@ pub struct Editor {
     pub drag: Drag,
     pub(crate) texture_paint: bool,
     pub(crate) texture_mask: Option<crate::texture_paint::MaskTool>,
-    pub(crate) texture_mask_bake: Option<crate::texture_mask_bake::Draft>,
+    pub(crate) texture_bake: Option<crate::texture_bake::Draft>,
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_base_color: bool,
     pub(crate) texture_stencil: crate::texture_stencil::Stencil,
@@ -1974,7 +1974,7 @@ impl Default for Editor {
             drag: Drag::None,
             texture_paint: false,
             texture_mask: None,
-            texture_mask_bake: None,
+            texture_bake: None,
             uv_view: Default::default(),
             export_base_color: false,
             texture_stencil: crate::texture_stencil::Stencil::default(),
@@ -3189,7 +3189,7 @@ impl Editor {
         }
         let editing_seams = self.uv_seam_wire_piece().is_some();
         let picking_uvs = self.uv_picking();
-        let mask_preview = !self.brush_roles().ctrl && crate::texture_mask_bake::active(self);
+        let mask_preview = !self.brush_roles().ctrl && crate::texture_bake::active(self);
         if !mask_preview && (editing_seams || picking_uvs || self.uv_draft_active()) {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
             let picked = action.is_none()
@@ -5106,7 +5106,7 @@ impl Editor {
             self.finish_texture_paint(true);
             return;
         }
-        if matches!(self.drag, Drag::None) && crate::texture_mask_bake::cancel(self) {
+        if matches!(self.drag, Drag::None) && crate::texture_bake::cancel(self) {
             return;
         }
         self.insert_preview = None;
@@ -12605,8 +12605,93 @@ mod tests {
     }
 
     #[test]
+    fn vertex_color_bake_previews_uv_color_and_keeps_the_source_editable() {
+        use crate::texture_bake::{self as bake, Source};
+        use crate::texture_paint::edit_layers;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let mut uv = Vec::new();
+        assert!(mesh.swap_uvs(&mut uv));
+        for (point, color) in mesh.positions.iter().zip(&mut mesh.color) {
+            *color = if point.x < 0.0 {
+                Vec3::X
+            } else if point.x > 0.0 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
+        }
+        bake::start(&mut ed, Source::VertexColor);
+        assert!(!bake::active(&ed), "baking needs UVs");
+        assert!(!ed.can_undo());
+        assert!(ed.scene.active_mut().mesh.swap_uvs(&mut uv));
+        let original_mesh = ed.scene.active().mesh.to_data();
+        edit_layers(&mut ed, "Existing fill", |stack| stack.add(Some([97, 89, 74])));
+        let previous = ed.scene.active().render_textures.clone();
+
+        let ctx = egui::Context::default();
+        let wait = |ed: &mut Editor| {
+            let start = std::time::Instant::now();
+            bake::start(ed, Source::VertexColor);
+            loop {
+                bake::tick(ed, &ctx);
+                if ed.texture_bake.as_ref().and_then(|draft| draft.preview()).is_some() {
+                    break;
+                }
+                assert!(bake::active(ed) && start.elapsed() < std::time::Duration::from_secs(10), "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            eprintln!("1024 px vertex color bake preview in {:?}", start.elapsed());
+        };
+        wait(&mut ed);
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, baked_vertex_color: true, .. }) =
+            ed.texture_bake.as_ref().unwrap().preview()
+        else {
+            panic!("a vertex bake preview uses the new color texture");
+        };
+        let texel = |x: usize| 512 * 1024 + x;
+        let pixels = rgb.as_chunks::<3>().0;
+        assert_eq!(pixels[texel(409)], [0, 255, 0]);
+        assert_eq!(pixels[texel(410)], [0, 255, 0], "a gutter texel continues the seam color");
+        assert_eq!(pixels[texel(614)], [0, 255, 0]);
+        assert_eq!(pixels[texel(512)], [97, 89, 74], "outside the charts the lower layer shows through");
+        assert_eq!(ed.scene.active().render_textures, previous);
+        assert!(bake::cancel(&mut ed));
+        assert!(!bake::apply(&mut ed));
+
+        wait(&mut ed);
+        assert!(bake::apply(&mut ed));
+        let baked = ed.scene.active().render_textures.clone();
+        let stack = baked.base_color_layers.as_ref().unwrap();
+        assert_eq!(stack.layers[0], previous.base_color_layers.as_ref().unwrap().layers[0]);
+        assert_eq!(stack.selected, 1);
+        assert!(stack.layers[1].from_vertex_color);
+        assert_eq!(ed.scene.active().mesh.to_data(), original_mesh);
+        let file = oxy_doc::format::encode(&ed.scene.to_data());
+        let loaded = oxy_doc::format::decode(&file).unwrap();
+        assert_eq!(loaded.pieces[0].render_textures, baked);
+        assert_eq!(loaded.pieces[0].mesh.color, original_mesh.color);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, previous);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_textures, baked);
+
+        let before = ed.history.revision();
+        let center = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+        ed.paint_color = Vec3::ONE;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        ed.pointer = Some(center);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        assert_ne!(ed.history.revision(), before, "the baked layer remains paintable");
+        assert_eq!(ed.scene.active().mesh.to_data(), original_mesh);
+    }
+
+    #[test]
     fn sculpt_detail_mask_previews_and_replaces_layer_masks_in_one_undo_step() {
-        use crate::texture_mask_bake::{self as bake, Source};
+        use crate::texture_bake::{self as bake, Source};
         use crate::texture_paint::{MaskMode, edit_layers};
         use oxy_mesh::render_material::RenderTexture;
 
@@ -12632,7 +12717,7 @@ mod tests {
             let start = std::time::Instant::now();
             loop {
                 bake::tick(ed, &ctx);
-                if ed.texture_mask_bake.as_ref().and_then(|draft| draft.preview()).is_some() {
+                if ed.texture_bake.as_ref().and_then(|draft| draft.preview()).is_some() {
                     break;
                 }
                 assert!(bake::active(ed) && start.elapsed() < std::time::Duration::from_secs(10), "{}", ed.status);
@@ -12647,8 +12732,7 @@ mod tests {
         ed.pointer_down(PointerButton::Primary);
         ed.pointer_released();
         wait(&mut ed);
-        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = ed.texture_mask_bake.as_ref().unwrap().preview()
-        else {
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = ed.texture_bake.as_ref().unwrap().preview() else {
             panic!("the worker should prepare a texture preview");
         };
         let texel = |x| 512 * size[0] as usize + x;
@@ -12689,7 +12773,7 @@ mod tests {
         ed.scene.active_mut().mesh.set_hidden(vec![true; count]);
         assert!(!bake::apply(&mut ed), "changed geometry or face state invalidates the preview");
         bake::tick(&mut ed, &ctx);
-        assert!(ed.texture_mask_bake.is_none());
+        assert!(ed.texture_bake.is_none());
     }
 
     #[test]

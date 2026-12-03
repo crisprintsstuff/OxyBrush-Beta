@@ -304,8 +304,13 @@ pub(crate) fn preview_active(ed: &Editor) -> bool {
 
 impl Stencil {
     pub(crate) fn preview(&self) -> Option<BaseColorPreview<'_>> {
-        let Projection::Stamp { composite, revision, .. } = self.ready.as_ref()? else { return None };
-        Some(BaseColorPreview::Stroke { size: composite.size, rgb: &composite.rgb, revision: *revision })
+        let Projection::Stamp { stack, composite, revision } = self.ready.as_ref()? else { return None };
+        Some(BaseColorPreview::Stroke {
+            size: composite.size,
+            rgb: &composite.rgb,
+            revision: *revision,
+            baked_vertex_color: stack.has_vertex_color_bake(),
+        })
     }
 }
 
