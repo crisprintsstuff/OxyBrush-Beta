@@ -46,7 +46,7 @@ checkbox next to a layer to toggle visibility. Select a Fill and click **Use
 brush color** to update its color. Each stroke or layer edit is one Undo step.
 
 Each piece can hold up to eight editable layers, within a 64 MiB source-data
-budget. Imported and older flattened maps start underneath the layers at
+budget including masks. Imported and older flattened maps start underneath the layers at
 their original resolution. A piece without a map starts on white at
 1024 × 1024. Replacing or removing the base color map from **UV textures**
 also replaces or removes its layer stack and can be undone.
@@ -83,9 +83,24 @@ and applying the new coordinates changes where the pixels appear.
 Undo restores the earlier coordinates. The first unwrap expects manifold,
 nondegenerate triangles.
 
+## Paintable layer masks
+
+In **Paint > Base color texture > Texture layers**, select a Paint or Fill
+layer and click **Add mask**. Brush on the model with **Hide** or **Reveal**.
+Size and Strength control the brush, and partial strokes blend gradually.
+Use **Layer color** to resume color editing. **Remove mask** restores the
+layer's full coverage at its current opacity.
+
+The mask multiplies the layer's opacity and paint coverage. It saves as
+one coverage byte per texel in `PLAY` v2. Files without masks use v1.
+Older readers load the composited texture from `PTEX`. The viewport
+previews mask strokes as you paint, and the committed result is available
+in Presentation and PNG export. Adding or removing a mask and each stroke
+can be undone.
+
 ## Follow-up
 
-Add layer masks, projected stencils, and additional material channels.
+Add projected stencils and additional material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).
