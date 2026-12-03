@@ -12655,6 +12655,115 @@ mod tests {
         assert_retopo_mirror_seam(&e, 28, 42, 4);
     }
 
+    #[test]
+    fn retopo_edge_slide_moves_a_mirrored_contour_loop_on_the_surface() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        e.start_retopo();
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Contour;
+        r.mirror = true;
+        for y in [260.0, 300.0, 340.0] {
+            e.pointer = Some(Vec2::new(320.0, y));
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_moved(Vec2::new(480.0, y));
+            e.pointer_released();
+        }
+        let cage = e.retopo_cage().unwrap();
+        assert_eq!(cage.quad_count(), 24, "{}", e.status);
+        let on_ring = |p: Vec3| p.y.abs() < 1e-5;
+        let pinned = cage.positions.iter().position(|&p| on_ring(p) && p.x == 0.0 && p.z < 0.0).unwrap() as u32;
+        let edge = cage
+            .edges()
+            .into_iter()
+            .find(|edge| {
+                edge.iter().all(|&v| {
+                    let p = cage.positions[v as usize];
+                    on_ring(p) && p.x >= 0.0 && p.z > 0.6
+                })
+            })
+            .expect("visible edge on the middle loop");
+        let [a, b] = edge.map(|v| e.retopo_project(cage.positions[v as usize]).unwrap());
+        let cursor = (a + b) * 0.5;
+        e.retopo_edit("Pin test vertex", |_, cage| {
+            cage.set_pinned(pinned, true);
+            true
+        });
+        let before = e.retopo_cage().unwrap().clone();
+        e.retopo.as_mut().unwrap().mode = DrawMode::Slide;
+        e.pointer = Some(cursor);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(cursor + Vec2::new(0.0, -16.0));
+        e.pointer_released();
+        let after = e.retopo_cage().unwrap().clone();
+        assert_eq!(before.faces, after.faces);
+        assert_eq!(after.positions[pinned as usize], before.positions[pinned as usize]);
+        let mut moved = 0;
+        for (&origin, &position) in before.positions.iter().zip(&after.positions) {
+            if origin != position {
+                assert!(on_ring(origin));
+                assert!(position.y > 0.0, "{position:?}");
+                assert!((position.length() - 1.0).abs() < 0.004, "{position:?}");
+                moved += 1;
+            }
+        }
+        assert_eq!(moved, 11, "{}", e.status);
+        assert_retopo_mirror_seam(&e, 24, 36, 4);
+        e.undo();
+        assert_eq!(e.retopo_cage().unwrap().positions, before.positions);
+        e.redo();
+        assert_eq!(e.retopo_cage().unwrap().positions, after.positions);
+    }
+
+    #[test]
+    fn retopo_edge_slide_can_move_one_edge_in_either_direction_and_cancel() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        let surface = Mesh::new(
+            vec![
+                Vec3::new(-1.0, -1.0, 0.0),
+                Vec3::new(1.0, -1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(-1.0, 1.0, 0.0),
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        e.scene = Scene::new(Piece::new("Plane", surface));
+        let bounds = e.scene.bounds();
+        e.camera.frame(bounds);
+        e.start_retopo();
+        assert!(e.retopo_edit("Build test cage", |_, cage| {
+            for y in [-0.6, 0.0, 0.6] {
+                for x in [-0.6, 0.0, 0.6] {
+                    cage.add_vertex(Vec3::new(x, y, 0.0));
+                }
+            }
+            for a in [0, 1, 3, 4] {
+                assert!(cage.add_face(&[a, a + 1, a + 4, a + 3], Vec3::Z).is_some());
+            }
+            true
+        }));
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Slide;
+        r.mirror = false;
+        r.slide_loop = false;
+        let cursor = e.retopo_project(Vec3::new(0.0, -0.3, 0.0)).unwrap();
+        let before = e.retopo_cage().unwrap().positions.clone();
+        let revision = e.history.revision();
+        e.pointer = Some(cursor);
+        e.pointer_down(PointerButton::Primary);
+        for side in [-1.0, 1.0] {
+            e.pointer_moved(cursor + Vec2::X * 24.0 * side);
+            let adjusted = &e.retopo_cage().unwrap().positions;
+            let moved: Vec<_> = before.iter().zip(adjusted).filter(|(old, new)| old != new).collect();
+            assert_eq!(moved.len(), 2, "{}", e.status);
+            assert!(moved.iter().all(|(old, new)| (new.x - old.x) * side > 0.0 && new.z.abs() < 1e-5));
+        }
+        e.retopo_cancel_drag();
+        assert_eq!(e.retopo_cage().unwrap().positions, before);
+        assert_eq!(e.history.revision(), revision);
+    }
+
     fn assert_retopo_mirror_seam(e: &Editor, quads: usize, vertices: usize, seam_edges: usize) {
         use oxy_mesh::retopo::{corners, polygon_normal};
         let cage = e.retopo_cage().unwrap();
