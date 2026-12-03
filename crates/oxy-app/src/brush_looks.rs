@@ -12,7 +12,7 @@
 //! before a stroke, rather than at each of them.
 
 use crate::editor::{Editor, StrokeMode};
-use oxy_sculpt::{BrushKind, BrushPreset, KelvinGrabMode, PaintJitter};
+use oxy_sculpt::{BrushKind, BrushPreset, KelvinGrabMode, PaintJitter, SmoothMode};
 
 impl Editor {
     /// Put away the previous brush's settings and bring back the current
@@ -42,6 +42,7 @@ impl Editor {
             look.kind = kind;
             look.accumulate = self.brush_accumulates(kind);
             look.kelvin_grab_mode = self.kelvin_grab_mode(kind);
+            look.smooth_mode = self.smooth_mode(kind);
             look.also_paint = self.brush_also_paints(kind);
             look.rgb_strength = self.brush_rgb_override(kind);
             look.paint_jitter = self.paint_jitter(kind);
@@ -72,6 +73,20 @@ impl Editor {
         let kind = BrushKind::KelvinGrab;
         let current = self.capture_preset(kind.label());
         self.brush_looks.entry(kind).or_insert(current).kelvin_grab_mode = mode;
+    }
+
+    pub(crate) fn smooth_mode(&self, kind: BrushKind) -> SmoothMode {
+        if kind == BrushKind::Smooth {
+            self.brush_looks.get(&kind).map_or(SmoothMode::Standard, |look| look.smooth_mode)
+        } else {
+            SmoothMode::Standard
+        }
+    }
+
+    pub(crate) fn set_smooth_mode(&mut self, mode: SmoothMode) {
+        let kind = BrushKind::Smooth;
+        let current = self.capture_preset(kind.label());
+        self.brush_looks.entry(kind).or_insert(current).smooth_mode = mode;
     }
 
     pub(crate) fn brush_also_paints(&self, kind: BrushKind) -> bool {

@@ -14,7 +14,7 @@
 //! resolves only if an image of that name is loaded, otherwise the preset
 //! applies without an alpha.
 
-use crate::{BrushKind, Falloff, KelvinGrabMode, PaintJitter};
+use crate::{BrushKind, Falloff, KelvinGrabMode, PaintJitter, SmoothMode};
 
 /// Prefix of a brush code (bump the digit if the encoding ever changes).
 pub const CODE_PREFIX: &str = "oxyb1:";
@@ -41,6 +41,7 @@ pub struct BrushPreset {
     pub front_faces_only: bool,
     pub accumulate: bool,
     pub kelvin_grab_mode: KelvinGrabMode,
+    pub smooth_mode: SmoothMode,
     /// Lay vertex color while sculpting (Also paint).
     pub also_paint: bool,
     pub rgb_strength: Option<f32>,
@@ -90,6 +91,7 @@ impl BrushPreset {
             front_faces_only: false,
             accumulate: kind.default_accumulate(),
             kelvin_grab_mode: KelvinGrabMode::default(),
+            smooth_mode: SmoothMode::default(),
             also_paint: false,
             rgb_strength: None,
             paint_jitter: PaintJitter::default(),
@@ -147,6 +149,9 @@ impl BrushPreset {
         if self.kind == BrushKind::KelvinGrab && self.kelvin_grab_mode != KelvinGrabMode::Adaptive {
             kv("kelvin_grab_mode", self.kelvin_grab_mode.key().into());
         }
+        if self.kind == BrushKind::Smooth && self.smooth_mode != SmoothMode::Standard {
+            kv("smooth_mode", self.smooth_mode.key().into());
+        }
         if self.also_paint {
             kv("also_paint", "true".into());
         }
@@ -200,11 +205,14 @@ impl BrushPreset {
         if kind == BrushKind::KelvinGrab {
             p.kelvin_grab_mode = get("kelvin_grab_mode").and_then(KelvinGrabMode::from_key).unwrap_or_default();
         }
+        if kind == BrushKind::Smooth {
+            p.smooth_mode = get("smooth_mode").and_then(SmoothMode::from_key).unwrap_or_default();
+        }
         p.pressure_curves = PRESSURE_CURVE_KEYS.map(|key| get(key).and_then(parse_pressure_shape));
         if let Some(x) = num("radius_pt", 1.0..=1000.0) {
             p.radius_pt = x;
         }
-        if let Some(x) = num("strength", 0.0..=1.0) {
+        if let Some(x) = num("strength", 0.0..=kind.max_strength()) {
             p.strength = x;
         }
         if let Some(f) = get("falloff").and_then(falloff_from_key) {

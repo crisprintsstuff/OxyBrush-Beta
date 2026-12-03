@@ -365,7 +365,8 @@ fn apply(ed: &mut Editor, name: &str, args: &serde_json::Value) -> Apply {
                 ed.brush_radius_pt = size.clamp(2.0, 1000.0);
             }
             if let Some(strength) = strength {
-                *ed.strength_mut(ed.brush_kind) = strength.clamp(0.01, 1.0);
+                let kind = ed.brush_kind;
+                *ed.strength_mut(kind) = strength.clamp(0.01, kind.max_strength());
             }
             Apply::Done(ToolResult::ok(format!(
                 "size {:.0} pt, strength {:.2}",
@@ -891,11 +892,13 @@ fn stroke(ed: &mut Editor, space: Space, points: &[glam::Vec3], invert: bool, pr
             front_faces_only: ed.front_faces_only,
             accumulate: ed.brush_accumulates(kind),
             kelvin_grab_mode: ed.kelvin_grab_mode(kind),
+            smooth_mode: ed.smooth_mode(kind),
             smooth_paint: false,
             also_paint: ed.brush_also_paints(kind),
             rgb_strength: ed.brush_rgb_override(kind).filter(|_| ed.brush_also_paints(kind)),
             auto_smooth: ed.auto_smooth,
             legacy_triangle_smooth: false,
+            legacy_smooth_strength: false,
             gravity: ed.gravity(kind),
             spray: ed.spray,
             noise_scale: ed.noise_scale,

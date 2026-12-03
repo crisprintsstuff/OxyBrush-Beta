@@ -304,7 +304,14 @@ fn edit_section(ui: &mut egui::Ui, ed: &mut Editor) {
         });
         ui.end_row();
         drag_row(ui, ed, "Size", recipe.settings.radius, ed.world_radius_range(), StrokeSetting::Radius);
-        drag_row(ui, ed, "Strength", recipe.settings.strength, 0.01..=1.0, StrokeSetting::Strength);
+        drag_row(
+            ui,
+            ed,
+            "Strength",
+            recipe.settings.strength,
+            0.01..=recipe.settings.kind.max_strength(),
+            StrokeSetting::Strength,
+        );
         ui.label("Falloff");
         egui::ComboBox::from_id_salt("stroke_edit_falloff").selected_text(recipe.settings.falloff.label()).show_ui(
             ui,
