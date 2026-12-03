@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [5.0.0-beta.11] - 2026-12-03
+
 ### Added
 
 - **Roughness and metallic paint (Beta).** Paint or fill both channels in the shared texture layer stack. The Paint viewport previews the lit material. Editable layers save with the project and supply Presentation and packed PNG export. [RFC 0067](docs/rfcs/0067-texture-paint.md#roughness-and-metallic)

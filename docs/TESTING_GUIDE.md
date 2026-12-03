@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 5.0.0-beta.10](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.10).
+Download [OxyBrush Beta 5.0.0-beta.11](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.11).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 5.0.0-beta.10](https://github.com/crisprintsstuff/OxyBru
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-5.0.0-beta.10-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-5.0.0-beta.11-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -46,6 +46,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
 Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
+## 5.0.0-beta.11 smoke test
+
+1. **Unwrap a piece.** In **Paint > UV view**, mark or clear seams on a single-level piece. Choose **Unwrap and pack…**, inspect the checker and packed islands, then apply. Undo and Redo the UV layout.
+2. **Build a texture stack.** In **Paint > Texture paint**, bake vertex color to a Paint layer. Project a stencil, then try Eyedropper, Clone, and Blur on base color. Add a mask by hand and generate another from **Mask from… > Peaks**. Check Undo and save/reopen.
+3. **Paint a material.** Add a low-Roughness, high-Metallic Fill layer. Paint its shared mask to reveal a matte base. Orbit under the viewport lights, check the material in Presentation, and export the metallic-roughness PNG. Verify green carries roughness and blue carries metallic.
+4. **Sculpt and retopologize.** Try Smooth above 1.00 and compare Standard with Surface. In Retopology, mirror a contour, extend an open cage with Draw Strip, and slide an edge loop. Check that shared centerline vertices and pinned points stay in place.
+5. **Check the header and Cloth Filter.** Open two projects and switch workflows in the shared header. In Cloth Filter, adjust Gravity to 0.07 and check that the slider stays in place as the effect activates.
 
 ## 5.0.0-beta.10 smoke test
 
