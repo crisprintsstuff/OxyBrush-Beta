@@ -87,7 +87,7 @@ const MAGIC: &[u8; 4] = b"OXSR";
 /// 7 smooth paint. 8 alpha tile / roll / rotate jitter (+ seed).
 /// 11 delays the initial directional dab and uses continuous alpha repeats.
 /// 12 records the Kelvin Grab mode.
-const VERSION: u8 = 12;
+const VERSION: u8 = 13;
 /// Most events a saved recipe may claim (a sanity bound for damaged files).
 const MAX_EVENTS: usize = 4_000_000;
 
@@ -148,6 +148,7 @@ impl StrokeRecipe {
     /// [version 9+: also_paint:u8]
     /// [version 10: rgb_strength:f32; version 11+: has_rgb_strength:u8, optional rgb_strength:f32]
     /// [version 12+: kelvin_grab_mode:text]
+    /// [version 13+: smooth_mode:text, bounded multipass Smooth strengths]
     /// symmetry:u8   1 x, 2 y, 4 z, 8 polygon smoothing;  radial:u32  radial_axis:u8 (0 x, 1 y, 2 z)
     /// center:f32*3  view:f32*3  paint:f32*3
     /// [version 4+: strength_curve:f32*4 size_curve:f32*4]
@@ -164,7 +165,9 @@ impl StrokeRecipe {
     /// Version 1's `id` is a sample of the raw sample bits, matched with
     /// the name ([`AlphaLookup::Legacy`]).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let version = if self.settings.kind == crate::BrushKind::KelvinGrab
+        let version = if self.settings.kind == crate::BrushKind::Smooth && !self.settings.legacy_smooth_strength {
+            13
+        } else if self.settings.kind == crate::BrushKind::KelvinGrab
             && self.settings.kelvin_grab_mode != crate::KelvinGrabMode::Adaptive
         {
             12
@@ -233,6 +236,9 @@ impl StrokeRecipe {
         }
         if version >= 12 {
             put_text(&mut b, s.kelvin_grab_mode.key());
+        }
+        if version >= 13 {
+            put_text(&mut b, s.smooth_mode.key());
         }
         let y = &self.symmetry;
         // Older writers left bit 3 clear and readers mask the mirror bits.
@@ -346,6 +352,11 @@ impl StrokeRecipe {
         } else {
             crate::KelvinGrabMode::Adaptive
         };
+        let smooth_mode = if version >= 13 {
+            crate::SmoothMode::from_key(&r.text()?).ok_or("unknown Smooth mode")?
+        } else {
+            crate::SmoothMode::Standard
+        };
         let sym = r.u8()?;
         let mut settings = BrushSettings {
             kind,
@@ -359,11 +370,13 @@ impl StrokeRecipe {
             front_faces_only: flags & 4 != 0,
             accumulate: version < 5 || flags & 64 == 0,
             kelvin_grab_mode,
+            smooth_mode,
             smooth_paint: version >= 7 && flags & 128 != 0,
             also_paint,
             rgb_strength,
             auto_smooth,
             legacy_triangle_smooth: sym & 8 == 0,
+            legacy_smooth_strength: kind == crate::BrushKind::Smooth && version < 13,
             gravity,
             spray,
             noise_scale,
@@ -821,6 +834,38 @@ mod tests {
         older.replay(&mut legacy, &mut |_, _| {});
         assert_eq!(current.positions, mesh.positions);
         assert_eq!(current.positions, legacy.positions, "a stationary click keeps its former orientation");
+    }
+
+    #[test]
+    fn smooth_recipe_replays_surface_mode_and_preserves_legacy_strength() {
+        use crate::SmoothMode;
+        let mut base = primitives::icosphere(3, 1.0);
+        let pinned = base.positions.iter().position(|p| p.z > 0.98).unwrap();
+        base.mask[pinned] = 1.0;
+        let settings = BrushSettings {
+            kind: BrushKind::Smooth,
+            radius: 0.5,
+            strength: 2.75,
+            smooth_mode: SmoothMode::Surface,
+            ..Default::default()
+        };
+        let sample = StrokeSample { position: Vec3::Z, normal: Vec3::Z, pressure: 1.0 };
+        let mut live = base.clone();
+        let mut stroke = Stroke::new(settings, Symmetry::default(), false).with_recording();
+        stroke.add_sample(&mut live, sample, &mut |_, _| {});
+        let recipe = stroke.take_recipe().unwrap();
+        let decoded = StrokeRecipe::from_bytes(&recipe.to_bytes(), &|_| None).unwrap();
+        assert_eq!(decoded.settings, settings);
+        let mut replayed = base.clone();
+        decoded.replay(&mut replayed, &mut |_, _| {});
+        assert_ne!(live.positions, base.positions);
+        assert_eq!(replayed.positions, live.positions);
+        assert_eq!(replayed.positions[pinned], base.positions[pinned]);
+
+        let old = StrokeRecipe::from_bytes(&recipe.encode(12), &|_| None).unwrap();
+        assert!(old.settings.legacy_smooth_strength);
+        assert_eq!(old.settings.smooth_mode, SmoothMode::Standard);
+        assert_eq!(StrokeRecipe::from_bytes(&old.to_bytes(), &|_| None).unwrap().settings, old.settings);
     }
 
     #[test]

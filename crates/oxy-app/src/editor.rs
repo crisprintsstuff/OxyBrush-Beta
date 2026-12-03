@@ -3872,11 +3872,13 @@ impl Editor {
             front_faces_only: self.front_faces_only,
             accumulate: self.brush_accumulates(kind),
             kelvin_grab_mode: self.kelvin_grab_mode(kind),
+            smooth_mode: self.smooth_mode(kind),
             smooth_paint: kind == BrushKind::Paint && self.brush_roles().shift,
             also_paint: self.brush_also_paints(kind),
             rgb_strength: self.brush_rgb_override(kind).filter(|_| self.brush_also_paints(kind)),
             auto_smooth: self.auto_smooth,
             legacy_triangle_smooth: false,
+            legacy_smooth_strength: false,
             gravity: self.gravity(kind),
             spray: self.spray,
             noise_scale: self.noise_scale,
@@ -3987,6 +3989,7 @@ impl Editor {
             front_faces_only: self.front_faces_only,
             accumulate: self.brush_accumulates(k),
             kelvin_grab_mode: self.kelvin_grab_mode(k),
+            smooth_mode: self.smooth_mode(k),
             also_paint: self.brush_also_paints(k),
             rgb_strength: self.brush_rgb_override(k),
             paint_jitter: self.paint_jitter(k),
@@ -11155,7 +11158,7 @@ impl Editor {
     pub fn adjust_strength(&mut self, delta: f32) {
         let k = self.brush_kind;
         let s = self.strength_mut(k);
-        *s = (*s + delta).clamp(0.01, 1.0);
+        *s = (*s + delta).clamp(0.01, k.max_strength());
     }
 
     /// Run a keymap command. File commands are returned for the platform layer
@@ -22239,6 +22242,29 @@ Connections: {
         assert_eq!(again.positions, mesh.positions);
         assert_eq!(again.color, mesh.color);
         assert_eq!(again.mask, mesh.mask);
+    }
+
+    #[test]
+    fn surface_smooth_strength_saves_and_applies_when_holding_shift() {
+        use oxy_sculpt::{BrushPreset, SmoothMode};
+        let mut e = editor();
+        e.brush_kind = BrushKind::Smooth;
+        e.set_smooth_mode(SmoothMode::Surface);
+        *e.strength_mut(BrushKind::Smooth) = 2.75;
+        let preset = e.capture_preset("Surface finish");
+        let preset = BrushPreset::from_text(&preset.to_text()).unwrap();
+        assert_eq!(preset.smooth_mode, SmoothMode::Surface);
+        assert_eq!(preset.strength, 2.75);
+
+        let mut restored = editor();
+        restored.apply_preset(&preset);
+        restored.pick_brush_from_key(BrushKind::Draw);
+        restored.modifiers.shift = true;
+        let (kind, invert) = restored.effective_brush();
+        assert_eq!(kind, BrushKind::Smooth);
+        let stroke = restored.new_stroke(kind, invert, 0.2, 0.0);
+        assert_eq!(stroke.settings().smooth_mode, SmoothMode::Surface);
+        assert_eq!(stroke.settings().strength, 2.75);
     }
 
     #[test]

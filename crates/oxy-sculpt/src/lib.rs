@@ -12,6 +12,7 @@ mod falloff;
 mod paint_jitter;
 pub mod preset;
 pub mod recipe;
+mod smooth;
 pub mod wire;
 
 pub use alpha::{Alpha, BuiltinAlpha, wrap_pm1};
@@ -20,6 +21,7 @@ pub use falloff::{Falloff, shift_exponent};
 pub use paint_jitter::PaintJitter;
 pub use preset::BrushPreset;
 pub use recipe::{RecipeEvent, StoredChange, StrokeRecipe, SurfaceChange, replay_estimate_ms, resculpt};
+pub use smooth::SmoothMode;
 
 use glam::{Mat3, Vec2, Vec3};
 use oxy_mesh::{Mesh, raycast::RaycastIndex};
@@ -345,6 +347,10 @@ impl BrushKind {
             _ => 0.4,
         }
     }
+
+    pub fn max_strength(self) -> f32 {
+        if self == Self::Smooth { 4.0 } else { 1.0 }
+    }
 }
 
 /// The direction Gravity pulls: world down (OxyBrush's Y axis is up).
@@ -398,7 +404,7 @@ pub struct BrushSettings {
     pub kind: BrushKind,
     /// World-space radius of the brush.
     pub radius: f32,
-    /// 0..=1
+    /// 0..=1 for most brushes. Smooth also allows extra passes above 1.
     pub strength: f32,
     pub falloff: Falloff,
     /// Moves the middle of the falloff curve, -1..=1: negative keeps more
@@ -415,6 +421,7 @@ pub struct BrushSettings {
     /// Allow successive dabs to build on each other within one stroke.
     pub accumulate: bool,
     pub kelvin_grab_mode: KelvinGrabMode,
+    pub smooth_mode: SmoothMode,
     /// Average neighboring vertex colors for the Paint brush.
     pub smooth_paint: bool,
     /// Also lay vertex color with this sculpt stroke (same falloff as the dab).
@@ -425,6 +432,8 @@ pub struct BrushSettings {
     pub auto_smooth: f32,
     /// Preserve how older stroke recipes smoothed across triangulation edges.
     pub legacy_triangle_smooth: bool,
+    /// Older Smooth recipes capped the blend at each vertex instead of adding passes.
+    pub legacy_smooth_strength: bool,
     /// Gravity: the surface under the brush also sags downward (world -Y)
     /// as the stroke goes, 0..=1, for draping and hanging folds. At 1 one
     /// full-pressure pass sags the middle of the stroke about one brush
@@ -483,11 +492,13 @@ impl Default for BrushSettings {
             front_faces_only: false,
             accumulate: true,
             kelvin_grab_mode: KelvinGrabMode::default(),
+            smooth_mode: SmoothMode::default(),
             smooth_paint: false,
             also_paint: false,
             rgb_strength: None,
             auto_smooth: 0.0,
             legacy_triangle_smooth: false,
+            legacy_smooth_strength: false,
             gravity: 0.0,
             spray: 0.0,
             noise_scale: 3.0,
@@ -2205,6 +2216,11 @@ fn target_positions(
     affected: &[(u32, f32)],
 ) -> Vec<(u32, Vec3)> {
     let kind = settings.kind;
+    if kind == BrushKind::Smooth
+        && (settings.smooth_mode == SmoothMode::Surface || (!settings.legacy_smooth_strength && dab.strength > 1.0))
+    {
+        return smooth::targets(mesh, settings, dab.strength, affected);
+    }
     let sign = if invert { -1.0 } else { 1.0 };
     let (wsum, area_normal, area_center) =
         affected.iter().fold((0.0, Vec3::ZERO, Vec3::ZERO), |(ws, n, c), &(v, w)| {

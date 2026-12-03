@@ -2632,7 +2632,12 @@ fn apply_setting(recipe: &mut StrokeRecipe, setting: StrokeSetting, alphas: &[Ar
         StrokeSetting::Brush(_) => {}
         StrokeSetting::Invert(invert) => recipe.invert = invert,
         StrokeSetting::Radius(radius) => recipe.settings.radius = radius.max(1e-6),
-        StrokeSetting::Strength(strength) => recipe.settings.strength = strength.clamp(0.0, 1.0),
+        StrokeSetting::Strength(strength) => {
+            recipe.settings.strength = strength.clamp(0.0, recipe.settings.kind.max_strength());
+            if recipe.settings.kind == BrushKind::Smooth && recipe.settings.strength > 1.0 {
+                recipe.settings.legacy_smooth_strength = false;
+            }
+        }
         StrokeSetting::Falloff(falloff) => recipe.settings.falloff = falloff,
         StrokeSetting::Spacing(spacing) => recipe.settings.spacing = spacing.clamp(0.02, 1.0),
         StrokeSetting::Alpha(None) => recipe.alpha = None,
