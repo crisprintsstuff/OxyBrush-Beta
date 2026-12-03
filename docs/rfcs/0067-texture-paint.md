@@ -142,10 +142,30 @@ The eyedropper and source pick leave the project untouched. Clone and
 Blur preview during the stroke, apply as one Undo step, and save with
 the existing texture layers.
 
+## Layer masks from sculpt detail
+
+Under **Paint > Base color texture > Texture layers**, choose **Mask from…**
+on a visible Paint or Fill layer. **Sculpt mask** reveals areas protected
+by the current sculpt mask, including its soft edges. **Face group…**
+lets you click a visible face to reveal its entire visible group. Choose
+**Cavities** for concave details or **Peaks** for convex ridges. The same
+curvature calculation drives the corresponding sculpt mask commands.
+
+A worker transfers coverage into the current single UV tile. Hidden faces
+contribute zero, and overlapping UVs share the highest coverage at a
+texel. One texel of gutter padding keeps chart edges visible when filtered.
+The viewport previews the result while you orbit the model. **Apply**
+sets the editable mask as one Undo step. If the layer already has a mask,
+**Replace mask** commits the preview over it. **Cancel** discards the
+preview. Use **Hide** and **Reveal** to refine the applied mask. The
+layer saves with the existing paint stack.
+
+For a dry-brush highlight, add a light Fill layer, choose **Peaks**, and
+adjust the layer opacity after applying.
+
 ## Follow-up
 
-Add masks from sculpt detail, a vertex-color bake, and additional
-material channels.
+Bake vertex color into an editable Paint layer, then add material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

@@ -253,7 +253,7 @@ pub(crate) fn blend_color(dst: [u8; 4], color: [f32; 3], weight: f32) -> [u8; 4]
     next
 }
 
-fn paint_uvs(mesh: &Mesh) -> Result<(), &'static str> {
+pub(crate) fn paint_uvs(mesh: &Mesh) -> Result<(), &'static str> {
     let uvs = mesh.uvs();
     if uvs.is_empty() {
         return Err("The selected piece needs UVs for texture painting");
@@ -335,6 +335,9 @@ impl Editor {
 
     pub(crate) fn begin_texture_paint(&mut self, position: Vec2) -> bool {
         let Some((hit, direction)) = self.texture_hit(position) else { return false };
+        if crate::texture_mask_bake::click(self, hit.triangle) {
+            return true;
+        }
         if self.job_blocks_active() {
             self.status = "Wait for the current job to finish before painting".into();
             return true;
@@ -623,7 +626,10 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         }
         selected_layer_actions(ui, ed, &stack, selected, enabled, color);
     }
-    layer_mask_controls(ui, ed, enabled && has_uvs);
+    if !crate::texture_mask_bake::active(ed) {
+        layer_mask_controls(ui, ed, enabled && has_uvs);
+    }
+    crate::texture_mask_bake::controls(ui, ed, enabled && has_uvs);
     ui.horizontal(|ui| {
         for (label, fill) in [("Add paint", None), ("Add fill", Some(color))] {
             if ui.add_enabled(enabled && has_uvs, egui::Button::new(label)).clicked() {
@@ -730,6 +736,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         && ui.toggle_value(&mut ed.texture_stencil.open, "Stencil").changed()
         && ed.texture_stencil.open;
     if stencil_opened {
+        ed.texture_mask_bake = None;
         ed.set_texture_mask_mode(None);
         ed.texture_retouch.tool = Tool::Paint;
     }

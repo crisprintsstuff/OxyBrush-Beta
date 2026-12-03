@@ -1598,6 +1598,7 @@ pub struct Editor {
     pub drag: Drag,
     pub(crate) texture_paint: bool,
     pub(crate) texture_mask: Option<crate::texture_paint::MaskTool>,
+    pub(crate) texture_mask_bake: Option<crate::texture_mask_bake::Draft>,
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_base_color: bool,
     pub(crate) texture_stencil: crate::texture_stencil::Stencil,
@@ -1973,6 +1974,7 @@ impl Default for Editor {
             drag: Drag::None,
             texture_paint: false,
             texture_mask: None,
+            texture_mask_bake: None,
             uv_view: Default::default(),
             export_base_color: false,
             texture_stencil: crate::texture_stencil::Stencil::default(),
@@ -3187,7 +3189,8 @@ impl Editor {
         }
         let editing_seams = self.uv_seam_wire_piece().is_some();
         let picking_uvs = self.uv_picking();
-        if editing_seams || picking_uvs || self.uv_draft_active() {
+        let mask_preview = !self.brush_roles().ctrl && crate::texture_mask_bake::active(self);
+        if !mask_preview && (editing_seams || picking_uvs || self.uv_draft_active()) {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
             let picked = action.is_none()
                 && if editing_seams { self.edit_uv_seam(p) } else { picking_uvs && self.pick_uv_island(p) };
@@ -5101,6 +5104,9 @@ impl Editor {
         }
         if matches!(self.drag, Drag::TexturePaint(_)) {
             self.finish_texture_paint(true);
+            return;
+        }
+        if matches!(self.drag, Drag::None) && crate::texture_mask_bake::cancel(self) {
             return;
         }
         self.insert_preview = None;
@@ -12596,6 +12602,94 @@ mod tests {
         ed.undo_scene();
         assert!(!ed.can_undo());
         assert!(ed.scene.active().render_textures.base_color.is_none());
+    }
+
+    #[test]
+    fn sculpt_detail_mask_previews_and_replaces_layer_masks_in_one_undo_step() {
+        use crate::texture_mask_bake::{self as bake, Source};
+        use crate::texture_paint::{MaskMode, edit_layers};
+        use oxy_mesh::render_material::RenderTexture;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let groups = mesh
+            .triangles
+            .iter()
+            .map(|face| if face.iter().any(|&v| mesh.positions[v as usize].x > 0.0) { 2 } else { 1 })
+            .collect();
+        mesh.set_groups(groups);
+        // Continuous sculpt coverage across the geometric seam, despite distinct UV islands.
+        mesh.mask.iter_mut().zip(&mesh.positions).for_each(|(mask, p)| *mask = (p.x + 1.0) * 0.5);
+        let original_mesh = mesh.to_data();
+        let size = [1024; 2];
+        ed.scene.active_mut().render_textures.base_color =
+            Some(RenderTexture { size, rgb: vec![48; size[0] as usize * size[1] as usize * 3].into() });
+        edit_layers(&mut ed, "Add highlights", |stack| stack.add(Some([255; 3])));
+        let original = ed.scene.active().render_textures.clone();
+        let ctx = egui::Context::default();
+        let wait = |ed: &mut Editor| {
+            let start = std::time::Instant::now();
+            loop {
+                bake::tick(ed, &ctx);
+                if ed.texture_mask_bake.as_ref().and_then(|draft| draft.preview()).is_some() {
+                    break;
+                }
+                assert!(bake::active(ed) && start.elapsed() < std::time::Duration::from_secs(10), "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            eprintln!("1024 px sculpt detail mask preview in {:?}", start.elapsed());
+        };
+
+        bake::pick_group(&mut ed);
+        let left = ed.camera.project(Vec3::new(-0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
+        ed.pointer = Some(left);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        wait(&mut ed);
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = ed.texture_mask_bake.as_ref().unwrap().preview()
+        else {
+            panic!("the worker should prepare a texture preview");
+        };
+        let texel = |x| 512 * size[0] as usize + x;
+        assert_eq!(rgb.as_chunks::<3>().0[texel(205)], [255; 3]);
+        assert_eq!(rgb.as_chunks::<3>().0[texel(820)], [48; 3]);
+        assert_eq!(ed.scene.active().render_textures, original);
+        ed.cancel_drag();
+        assert!(!bake::apply(&mut ed));
+
+        bake::start(&mut ed, Source::FaceGroup(1));
+        wait(&mut ed);
+        assert!(bake::apply(&mut ed));
+        assert!(ed.texture_mask_mode() == Some(MaskMode::Hide));
+        let grouped = ed.scene.active().render_textures.clone();
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, original);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_textures, grouped);
+
+        bake::start(&mut ed, Source::SculptMask);
+        wait(&mut ed);
+        ed.camera.yaw += 0.1;
+        assert!(bake::apply(&mut ed), "orbiting keeps the UV preview valid");
+        let masked = ed.scene.active().render_textures.clone();
+        let alpha = masked.base_color_layers.as_ref().unwrap().layers[0].mask.as_ref().unwrap();
+        assert!((126..=129).contains(&alpha[texel(409)]));
+        assert!((126..=129).contains(&alpha[texel(615)]));
+        assert_eq!(alpha[texel(512)], 0, "the gutter between both islands stays empty");
+        assert_eq!(ed.scene.active().mesh.to_data(), original_mesh);
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(saved.pieces[0].render_textures, masked);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, grouped, "undo restores the replaced mask");
+
+        bake::start(&mut ed, Source::SculptMask);
+        wait(&mut ed);
+        let count = ed.scene.active().mesh.triangle_count();
+        ed.scene.active_mut().mesh.set_hidden(vec![true; count]);
+        assert!(!bake::apply(&mut ed), "changed geometry or face state invalidates the preview");
+        bake::tick(&mut ed, &ctx);
+        assert!(ed.texture_mask_bake.is_none());
     }
 
     #[test]

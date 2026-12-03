@@ -1134,6 +1134,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     crate::references::alignment_overlay(ui, ed, canvas);
     crate::texture_stencil::overlay(ui, ed, canvas);
+    crate::texture_mask_bake::tick(ed, ui.ctx());
     draw_curve(ui, ed, canvas);
     if viewing_shot {
         crate::shot_camera::overlay(ui, ed, canvas);
@@ -5566,8 +5567,10 @@ pub fn context_hint(ed: &Editor) -> String {
     if ed.uv_draft_active() {
         return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
     }
-    if let Some(hint) =
-        ed.uv_seam_hint().or_else(|| ed.texture_mask_hint()).or_else(|| crate::texture_retouch::hint(ed))
+    if let Some(hint) = crate::texture_mask_bake::hint(ed)
+        .or_else(|| ed.uv_seam_hint())
+        .or_else(|| ed.texture_mask_hint())
+        .or_else(|| crate::texture_retouch::hint(ed))
     {
         return hint.into();
     }
