@@ -58,7 +58,7 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
     for (mode, label, help) in [
         (DrawMode::Points, "Points", "Place and edit points on the source mesh"),
         (DrawMode::Contour, "Contour", "Drag two cuts across a limb to bridge their rings with quads"),
-        (DrawMode::Strip, "Draw strip", "Drag along the source mesh and resize the preview before applying"),
+        (DrawMode::Strip, "Draw strip", "Drag along the source mesh. Start on a cage border edge to extend the cage."),
         (DrawMode::Strokes, "Strokes", "Draw successive boundaries to fill the space between them with quads"),
     ] {
         ui.selectable_value(&mut r.mode, mode, label).on_hover_text(help);
@@ -101,7 +101,7 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
                         .suffix(" pt")
                         .update_while_editing(false),
                 )
-                .on_hover_text("Width across the stroke in the view where you drew it");
+                .on_hover_text("Width across the stroke. A snapped start uses the width of the border edge.");
             let segments = ui.add_enabled(
                 !busy,
                 egui::DragValue::new(&mut r.strip_segments)
@@ -354,6 +354,11 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     if let Drag::Retopo(d) = &ed.drag {
         match d.as_ref() {
             RetopoDrag::Path(stroke) => {
+                if let Some([a, b]) = stroke.start_border()
+                    && let (Some(a), Some(b)) = (ed.retopo_project(a), ed.retopo_project(b))
+                {
+                    painter.line_segment([to_ui(a), to_ui(b)], Stroke::new(3.0, accent));
+                }
                 painter.add(egui::Shape::line(
                     stroke.points.iter().copied().map(to_ui).collect(),
                     Stroke::new(2.0, accent),

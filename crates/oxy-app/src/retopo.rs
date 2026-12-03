@@ -1010,7 +1010,14 @@ impl Editor {
                 self.status = "Wait for the running operation to finish".into();
             } else if mode == DrawMode::Contour {
                 self.drag = Drag::Retopo(Box::new(RetopoDrag::Contour { start: p }));
-            } else if let Some(stroke) = strip::Stroke::start(self, p) {
+            } else if let Some(mut stroke) = strip::Stroke::start(self, p) {
+                if mode == DrawMode::Strip
+                    && let Err(message) = stroke.snap_start(self, p)
+                {
+                    self.retopo_cancel_strip();
+                    self.status = message.into();
+                    return true;
+                }
                 self.drag = Drag::Retopo(Box::new(RetopoDrag::Path(stroke)));
             } else {
                 self.drag = Drag::Orbit;
