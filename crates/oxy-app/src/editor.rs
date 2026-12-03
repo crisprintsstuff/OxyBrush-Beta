@@ -1263,6 +1263,7 @@ pub enum JobResult {
         surface: u64,
         generation: u64,
         revision: u64,
+        mirror: Option<crate::retopo::Mirror>,
         samples: Option<Vec<crate::retopo::StrokeSample>>,
     },
     /// A Scene Project stamp evaluated on a copy of the original mesh.
@@ -10036,9 +10037,9 @@ impl Editor {
                 self.active_document = previous;
                 status
             }
-            Ok(JobResult::RetopoStroke { surface, generation, revision, samples }) => {
+            Ok(JobResult::RetopoStroke { surface, generation, revision, mirror, samples }) => {
                 let previous = std::mem::replace(&mut self.active_document, doc_idx);
-                let status = self.retopo_finish_stroke(surface, generation, revision, samples);
+                let status = self.retopo_finish_stroke(surface, generation, revision, mirror, samples);
                 self.active_document = previous;
                 status
             }
@@ -12354,7 +12355,9 @@ mod tests {
         use crate::retopo::DrawMode;
         let mut e = editor();
         e.start_retopo();
-        e.retopo.as_mut().unwrap().mode = DrawMode::Strip;
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Strip;
+        r.mirror = false;
 
         let start = Vec2::new(325.0, 300.0);
         e.pointer = Some(start);
@@ -12395,7 +12398,9 @@ mod tests {
         use crate::retopo::DrawMode;
         let mut e = editor();
         e.start_retopo();
-        e.retopo.as_mut().unwrap().mode = DrawMode::Strip;
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Strip;
+        r.mirror = false;
         let draw = |ed: &mut Editor| {
             ed.pointer = Some(Vec2::new(325.0, 300.0));
             ed.pointer_down(PointerButton::Primary);
@@ -12416,6 +12421,103 @@ mod tests {
         assert!(e.retopo.as_ref().unwrap().strip.is_none());
         assert_eq!(e.scene.pieces.len(), 1);
         assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn retopo_mirrored_strip_previews_both_sides_and_welds_the_seam() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        e.start_retopo();
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Strip;
+        r.mirror = true;
+        r.strip_segments = 4;
+        let draw = |ed: &mut Editor, start, end| {
+            ed.pointer = Some(start);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(end);
+            ed.pointer_released();
+        };
+        draw(&mut e, Vec2::new(416.0, 250.0), Vec2::new(416.0, 350.0));
+        let preview = e.retopo.as_ref().unwrap().strip.as_ref().unwrap();
+        let quads: Vec<_> = preview.quads().collect();
+        assert_eq!(quads.len(), 8, "{}", e.status);
+        let mirror = e.retopo_mirror().unwrap();
+        let mut expected = quads[0].map(|p| mirror.reflect(p));
+        expected.reverse();
+        assert_eq!(quads[1], expected);
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.retopo_apply_strip();
+        assert_retopo_mirror_seam(&e, 8, 15, 4);
+
+        draw(&mut e, Vec2::new(345.0, 250.0), Vec2::new(345.0, 350.0));
+        assert_eq!(e.retopo.as_ref().unwrap().strip.as_ref().unwrap().quads().count(), 8);
+        e.retopo.as_mut().unwrap().mirror = false;
+        e.retopo_apply_strip();
+        assert!(e.retopo.as_ref().unwrap().strip.is_none());
+        assert_eq!(e.retopo_cage().unwrap().quad_count(), 8);
+        e.retopo.as_mut().unwrap().mirror = true;
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.redo();
+        assert_retopo_mirror_seam(&e, 8, 15, 4);
+
+        draw(&mut e, Vec2::new(325.0, 300.0), Vec2::new(475.0, 300.0));
+        assert!(e.status.contains("one side"), "{}", e.status);
+        e.retopo_apply_strip();
+        assert_retopo_mirror_seam(&e, 8, 15, 4);
+    }
+
+    #[test]
+    fn retopo_mirrored_strokes_reuse_both_boundaries_when_extending() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        e.start_retopo();
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Strokes;
+        r.mirror = true;
+        r.stroke_segments = 4;
+        let stroke = |ed: &mut Editor, y, reverse| {
+            let left = Vec2::new(403.0, y);
+            let right = Vec2::new(475.0, y);
+            let (start, end) = if reverse { (right, left) } else { (left, right) };
+            ed.pointer = Some(start);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(end);
+            ed.pointer_released();
+        };
+        stroke(&mut e, 270.0, false);
+        let guide = e.retopo.as_ref().unwrap().guide.as_ref().unwrap();
+        assert_eq!(guide.mirror, e.retopo_mirror());
+        assert_eq!(guide.points[0].x, 0.0);
+        stroke(&mut e, 300.0, true);
+        assert_retopo_mirror_seam(&e, 8, 18, 1);
+        stroke(&mut e, 330.0, false);
+        assert_retopo_mirror_seam(&e, 16, 27, 2);
+        e.undo();
+        assert_retopo_mirror_seam(&e, 8, 18, 1);
+        e.redo();
+        assert_retopo_mirror_seam(&e, 16, 27, 2);
+    }
+
+    fn assert_retopo_mirror_seam(e: &Editor, quads: usize, vertices: usize, seam_edges: usize) {
+        use oxy_mesh::retopo::{corners, polygon_normal};
+        let cage = e.retopo_cage().unwrap();
+        let mirror = e.retopo_mirror().unwrap();
+        assert_eq!(cage.quad_count(), quads, "{}", e.status);
+        assert_eq!(cage.positions.len(), vertices);
+        assert!(cage.positions.iter().all(|&p| mirror.find(cage, p).is_some()));
+        for face in &cage.faces {
+            let points: Vec<_> = corners(face).iter().map(|&v| cage.positions[v as usize]).collect();
+            assert!(polygon_normal(&points).dot(points.iter().copied().sum()) > 0.0);
+        }
+        let seam: Vec<_> = cage
+            .edge_faces()
+            .into_iter()
+            .filter(|(edge, _)| edge.iter().all(|&v| cage.positions[v as usize].x == mirror.cx))
+            .collect();
+        assert_eq!(seam.len(), seam_edges);
+        assert!(seam.iter().all(|(_, faces)| faces.len() == 2));
     }
 
     #[test]

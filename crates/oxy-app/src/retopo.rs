@@ -95,6 +95,7 @@ pub struct Guide {
     pub mode: DrawMode,
     pub points: Vec<Vec3>,
     pub attached: bool,
+    pub mirror: Option<Mirror>,
     generation: u64,
     revision: u64,
 }
@@ -173,7 +174,7 @@ pub enum Hit {
 
 /// The X mirror plane of the retopology tool: points at exactly mirrored
 /// positions are each other's partners; points on the plane are their own.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mirror {
     pub cx: f32,
     /// How close (world units) counts as the same position.
@@ -191,6 +192,16 @@ impl Mirror {
 
     pub fn on_plane(&self, p: Vec3) -> bool {
         (p.x - self.cx).abs() <= self.tol
+    }
+
+    fn path_crosses_plane(&self, points: impl IntoIterator<Item = Vec3>) -> bool {
+        let mut left = false;
+        let mut right = false;
+        for point in points {
+            left |= point.x < self.cx;
+            right |= point.x > self.cx;
+        }
+        left && right
     }
 
     /// The vertex at `p` mirrored, if any (`p` itself when on the plane).
@@ -226,6 +237,29 @@ impl Mirror {
             }
         }
     }
+}
+
+/// Each new path vertex gets a reflected partner, or shares its index on the seam.
+fn add_path_vertex(cage: &mut Cage, point: Vec3, mirror: Option<Mirror>) -> [u32; 2] {
+    let vertex = cage.add_vertex(point);
+    let partner = mirror.filter(|m| point.x != m.cx).map_or(vertex, |m| cage.add_vertex(m.reflect(point)));
+    [vertex, partner]
+}
+
+fn add_path_quad(cage: &mut Cage, vertices: [[u32; 2]; 4], outward: Vec3, mirror: Option<Mirror>) -> Option<usize> {
+    let primary = vertices.map(|[v, _]| v);
+    let face = cage.add_face(&primary, outward)?;
+    if let Some(mirror) = mirror {
+        let mut reflected = vertices.map(|[_, v]| v);
+        reflected.reverse();
+        let partner = cage.add_face(&reflected, mirror.reflect_dir(outward))?;
+        // Reflection reverses handedness. Adjoining faces must agree on
+        // whether both halves need to reverse the supplied winding.
+        if (corners(&cage.faces[face])[0] == primary[0]) != (corners(&cage.faces[partner])[0] == reflected[0]) {
+            return None;
+        }
+    }
+    Some(face)
 }
 
 /// A face's vertices as a sorted set.
@@ -1239,12 +1273,13 @@ impl Editor {
         }
         let entry = attached.then(|| self.history.newest_id()).flatten();
         let revision = self.history.revision();
+        let mirror = if mode == DrawMode::Strokes { self.retopo_mirror() } else { None };
         if let Some(r) = self.retopo.as_mut() {
             if let Some(id) = entry {
                 r.guide_history.insert(id, r.guide.take());
             }
             r.guide_redo = None;
-            r.guide = Some(Guide { mode, points, attached, generation: r.generation, revision });
+            r.guide = Some(Guide { mode, points, attached, mirror, generation: r.generation, revision });
         }
     }
 
