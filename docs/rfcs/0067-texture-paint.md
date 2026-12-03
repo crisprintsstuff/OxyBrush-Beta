@@ -121,10 +121,31 @@ one viewport, the existing single-tile texture limits, and a one-million
 triangle budget across the visible pieces. Projection uses piece meshes
 and their face visibility for occlusion.
 
+## Texture retouching
+
+In **Paint > Base color texture > Texture layers**, select **Eyedropper**
+and click the model to sample its composited base color and return to
+Paint. **Clone** starts with a source click, then copies from the
+composited texture into the selected visible Paint layer. Use **Pick new
+source** to place a different anchor. The UV offset is determined by the
+source and the start of each stroke. Each stroke samples the texture as
+it looked when that stroke began.
+
+**Blur** softens color on the selected visible Paint layer using nearby
+texels and preserves its existing coverage and layer mask. Transparent
+neighbors contribute no color. Both brushes use the usual size,
+strength, sculpt mask, and face visibility. The tools work in the
+single UV tile using texture coordinates. Leave UV gutters between
+islands to keep their neighboring texels separate.
+
+The eyedropper and source pick leave the project untouched. Clone and
+Blur preview during the stroke, apply as one Undo step, and save with
+the existing texture layers.
+
 ## Follow-up
 
-Add texture retouching, masks from sculpt detail, a vertex-color bake,
-and additional material channels.
+Add masks from sculpt detail, a vertex-color bake, and additional
+material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

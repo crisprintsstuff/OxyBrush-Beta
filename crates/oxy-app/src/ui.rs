@@ -5566,7 +5566,9 @@ pub fn context_hint(ed: &Editor) -> String {
     if ed.uv_draft_active() {
         return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
     }
-    if let Some(hint) = ed.uv_seam_hint().or_else(|| ed.texture_mask_hint()) {
+    if let Some(hint) =
+        ed.uv_seam_hint().or_else(|| ed.texture_mask_hint()).or_else(|| crate::texture_retouch::hint(ed))
+    {
         return hint.into();
     }
     let m = ed.brush_roles();
@@ -9825,6 +9827,11 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
         return;
     }
     if ed.texture_paint_active() && !ed.brush_roles().ctrl {
+        if ed.texture_retouch.tool == crate::texture_retouch::Tool::Eyedropper {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            return;
+        }
+        crate::texture_retouch::draw_source(&painter, ed, canvas);
         if !ed.hide_cursor_during_stroke || !matches!(ed.drag, Drag::TexturePaint(_)) {
             painter.circle_stroke(pos, ed.brush_radius_pt, EStroke::new(1.0, ed.accent_color()));
         }

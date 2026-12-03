@@ -1,6 +1,7 @@
 //! Paint and composite base color layers on the active piece's existing UVs.
 
 use crate::editor::{Drag, Editor};
+use crate::texture_retouch::{self, Tool};
 use crate::workspace::Workspace;
 use glam::{Vec2, Vec3};
 use oxy_mesh::render_material::{
@@ -31,6 +32,8 @@ enum Ink {
     Color(Vec3),
     Mask(MaskMode),
     Stencil(Arc<crate::texture_stencil::StencilPixels>),
+    Clone { source: RenderTexture, offset: [i32; 2] },
+    Blur(Arc<[u8]>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +96,33 @@ impl Stroke {
                 write_texels(Arc::make_mut(mask), &mut self.coverage, &mut self.touched, |_, dst, weight| {
                     (f32::from(dst) + (target - f32::from(dst)) * weight).round() as u8
                 });
+            }
+            Ink::Clone { source, offset } => {
+                let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+                    unreachable!("a clone stroke starts on a paint layer");
+                };
+                write_texels(
+                    Arc::make_mut(rgba).as_chunks_mut::<4>().0,
+                    &mut self.coverage,
+                    &mut self.touched,
+                    |index, dst, weight| {
+                        texture_retouch::clone_color(source, index, *offset)
+                            .map_or(dst, |color| blend_color(dst, color, weight))
+                    },
+                );
+            }
+            Ink::Blur(source) => {
+                let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+                    unreachable!("a blur stroke starts on a paint layer");
+                };
+                let pixels = source.as_chunks::<4>().0;
+                let size = self.stack.size;
+                write_texels(
+                    Arc::make_mut(rgba).as_chunks_mut::<4>().0,
+                    &mut self.coverage,
+                    &mut self.touched,
+                    |index, dst, weight| texture_retouch::blur_color(pixels, size, index, weight, dst),
+                );
             }
             Ink::Stencil(ink) => {
                 ink.extend_dab(self.stack.size[0] as usize, &mut self.coverage, &mut self.touched);
@@ -273,6 +303,11 @@ impl Editor {
 
     pub(crate) fn set_texture_mask_mode(&mut self, mode: Option<MaskMode>) {
         self.texture_mask = mode.zip(self.texture_mask_target()).map(|(mode, target)| MaskTool { target, mode });
+        if self.texture_mask.is_some() {
+            self.texture_retouch.tool = Tool::Paint;
+            self.texture_stencil.open = false;
+            self.texture_stencil.cancel();
+        }
     }
 
     pub(crate) fn texture_mask_hint(&self) -> Option<&'static str> {
@@ -304,16 +339,15 @@ impl Editor {
             self.status = "Wait for the current job to finish before painting".into();
             return true;
         }
-        let piece = self.scene.active();
         let stencil = self.texture_stencil.owns_brush(self.id);
-        let ink = if stencil {
-            let Some(ink) = crate::texture_stencil::brush_ink(self) else { return true };
-            Ink::Stencil(ink)
-        } else if let Some(mode) = self.texture_mask_mode() {
-            Ink::Mask(mode)
-        } else {
-            Ink::Color(self.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0)
-        };
+        if !stencil && self.retouch_pick(hit) {
+            return true;
+        }
+        let piece = self.scene.active();
+        if !stencil && self.texture_retouch.tool == Tool::Blur && piece.render_textures.base_color_layers.is_none() {
+            self.status = "Paint on a layer before using Blur".into();
+            return true;
+        }
         let stack = if stencil {
             // The prepared projection already validated this mesh's UVs.
             stack_for_stroke(&piece.render_textures)
@@ -327,13 +361,40 @@ impl Editor {
                 return true;
             }
         };
-        if matches!(ink, Ink::Mask(_)) {
-            if !stack.layers[stack.selected].visible {
+        let layer = &stack.layers[stack.selected];
+        let ink = if stencil {
+            let Some(ink) = crate::texture_stencil::brush_ink(self) else { return true };
+            Ink::Stencil(ink)
+        } else if let Some(mode) = self.texture_mask_mode() {
+            if !layer.visible {
                 self.status = "Show the selected layer before painting its mask".into();
                 return true;
             }
-        } else if !visible_paint_layer(&stack) {
-            self.status = "Select a visible paint layer before painting".into();
+            Ink::Mask(mode)
+        } else {
+            let BaseColorLayerSource::Paint(rgba) = &layer.source else {
+                self.status = "Select a visible Paint layer for this tool".into();
+                return true;
+            };
+            match self.texture_retouch.tool {
+                Tool::Clone => {
+                    let Some(source) = piece.render_textures.base_color.as_ref().filter(|map| map.valid()) else {
+                        self.status = "Paint a base color texture or load a map before cloning".into();
+                        return true;
+                    };
+                    let Some(offset) = self.texture_retouch.clone_offset(self.id, piece, hit, source.size) else {
+                        self.status = "Start the clone stroke on the piece's UV tile".into();
+                        return true;
+                    };
+                    Ink::Clone { source: source.clone(), offset }
+                }
+                Tool::Blur => Ink::Blur(Arc::clone(rgba)),
+                Tool::Paint => Ink::Color(self.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0),
+                Tool::Eyedropper => unreachable!("the eyedropper handles the press before starting a stroke"),
+            }
+        };
+        if !layer.visible {
+            self.status = "Select a visible Paint layer for this tool".into();
             return true;
         }
         let rgb = piece.render_textures.base_color.as_ref().filter(|map| map.valid()).map_or_else(
@@ -353,6 +414,40 @@ impl Editor {
         stroke.paint(&piece.mesh, &self.texture_dab(hit, direction));
         self.drag = Drag::TexturePaint(Box::new(stroke));
         true
+    }
+
+    fn retouch_pick(&mut self, hit: RayHit) -> bool {
+        let document = self.id;
+        let piece = self.documents[self.active_document].scene.active();
+        match self.texture_retouch.tool {
+            Tool::Eyedropper => {
+                let color = piece
+                    .render_textures
+                    .base_color
+                    .as_ref()
+                    .filter(|map| map.valid())
+                    .and_then(|map| texture_retouch::eyedropper(&piece.mesh, hit, map));
+                if let Some(color) = color {
+                    self.paint_color = color;
+                    self.texture_retouch.tool = Tool::Paint;
+                    self.status = "Picked base color".into();
+                } else {
+                    self.status = "Pick a point on the active piece's base color texture".into();
+                }
+                true
+            }
+            Tool::Clone if !self.texture_retouch.has_source(document, piece) => {
+                if piece.render_textures.base_color.as_ref().is_some_and(RenderTexture::valid)
+                    && self.texture_retouch.pick_clone_source(document, piece, hit)
+                {
+                    self.status = "Clone source set".into();
+                } else {
+                    self.status = "Pick a clone source on the active piece's base color texture".into();
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     fn texture_dab(&self, hit: RayHit, direction: Vec3) -> Dab {
@@ -400,6 +495,8 @@ impl Editor {
             Ink::Color(_) => "Paint base color texture",
             Ink::Mask(_) => "Paint texture layer mask",
             Ink::Stencil(_) => "Paint through stencil",
+            Ink::Clone { .. } => "Clone base color",
+            Ink::Blur(_) => "Blur base color",
         };
         let map = RenderTexture { size: stroke.stack.size, rgb: stroke.rgb.into() };
         let layer = stroke.stack.selected;
@@ -407,7 +504,7 @@ impl Editor {
         match stroke.ink {
             Ink::Mask(mode) => self.set_texture_mask_mode(Some(mode)),
             Ink::Stencil(_) => self.texture_stencil.refresh_brush_history(self.history.revision(), layer),
-            Ink::Color(_) => {}
+            Ink::Color(_) | Ink::Clone { .. } | Ink::Blur(_) => {}
         }
     }
 }
@@ -463,11 +560,14 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
     let Some(piece) = ed.scene.try_active() else { return };
     let piece_id = piece.id;
     let has_uvs = piece.mesh.has_uvs();
+    let has_map = piece.render_textures.base_color.as_ref().is_some_and(RenderTexture::valid);
     let color = brush_rgb(ed);
     let stack = editable_stack(&piece.render_textures);
     let enabled = !ed.job_blocks_active();
     let mut selected = stack.selected;
     let mut visibility = None;
+    texture_retouch::controls(ui, ed, has_map && has_uvs);
+    ui.separator();
     ui.label("Base color layers");
     for (index, layer) in stack.layers.iter().enumerate().rev() {
         ui.horizontal(|ui| {
@@ -623,11 +723,16 @@ fn brush_rgb(ed: &Editor) -> [u8; 3] {
 pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     if ui.selectable_value(&mut ed.texture_paint, false, "Vertex color").changed() {
         ed.set_texture_mask_mode(None);
+        ed.texture_retouch.tool = Tool::Paint;
     }
     let changed = ui.selectable_value(&mut ed.texture_paint, true, "Base color texture").changed();
     let stencil_opened = ed.texture_paint
         && ui.toggle_value(&mut ed.texture_stencil.open, "Stencil").changed()
         && ed.texture_stencil.open;
+    if stencil_opened {
+        ed.set_texture_mask_mode(None);
+        ed.texture_retouch.tool = Tool::Paint;
+    }
     if ed.texture_paint && (ui.button("Texture layers").clicked() || changed || stencil_opened) {
         use crate::workspace::Panel;
         ed.show_inspector = true;
