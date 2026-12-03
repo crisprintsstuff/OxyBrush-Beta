@@ -7,23 +7,26 @@
 
 Choose **Workspaces** in Preferences > Appearance > Layout & Scale. Sculpt, Retopology, Paint,
 Materials, and Presentation share the current project and undo history.
-Each starts with its relevant panels open. When multiple projects are open,
-the compact project row appears above the workflow tabs. Long filenames
+Each starts with its relevant panels open. Undo and Redo sit at the left
+of the header. When multiple projects are open, their tabs follow those
+buttons on the same row as the right-aligned workflows. Long filenames
 fit within each tab and show in full on hover. **Projects** lists every
 open file, and the strip brings the active tab into view after a switch.
 
 The workflow strip pairs a tool icon with each workspace name. The current
-workspace has an accent marker and a raised surface. Project tabs sit on a
-separate, shallower strip. On narrow windows, the current workspace opens a
-menu of all the workflows, including installed add-ons. The Graphite theme
+workspace has an accent marker and a raised surface. On narrow windows,
+the current workspace opens a menu of all the workflows, including installed
+add-ons. The Graphite theme
 uses a blue-charcoal palette in Workspaces and keeps your accent, tint and
 brightness settings. **Find command** opens an anchored command palette
 from the right side of the menu bar. A narrow window can show a magnifier
 in its place, and systems with a native menu bar put it on the workflow row.
 The key hint follows the assigned shortcut.
-Mirror axes and subdivision levels stay visible beside the workflow tabs.
-On narrow windows they move to a row below the tabs. **Scene** keeps
-scene status, help, and linked-project actions.
+Mirror axes, subdivision levels, **Scene**, **Brushes**, and **Layout** sit
+to the right of the active tools on a wide desktop when Stroke Controls
+is in the top dock and has room. A narrow window or a different dock
+configuration puts these controls on their own row below navigation.
+**Scene** keeps scene status, help, and linked-project actions.
 
 The Sculpt and Paint strips keep the current brush picker, alpha, material,
 favorites, selection shape, and the most-used sliders together. The brush
@@ -80,7 +83,8 @@ its first launch, so switching editions preserves each edition's preferences.
 - Open the brush picker at the top and bottom of the window. The last row
   is clickable without scrolling when it fits.
 - Toggle the full brush shelf, drag it to an empty bottom dock, and keep choosing brushes.
-- Check mirror axes and levels at desktop width and in a narrow window.
+- Check that project and workflow tabs share a row at desktop width.
+  Check mirror axes and levels beside the tools and in a narrow window.
 - Start and finish Retopology from its workflow strip.
 - Reorder a panel or tab in its current dock or move it to another edge.
 - Switch an inspector tab, change workspaces, and return to the same inspector tab.

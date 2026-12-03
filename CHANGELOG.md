@@ -14,6 +14,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Retopology symmetry (Beta).** **Strokes** and **Draw strip** use **Mirror across X** to build both sides of a patch together. Vertices near the symmetry plane snap onto it and are shared by both sides. [RFC 0055](docs/rfcs/0055-retopology-contours.md#mirrored-strokes-and-strips)
 
+### Changed
+
+- **Workspaces header (Beta).** Project and workflow tabs share one row. On wide layouts, the active tools share the row below with mirror, levels, and panel controls. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md#workflow)
+
 ### Fixed
 
 - **Cloth Filter.** Gravity and resistance controls stay in place as effects activate. Gravity displays small values with at least two decimal places.
