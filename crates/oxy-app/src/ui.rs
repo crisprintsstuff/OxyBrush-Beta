@@ -932,19 +932,18 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
 
     apply_arrangement(ui.ctx(), ed);
     let workspace_layout = ed.layout == UiLayout::Workspaces;
-    if !workspace_layout || ed.documents.len() > 1 {
-        tab_bar(ui, ed);
-    }
-    if workspace_layout {
-        workspaces::toolbar(ui, ed, !command_in_menu);
+    let inline_scene = if workspace_layout {
+        workspaces::toolbar(ui, ed, !command_in_menu)
     } else {
+        tab_bar(ui, ed);
         toolbar(ui, ed);
-    }
+        false
+    };
     status_bar(ui, ed);
 
     if ed.show_panels && workspace_layout {
         dock_trays(ui, ed, busy);
-        workspaces::docks(ui, ed, busy);
+        workspaces::docks(ui, ed, busy, inline_scene);
     } else if ed.show_panels {
         let m = metrics(ed.layout);
         // Panel ids include the layout and position so each arrangement
@@ -2862,7 +2861,13 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
 
     let scroll_source =
         egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() };
-    egui::ScrollArea::horizontal().scroll_source(scroll_source).max_width(scroll_max_w).show(ui, |ui| {
+    let mut scroll = egui::ScrollArea::horizontal().scroll_source(scroll_source).max_width(scroll_max_w);
+    if compact {
+        // Keep the floating bar from covering drag targets in the project row.
+        // The Projects menu and horizontal scrolling still reach hidden tabs.
+        scroll = scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    }
+    scroll.show(ui, |ui| {
         ui.horizontal(|ui| {
             for (i, title_text) in titles.iter().enumerate().take(doc_count) {
                 let doc_id = ed.documents[i].id;
@@ -3078,7 +3083,7 @@ fn toolbar(ui: &mut Ui, ed: &mut Editor) {
 
             if ed.quick_bar == QuickBar::Toolbar || ed.layout == UiLayout::Workstation {
                 ui.spacing_mut().slider_width = 110.0;
-                quick_controls(ui, ed);
+                quick_controls(ui, ed, false);
                 ui.separator();
             }
 
@@ -3521,14 +3526,14 @@ fn apply_arrangement(ctx: &egui::Context, ed: &mut Editor) {
 }
 
 /// Raise / Carve, size, strength and focal shift: the controls used most while sculpting.
-fn quick_controls(ui: &mut Ui, ed: &mut Editor) {
+fn quick_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
+    let button_size = egui::vec2(if compact { 46.0 } else { 58.0 }, 26.0);
     let (raise_text, carve_text) = ("Raise", "Carve");
-    let raise =
-        egui::Button::selectable(!ed.carve, RichText::new(raise_text).strong()).min_size(egui::vec2(58.0, 26.0));
+    let raise = egui::Button::selectable(!ed.carve, RichText::new(raise_text).strong()).min_size(button_size);
     if tips::hover(ui.add(raise), Cmd::Raise.tip()).clicked() {
         ed.carve = false;
     }
-    let carve = egui::Button::selectable(ed.carve, RichText::new(carve_text).strong()).min_size(egui::vec2(58.0, 26.0));
+    let carve = egui::Button::selectable(ed.carve, RichText::new(carve_text).strong()).min_size(button_size);
     if tips::hover(ui.add(carve), Cmd::Carve.tip()).clicked() {
         ed.carve = true;
     }
@@ -3757,7 +3762,7 @@ fn floating_quick_bar(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) 
                 ui.set_max_width(max_width);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().slider_width = slider_width;
-                    quick_controls(ui, ed);
+                    quick_controls(ui, ed, false);
                 });
             })
             .response
@@ -11206,8 +11211,8 @@ mod tests {
         assert!(widgets_labelled(&mut ed, &ctx, "Brush shelf").is_empty());
         let toggle = widgets_labelled(&mut ed, &ctx, "Brushes")
             .into_iter()
-            .find(|rect| rect.top() > 25.0 && rect.bottom() < 85.0)
-            .expect("workflow bar has a shelf button");
+            .find(|rect| rect.top() > 45.0 && rect.bottom() < 130.0)
+            .expect("tool row has a shelf button");
         click_at(&mut ed, &ctx, toggle.center());
         let title = widgets_labelled(&mut ed, &ctx, "Brush shelf")[0].center();
         drag(&mut ed, &ctx, title, egui::pos2(700.0, 849.0));
@@ -11287,11 +11292,7 @@ mod tests {
             let scene = widgets(&mut ed, "Scene")[0];
             assert!(mirror.top() < 110.0 && levels.top() < 110.0);
             assert!(levels.right() <= size.x && mirror.center().x < levels.center().x);
-            if width > 1000.0 {
-                assert!((mirror.center().y - scene.center().y).abs() < 8.0, "mirror should share the workflow row");
-            } else {
-                assert!(mirror.top() > scene.bottom(), "mirror should move below the workflow row");
-            }
+            assert!((mirror.center().y - scene.center().y).abs() < 8.0, "mirror should share the tool row");
             let x = widgets(&mut ed, "X")
                 .into_iter()
                 .find(|r| {
@@ -11307,13 +11308,47 @@ mod tests {
     }
 
     #[test]
+    fn desktop_workspaces_share_the_project_row_above_the_tool_controls() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.add_tab("sphere");
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        let size = egui::vec2(1280.0, 800.0);
+        let widgets = |ed: &mut Editor, label| {
+            widgets_in_screen(ed, &ctx, size, |node| node.label().or_else(|| node.value()) == Some(label))
+        };
+        let workflow = widgets(&mut ed, "Retopology")
+            .into_iter()
+            .find(|rect| rect.top() < 70.0)
+            .expect("Retopology tab in the header");
+        let projects = widgets(&mut ed, "Projects")[0];
+        let mirror = widgets(&mut ed, "Mirror")[0];
+        let brushes = widgets(&mut ed, "Brushes")[0];
+        let focal_shift = widgets(&mut ed, "Focal shift")[0];
+        assert!((projects.center().y - workflow.center().y).abs() < 8.0, "{projects:?}, {workflow:?}");
+        assert!(projects.right() < workflow.left());
+        assert!(mirror.top() >= workflow.bottom());
+        assert!((focal_shift.center().y - mirror.center().y).abs() < 8.0, "{focal_shift:?}, {mirror:?}");
+        assert!(focal_shift.right() < mirror.left() && mirror.right() < brushes.left());
+
+        let mut viewport = egui::Rect::NOTHING;
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        let _ = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+            viewport = draw(ui, &mut ed).1;
+        });
+        assert!(viewport.top() < 120.0, "the two rows leave room for the viewport: {viewport:?}");
+    }
+
+    #[test]
     fn compact_workspace_switcher_keeps_global_controls_in_view() {
         let mut ed = Editor::for_tests();
         ed.layout = UiLayout::Workspaces;
         ed.show_welcome = false;
         ed.show_inspector = false;
         let ctx = egui::Context::default();
-        let size = egui::vec2(610.0, 800.0);
+        let size = egui::vec2(520.0, 800.0);
         let widgets = |ed: &mut Editor, label| widgets_in_screen(ed, &ctx, size, |node| node.label() == Some(label));
 
         let chooser = widgets(&mut ed, "Switch workspace")[0];
@@ -11321,8 +11356,8 @@ mod tests {
             assert!(
                 widgets(&mut ed, label)
                     .iter()
-                    .any(|rect| { rect.top() < 90.0 && rect.right() <= size.x && rect.left() >= chooser.right() }),
-                "{label} should stay beside the chooser"
+                    .any(|rect| { rect.top() >= chooser.bottom() && rect.top() < 110.0 && rect.right() <= size.x }),
+                "{label} should stay visible below the chooser"
             );
         }
         click_in_screen(&mut ed, &ctx, chooser.center(), size);
@@ -12055,7 +12090,7 @@ mod tests {
 
         let mut output = ctx.run_ui(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                quick_controls(ui, &mut ed);
+                quick_controls(ui, &mut ed, false);
             });
         });
         output.textures_delta.clear();
@@ -12372,7 +12407,7 @@ mod tests {
         let active = ed.documents[0].id;
         let second = first[1].0;
         drag(&mut ed, &ctx, first[0].0.center(), egui::pos2(second.right() - 4.0, second.center().y));
-        assert_eq!(ed.active_document, 1);
+        assert_eq!(ed.active_document, 1, "first {:?}, second {:?}", first[0], first[1]);
         assert_eq!(ed.documents[1].id, active);
     }
 

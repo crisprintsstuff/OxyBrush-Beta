@@ -5,12 +5,11 @@ use crate::workspace::{Dock, Panel, Workspace};
 use egui::{Align2, DragAndDrop, Id, LayerId, Order, Rect, Sense, StrokeKind};
 
 pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
-    let available = ui.available_width() - reserve;
-    if available < 28.0 {
+    let width = command_width(ui.available_width() - reserve);
+    if width == 0.0 {
         return false;
     }
-    let compact = available < 176.0;
-    let width = if compact { 28.0 } else { available.min(228.0) };
+    let compact = width < 176.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
     let label = "Find command";
     let style = ui.visuals();
@@ -41,6 +40,16 @@ pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
     true
 }
 
+fn command_width(available: f32) -> f32 {
+    if available >= 176.0 {
+        available.min(228.0)
+    } else if available >= 28.0 {
+        28.0
+    } else {
+        0.0
+    }
+}
+
 fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Response {
     let label_text = RichText::new(label);
     let label_text = if active { label_text.strong() } else { label_text.weak() };
@@ -58,56 +67,83 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool, sense: Sense) -> egui::Res
     tab
 }
 
-pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) {
+/// Project navigation on the left and workflow navigation on the right.
+/// Returns whether the top Stroke Controls dock can share the tool row.
+pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
     if !ed.wasm_loaded {
         ed.load_wasm_plugins();
     }
-    let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(6, 3));
-    let toolbar = egui::Panel::top("workspaces_toolbar").frame(frame).show(ui, |ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.set_min_height(32.0);
-            if show_search {
-                find_command(ui, ed, 335.0);
-            }
-            layout_menu(ui, ed);
-            let shelf_open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
-            if ui.selectable_label(shelf_open, "Brushes").on_hover_text("Show or hide the full brush shelf").clicked() {
-                ed.show_panels = true;
-                ed.workspace.set_open(Panel::Brushes, !shelf_open);
-            }
-            ui.menu_button("Scene", |ui| {
-                ui.horizontal(|ui| scene_status(ui, ed));
-            });
-            let icon_size = ui.spacing().interact_size.y.max(26.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(2.0 * icon_size + ui.spacing().item_spacing.x, icon_size),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| history_controls(ui, ed),
-            );
+    let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(6, 2));
+    egui::Panel::top("workspaces_toolbar").frame(frame).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(WORKFLOW_HEIGHT);
+            history_controls(ui, ed);
             ui.separator();
-            let tabs_width = workflow_tabs_width(ui, ed);
-            // Reserve space for the mirror chips, a level count, and three level buttons.
-            const SCENE_WIDTH: f32 = 340.0;
-            let inline_scene = ui.available_width() >= tabs_width + SCENE_WIDTH;
-            if inline_scene {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(SCENE_WIDTH, icon_size),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| scene_controls(ui, ed),
-                );
-                ui.separator();
+            let has_projects = ed.documents.len() > 1;
+            let project_room = if has_projects { 152.0 } else { 0.0 };
+            let full_tabs = workflow_tabs_width(ui, ed);
+            let tab_room = ui.available_width() - project_room;
+            let compact = full_tabs + 1.0 > tab_room;
+            let tab_width = if compact { tab_room.clamp(90.0, 144.0) } else { full_tabs + 1.0 };
+            let spacing = ui.spacing().item_spacing.x;
+            let search = if show_search { command_width(tab_room - tab_width - spacing) } else { 0.0 };
+            let search_room = if search > 0.0 { search + spacing } else { 0.0 };
+            let tabs_left = ui.max_rect().right() - tab_width - search_room;
+            if has_projects {
+                let width = (tabs_left - ui.next_widget_position().x - spacing).max(36.0);
+                ui.scope(|ui| tab_strip(ui, ed, (width - 92.0).max(24.0), true));
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                workflow_tabs(ui, ed, tabs_width);
-            });
-            inline_scene
-        })
-        .inner
-    });
-    if !toolbar.inner {
-        egui::Panel::top("workspace_scene_controls").frame(frame).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| scene_controls(ui, ed));
+            ui.add_space((tabs_left - ui.next_widget_position().x).max(0.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(tab_width, WORKFLOW_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    workflow_tabs(ui, ed, compact);
+                    ui.set_min_width(tab_width);
+                },
+            );
+            if search > 0.0 {
+                find_command(ui, ed, 0.0);
+            }
         });
+    });
+
+    let inline = ui.available_width() >= 1240.0
+        && ed.show_panels
+        && ed.workspace.is_open(Panel::StrokeControls)
+        && ed.menu_docks.iter().all(Option::is_none)
+        && ed
+            .workspace
+            .placements()
+            .iter()
+            .filter(|entry| entry.dock == Dock::Top)
+            .map(|entry| entry.panel)
+            .eq([Panel::StrokeControls]);
+    if !inline {
+        egui::Panel::top("workspace_scene_controls").frame(frame).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                scene_controls(ui, ed);
+                ui.separator();
+                scene_menu(ui, ed);
+                brushes_toggle(ui, ed);
+                layout_menu(ui, ed);
+            });
+        });
+    }
+    inline
+}
+
+fn scene_menu(ui: &mut Ui, ed: &mut Editor) {
+    ui.menu_button("Scene", |ui| {
+        ui.horizontal(|ui| scene_status(ui, ed));
+    });
+}
+
+fn brushes_toggle(ui: &mut Ui, ed: &mut Editor) {
+    let open = ed.show_panels && ed.workspace.is_open(Panel::Brushes);
+    if ui.selectable_label(open, "Brushes").on_hover_text("Show or hide the full brush shelf").clicked() {
+        ed.show_panels = true;
+        ed.workspace.set_open(Panel::Brushes, !open);
     }
 }
 
@@ -163,8 +199,8 @@ fn workflow_tabs_width(ui: &Ui, ed: &Editor) -> f32 {
     builtin_width + addon_width - spacing
 }
 
-fn workflow_tabs(ui: &mut Ui, ed: &mut Editor, required_width: f32) {
-    if required_width <= ui.available_width() {
+fn workflow_tabs(ui: &mut Ui, ed: &mut Editor, compact: bool) {
+    if !compact {
         workflow_choices(ui, ed, false);
     } else {
         let label = ed
@@ -267,7 +303,7 @@ struct DockGeometry {
     has_viewport_rail: bool,
 }
 
-pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool) {
     // Menus and the shelf can reveal the same Materials panel wherever it lives.
     let materials_docked = ed.menu_docks[super::DockMenu::Materials as usize].is_some();
     let reveal_materials = if materials_docked { None } else { super::take_materials_reveal(ui) };
@@ -321,8 +357,15 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             Some(key) => Id::unique(("addon_dock", key, dock as usize)),
             None => Id::unique(("workspace_dock", ed.workspace.selected as usize, dock as usize)),
         };
-        // Retain the ordinary dock width when the shelf returns to a shared dock.
-        let id = if narrow_brush_dock { id.with("narrow_brush_shelf") } else { id };
+        let shared_top = inline_scene && dock == Dock::Top;
+        // Remember sizes for the narrow shelf and the shared tool row separately.
+        let id = if narrow_brush_dock {
+            id.with("narrow_brush_shelf")
+        } else if shared_top {
+            id.with("shared_tool_row")
+        } else {
+            id
+        };
         let panel = match dock {
             Dock::Left => egui::Panel::left(id),
             Dock::Right => egui::Panel::right(id),
@@ -333,7 +376,9 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             entry.dock == dock && entry.panel.is_inspector() && ed.show_inspector && ed.workspace.is_open(entry.panel)
         });
         let (default, min, cap): (f32, f32, f32) = if horizontal {
-            let default = if has_properties {
+            let default = if shared_top {
+                38.0
+            } else if has_properties {
                 216.0
             } else if placements
                 .iter()
@@ -343,7 +388,8 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             } else {
                 if panel_count == 1 && room.x >= 1120.0 { 43.0 } else { 72.0 }
             };
-            (default, 44.0, ((room.y - 145.0) / remaining).clamp(44.0, 340.0))
+            let min = if shared_top { 38.0 } else { 44.0 };
+            (default, min, ((room.y - 145.0) / remaining).clamp(min, 340.0))
         } else if narrow_brush_dock {
             // The workspace shelf also has a draggable heading and scrollbars.
             let width = narrow_shelf_width(ed.layout) + 24.0;
@@ -376,10 +422,17 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                                     egui::Layout::top_down(egui::Align::Min),
                                     |ui| {
                                         ui.set_width(width);
-                                        egui::ScrollArea::vertical()
+                                        let scroll = egui::ScrollArea::vertical()
                                             .id_salt(entry as usize)
-                                            .max_height(dock_height)
-                                            .show(ui, |ui| draw_entry(ui, ed, busy, entry, dock, reveal_materials));
+                                            .max_height(dock_height);
+                                        let scroll = if shared_top {
+                                            scroll.min_scrolled_height(WORKFLOW_HEIGHT)
+                                        } else {
+                                            scroll
+                                        };
+                                        scroll.show(ui, |ui| {
+                                            draw_entry(ui, ed, busy, entry, dock, reveal_materials, inline_scene)
+                                        });
                                     },
                                 );
                                 if reveal_panel == Some(entry) {
@@ -403,7 +456,7 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                                 ed.workspace.select_tab(group, reveal);
                             }
                             let rect = if let [panel] = group {
-                                draw_entry(ui, ed, busy, *panel, dock, reveal_materials)
+                                draw_entry(ui, ed, busy, *panel, dock, reveal_materials, false)
                             } else {
                                 draw_inspector_tabs(ui, ed, busy, group, dock, collecting_targets.then_some(&mut tabs))
                             };
@@ -502,15 +555,47 @@ fn draw_entry(
     panel: Panel,
     dock: Dock,
     reveal_materials: Option<Option<MaterialsTab>>,
+    inline_scene: bool,
 ) -> Rect {
     ui.push_id(panel as usize, |ui| {
         if dock.horizontal() && panel == Panel::StrokeControls && ed.workspace.is_open(panel) {
-            ui.horizontal_wrapped(|ui| {
-                panel_heading(ui, ed, panel, dock, true);
-                if ed.workspace.is_open(panel) {
-                    workflow_controls(ui, ed, busy);
-                }
-            });
+            let shared = inline_scene && dock == Dock::Top;
+            let controls = |ui: &mut Ui, ed: &mut Editor| {
+                ui.horizontal_wrapped(|ui| {
+                    if shared {
+                        let spacing = ui.spacing_mut();
+                        spacing.item_spacing.x = 3.0;
+                        spacing.button_padding.x = 4.0;
+                        spacing.interact_size.x = 26.0;
+                    }
+                    panel_heading(ui, ed, panel, dock, true);
+                    if ed.workspace.is_open(panel) {
+                        workflow_controls(ui, ed, busy, shared);
+                    }
+                });
+            };
+            if shared {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    layout_menu(ui, ed);
+                    brushes_toggle(ui, ed);
+                    scene_menu(ui, ed);
+                    ui.separator();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(306.0, WORKFLOW_HEIGHT),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            scene_controls(ui, ed);
+                        },
+                    );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.shrink_clip_rect(ui.available_rect_before_wrap());
+                        controls(ui, ed);
+                    });
+                });
+            } else {
+                controls(ui, ed);
+            }
             return;
         }
         let title = panel_heading(ui, ed, panel, dock, false);
@@ -601,21 +686,21 @@ fn panel_placement(response: &egui::Response, ed: &mut Editor, panel: Panel, doc
     });
 }
 
-fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
     if ed.workspace.addon().is_some() {
-        brush_controls(ui, ed);
+        brush_controls(ui, ed, compact);
         return;
     }
     match ed.workspace.selected {
         Workspace::Sculpt => {
-            brush_controls(ui, ed);
+            brush_controls(ui, ed, compact);
             return;
         }
         Workspace::Paint => {
             ui.toggle_value(&mut ed.uv_view.open, "UV view");
             crate::texture_paint::controls(ui, ed);
             if !ed.texture_paint {
-                brush_controls(ui, ed);
+                brush_controls(ui, ed, compact);
             }
             return;
         }
@@ -651,21 +736,21 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     ui.separator();
     ui.menu_button("Brush controls", |ui| {
         ui.set_max_width(500.0);
-        ui.horizontal_wrapped(|ui| brush_controls(ui, ed));
+        ui.horizontal_wrapped(|ui| brush_controls(ui, ed, false));
     });
 }
 
-fn brush_controls(ui: &mut Ui, ed: &mut Editor) {
+fn brush_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     current_pickers(ui, ed, false, true);
     selection_control(ui, ed, true);
     // Leave a full row for the sliders when the pickers take most of the width.
-    if ui.available_size_before_wrap().x < 500.0 {
+    if ui.available_size_before_wrap().x < if compact { 445.0 } else { 500.0 } {
         ui.end_row();
     } else {
         ui.separator();
     }
-    ui.spacing_mut().slider_width = 76.0;
-    quick_controls(ui, ed);
+    ui.spacing_mut().slider_width = if compact { 44.0 } else { 76.0 };
+    quick_controls(ui, ed, compact);
 }
 
 fn presentation_actions(ui: &mut Ui, ed: &mut Editor) {
@@ -709,7 +794,7 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
             ui.horizontal_wrapped(|ui| view_buttons(ui, ed));
         }
         Panel::StrokeControls => {
-            ui.horizontal_wrapped(|ui| workflow_controls(ui, ed, busy));
+            ui.horizontal_wrapped(|ui| workflow_controls(ui, ed, busy, false));
         }
         Panel::Pieces => pieces_section(ui, ed, busy),
         Panel::Materials => materials_contents(ui, ed, busy || modeling_mode(ed), tab),
