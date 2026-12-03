@@ -742,7 +742,7 @@ fn keep_largest_component(mesh: Mesh) -> Result<Mesh, AutoRetopoError> {
     if triangles.len() < 4 {
         return Err(AutoRetopoError::Fragmented { components: n });
     }
-    let out = Mesh::from_data(MeshData { positions, triangles, mask, color, groups, hidden, uv: Vec::new() });
+    let out = Mesh::from_data(MeshData { positions, triangles, mask, color, groups, hidden, ..Default::default() });
     // Preserve quad diagonals that still exist in the kept piece.
     let diags = mesh.quad_diagonals();
     if !diags.is_empty() {
@@ -1858,7 +1858,7 @@ fn mesh_data_from(positions: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> MeshData {
         color: vec![WHITE; nv],
         groups: vec![0; nt],
         hidden: vec![false; nt],
-        uv: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -2098,7 +2098,7 @@ mod tests {
             color,
             groups: vec![0; nt],
             hidden: vec![false; nt],
-            uv: Vec::new(),
+            ..Default::default()
         });
         assert!(connected_components(&shattered) > 1);
         let kept = keep_largest_component(shattered).expect("majority piece");
@@ -2249,15 +2249,7 @@ mod tests {
 
     #[test]
     fn auto_retopo_empty_errors() {
-        let mesh = Mesh::from_data(MeshData {
-            positions: Vec::new(),
-            triangles: Vec::new(),
-            mask: Vec::new(),
-            color: Vec::new(),
-            groups: Vec::new(),
-            hidden: Vec::new(),
-            uv: Vec::new(),
-        });
+        let mesh = Mesh::from_data(MeshData::default());
         assert!(matches!(auto_retopo(&mesh, AutoRetopoOptions::default()), Err(AutoRetopoError::Empty)));
     }
 }

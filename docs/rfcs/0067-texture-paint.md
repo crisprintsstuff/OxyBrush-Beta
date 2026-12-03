@@ -57,10 +57,21 @@ composite intact. Current versions use the same composite in the viewport,
 Presentation, and PNG export. Texture paint keeps the single UV tile and
 triangle limits above.
 
+## Seam marking
+
+In **Paint > UV view**, select **Mark seam** or **Clear seam** and click
+interior edges in the 3D viewport. Editing shows the piece's wireframe.
+Marked edges use a depth-tested highlight and each edit is undoable.
+A piece can have marks before it has UV coordinates. The marks save with
+single-level pieces in the optional `UVSM` section. The future unwrap
+will use those marks as cuts. Marks are stored separately from coordinates
+and textures. Rebuilding the topology can remove marks, and Undo restores
+the seam marks with the original mesh.
+
 ## Follow-up
 
-Add seam marking, unwrap, and pack, then layer masks, projected stencils,
-and additional material channels.
+Add unwrap and pack using the marked edges, then layer masks, projected
+stencils, and additional material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

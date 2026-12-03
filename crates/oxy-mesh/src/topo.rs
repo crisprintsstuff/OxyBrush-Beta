@@ -612,6 +612,7 @@ pub fn subdivide(mesh: &Mesh, smooth_passes: u32) -> Mesh {
         hidden,
         color,
         uv: Vec::new(),
+        uv_seams: Vec::new(),
     });
     for _ in 0..smooth_passes {
         let prev = out.positions.clone();

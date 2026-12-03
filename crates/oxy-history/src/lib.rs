@@ -110,6 +110,12 @@ enum Change {
         piece: u64,
         textures: Box<oxy_mesh::render_material::RenderTextures>,
     },
+    UvSeam {
+        piece: u64,
+        topology: u64,
+        edge: [u32; 2],
+        marked: bool,
+    },
     /// A piece was moved from one position to another in the pieces list.
     Reorder {
         from: usize,
@@ -208,6 +214,12 @@ pub enum Step {
         piece: u64,
         previous: oxy_mesh::render_material::RenderTextures,
     },
+    UvSeam {
+        piece: u64,
+        topology: u64,
+        edge: [u32; 2],
+        previous: bool,
+    },
     /// The piece's parent was changed; this is its previous parent id.
     Parent {
         piece: u64,
@@ -244,6 +256,9 @@ impl From<Step> for Change {
             Step::Material { piece, previous } => Change::Material { piece, key: previous },
             Step::RenderMaterial { piece, previous } => Change::RenderMaterial { piece, surface: previous },
             Step::RenderTextures { piece, previous } => Change::RenderTextures { piece, textures: Box::new(previous) },
+            Step::UvSeam { piece, topology, edge, previous } => {
+                Change::UvSeam { piece, topology, edge, marked: previous }
+            }
             Step::Reordered { from, to } => Change::Reorder { from: to, to: from },
             Step::Parent { piece, previous } => Change::Parent { piece, parent: previous },
             Step::Link { piece, previous } => Change::Link { piece, link: previous },
@@ -319,6 +334,7 @@ impl Change {
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
+            | Change::UvSeam { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. }
@@ -354,6 +370,7 @@ impl Change {
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
+            | Change::UvSeam { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. }
@@ -370,7 +387,8 @@ impl Change {
     }
 
     fn bytes(&self) -> usize {
-        let mesh_bytes = |m: &Mesh| m.vertex_count() * 44 + m.triangle_count() * 30;
+        let mesh_bytes =
+            |m: &Mesh| m.vertex_count() * 44 + m.triangle_count() * 30 + std::mem::size_of_val(m.uv_seams());
         match self {
             Change::Chunks { snaps, .. } => {
                 snaps.iter().map(|s| s.positions.len() * 16 + s.color.len() * 12 + 32).sum()
@@ -412,6 +430,7 @@ impl Change {
                     + textures.base_color_layers.as_ref().map_or(0, |layers| layers.bytes())
                     + 64
             }
+            Change::UvSeam { .. } => 32,
             Change::Link { .. } => 80,
             Change::Piece { piece, .. } => piece.as_ref().map_or(0, |p| mesh_bytes(&p.mesh)),
             Change::Cage { mesh, cage, .. } => {
@@ -532,6 +551,14 @@ impl Change {
             }
             Change::RenderTextures { piece, textures } => {
                 std::mem::swap(&mut scene.get_mut(*piece)?.render_textures, textures.as_mut());
+                Some(*piece)
+            }
+            Change::UvSeam { piece, topology, edge, marked } => {
+                let mesh = &mut scene.get_mut(*piece)?.mesh;
+                if mesh.topology_version() != *topology || !mesh.set_uv_seam(*edge, *marked) {
+                    return None;
+                }
+                *marked = !*marked;
                 Some(*piece)
             }
             Change::Parent { piece, parent } => {

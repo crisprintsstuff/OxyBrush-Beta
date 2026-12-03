@@ -995,7 +995,7 @@ impl App {
         let retopo_piece = ed.retopo.as_ref().and_then(|r| r.cage_piece.filter(|&id| id != r.surface));
         // Poly Edit shows the piece's polygon edges as a depth-tested
         // wireframe, so the surface in front hides the edges behind it.
-        let poly_wire = ed.poly_wire_piece();
+        let tool_wire = ed.poly_wire_piece().or_else(|| ed.uv_seam_wire_piece());
         let all_wires = ed.view.wireframe && ed.view.wireframe_opacity > 0.001;
         let paint_piece = (ed.texture_paint_active() && compare.is_none()).then_some(active);
         let uv_target = ed.uv_target();
@@ -1010,7 +1010,7 @@ impl App {
                 continue;
             }
             let piece_wire = shown(p)
-                && (all_wires || Some(p.id) == poly_wire)
+                && (all_wires || Some(p.id) == tool_wire)
                 && p.mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
             g.viewport.sync(&g.device, &g.queue, p.id, &mut p.mesh, hard_edge_angle, piece_wire);
             if uv_piece == Some(p.id) {
@@ -1045,7 +1045,7 @@ impl App {
                     preview: false,
                     material,
                     instances: None,
-                    wireframe: Some(p.id) == poly_wire,
+                    wireframe: Some(p.id) == tool_wire,
                     color_map: false,
                     fur_colors: None,
                     glass: glass.get(&p.id).copied().filter(|_| uv_piece != Some(p.id)),
@@ -1179,7 +1179,9 @@ impl App {
             }
         }
 
-        ed.sync_poly_overlay(&mut g.viewport, &g.device, poly_preview_draw);
+        if !ed.sync_uv_seam_overlay(&mut g.viewport, &g.device) {
+            ed.sync_poly_overlay(&mut g.viewport, &g.device, poly_preview_draw);
+        }
 
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,

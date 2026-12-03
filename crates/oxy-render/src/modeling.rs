@@ -7,20 +7,26 @@ use wgpu::util::DeviceExt;
 #[derive(Clone, Copy)]
 pub struct ModelingEdge {
     pub ends: [Vec3; 2],
+    pub style: ModelingEdgeStyle,
+}
+
+#[derive(Clone, Copy)]
+pub enum ModelingEdgeStyle {
     /// Zero for a polygon boundary, positive for a crease.
-    pub crease: f32,
+    Crease(f32),
+    UvSeam,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
     position: [f32; 3],
-    crease: f32,
+    style: f32,
 }
 
 pub(super) struct ModelingPass {
     pipeline: wgpu::RenderPipeline,
-    key: Option<(u64, [u64; 3])>,
+    key: Option<(u64, [u64; 4])>,
     lines: Option<(wgpu::Buffer, u32)>,
 }
 
@@ -72,7 +78,7 @@ impl ModelingPass {
     pub(super) fn sync(
         &mut self,
         device: &wgpu::Device,
-        key: Option<(u64, [u64; 3])>,
+        key: Option<(u64, [u64; 4])>,
         edges: impl FnOnce() -> Vec<ModelingEdge>,
     ) {
         if self.key == key {
@@ -82,7 +88,13 @@ impl ModelingPass {
         self.lines = key.and_then(|_| {
             let vertices: Vec<Vertex> = edges()
                 .into_iter()
-                .flat_map(|e| e.ends.map(|position| Vertex { position: position.to_array(), crease: e.crease }))
+                .flat_map(|edge| {
+                    let style = match edge.style {
+                        ModelingEdgeStyle::Crease(amount) => amount,
+                        ModelingEdgeStyle::UvSeam => -1.0,
+                    };
+                    edge.ends.map(|position| Vertex { position: position.to_array(), style })
+                })
                 .collect();
             if vertices.is_empty() {
                 return None;

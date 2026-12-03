@@ -1,15 +1,33 @@
-//! A read-only UV inspector for the Paint workspace.
+//! Linked UV inspection and seam marking for the Paint workspace.
 
 use std::{collections::HashMap, thread::JoinHandle};
 
 use egui::{Color32, Pos2, Rect, Stroke, Ui};
 use glam::Vec2;
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
-use oxy_render::UvInspection;
+use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvInspection};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 const MAX_DRAWN_EDGES: usize = 12_000;
+const SEAM_PICK_PT: f32 = 9.0;
+const SEAM_COLOR: Color32 = Color32::from_rgb(255, 148, 31);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SeamTool {
+    #[default]
+    Inspect,
+    Mark,
+    Clear,
+}
+
+fn seam_editable(piece: &oxy_doc::Piece) -> bool {
+    piece.visible
+        && piece.multires.is_none()
+        && piece.link.is_none()
+        && !piece.is_spheres()
+        && piece.mesh.triangle_count() <= MAX_TEXTURE_PAINT_TRIANGLES
+}
 
 #[derive(Default)]
 pub(crate) struct UvView {
@@ -17,6 +35,7 @@ pub(crate) struct UvView {
     shown: bool,
     checker: bool,
     pick: bool,
+    pub(crate) seam_tool: SeamTool,
     selected: Option<u32>,
     target: Option<Target>,
     layout: Option<Layout>,
@@ -39,6 +58,7 @@ struct Layout {
 }
 
 struct Edge {
+    vertices: [u32; 2],
     positions: [Vec2; 2],
     face: usize,
     shared: bool,
@@ -69,7 +89,7 @@ impl Layout {
                     parents[a.max(b)] = a.min(b);
                     edge.shared = true;
                 } else {
-                    edges.push(Edge { positions: [uv[a], uv[b]], face, shared: false });
+                    edges.push(Edge { vertices: key.0, positions: [uv[a], uv[b]], face, shared: false });
                 }
             }
         }
@@ -180,14 +200,32 @@ impl UvView {
         self.pick
     }
 
-    fn panel(&mut self, ui: &mut Ui, message: &str) {
+    fn panel(&mut self, ui: &mut Ui, message: &str, can_mark: bool, seams: &[[u32; 2]]) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("UVs");
+            ui.add_enabled_ui(can_mark, |ui| {
+                ui.selectable_value(&mut self.seam_tool, SeamTool::Inspect, "Inspect");
+                ui.selectable_value(&mut self.seam_tool, SeamTool::Mark, "Mark seam")
+                    .on_hover_text("Click an interior edge on the model to mark it for unwrapping");
+                ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam")
+                    .on_hover_text("Click a marked edge on the model to clear the mark");
+            })
+            .response
+            .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit seams");
+        });
+        if can_mark && self.seam_tool != SeamTool::Inspect {
+            let count = seams.len();
+            ui.small(if count == 1 { "1 marked seam".to_owned() } else { format!("{count} marked seams") });
+        }
+        ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(self.layout.is_some(), |ui| {
                 ui.checkbox(&mut self.checker, "Checker")
                     .on_hover_text("Show a tiled checker on the model to spot stretched UVs");
-                ui.checkbox(&mut self.pick, "Pick islands")
-                    .on_hover_text("Click the model to select an island. Turn off to resume painting.");
+                ui.add_enabled(
+                    self.seam_tool == SeamTool::Inspect || !can_mark,
+                    egui::Checkbox::new(&mut self.pick, "Pick islands"),
+                )
+                .on_hover_text("Click the model to select an island. Turn off to resume painting.");
             });
         });
         let Some(layout) = &self.layout else {
@@ -239,7 +277,9 @@ impl UvView {
         let mut selection = Vec::<[Pos2; 2]>::new();
         for edge in layout.edges[..edge_count].iter().step_by(step) {
             let segment = edge.positions.map(screen);
-            if self.selected == Some(layout.islands[edge.face]) {
+            if seams.binary_search(&edge.vertices).is_ok() {
+                painter.line_segment(segment, Stroke::new(1.6, SEAM_COLOR));
+            } else if self.selected == Some(layout.islands[edge.face]) {
                 selection.push(segment);
             } else {
                 painter.line_segment(segment, Stroke::new(1.0, Color32::from_gray(138)));
@@ -270,7 +310,7 @@ impl Editor {
         let doc = &self.documents[self.active_document];
         let piece = doc.scene.try_active();
         let (target, message) = match piece {
-            Some(p) if !p.mesh.has_uvs() => (None, "The selected piece needs UVs"),
+            Some(p) if !p.mesh.has_uvs() => (None, "No UV layout yet"),
             Some(p) if p.mesh.triangle_count() > MAX_TEXTURE_PAINT_TRIANGLES => {
                 (None, "UV view supports up to 500,000 triangles")
             }
@@ -290,7 +330,9 @@ impl Editor {
         // the root layout would cover the viewport with egui's hit area.
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().id_salt("uv_inspector").max_rect(pane.shrink(9.0)));
         pane_ui.set_clip_rect(pane.intersect(pane_ui.clip_rect()));
-        self.uv_view.panel(&mut pane_ui, message);
+        let can_mark = piece.is_some_and(seam_editable) && self.poly_edit.is_none() && self.retopo.is_none();
+        let seams = piece.map_or(&[][..], |p| p.mesh.uv_seams());
+        self.uv_view.panel(&mut pane_ui, message, can_mark, seams);
         canvas
     }
 
@@ -302,12 +344,128 @@ impl Editor {
         Some(Target { document: self.id, piece: p.id, topology: p.mesh.topology_version() })
     }
 
+    fn uv_seam_piece(&self) -> Option<&oxy_doc::Piece> {
+        self.uv_target()?;
+        let piece = self.scene.try_active()?;
+        (self.poly_edit.is_none() && self.retopo.is_none() && seam_editable(piece)).then_some(piece)
+    }
+
+    pub(crate) fn uv_seam_wire_piece(&self) -> Option<u64> {
+        (self.uv_view.seam_tool != SeamTool::Inspect).then_some(())?;
+        self.uv_seam_piece().map(|piece| piece.id)
+    }
+
+    pub(crate) fn uv_seam_hint(&self) -> Option<&'static str> {
+        self.uv_seam_wire_piece()?;
+        match self.uv_view.seam_tool {
+            SeamTool::Inspect => None,
+            SeamTool::Mark => Some("Click an interior edge to mark a seam · drag empty space to orbit"),
+            SeamTool::Clear => Some("Click a marked edge to clear it · drag empty space to orbit"),
+        }
+    }
+
+    fn uv_edge_at(&self, position: Vec2) -> Option<[u32; 2]> {
+        let mesh = &self.uv_seam_piece()?.mesh;
+        let (origin, direction) = self.camera.ray(self.canvas_local(position), self.canvas_size());
+        let (piece, hit) = self.pick_piece(origin, direction)?;
+        if piece != self.scene.active_index() {
+            return None;
+        }
+        let tri = mesh.triangles[hit.triangle as usize];
+        let max_distance = SEAM_PICK_PT * self.pixels_per_point;
+        [(0, 1), (1, 2), (2, 0)]
+            .into_iter()
+            .filter_map(|(a, b)| {
+                let [a, b] = [tri[a], tri[b]];
+                let edge = [a.min(b), a.max(b)];
+                if !mesh.is_uv_seam_edge(edge)
+                    || (mesh.is_inner_edge(edge) && mesh.uv_seams().binary_search(&edge).is_err())
+                {
+                    return None;
+                }
+                let [a, b] = edge.map(|v| self.retopo_project(mesh.positions[v as usize]));
+                let (a, b) = (a?, b?);
+                let ab = b - a;
+                let t = ((position - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                let distance = (position - (a + ab * t)).length();
+                (distance <= max_distance).then_some((distance, edge))
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, edge)| edge)
+    }
+
+    /// Consume a click on a seam. Misses continue to orbit the viewport.
+    pub(crate) fn edit_uv_seam(&mut self, position: Vec2) -> bool {
+        let Some(edge) = self.uv_edge_at(position) else { return false };
+        if self.job_blocks_active() {
+            return true;
+        }
+        let mark = self.uv_view.seam_tool == SeamTool::Mark;
+        let piece = self.scene.active_mut();
+        if piece.mesh.set_uv_seam(edge, mark) {
+            let label = if mark { "Mark UV seam" } else { "Clear UV seam" };
+            let step = oxy_history::Step::UvSeam {
+                piece: piece.id,
+                topology: piece.mesh.topology_version(),
+                edge,
+                previous: !mark,
+            };
+            self.history.record(label, step);
+            self.status = if mark { "Marked UV seam" } else { "Cleared UV seam" }.into();
+        }
+        true
+    }
+
+    pub(crate) fn uv_seam_hover(&self, ui: &Ui, canvas: Rect, position: Vec2) {
+        if self.uv_seam_wire_piece().is_none() {
+            return;
+        }
+        let Some(edge) = self.uv_edge_at(position) else { return };
+        let mesh = &self.scene.active().mesh;
+        let [Some(a), Some(b)] = edge.map(|v| self.retopo_project(mesh.positions[v as usize])) else { return };
+        let screen = |p: Vec2| Pos2::new(p.x / self.pixels_per_point, p.y / self.pixels_per_point);
+        ui.painter().with_clip_rect(canvas).line_segment([screen(a), screen(b)], Stroke::new(2.0, SEAM_COLOR));
+    }
+
+    /// Share the modeling overlay's depth test and upload only when the mesh,
+    /// seam marks, or visibility change.
+    pub(crate) fn sync_uv_seam_overlay(
+        &self,
+        viewport: &mut oxy_render::ViewportRenderer,
+        device: &wgpu::Device,
+    ) -> bool {
+        let Some(piece) = self.uv_seam_piece() else { return false };
+        let mesh = &piece.mesh;
+        if mesh.uv_seams().is_empty() {
+            return false;
+        }
+        let key =
+            (piece.id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version(), mesh.uv_seam_version() + 1]);
+        viewport.sync_modeling_edges(device, Some(key), || {
+            mesh.uv_seams()
+                .iter()
+                .filter(|&&[a, b]| {
+                    mesh.vertex_triangles(a)
+                        .iter()
+                        .any(|&t| !mesh.hidden()[t as usize] && mesh.triangles[t as usize].contains(&b))
+                })
+                .map(|&edge| ModelingEdge {
+                    ends: edge.map(|v| mesh.positions[v as usize]),
+                    style: ModelingEdgeStyle::UvSeam,
+                })
+                .collect()
+        });
+        true
+    }
+
     fn active_uv_layout(&self) -> Option<&Layout> {
         self.uv_view.ready(self.uv_target()?)
     }
 
     pub(crate) fn uv_picking(&self) -> bool {
-        self.uv_view.pick && self.active_uv_layout().is_some_and(|layout| layout.count > 0)
+        self.uv_seam_wire_piece().is_none()
+            && self.uv_view.pick
+            && self.active_uv_layout().is_some_and(|layout| layout.count > 0)
     }
 
     /// Empty space still orbits. A visible face on the active piece selects

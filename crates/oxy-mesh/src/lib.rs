@@ -122,6 +122,8 @@ pub struct MeshData {
     /// A length other than the triangle count (an operation that added
     /// triangles without UVs) drops them.
     pub uv: Vec<[Vec2; 3]>,
+    /// Edges marked for a future UV unwrap, in the mesh's point numbering.
+    pub uv_seams: Vec<[u32; 2]>,
 }
 
 impl MeshData {
@@ -184,6 +186,12 @@ impl MeshData {
             let (nv, nt) = (p.positions.len(), p.triangles.len());
             out.positions.extend_from_slice(&p.positions);
             out.triangles.extend(p.triangles.iter().map(|t| t.map(|v| v + base)));
+            out.uv_seams.extend(
+                p.uv_seams
+                    .iter()
+                    .filter(|edge| edge.iter().all(|&v| (v as usize) < nv))
+                    .map(|edge| edge.map(|v| v + base)),
+            );
             if p.mask.len() == nv {
                 out.mask.extend_from_slice(&p.mask);
             } else {
@@ -237,6 +245,8 @@ pub struct Mesh {
     hidden: Vec<bool>,
     /// UVs per triangle corner; empty when the mesh has none.
     uv: Vec<[Vec2; 3]>,
+    uv_seams: Vec<[u32; 2]>,
+    uv_seam_version: u64,
     /// A vertex is hidden when all of its triangles are hidden.
     vertex_hidden: Vec<bool>,
     face_version: u64,
@@ -285,7 +295,7 @@ impl Mesh {
     /// isn't exactly the valid triangles, each once, is ignored (the usual
     /// spatial order is used).
     pub fn from_data_in_order(data: MeshData, order: Option<&[u32]>) -> Self {
-        let MeshData { positions, triangles, mask, groups, hidden, color, uv } = data;
+        let MeshData { positions, triangles, mask, groups, hidden, color, uv, uv_seams } = data;
         let uv = (uv.len() == triangles.len()).then_some(uv);
         let mask = (mask.len() == positions.len()).then_some(mask);
         // Valid triangles (no repeated or out-of-range corners), keyed by the
@@ -378,6 +388,8 @@ impl Mesh {
             groups,
             hidden,
             uv,
+            uv_seams: Vec::new(),
+            uv_seam_version: 0,
             vertex_hidden: Vec::new(),
             face_version: 0,
             source_vertex,
@@ -396,6 +408,17 @@ impl Mesh {
             ngon_edges: std::sync::OnceLock::new(),
             polygon_inner_neighbors: std::sync::OnceLock::new(),
         };
+        if !uv_seams.is_empty() {
+            let mut seams: Vec<_> = uv_seams
+                .into_iter()
+                .filter_map(|[a, b]| Some([*remap.get(a as usize)?, *remap.get(b as usize)?]))
+                .map(|[a, b]| [a.min(b), a.max(b)])
+                .filter(|&edge| mesh.is_uv_seam_edge(edge))
+                .collect();
+            seams.sort_unstable();
+            seams.dedup();
+            mesh.uv_seams = seams;
+        }
         mesh.recompute_all_normals();
         let bounds: Vec<Aabb> = (0..mesh.chunks.len()).into_par_iter().map(|c| mesh.chunk_bounds(c)).collect();
         for (chunk, aabb) in mesh.chunks.iter_mut().zip(bounds) {
@@ -421,6 +444,7 @@ impl Mesh {
             hidden: self.hidden.clone(),
             color: if self.is_painted() { self.color.clone() } else { Vec::new() },
             uv: self.uv.clone(),
+            uv_seams: self.uv_seams.clone(),
         }
     }
 
@@ -458,6 +482,40 @@ impl Mesh {
 
     pub fn has_uvs(&self) -> bool {
         !self.uv.is_empty()
+    }
+
+    /// Sorted pairs of endpoints marked for cutting by a future unwrap.
+    pub fn uv_seams(&self) -> &[[u32; 2]] {
+        &self.uv_seams
+    }
+
+    /// Changes when a seam guide needs updating, independently of geometry.
+    pub fn uv_seam_version(&self) -> u64 {
+        self.uv_seam_version
+    }
+
+    /// Only edges with two incident triangles need a cut. Mesh borders are
+    /// already open and a non-manifold edge has no unambiguous pair of sides.
+    pub fn is_uv_seam_edge(&self, [a, b]: [u32; 2]) -> bool {
+        a != b
+            && (a as usize) < self.vertex_count()
+            && (b as usize) < self.vertex_count()
+            && self.vertex_triangles(a).iter().filter(|&&t| self.triangles[t as usize].contains(&b)).take(3).count()
+                == 2
+    }
+
+    /// Set a seam mark. Return true only when the mark changed.
+    pub fn set_uv_seam(&mut self, [a, b]: [u32; 2], mark: bool) -> bool {
+        let edge = [a.min(b), a.max(b)];
+        match (self.uv_seams.binary_search(&edge), mark) {
+            (Ok(i), false) => {
+                self.uv_seams.remove(i);
+            }
+            (Err(i), true) if self.is_uv_seam_edge(edge) => self.uv_seams.insert(i, edge),
+            _ => return false,
+        }
+        self.uv_seam_version += 1;
+        true
     }
 
     // ---- vertex color ----
@@ -1197,6 +1255,7 @@ impl Mesh {
                 uv: Vec::new(),
                 groups: vec![0; n_tris],
                 hidden: vec![false; n_tris],
+                uv_seams: Vec::new(),
             });
         }
 
@@ -1252,6 +1311,7 @@ impl Mesh {
             uv: Vec::new(),
             groups,
             hidden: vec![false; total_tris],
+            uv_seams: Vec::new(),
         })
     }
 
@@ -1757,6 +1817,12 @@ impl Mesh {
                 out.uv.push(*uv);
             }
         }
+        out.uv_seams = self
+            .uv_seams
+            .iter()
+            .map(|edge| edge.map(|v| remap[v as usize]))
+            .filter(|edge| !edge.contains(&u32::MAX))
+            .collect();
         out
     }
 
@@ -2630,6 +2696,28 @@ mod tests {
     /// every face (so seams are real) and independent of point order.
     fn uv_of(p: Vec3, c: Vec3) -> Vec2 {
         Vec2::new(c.x * 10.0 + p.y, c.z * 10.0 + p.x)
+    }
+
+    #[test]
+    fn marked_uv_seams_follow_reordered_vertices_and_reject_open_or_missing_edges() {
+        let data = MeshData {
+            positions: vec![Vec3::ONE, Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
+            triangles: vec![[1, 2, 3], [2, 4, 3]],
+            uv_seams: vec![[3, 2], [2, 3], [1, 2], [2, 0], [99, 2]],
+            ..Default::default()
+        };
+        let mut mesh = Mesh::from_data(data);
+        let &[edge] = mesh.uv_seams() else { panic!("only the shared edge is marked") };
+        let mut endpoints = edge.map(|v| mesh.source_vertices()[v as usize]);
+        endpoints.sort_unstable();
+        assert_eq!(endpoints, [2, 3]);
+        assert!(!mesh.set_uv_seam(edge, true));
+        assert!(mesh.set_uv_seam(edge, false));
+        assert!(mesh.uv_seams().is_empty());
+        assert!(mesh.set_uv_seam(edge, true));
+        assert_eq!(mesh.uv_seam_version(), 2);
+        assert!(Mesh::from_data(mesh.extract(|face| face == 0)).uv_seams().is_empty());
+        assert_eq!(Mesh::from_data(MeshData::join(&[mesh.to_data(), mesh.to_data()])).uv_seams().len(), 2);
     }
 
     fn with_uvs(mut d: MeshData) -> MeshData {

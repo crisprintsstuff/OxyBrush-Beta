@@ -25,7 +25,7 @@ pub use camera::{
 pub use glass::GlassMaterial;
 pub use hard_edges::DEFAULT_SPLIT_ANGLE_DEG;
 pub use matcap::MatcapPreset;
-pub use modeling::ModelingEdge;
+pub use modeling::{ModelingEdge, ModelingEdgeStyle};
 
 use bytemuck::{Pod, Zeroable};
 use oxy_mesh::Mesh;
@@ -1347,7 +1347,7 @@ impl ViewportRenderer {
     pub fn sync_modeling_edges(
         &mut self,
         device: &wgpu::Device,
-        key: Option<(u64, [u64; 3])>,
+        key: Option<(u64, [u64; 4])>,
         edges: impl FnOnce() -> Vec<ModelingEdge>,
     ) {
         self.modeling.sync(device, key, edges);
