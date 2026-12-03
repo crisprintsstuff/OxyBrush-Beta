@@ -694,9 +694,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .default_pos([ctx.content_rect().right() - 620.0, 120.0])
         .default_width(275.0)
         .show(ctx, |ui| {
-            if session.cloth.as_ref().is_none_or(|cloth| !cloth.has_pins()) {
-                ui.label("Mask a region before opening the filter to pin it in place.");
-            }
+            ui.label("Mask a region before opening the filter to pin it in place.");
             ui.horizontal(|ui| {
                 ui.label("Mode");
                 egui::ComboBox::from_id_salt("cloth_mode").selected_text(mode.label()).show_ui(ui, |ui| {
@@ -708,12 +706,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if mode != session.mode {
                 settings = session.mode_settings(mode);
             }
-            let active_modes: Vec<_> = session.active_stages().map(|stage| stage.mode.label()).collect();
-            if !active_modes.is_empty() {
-                ui.small(format!("Effect order: {}", active_modes.join(", ")));
-            }
             let strength = if mode == FilterMode::Gravity {
-                egui::Slider::new(&mut settings.physics.gravity, -4.0..=4.0).text("Gravity")
+                egui::Slider::new(&mut settings.physics.gravity, -4.0..=4.0)
+                    .min_decimals(2)
+                    .max_decimals(3)
+                    .text("Gravity")
             } else {
                 egui::Slider::new(&mut settings.amount, -1.0..=1.0).text("Amount")
             };
@@ -802,6 +799,10 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             {
                 ui.label("Switch to Pinch to place its point before applying.");
             }
+            let active_modes: Vec<_> = session.active_stages().map(|stage| stage.mode.label()).collect();
+            let order = if active_modes.is_empty() { "None".into() } else { active_modes.join(", ") };
+            let order = format!("Effect order: {order}");
+            ui.add(egui::Label::new(egui::RichText::new(&order).small()).truncate()).on_hover_text(order);
             if let Some(error) = session.error {
                 ui.label(error);
             }
@@ -886,6 +887,45 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn cloth_filter_sliders_stay_put_when_an_effect_activates() {
+        let mut ed = sheet();
+        ed.cloth_open();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 640.0))),
+            ..Default::default()
+        };
+        let draw = |ed: &mut Editor| {
+            let mut frame = ctx.run_ui(input.clone(), |ui| window(ui.ctx(), ed));
+            frame.textures_delta.clear();
+            frame
+        };
+        let slider_positions = |ed: &mut Editor| {
+            let frame = draw(ed);
+            ["Gravity", "Stretch resistance", "Bend resistance"].map(|label| {
+                frame
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos.y),
+                        _ => None,
+                    })
+                    .next_back()
+                    .expect(label)
+            })
+        };
+        let _ = draw(&mut ed);
+        let session = ed.cloth.as_mut().unwrap();
+        let mut settings = session.mode_settings(FilterMode::Gravity);
+        settings.physics.gravity = 0.0;
+        session.set_mode_settings(FilterMode::Gravity, settings);
+        let idle = slider_positions(&mut ed);
+        settings.physics.gravity = 0.07;
+        ed.cloth.as_mut().unwrap().set_mode_settings(FilterMode::Gravity, settings);
+        assert_eq!(slider_positions(&mut ed), idle);
     }
 
     #[test]

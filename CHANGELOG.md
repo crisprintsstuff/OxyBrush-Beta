@@ -8,6 +8,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Retopology symmetry (Beta).** **Strokes** and **Draw strip** use **Mirror across X** to build both sides of a patch together. Vertices near the symmetry plane snap onto it and are shared by both sides. [RFC 0055](docs/rfcs/0055-retopology-contours.md#mirrored-strokes-and-strips)
 
+### Fixed
+
+- **Cloth Filter.** Gravity and resistance controls stay in place as effects activate. Gravity displays small values with at least two decimal places.
+
 ## [5.0.0-beta.10] - 2026-12-02
 
 ### Changed
