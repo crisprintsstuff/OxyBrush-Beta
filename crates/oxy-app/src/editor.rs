@@ -1178,6 +1178,7 @@ pub struct ImportRead {
 
 /// What a background job produces for its target piece.
 pub enum JobResult {
+    RigBinding(Box<crate::rig_pose::RigBinding>),
     RigPose {
         parts: Vec<crate::rig_pose::PosePart>,
         revision: u64,
@@ -1675,6 +1676,8 @@ pub struct Editor {
     pub focal_mm: f32,
     /// Focal-length window, opened from the view strip, View menu or palette.
     pub show_focal_length: bool,
+    pub show_rig_tools: bool,
+    pub show_rig_joints: bool,
     /// Opt-in local agent (MCP). Off unless the user turns them on.
     pub agent_enabled: bool,
     /// `http://127.0.0.1:<port>/mcp` while the listener is up.
@@ -2015,6 +2018,8 @@ impl Default for Editor {
             recent_files: Vec::new(),
             focal_mm: default_focal_mm(),
             show_focal_length: false,
+            show_rig_tools: false,
+            show_rig_joints: true,
             agent_enabled: false,
             agent_endpoint: String::new(),
             agent_token: String::new(),
@@ -9978,6 +9983,7 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::RigBinding(binding)) => crate::rig_pose::finish_bind(&mut self.documents[doc_idx], *binding),
             Ok(JobResult::RigPose { parts, revision }) => {
                 crate::rig_pose::finish_pose(&mut self.documents[doc_idx], parts, revision, &job.label)
             }
@@ -12181,6 +12187,72 @@ mod tests {
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e
+    }
+
+    #[test]
+    fn bind_and_pose_oxyspheres_rig_preserves_the_mesh_and_round_trips() {
+        let mut ed = editor();
+        let original = ed.scene.active().mesh.positions.clone();
+        let mut armature = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.65, 0.35, None);
+        let tip = armature.add_child(0, Vec3::Y * 0.65, 0.35);
+        let middle = armature.insert_between(tip, 0.5).unwrap();
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(armature, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+
+        ed.bind_pose_rig(guide_id);
+        assert!(ed.scene.active().rig.is_none());
+        wait_job(&mut ed);
+        let rig = ed.scene.active().rig.as_ref().expect("binding attaches a rig");
+        assert!(rig.fits(&ed.scene.active().mesh));
+        let names: Vec<_> = rig.names().collect();
+        assert_eq!(names, ["Root", &format!("Joint {middle}"), &format!("Joint {tip}")]);
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        ed.undo_scene();
+        assert!(ed.scene.active().rig.is_none());
+        ed.redo_scene();
+        assert!(ed.scene.active().rig.is_some());
+
+        let angles = vec![Vec3::ZERO, Vec3::Z * 35.0, Vec3::ZERO];
+        ed.pose_rig(angles.clone());
+        wait_job(&mut ed);
+        let posed = ed.scene.active().mesh.positions.clone();
+        assert_ne!(posed, original);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.positions, posed);
+
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        let reopened = Scene::from_data(saved).unwrap();
+        let body = reopened.active();
+        let rig = body.rig.as_ref().unwrap();
+        assert!(rig.fits(&body.mesh));
+        assert_eq!(rig.angles(), angles);
+        let mut rest = rig.clone();
+        assert!(rest.set_angles(vec![Vec3::ZERO; angles.len()]));
+        let restored = rig.reposed(&rest, &body.mesh.positions).unwrap();
+        assert!(
+            restored
+                .iter()
+                .zip(body.mesh.source_vertices())
+                .all(|(point, &source)| { point.abs_diff_eq(original[source as usize], 1e-4) })
+        );
+    }
+
+    #[test]
+    fn binding_discards_a_changed_armature() {
+        let mut ed = editor();
+        let mut armature = oxy_mesh::armature::Armature::new(Vec3::ZERO, 0.5, None);
+        armature.add_child(0, Vec3::Y, 0.5);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(armature, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        ed.scene.get_mut(guide_id).unwrap().spheres.as_mut().unwrap().armature.set_radius(0, 0.8);
+        wait_job(&mut ed);
+        assert!(ed.scene.active().rig.is_none());
+        assert!(ed.status.contains("Rig discarded"));
     }
 
     fn editor_with_uv_card() -> Editor {

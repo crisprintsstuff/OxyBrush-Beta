@@ -1084,6 +1084,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::wasm_plugins::panels(ui.ctx(), ed);
     crate::tube_ui::window(ui.ctx(), ed);
     crate::oxyspheres_ui::window(ui.ctx(), ed);
+    crate::rig_pose::window(ui.ctx(), ed);
     if workspace_layout && workspaces::retopo_is_docked(ed) {
         crate::retopo_ui::finish_on_escape(ui.ctx(), ed);
     } else {
@@ -1155,6 +1156,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::retopo_ui::overlay(ui, ed, canvas);
     if !viewing_shot {
         crate::fur::overlay(ui, ed, canvas);
+        crate::rig_pose::overlay(ui, ed, canvas);
         crate::cloth_ui::overlay(ui, ed, canvas);
     }
     crate::polyedit_ui::overlay(ui, ed, canvas);
@@ -6017,6 +6019,9 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
 /// The Tools menu: the tools that shape a piece, or a part of it, as a
 /// whole (the Mesh menu has resolution, topology and repair).
 fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    if tips::button(ui, "Pose rig (Beta)…", Cmd::PoseRig).clicked() {
+        ed.open_pose_rig();
+    }
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {
         ed.show_deform = true;
     }

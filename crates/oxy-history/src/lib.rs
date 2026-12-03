@@ -38,7 +38,7 @@ enum Change {
     Cameras(oxy_doc::cameras::ShotCameras),
     Rig {
         piece: u64,
-        previous: Box<oxy_mesh::rig::Rig>,
+        previous: Option<Box<oxy_mesh::rig::Rig>>,
     },
     /// Points edited in place. `topology` is the mesh's topology version
     /// when they were recorded: the snapshots only fit that mesh.
@@ -144,7 +144,7 @@ enum Change {
 pub enum Step {
     Rig {
         piece: u64,
-        previous: oxy_mesh::rig::Rig,
+        previous: Option<oxy_mesh::rig::Rig>,
     },
     Cameras {
         previous: oxy_doc::cameras::ShotCameras,
@@ -249,7 +249,7 @@ impl From<Step> for Change {
             Step::SplatReference { previous } => Change::SplatReference(previous),
             Step::SplatPlacement { previous } => Change::SplatPlacement(previous),
             Step::SplatBinding { previous } => Change::SplatBinding(previous),
-            Step::Rig { piece, previous } => Change::Rig { piece, previous: Box::new(previous) },
+            Step::Rig { piece, previous } => Change::Rig { piece, previous: previous.map(Box::new) },
             Step::Cameras { previous } => Change::Cameras(previous),
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
@@ -412,7 +412,7 @@ impl Change {
             }
             Change::Faces { groups, .. } => groups.len() * 5,
             Change::CompressedFaces { data, .. } => data.len() + 32,
-            Change::Rig { previous, .. } => 96 + previous.angles().len() * 12,
+            Change::Rig { previous, .. } => 96 + previous.as_ref().map_or(0, |rig| rig.angles().len() * 12),
             Change::Instancers { list, .. } => list.len() * 64 + 32,
             Change::FurColors { .. } => 16,
             Change::Fur { coat, .. } => {
@@ -531,8 +531,9 @@ impl Change {
                 Some(*piece)
             }
             Change::Rig { piece, previous } => {
-                let current = scene.get_mut(*piece)?.rig.as_mut()?;
-                std::mem::swap(current, previous);
+                let rig = &mut scene.get_mut(*piece)?.rig;
+                let current = rig.take().map(Box::new);
+                *rig = std::mem::replace(previous, current).map(|previous| *previous);
                 Some(*piece)
             }
             Change::Instancers { piece, list } => {
@@ -922,7 +923,7 @@ impl History {
 
     /// Finish a whole-piece transform together with its rig placement.
     pub fn commit_with_rig(&mut self, previous: oxy_mesh::rig::Rig) {
-        self.commit_with_extra(|piece| Change::Rig { piece, previous: Box::new(previous) });
+        self.commit_with_extra(|piece| Change::Rig { piece, previous: Some(Box::new(previous)) });
     }
 
     fn commit_with_extra(&mut self, extra: impl FnOnce(u64) -> Change) {

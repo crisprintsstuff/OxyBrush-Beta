@@ -1,12 +1,12 @@
 //! A weighted skeleton bound to the vertex order of a sculptable mesh.
 
-use crate::Mesh;
+use crate::{Mesh, armature::Armature};
 use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::sync::Arc;
 
 pub const MAX_BYTES: usize = 8 << 20;
-const MAX_VERTICES: usize = 100_000;
-const MAX_BONES: usize = 256;
+pub const MAX_VERTICES: usize = 100_000;
+pub const MAX_BONES: usize = 256;
 pub const MAX_ANGLE: f32 = 120.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +35,80 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// Bind the current surface to the joints of an OxySpheres armature.
+    /// The mesh positions and the generated weights already use chunk order.
+    pub fn from_armature(armature: &Armature, mesh: &Mesh) -> Option<Self> {
+        let count = armature.len();
+        if !(2..=MAX_BONES).contains(&count)
+            || !(1..=MAX_VERTICES).contains(&mesh.vertex_count())
+            || !armature.is_valid()
+        {
+            return None;
+        }
+        // Inserting a sphere into an existing link can give a child a
+        // higher-indexed parent. The rig format expects parent-first order.
+        let order = armature.branch(0);
+        let mut indices = vec![0; count];
+        for (index, &sphere) in order.iter().enumerate() {
+            indices[sphere] = index;
+        }
+        let bones = order
+            .iter()
+            .map(|&index| {
+                let sphere = armature.spheres[index];
+                Bone {
+                    name: if index == 0 { "Root".into() } else { format!("Joint {index}") },
+                    parent: sphere.parent.map(|parent| indices[parent as usize]),
+                    bind: Mat4::from_translation(sphere.center),
+                    base: Quat::IDENTITY,
+                }
+            })
+            .collect();
+        let joints: Vec<_> = order
+            .iter()
+            .map(|&index| {
+                let sphere = armature.spheres[index];
+                (sphere.center.as_dvec3(), f64::from(sphere.radius).powi(2).recip())
+            })
+            .collect();
+        let weights = mesh
+            .positions
+            .iter()
+            .map(|&position| {
+                position.is_finite().then(|| {
+                    let point = position.as_dvec3();
+                    let mut nearest = [(0, f64::INFINITY); 4];
+                    for (index, &(center, inv_radius_sq)) in joints.iter().enumerate() {
+                        let distance = point.distance_squared(center) * inv_radius_sq;
+                        if let Some(at) = nearest.iter().position(|&(_, previous)| distance < previous) {
+                            nearest[at..].rotate_right(1);
+                            nearest[at] = (index, distance);
+                        }
+                    }
+                    // Radius sets the influence scale. Keep a bounded number
+                    // of influences and normalize their inverse-distance weights.
+                    let scale = 0.01 + nearest[0].1;
+                    let relative = nearest.map(|(_, distance)| (scale / (0.01 + distance)).powi(2));
+                    let sum: f64 = relative.iter().sum();
+                    nearest
+                        .into_iter()
+                        .zip(relative)
+                        .filter_map(|((index, _), weight)| {
+                            let weight = (weight / sum) as f32;
+                            (weight > 0.0).then_some((index as u16, weight))
+                        })
+                        .collect()
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            skeleton: Arc::new(Skeleton { bones, weights }),
+            angles: vec![Vec3::ZERO; count],
+            world_from_bind: Mat4::IDENTITY,
+            topology: mesh.topology_version(),
+        })
+    }
+
     /// Decode version 1 of the payload shared by add_piece_rig and RIGG.
     /// All matrices are column-major. Weights follow the source vertex order.
     pub fn decode(mut data: &[u8], vertices: usize) -> Option<Self> {
@@ -194,7 +268,16 @@ impl Rig {
             .collect()
     }
 
-    fn skin_matrices(&self) -> Vec<Mat4> {
+    /// World-space positions and parent indices for the currently applied pose.
+    pub fn joints(&self) -> Vec<(Vec3, Option<usize>)> {
+        self.posed_frames()
+            .into_iter()
+            .zip(self.skeleton.bones.iter())
+            .map(|(frame, bone)| (self.world_from_bind.transform_point3(frame.w_axis.truncate()), bone.parent))
+            .collect()
+    }
+
+    fn posed_frames(&self) -> Vec<Mat4> {
         // The same parent-first local rotation convention as OxyCharacter.
         let mut posed = Vec::with_capacity(self.skeleton.bones.len());
         for (bone, &offset) in self.skeleton.bones.iter().zip(&self.angles) {
@@ -202,7 +285,15 @@ impl Rig {
             let [x, y, z] = offset.to_array().map(f32::to_radians);
             posed.push(frame * Mat4::from_quat(bone.base * Quat::from_euler(EulerRot::XYZ, x, y, z)));
         }
-        posed.into_iter().zip(self.skeleton.bones.iter()).map(|(matrix, bone)| matrix * bone.bind.inverse()).collect()
+        posed
+    }
+
+    fn skin_matrices(&self) -> Vec<Mat4> {
+        self.posed_frames()
+            .into_iter()
+            .zip(self.skeleton.bones.iter())
+            .map(|(matrix, bone)| matrix * bone.bind.inverse())
+            .collect()
     }
 }
 
