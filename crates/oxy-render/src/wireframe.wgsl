@@ -94,19 +94,22 @@ fn fs_wireframe() -> FsOut {
 
 struct ModelingOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) crease: f32,
+    @location(0) style: f32,
 };
 
 @vertex
-fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) crease: f32) -> ModelingOut {
+fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) style: f32) -> ModelingOut {
     let clip = u.view_proj * vec4<f32>(toward_camera(position, 0.0005), 1.0);
-    return ModelingOut(clip, crease);
+    return ModelingOut(clip, style);
 }
 
 @fragment
 fn fs_modeling_edge(v: ModelingOut) -> @location(0) vec4<f32> {
-    if v.crease > 0.0 {
-        return vec4<f32>(0.58, 0.22, 1.0, mix(0.5, 1.0, v.crease));
+    if v.style < 0.0 {
+        return vec4<f32>(1.0, 0.58, 0.12, 1.0);
+    }
+    if v.style > 0.0 {
+        return vec4<f32>(0.58, 0.22, 1.0, mix(0.5, 1.0, v.style));
     }
     return vec4<f32>(u.wireframe_color.rgb, 0.8);
 }

@@ -147,6 +147,9 @@
 //!   uv:f32*6t` (u, v for each of a triangle's three corners, in the
 //!   `PIEC`'s triangle order; v points up, UDIM tiles count up from 0..1).
 //!   Older readers skip it and open the piece without UVs.
+//! - `UVSM` (optional): edges marked for a future unwrap on the preceding
+//!   single-level `PIEC`: `count:u32 (a:u32 b:u32)*count` in piece vertex
+//!   order. Older readers skip it. This section is independent of `UVCO`.
 //! - `MRPC` (optional): unclamped active-level RGB for additive painted
 //!   layers, `count:u32 (vertex:u32 rgb:f32*3)*count`, for clipped vertices
 //!   in active-level order.
@@ -536,6 +539,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         }
         if !p.mesh.uv.is_empty() && p.mesh.uv.len() == p.mesh.triangles.len() {
             sections.push((*b"UVCO", encode_uvs(&p.mesh.uv)));
+        }
+        if p.multires.is_none() && !p.mesh.uv_seams.is_empty() {
+            sections.push((*b"UVSM", encode_uv_seams(&p.mesh.uv_seams)));
         }
         if let Some(polys) = p.polygons.as_ref().filter(|_| p.multires.is_none()) {
             sections.push((*b"POLY", encode_polygons(polys)));
@@ -1481,6 +1487,13 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     piece.mesh.uv = uv;
                 } else {
                     log::warn!("ignoring UVs that don't match piece {:?}", piece.name);
+                }
+            }
+            b"UVSM" => {
+                let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("UVSM before any piece".into()))?;
+                match decode_uv_seams(&raw) {
+                    Ok(seams) => piece.mesh.uv_seams = seams,
+                    Err(e) => log::warn!("ignoring UV seams on piece {:?}: {e}", piece.name),
                 }
             }
             b"POLY" => {
@@ -3230,6 +3243,22 @@ fn decode_polygons(raw: &[u8], points: usize) -> Result<crate::SavedPolygons> {
     let diagonals = list()?;
     let ngon_edges = list()?;
     Ok(crate::SavedPolygons { diagonals, ngon_edges })
+}
+
+fn encode_uv_seams(seams: &[[u32; 2]]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(4 + seams.len() * 8);
+    bytes.extend_from_slice(&(seams.len() as u32).to_le_bytes());
+    for v in seams.iter().flatten() {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_uv_seams(raw: &[u8]) -> Result<Vec<[u32; 2]>> {
+    let mut r = Reader { data: raw, pos: 0 };
+    let count = r.u32()? as usize;
+    r.check(count, 8)?;
+    (0..count).map(|_| Ok([r.u32()?, r.u32()?])).collect()
 }
 
 fn encode_uvs(uv: &[[oxy_mesh::Vec2; 3]]) -> Vec<u8> {

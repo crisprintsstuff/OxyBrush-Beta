@@ -2970,7 +2970,7 @@ impl Editor {
             .into_iter()
             .map(|(vertices, crease)| oxy_render::ModelingEdge {
                 ends: vertices.map(|v| preview.positions[v as usize]),
-                crease,
+                style: oxy_render::ModelingEdgeStyle::Crease(crease),
             })
             .collect();
         let mesh = preview.build_mesh();
@@ -3105,7 +3105,7 @@ impl Editor {
             return;
         };
         if let (Some(id), Some((_, mesh))) = (preview_draw, &pe.smooth) {
-            let key = (id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]);
+            let key = (id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version(), 0]);
             viewport.sync_modeling_edges(device, Some(key), || pe.smooth_edges.clone());
             return;
         }
@@ -3119,7 +3119,7 @@ impl Editor {
             return;
         };
         let mesh = &piece.mesh;
-        let key = (piece.id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]);
+        let key = (piece.id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version(), 0]);
         viewport.sync_modeling_edges(device, Some(key), || {
             cage.live_creases()
                 .into_iter()
@@ -3130,7 +3130,7 @@ impl Editor {
                 })
                 .map(|(vertices, crease)| oxy_render::ModelingEdge {
                     ends: vertices.map(|v| mesh.positions[v as usize]),
-                    crease,
+                    style: oxy_render::ModelingEdgeStyle::Crease(crease),
                 })
                 .collect()
         });

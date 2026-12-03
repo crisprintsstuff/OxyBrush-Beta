@@ -621,6 +621,7 @@ impl Work {
             hidden,
             color: self.color,
             uv: Vec::new(),
+            uv_seams: Vec::new(),
         })
     }
 }

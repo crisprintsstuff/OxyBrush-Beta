@@ -1288,6 +1288,7 @@ impl Multires {
             hidden: a.hidden,
             color: a.color,
             uv: lvl.uv.clone(),
+            uv_seams: Vec::new(),
         }
     }
 

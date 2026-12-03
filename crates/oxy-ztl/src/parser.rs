@@ -445,7 +445,7 @@ pub fn parse_pieces(data: &[u8]) -> Result<Vec<(String, Mesh)>, String> {
 
         let mesh_data =
             // No UVs: none are decoded from ZBrush files (no lesson covers them).
-            MeshData { positions, triangles, groups, mask: Vec::new(), hidden: Vec::new(), color: Vec::new(), uv: Vec::new() };
+            MeshData { positions, triangles, groups, ..Default::default() };
 
         let mesh = Mesh::from_data(mesh_data);
         out_pieces.push((subtool.name, mesh));
@@ -485,15 +485,7 @@ pub fn parse_single_mesh(data: &[u8]) -> Result<Mesh, String> {
             }
         }
 
-        Ok(Mesh::from_data(MeshData {
-            positions,
-            triangles,
-            groups,
-            mask: Vec::new(),
-            hidden: Vec::new(),
-            color: Vec::new(),
-            uv: Vec::new(),
-        }))
+        Ok(Mesh::from_data(MeshData { positions, triangles, groups, ..Default::default() }))
     }
 }
 

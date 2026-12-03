@@ -3179,13 +3179,12 @@ impl Editor {
             self.dab_fur_on_press(p);
             return;
         }
-        if self.uv_picking() {
+        let editing_seams = self.uv_seam_wire_piece().is_some();
+        if editing_seams || self.uv_picking() {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
-            self.drag = if action.is_none() && self.pick_uv_island(p) {
-                Drag::None
-            } else {
-                self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
-            };
+            let picked = action.is_none() && if editing_seams { self.edit_uv_seam(p) } else { self.pick_uv_island(p) };
+            self.drag =
+                if picked { Drag::None } else { self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button) };
             return;
         }
         if self.texture_paint_active() && !self.brush_roles().ctrl {
@@ -12240,6 +12239,63 @@ mod tests {
         assert!(!ed.can_undo());
         ed.scene = Scene::new(Piece::new("New", primitives::icosphere(1, 1.0)));
         assert!(!ed.uv_picking(), "changing pieces invalidates the layout immediately");
+    }
+
+    #[test]
+    fn uv_seam_edit_on_an_unmapped_piece_is_undoable_and_survives_reopening() {
+        use crate::uv_view::SeamTool;
+
+        let mut ed = editor_with_uv_card();
+        let mut source = ed.scene.active().mesh.to_data();
+        source.uv.clear();
+        ed.scene.active_mut().mesh = Mesh::from_data(source);
+        ed.texture_paint = true;
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            ed.uv_view_canvas(ui, rect);
+        });
+        frame.textures_delta.clear();
+        let original = ed.scene.active().mesh.to_data();
+        let topology = ed.scene.active().mesh.topology_version();
+        let click = |ed: &mut Editor, tool| {
+            ed.uv_view.seam_tool = tool;
+            ed.pointer = ed.camera.project(Vec3::new(-0.003, 0.0, 0.0), ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+        };
+        click(&mut ed, SeamTool::Mark);
+        let mesh = &ed.scene.active().mesh;
+        let &[seam] = mesh.uv_seams() else { panic!("the shared edge is marked") };
+        assert_eq!(mesh.topology_version(), topology);
+        assert_eq!(mesh.positions, original.positions);
+        assert_eq!(mesh.triangles, original.triangles);
+        assert!(mesh.uvs().is_empty());
+        assert!(seam.iter().all(|&v| mesh.positions[v as usize].x == 0.0));
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+
+        let revision = ed.history.revision();
+        click(&mut ed, SeamTool::Mark);
+        assert_eq!(ed.history.revision(), revision, "re-marking an edge is a no-op");
+        ed.undo_scene();
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), &[seam]);
+        click(&mut ed, SeamTool::Clear);
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), &[seam]);
+
+        let file = oxy_doc::format::encode(&ed.scene.to_data());
+        assert!(file.windows(4).any(|tag| tag == b"UVSM"));
+        let reopened = Scene::from_data(oxy_doc::format::decode(&file).unwrap()).unwrap();
+        let mesh = &reopened.active().mesh;
+        let &[seam] = mesh.uv_seams() else { panic!("the project restores the stored mark") };
+        assert!(seam.iter().all(|&v| mesh.positions[v as usize].x == 0.0));
+        assert!(mesh.uvs().is_empty());
     }
 
     #[test]

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **UV seam marking (Beta).** Use **Paint > UV view** to mark and clear edges on a single-level mesh. Marks save with the project and can be undone. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-marking)
+
 - **Smooth brush.** Enter strength up to 4.00 for additional smoothing passes. Choose **Surface** to smooth bumps with less shrinkage. Shift uses the same settings. [RFC 0068](docs/rfcs/0068-smooth-brush.md)
 
 - **Retopology Edge slide (Beta).** Drag across a cage edge to move it or its loop along neighbouring edges on the reference surface. The edit respects pins and X symmetry. [RFC 0055](docs/rfcs/0055-retopology-contours.md#edge-slide-beta)
