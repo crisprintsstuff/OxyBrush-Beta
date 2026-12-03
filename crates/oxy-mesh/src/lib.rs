@@ -245,6 +245,7 @@ pub struct Mesh {
     hidden: Vec<bool>,
     /// UVs per triangle corner; empty when the mesh has none.
     uv: Vec<[Vec2; 3]>,
+    uv_version: u64,
     uv_seams: Vec<[u32; 2]>,
     uv_seam_version: u64,
     /// A vertex is hidden when all of its triangles are hidden.
@@ -388,6 +389,7 @@ impl Mesh {
             groups,
             hidden,
             uv,
+            uv_version: 0,
             uv_seams: Vec::new(),
             uv_seam_version: 0,
             vertex_hidden: Vec::new(),
@@ -482,6 +484,21 @@ impl Mesh {
 
     pub fn has_uvs(&self) -> bool {
         !self.uv.is_empty()
+    }
+
+    /// Changes when the corner UV layout is replaced without changing topology.
+    pub fn uv_version(&self) -> u64 {
+        self.uv_version
+    }
+
+    /// Swap coordinates in triangle order, leaving the old layout in `uvs` for Undo.
+    pub fn swap_uvs(&mut self, uvs: &mut Vec<[Vec2; 3]>) -> bool {
+        if !uvs.is_empty() && uvs.len() != self.triangle_count() {
+            return false;
+        }
+        std::mem::swap(&mut self.uv, uvs);
+        self.uv_version += 1;
+        true
     }
 
     /// Sorted pairs of endpoints marked for cutting by a future unwrap.

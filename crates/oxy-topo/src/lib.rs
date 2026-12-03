@@ -13,6 +13,7 @@ pub mod skin;
 pub mod splat_bind;
 pub mod splat_mesh;
 pub mod transfer;
+pub mod unwrap;
 pub mod uv_cut;
 pub mod uv_seams;
 pub mod winding;
