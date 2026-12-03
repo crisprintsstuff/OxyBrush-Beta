@@ -86,8 +86,8 @@ struct UvMesh {
 /// identified by its editor revision and borrows its working pixels.
 #[derive(Clone, Copy)]
 pub enum BaseColorPreview<'a> {
-    Stored(&'a oxy_mesh::render_material::RenderTexture),
-    Stroke { size: [u32; 2], rgb: &'a [u8], revision: u64 },
+    Stored { texture: &'a oxy_mesh::render_material::RenderTexture, baked_vertex_color: bool },
+    Stroke { size: [u32; 2], rgb: &'a [u8], revision: u64, baked_vertex_color: bool },
 }
 
 /// Transient checker and linked selection for one UV-mapped piece.
@@ -1772,19 +1772,21 @@ impl ViewportRenderer {
         let texture = preview
             .filter(|_| draft.is_none())
             .map(|preview| match preview {
-                BaseColorPreview::Stored(texture) => {
-                    (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()))
+                BaseColorPreview::Stored { texture, baked_vertex_color } => {
+                    (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()), baked_vertex_color)
                 }
-                BaseColorPreview::Stroke { size, rgb, revision } => (size, rgb, BaseColorSource::Stroke(revision)),
+                BaseColorPreview::Stroke { size, rgb, revision, baked_vertex_color } => {
+                    (size, rgb, BaseColorSource::Stroke(revision), baked_vertex_color)
+                }
             })
-            .filter(|(size, rgb, _)| oxy_mesh::render_material::RenderTexture::byte_count(*size) == Some(rgb.len()));
-        let size = texture.as_ref().map_or([1, 1], |(size, _, _)| *size);
+            .filter(|(size, rgb, _, _)| oxy_mesh::render_material::RenderTexture::byte_count(*size) == Some(rgb.len()));
+        let size = texture.as_ref().map_or([1, 1], |(size, _, _, _)| *size);
         let islands = inspection.map(|state| state.islands);
         let display = [
             u32::from(texture.is_some()),
             u32::from(inspection.is_some_and(|state| state.checker)),
             inspection.and_then(|state| state.selected).unwrap_or(0),
-            0,
+            u32::from(texture.as_ref().is_some_and(|(_, _, _, baked)| *baked)),
         ];
         let geometry = (
             mesh.topology_version(),
@@ -1834,7 +1836,7 @@ impl ViewportRenderer {
             current.size = size;
             current.source = None;
         }
-        let Some((_, rgb, source)) = texture else { return };
+        let Some((_, rgb, source, _)) = texture else { return };
         let unchanged = match (&current.source, &source) {
             (Some(BaseColorSource::Stored(a)), BaseColorSource::Stored(b)) => std::sync::Arc::ptr_eq(a, b),
             (Some(BaseColorSource::Stroke(a)), BaseColorSource::Stroke(b)) => a == b,

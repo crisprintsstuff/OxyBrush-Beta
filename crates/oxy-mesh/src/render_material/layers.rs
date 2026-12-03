@@ -18,6 +18,8 @@ pub struct BaseColorLayer {
     /// Layer opacity in percent.
     pub opacity: u8,
     pub source: BaseColorLayerSource,
+    /// The layer already incorporates the piece's vertex color.
+    pub from_vertex_color: bool,
     /// One coverage byte per texel. An absent mask leaves the layer fully open.
     pub mask: Option<Arc<[u8]>>,
 }
@@ -64,7 +66,7 @@ impl BaseColorLayers {
                     && layer.mask.as_ref().is_none_or(|mask| mask.len() == bytes / 3)
                     && match &layer.source {
                         BaseColorLayerSource::Paint(rgba) => rgba.len() == bytes / 3 * 4,
-                        BaseColorLayerSource::Fill(_) => true,
+                        BaseColorLayerSource::Fill(_) => !layer.from_vertex_color,
                     }
             })
     }
@@ -78,8 +80,12 @@ impl BaseColorLayers {
         let source =
             fill.map_or_else(|| BaseColorLayerSource::Paint(vec![0; added_bytes].into()), BaseColorLayerSource::Fill);
         self.selected = self.layers.len();
-        self.layers.push(BaseColorLayer { visible: true, opacity: 100, source, mask: None });
+        self.layers.push(BaseColorLayer { visible: true, opacity: 100, source, from_vertex_color: false, mask: None });
         true
+    }
+
+    pub fn has_vertex_color_bake(&self) -> bool {
+        self.layers.iter().any(|layer| layer.from_vertex_color)
     }
 
     pub fn add_mask(&mut self) -> bool {

@@ -5,7 +5,7 @@ pub use layers::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderMaterial {
-    /// sRGB base color. Vertex paint multiplies it after both are linearized.
+    /// sRGB base color. Presentation can multiply it by linearized vertex paint.
     pub base_color: [u8; 3],
     pub roughness: f32,
     pub metallic: f32,

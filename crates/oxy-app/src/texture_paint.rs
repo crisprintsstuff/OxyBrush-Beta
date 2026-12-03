@@ -335,7 +335,7 @@ impl Editor {
 
     pub(crate) fn begin_texture_paint(&mut self, position: Vec2) -> bool {
         let Some((hit, direction)) = self.texture_hit(position) else { return false };
-        if crate::texture_mask_bake::click(self, hit.triangle) {
+        if crate::texture_bake::click(self, hit.triangle) {
             return true;
         }
         if self.job_blocks_active() {
@@ -523,8 +523,14 @@ pub(crate) fn commit_layers(ed: &mut Editor, stack: BaseColorLayers, map: Render
 
 pub(crate) fn live_preview(drag: &Drag, document: u64, piece: u64) -> Option<BaseColorPreview<'_>> {
     let Drag::TexturePaint(stroke) = drag else { return None };
-    (stroke.target.0 == document && stroke.target.1 == piece && stroke.revision != 0)
-        .then_some(BaseColorPreview::Stroke { size: stroke.stack.size, rgb: &stroke.rgb, revision: stroke.revision })
+    (stroke.target.0 == document && stroke.target.1 == piece && stroke.revision != 0).then(|| {
+        BaseColorPreview::Stroke {
+            size: stroke.stack.size,
+            rgb: &stroke.rgb,
+            revision: stroke.revision,
+            baked_vertex_color: stroke.stack.has_vertex_color_bake(),
+        }
+    })
 }
 
 pub(crate) fn export_png(texture: &RenderTexture, path: &Path) -> Result<(), String> {
@@ -533,7 +539,7 @@ pub(crate) fn export_png(texture: &RenderTexture, path: &Path) -> Result<(), Str
     oxy_io::write_atomic(path, &png).map_err(|e| e.to_string())
 }
 
-fn editable_stack(textures: &RenderTextures) -> BaseColorLayers {
+pub(crate) fn editable_stack(textures: &RenderTextures) -> BaseColorLayers {
     textures.base_color_layers.as_deref().filter(|layers| layers.valid()).cloned().unwrap_or_else(|| {
         let base = textures.base_color.as_ref().filter(|map| map.valid()).cloned();
         BaseColorLayers::new(base.as_ref().map_or(NEW_MAP_SIZE, |map| map.size), base)
@@ -583,6 +589,7 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
                 visibility = Some((index, visible));
             }
             let kind = match layer.source {
+                BaseColorLayerSource::Paint(_) if layer.from_vertex_color => "Vertex bake",
                 BaseColorLayerSource::Paint(_) => "Paint",
                 BaseColorLayerSource::Fill(_) => "Fill",
             };
@@ -626,10 +633,10 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         }
         selected_layer_actions(ui, ed, &stack, selected, enabled, color);
     }
-    if !crate::texture_mask_bake::active(ed) {
+    if !crate::texture_bake::active(ed) {
         layer_mask_controls(ui, ed, enabled && has_uvs);
     }
-    crate::texture_mask_bake::controls(ui, ed, enabled && has_uvs);
+    crate::texture_bake::controls(ui, ed, enabled && has_uvs);
     ui.horizontal(|ui| {
         for (label, fill) in [("Add paint", None), ("Add fill", Some(color))] {
             if ui.add_enabled(enabled && has_uvs, egui::Button::new(label)).clicked() {
@@ -736,7 +743,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         && ui.toggle_value(&mut ed.texture_stencil.open, "Stencil").changed()
         && ed.texture_stencil.open;
     if stencil_opened {
-        ed.texture_mask_bake = None;
+        ed.texture_bake = None;
         ed.set_texture_mask_mode(None);
         ed.texture_retouch.tool = Tool::Paint;
     }

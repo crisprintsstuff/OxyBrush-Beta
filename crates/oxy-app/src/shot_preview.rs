@@ -31,6 +31,8 @@ struct PieceVersion {
     topology: u64,
     edits: u64,
     faces: u64,
+    uv: u64,
+    use_vertex_paint: bool,
     surface: Material,
 }
 
@@ -45,6 +47,8 @@ impl PieceVersion {
                 topology: piece.mesh.topology_version(),
                 edits: piece.mesh.edit_version(),
                 faces: piece.mesh.face_version(),
+                uv: piece.mesh.uv_version(),
+                use_vertex_paint: uses_vertex_paint(piece, true),
                 surface: piece_material(piece),
             })
     }
@@ -358,7 +362,7 @@ fn snapshot(
         let first = geometry.vertices.len() as u32;
         let material = geometry.materials.len() as u32;
         geometry.materials.push(piece_material(piece));
-        geometry.vertices.extend(vertices(&piece.mesh, paint));
+        geometry.vertices.extend(vertices(&piece.mesh, uses_vertex_paint(piece, paint)));
         geometry.triangles.extend(triangles(&piece.mesh, material, first, !piece.render_textures.is_empty()));
     }
     for draw in copies.into_iter().filter(|draw| !draw.transforms.is_empty()) {
@@ -366,7 +370,7 @@ fn snapshot(
         let material = geometry.materials.len() as u32;
         geometry.materials.push(piece_material(piece));
         geometry.instances.push(Instances {
-            vertices: vertices(&piece.mesh, paint).collect(),
+            vertices: vertices(&piece.mesh, uses_vertex_paint(piece, paint)).collect(),
             triangles: triangles(&piece.mesh, material, 0, !piece.render_textures.is_empty()).collect(),
             transforms: draw.transforms,
         });
@@ -375,6 +379,13 @@ fn snapshot(
         return Err("Show a piece with visible faces before rendering".into());
     }
     Ok(geometry)
+}
+
+fn uses_vertex_paint(piece: &oxy_doc::Piece, paint: bool) -> bool {
+    paint
+        && !(piece.mesh.has_uvs()
+            && piece.render_textures.base_color.is_some()
+            && piece.render_textures.base_color_layers.as_ref().is_some_and(|s| s.has_vertex_color_bake()))
 }
 
 fn vertices(mesh: &oxy_mesh::Mesh, paint: bool) -> impl Iterator<Item = Vertex> + '_ {
@@ -929,6 +940,30 @@ mod tests {
         assert!(painted.vertices.iter().all(|vertex| vertex.paint == Vec3::X));
         let neutral = snapshot(&ed.scene, false, TraceLighting::default(), Vec::new()).unwrap();
         assert!(neutral.vertices.iter().all(|vertex| vertex.paint == Vec3::ONE));
+    }
+
+    #[test]
+    fn presentation_uses_baked_vertex_color_once() {
+        use oxy_mesh::render_material::BaseColorLayers;
+
+        let mut ed = Editor::for_tests();
+        let piece = ed.scene.active_mut();
+        piece.mesh.fill_color(Vec3::new(0.25, 0.5, 0.75), 1.0);
+        let mut uv = vec![[glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::Y]; piece.mesh.triangle_count()];
+        assert!(piece.mesh.swap_uvs(&mut uv));
+        let mut layers = BaseColorLayers::new([1, 1], None);
+        assert!(layers.add(None));
+        layers.layers[0].from_vertex_color = true;
+        piece.render_textures.base_color = Some(layers.composite());
+        piece.render_textures.base_color_layers = Some(Box::new(layers));
+        let geometry = snapshot(&ed.scene, true, TraceLighting::default(), Vec::new()).unwrap();
+        assert!(geometry.vertices.iter().all(|v| v.paint == Vec3::ONE));
+        assert!(geometry.triangles.iter().all(|t| t.uv.is_some()));
+
+        let piece = ed.scene.active_mut();
+        piece.render_textures.base_color_layers.as_mut().unwrap().layers[0].from_vertex_color = false;
+        let geometry = snapshot(&ed.scene, true, TraceLighting::default(), Vec::new()).unwrap();
+        assert!(geometry.vertices.iter().all(|v| v.paint == Vec3::new(0.25, 0.5, 0.75)));
     }
 
     #[test]
