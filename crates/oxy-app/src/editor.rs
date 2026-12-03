@@ -1254,7 +1254,8 @@ pub enum JobResult {
         surface: u64,
         generation: u64,
         revision: u64,
-        ring: Option<Vec<Vec3>>,
+        mirror: Option<crate::retopo::Mirror>,
+        section: Option<oxy_mesh::contour::Section>,
     },
     /// A projected strip draft, ready for review.
     RetopoStrip(crate::retopo::strip::Built),
@@ -10028,9 +10029,9 @@ impl Editor {
                     "Viewport image failed because the view changed while the file loaded".into()
                 }
             }
-            Ok(JobResult::RetopoContour { surface, generation, revision, ring }) => {
+            Ok(JobResult::RetopoContour { surface, generation, revision, mirror, section }) => {
                 let previous = std::mem::replace(&mut self.active_document, doc_idx);
-                let status = self.retopo_finish_contour(surface, generation, revision, ring);
+                let status = self.retopo_finish_contour(surface, generation, revision, mirror, section);
                 self.active_document = previous;
                 status
             }
@@ -12501,6 +12502,54 @@ mod tests {
         assert_retopo_mirror_seam(&e, 8, 18, 1);
         e.redo();
         assert_retopo_mirror_seam(&e, 16, 27, 2);
+    }
+
+    #[test]
+    fn retopo_mirrored_contours_share_seam_edges_along_a_curved_tail() {
+        use crate::retopo::DrawMode;
+        let mut e = editor();
+        let tail = primitives::tube(
+            &[Vec3::new(0.0, -1.5, 0.0), Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 1.5, 0.65)],
+            &[0.62, 0.50, 0.38],
+            32,
+            true,
+        );
+        e.scene = Scene::new(Piece::new("Curved tail", tail));
+        e.camera.orthographic = true;
+        let bounds = e.scene.bounds();
+        e.camera.frame(bounds);
+        e.start_retopo();
+        let r = e.retopo.as_mut().unwrap();
+        r.mode = DrawMode::Contour;
+        r.mirror = true;
+        r.contour_points = 13;
+
+        let cut = |ed: &mut Editor, x, y, reverse| {
+            let mid = ed.retopo_project(Vec3::new(x, y, 0.0)).unwrap();
+            let offset = Vec2::X * if reverse { -18.0 } else { 18.0 };
+            ed.pointer = Some(mid - offset);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(mid + offset);
+            ed.pointer_released();
+        };
+        cut(&mut e, 0.2, -0.64, false);
+        let guide = e.retopo.as_ref().unwrap().guide.as_ref().expect("mirrored draft");
+        assert_eq!(guide.mirror, e.retopo_mirror());
+        assert_eq!(guide.points.len(), 14);
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.undo();
+        assert!(e.retopo.as_ref().unwrap().guide.is_none());
+        e.redo();
+        assert!(e.retopo.as_ref().unwrap().guide.is_some());
+        cut(&mut e, -0.18, 0.07, true);
+        assert_retopo_mirror_seam(&e, 14, 28, 2);
+        cut(&mut e, 0.15, 0.66, false);
+        assert_retopo_mirror_seam(&e, 28, 42, 4);
+        assert_eq!(e.retopo_cage().unwrap().border_edges().len(), 28);
+        e.undo();
+        assert_retopo_mirror_seam(&e, 14, 28, 2);
+        e.redo();
+        assert_retopo_mirror_seam(&e, 28, 42, 4);
     }
 
     fn assert_retopo_mirror_seam(e: &Editor, quads: usize, vertices: usize, seam_edges: usize) {

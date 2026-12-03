@@ -1267,13 +1267,12 @@ impl Editor {
         self.status = format!("Projecting the sculpt onto the retopology mesh ({levels} levels, {tris} triangles)…");
     }
 
-    fn retopo_set_guide(&mut self, mode: DrawMode, points: Vec<Vec3>, attached: bool) {
+    fn retopo_set_guide(&mut self, mode: DrawMode, points: Vec<Vec3>, attached: bool, mirror: Option<Mirror>) {
         if !attached {
             self.history.discard_redo();
         }
         let entry = attached.then(|| self.history.newest_id()).flatten();
         let revision = self.history.revision();
-        let mirror = if mode == DrawMode::Strokes { self.retopo_mirror() } else { None };
         if let Some(r) = self.retopo.as_mut() {
             if let Some(id) = entry {
                 r.guide_history.insert(id, r.guide.take());
