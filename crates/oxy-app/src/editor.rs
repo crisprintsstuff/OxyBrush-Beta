@@ -1601,6 +1601,7 @@ pub struct Editor {
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_base_color: bool,
     pub(crate) texture_stencil: crate::texture_stencil::Stencil,
+    pub(crate) texture_retouch: crate::texture_retouch::Retouch,
     pub status: String,
     /// A short message shown over the viewport for a few seconds.
     pub toast: Option<Toast>,
@@ -1975,6 +1976,7 @@ impl Default for Editor {
             uv_view: Default::default(),
             export_base_color: false,
             texture_stencil: crate::texture_stencil::Stencil::default(),
+            texture_retouch: crate::texture_retouch::Retouch::default(),
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
             toast: None,
             autosaver: autosave::Autosaver::new(None, Duration::from_secs(120)),
@@ -12428,6 +12430,98 @@ mod tests {
         assert_eq!(frame.bit_depth, png::BitDepth::Eight);
         assert_eq!(&pixels[..frame.buffer_size()], &*painted.rgb);
         std::fs::remove_dir_all(out).unwrap();
+    }
+
+    #[test]
+    fn texture_retouch_picks_composite_colors_and_edits_only_the_paint_layer() {
+        use crate::texture_paint::{edit_layers, live_preview};
+        use crate::texture_retouch::Tool;
+        use oxy_mesh::render_material::{BaseColorLayerSource, RenderTexture};
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 56.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let colors = [[240, 40, 30], [20, 50, 230]];
+        let size = [1024; 2];
+        let texel = |x| 512 * size[0] as usize + x;
+        let rgb: Vec<_> =
+            (0..size[0] * size[1]).flat_map(|i| colors[usize::from(i % size[0] >= size[0] / 2)]).collect();
+        ed.scene.active_mut().render_textures.base_color = Some(RenderTexture { size, rgb: rgb.into() });
+        let initial = ed.scene.active().render_textures.clone();
+        let from = ed.camera.project(Vec3::new(-0.65, 0.0, 0.0), ed.canvas_size()).unwrap();
+        let to = ed.camera.project(Vec3::new(0.65, 0.0, 0.0), ed.canvas_size()).unwrap();
+        let hit = |ed: &mut Editor, position| {
+            ed.pointer = Some(position);
+            ed.pointer_down(PointerButton::Primary);
+        };
+
+        ed.texture_retouch.tool = Tool::Eyedropper;
+        hit(&mut ed, from);
+        assert_eq!(ed.paint_color, Vec3::from_array(colors[0].map(f32::from)) / 255.0);
+        assert_eq!(ed.texture_retouch.tool, Tool::Paint);
+        assert!(!ed.can_undo());
+
+        ed.texture_retouch.tool = Tool::Clone;
+        hit(&mut ed, from);
+        assert!(ed.texture_retouch.has_source(ed.id, ed.scene.active()));
+        assert!(!ed.can_undo());
+        let start = std::time::Instant::now();
+        hit(&mut ed, to);
+        let press = start.elapsed();
+        let start = std::time::Instant::now();
+        ed.pointer_moved(to + Vec2::new(0.0, 12.0));
+        eprintln!("1024 px clone: press {press:?}, drag {:?}", start.elapsed());
+        assert_eq!(ed.scene.active().render_textures, initial);
+        let piece = ed.scene.active().id;
+        assert!(live_preview(&ed.drag, ed.id, piece).is_some());
+        ed.cancel_drag();
+        assert_eq!(ed.scene.active().render_textures, initial);
+        assert!(!ed.can_undo());
+        hit(&mut ed, to);
+        ed.pointer_released();
+        let cloned = &ed.scene.active().render_textures;
+        assert_eq!(cloned.base_color.as_ref().unwrap().rgb.as_chunks::<3>().0[texel(880)], colors[0]);
+        assert_eq!(cloned.base_color.as_ref().unwrap().rgb.as_chunks::<3>().0[texel(750)], colors[1]);
+        assert_eq!(cloned.base_color_layers.as_ref().unwrap().base, initial.base_color);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, initial);
+        assert!(!ed.can_undo());
+
+        edit_layers(&mut ed, "Add painted edge", |stack| {
+            assert!(stack.add(None));
+            let edge: Vec<_> = (0..size[0] * size[1])
+                .flat_map(|i| {
+                    let [r, g, b] = colors[usize::from(i % size[0] >= 204)];
+                    [r, g, b, 180]
+                })
+                .collect();
+            stack.layers[0].source = BaseColorLayerSource::Paint(edge.into());
+            assert!(stack.add_mask());
+            true
+        });
+        let edge = ed.scene.active().render_textures.clone();
+        ed.texture_retouch.tool = Tool::Blur;
+        let center = ed.camera.project(Vec3::new(-0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
+        let start = std::time::Instant::now();
+        hit(&mut ed, center);
+        let press = start.elapsed();
+        let start = std::time::Instant::now();
+        ed.pointer_moved(center + Vec2::new(0.0, 12.0));
+        eprintln!("1024 px blur: press {press:?}, drag {:?}", start.elapsed());
+        ed.pointer_released();
+        let blurred = ed.scene.active().render_textures.clone();
+        let before = &edge.base_color_layers.as_ref().unwrap().layers[0];
+        let after = &blurred.base_color_layers.as_ref().unwrap().layers[0];
+        let BaseColorLayerSource::Paint(rgba) = &after.source else { panic!("paint layer expected") };
+        let pixel = rgba.as_chunks::<4>().0[texel(204)];
+        assert!(pixel[0] > colors[1][0] && pixel[2] < colors[1][2]);
+        assert_eq!(pixel[3], 180);
+        assert_eq!(after.mask, before.mask);
+        let reopened = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(reopened.pieces[0].render_textures, blurred);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, edge);
     }
 
     #[test]

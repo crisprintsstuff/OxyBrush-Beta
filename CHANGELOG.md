@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Texture retouching (Beta).** Sample composited base color with **Eyedropper**, then use **Clone** and **Blur** to retouch editable Paint layers. [RFC 0067](docs/rfcs/0067-texture-paint.md#texture-retouching)
+
 - **Projected stencils (Beta).** Position a PNG or JPEG in the Paint workspace. Preview and apply the image as a stamp or brush through it onto a Paint layer. Projection respects occlusion, face visibility, and the sculpt mask. [RFC 0067](docs/rfcs/0067-texture-paint.md#projected-stencils)
 
 - **Paintable layer masks (Beta).** Use **Add mask** on any Paint or Fill layer to brush its coverage with **Hide** and **Reveal**. Masks support Undo and save with the project. [RFC 0067](docs/rfcs/0067-texture-paint.md#paintable-layer-masks)
