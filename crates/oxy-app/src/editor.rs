@@ -1597,10 +1597,11 @@ pub struct Editor {
     pub pressure: f32,
     pub drag: Drag,
     pub(crate) texture_paint: bool,
+    pub(crate) material_brush: crate::texture_paint::MaterialBrush,
     pub(crate) texture_mask: Option<crate::texture_paint::MaskTool>,
     pub(crate) texture_bake: Option<crate::texture_bake::Draft>,
     pub(crate) uv_view: crate::uv_view::UvView,
-    pub(crate) export_base_color: bool,
+    pub(crate) export_paint_texture: Option<bool>,
     pub(crate) texture_stencil: crate::texture_stencil::Stencil,
     pub(crate) texture_retouch: crate::texture_retouch::Retouch,
     pub status: String,
@@ -1973,10 +1974,11 @@ impl Default for Editor {
             pressure: 1.0,
             drag: Drag::None,
             texture_paint: false,
+            material_brush: crate::texture_paint::MaterialBrush::default(),
             texture_mask: None,
             texture_bake: None,
             uv_view: Default::default(),
-            export_base_color: false,
+            export_paint_texture: None,
             texture_stencil: crate::texture_stencil::Stencil::default(),
             texture_retouch: crate::texture_retouch::Retouch::default(),
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
@@ -12849,6 +12851,61 @@ mod tests {
             ed.undo_scene();
             assert_eq!(ed.scene.active().render_textures, revealed);
         }
+    }
+
+    #[test]
+    fn material_channels_share_a_layer_without_painting_base_color() {
+        use oxy_mesh::render_material::MaterialChannel;
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 70.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        ed.pointer = ed.camera.project(Vec3::ZERO, ed.canvas_size());
+        ed.material_brush.channel = Some(MaterialChannel::Metallic);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(crate::texture_paint::live_material_preview(&ed.drag, ed.id, ed.scene.active().id).is_some());
+        assert!(ed.scene.active().render_textures.metallic_roughness.is_none());
+        ed.cancel_drag();
+        assert!(!ed.can_undo());
+
+        let start = std::time::Instant::now();
+        ed.pointer_down(PointerButton::Primary);
+        let press = start.elapsed();
+        let start = std::time::Instant::now();
+        ed.pointer_moved(ed.pointer.unwrap() + Vec2::new(0.0, 14.0));
+        eprintln!("Metallic paint at 1024 px: press {press:?}, one drag event {:?}", start.elapsed());
+        ed.pointer_released();
+        let metal = ed.scene.active().render_textures.clone();
+        assert!(metal.base_color.is_none());
+        let packed = metal.metallic_roughness.as_ref().unwrap();
+        assert!(packed.rgb.as_chunks::<3>().0.iter().any(|pixel| pixel[2] > 200));
+
+        ed.material_brush.channel = Some(MaterialChannel::Roughness);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        let both = ed.scene.active().render_textures.clone();
+        let layer = &both.base_color_layers.as_ref().unwrap().layers[0];
+        assert!(layer.material.iter().all(Option::is_some));
+        assert!(both.base_color.is_none());
+        assert!(
+            both.metallic_roughness
+                .as_ref()
+                .unwrap()
+                .rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(packed.rgb.as_chunks::<3>().0)
+                .any(|(a, b)| a[1] < b[1] && a[2] == b[2])
+        );
+
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let loaded = oxy_doc::format::decode(&bytes).unwrap();
+        assert_eq!(loaded.pieces[0].render_textures, both);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, metal);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_textures, both);
     }
 
     #[test]

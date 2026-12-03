@@ -76,8 +76,12 @@ struct UvMesh {
     geometry: (u64, u64, u64, u64, u32, bool, Option<u64>),
     params: wgpu::Buffer,
     display: [u32; 4],
-    image: wgpu::Texture,
     group: wgpu::BindGroup,
+    images: [UvImage; 2],
+}
+
+struct UvImage {
+    image: wgpu::Texture,
     size: [u32; 2],
     source: Option<BaseColorSource>,
 }
@@ -88,6 +92,12 @@ struct UvMesh {
 pub enum BaseColorPreview<'a> {
     Stored { texture: &'a oxy_mesh::render_material::RenderTexture, baked_vertex_color: bool },
     Stroke { size: [u32; 2], rgb: &'a [u8], revision: u64, baked_vertex_color: bool },
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TexturePreviews<'a> {
+    pub base_color: Option<BaseColorPreview<'a>>,
+    pub material: Option<BaseColorPreview<'a>>,
 }
 
 /// Transient checker and linked selection for one UV-mapped piece.
@@ -998,6 +1008,16 @@ impl ViewportRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let uv_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1747,7 +1767,7 @@ impl ViewportRenderer {
         queue: &wgpu::Queue,
         id: u64,
         mesh: &Mesh,
-        preview: Option<BaseColorPreview<'_>>,
+        previews: TexturePreviews<'_>,
         inspection: Option<UvInspection<'_>>,
     ) {
         let inspection = inspection.filter(|state| state.islands.len() == mesh.triangle_count());
@@ -1755,7 +1775,7 @@ impl ViewportRenderer {
             inspection.and_then(|state| state.draft).filter(|draft| draft.corners.len() == mesh.triangle_count());
         let corners = draft.map_or_else(|| mesh.uvs(), |draft| draft.corners);
         let Some(gpu) = self.meshes.get(&id).filter(|_| {
-            (preview.is_some() || inspection.is_some())
+            (previews.base_color.is_some() || previews.material.is_some() || inspection.is_some())
                 && !corners.is_empty()
                 && mesh.triangle_count() <= oxy_mesh::render_material::MAX_TEXTURE_PAINT_TRIANGLES
         }) else {
@@ -1769,24 +1789,29 @@ impl ViewportRenderer {
             self.uv_preview.mesh = None;
             return;
         }
-        let texture = preview
-            .filter(|_| draft.is_none())
-            .map(|preview| match preview {
-                BaseColorPreview::Stored { texture, baked_vertex_color } => {
-                    (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()), baked_vertex_color)
-                }
-                BaseColorPreview::Stroke { size, rgb, revision, baked_vertex_color } => {
-                    (size, rgb, BaseColorSource::Stroke(revision), baked_vertex_color)
-                }
-            })
-            .filter(|(size, rgb, _, _)| oxy_mesh::render_material::RenderTexture::byte_count(*size) == Some(rgb.len()));
-        let size = texture.as_ref().map_or([1, 1], |(size, _, _, _)| *size);
+        let textures = [previews.base_color, previews.material].map(|preview| {
+            preview
+                .filter(|_| draft.is_none())
+                .map(|preview| match preview {
+                    BaseColorPreview::Stored { texture, baked_vertex_color } => {
+                        (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()), baked_vertex_color)
+                    }
+                    BaseColorPreview::Stroke { size, rgb, revision, baked_vertex_color } => {
+                        (size, rgb, BaseColorSource::Stroke(revision), baked_vertex_color)
+                    }
+                })
+                .filter(|(size, rgb, _, _)| {
+                    oxy_mesh::render_material::RenderTexture::byte_count(*size) == Some(rgb.len())
+                })
+        });
+        let sizes = textures.each_ref().map(|texture| texture.as_ref().map_or([1, 1], |(size, _, _, _)| *size));
         let islands = inspection.map(|state| state.islands);
         let display = [
-            u32::from(texture.is_some()),
+            u32::from(textures[0].is_some()),
             u32::from(inspection.is_some_and(|state| state.checker)),
             inspection.and_then(|state| state.selected).unwrap_or(0),
-            u32::from(texture.as_ref().is_some_and(|(_, _, _, baked)| *baked)),
+            u32::from(textures[0].as_ref().is_some_and(|(_, _, _, baked)| *baked))
+                | (u32::from(textures[1].is_some()) << 1),
         ];
         let geometry = (
             mesh.topology_version(),
@@ -1797,16 +1822,15 @@ impl ViewportRenderer {
             islands.is_some(),
             draft.map(|draft| draft.revision),
         );
-        let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
         let uv = &mut self.uv_preview;
         if uv.mesh.as_ref().is_none_or(|(piece, _)| *piece != id) {
-            let image = uv_image(device, extent);
+            let images = [UvImage::new(device, sizes[0], true), UvImage::new(device, sizes[1], false)];
             let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("oxy UV inspection settings"),
                 contents: bytemuck::cast_slice(&display),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-            let group = uv_image_group(device, &uv.layout, &uv.sampler, &image, &params);
+            let group = uv_image_group(device, &uv.layout, &uv.sampler, &images, &params);
             uv.mesh = Some((
                 id,
                 UvMesh {
@@ -1814,10 +1838,8 @@ impl ViewportRenderer {
                     geometry,
                     params,
                     display,
-                    image,
+                    images,
                     group,
-                    size,
-                    source: None,
                 },
             ));
         }
@@ -1830,27 +1852,20 @@ impl ViewportRenderer {
             queue.write_buffer(&current.params, 0, bytemuck::cast_slice(&display));
             current.display = display;
         }
-        if current.size != size {
-            current.image = uv_image(device, extent);
-            current.group = uv_image_group(device, &uv.layout, &uv.sampler, &current.image, &current.params);
-            current.size = size;
-            current.source = None;
+        let mut rebind = false;
+        for (slot, (image, (size, texture))) in
+            current.images.iter_mut().zip(sizes.into_iter().zip(textures)).enumerate()
+        {
+            if image.size != size {
+                *image = UvImage::new(device, size, slot == 0);
+                rebind = true;
+            }
+            if let Some((_, rgb, source, _)) = texture {
+                image.upload(queue, rgb, source);
+            }
         }
-        let Some((_, rgb, source, _)) = texture else { return };
-        let unchanged = match (&current.source, &source) {
-            (Some(BaseColorSource::Stored(a)), BaseColorSource::Stored(b)) => std::sync::Arc::ptr_eq(a, b),
-            (Some(BaseColorSource::Stroke(a)), BaseColorSource::Stroke(b)) => a == b,
-            _ => false,
-        };
-        if !unchanged {
-            let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
-            queue.write_texture(
-                current.image.as_image_copy(),
-                &rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: None },
-                extent,
-            );
-            current.source = Some(source);
+        if rebind {
+            current.group = uv_image_group(device, &uv.layout, &uv.sampler, &current.images, &current.params);
         }
     }
 
@@ -2122,6 +2137,17 @@ impl ViewportRenderer {
         } else {
             lighting::GpuLighting::off()
         };
+        if !lit && self.uv_preview.mesh.as_ref().is_some_and(|(_, mesh)| mesh.display[3] & 2 != 0) {
+            gpu_lighting = lighting::pack(
+                &lighting::Lighting { enabled: true, ..lighting::Lighting::default() },
+                &scene_frame,
+                &cam_frame,
+                camera.view(),
+                &[],
+            );
+            // The paint piece is lit in its UV shader. The rest of the scene keeps its matcap.
+            gpu_lighting.params[0] = 0.0;
+        }
         gpu_lighting.up[3] = if camera.orthographic { 1.0 } else { 0.0 };
         for (i, s) in shadows.iter().enumerate() {
             queue.write_buffer(
@@ -2611,34 +2637,58 @@ fn wire_lines(mesh: &Mesh) -> Vec<[u32; 2]> {
     lines
 }
 
-fn uv_image(device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("oxy base color preview"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    })
+impl UvImage {
+    fn new(device: &wgpu::Device, size: [u32; 2], srgb: bool) -> Self {
+        let image = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("oxy texture paint preview"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Self { image, size, source: None }
+    }
+
+    fn upload(&mut self, queue: &wgpu::Queue, rgb: &[u8], source: BaseColorSource) {
+        let unchanged = match (&self.source, &source) {
+            (Some(BaseColorSource::Stored(a)), BaseColorSource::Stored(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Some(BaseColorSource::Stroke(a)), BaseColorSource::Stroke(b)) => a == b,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
+        queue.write_texture(
+            self.image.as_image_copy(),
+            &rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.size[0] * 4), rows_per_image: None },
+            self.image.size(),
+        );
+        self.source = Some(source);
+    }
 }
 
 fn uv_image_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
-    image: &wgpu::Texture,
+    images: &[UvImage; 2],
     params: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    let view = image.create_view(&Default::default());
+    let view = images[0].image.create_view(&Default::default());
+    let material = images[1].image.create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("oxy base color image"),
+        label: Some("oxy texture paint images"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 6, resource: params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&material) },
         ],
     })
 }

@@ -319,7 +319,7 @@ pub(crate) fn apply(ed: &mut Editor) -> bool {
         return false;
     }
     let Some(Projection::Stamp { stack, composite, .. }) = ed.texture_stencil.ready.take() else { return false };
-    commit_layers(ed, stack, composite, "Apply stencil");
+    commit_layers(ed, stack, Some(composite), None, "Apply stencil");
     ed.texture_stencil.cancel();
     ed.texture_stencil.open = false;
     ed.status = "Applied stencil to Paint layer".into();
