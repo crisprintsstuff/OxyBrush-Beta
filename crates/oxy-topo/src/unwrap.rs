@@ -1,0 +1,478 @@
+//! Cut an editable surface into UV charts and pack them into one tile.
+
+use std::collections::{HashMap, hash_map::Entry};
+
+use glam::{DVec2, DVec3, Vec2, Vec3};
+
+use crate::uv_cut::UvCutTopology;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnwrapError {
+    InvalidSurface,
+    FlatteningFailed,
+    PackingFailed,
+}
+
+impl std::fmt::Display for UnwrapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidSurface => "Unwrap needs a surface with valid triangles and manifold edges.",
+            Self::FlatteningFailed => "The UV charts could not be flattened. Try adding seams to make smaller islands.",
+            Self::PackingFailed => "The UV islands are too small or thin to pack into one tile.",
+        })
+    }
+}
+
+impl std::error::Error for UnwrapError {}
+
+pub struct Unwrapped {
+    pub corners: Vec<[Vec2; 3]>,
+    pub automatic_cuts: usize,
+}
+
+/// Respect marked seams. When the resulting charts aren't disks, first cut
+/// between dominant normal directions, then complete any remaining cuts with
+/// a spanning forest. Coordinates are returned in the original corner order.
+pub fn unwrap_and_pack(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+) -> Result<Unwrapped, UnwrapError> {
+    if triangles.is_empty() {
+        return Err(UnwrapError::InvalidSurface);
+    }
+    let normals: Vec<DVec3> = triangles
+        .iter()
+        .map(|&triangle| {
+            let [Some(a), Some(b), Some(c)] = triangle.map(|v| positions.get(v as usize).map(|p| p.as_dvec3())) else {
+                return Err(UnwrapError::InvalidSurface);
+            };
+            let normal = (b - a).cross(c - a);
+            (normal.is_finite() && normal.length_squared() > 0.0).then_some(normal).ok_or(UnwrapError::InvalidSurface)
+        })
+        .collect::<Result<_, _>>()?;
+    let marked = UvCutTopology::from_seams(triangles, seams).ok_or(UnwrapError::InvalidSurface)?;
+    let marked_count = marked.seams.len();
+    if let Ok(result) = flatten_and_pack(positions, &marked, marked_count) {
+        return Ok(result);
+    }
+    drop(marked);
+
+    // Normal-direction charts leave annuli on some closed surfaces, such as
+    // the top of a torus. Spatial cuts break those rings and limit the length
+    // of a boundary whose neighboring corners must stay distinct in f32.
+    let mut extra = Vec::new();
+    for side in [1, 2, 4] {
+        extra = automatic_seams(positions, triangles, &normals, seams, side);
+        let cut = UvCutTopology::from_seams(triangles, &extra).ok_or(UnwrapError::InvalidSurface)?;
+        if let Ok(result) = flatten_and_pack(positions, &cut, marked_count) {
+            return Ok(result);
+        }
+    }
+
+    let cut = UvCutTopology::complete(triangles, &extra).ok_or(UnwrapError::InvalidSurface)?;
+    flatten_and_pack(positions, &cut, marked_count)
+}
+
+fn automatic_seams(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    normals: &[DVec3],
+    marked: &[[u32; 2]],
+    side: u32,
+) -> Vec<[u32; 2]> {
+    let (lo, hi) = if side > 1 {
+        triangles
+            .iter()
+            .flatten()
+            .map(|&v| positions[v as usize].as_dvec3())
+            .fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(lo, hi), p| (lo.min(p), hi.max(p)))
+    } else {
+        (DVec3::ZERO, DVec3::ONE)
+    };
+    let extent = (hi - lo).max(DVec3::splat(f64::MIN_POSITIVE));
+    let mut sides = HashMap::new();
+    let mut cuts = marked.to_vec();
+    for (&triangle, &normal) in triangles.iter().zip(normals) {
+        let [a, b, c] = triangle;
+        let abs = normal.abs();
+        let axis = if abs.x >= abs.y && abs.x >= abs.z {
+            0
+        } else if abs.y >= abs.z {
+            1
+        } else {
+            2
+        };
+        let direction = 2 * axis + usize::from(normal[axis] < 0.0);
+        let cell = if side > 1 {
+            let center = triangle.into_iter().map(|v| positions[v as usize].as_dvec3()).sum::<DVec3>() / 3.0;
+            (((center - lo) / extent) * f64::from(side))
+                .floor()
+                .clamp(DVec3::ZERO, DVec3::splat(f64::from(side - 1)))
+                .as_uvec3()
+        } else {
+            glam::UVec3::ZERO
+        };
+        let label = (direction, cell);
+        for [a, b] in [[a, b], [b, c], [c, a]] {
+            let edge = [a.min(b), a.max(b)];
+            if let Some(other) = sides.insert(edge, label)
+                && other != label
+            {
+                cuts.push(edge);
+            }
+        }
+    }
+    cuts
+}
+
+#[derive(Default)]
+struct Chart {
+    vertices: Vec<usize>,
+    faces: Vec<[usize; 3]>,
+}
+
+struct FlatChart {
+    vertices: Vec<usize>,
+    coordinates: Vec<DVec2>,
+    size: DVec2,
+}
+
+fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize) -> Result<Unwrapped, UnwrapError> {
+    // A single-edge slit can keep both endpoints joined through their fans.
+    // Complete the cuts in that case so it really becomes a UV border.
+    if cut.seams.iter().any(|&[a, b]| a == b) {
+        return Err(UnwrapError::FlatteningFailed);
+    }
+    let count = cut.source_vertices.len();
+    let mut neighbors = vec![Vec::new(); count];
+    for &[a, b, c] in &cut.triangles {
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            neighbors[a].push(b);
+            neighbors[b].push(a);
+        }
+    }
+
+    let mut chart_of = vec![usize::MAX; count];
+    let mut local = vec![0; count];
+    let mut charts: Vec<Chart> = Vec::new();
+    for start in 0..count {
+        if chart_of[start] != usize::MAX {
+            continue;
+        }
+        let id = charts.len();
+        let mut chart = Chart { vertices: vec![start], faces: Vec::new() };
+        chart_of[start] = id;
+        let mut at = 0;
+        while at < chart.vertices.len() {
+            let v = chart.vertices[at];
+            local[v] = at;
+            at += 1;
+            for &n in &neighbors[v] {
+                if chart_of[n] == usize::MAX {
+                    chart_of[n] = id;
+                    chart.vertices.push(n);
+                }
+            }
+        }
+        charts.push(chart);
+    }
+    for &face in &cut.triangles {
+        charts[chart_of[face[0]]].faces.push(face.map(|v| local[v]));
+    }
+
+    let Some(mut flat) = charts
+        .into_iter()
+        .map(|chart| {
+            let vertices: Vec<_> =
+                chart.vertices.iter().map(|&v| positions[cut.source_vertices[v] as usize].as_dvec3()).collect();
+            let rows: Vec<_> = chart
+                .vertices
+                .iter()
+                .map(|&v| {
+                    let mut row: Vec<_> = neighbors[v].iter().map(|&i| local[i]).collect();
+                    row.sort_unstable();
+                    row.dedup();
+                    row
+                })
+                .collect();
+            flatten_chart(chart, &vertices, &rows)
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Err(UnwrapError::FlatteningFailed);
+    };
+    let packed = pack(&mut flat, count).ok_or(UnwrapError::PackingFailed)?;
+    let corners: Vec<_> = cut.triangles.iter().map(|t| t.map(|v| packed[v])).collect();
+    if corners.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 0.0) {
+        return Err(UnwrapError::PackingFailed);
+    }
+    Ok(Unwrapped { corners, automatic_cuts: cut.seams.len().saturating_sub(marked_count) })
+}
+
+/// Recover a single oriented boundary and check the Euler characteristic of a disk.
+fn disk_border(faces: &[[usize; 3]], vertex_count: usize) -> Option<Vec<usize>> {
+    let mut edges = HashMap::new();
+    for &[a, b, c] in faces {
+        for [a, b] in [[a, b], [b, c], [c, a]] {
+            match edges.entry([a.min(b), a.max(b)]) {
+                Entry::Vacant(e) => {
+                    e.insert(Some([a, b]));
+                }
+                Entry::Occupied(mut e) => {
+                    if e.get_mut().take()? != [b, a] {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    if vertex_count + faces.len() != edges.len() + 1 {
+        return None;
+    }
+    let mut next = vec![None; vertex_count];
+    let mut boundary_count = 0;
+    for [a, b] in edges.into_values().flatten() {
+        if next[a].replace(b).is_some() {
+            return None;
+        }
+        boundary_count += 1;
+    }
+    let start = next.iter().position(Option::is_some)?;
+    let mut border = Vec::with_capacity(boundary_count);
+    let mut v = start;
+    loop {
+        border.push(v);
+        v = next[v].take()?;
+        if v == start {
+            break;
+        }
+    }
+    (border.len() == boundary_count && boundary_count >= 3).then_some(border)
+}
+
+fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<FlatChart> {
+    let border = disk_border(&chart.faces, points.len())?;
+    let mut uv = planar_chart(points, &chart.faces, &border).or_else(|| harmonic_chart(points, rows, &border))?;
+    let mut surface_area = 0.0;
+    let mut uv_area = 0.0;
+    for &[a, b, c] in &chart.faces {
+        let area = (uv[b] - uv[a]).perp_dot(uv[c] - uv[a]);
+        if !area.is_finite() || area <= 0.0 {
+            return None;
+        }
+        uv_area += area;
+        surface_area += (points[b] - points[a]).cross(points[c] - points[a]).length();
+    }
+    let scale = (surface_area / uv_area).sqrt();
+    let (min, max) = bounds(&uv);
+    if (max - min).y > (max - min).x {
+        for p in &mut uv {
+            *p = DVec2::new(-p.y, p.x);
+        }
+    }
+    let (min, max) = bounds(&uv);
+    for p in &mut uv {
+        *p = (*p - min) * scale;
+    }
+    let size = (max - min) * scale;
+    (size.is_finite() && size.min_element() > 0.0).then_some(FlatChart {
+        vertices: chart.vertices,
+        coordinates: uv,
+        size,
+    })
+}
+
+fn bounds(points: &[DVec2]) -> (DVec2, DVec2) {
+    points
+        .iter()
+        .copied()
+        .fold((DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)), |(lo, hi), p| (lo.min(p), hi.max(p)))
+}
+
+// Preserve proportions for planar charts with a simple convex border.
+// Positive face areas and one turn around a convex boundary rule out overlaps.
+fn planar_chart(points: &[DVec3], faces: &[[usize; 3]], border: &[usize]) -> Option<Vec<DVec2>> {
+    let [a, b, c] = *faces.first()?;
+    let x = (points[b] - points[a]).normalize();
+    let normal = x.cross(points[c] - points[a]).normalize();
+    let y = normal.cross(x);
+    let delta: Vec<_> = points.iter().map(|&p| p - points[a]).collect();
+    let size = delta.iter().map(|p| p.length()).fold(0.0, f64::max);
+    if delta.iter().any(|p| p.dot(normal).abs() > 1e-9 * size) {
+        return None;
+    }
+    let uv: Vec<_> = delta.iter().map(|p| DVec2::new(p.dot(x), p.dot(y))).collect();
+    let mut turn = 0.0;
+    for i in 0..border.len() {
+        let a = uv[border[i]];
+        let b = uv[border[(i + 1) % border.len()]];
+        let c = uv[border[(i + 2) % border.len()]];
+        let u = b - a;
+        let v = c - b;
+        let angle = u.perp_dot(v).atan2(u.dot(v));
+        if angle < -1e-9 {
+            return None;
+        }
+        turn += angle;
+    }
+    ((turn - std::f64::consts::TAU).abs() <= 1e-6
+        && faces.iter().all(|&[a, b, c]| (uv[b] - uv[a]).perp_dot(uv[c] - uv[a]) > 0.0))
+    .then_some(uv)
+}
+
+// Place the boundary on a circle by arc length and solve a positive-weight
+// discrete harmonic map (Tutte, 1963). A convex boundary prevents foldovers.
+fn harmonic_chart(points: &[DVec3], rows: &[Vec<usize>], border: &[usize]) -> Option<Vec<DVec2>> {
+    let lengths: Vec<_> =
+        (0..border.len()).map(|i| points[border[i]].distance(points[border[(i + 1) % border.len()]])).collect();
+    let perimeter: f64 = lengths.iter().sum();
+    let mut uv = vec![DVec2::ZERO; points.len()];
+    let mut fixed = vec![false; points.len()];
+    let mut arc = 0.0;
+    for (&v, length) in border.iter().zip(lengths) {
+        fixed[v] = true;
+        uv[v] = DVec2::from_angle(std::f64::consts::TAU * arc / perimeter);
+        arc += length;
+    }
+    let free: Vec<_> = (0..points.len()).filter(|&i| !fixed[i]).collect();
+    let mut residual = vec![DVec2::ZERO; points.len()];
+    let mut direction = residual.clone();
+    let mut product = residual.clone();
+    for &i in &free {
+        residual[i] = rows[i].iter().filter(|&&j| fixed[j]).map(|&j| uv[j]).sum();
+        direction[i] = residual[i] / rows[i].len() as f64;
+    }
+    let mut rr: f64 = free.iter().map(|&i| residual[i].dot(direction[i])).sum();
+    let tolerance = rr * 1e-20 + 1e-26;
+    // Jacobi-preconditioned conjugate gradients on the free vertices.
+    for _ in 0..768 {
+        if rr <= tolerance {
+            return Some(uv);
+        }
+        for &i in &free {
+            product[i] = direction[i] * rows[i].len() as f64 - rows[i].iter().map(|&j| direction[j]).sum::<DVec2>();
+        }
+        let denom: f64 = free.iter().map(|&i| direction[i].dot(product[i])).sum();
+        let alpha = rr / denom;
+        if !alpha.is_finite() || denom <= 0.0 {
+            return None;
+        }
+        for &i in &free {
+            uv[i] += alpha * direction[i];
+            residual[i] -= alpha * product[i];
+        }
+        let next: f64 = free.iter().map(|&i| residual[i].length_squared() / rows[i].len() as f64).sum();
+        let beta = next / rr;
+        for &i in &free {
+            direction[i] = residual[i] / rows[i].len() as f64 + beta * direction[i];
+        }
+        rr = next;
+    }
+    (rr <= tolerance).then_some(uv)
+}
+
+fn pack(charts: &mut [FlatChart], vertices: usize) -> Option<Vec<Vec2>> {
+    // Rectangular shelves give an explicit non-overlap bound and keep relative
+    // surface areas. Leave four pixels of padding per side at 1024 by default.
+    // Reduce it for unusually fragmented meshes so the padding alone can fit.
+    let pad = (4.0 / 1024.0_f64).min(0.2 / (charts.len() as f64).sqrt().ceil());
+    charts.sort_by(|a, b| b.size.y.total_cmp(&a.size.y));
+    let largest = charts.iter().map(|chart| chart.size.max_element()).fold(0.0, f64::max);
+    let mut lo = 0.0;
+    let mut hi = (1.0 - 2.0 * pad) / largest;
+    let mut offsets = vec![DVec2::ZERO; charts.len()];
+    let mut fit = |scale: f64, write: bool| {
+        let (mut x, mut y, mut height) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (i, chart) in charts.iter().enumerate() {
+            let size = chart.size * scale + DVec2::splat(2.0 * pad);
+            if x + size.x > 1.0 {
+                y += height;
+                x = 0.0;
+                height = 0.0;
+            }
+            if size.x > 1.0 || y + size.y > 1.0 {
+                return false;
+            }
+            if write {
+                offsets[i] = DVec2::new(x + pad, y + pad);
+            }
+            x += size.x;
+            height = height.max(size.y);
+        }
+        true
+    };
+    for _ in 0..30 {
+        let mid = (lo + hi) * 0.5;
+        if fit(mid, false) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo <= 0.0 || !fit(lo, true) {
+        return None;
+    }
+    let mut output = vec![Vec2::ZERO; vertices];
+    for (chart, offset) in charts.iter().zip(offsets) {
+        for (&v, &p) in chart.vertices.iter().zip(&chart.coordinates) {
+            output[v] = (offset + p * lo).as_vec2();
+        }
+    }
+    Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planar_quad_stays_a_quad_and_marked_edge_separates_its_charts() {
+        let positions = [Vec3::ZERO, Vec3::X * 2.0, Vec3::new(2.0, 1.0, 0.0), Vec3::Y];
+        let faces = [[0, 1, 2], [0, 2, 3]];
+        let joined = unwrap_and_pack(&positions, &faces, &[]).unwrap();
+        let [a, b] = joined.corners.as_slice() else { panic!("two faces") };
+        assert_eq!(joined.automatic_cuts, 0);
+        assert_eq!(a[0], b[0]);
+        assert_eq!(a[2], b[1]);
+        assert!((a[0].distance(a[1]) / a[1].distance(a[2]) - 2.0).abs() < 1e-6);
+        let split = unwrap_and_pack(&positions, &faces, &[[0, 2]]).unwrap();
+        let [a, b] = split.corners.as_slice() else { panic!("two faces") };
+        let bounds = |f: &[Vec2; 3]| f.iter().fold((Vec2::ONE, Vec2::ZERO), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+        let (lo_a, hi_a) = bounds(a);
+        let (lo_b, hi_b) = bounds(b);
+        assert!(hi_a.x < lo_b.x || hi_b.x < lo_a.x || hi_a.y < lo_b.y || hi_b.y < lo_a.y);
+        assert_eq!(split.automatic_cuts, 0);
+    }
+
+    #[test]
+    fn curved_disk_flattens_without_adding_cuts() {
+        let points = [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y, Vec3::new(0.5, 0.5, 0.6)];
+        let out = unwrap_and_pack(&points, &[[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]], &[]).unwrap();
+        assert_eq!(out.automatic_cuts, 0);
+        assert!(out.corners.iter().all(|f| f[2] == out.corners[0][2]));
+    }
+
+    #[test]
+    fn automatic_cuts_open_a_closed_box_and_keep_a_marked_cut() {
+        let mesh = oxy_mesh::primitives::cube(1, 1.0);
+        let [a, b, _] = mesh.triangles[0];
+        let edge = [a.min(b), a.max(b)];
+        let out = unwrap_and_pack(&mesh.positions, &mesh.triangles, &[edge]).unwrap();
+        assert!(out.automatic_cuts > 0);
+        let mut sides =
+            mesh.triangles.iter().zip(&out.corners).filter(|(face, _)| face.contains(&a) && face.contains(&b));
+        let endpoints =
+            |(face, uv): (&[u32; 3], &[Vec2; 3])| edge.map(|v| uv[face.iter().position(|&i| i == v).unwrap()]);
+        assert_ne!(endpoints(sides.next().unwrap()), endpoints(sides.next().unwrap()));
+        assert!(out.corners.iter().flatten().all(|uv| uv.min_element() > 0.0 && uv.max_element() < 1.0));
+    }
+    #[test]
+    fn dense_torus_uses_spatial_cuts_to_pack_without_collapsed_corners() {
+        let mesh = oxy_mesh::primitives::torus(256, 96, 0.75, 0.3);
+        let out = unwrap_and_pack(&mesh.positions, &mesh.triangles, &[]).unwrap();
+        assert_eq!(out.corners.len(), mesh.triangle_count());
+        assert!(out.automatic_cuts > 0);
+        assert!(out.corners.iter().all(|&[a, b, c]| (b - a).perp_dot(c - a) > 0.0));
+    }
+}

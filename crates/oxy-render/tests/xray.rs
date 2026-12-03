@@ -68,7 +68,7 @@ fn xray_and_glass_respect_opaque_depth() {
         7,
         &reversed,
         None,
-        Some(oxy_render::UvInspection { islands: &[1, 1], checker: true, selected: None }),
+        Some(oxy_render::UvInspection { islands: &[1, 1], checker: true, selected: None, draft: None }),
     );
     let mut pane = oxy_mesh::primitives::cube(1, 2.0);
     let tilt = glam::Quat::from_rotation_y(40.0_f32.to_radians());

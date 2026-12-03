@@ -63,15 +63,29 @@ In **Paint > UV view**, select **Mark seam** or **Clear seam** and click
 interior edges in the 3D viewport. Editing shows the piece's wireframe.
 Marked edges use a depth-tested highlight and each edit is undoable.
 A piece can have marks before it has UV coordinates. The marks save with
-single-level pieces in the optional `UVSM` section. The future unwrap
-will use those marks as cuts. Marks are stored separately from coordinates
+single-level pieces in the optional `UVSM` section. The unwrap uses those
+marks as cuts. Marks are stored separately from coordinates
 and textures. Rebuilding the topology can remove marks, and Undo restores
 the seam marks with the original mesh.
 
+## Unwrap and pack
+
+In **Paint > UV view**, click **Unwrap and pack…** on a visible,
+single-level mesh. A worker prepares the layout using the marked seams.
+If the cuts do not form disk charts, the unwrap adds cuts and reports them
+in the preview. A checker appears on the model and the new islands show
+in the UV pane. **Apply UV layout** stores the coordinates in one Undo
+step. **Cancel** returns to the previous layout.
+
+The pack fits the islands into one tile with padding and keeps their
+relative surface areas. Existing texture pixels stay in the project,
+and applying the new coordinates changes where the pixels appear.
+Undo restores the earlier coordinates. The first unwrap expects manifold,
+nondegenerate triangles.
+
 ## Follow-up
 
-Add unwrap and pack using the marked edges, then layer masks, projected
-stencils, and additional material channels.
+Add layer masks, projected stencils, and additional material channels.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).

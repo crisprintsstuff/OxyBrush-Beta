@@ -5558,6 +5558,9 @@ pub fn context_hint(ed: &Editor) -> String {
         }
         .into();
     }
+    if ed.uv_draft_active() {
+        return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
+    }
     if let Some(hint) = ed.uv_seam_hint() {
         return hint.into();
     }
@@ -9788,7 +9791,7 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
     if !canvas.contains(pos) || ui.ctx().is_pointer_over_egui() {
         return;
     }
-    if (ed.uv_picking() || ed.uv_seam_wire_piece().is_some()) && matches!(ed.drag, Drag::None) {
+    if (ed.uv_picking() || ed.uv_draft_active() || ed.uv_seam_wire_piece().is_some()) && matches!(ed.drag, Drag::None) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         ed.uv_seam_hover(ui, canvas, p);
         return;

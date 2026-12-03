@@ -73,7 +73,7 @@ struct UvPreview {
 
 struct UvMesh {
     vertices: wgpu::Buffer,
-    geometry: (u64, u64, u64, u32, bool),
+    geometry: (u64, u64, u64, u64, u32, bool, Option<u64>),
     params: wgpu::Buffer,
     display: [u32; 4],
     image: wgpu::Texture,
@@ -97,6 +97,14 @@ pub struct UvInspection<'a> {
     pub islands: &'a [u32],
     pub checker: bool,
     pub selected: Option<u32>,
+    /// A draft layout displayed in place of the piece's committed coordinates.
+    pub draft: Option<UvDraft<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct UvDraft<'a> {
+    pub corners: &'a [[glam::Vec2; 3]],
+    pub revision: u64,
 }
 
 enum BaseColorSource {
@@ -1743,9 +1751,12 @@ impl ViewportRenderer {
         inspection: Option<UvInspection<'_>>,
     ) {
         let inspection = inspection.filter(|state| state.islands.len() == mesh.triangle_count());
+        let draft =
+            inspection.and_then(|state| state.draft).filter(|draft| draft.corners.len() == mesh.triangle_count());
+        let corners = draft.map_or_else(|| mesh.uvs(), |draft| draft.corners);
         let Some(gpu) = self.meshes.get(&id).filter(|_| {
             (preview.is_some() || inspection.is_some())
-                && mesh.has_uvs()
+                && !corners.is_empty()
                 && mesh.triangle_count() <= oxy_mesh::render_material::MAX_TEXTURE_PAINT_TRIANGLES
         }) else {
             self.uv_preview.mesh = None;
@@ -1759,6 +1770,7 @@ impl ViewportRenderer {
             return;
         }
         let texture = preview
+            .filter(|_| draft.is_none())
             .map(|preview| match preview {
                 BaseColorPreview::Stored(texture) => {
                     (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()))
@@ -1778,8 +1790,10 @@ impl ViewportRenderer {
             mesh.topology_version(),
             mesh.face_version(),
             mesh.edit_version(),
+            mesh.uv_version(),
             gpu.split_angle.to_bits(),
             islands.is_some(),
+            draft.map(|draft| draft.revision),
         );
         let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
         let uv = &mut self.uv_preview;
@@ -1794,7 +1808,7 @@ impl ViewportRenderer {
             uv.mesh = Some((
                 id,
                 UvMesh {
-                    vertices: uv_vertices(device, mesh, gpu, islands),
+                    vertices: uv_vertices(device, mesh, gpu, corners, islands),
                     geometry,
                     params,
                     display,
@@ -1807,7 +1821,7 @@ impl ViewportRenderer {
         }
         let (_, current) = uv.mesh.as_mut().expect("preview created above");
         if current.geometry != geometry {
-            current.vertices = uv_vertices(device, mesh, gpu, islands);
+            current.vertices = uv_vertices(device, mesh, gpu, corners, islands);
             current.geometry = geometry;
         }
         if current.display != display {
@@ -2627,12 +2641,18 @@ fn uv_image_group(
     })
 }
 
-fn uv_vertices(device: &wgpu::Device, mesh: &Mesh, gpu: &GpuMesh, islands: Option<&[u32]>) -> wgpu::Buffer {
+fn uv_vertices(
+    device: &wgpu::Device,
+    mesh: &Mesh,
+    gpu: &GpuMesh,
+    corners: &[[glam::Vec2; 3]],
+    islands: Option<&[u32]>,
+) -> wgpu::Buffer {
     let vertices = &gpu_vertices(mesh, &gpu.group_lut, &gpu.hard);
     let corner_vertices: Vec<_> = mesh
         .triangles
         .par_iter()
-        .zip(mesh.uvs())
+        .zip(corners)
         .zip(mesh.hidden())
         .enumerate()
         .filter(|(_, (_, hidden))| !**hidden)

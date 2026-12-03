@@ -110,6 +110,11 @@ enum Change {
         piece: u64,
         textures: Box<oxy_mesh::render_material::RenderTextures>,
     },
+    UvLayout {
+        piece: u64,
+        topology: u64,
+        corners: Vec<[glam::Vec2; 3]>,
+    },
     UvSeam {
         piece: u64,
         topology: u64,
@@ -214,6 +219,11 @@ pub enum Step {
         piece: u64,
         previous: oxy_mesh::render_material::RenderTextures,
     },
+    UvLayout {
+        piece: u64,
+        topology: u64,
+        previous: Vec<[glam::Vec2; 3]>,
+    },
     UvSeam {
         piece: u64,
         topology: u64,
@@ -256,6 +266,7 @@ impl From<Step> for Change {
             Step::Material { piece, previous } => Change::Material { piece, key: previous },
             Step::RenderMaterial { piece, previous } => Change::RenderMaterial { piece, surface: previous },
             Step::RenderTextures { piece, previous } => Change::RenderTextures { piece, textures: Box::new(previous) },
+            Step::UvLayout { piece, topology, previous } => Change::UvLayout { piece, topology, corners: previous },
             Step::UvSeam { piece, topology, edge, previous } => {
                 Change::UvSeam { piece, topology, edge, marked: previous }
             }
@@ -335,6 +346,7 @@ impl Change {
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
             | Change::UvSeam { piece, .. }
+            | Change::UvLayout { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. }
@@ -371,6 +383,7 @@ impl Change {
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
             | Change::UvSeam { piece, .. }
+            | Change::UvLayout { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. }
@@ -431,6 +444,7 @@ impl Change {
                     + 64
             }
             Change::UvSeam { .. } => 32,
+            Change::UvLayout { corners, .. } => std::mem::size_of_val(corners.as_slice()) + 32,
             Change::Link { .. } => 80,
             Change::Piece { piece, .. } => piece.as_ref().map_or(0, |p| mesh_bytes(&p.mesh)),
             Change::Cage { mesh, cage, .. } => {
@@ -552,6 +566,10 @@ impl Change {
             Change::RenderTextures { piece, textures } => {
                 std::mem::swap(&mut scene.get_mut(*piece)?.render_textures, textures.as_mut());
                 Some(*piece)
+            }
+            Change::UvLayout { piece, topology, corners } => {
+                let mesh = &mut scene.get_mut(*piece)?.mesh;
+                (mesh.topology_version() == *topology && mesh.swap_uvs(corners)).then_some(*piece)
             }
             Change::UvSeam { piece, topology, edge, marked } => {
                 let mesh = &mut scene.get_mut(*piece)?.mesh;

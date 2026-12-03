@@ -3180,9 +3180,11 @@ impl Editor {
             return;
         }
         let editing_seams = self.uv_seam_wire_piece().is_some();
-        if editing_seams || self.uv_picking() {
+        let picking_uvs = self.uv_picking();
+        if editing_seams || picking_uvs || self.uv_draft_active() {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
-            let picked = action.is_none() && if editing_seams { self.edit_uv_seam(p) } else { self.pick_uv_island(p) };
+            let picked = action.is_none()
+                && if editing_seams { self.edit_uv_seam(p) } else { picking_uvs && self.pick_uv_island(p) };
             self.drag =
                 if picked { Drag::None } else { self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button) };
             return;
@@ -12296,6 +12298,67 @@ mod tests {
         let &[seam] = mesh.uv_seams() else { panic!("the project restores the stored mark") };
         assert!(seam.iter().all(|&v| mesh.positions[v as usize].x == 0.0));
         assert!(mesh.uvs().is_empty());
+    }
+
+    #[test]
+    fn unwrap_preview_cancels_safely_and_applies_as_one_undo_step() {
+        let mut ed = editor_with_uv_card();
+        ed.scene.active_mut().render_textures.base_color =
+            Some(oxy_mesh::render_material::RenderTexture { size: [1, 1], rgb: vec![40, 80, 120].into() });
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |ed: &mut Editor| {
+            let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                ed.uv_view_canvas(ui, rect);
+            });
+            frame.textures_delta.clear();
+        };
+        let begin = |ed: &mut Editor| {
+            frame(ed);
+            ed.begin_unwrap(&ctx);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !ed.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                frame(ed);
+            }
+        };
+
+        let original = ed.scene.active().mesh.to_data();
+        let textures = ed.scene.active().render_textures.clone();
+        let topology = ed.scene.active().mesh.topology_version();
+        begin(&mut ed);
+        let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec();
+        assert_ne!(preview, original.uv);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert_eq!(ed.scene.active().render_textures, textures);
+        assert!(!ed.can_undo());
+
+        ed.cancel_unwrap();
+        assert!(!ed.uv_draft_active());
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        begin(&mut ed);
+        assert!(ed.apply_unwrap());
+        assert_eq!(ed.scene.active().mesh.uvs(), preview);
+        assert_eq!(ed.scene.active().mesh.topology_version(), topology);
+        assert_eq!(ed.scene.active().render_textures, textures);
+
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(saved.pieces[0].mesh.uv, preview);
+
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uvs(), preview);
+
+        begin(&mut ed);
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let shifted = mesh.positions.iter().map(|&p| p + Vec3::X).collect();
+        mesh.replace_positions(shifted);
+        assert!(!ed.apply_unwrap(), "a draft for an earlier geometry is stale");
     }
 
     #[test]
