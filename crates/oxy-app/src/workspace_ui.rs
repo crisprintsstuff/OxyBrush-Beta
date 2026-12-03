@@ -706,12 +706,13 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
         }
         Workspace::Retopology => {
             if ed.retopo.is_some() {
+                if ui.button("Done").clicked() {
+                    ed.finish_retopo();
+                    return;
+                }
                 crate::retopo_ui::draw_controls(ui, ed);
                 if let Some(retopo) = ed.retopo.as_mut() {
                     crate::retopo_ui::mirror_control(ui, retopo);
-                }
-                if ui.button("Done").clicked() {
-                    ed.finish_retopo();
                 }
             } else if tips::button_on(ui, !busy, "Draw quads", Cmd::Retopology).clicked() {
                 ed.show_inspector = true;

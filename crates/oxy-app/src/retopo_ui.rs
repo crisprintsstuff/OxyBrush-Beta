@@ -60,6 +60,7 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         (DrawMode::Contour, "Contour", "Drag two cuts across a limb to bridge their rings with quads"),
         (DrawMode::Strip, "Draw strip", "Drag along the source mesh. Start on a cage border edge to extend the cage."),
         (DrawMode::Strokes, "Strokes", "Draw successive boundaries to fill the space between them with quads"),
+        (DrawMode::Slide, "Edge slide", "Drag an edge or its loop along the cage on the reference surface"),
     ] {
         ui.selectable_value(&mut r.mode, mode, label).on_hover_text(help);
     }
@@ -69,6 +70,10 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
 
     match r.mode {
         DrawMode::Points => {}
+        DrawMode::Slide => {
+            ui.checkbox(&mut r.slide_loop, "Slide edge loop")
+                .on_hover_text("Slide the connected edge loop. Clear to slide just the edge under the cursor.");
+        }
         DrawMode::Contour => {
             let changed = ui
                 .add_enabled(!busy, egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points"))
@@ -408,7 +413,12 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         return;
     }
     let color = if m.ctrl && m.shift { DELETE } else { accent };
-    match ed.retopo_hit(pointer) {
+    let hit = if r.mode == DrawMode::Slide && !m.ctrl && !m.alt && !ed.tab_held {
+        ed.retopo_edge_at(pointer)
+    } else {
+        ed.retopo_hit(pointer)
+    };
+    match hit {
         Some(Hit::Vertex(v)) => {
             if let Some(p) = at(v) {
                 painter.circle_stroke(p, 7.0, Stroke::new(2.0, color));

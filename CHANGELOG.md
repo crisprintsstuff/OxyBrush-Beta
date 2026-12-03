@@ -8,6 +8,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Smooth brush.** Enter strength up to 4.00 for additional smoothing passes. Choose **Surface** to smooth bumps with less shrinkage. Shift uses the same settings. [RFC 0068](docs/rfcs/0068-smooth-brush.md)
 
+- **Retopology Edge slide (Beta).** Drag across a cage edge to move it or its loop along neighbouring edges on the reference surface. The edit respects pins and X symmetry. [RFC 0055](docs/rfcs/0055-retopology-contours.md#edge-slide-beta)
+
 - **Draw strip border snapping (Beta).** Start on an open cage edge to extend it with a row of quads. The preview reuses both edge vertices and keeps them fixed as you adjust width or segments. [RFC 0055](docs/rfcs/0055-retopology-contours.md#surface-drawn-strips-beta)
 
 - **Mirrored Contour (Beta).** Draw a cut on one side of a centered limb to build a symmetric ring with shared seam vertices. Successive cuts extend both sides together. [RFC 0055](docs/rfcs/0055-retopology-contours.md#mirrored-contours-beta)

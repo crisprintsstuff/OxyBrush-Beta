@@ -1,6 +1,6 @@
 # RFC 0055 — Retopology contours
 
-**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips, freehand boundary bridges, and X mirroring for all three drawing modes.
+**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips, freehand boundary bridges, X mirroring for all three drawing modes, and Edge slide.
 **Issue:** [#576](https://github.com/crisprintsstuff/OxyBrush/issues/576)
 
 ## Summary
@@ -110,3 +110,21 @@ Check successive cuts on a curved tail, including cuts from opposite
 sides. Each seam edge should have two incident quads and each end ring
 should be the only open border there. Verify Undo and Redo for the first
 guide and each bridge. [Beta #61](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/61)
+
+
+## Edge slide (Beta)
+
+Choose **Edge slide** and drag across a visible cage edge. The default
+**Slide edge loop** follows the connected loop. Clear it to adjust a single
+edge. Vertices follow their neighbouring edges, then project locally onto
+the reference surface. The slide stops short of the next row. A drag that
+would fold a face or leave the surface holds the last valid preview.
+
+Pinned vertices stay fixed. With **Mirror across X**, reflected partners
+move together, and shared seam vertices stay on the plane. If either
+partner is pinned, the pair stays fixed. Release to commit one Undo step,
+or press Esc to restore the cage before the drag.
+
+Verify both directions on an interior edge, a mirrored contour loop on
+a curved source, fixed pins, and Undo, Redo, and Esc. Connectivity stays
+the same throughout the drag.
