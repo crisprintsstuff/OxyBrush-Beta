@@ -70,7 +70,7 @@ impl Editor {
             return "Draw both boundaries on the same side of the mirror plane, or turn off Mirror across X.".into();
         }
         let Some(prior) = prior else {
-            self.retopo_set_guide(mode, samples.into_iter().map(|s| s.point).collect(), false);
+            self.retopo_set_guide(mode, samples.into_iter().map(|s| s.point).collect(), false, mirror);
             return "Boundary placed. Draw the next stroke to bridge it.".into();
         };
         let distance = |(p, s): (&Vec3, &StrokeSample)| p.distance_squared(s.point);
@@ -85,7 +85,7 @@ impl Editor {
             return "Could not bridge these strokes. Draw a line beside the last boundary.".into();
         }
         let quads = (samples.len() - 1) * if mirror.is_some() { 2 } else { 1 };
-        self.retopo_set_guide(mode, samples.into_iter().map(|s| s.point).collect(), true);
+        self.retopo_set_guide(mode, samples.into_iter().map(|s| s.point).collect(), true, mirror);
         format!("Bridged the strokes with {quads} quads")
     }
 }

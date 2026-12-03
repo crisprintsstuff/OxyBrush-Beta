@@ -1,6 +1,6 @@
 # RFC 0055 — Retopology contours
 
-**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips and freehand boundary bridges with X mirroring.
+**Status:** Closed-section contours are implemented. Beta adds surface-drawn strips, freehand boundary bridges, and X mirroring for all three drawing modes.
 **Issue:** [#576](https://github.com/crisprintsstuff/OxyBrush/issues/576)
 
 ## Summary
@@ -22,7 +22,7 @@ cut on the same limb extends the cage with a strip of quads.
   Add each strip as one undo step with consistent face winding.
 - **New strip** starts another disconnected strip. Changing point count
   also starts a new strip. Each contour runs around the drawn section.
-  The mirror checkbox still applies to other retopology edits.
+  Beta can sample and mirror one side of a centered section.
 - Cut dense source meshes on a worker. Apply the result only if the
   source and cage are still current.
 
@@ -82,5 +82,23 @@ Keep the strip rails or successive boundaries on the same side of the
 plane. For a stroke that crosses the plane, turn mirroring off and draw
 across the surface. Changing the mirror setting clears the pending path
 preview. Each Apply or bridge commits both sides together in one Undo step.
-Contour continues to produce closed rings. Half-ring contours that meet on
-the centerline are a follow-up. [Beta #61](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/61)
+## Mirrored contours (Beta)
+
+For a centered neck or tail, enable **Mirror across X** and draw each
+**Contour** cut over the side of the source you want to follow. The midpoint
+of the drag picks the side. The cut samples the arc between two crossings
+of the piece’s X symmetry plane and reflects it to form a closed ring.
+Both halves share each seam vertex. **Points** counts the full ring and
+rounds up to an even number for a mirrored cut.
+
+Draw another cut on the same limb to connect both halves in one Undo step.
+Ring alignment keeps the two seam vertices and each side paired as the
+cuts turn. A section entirely on one side of the plane uses the usual
+closed ring. A second cut that changes between a mirrored and ordinary
+ring starts a separate strip. The source section must be closed, and the
+drawn side must form a single arc between the seam points.
+
+Check successive cuts on a curved tail, including cuts from opposite
+sides. Each seam edge should have two incident quads and each end ring
+should be the only open border there. Verify Undo and Redo for the first
+guide and each bridge. [Beta #61](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/61)

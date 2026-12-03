@@ -8,6 +8,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Smooth brush.** Enter strength up to 4.00 for additional smoothing passes. Choose **Surface** to smooth bumps with less shrinkage. Shift uses the same settings. [RFC 0068](docs/rfcs/0068-smooth-brush.md)
 
+- **Mirrored Contour (Beta).** Draw a cut on one side of a centered limb to build a symmetric ring with shared seam vertices. Successive cuts extend both sides together. [RFC 0055](docs/rfcs/0055-retopology-contours.md#mirrored-contours-beta)
+
 - **Retopology symmetry (Beta).** **Strokes** and **Draw strip** use **Mirror across X** to build both sides of a patch together. Vertices near the symmetry plane snap onto it and are shared by both sides. [RFC 0055](docs/rfcs/0055-retopology-contours.md#mirrored-strokes-and-strips)
 
 ### Fixed

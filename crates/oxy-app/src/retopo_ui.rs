@@ -70,8 +70,11 @@ pub(crate) fn draw_controls(ui: &mut egui::Ui, ed: &mut Editor) {
     match r.mode {
         DrawMode::Points => {}
         DrawMode::Contour => {
-            let changed = ui.add(egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points")).changed();
-            if ui.button("New strip").clicked() || changed {
+            let changed = ui
+                .add_enabled(!busy, egui::DragValue::new(&mut r.contour_points).range(4..=48).suffix(" points"))
+                .on_hover_text("Points around the full ring. A mirrored contour rounds up to an even number.")
+                .changed();
+            if ui.add_enabled(!busy, egui::Button::new("New strip")).clicked() || changed {
                 r.guide = None;
                 r.guide_redo = None;
             }
@@ -127,17 +130,13 @@ pub(crate) fn mirror_control(ui: &mut egui::Ui, r: &mut crate::retopo::Retopo) {
     let changed = ui
         .checkbox(&mut r.mirror, "Mirror across X")
         .on_hover_text(
-            "Mirror points, faces, Strokes, and Draw strip across the piece's X symmetry plane. Draw on one side to share points at the seam. Contour still builds a full ring.",
+            "Mirror retopology across the piece's X symmetry plane. Draw a cut on one side of a centered limb to share the Contour seam vertices.",
         )
         .changed();
     if changed {
         r.strip = None;
-        if r.guide.as_ref().is_some_and(|g| g.mode == DrawMode::Strokes) {
-            r.guide = None;
-        }
-        if r.guide_redo.as_ref().is_some_and(|g| g.mode == DrawMode::Strokes) {
-            r.guide_redo = None;
-        }
+        r.guide = None;
+        r.guide_redo = None;
     }
 }
 
@@ -281,8 +280,11 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     let at = |v: u32| r.screen.get(v as usize).copied().flatten().map(to_ui);
     let accent = ed.accent_color();
 
-    let active_mirror = if r.mode == DrawMode::Strokes { ed.retopo_mirror() } else { None };
-    if let Some(guide) = r.guide.as_ref().filter(|g| !g.attached && g.mode == r.mode && g.mirror == active_mirror) {
+    if let Some(guide) = r.guide.as_ref().filter(|g| {
+        !g.attached
+            && g.mode == r.mode
+            && (g.mirror == ed.retopo_mirror() || g.mode == DrawMode::Contour && g.mirror.is_none())
+    }) {
         let points = &guide.points;
         let edge_count = if guide.mode == DrawMode::Contour { points.len() } else { points.len() - 1 };
         let line = |a, b| {
@@ -292,7 +294,9 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         };
         for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)).take(edge_count) {
             line(a, b);
-            if let Some(mirror) = guide.mirror
+            // Contour already stores a complete ring with the reflected side.
+            if guide.mode == DrawMode::Strokes
+                && let Some(mirror) = guide.mirror
                 && (a.x != mirror.cx || b.x != mirror.cx)
             {
                 line(mirror.reflect(a), mirror.reflect(b));
