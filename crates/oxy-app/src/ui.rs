@@ -3117,6 +3117,12 @@ fn history_controls(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn scene_controls(ui: &mut Ui, ed: &mut Editor) {
+    mirror_controls(ui, ed);
+    ui.separator();
+    level_controls(ui, ed);
+}
+
+fn mirror_controls(ui: &mut Ui, ed: &mut Editor) {
     ui.label(RichText::new("Mirror").weak());
     let tip_x = Cmd::SymX.tip_in(&ed.keymap);
     let tip_y = Cmd::SymY.tip_in(&ed.keymap);
@@ -3124,8 +3130,9 @@ fn scene_controls(ui: &mut Ui, ed: &mut Editor) {
     widgets::chip(ui, &mut ed.symmetry.x, "X", &tip_x);
     widgets::chip(ui, &mut ed.symmetry.y, "Y", &tip_y);
     widgets::chip(ui, &mut ed.symmetry.z, "Z", &tip_z);
-    ui.separator();
+}
 
+fn level_controls(ui: &mut Ui, ed: &mut Editor) {
     let levels = ed.multires_level();
     let text = match levels {
         Some((a, c)) => format!("Level {} / {c}", a + 1),
@@ -3550,24 +3557,40 @@ fn quick_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
         ed.carve = true;
     }
     ui.separator();
-    let size_label = "Size";
-    ui.label(RichText::new(size_label).weak());
-    tips::hover(ui.add(crate::widgets::Bar(size_slider(ed).trailing_fill(true))), Cmd::Radius.tip());
+    quick_slider(ui, "Size", size_slider(ed), Cmd::Radius.tip());
     let shift_smooth = ed.brush_roles().shift;
     let k = if shift_smooth { BrushKind::Smooth } else { ed.brush_kind };
     let strength_label = if shift_smooth { "Smooth Strength" } else { "Strength" };
-    ui.label(RichText::new(strength_label).weak());
-    tips::hover(
-        ui.add(crate::widgets::Bar(strength_slider(ed, k).trailing_fill(true))),
+    quick_slider(
+        ui,
+        strength_label,
+        strength_slider(ed, k),
         if shift_smooth { "Smoothing intensity when holding Shift".to_string() } else { Cmd::Strength.tip() },
     );
-    ui.label(RichText::new("Focal shift").weak());
-    tips::hover(
-        ui.add(crate::widgets::Bar(
-            egui::Slider::new(&mut ed.focal_shift, -1.0..=1.0).max_decimals(2).trailing_fill(true),
-        )),
+    quick_slider(
+        ui,
+        "Focal shift",
+        egui::Slider::new(&mut ed.focal_shift, -1.0..=1.0).max_decimals(2),
         plain::FOCAL_SHIFT,
     );
+}
+
+/// Leave room for the label, track, and number field before placing a slider.
+/// Egui can wrap the label in a horizontal row, but the slider lays out its
+/// own track and value together and can extend past the edge.
+fn quick_slider(ui: &mut Ui, label: &str, slider: egui::Slider<'_>, tip: impl Into<String>) {
+    if ui.layout().main_wrap() {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let label_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font, Color32::WHITE).size().x);
+        let spacing = ui.spacing();
+        let width =
+            label_width + spacing.slider_width + spacing.interact_size.x.max(42.0) + 3.0 * spacing.item_spacing.x;
+        if ui.available_size_before_wrap().x < width {
+            ui.end_row();
+        }
+    }
+    ui.label(RichText::new(label).weak());
+    tips::hover(ui.add(crate::widgets::Bar(slider.trailing_fill(true))), tip);
 }
 
 /// Size/strength menu at the cursor (right click on the viewport, or hold Q).
@@ -11323,15 +11346,12 @@ mod tests {
             let levels = widgets(&mut ed, "No levels")[0];
             let scene = widgets(&mut ed, "Scene")[0];
             assert!(mirror.top() < 110.0 && levels.top() < 110.0);
-            assert!(levels.right() <= size.x && mirror.center().x < levels.center().x);
-            assert!((mirror.center().y - scene.center().y).abs() < 8.0, "mirror should share the tool row");
+            assert!(levels.right() <= size.x);
+            assert!(mirror.bottom() <= levels.top(), "mirror belongs beside Undo");
+            assert!((levels.center().y - scene.center().y).abs() < 8.0, "levels should stay beside Scene");
             let x = widgets(&mut ed, "X")
                 .into_iter()
-                .find(|r| {
-                    r.left() >= mirror.right()
-                        && r.right() <= levels.left()
-                        && (r.center().y - mirror.center().y).abs() < 8.0
-                })
+                .find(|r| r.left() >= mirror.right() && (r.center().y - mirror.center().y).abs() < 8.0)
                 .expect("X axis in the toolbar");
             let on = ed.symmetry.x;
             click_in_screen(&mut ed, &ctx, x.center(), size);
@@ -11347,7 +11367,7 @@ mod tests {
         ed.add_tab("sphere");
         let ctx = egui::Context::default();
         test_apply_theme(&ctx, false, 1.0, ed.layout);
-        let size = egui::vec2(1280.0, 800.0);
+        let size = egui::vec2(1680.0, 800.0);
         let widgets = |ed: &mut Editor, label| {
             widgets_in_screen(ed, &ctx, size, |node| node.label().or_else(|| node.value()) == Some(label))
         };
@@ -11359,11 +11379,13 @@ mod tests {
         let mirror = widgets(&mut ed, "Mirror")[0];
         let brushes = widgets(&mut ed, "Brushes")[0];
         let focal_shift = widgets(&mut ed, "Focal shift")[0];
+        let levels = widgets(&mut ed, "No levels")[0];
         assert!((projects.center().y - workflow.center().y).abs() < 8.0, "{projects:?}, {workflow:?}");
         assert!(projects.right() < workflow.left());
-        assert!(mirror.top() >= workflow.bottom());
-        assert!((focal_shift.center().y - mirror.center().y).abs() < 8.0, "{focal_shift:?}, {mirror:?}");
-        assert!(focal_shift.right() < mirror.left() && mirror.right() < brushes.left());
+        assert!((mirror.center().y - projects.center().y).abs() < 8.0);
+        assert!(mirror.right() < projects.left() && levels.top() >= workflow.bottom());
+        assert!((focal_shift.center().y - levels.center().y).abs() < 8.0, "{focal_shift:?}, {levels:?}");
+        assert!(focal_shift.right() < levels.left() && levels.right() < brushes.left());
 
         let mut viewport = egui::Rect::NOTHING;
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
@@ -11371,6 +11393,29 @@ mod tests {
             viewport = draw(ui, &mut ed).1;
         });
         assert!(viewport.top() < 120.0, "the two rows leave room for the viewport: {viewport:?}");
+    }
+
+    #[test]
+    fn workspace_stroke_sliders_keep_full_tracks_at_both_header_sizes() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        for width in [1680.0, 1024.0, 610.0] {
+            let sliders = widgets_in_screen(&mut ed, &ctx, egui::vec2(width, 800.0), |node| {
+                node.role() == egui::accesskit::Role::Slider
+            });
+            let tracks: Vec<_> = sliders.iter().filter(|r| r.top() < 200.0).collect();
+            assert_eq!(tracks.len(), 3, "width {width}: {sliders:?}");
+            for track in tracks {
+                assert!(
+                    track.width() >= 100.0 && track.height() >= 20.0 && track.right() <= width,
+                    "width {width}: {track:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -11384,6 +11429,11 @@ mod tests {
         let widgets = |ed: &mut Editor, label| widgets_in_screen(ed, &ctx, size, |node| node.label() == Some(label));
 
         let chooser = widgets(&mut ed, "Switch workspace")[0];
+        let single_tab = ctx
+            .data(|data| data.get_temp::<Vec<(egui::Rect, egui::Rect)>>(egui::Id::unique("tab_bar_test_tabs")))
+            .unwrap();
+        assert_eq!(single_tab.len(), 1);
+        assert!(single_tab[0].0.is_positive() && single_tab[0].1.right() < chooser.left());
         for label in ["Scene", "Brushes", "Layout"] {
             assert!(
                 widgets(&mut ed, label)
@@ -12412,7 +12462,11 @@ mod tests {
         let ctx = egui::Context::default();
         let id = egui::Id::unique("tab_bar_test_tabs");
         assert!(widgets_labelled(&mut ed, &ctx, "Projects").is_empty());
-        assert!(ctx.data(|d| d.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).is_none());
+        let single = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).unwrap();
+        assert_eq!(single.len(), 1);
+        let (tab, close) = single[0];
+        assert!(tab.is_positive() && tab.left() >= 0.0 && tab.right() <= close.left());
+        assert!(close.is_positive() && close.right() < 1440.0);
 
         for n in 0..10 {
             ed.add_tab("sphere");
