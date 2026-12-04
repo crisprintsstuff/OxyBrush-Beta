@@ -1180,6 +1180,7 @@ pub struct ImportRead {
 
 /// What a background job produces for its target piece.
 pub enum JobResult {
+    PatchReplay(Box<crate::living::patches::ReplayResult>),
     RigBinding(Box<crate::rig_pose::RigBinding>),
     RigPose {
         parts: Vec<crate::rig_pose::PosePart>,
@@ -10047,6 +10048,15 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::PatchReplay(result)) => {
+                if !is_active {
+                    return "Reopen the sculpt patch on this piece to preview it again".into();
+                }
+                match self.finish_patch_replay(*result) {
+                    Ok(()) => "Review the projected strokes before applying the patch".into(),
+                    Err(err) => err,
+                }
+            }
             Ok(JobResult::RigBinding(binding)) => crate::rig_pose::finish_bind(&mut self.documents[doc_idx], *binding),
             Ok(JobResult::RigPose { parts, revision }) => {
                 crate::rig_pose::finish_pose(&mut self.documents[doc_idx], parts, revision, &job.label)
@@ -12094,6 +12104,84 @@ mod tests {
         reopened.scene = Scene::from_data(format::decode(&saved).unwrap()).unwrap();
         reopened.living_adopt_loaded();
         assert!(matches(&for_checkpoint(&reopened), &for_checkpoint(&recipient)));
+        assert!(reopened.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
+    fn sculpt_patch_replays_recipes_after_remesh_and_save() {
+        let mut sender = editor();
+        sender.living.enabled = true;
+        sender.living.save = true;
+        sender.symmetry.x = false;
+        sender.create_sculpt_checkpoint().unwrap();
+        let shared = format::encode(&sender.scene_data());
+        sender.pointer = Some(Vec2::new(365.0, 299.0));
+        sender.pointer_down(PointerButton::Primary);
+        sender.pointer_moved(Vec2::new(435.0, 299.0));
+        sender.pointer_up();
+        let mut patch = format::decode_patch(&sender.export_sculpt_patch().unwrap().0).unwrap();
+        let mut delta_only = patch.strokes.strokes[0].clone();
+        delta_only.recipe.clear();
+        patch.strokes.strokes.push(delta_only);
+        let source_points = patch.strokes.vertices as usize;
+
+        let mut recipient = editor();
+        recipient.living.enabled = true;
+        recipient.living.save = true;
+        recipient.scene = Scene::from_data(format::decode(&shared).unwrap()).unwrap();
+        recipient.remesh_resolution = 32;
+        recipient.remesh_active();
+        wait_job(&mut recipient);
+        assert_ne!(recipient.scene.active().mesh.vertex_count(), source_points, "{}", recipient.status);
+        let saved = format::encode(&recipient.scene_data());
+        recipient.scene = Scene::from_data(format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(recipient.scene.active().sculpt_checkpoint.as_ref().unwrap().id, patch.checkpoint);
+
+        let before = recipient.scene.active().mesh.positions.clone();
+        let revision = recipient.history.revision();
+        let id = [23; 32];
+        let mut foreign = patch.clone();
+        foreign.checkpoint = [7; 32];
+        assert!(recipient.review_sculpt_patch(id, foreign).unwrap_err().contains("different sculpt checkpoint"));
+        let open = |recipient: &mut Editor| {
+            recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+            assert!(recipient.current_patch_preview().is_none(), "the replay requires an explicit choice");
+            recipient.start_patch_replay().unwrap();
+            assert!(recipient.job.is_some());
+            wait_job(recipient);
+            assert!(recipient.current_patch_preview().is_some(), "{}", recipient.status);
+        };
+        open(&mut recipient);
+        assert_ne!(recipient.current_patch_preview().unwrap().mesh.positions, before, "expected at least one stroke");
+        recipient.update_sculpt_preview(0.0, false, true).unwrap();
+        assert_eq!(recipient.current_patch_preview().unwrap().mesh.positions, before);
+        recipient.close_patch_review();
+        assert_eq!(recipient.history.revision(), revision);
+        assert_eq!(recipient.scene.active().mesh.positions, before);
+        assert!(recipient.living.groups.is_empty());
+
+        open(&mut recipient);
+        recipient.update_sculpt_preview(0.8, false, false).unwrap();
+        let preview = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        recipient.apply_sculpt_patch().unwrap();
+        assert_eq!(recipient.living.groups.len(), 1);
+        assert_eq!(recipient.living.strokes.len(), 1, "the delta-only stroke was skipped");
+        assert!(recipient.status.contains("1 skipped"));
+        let positions_match =
+            |ed: &Editor| ed.scene.active().mesh.positions.iter().zip(&preview).all(|(a, b)| a.distance(*b) < 1e-5);
+        assert!(positions_match(&recipient));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, before);
+        recipient.redo_scene();
+        assert!(positions_match(&recipient));
+
+        let saved = format::encode(&recipient.scene_data());
+        let mut reopened = editor();
+        reopened.living.enabled = true;
+        reopened.living.save = true;
+        reopened.scene = Scene::from_data(format::decode(&saved).unwrap()).unwrap();
+        reopened.living_adopt_loaded();
+        assert_eq!(reopened.living.strokes.len(), 1);
         assert!(reopened.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
     }
 

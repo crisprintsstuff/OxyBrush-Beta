@@ -641,12 +641,11 @@ impl PieceData {
             fits.then(|| Box::new(st.renumbered(mesh.source_vertices())))
         });
         let sculpt_checkpoint = self.sculpt_checkpoint.and_then(|mut checkpoint| {
-            if multires.is_some() || mesh.vertex_count() != checkpoint.order.len() {
-                return None;
+            if multires.is_none() && mesh.vertex_count() == checkpoint.order.len() {
+                let order: Option<Vec<u32>> =
+                    mesh.source_vertices().iter().map(|&v| checkpoint.order.get(v as usize).copied()).collect();
+                Arc::make_mut(&mut checkpoint).order = order?.into();
             }
-            let order: Option<Vec<u32>> =
-                mesh.source_vertices().iter().map(|&v| checkpoint.order.get(v as usize).copied()).collect();
-            Arc::make_mut(&mut checkpoint).order = order?.into();
             checkpoint.valid().then_some(checkpoint)
         });
         Piece {
