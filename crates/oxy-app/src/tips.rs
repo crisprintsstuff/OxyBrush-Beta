@@ -89,6 +89,7 @@ commands! {
     AddTorus => "Add torus piece", "", "Add a torus (ring) as a new piece.";
     AddDisc => "Add disc piece", "", "Add a flat disc as a new piece: a round plate of quads, a ring with a hole, or a slice of one. A good start for hard-surface parts in Poly Edit.";
     LivingStrokes => "Strokes…", "", "Open the Strokes panel (Living strokes): the strokes made on this piece, to fade, delete or solo any of them without undoing what came after. Turn Living strokes on in Preferences > General.";
+    PoseRig => "Pose rig (Beta)…", "", "Bind an editable mesh to an OxySpheres armature and adjust its pose.";
     DeformWindow => "Deform…", "", "Open the Deform window: bend, twist, taper, inflate, polish and more for the whole piece (or its unmasked part). Drag a bar to see it, let go to apply.";
     ClothFilter => "Cloth Filter…", "", "Preview how the whole piece drapes. Mask a region to pin it and choose an optional collider.";
     ClothBrush => "Cloth Brush", "", "Toggle the Cloth Brush. Drag on the mesh to pull local folds.";

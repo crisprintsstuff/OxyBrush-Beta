@@ -1,0 +1,30 @@
+# RFC 0069 · Pose rigs for sculpting in Beta
+
+OxyBrush already saves [character rigs](0063-addon-workspaces.md#persistent-body-posing) and carries sculpt edits through a change of pose. Use the same rig for a sculpt or imported mesh with a joint layout made in [OxySpheres](0034-oxyspheres.md).
+
+## Bind and pose
+
+1. Place OxySpheres inside the mesh at the root and the joints you want to turn. Build the parent and child links in OxySpheres, then choose **Keep spheres**.
+2. Select the mesh and open **Tools > Pose rig (Beta)…**. Choose the OxySpheres piece as the armature and click **Bind mesh**. You can hide the OxySpheres piece in the Pieces list after binding.
+3. In **Applied rig**, select a joint, set its local rotation, and click **Apply pose**. **Show joints** draws the applied skeleton over the active mesh while the window is open. **Reset offsets**, followed by **Apply pose**, returns the joints to their bind rotations.
+
+Binding runs in a worker and snapshots the chosen joint layout. The current mesh remains in place and receives up to four normalized influences per vertex based on distance and sphere radius. Later changes to the OxySpheres piece do not change the bound rig. The result uses the existing `RIGG` section, so reopening a project preserves the binding and pose. Binding, posing, and removing the rig support Undo. Removing a rig keeps the posed shape.
+
+The first pass works with an editable single-level mesh of up to 100,000 vertices and an OxySpheres layout of 2 to 256 joints. The weights are a spatial estimate, so closely spaced limbs can pick up each other's influence. Bake editable strokes before posing. A topology change suspends posing because the original correspondence is gone. Animation stays in OxyCharacter.
+
+## Klay references
+
+Klay's public notes show a distinct approach to building and posing armatures. They also report faster brush stroke deposition on dense polygon models. Its brush manual describes the performance cost of denser sampling and elastic warp updates, and its clay guide explains that a stroke rebuilds the SDF surface where it edits the field. The release notes do not specify the implementation behind the speedup. [Armature and stroke release notes](https://klaysculpt.com/releases/0.0.52) · [Brush panel](https://klaysculpt.com/wiki/brush-panel) · [Clay and Poly](https://klaysculpt.com/wiki/clay-and-poly)
+
+Three ideas to evaluate in OxyBrush:
+
+- **Separate joint placement from posing.** This pass uses the existing OxySpheres editor for placement and a small posing panel. A later pass can test picking joints directly in the viewport and refining weights for close limbs.
+- **Measure the whole interactive stroke.** Replay the same tablet input on 1M and 10M triangle meshes. Measure dab work, normal updates, dirty chunk uploads, and frame latency together. This shows whether the next bottleneck is compute, transfers, or drawing.
+- **Try one GPU path at a time.** Prototype a local fixed-topology Draw brush on wgpu storage buffers, starting with the existing dirty-chunk layout. Compare geometry, masking, symmetry, Undo, and save output against the CPU path. Use this experiment to decide whether to extend GPU sculpting or try a separate dirty-volume SDF prototype.
+
+One Linux cloud run of the existing `oxy-sculpt` `dab_timing` example used
+1,310,720 triangles and two Rayon threads. It measured about 2.2 ms per
+wide Draw dab and 7.0 ms per wide Smooth dab. Updating normals and bounds
+for roughly 14,600 vertices in isolation took about 1.1 ms. These are CPU
+measurements from an optimized development build. The next measurement is
+input-to-frame latency on a hardware GPU, including upload and drawing.

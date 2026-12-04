@@ -317,7 +317,7 @@ impl Editor {
             if part.weights.iter().all(|&weight| weight == 1.0)
                 && let Some(previous) = crate::rig_pose::move_rig(piece, g.pivot, &g.current)
             {
-                steps.push(Step::Rig { piece: part.id, previous });
+                steps.push(Step::Rig { piece: part.id, previous: Some(previous) });
             }
         }
         let n = steps.iter().filter(|step| matches!(step, Step::Topology { .. })).count();

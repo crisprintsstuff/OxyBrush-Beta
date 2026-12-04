@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Pose rigs (Beta).** Bind an editable mesh to an OxySpheres joint layout in **Tools > Pose rig (Beta)…**. Show the skeleton, pose joints, and save the rig with the project. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
+
 ## [5.0.0-beta.11] - 2026-12-03
 
 ### Added
