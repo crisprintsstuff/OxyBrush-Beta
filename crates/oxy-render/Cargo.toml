@@ -7,6 +7,13 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+stroke-profile = ["oxy-mesh/profile-moves"]
+
+[[example]]
+name = "stroke_timing"
+required-features = ["stroke-profile"]
+
 [dependencies]
 oxy-mesh.workspace = true
 glam.workspace = true
@@ -17,6 +24,8 @@ rayon.workspace = true
 pollster.workspace = true
 
 [dev-dependencies]
+oxy-history.workspace = true
+oxy-sculpt.workspace = true
 # Validates the WGSL shaders in tests without a GPU (pure Rust, part of wgpu).
 naga = { version = "30", features = ["wgsl-in"] }
 
