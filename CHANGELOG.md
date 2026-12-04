@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
-- **Rig binding review (Beta).** Preview a joint’s weights, use a more local bind around the joint chain, and rebind a rebuilt mesh in its current pose. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
+- **Rig binding review (Beta).** Preview a joint’s weights, bind nearby limbs and fingers by their joint links, and rebind a rebuilt mesh in its current pose. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
 - **Pose subdivision sculpts (Beta).** Bind after sculpting and pose across all subdivision levels. Editable sculpt layers carry through posing, Undo, and save and reopen. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
 - **Scene armatures (Beta).** Binding creates a selectable armature parent in Pieces. Pick a joint in the viewport and rotate it with the gizmo, then release to apply the pose with one Undo step. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
 - **Local-agent sculpt proposals (Beta).** Stage a batch of brush strokes on an isolated checkpoint copy, then open the returned patch in Sculpt Patches to review and apply it. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)

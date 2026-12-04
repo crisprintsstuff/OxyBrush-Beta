@@ -1,7 +1,7 @@
 //! A weighted skeleton bound to the vertex order of a sculptable mesh.
 
 use crate::{Mesh, armature::Armature, multires::Multires};
-use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
+use glam::{DVec3, EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::sync::Arc;
 
 pub const MAX_BYTES: usize = 8 << 20;
@@ -18,6 +18,36 @@ struct Bone {
 }
 
 type Weights = Vec<Vec<(u16, f32)>>;
+
+struct SkinLink {
+    parent: u16,
+    child: u16,
+    start: DVec3,
+    direction: DVec3,
+    inverse_length_squared: f64,
+}
+
+impl SkinLink {
+    fn project(&self, point: DVec3) -> (f64, f64) {
+        let offset = point - self.start;
+        let t = (offset.dot(self.direction) * self.inverse_length_squared).clamp(0.0, 1.0);
+        ((offset - self.direction * t).length_squared(), t)
+    }
+
+    fn weights(&self, t: f64) -> Vec<(u16, f32)> {
+        // Keep most of the segment on its parent joint. Ease into the
+        // child near the pivot, where the next segment starts.
+        let blend = ((t - 0.5) * 2.0).clamp(0.0, 1.0) as f32;
+        let child = blend * blend * (3.0 - 2.0 * blend);
+        if child == 0.0 {
+            vec![(self.parent, 1.0)]
+        } else if child == 1.0 {
+            vec![(self.child, 1.0)]
+        } else {
+            vec![(self.parent, 1.0 - child), (self.child, child)]
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct Skeleton {
@@ -77,14 +107,8 @@ impl Rig {
                 }
             })
             .collect();
-        let joints: Vec<_> = order
-            .iter()
-            .map(|&index| {
-                let sphere = armature.spheres[index];
-                (sphere.center.as_dvec3(), f64::from(sphere.radius).powi(2).recip())
-            })
-            .collect();
-        let weights = Self::weights_near_joints(&bones, &joints, positions)?;
+        let joints: Vec<_> = order.iter().map(|&index| armature.spheres[index].center).collect();
+        let weights = Self::weights_near_links(&bones, &joints, positions)?;
         Some(Self {
             skeleton: Arc::new(Skeleton { bones, weights }),
             angles: vec![Vec3::ZERO; count],
@@ -94,17 +118,24 @@ impl Rig {
         })
     }
 
-    fn weights_near_joints(bones: &[Bone], joints: &[(glam::DVec3, f64)], positions: &[Vec3]) -> Option<Weights> {
-        // Blend around the dominant joint within its local chain. Inverse
-        // distance alone mixes unrelated limbs whenever they pass nearby.
-        let neighborhoods: Vec<Vec<usize>> = bones
+    fn weights_near_links(bones: &[Bone], joints: &[Vec3], positions: &[Vec3]) -> Option<Weights> {
+        // Choose a link by geometric distance. Using sphere size to choose
+        // the region can let a large pelvis overpower tiny finger joints.
+        let links: Vec<_> = bones
             .iter()
             .enumerate()
-            .map(|(joint, bone)| {
-                std::iter::once(joint)
-                    .chain(bone.parent)
-                    .chain(bones.iter().enumerate().filter_map(|(i, b)| (b.parent == Some(joint)).then_some(i)))
-                    .collect()
+            .filter_map(|(child, bone)| {
+                let parent = bone.parent?;
+                let start = joints[parent].as_dvec3();
+                let direction = joints[child].as_dvec3() - start;
+                let length_squared = direction.length_squared();
+                (length_squared > 0.0).then(|| SkinLink {
+                    parent: parent as u16,
+                    child: child as u16,
+                    start,
+                    direction,
+                    inverse_length_squared: length_squared.recip(),
+                })
             })
             .collect();
         positions
@@ -114,27 +145,11 @@ impl Rig {
                     return None;
                 }
                 let point = point.as_dvec3();
-                let distance = |i: usize| {
-                    let (center, radius) = joints[i];
-                    point.distance_squared(center) * radius
-                };
-                let nearest = (0..joints.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
-                let radius = distance(nearest) + 0.01;
-                let mut nearby: Vec<_> = neighborhoods[nearest].iter().map(|&i| (i, distance(i))).collect();
-                nearby.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-                nearby.truncate(4);
-                let raw = nearby.iter().map(|&(_, d)| (radius / (d + 0.01)).powi(2));
-                let sum: f64 = raw.clone().sum();
-                Some(
-                    nearby
-                        .iter()
-                        .zip(raw)
-                        .filter_map(|(&(i, _), w)| {
-                            let weight = (w / sum) as f32;
-                            (weight > 0.0).then_some((i as u16, weight))
-                        })
-                        .collect(),
-                )
+                let nearest = links
+                    .iter()
+                    .map(|link| (link, link.project(point)))
+                    .min_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b));
+                Some(nearest.map_or_else(|| vec![(0, 1.0)], |(link, (_, t))| link.weights(t)))
             })
             .collect()
     }
@@ -146,30 +161,11 @@ impl Rig {
         if !(1..=MAX_VERTICES).contains(&positions.len()) {
             return None;
         }
-        let world = self.joints();
-        let mut lengths = vec![f64::INFINITY; world.len()];
-        for (joint, &(point, parent)) in world.iter().enumerate() {
-            if let Some(parent) = parent {
-                let length = point.as_dvec3().distance(world[parent].0.as_dvec3());
-                if length > 1e-7 {
-                    lengths[joint] = lengths[joint].min(length);
-                    lengths[parent] = lengths[parent].min(length);
-                }
-            }
-        }
-        let fallback = mesh.bounds().extent().max_element().max(1e-4) as f64;
-        let joints: Vec<_> = world
-            .iter()
-            .zip(lengths)
-            .map(|(&(point, _), length)| {
-                let radius = if length.is_finite() { length } else { fallback };
-                (point.as_dvec3(), radius.powi(2).recip())
-            })
-            .collect();
+        let joints: Vec<_> = self.joints().into_iter().map(|(point, _)| point).collect();
         let mut next = self.clone();
         next.skeleton = Arc::new(Skeleton {
             bones: Arc::clone(&self.skeleton.bones),
-            weights: Self::weights_near_joints(&self.skeleton.bones, &joints, positions)?,
+            weights: Self::weights_near_links(&self.skeleton.bones, &joints, positions)?,
         });
         next.topology = mesh.topology_version();
         next.level_base = stack.map(Multires::rig_base_signature);
@@ -541,6 +537,63 @@ fn extend_floats(out: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spine_bend_moves_hands_as_part_of_the_arm_beside_the_hips() {
+        let spine_center = Vec3::Y * 0.35;
+        let mut guide = Armature::new(Vec3::ZERO, 0.33, None);
+        let spine = guide.add_child(0, spine_center, 0.16);
+        let chest = guide.add_child(spine, Vec3::Y * 0.68, 0.19);
+        guide.add_child(0, Vec3::new(0.13, -0.08, 0.0), 0.14);
+        guide.add_child(0, Vec3::new(-0.13, -0.08, 0.0), 0.14);
+
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for side in [-1.0, 1.0] {
+            let shoulder = guide.add_child(chest, Vec3::new(side * 0.24, 0.64, 0.0), 0.06);
+            let elbow = guide.add_child(shoulder, Vec3::new(side * 0.30, 0.37, 0.0), 0.04);
+            let wrist = guide.add_child(elbow, Vec3::new(side * 0.29, 0.13, 0.0), 0.03);
+            for x in [0.25, 0.32] {
+                let middle = guide.add_child(wrist, Vec3::new(side * x, 0.065, 0.0), 0.009);
+                guide.add_child(middle, Vec3::new(side * x, 0.0, 0.0), 0.007);
+                let first = positions.len() as u32;
+                positions.extend([
+                    Vec3::new(side * x, 0.015, 0.012),
+                    Vec3::new(side * x, 0.055, 0.012),
+                    Vec3::new(side * (x + 0.006), 0.035, -0.012),
+                ]);
+                triangles.push([first, first + 1, first + 2]);
+            }
+        }
+        let first = positions.len() as u32;
+        positions.extend([Vec3::new(-0.1, -0.06, 0.0), Vec3::new(0.1, -0.06, 0.0), Vec3::ZERO]);
+        triangles.push([first, first + 1, first + 2]);
+        let mesh = Mesh::new(positions, triangles);
+        let rig = Rig::from_armature(&guide, &mesh).unwrap();
+        guide.spheres[0].radius = 0.03;
+        assert_eq!(Rig::from_armature(&guide, &mesh).unwrap().skeleton.weights, rig.skeleton.weights);
+        let mut pose = rig.clone();
+        let mut angles = rig.angles().to_vec();
+        angles[rig.names().position(|name| name == "Joint 1").unwrap()] = Vec3::X * 21.0;
+        assert!(pose.set_angles(angles));
+        let posed = rig.reposed(&pose, &mesh.positions).unwrap();
+        let rotation = Quat::from_rotation_x(21f32.to_radians());
+        for (&before, &after) in mesh.positions.iter().zip(&posed) {
+            let expected =
+                if before.x.abs() > 0.2 { spine_center + rotation * (before - spine_center) } else { before };
+            assert!(after.abs_diff_eq(expected, 1e-6), "{before:?} moved to {after:?}, expected {expected:?}");
+        }
+
+        let mut posed_mesh = mesh.clone();
+        posed_mesh.replace_positions(posed);
+        let rebound = pose.rebind(&posed_mesh, None).unwrap();
+        let mut rest = rebound.clone();
+        assert!(rest.set_angles(vec![Vec3::ZERO; rebound.angles().len()]));
+        let restored = rebound.reposed(&rest, &posed_mesh.positions).unwrap();
+        for (&before, &after) in mesh.positions.iter().zip(&restored) {
+            assert!(after.abs_diff_eq(before, 1e-6), "{before:?} restored to {after:?}");
+        }
+    }
 
     #[test]
     fn transfers_sculpt_detail_through_a_weighted_joint_and_back() {
