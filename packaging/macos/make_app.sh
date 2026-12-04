@@ -15,6 +15,7 @@ NUMERIC="${VERSION%%-*}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/dist"
 WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/OxyBrush.app"
 
 mkdir -p "$OUT" "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -65,7 +66,13 @@ retry() {
   done
   return 1
 }
-retry hdiutil create -volname "OxyBrush $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+# Leave room for filesystem metadata and file allocation inside the image.
+# hdiutil's automatic size can be too small when it copies the universal app.
+STAGE_KIB="$(du -sk "$STAGE" | awk '{print $1}')"
+IMAGE_SIZE="$((STAGE_KIB * 2 + 32768))k"
+echo "Disk image capacity: $IMAGE_SIZE for ${STAGE_KIB} KiB of staged files"
+df -h "$WORK" "$OUT"
+retry hdiutil create -volname "OxyBrush $VERSION" -srcfolder "$STAGE" -size "$IMAGE_SIZE" -ov -format UDZO "$DMG"
 retry hdiutil verify "$DMG"
 
 # Keep the bundle for the smoke test.
