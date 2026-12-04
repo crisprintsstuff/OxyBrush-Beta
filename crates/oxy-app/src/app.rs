@@ -157,6 +157,12 @@ enum DialogReply {
     },
     ExportAlpha(Option<PathBuf>),
     ImportBrush(Option<PathBuf>),
+    SculptPatchSaved(Option<Result<String, String>>),
+    SculptPatchOpened {
+        document: u64,
+        piece: u64,
+        patch: Option<Result<([u8; 32], oxy_doc::sculpt_patch::Patch), String>>,
+    },
     ExportBrush {
         preset: oxy_sculpt::BrushPreset,
         path: Option<PathBuf>,
@@ -1160,6 +1166,7 @@ impl App {
                 glass: mix_glass,
             });
         }
+        let patch_overlap = ed.patch_overlap_map();
         if let Some(preview) = ed.preview_mesh_mut() {
             let preview_id = if single_mix { MIX_ID } else { PREVIEW_ID };
             if Some(preview.topology_version()) == poly_preview_version {
@@ -1177,7 +1184,7 @@ impl App {
                 material,
                 instances: None,
                 wireframe: force_preview_wire,
-                color_map: single_mix && morph_map,
+                color_map: single_mix && morph_map || patch_overlap,
                 fur_colors: None,
                 glass: if single_mix { mix_glass } else { curve_piece.and_then(|id| glass.get(&id).copied()) },
             };
@@ -1687,6 +1694,54 @@ impl App {
                     DialogReply::ExportSplatReference(path.map(|path| scan.save(path)))
                 });
             }
+            UiAction::ExportSculptPatch => {
+                if self.dialog_active {
+                    return;
+                }
+                let (bytes, count, skipped) = match ed.export_sculpt_patch() {
+                    Ok(export) => export,
+                    Err(err) => {
+                        ed.status = err;
+                        return;
+                    }
+                };
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title(format!("Export {count} strokes ({skipped} skipped)"))
+                    .add_filter("Sculpt patch", &["oxypatch"])
+                    .set_file_name("sculpt.oxypatch");
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.save_file(), move |path| {
+                    DialogReply::SculptPatchSaved(path.map(|path| {
+                        let path = match path.extension().and_then(|ext| ext.to_str()) {
+                            None if path.extension().is_none() => path.with_extension("oxypatch"),
+                            Some(ext) if ext.eq_ignore_ascii_case("oxypatch") => path,
+                            _ => return Err("Choose a filename ending in .oxypatch".into()),
+                        };
+                        oxy_io::write_atomic(&path, &bytes).map_err(|err| err.to_string())?;
+                        Ok(format!("Exported {count} strokes to {} ({skipped} skipped)", path.display()))
+                    }))
+                });
+            }
+            UiAction::ReviewSculptPatch => {
+                if self.dialog_active {
+                    return;
+                }
+                let Some(piece) = ed.scene.try_active().map(|piece| piece.id) else { return };
+                let document = ed.id;
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Review sculpt patch")
+                    .add_filter("Sculpt patch", &["oxypatch"]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::SculptPatchOpened {
+                    document,
+                    piece,
+                    patch: path.map(|path| crate::living::patches::read_patch(&path)),
+                });
+            }
             UiAction::LoadReference => {
                 if self.dialog_active {
                     return;
@@ -2060,6 +2115,16 @@ impl App {
                     Ok(imported) => self.editor.finish_alpha_import(doc_id, imported),
                     Err(err) => self.editor.status = err,
                 },
+                DialogReply::SculptPatchSaved(Some(result)) => {
+                    self.editor.status = result.unwrap_or_else(|err| format!("Could not export sculpt patch: {err}"));
+                }
+                DialogReply::SculptPatchOpened { document, piece, patch: Some(result) } => {
+                    if document != self.editor.id || self.editor.scene.try_active().is_none_or(|p| p.id != piece) {
+                        self.editor.status = "Return to the piece you selected to review the patch".into();
+                    } else if let Err(err) = result.and_then(|(id, patch)| self.editor.review_sculpt_patch(id, patch)) {
+                        self.editor.status = format!("Could not review sculpt patch: {err}");
+                    }
+                }
                 DialogReply::ImportBrush(Some(p)) => match crate::presets::read_file(&p) {
                     Ok(preset) => {
                         self.editor.apply_preset(&preset);

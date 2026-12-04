@@ -1,6 +1,6 @@
 # RFC 0070 · Sculpt patches
 
-**Status** · Proposed for OxyBrush 6.0.0-beta.1. The first milestone is offline sharing and review on a common sculpt checkpoint.
+**Status** · Checkpoint-based sharing and review implemented in Beta. The first milestone targets OxyBrush 6.0.0-beta.1.
 
 A sculpt patch is a small file of edits to one piece since a checkpoint. A mentor can send a 3D paintover, an artist can try a variation in a fork, and two artists can review their changes to a shared sculpt without exchanging a complete project each time. OxyBrush imports and exports the file locally. People can share it over Discord, email, a shared folder, or Git.
 
@@ -11,11 +11,13 @@ A sculpt patch is a small file of edits to one piece since a checkpoint. A mento
 3. Open the patch on the matching piece. Show its name, optional author, stroke count, and overlap with local edits. Preview it as a group with a display color. Fade it from 0–150%, or solo it against the checkpoint shape. Cancel leaves the recipient’s sculpt and history intact.
 4. Apply the preview to add a named Living Strokes group in one Undo step. The group stays editable after reopening. The recipient can adjust its strength, hide it, or remove strokes later.
 
+The first build supports visible, editable single-level pieces with up to 500,000 vertices. Enable Living Strokes and saving strokes with projects before creating or opening a shared checkpoint. Review highlights shared vertices in orange. Solo returns to the checkpoint shape for preview, and Apply adds the patch to the current sculpt.
+
 ## Checkpoint and patch data
 
 A checkpoint needs a persistent identifier and a canonical fingerprint of the starting piece, including the active level, ordered topology, and vertex positions. Imported deltas require the shared checkpoint and valid vertex correspondence. The recipient may have added Living Strokes since the checkpoint. For the first milestone, both copies must retain the checkpoint stroke boundary and a reconstructable starting shape. Report untracked edits that prevent recovering that shape before enabling review. A mesh with the same vertex count or a similar silhouette can still have different vertex identities.
 
-The standalone, versioned patch file stores a patch ID, checkpoint reference, group name, optional author, and the ordered eligible strokes. Store sparse per-vertex displacement and any supported paint changes, along with portable recipes where available. Vertex indices are relative to the checkpoint. Export stroke assets that are required to interpret the patch within the format’s size limits. Do not include local paths, account details, or unrelated project content. An optional project section can store checkpoint and import metadata while leaving older readers able to open the mesh.
+The standalone, versioned patch file stores a patch ID, checkpoint reference, group name, optional author, and the ordered eligible strokes. Store sparse per-vertex displacement and any supported paint changes, along with portable recipes where available. Vertex indices are relative to the checkpoint. Export stroke assets that are required to interpret the patch within the format’s size limits. Do not include local paths, account details, or unrelated project content. The optional `SKPT` project section stores the checkpoint positions, vertex correspondence, initial stroke fingerprint, and applied patch receipts. The loader remaps the correspondence when it reorders a saved mesh. The standalone `.oxypatch` file uses the `OXP1` format and is capped at 32 MiB. Older OxyBrush readers can open the mesh and skip the checkpoint section.
 
 Import validates versions, declared sizes, finite values, stroke references, and vertex bounds before creating a preview. Imported data is never executed. Detect a previously applied patch ID and let the user know before it could be applied twice. Apply the group atomically, with no change to the document when an import fails or is canceled.
 

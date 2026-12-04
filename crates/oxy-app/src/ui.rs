@@ -50,6 +50,8 @@ pub enum UiAction {
     ImportBrush,
     /// Export `Editor::request_export_preset` to a file.
     ExportBrush,
+    ExportSculptPatch,
+    ReviewSculptPatch,
     /// Import a keymap file.
     ImportKeymap,
     /// Export the current keymap.
@@ -1079,6 +1081,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::scale_cover_ui::scale_cover_window(ui.ctx(), ed);
     crate::color_filter_ui::color_filter_window(ui.ctx(), ed);
     crate::living_ui::window(ui.ctx(), ed);
+    if let Some(patch) = crate::living::patches::window(ui.ctx(), ed) {
+        action = Some(patch);
+    }
     wireframe_window(ui.ctx(), ed);
     crate::lights_ui::window(ui.ctx(), ed);
     crate::wasm_plugins::panels(ui.ctx(), ed);
@@ -6042,6 +6047,10 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
 /// The Tools menu: the tools that shape a piece, or a part of it, as a
 /// whole (the Mesh menu has resolution, topology and repair).
 fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    if ui.button("Sculpt patches (Beta)…").clicked() {
+        ed.patches.open = true;
+        ui.close();
+    }
     if tips::button(ui, "Pose rig (Beta)…", Cmd::PoseRig).clicked() {
         ed.open_pose_rig();
     }

@@ -230,6 +230,7 @@
 //!   `closed:u8 radius_pt:f32 world_per_pt:f32 strength:f32 falloff:u8
 //!   pressure:f32 vertices:u32 triangles:u32`. Older readers skip it, and
 //!   the open curve is lost, as it always was.
+//! - `SKPT` (optional): the preceding piece’s sculpt checkpoint and imported patch receipts (RFC 0070).
 //! - `STRK` (optional, since 4.0.0-beta.9): editable strokes (Living
 //!   strokes, RFC 0017) of the **preceding** `PIEC`, each stored as what it
 //!   changed, so it can still be faded or removed after reopening. See
@@ -267,6 +268,9 @@
 //! layout of every existing section is unchanged, so a project that has
 //! pieces still opens in older versions. Files are written to a temporary
 //! file and renamed into place, so a crash never leaves a half-written project.
+
+mod sculpt_patch;
+pub use sculpt_patch::{decode_patch, encode_patch};
 
 use crate::{PieceData, SceneData};
 use glam::Vec3;
@@ -518,6 +522,12 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
                 b.extend(x.to_le_bytes());
             }
             sections.push((*b"LINK", b));
+        }
+        if let Some(checkpoint) = &p.sculpt_checkpoint
+            && checkpoint.order.len() == p.mesh.positions.len()
+            && checkpoint.valid()
+        {
+            sections.push((*b"SKPT", sculpt_patch::encode_checkpoint(checkpoint)));
         }
         if let Some(st) = p.strokes.as_ref().filter(|st| !st.strokes.is_empty() || !st.parts.is_empty()) {
             if !st.strokes.is_empty() {
@@ -1446,7 +1456,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let rig_follower = &tag == b"RIGF";
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
-        let optional = morph
+        let checkpoint = &tag == b"SKPT";
+        let optional = checkpoint
+            || morph
             || cameras
             || splats
             || splat_binding
@@ -1462,6 +1474,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             return Err(Error::Corrupt("section too large".into()));
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
+        if checkpoint && (raw_len > sculpt_patch::MAX_CHECKPOINT as u64 || scene.pieces.is_empty()) {
+            continue;
+        }
         if splats && (raw_len > MAX_SPLAT_BYTES as u64 || scene.splat_reference.is_some()) {
             log::warn!("ignoring oversized or repeated splat reference");
             continue;
@@ -1984,6 +1999,14 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     piece.link = Some((source, transform));
                 } else {
                     log::warn!("ignoring a damaged link on piece {:?}", piece.name);
+                }
+            }
+            b"SKPT" => {
+                if let Some(piece) = scene.pieces.last_mut() {
+                    match sculpt_patch::decode_checkpoint(&raw, piece.mesh.positions.len()) {
+                        Ok(checkpoint) => piece.sculpt_checkpoint = Some(checkpoint.into()),
+                        Err(e) => log::warn!("ignoring damaged sculpt checkpoint: {e}"),
+                    }
                 }
             }
             b"STRK" => {
@@ -3300,6 +3323,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         tubes: Vec::new(),
         curve: None,
         strokes: None,
+        sculpt_checkpoint: None,
         material: None,
         render_material: Default::default(),
         render_textures: Default::default(),
@@ -4003,6 +4027,7 @@ mod tests {
                     tubes: Vec::new(),
                     curve: None,
                     strokes: None,
+                    sculpt_checkpoint: None,
                     material: None,
                     render_material: Default::default(),
                     render_textures: Default::default(),
@@ -4029,6 +4054,7 @@ mod tests {
                     tubes: Vec::new(),
                     curve: None,
                     strokes: None,
+                    sculpt_checkpoint: None,
                     material: None,
                     render_material: Default::default(),
                     render_textures: Default::default(),
@@ -4238,6 +4264,7 @@ mod tests {
             cage: None,
             tubes: Vec::new(),
             curve: None,
+            sculpt_checkpoint: None,
             strokes: Some(SavedStrokes {
                 vertices: n as u32,
                 groups: vec![group.clone()],
@@ -5080,6 +5107,7 @@ mod tests {
                 tubes: Vec::new(),
                 curve: None,
                 strokes: None,
+                sculpt_checkpoint: None,
                 material: None,
                 render_material: Default::default(),
                 render_textures: Default::default(),

@@ -133,6 +133,13 @@ unparent the shirt, then pose again.
 3. On a textured UV mesh, assign a base color map and a metallic-roughness map. Save, reopen, and render. For glass, choose Clear Glass or Frosted Glass, enable **Use viewport glass**, and compare thin and thick parts with Absorption and Exit refraction enabled.
 4. Render and save both PNG and HDR. Change exposure or switch projects mid-render and confirm the completed image uses the shot captured at launch. Cancel a render and check that it produces no saveable image.
 
+## Sculpt Patches smoke test
+
+1. Enable Living Strokes and saving strokes with projects. Open **Tools > Sculpt patches…**, create a checkpoint on a sphere, and save a copy.
+2. Sculpt two strokes in your copy and export a patch. Open the checkpoint copy, sculpt another stroke, then **Review patch…**. Change strength, solo the patch, and turn on overlap if the two edits touched the same place.
+3. Cancel and verify your local stroke is unchanged. Review again, apply, and check Undo, Redo, and reopening. The patch should appear as a named Living Strokes group. Opening the same patch again should report it is already applied.
+4. Try the patch on a different project or after remeshing the copy. Verify the import is rejected and the sculpt stays intact.
+
 ## Line Split smoke test
 
 On a low-poly piece, use the Selection tile to pick Rectangle, Lasso, Circle, Ellipse, or Curve with Line Split active. Draw across a few faces. Turn on Wireframe and turn off face group colors with **G** to check that new edges follow the drawn outline. Try a small closed outline inside one large face, then Undo to restore the original edges.

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Sculpt patches (Beta).** Create a checkpoint on one sculpt piece and export later Living Strokes as an offline patch. Review the patch on the matching project copy with strength, solo, and an overlap display, then apply as an undoable group. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
+
 - **Pose rigs (Beta).** Bind an editable mesh to an OxySpheres joint layout in **Tools > Pose rig (Beta)…**. Show the skeleton, pose joints, and save the rig with the project. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
 
 ### Fixed
