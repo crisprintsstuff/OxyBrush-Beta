@@ -873,6 +873,7 @@ impl App {
         // piece under a reserved id.
         const PREVIEW_ID: u64 = u64::MAX;
         const MIX_ID: u64 = u64::MAX - 1;
+        const PATCH_SIDES: [u64; 2] = [u64::MAX - 2, u64::MAX - 3];
         // The additive plugin draft has its own draw IDs, outside scene piece IDs.
         const DRAFT_ID: u64 = 1 << 60;
         // Lowest-level copies of pieces (Lighter inactive pieces) are drawn
@@ -888,10 +889,12 @@ impl App {
         ed.check_link_topology();
         ed.oxymorph_refresh_comparison();
         let compare = ed.oxymorph_comparison().map(|(_, pair)| pair);
-        let shown = |p: &oxy_doc::Piece| compare.map_or(p.visible, |pair| pair.contains(&p.id));
+        let patch_compare = ed.patch_comparing();
+        let comparing = compare.is_some() || patch_compare;
+        let shown = |p: &oxy_doc::Piece| !patch_compare && compare.map_or(p.visible, |pair| pair.contains(&p.id));
         let ids: Vec<u64> = ed.scene.pieces.iter().filter(|p| shown(p)).map(|p| p.id).collect();
         // A hidden source still supplies the geometry of copies on a shown host.
-        let sources: Vec<u64> = if compare.is_some() {
+        let sources: Vec<u64> = if comparing {
             Vec::new()
         } else {
             ed.scene.pieces.iter().filter(|p| p.visible).flat_map(|p| p.instancers.iter().map(|i| i.source)).collect()
@@ -914,13 +917,13 @@ impl App {
         // their lowest level (Lighter inactive pieces), from a copy kept on
         // the GPU under its own id next to the full mesh, so switching back
         // at the end of a stroke costs nothing.
-        let proxied: Vec<u64> = if compare.is_some() {
+        let proxied: Vec<u64> = if comparing {
             Vec::new()
         } else {
             ids.iter().copied().filter(|&id| ed.lighter_proxy_mut(id).is_some()).collect()
         };
         let proxy_id = |id: u64| id | PROXY_FLAG;
-        let draft_count = if compare.is_none() { ed.plugin_draft().len() } else { 0 };
+        let draft_count = if !comparing { ed.plugin_draft().len() } else { 0 };
         let draft_ids = DRAFT_ID..DRAFT_ID + draft_count as u64;
         let kept_proxies: Vec<u64> = ed.documents[ed.active_document].proxies.keys().map(|&id| proxy_id(id)).collect();
         g.viewport.retain(|id| {
@@ -929,7 +932,8 @@ impl App {
                 || sources.contains(&id)
                 || (previewing && !single_mix && id == PREVIEW_ID)
                 || (morph_pair.is_some() && id == MIX_ID)
-                || (compare.is_some() && ed.scene.get(id).is_some())
+                || (comparing && ed.scene.get(id).is_some())
+                || (patch_compare && PATCH_SIDES.contains(&id))
                 || kept_proxies.contains(&id)
                 || crate::fur::strand_host(id).is_some_and(|host| ed.scene.get(host).is_some_and(|p| p.fur.is_some()))
         });
@@ -1097,13 +1101,13 @@ impl App {
         }
         // Surface instances: the source's mesh, drawn once per copy. The
         // transforms are uploaded only when they change.
-        let mut draws = if compare.is_some() { Vec::new() } else { ed.instance_draws() };
+        let mut draws = if comparing { Vec::new() } else { ed.instance_draws() };
         let hosts: Vec<_> = ed
             .scene
             .pieces
             .iter()
             .filter(|p| {
-                compare.is_none()
+                !comparing
                     && p.fur.is_some()
                     && p.visible
                     && p.multires.is_none()
@@ -1139,7 +1143,7 @@ impl App {
                 glass: glass.get(&d.source).copied(),
             });
         }
-        if compare.is_none() {
+        if !comparing {
             self.instance_uploaded.retain(|k, _| draws.iter().any(|d| d.key == *k));
             g.viewport.retain_instances(|k| draws.iter().any(|d| d.key == k));
         }
@@ -1166,6 +1170,25 @@ impl App {
                 glass: mix_glass,
             });
         }
+        if patch_compare
+            && let Some(review) = &mut ed.patches.review
+            && let Some(sides) = &mut review.comparison
+        {
+            for ((pane, id), mesh) in [0, 2].into_iter().zip(PATCH_SIDES).zip(sides) {
+                g.viewport.sync(&g.device, &g.queue, id, mesh, hard_edge_angle, false);
+                compare_items[pane] = Some(oxy_render::DrawItem {
+                    id,
+                    active: true,
+                    preview: false,
+                    material: slot_of(active),
+                    instances: None,
+                    wireframe: false,
+                    color_map: false,
+                    fur_colors: None,
+                    glass: None,
+                });
+            }
+        }
         let patch_overlap = ed.patch_overlap_map();
         if let Some(preview) = ed.preview_mesh_mut() {
             let preview_id = if single_mix { MIX_ID } else { PREVIEW_ID };
@@ -1188,7 +1211,9 @@ impl App {
                 fur_colors: None,
                 glass: if single_mix { mix_glass } else { curve_piece.and_then(|id| glass.get(&id).copied()) },
             };
-            if let Some([a, b]) = compare {
+            if patch_compare {
+                compare_items[1] = Some(item);
+            } else if let Some([a, b]) = compare {
                 if curve_piece == Some(a) {
                     compare_items[0] = Some(item);
                 } else if curve_piece == Some(b) {
@@ -1262,10 +1287,10 @@ impl App {
         if shot.is_some() {
             view_settings = crate::shot_camera::raster_settings(view_settings);
         }
-        let compare_floor = (ed.floor_grid && compare.is_some()).then(|| ed.floor(&ed.camera));
+        let compare_floor = (ed.floor_grid && comparing).then(|| ed.floor(&ed.camera));
         let pane_rects = if let Some((_, gate)) = shot {
             vec![gate]
-        } else if compare.is_some() {
+        } else if comparing {
             crate::oxymorph::ComparePane::ALL.map(|pane| pane.rect(ed.canvas_full)).to_vec()
         } else if ed.split.is_split() {
             crate::split_view::pane_rects(ed.split, ed.canvas_full, ed.split_ratio).to_vec()
@@ -1290,12 +1315,12 @@ impl App {
             }
             let (camera, draw_items) = if let Some((camera, _)) = &shot {
                 (camera, items.as_slice())
-            } else if compare.is_some() {
+            } else if comparing {
                 (&ed.camera, compare_items[i].as_slice())
             } else {
                 (pane_cams[i], items.as_slice())
             };
-            if compare.is_none() {
+            if !comparing {
                 for (key, limit) in self.fur_preview.draw_limits(Some(i), camera, rect[3]) {
                     g.viewport.set_instance_draw_limit(key, limit);
                 }
@@ -2228,6 +2253,17 @@ impl App {
 
     fn handle_key(&mut self, event: &KeyEvent) -> Option<UiAction> {
         let key = key_id(event);
+        if self.editor.current_patch_preview().is_some() {
+            if event.state == ElementState::Pressed && key == Some(KeyId::Escape) {
+                if matches!(self.editor.drag, crate::editor::Drag::PatchPaint) {
+                    self.editor.patch_paint_end(true);
+                    self.editor.drag = crate::editor::Drag::None;
+                } else {
+                    self.editor.close_patch_review();
+                }
+            }
+            return None;
+        }
         if self.editor.keymap_capture.is_some() {
             if event.state == ElementState::Pressed && !event.repeat {
                 self.capture_key(key);

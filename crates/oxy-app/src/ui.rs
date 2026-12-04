@@ -1114,8 +1114,16 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
 
     let canvas = ed.uv_view_canvas(ui, ui.available_rect_before_wrap());
     crate::viewport_image::paint(ui, ed, canvas);
-    if let Some((pane, _)) = ed.oxymorph_comparison() {
-        oxymorph_panes(ui, canvas, pane, ed.pixels_per_point);
+    if ed.patch_comparing() {
+        oxymorph_panes(
+            ui,
+            canvas,
+            crate::oxymorph::ComparePane::Mix,
+            ed.pixels_per_point,
+            ["Mine", "Merged", "Theirs"],
+        );
+    } else if let Some((pane, _)) = ed.oxymorph_comparison() {
+        oxymorph_panes(ui, canvas, pane, ed.pixels_per_point, ["A", "Mix", "B"]);
     } else {
         split_view_overlay(ui, ed, canvas);
     }
@@ -1137,7 +1145,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     quick_menu(ui.ctx(), ed);
     brush_key_prompt(ui.ctx(), ed, canvas);
     pointer_slider(ui.ctx(), ed);
-    if !ed.show_welcome && !viewing_shot {
+    if !ed.show_welcome && !viewing_shot && ed.current_patch_preview().is_none() {
         transform_gizmo(ui.ctx(), ed, canvas);
     }
     crate::references::alignment_overlay(ui, ed, canvas);
@@ -1233,11 +1241,11 @@ fn screenshot_dialog(ctx: &egui::Context, ed: &mut Editor) -> Option<crate::snap
 }
 
 /// Accent rim on the active pane and a drag strip on the divider.
-fn oxymorph_panes(ui: &Ui, canvas: egui::Rect, active: crate::oxymorph::ComparePane, ppp: f32) {
+fn oxymorph_panes(ui: &Ui, canvas: egui::Rect, active: crate::oxymorph::ComparePane, ppp: f32, labels: [&str; 3]) {
     use crate::oxymorph::ComparePane;
 
     let full = [canvas.min.x * ppp, canvas.min.y * ppp, canvas.width() * ppp, canvas.height() * ppp];
-    for pane in ComparePane::ALL {
+    for (pane, name) in ComparePane::ALL.into_iter().zip(labels) {
         let [x, y, w, h] = pane.rect(full);
         let rect = egui::Rect::from_min_size(egui::pos2(x, y) / ppp, egui::vec2(w, h) / ppp);
         let painter = ui.painter_at(rect);
@@ -1249,7 +1257,7 @@ fn oxymorph_panes(ui: &Ui, canvas: egui::Rect, active: crate::oxymorph::CompareP
                 egui::StrokeKind::Inside,
             );
         }
-        let label = painter.layout_no_wrap(pane.label().into(), egui::FontId::proportional(14.0), Color32::WHITE);
+        let label = painter.layout_no_wrap(name.into(), egui::FontId::proportional(14.0), Color32::WHITE);
         let pos = rect.left_bottom() + egui::vec2(12.0, -12.0 - label.size().y);
         painter.rect_filled(
             egui::Rect::from_min_size(pos, label.size()).expand2(egui::vec2(6.0, 3.0)),
@@ -5571,6 +5579,12 @@ fn orientation_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
 
 /// What the modifier keys currently do, shown at the right of the status bar.
 pub fn context_hint(ed: &Editor) -> String {
+    if ed.patch_comparing() {
+        return "Brush overlap in Merged · drag the side panes to orbit".into();
+    }
+    if ed.current_patch_preview().is_some() {
+        return "Review sculpt patch · drag to orbit".into();
+    }
     if ed.oxymorph_mix_focused() {
         if let Some((brush, _, _)) = ed.oxymorph_brush() {
             return match brush {
@@ -9828,6 +9842,19 @@ fn draw_poly_area_outline(ui: &Ui, ed: &Editor, canvas: egui::Rect) {
 }
 
 fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
+    if let Some(review) = ed.current_patch_preview() {
+        if let Some(radius) = review.brush_radius()
+            && let Some(p) = ed.pointer
+            && crate::oxymorph::ComparePane::at(ed.canvas_full, p) == Some(crate::oxymorph::ComparePane::Mix)
+        {
+            ui.painter_at(canvas).circle_stroke(
+                egui::pos2(p.x / ed.pixels_per_point, p.y / ed.pixels_per_point),
+                radius,
+                EStroke::new(1.5, ed.accent_color()),
+            );
+        }
+        return;
+    }
     if ed.retopo.is_some()
         || ed.poly_edit.is_some()
         || ed.select_curve.is_some()

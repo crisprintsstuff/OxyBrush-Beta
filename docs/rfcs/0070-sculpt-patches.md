@@ -1,6 +1,6 @@
 # RFC 0070 · Sculpt patches
 
-**Status** · Checkpoint-based sharing and review implemented in Beta. The first milestone targets OxyBrush 6.0.0-beta.1.
+**Status** · Checkpoint review and conflict painting implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
 
 A sculpt patch is a small file of edits to one piece since a checkpoint. A mentor can send a 3D paintover, an artist can try a variation in a fork, and two artists can review their changes to a shared sculpt without exchanging a complete project each time. OxyBrush imports and exports the file locally. People can share it over Discord, email, a shared folder, or Git.
 
@@ -25,7 +25,9 @@ Import validates versions, declared sizes, finite values, stroke references, and
 
 The exact-match preview can highlight vertices changed by both sides since the same checkpoint. Treat that overlap as information. Local and imported deltas compose like layers, so overlapping strokes can add together and are not re-evaluated in the order that either artist originally sculpted them.
 
-A later phase can compare mine, theirs, and the merged preview, using OxyMorph’s brush interaction for **Keep mine**, **Keep theirs**, and a blend. Reuse its painter and split-view interaction where possible. Store the resolution with the patch group so an artist can revisit it. A paint stroke should change the contribution from the patch while preserving unrelated local edits.
+Enable **Compare and paint** to see Mine, Merged, and Theirs with a shared camera. Brush the positional overlap in Merged. **Keep mine** fades the incoming displacement, **Keep theirs** fades the local displacement, and **Blend** shares the two contributions by the selected ratio. **Erase** restores the additive merge in the brushed area. The orange overlap map colors painted decisions as they change. Vertex color deltas retain their existing layer behavior.
+
+Apply records the incoming strokes and their resolution as one Living Strokes group and one Undo step. Group visibility and strength affect both together. The optional `SRES` project section stores the painted decisions and the locally recorded contribution in checkpoint order. Use **Edit patch resolution** in Sculpt Patches after reopening to revise an applied resolution. The brush changes only vertices with positional edits on both sides. The comparison and all draft brush strokes leave the document untouched until Apply.
 
 ## Replay on rebuilt surfaces
 

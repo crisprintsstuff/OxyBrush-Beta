@@ -837,6 +837,7 @@ pub enum SelectAction {
 pub enum Drag {
     None,
     RigJoint(Box<crate::rig_pose::RigJointDrag>),
+    PatchPaint,
     OxyMorphPaint,
     TexturePaint(Box<crate::texture_paint::Stroke>),
     ClothPull,
@@ -2240,6 +2241,10 @@ impl Editor {
 
     /// Keep [`Self::canvas`] equal to the active pane inside [`Self::canvas_full`].
     pub fn apply_pane_canvas(&mut self) {
+        if self.patch_comparing() {
+            self.canvas = crate::oxymorph::ComparePane::Mix.rect(self.canvas_full);
+            return;
+        }
         if let Some((pane, _)) = self.oxymorph_comparison() {
             self.canvas = pane.rect(self.canvas_full);
             return;
@@ -3071,6 +3076,20 @@ impl Editor {
                     .or_else(|| (button == PointerButton::Primary).then_some(NavAction::Orbit));
                 self.drag = self.drag_for_nav(action, button);
             }
+            return;
+        }
+        if self.current_patch_preview().is_some() {
+            let nav_button = match button {
+                PointerButton::Primary => NavButton::Left,
+                PointerButton::Secondary => NavButton::Right,
+                PointerButton::Middle => NavButton::Middle,
+            };
+            let nav = self.keymap.nav_action(nav_button, self.active_modifiers());
+            self.drag = if button == PointerButton::Primary && nav.is_none() && self.patch_paint_start(p) {
+                Drag::PatchPaint
+            } else {
+                self.drag_for_nav(nav.or((button == PointerButton::Primary).then_some(NavAction::Orbit)), button)
+            };
             return;
         }
         if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_)) {
@@ -4573,6 +4592,10 @@ impl Editor {
             }
             Drag::Gizmo(_) => self.gizmo_to(pos),
             Drag::RigJoint(_) => self.rig_pointer_moved(pos),
+            Drag::PatchPaint => {
+                self.patch_paint_move(pos);
+                true
+            }
             Drag::MultiGizmo(_) => {
                 self.multi_gizmo_moved(pos);
                 true
@@ -4872,6 +4895,11 @@ impl Editor {
     fn finish_pointer_gesture(&mut self, background: bool) {
         if matches!(self.drag, Drag::RigJoint(_)) {
             self.rig_pointer_up();
+            return;
+        }
+        if matches!(self.drag, Drag::PatchPaint) {
+            self.patch_paint_end(false);
+            self.drag = Drag::None;
             return;
         }
         if self.shot_navigation_active() {
@@ -12067,6 +12095,99 @@ mod tests {
         reopened.living_adopt_loaded();
         assert!(matches(&for_checkpoint(&reopened), &for_checkpoint(&recipient)));
         assert!(reopened.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
+    fn sculpt_patch_resolution_paints_only_the_overlap_and_reopens_for_editing() {
+        let draw = |ed: &mut Editor, y| {
+            ed.pointer = Some(Vec2::new(330.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            for x in 1..=30 {
+                ed.pointer_moved(Vec2::new(330.0 + x as f32 * 4.0, y));
+            }
+            ed.pointer_up();
+        };
+        let enable = |ed: &mut Editor| {
+            ed.living.enabled = true;
+            ed.living.save = true;
+            ed.symmetry.x = false;
+            ed.canvas_full = ed.canvas;
+        };
+        let mut sender = editor();
+        enable(&mut sender);
+        sender.create_sculpt_checkpoint().unwrap();
+        let shared = format::encode(&sender.scene_data());
+        draw(&mut sender, 299.0);
+        let patch = format::decode_patch(&sender.export_sculpt_patch().unwrap().0).unwrap();
+        let mut recipient = editor();
+        enable(&mut recipient);
+        recipient.scene = Scene::from_data(format::decode(&shared).unwrap()).unwrap();
+        recipient.living_adopt_loaded();
+        draw(&mut recipient, 299.0);
+        draw(&mut recipient, 380.0);
+        let local = recipient.scene.active().mesh.positions.clone();
+        recipient.review_sculpt_patch([3; 32], patch).unwrap();
+        recipient.set_patch_comparison(true).unwrap();
+        let additive = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        let compare = recipient.current_patch_preview().unwrap().comparison.as_ref().unwrap();
+        assert_ne!(compare[0].positions, compare[1].positions, "the side panes show different sculpts");
+        let [x, y, width, height] = crate::oxymorph::ComparePane::Mix.rect(recipient.canvas_full);
+        let center = Vec2::new(x + width / 2.0, y + height / 2.0);
+        recipient.pointer = Some(center);
+        recipient.pointer_down(PointerButton::Primary);
+        assert!(matches!(recipient.drag, Drag::PatchPaint));
+        recipient.pointer_released();
+        let resolved = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        let changed: Vec<_> = resolved
+            .iter()
+            .zip(&additive)
+            .zip(&local)
+            .filter(|((resolved, additive), _)| resolved.distance(**additive) > 1e-6)
+            .collect();
+        assert!(!changed.is_empty(), "the brush must change the merged preview");
+        assert!(
+            changed
+                .iter()
+                .all(|((resolved, additive), mine)| { resolved.distance(**mine) <= additive.distance(**mine) + 1e-6 })
+        );
+        assert!(recipient.scene.active().mesh.positions == local);
+        recipient.apply_sculpt_patch().unwrap();
+        assert!(recipient.scene.active().mesh.positions.iter().zip(&resolved).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
+        recipient.undo_scene();
+        assert!(recipient.scene.active().mesh.positions == local);
+        recipient.redo_scene();
+
+        let mut reopened = editor();
+        enable(&mut reopened);
+        reopened.scene = Scene::from_data(format::decode(&format::encode(&recipient.scene_data())).unwrap()).unwrap();
+        reopened.living_adopt_loaded();
+        let group = reopened.living.groups[0].id;
+        let positions = reopened.scene.active().mesh.positions.clone();
+        reopened.reopen_patch_resolution(group).unwrap();
+        let preview = &reopened.current_patch_preview().unwrap().mesh.positions;
+        assert!(preview.iter().zip(&positions).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
+
+        let next = center + Vec2::X * 14.0;
+        reopened.pointer = Some(next);
+        reopened.pointer_down(PointerButton::Primary);
+        assert!(matches!(reopened.drag, Drag::PatchPaint));
+        reopened.pointer_up();
+        reopened.apply_sculpt_patch().unwrap();
+        assert_eq!(reopened.living.groups.len(), 1, "editing must keep the original patch group");
+        assert!(reopened.scene.active().mesh.positions != positions);
+        reopened.undo_scene();
+        assert!(reopened.scene.active().mesh.positions == positions);
+        reopened.reopen_patch_resolution(group).unwrap();
+        assert!(
+            reopened
+                .current_patch_preview()
+                .unwrap()
+                .mesh
+                .positions
+                .iter()
+                .zip(&positions)
+                .all(|(a, b)| a.abs_diff_eq(*b, 1e-5))
+        );
     }
 
     #[test]

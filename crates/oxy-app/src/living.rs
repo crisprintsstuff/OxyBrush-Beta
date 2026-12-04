@@ -78,6 +78,8 @@ pub enum NoRecipe {
     WholePiece,
     /// A gizmo transform recorded as vertex displacements.
     Transform,
+    /// The additive correction made by a sculpt patch conflict painter.
+    PatchResolution,
     /// A mirror copy, or one side of a stroke that was split.
     Copy,
 }
@@ -99,6 +101,9 @@ impl NoRecipe {
                 "Curve Move, Deform and gizmo operations that replace topology have no brush settings to edit here."
             }
             NoRecipe::Transform => "Use the stroke or layer strength to fade this transform.",
+            NoRecipe::PatchResolution => {
+                "This stroke stores painted patch choices. Use the layer strength to fade the patch."
+            }
             NoRecipe::Copy => {
                 "This is a mirrored copy, or one side of a stroke that was split, not the stroke that was drawn, so its settings can't be edited. Edit the original, or fade this one."
             }
@@ -113,6 +118,7 @@ impl NoRecipe {
             NoRecipe::Copy => 2,
             NoRecipe::WholePiece => 3,
             NoRecipe::Transform => 4,
+            NoRecipe::PatchResolution => 5,
             NoRecipe::BeforeThisVersion | NoRecipe::LivingOff => return None,
         };
         Some(vec![b'O', b'X', b'N', b'R', tag])
@@ -125,6 +131,7 @@ impl NoRecipe {
                 2 => Some(Self::Copy),
                 3 => Some(Self::WholePiece),
                 4 => Some(Self::Transform),
+                5 => Some(Self::PatchResolution),
                 _ => None,
             }
         } else {
@@ -208,7 +215,11 @@ pub struct LivingStroke {
 
 impl LivingStroke {
     pub(crate) fn label(&self) -> &'static str {
-        if self.no_recipe == Some(NoRecipe::Transform) { "Transform" } else { self.brush.label() }
+        match self.no_recipe {
+            Some(NoRecipe::Transform) => "Transform",
+            Some(NoRecipe::PatchResolution) => "Patch resolution",
+            _ => self.brush.label(),
+        }
     }
 
     pub(crate) fn has_native_level(&self) -> bool {
@@ -239,6 +250,7 @@ pub struct StrokeGroup {
     pub name: String,
     pub strength: f32,
     pub visible: bool,
+    resolution: Option<oxy_doc::sculpt_patch::Resolution>,
 }
 
 impl StrokeGroup {
@@ -705,7 +717,20 @@ impl Living {
             .groups
             .iter()
             .filter(|g| used.contains(&g.id))
-            .map(|g| SavedStrokeGroup { id: g.id, name: g.name.clone(), strength: g.strength, visible: g.visible })
+            .map(|g| SavedStrokeGroup {
+                id: g.id,
+                name: g.name.clone(),
+                strength: g.strength,
+                visible: g.visible,
+                resolution: g.resolution.as_ref().and_then(|data| {
+                    if piece.sculpt_checkpoint.as_ref()?.id != data.checkpoint {
+                        return None;
+                    }
+                    let stroke = *index_of.get(&data.stroke)?;
+                    (strokes[stroke as usize].group == Some(g.id))
+                        .then(|| oxy_doc::sculpt_patch::Resolution { stroke, ..data.clone() })
+                }),
+            })
             .collect();
         let parts = self
             .parts_of(piece.id)
@@ -786,6 +811,7 @@ impl Living {
                     name: g.name.clone(),
                     strength: g.strength,
                     visible: g.visible,
+                    resolution: None,
                 });
             }
             for s in strokes {
@@ -942,7 +968,14 @@ impl Editor {
             Some(Target::New { piece, name }) if piece == piece_id => {
                 let g = self.living.next_group;
                 self.living.next_group += 1;
-                self.living.groups.push(StrokeGroup { id: g, piece, name, strength: 1.0, visible: true });
+                self.living.groups.push(StrokeGroup {
+                    id: g,
+                    piece,
+                    name,
+                    strength: 1.0,
+                    visible: true,
+                    resolution: None,
+                });
                 self.living.target = Some(Target::Group(g));
                 g
             }
@@ -1432,7 +1465,14 @@ impl Editor {
         let name = self.living.new_group_name(pid);
         let n = ids.len();
         self.living_commit("Group strokes", pid, Vec::new(), |l| {
-            l.groups.push(StrokeGroup { id: gid, piece: pid, name: name.clone(), strength: 1.0, visible: true });
+            l.groups.push(StrokeGroup {
+                id: gid,
+                piece: pid,
+                name: name.clone(),
+                strength: 1.0,
+                visible: true,
+                resolution: None,
+            });
             fold_and_move(l, &ids, Some(gid));
         });
         self.status = format!("{n} stroke(s) in {name}");
@@ -1797,17 +1837,22 @@ impl Editor {
             if !doc.living.enabled || saved.vertices as usize != p.mesh.vertex_count() {
                 continue;
             }
+            let mut resolutions = Vec::new();
             let mut group_ids: HashMap<u32, u32> = HashMap::new();
             for g in saved.groups {
                 let id = doc.living.next_group;
                 doc.living.next_group += 1;
                 group_ids.insert(g.id, id);
+                if let Some(resolution) = g.resolution {
+                    resolutions.push((id, resolution));
+                }
                 doc.living.groups.push(StrokeGroup {
                     id,
                     piece: p.id,
                     name: g.name,
                     strength: g.strength,
                     visible: g.visible,
+                    resolution: None,
                 });
             }
             // The new id of each saved stroke, by its place in the list.
@@ -1879,6 +1924,12 @@ impl Editor {
                     no_recipe,
                 });
                 taken += 1;
+            }
+            for (group, mut resolution) in resolutions {
+                if let Some(Some(stroke)) = new_ids.get(resolution.stroke as usize) {
+                    resolution.stroke = *stroke;
+                    doc.living.group_mut(group).unwrap().resolution = Some(resolution);
+                }
             }
             if let Some(checkpoint) = &mut p.sculpt_checkpoint {
                 Arc::make_mut(checkpoint).receipts.retain_mut(|(_, group)| {

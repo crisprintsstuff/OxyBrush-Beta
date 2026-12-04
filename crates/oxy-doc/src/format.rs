@@ -231,6 +231,7 @@
 //!   `closed:u8 radius_pt:f32 world_per_pt:f32 strength:f32 falloff:u8
 //!   pressure:f32 vertices:u32 triangles:u32`. Older readers skip it, and
 //!   the open curve is lost, as it always was.
+//! - `SRES` (optional): the conflict paint for a preceding STRK group.
 //! - `SKPT` (optional): the preceding piece’s sculpt checkpoint and imported patch receipts (RFC 0070).
 //! - `STRK` (optional, since 4.0.0-beta.9): editable strokes (Living
 //!   strokes, RFC 0017) of the **preceding** `PIEC`, each stored as what it
@@ -255,7 +256,7 @@
 //!   values `ALPH` stores, and the name is not an identity). A blob that
 //!   starts with `OXNR` and one tag byte is not a recipe: it says why the
 //!   stroke can't be edited (1 dynamic detail, 2 a mirrored copy or a split
-//!   side, 3 a whole-piece tool, 4 a recorded gizmo transform). Older readers
+//!   side, 3 a whole-piece tool, 4 a recorded gizmo transform, 5 a patch resolution). Older readers
 //!   of `STRI` treat that blob
 //!   as a recipe they can't read and keep the stroke without one. The
 //!   section layout is unchanged, so a reader that skips unknown sections
@@ -537,6 +538,11 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         if let Some(st) = p.strokes.as_ref().filter(|st| !st.strokes.is_empty() || !st.parts.is_empty()) {
             if !st.strokes.is_empty() {
                 sections.push((*b"STRK", encode_strokes(st)));
+                for group in &st.groups {
+                    if let Some(resolution) = &group.resolution {
+                        sections.push((*b"SRES", sculpt_patch::encode_resolution(group.id, resolution)));
+                    }
+                }
                 if st.strokes.iter().any(|s| s.native.is_some()) {
                     sections.push((*b"STLV", encode_native_strokes(st.strokes.iter().map(|s| s.native.as_ref()))));
                 }
@@ -1462,7 +1468,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
         let checkpoint = &tag == b"SKPT";
-        let optional = checkpoint
+        let resolution = &tag == b"SRES";
+        let optional = resolution
+            || checkpoint
             || morph
             || cameras
             || splats
@@ -1480,6 +1488,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
         if checkpoint && (raw_len > sculpt_patch::MAX_CHECKPOINT as u64 || scene.pieces.is_empty()) {
+            continue;
+        }
+        if resolution && (raw_len > sculpt_patch::MAX_RESOLUTION as u64 || scene.pieces.is_empty()) {
             continue;
         }
         if splats && (raw_len > MAX_SPLAT_BYTES as u64 || scene.splat_reference.is_some()) {
@@ -2023,6 +2034,17 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     }
                 }
             }
+            b"SRES" => {
+                if let Some(piece) = scene.pieces.last_mut()
+                    && let (Some(strokes), Some(checkpoint)) = (&mut piece.strokes, &piece.sculpt_checkpoint)
+                    && let Ok((group_id, resolution)) = sculpt_patch::decode_resolution(&raw, checkpoint)
+                    && strokes.strokes.get(resolution.stroke as usize).is_some_and(|s| s.group == Some(group_id))
+                    && let Some(group) = strokes.groups.iter_mut().find(|group| group.id == group_id)
+                    && group.resolution.is_none()
+                {
+                    group.resolution = Some(resolution);
+                }
+            }
             b"STRK" => {
                 let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("STRK before any piece".into()))?;
                 match decode_strokes(&raw, piece.mesh.positions.len()) {
@@ -2359,7 +2381,7 @@ fn decode_strokes(raw: &[u8], vertex_count: usize) -> Result<crate::SavedStrokes
         if !strength.is_finite() {
             return Err(Error::Corrupt("stroke group strength is not a number".into()));
         }
-        groups.push(crate::SavedStrokeGroup { id, name, strength, visible });
+        groups.push(crate::SavedStrokeGroup { id, name, strength, visible, resolution: None });
     }
     let ns = r.u32()? as usize;
     r.check(ns, 25)?;
@@ -4267,7 +4289,8 @@ mod tests {
             recipe: Vec::new(),
             ..stroke.clone()
         };
-        let group = SavedStrokeGroup { id: 7, name: "Wrinkles".into(), strength: 1.25, visible: false };
+        let group =
+            SavedStrokeGroup { id: 7, name: "Wrinkles".into(), strength: 1.25, visible: false, resolution: None };
         let piece = PieceData {
             name: "S".into(),
             visible: true,
