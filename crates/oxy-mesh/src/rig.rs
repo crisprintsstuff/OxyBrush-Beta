@@ -7,11 +7,12 @@ use std::sync::Arc;
 pub const MAX_BYTES: usize = 8 << 20;
 pub const MAX_VERTICES: usize = 100_000;
 pub const MAX_BONES: usize = 256;
+/// The rig payload stores the UTF-8 name length in one byte.
+pub const MAX_JOINT_NAME_BYTES: usize = u8::MAX as usize;
 pub const MAX_ANGLE: f32 = 120.0;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Bone {
-    name: String,
     parent: Option<usize>,
     bind: Mat4,
     base: Quat,
@@ -59,6 +60,8 @@ struct Skeleton {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rig {
     skeleton: Arc<Skeleton>,
+    // Keep labels independent of bind frames and shared vertex weights.
+    names: Arc<[String]>,
     angles: Vec<Vec3>,
     world_from_bind: Mat4,
     topology: u64,
@@ -100,17 +103,19 @@ impl Rig {
             .map(|&index| {
                 let sphere = armature.spheres[index];
                 Bone {
-                    name: if index == 0 { "Root".into() } else { format!("Joint {index}") },
                     parent: sphere.parent.map(|parent| indices[parent as usize]),
                     bind: Mat4::from_translation(sphere.center),
                     base: Quat::IDENTITY,
                 }
             })
             .collect();
+        let names =
+            order.iter().map(|&index| if index == 0 { "Root".into() } else { format!("Joint {index}") }).collect();
         let joints: Vec<_> = order.iter().map(|&index| armature.spheres[index].center).collect();
         let weights = Self::weights_near_links(&bones, &joints, positions)?;
         Some(Self {
             skeleton: Arc::new(Skeleton { bones, weights }),
+            names,
             angles: vec![Vec3::ZERO; count],
             world_from_bind: Mat4::IDENTITY,
             topology: 0,
@@ -191,6 +196,7 @@ impl Rig {
     pub fn unweighted(&self) -> Self {
         Self {
             skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights: Vec::new() }),
+            names: Arc::clone(&self.names),
             angles: self.angles.clone(),
             world_from_bind: self.world_from_bind,
             topology: 0,
@@ -241,6 +247,7 @@ impl Rig {
             return None;
         }
         let mut bones = Vec::with_capacity(count);
+        let mut names = Vec::with_capacity(count);
         let mut angles = Vec::with_capacity(count);
         for i in 0..count {
             let [len] = take::<1>(&mut data)?;
@@ -260,13 +267,15 @@ impl Rig {
             {
                 return None;
             }
-            bones.push(Bone { name: name.to_owned(), parent, bind, base });
+            bones.push(Bone { parent, bind, base });
+            names.push(name.to_owned());
             angles.push(offset);
         }
         let weights =
             if vertices == 0 && data.is_empty() { Vec::new() } else { read_weights(data, vertices, bones.len())? };
         Some(Self {
             skeleton: Arc::new(Skeleton { bones: bones.into(), weights }),
+            names: names.into(),
             angles,
             world_from_bind,
             topology: 0,
@@ -276,13 +285,14 @@ impl Rig {
 
     /// Bind another mesh to the same bones and starting pose.
     pub fn follower(&self, weights: &[u8], vertices: usize) -> Option<Self> {
-        let bone_bytes: usize = self.skeleton.bones.iter().map(|bone| 95 + bone.name.len()).sum();
+        let bone_bytes: usize = self.names.iter().map(|name| 95 + name.len()).sum();
         if 67 + bone_bytes + weights.len() > MAX_BYTES {
             return None;
         }
         let weights = read_weights(weights, vertices, self.skeleton.bones.len())?;
         Some(Self {
             skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights }),
+            names: Arc::clone(&self.names),
             angles: self.angles.clone(),
             world_from_bind: self.world_from_bind,
             topology: 0,
@@ -298,9 +308,9 @@ impl Rig {
         let mut out = vec![1];
         extend_floats(&mut out, self.world_from_bind.to_cols_array());
         out.extend((self.skeleton.bones.len() as u16).to_le_bytes());
-        for (bone, angles) in self.skeleton.bones.iter().zip(&self.angles) {
-            out.push(bone.name.len() as u8);
-            out.extend(bone.name.as_bytes());
+        for ((bone, name), angles) in self.skeleton.bones.iter().zip(self.names.iter()).zip(&self.angles) {
+            out.push(name.len() as u8);
+            out.extend(name.as_bytes());
             out.extend(bone.parent.map_or(u16::MAX, |p| p as u16).to_le_bytes());
             extend_floats(&mut out, bone.bind.to_cols_array());
             extend_floats(&mut out, bone.base.to_array());
@@ -346,7 +356,24 @@ impl Rig {
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.skeleton.bones.iter().map(|bone| bone.name.as_str())
+        self.names.iter().map(String::as_str)
+    }
+
+    /// Edit the display label for a stable joint index.
+    pub fn rename_joint(&mut self, index: usize, name: &str) -> Result<bool, &'static str> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a joint name");
+        }
+        if name.len() > MAX_JOINT_NAME_BYTES {
+            return Err("This joint name is too long");
+        }
+        let current = self.names.get(index).ok_or("Select a joint to rename")?;
+        if current == name {
+            return Ok(false);
+        }
+        Arc::make_mut(&mut self.names)[index] = name.to_owned();
+        Ok(true)
     }
 
     pub fn angles(&self) -> &[Vec3] {
@@ -596,12 +623,37 @@ mod tests {
     }
 
     #[test]
+    fn joint_names_round_trip_without_changing_the_bind() {
+        let mesh = crate::primitives::icosphere(1, 1.0);
+        let mut guide = Armature::new(Vec3::NEG_Y, 0.4, None);
+        guide.add_child(0, Vec3::Y, 0.3);
+        let rig = Rig::from_armature(&guide, &mesh).unwrap();
+        let mut renamed = rig.clone();
+
+        assert!(renamed.rename_joint(1, "   ").is_err());
+        assert!(renamed.rename_joint(2, "Wrist").is_err());
+        assert!(renamed.rename_joint(1, &"é".repeat(128)).is_err());
+        assert_eq!(renamed.rename_joint(1, "  左手首  "), Ok(true));
+        assert_eq!(renamed.rename_joint(1, "左手首"), Ok(false));
+        assert!(Arc::ptr_eq(&rig.skeleton, &renamed.skeleton));
+        assert!(rig.shares_skeleton(&renamed));
+        assert_eq!(rig.joint_frame(1), renamed.joint_frame(1));
+        assert_eq!(rig.names().nth(1), Some("Joint 1"));
+
+        let encoded = renamed.encode();
+        let loaded = Rig::decode(&encoded, mesh.vertex_count()).unwrap();
+        assert_eq!(loaded.names().nth(1), Some("左手首"));
+        assert_eq!(loaded.encode(), encoded);
+        assert_eq!(renamed.unweighted().names().nth(1), Some("左手首"));
+    }
+
+    #[test]
     fn transfers_sculpt_detail_through_a_weighted_joint_and_back() {
-        let root = Bone { name: "Root".into(), parent: None, bind: Mat4::IDENTITY, base: Quat::IDENTITY };
-        let joint =
-            Bone { name: "Arm".into(), parent: Some(0), bind: Mat4::from_translation(Vec3::X), base: Quat::IDENTITY };
+        let root = Bone { parent: None, bind: Mat4::IDENTITY, base: Quat::IDENTITY };
+        let joint = Bone { parent: Some(0), bind: Mat4::from_translation(Vec3::X), base: Quat::IDENTITY };
         let bind = Rig {
             skeleton: Arc::new(Skeleton { bones: vec![root, joint].into(), weights: vec![vec![(0, 0.25), (1, 0.75)]] }),
+            names: vec!["Root".into(), "Arm".into()].into(),
             angles: vec![Vec3::ZERO; 2],
             world_from_bind: Mat4::IDENTITY,
             topology: 0,

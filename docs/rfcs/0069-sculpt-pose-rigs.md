@@ -5,8 +5,8 @@ OxyBrush already saves [character rigs](0063-addon-workspaces.md#persistent-body
 ## Bind and pose
 
 1. Place OxySpheres inside the mesh at the root and the joints you want to turn. Build the parent and child links in OxySpheres, then choose **Keep spheres**.
-2. Select the mesh and open **Tools > Pose rig (Beta)…**. Choose the OxySpheres guide and click **Bind mesh**. This creates a separate **Armature** in Pieces and parents the mesh to it. The guide remains available for editing and can be hidden.
-3. Select the armature in Pieces and click a joint in the viewport. Drag a rotation ring to preview the skeleton and release to apply the pose to the skin. Each drag is one Undo step. **Tools > Pose rig (Beta)…** also has numeric local rotations, reset, and joint visibility.
+2. Select the mesh and open **Tools > OxyPose (Beta)…**. Choose the OxySpheres guide and click **Bind mesh**. This creates a separate **Armature** in Pieces and parents the mesh to it. The guide remains available for editing and can be hidden.
+3. Select the armature in Pieces and click a joint in the viewport. Drag a rotation ring to preview the skeleton and release to apply the pose to the skin. Each drag is one Undo step. **Tools > OxyPose (Beta)…** also has numeric local rotations, reset, and joint visibility. Select a joint and choose **Rename…** to edit its label on the armature and bound skins in one Undo step.
 
 Binding runs in a worker and snapshots the chosen layout. The mesh remains in place and receives automatic skin weights from the nearest joint links. The armature stores its rest skeleton and pose in an optional `RIGA` section. Single-level skins use the existing `RIGG` section. The mesh uses the normal scene parent link. Older files with a rig on the mesh can still be posed. The armature and mesh can be selected separately, and dragging a joint rotates it about its pivot. Edit joint positions and links in the OxySpheres guide before binding. Sphere radii still set the guide's volume when generating a mesh. Moving the armature as a piece moves its visible descendants with it.
 

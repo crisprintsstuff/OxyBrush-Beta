@@ -12720,6 +12720,73 @@ mod tests {
     }
 
     #[test]
+    fn rig_joint_rename_updates_the_armature_and_skin_through_undo_and_reload() {
+        let mut ed = editor();
+        ed.add_level();
+        wait_job(&mut ed);
+
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        guide.add_child(0, Vec3::Y * 0.6, 0.45);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let body = ed.scene.active().id;
+        let owner = ed.scene.active().parent.unwrap();
+        let mut other = Piece::new("Other armature", Mesh::from_data(MeshData::default()));
+        let same_skeleton = ed.scene.get(owner).unwrap().rig.as_ref().unwrap().clone();
+        other.rig = Some(same_skeleton.bind(&other.mesh).unwrap());
+        let other_id = other.id;
+        ed.scene.pieces.push(other);
+        let angles = vec![Vec3::ZERO, Vec3::Z * 40.0];
+        ed.pose_rig(angles.clone());
+        wait_job(&mut ed);
+        let positions = ed.scene.active().mesh.positions.clone();
+        ed.open_pose_rig();
+        ed.show_rig_joints = true;
+        ed.pose_joint = Some((owner, 1));
+
+        let named = |piece: &Piece| {
+            let rig = piece.rig.as_ref().unwrap_or_else(|| panic!("{} has no rig", piece.name));
+            rig.names().nth(1).unwrap().to_owned()
+        };
+        let check = |ed: &Editor, expected: &str| {
+            assert_eq!(named(ed.scene.get(body).unwrap()), expected);
+            assert_eq!(named(ed.scene.get(owner).unwrap()), expected);
+            assert_eq!(named(ed.scene.get(other_id).unwrap()), "Joint 1");
+            assert_eq!(ed.pose_joint, Some((owner, 1)));
+            assert_eq!(ed.rig_joint_name(), Some(expected));
+            assert_eq!(ed.scene.active().mesh.positions, positions);
+            assert_eq!(ed.scene.active().rig.as_ref().unwrap().angles(), &angles);
+        };
+
+        ed.rename_pose_joint(1, "Upper arm");
+        check(&ed, "Upper arm");
+        ed.undo_scene();
+        check(&ed, "Joint 1");
+        ed.redo_scene();
+        check(&ed, "Upper arm");
+        let revision = ed.history.revision();
+        ed.rename_pose_joint(1, " Upper arm ");
+        assert_eq!(ed.history.revision(), revision);
+
+        let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.scene = Scene::from_data(data).unwrap();
+        let skin = reopened.scene.active();
+        assert_eq!(named(reopened.scene.get(skin.parent.unwrap()).unwrap()), "Upper arm");
+        assert_eq!(named(skin), "Upper arm");
+        let other = reopened.scene.pieces.iter().find(|p| p.name == "Other armature").unwrap();
+        assert_eq!(named(other), "Joint 1");
+        let before = reopened.scene.active().mesh.positions.clone();
+        reopened.pose_rig(vec![Vec3::ZERO; 2]);
+        wait_job(&mut reopened);
+        assert_ne!(reopened.scene.active().mesh.positions, before);
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), &[Vec3::ZERO; 2]);
+    }
+
+    #[test]
     fn rig_rebinds_rebuilt_skin_and_previews_joint_weights_without_editing_it() {
         let mut ed = editor();
         let mut layout = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);

@@ -14,7 +14,7 @@ use oxy_mesh::{
     Mesh, MeshData,
     armature::Armature,
     multires::Multires,
-    rig::{MAX_ANGLE, MAX_BONES, MAX_VERTICES, Rig},
+    rig::{MAX_ANGLE, MAX_BONES, MAX_JOINT_NAME_BYTES, MAX_VERTICES, Rig},
 };
 
 fn source(mesh: &Mesh) -> [u64; 3] {
@@ -183,6 +183,39 @@ impl Editor {
     fn pose_owner(&self) -> Option<&Piece> {
         let piece = self.scene.try_active().filter(|piece| !piece.follows_parent_pose)?;
         Some(armature_parent(&self.scene, piece).unwrap_or(piece))
+    }
+
+    /// Rename the joint on the armature and every bound skin in one history edit.
+    pub(crate) fn rename_pose_joint(&mut self, joint: usize, name: &str) {
+        let Some(owner) = self.pose_owner() else { return };
+        let Some(rig) = &owner.rig else { return };
+        let mut renamed = rig.clone();
+        match renamed.rename_joint(joint, name) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(reason) => {
+                self.status = reason.into();
+                return;
+            }
+        }
+        let mut updated = vec![(owner.id, renamed)];
+        updated.extend(followers(&self.scene, owner.id).filter_map(|piece| {
+            let mut skin = piece.rig.as_ref()?.clone();
+            if !skin.shares_skeleton(rig) || !skin.rename_joint(joint, name).ok()? {
+                return None;
+            }
+            Some((piece.id, skin))
+        }));
+
+        let steps = updated
+            .into_iter()
+            .map(|(id, rig)| {
+                let piece = self.scene.get_mut(id).expect("attached rig still present");
+                Step::Rig { piece: id, previous: piece.rig.replace(rig) }
+            })
+            .collect();
+        self.history.record_compound("Rename joint", steps);
+        self.status = format!("Renamed joint to {}", name.trim());
     }
 
     pub(crate) fn rebind_pose_rig(&mut self) {
@@ -431,6 +464,14 @@ struct PoseDraft {
     applied: Vec<Vec3>,
     angles: Vec<Vec3>,
     bone: usize,
+    rename: Option<JointNameDraft>,
+}
+
+#[derive(Clone)]
+struct JointNameDraft {
+    joint: usize,
+    text: String,
+    focus: bool,
 }
 
 pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
@@ -448,26 +489,29 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let Some(piece) = ed.pose_owner() else { return };
     let Some(rig) = &piece.rig else { return };
     let mut apply = None;
+    let mut rename = None;
     let mut selected = ed.pose_joint.filter(|&(id, _)| id == piece.id).map(|(_, index)| index);
     egui::CollapsingHeader::new("Applied rig").default_open(ed.show_rig_tools).show(ui, |ui| {
         ui.strong(&piece.name);
-        if let Some(reason) = ed.pose_unavailable(piece, rig) {
-            ui.label(reason);
-            return;
-        }
+        let unavailable = ed.pose_unavailable(piece, rig);
         let attached = followers(&ed.scene, piece.id).count();
         if attached > 0 {
             let noun = if attached == 1 { "mesh" } else { "meshes" };
             ui.small(format!("{attached} bound {noun}"));
         }
-        let key = ui.make_persistent_id(("applied_body_angles", piece.id));
+        let key = ui.make_persistent_id(("applied_body_angles", ed.id, piece.id));
         let mut draft: PoseDraft = ui.data(|data| data.get_temp(key)).unwrap_or_else(|| PoseDraft {
             rig: rig.clone(),
             applied: rig.angles().to_vec(),
             angles: rig.angles().to_vec(),
             bone: 0,
+            rename: None,
         });
-        if draft.applied != rig.angles() || !draft.rig.shares_skeleton(rig) {
+        let same_skeleton = draft.rig.shares_skeleton(rig);
+        if !same_skeleton {
+            draft.rename = None;
+        }
+        if draft.applied != rig.angles() || !same_skeleton {
             draft.rig = rig.clone();
             draft.applied = rig.angles().to_vec();
             draft.angles.clone_from(&draft.applied);
@@ -477,10 +521,11 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             draft.bone = index;
         }
         ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Joint");
                 ComboBox::from_id_salt("rig_bone")
                     .selected_text(rig.names().nth(draft.bone).unwrap_or_default())
+                    .truncate()
                     .show_ui(ui, |ui| {
                         for (index, name) in rig.names().enumerate() {
                             if ui.selectable_value(&mut draft.bone, index, name).clicked() {
@@ -488,7 +533,51 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                             }
                         }
                     });
+                if ui.button("Rename…").on_hover_text("Rename the selected joint").clicked() {
+                    draft.rename = Some(JointNameDraft {
+                        joint: draft.bone,
+                        text: rig.names().nth(draft.bone).unwrap_or_default().to_owned(),
+                        focus: true,
+                    });
+                }
             });
+            if draft.rename.as_ref().is_some_and(|edit| edit.joint != draft.bone) {
+                draft.rename = None;
+            }
+            if let Some(edit) = &mut draft.rename {
+                let mut close = false;
+                ui.horizontal_wrapped(|ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut edit.text)
+                            .id_salt((ed.id, piece.id, edit.joint))
+                            .hint_text("Joint name")
+                            .desired_width(150.0),
+                    );
+                    if edit.focus {
+                        response.request_focus();
+                        edit.focus = false;
+                    }
+                    let name = edit.text.trim();
+                    let valid = !name.is_empty() && name.len() <= MAX_JOINT_NAME_BYTES;
+                    let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui.add_enabled(valid, egui::Button::new("Rename")).clicked() || (valid && enter) {
+                        rename = Some((edit.joint, name.to_owned()));
+                        close = true;
+                    }
+                    close |= ui.button("Cancel").clicked()
+                        || (response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)));
+                    if name.len() > MAX_JOINT_NAME_BYTES {
+                        ui.label("This joint name is too long");
+                    }
+                });
+                if close {
+                    draft.rename = None;
+                }
+            }
+            if let Some(reason) = unavailable {
+                ui.label(reason);
+                return;
+            }
             let offset = &mut draft.angles[draft.bone];
             for (name, value) in [("Local X", &mut offset.x), ("Local Y", &mut offset.y), ("Local Z", &mut offset.z)] {
                 ui.add(egui::Slider::new(value, -MAX_ANGLE..=MAX_ANGLE).text(name).suffix("°"));
@@ -506,6 +595,9 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     });
     ed.pose_joint = selected.map(|index| (piece.id, index));
     ui.separator();
+    if let Some((joint, name)) = rename {
+        ed.rename_pose_joint(joint, &name);
+    }
     if let Some(angles) = apply {
         ed.pose_rig(angles);
     }
@@ -516,7 +608,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Pose rig (Beta)")
+    egui::Window::new("OxyPose (Beta)")
+        .id(egui::Id::unique(Some("Pose rig (Beta)")))
         .open(&mut open)
         .default_pos(ctx.content_rect().min + egui::vec2(16.0, 116.0))
         .default_width(280.0)

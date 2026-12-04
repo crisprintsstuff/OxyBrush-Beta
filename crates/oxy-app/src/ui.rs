@@ -6079,7 +6079,7 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         ed.patches.open = true;
         ui.close();
     }
-    if tips::button(ui, "Pose rig (Beta)…", Cmd::PoseRig).clicked() {
+    if tips::button(ui, "OxyPose (Beta)…", Cmd::PoseRig).clicked() {
         ed.open_pose_rig();
     }
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {

@@ -6,11 +6,11 @@
 
 ## 1. Concept
 
-[Pose rigs](0069-sculpt-pose-rigs.md) let artists bind an OxySpheres layout to a sculpt and rotate its joints. Artists want to identify the joints, revisit poses, attach solid props, and correct how the skin moves. Keep those actions in **Pose rig (Beta)** and the existing Pieces and viewport workflows.
+[Pose rigs](0069-sculpt-pose-rigs.md) let artists bind an OxySpheres layout to a sculpt and rotate its joints. Artists want to identify the joints, revisit poses, attach solid props, and correct how the skin moves. Keep those actions in **OxyPose (Beta)** and the existing Pieces and viewport workflows.
 
 ## 2. First milestone · Name joints
 
-Select a joint in the viewport or the Pose rig list and edit its name. Display the name in both places and use it in the weight and attachment pickers. Existing projects can start with their saved names or the generated **Root** and **Joint 1** labels. Saving and reopening retains edits. Rename is one Undo step.
+Select a joint in the viewport or the OxyPose joint picker and edit its name. Display the name in both places and use it in the weight and attachment pickers. Existing projects can start with their saved names or the generated **Root** and **Joint 1** labels. Saving and reopening retains edits. Rename is one Undo step.
 
 The armature is the source of joint labels for its attached skins. A reference to a joint uses its armature and a stable joint identifier. Joint order can serve as the identifier while a bound skeleton keeps the same layout. Renaming keeps the identity, current pose, and skin weights. Rebind recalculates weights and keeps the joint identity and current pose. If the artist replaces the skeleton, stored references report an unresolved joint and allow selecting a new one.
 
@@ -34,7 +34,7 @@ For a subdivision rig, preview weights on the displayed level and store the edit
 
 ## 6. Acceptance
 
-- Name the shoulder, wrist, and fingers. Check that the names appear in the viewport and Pose rig and survive Undo, Redo, save, and reopen.
+- Name the shoulder, wrist, and fingers. Check that the names appear in the viewport and OxyPose and survive Undo, Redo, save, and reopen.
 - Save two poses with the same rig, rename a joint, and apply each pose. Check the fine sculpt detail and the attached props in both.
 - Attach a gauntlet to a wrist. Rotate the spine and wrist, then reopen and test detach and Undo. The gauntlet should keep its shape and local offset.
 - Paint down stray pelvis influence on the hand of a posed sculpt. Check the overlay, a spine bend, normalized weights, both subdivision levels, and a project round trip.
