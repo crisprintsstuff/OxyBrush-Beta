@@ -5023,7 +5023,8 @@ fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
     if ed.scene.pieces.is_empty() {
         return;
     }
-    let Some(mode) = ed.gizmo else { return };
+    let joint = ed.rig_joint_name().map(str::to_owned);
+    let Some(mode) = joint.as_ref().map(|_| GizmoMode::Rotate).or(ed.gizmo) else { return };
     egui::Area::new(egui::Id::unique("gizmo_bar"))
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(
@@ -5035,6 +5036,16 @@ fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
                 .corner_radius(widgets::rounding(10.0))
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
+                    if let Some(name) = &joint {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("Rotate {name}")).strong());
+                            tips::hover(ui.toggle_value(&mut ed.gizmo_snap, "Snap"), plain::GIZMO_SNAP);
+                            if ui.button("Done").clicked() {
+                                ed.pose_joint = None;
+                            }
+                        });
+                        return;
+                    }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Transform").strong());
                         for m in GizmoMode::ALL {
@@ -5600,6 +5611,9 @@ pub fn context_hint(ed: &Editor) -> String {
     }
     if ed.uv_draft_active() {
         return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
+    }
+    if ed.scene.try_active().is_some_and(oxy_doc::Piece::is_armature) {
+        return "Pick a joint · drag a rotation ring · drag empty space to orbit".into();
     }
     if let Some(hint) = crate::texture_bake::hint(ed)
         .or_else(|| ed.uv_seam_hint())
@@ -7010,7 +7024,9 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                                     }
 
                                     // Piece type icon
-                                    let (piece_icon, icon_tip) = if p.is_spheres() {
+                                    let (piece_icon, icon_tip) = if p.is_armature() {
+                                        (Icon::Transform, "Armature: select it, then pick joints in the viewport")
+                                    } else if p.is_spheres() {
                                         (Icon::Sphere, "OxySpheres: click it, or Edit OxySpheres, to change the spheres or make a mesh")
                                     } else if !p.tubes.is_empty() {
                                         (Icon::Wireframe, "Tube piece")
@@ -9812,7 +9828,11 @@ fn draw_poly_area_outline(ui: &Ui, ed: &Editor, canvas: egui::Rect) {
 }
 
 fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
-    if ed.retopo.is_some() || ed.poly_edit.is_some() || ed.select_curve.is_some() {
+    if ed.retopo.is_some()
+        || ed.poly_edit.is_some()
+        || ed.select_curve.is_some()
+        || ed.scene.try_active().is_some_and(oxy_doc::Piece::is_armature)
+    {
         return;
     }
     if size_slider_ring(ui, ed, canvas) {

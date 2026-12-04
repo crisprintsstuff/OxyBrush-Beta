@@ -836,6 +836,7 @@ pub enum SelectAction {
 
 pub enum Drag {
     None,
+    RigJoint(Box<crate::rig_pose::RigJointDrag>),
     OxyMorphPaint,
     TexturePaint(Box<crate::texture_paint::Stroke>),
     ClothPull,
@@ -1679,6 +1680,7 @@ pub struct Editor {
     pub show_focal_length: bool,
     pub show_rig_tools: bool,
     pub show_rig_joints: bool,
+    pub(crate) pose_joint: Option<(u64, usize)>,
     /// Opt-in local agent (MCP). Off unless the user turns them on.
     pub agent_enabled: bool,
     /// `http://127.0.0.1:<port>/mcp` while the listener is up.
@@ -2022,6 +2024,7 @@ impl Default for Editor {
             show_focal_length: false,
             show_rig_tools: false,
             show_rig_joints: true,
+            pose_joint: None,
             agent_enabled: false,
             agent_endpoint: String::new(),
             agent_token: String::new(),
@@ -3149,8 +3152,8 @@ impl Editor {
         if self.select_curve_click(p) {
             return;
         }
-        // An open armature takes every click in the viewport.
-        if self.spheres_pointer_down(p) {
+        // Give sphere editing and pose joints their viewport clicks before sculpt tools.
+        if self.spheres_pointer_down(p) || self.rig_pointer_down(p) {
             return;
         }
         // In Poly Edit the gizmo works on the picked elements, and comes
@@ -3161,12 +3164,13 @@ impl Editor {
         if self.retopo_pointer_down(p) || self.poly_pointer_down(p) {
             return;
         }
-        if self.gizmo.is_some() && self.poly_edit.is_none() && self.gizmo_pieces().len() > 1 && self.multi_gizmo_down(p)
-        {
-            return;
-        }
-        if self.gizmo.is_some() && self.start_gizmo_drag(p) {
-            return;
+        if self.gizmo.is_some() && self.rig_joint_name().is_none() {
+            if self.poly_edit.is_none() && self.gizmo_pieces().len() > 1 && self.multi_gizmo_down(p) {
+                return;
+            }
+            if self.start_gizmo_drag(p) {
+                return;
+            }
         }
         // A new press means "no" to an unanswered curve question.
         self.answer_hold_offer(false);
@@ -4568,6 +4572,7 @@ impl Editor {
                 true
             }
             Drag::Gizmo(_) => self.gizmo_to(pos),
+            Drag::RigJoint(_) => self.rig_pointer_moved(pos),
             Drag::MultiGizmo(_) => {
                 self.multi_gizmo_moved(pos);
                 true
@@ -4865,6 +4870,10 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if matches!(self.drag, Drag::RigJoint(_)) {
+            self.rig_pointer_up();
+            return;
+        }
         if self.shot_navigation_active() {
             self.drag = Drag::None;
             self.finish_shot_edit();
@@ -5843,7 +5852,7 @@ impl Editor {
     /// Undo the last change to the active piece only, skipping changes to
     /// other pieces (see `History::undo_piece`).
     pub fn undo_piece(&mut self) {
-        if !self.need_piece() {
+        if !self.need_scene_piece() {
             return;
         }
         if !self.prepare_undo(true) {
@@ -5874,7 +5883,7 @@ impl Editor {
 
     /// Redo the last undone change to the active piece only.
     pub fn redo_piece(&mut self) {
-        if !self.need_piece() {
+        if !self.need_scene_piece() {
             return;
         }
         if !self.prepare_undo(false) {
@@ -5971,14 +5980,22 @@ impl Editor {
     pub(crate) const NEED_PIECE: &'static str =
         "No piece yet. Add one with Pieces > + Add, Insert Primitive or Import.";
 
-    /// False, with [`Self::NEED_PIECE`] as the status, when the scene is empty.
-    pub(crate) fn need_piece(&mut self) -> bool {
+    /// Require a scene object for commands that also work on armatures.
+    fn need_scene_piece(&mut self) -> bool {
         if self.scene.pieces.is_empty() {
             self.status = Self::NEED_PIECE.into();
-            false
-        } else {
-            true
+            return false;
         }
+        true
+    }
+
+    /// Mesh commands need a surface to edit.
+    pub(crate) fn need_piece(&mut self) -> bool {
+        if self.scene.try_active().is_some_and(Piece::is_armature) {
+            self.status = "Select a mesh in Pieces to use this tool.".into();
+            return false;
+        }
+        self.need_scene_piece()
     }
 
     fn primitive(which: &str) -> (String, Mesh) {
@@ -7286,8 +7303,8 @@ impl Editor {
     /// engine; the file shows the surface as it is now.
     pub fn export(&mut self, path: &Path) {
         self.restore_light_pieces(None);
-        if !self.scene.pieces.iter().any(|p| p.visible) {
-            self.status = "Nothing to export: the scene has no visible pieces.".into();
+        if !self.scene.pieces.iter().any(|p| p.visible && !p.is_armature()) {
+            self.status = "Nothing to export: the scene has no visible mesh pieces.".into();
             return;
         }
         self.living_sync();
@@ -7295,7 +7312,7 @@ impl Editor {
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"));
-        let visible: Vec<&Piece> = self.scene.pieces.iter().filter(|p| p.visible).collect();
+        let visible: Vec<&Piece> = self.scene.pieces.iter().filter(|p| p.visible && !p.is_armature()).collect();
         let shaped: Vec<Option<(oxy_mesh::Mesh, Vec<oxy_io::ExportShape>)>> =
             visible.iter().map(|p| if gltf { self.living_export_shapes(p) } else { None }).collect();
         let mut keys = 0;
@@ -7507,7 +7524,7 @@ impl Editor {
     }
 
     pub fn duplicate_active(&mut self, mirror_axis: Option<Axis>) {
-        if !self.need_piece() {
+        if !self.need_scene_piece() {
             return;
         }
         let src = self.scene.active();
@@ -9464,8 +9481,9 @@ impl Editor {
     pub fn merge_pieces(&mut self, ids: &[u64]) {
         self.restore_light_pieces(None);
         let active = self.scene.active().id;
-        let pieces: Vec<&Piece> = self.scene.pieces.iter().filter(|p| ids.contains(&p.id)).collect();
-        if pieces.len() < 2 || !ids.contains(&active) {
+        let pieces: Vec<&Piece> =
+            self.scene.pieces.iter().filter(|p| ids.contains(&p.id) && !p.is_armature()).collect();
+        if pieces.len() < 2 || !pieces.iter().any(|piece| piece.id == active) {
             self.status = "Merge needs the active piece plus at least one more piece".into();
             return;
         }
@@ -9493,6 +9511,10 @@ impl Editor {
             self.status = "Tool piece not found".into();
             return;
         };
+        if tool_piece.is_armature() {
+            self.status = "Choose a mesh piece as the boolean tool.".into();
+            return;
+        }
         let target_mesh = self.scene.active().mesh.clone();
         let tool_mesh = tool_piece.mesh.clone();
         let tool_name = tool_piece.name.clone();
@@ -9885,6 +9907,7 @@ impl Editor {
     pub(crate) fn join_pieces(&mut self, mut joined: Vec<usize>, label: &str) {
         self.restore_light_pieces(None);
         let active = self.scene.active_index();
+        joined.retain(|&i| self.scene.pieces.get(i).is_some_and(|piece| !piece.is_armature()));
         joined.sort_unstable();
         joined.dedup();
         if joined.len() < 2 || !joined.contains(&active) {
@@ -10632,6 +10655,9 @@ impl Editor {
     /// Where the transform gizmo is drawn (canvas-local physical px), or
     /// None when it is off or there is nothing to move.
     pub fn gizmo_layout(&mut self) -> Option<pose::Layout> {
+        if self.rig_joint_name().is_some() {
+            return self.rig_gizmo_layout();
+        }
         let mode = self.gizmo?;
         let base_pivot = self.gizmo_base_pivot()?;
         // While dragging, the gizmo follows the transformed pivot.
@@ -10650,6 +10676,10 @@ impl Editor {
             _ if self.poly_edit.is_some() => (base_pivot, self.poly_gizmo_rotation()),
             _ => (base_pivot, self.custom_gizmo_rotation.unwrap_or(Mat3::IDENTITY)),
         };
+        self.gizmo_layout_at(mode, pivot, rot)
+    }
+
+    pub(crate) fn gizmo_layout_at(&self, mode: GizmoMode, pivot: Vec3, rot: Mat3) -> Option<pose::Layout> {
         let size = self.canvas_size();
         let center = self.camera.project(pivot, size)?;
         let length = pose::HANDLE_PT * self.pixels_per_point * self.camera.world_per_pixel(pivot, size.y);
@@ -10733,7 +10763,14 @@ impl Editor {
         if !self.piece_pick.is_empty() && self.gizmo_pieces().len() > 1 {
             return self.multi_gizmo_pivot();
         }
-        let id = self.scene.try_active()?.id;
+        let piece = self.scene.try_active()?;
+        if piece.is_armature() {
+            return self
+                .multi_gizmo_pivot()
+                .filter(|pivot| pivot.is_finite())
+                .or_else(|| Some(piece.rig.as_ref()?.joint_frame(0)?.w_axis.truncate()));
+        }
+        let id = piece.id;
         // A pivot kept for another piece doesn't apply to this one.
         if self.kept_pivot_of.is_some_and(|k| k != id) {
             self.custom_gizmo_pivot = None;
@@ -10875,7 +10912,7 @@ impl Editor {
 
     /// Turn the gizmo on in `mode`, or off if it is already in that mode.
     pub fn toggle_gizmo(&mut self, mode: GizmoMode) {
-        if self.gizmo != Some(mode) && !self.need_piece() {
+        if self.gizmo != Some(mode) && !self.need_scene_piece() {
             return;
         }
         self.gizmo = if self.gizmo == Some(mode) { None } else { Some(mode) };
@@ -12342,6 +12379,9 @@ mod tests {
         ed.bind_pose_rig(guide_id);
         assert!(ed.scene.active().rig.is_none());
         wait_job(&mut ed);
+        let body = ed.scene.active().id;
+        let armature = ed.scene.parent_of(body).expect("binding parents the skin");
+        assert!(ed.scene.get(armature).unwrap().is_armature());
         let rig = ed.scene.active().rig.as_ref().expect("binding attaches a rig");
         assert!(rig.fits(&ed.scene.active().mesh));
         let names: Vec<_> = rig.names().collect();
@@ -12349,22 +12389,27 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.positions, original);
         ed.undo_scene();
         assert!(ed.scene.active().rig.is_none());
+        assert!(ed.scene.parent_of(body).is_none() && ed.scene.get(armature).is_none());
         ed.redo_scene();
-        assert!(ed.scene.active().rig.is_some());
+        assert!(ed.scene.get(body).unwrap().rig.is_some());
+        assert_eq!(ed.scene.parent_of(body), Some(armature));
 
         let angles = vec![Vec3::ZERO, Vec3::Z * 35.0, Vec3::ZERO];
         ed.pose_rig(angles.clone());
         wait_job(&mut ed);
-        let posed = ed.scene.active().mesh.positions.clone();
-        assert_ne!(posed, original);
+        let posed = ed.scene.get(body).unwrap().mesh.positions.clone();
+        assert!(posed != original, "pose must deform the skin");
         ed.undo_scene();
-        assert_eq!(ed.scene.active().mesh.positions, original);
+        assert!(ed.scene.get(body).unwrap().mesh.positions == original, "Undo must restore the skin");
         ed.redo_scene();
-        assert_eq!(ed.scene.active().mesh.positions, posed);
+        assert!(ed.scene.get(body).unwrap().mesh.positions == posed, "Redo must restore the pose");
 
         let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
         let reopened = Scene::from_data(saved).unwrap();
-        let body = reopened.active();
+        let body = reopened.pieces.iter().find(|piece| piece.name == "Sphere").unwrap();
+        let parent = reopened.get(body.parent.unwrap()).unwrap();
+        assert!(parent.is_armature());
+        assert_eq!(parent.rig.as_ref().unwrap().angles(), angles);
         let rig = body.rig.as_ref().unwrap();
         assert!(rig.fits(&body.mesh));
         assert_eq!(rig.angles(), angles);
@@ -12377,6 +12422,62 @@ mod tests {
                 .zip(body.mesh.source_vertices())
                 .all(|(point, &source)| { point.abs_diff_eq(original[source as usize], 1e-4) })
         );
+    }
+
+    #[test]
+    fn armature_viewport_joint_gizmo_poses_the_skin_as_one_edit() {
+        let mut ed = editor();
+        let body = ed.scene.active().id;
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        let joint = guide.add_child(0, Vec3::ZERO, 0.45);
+        guide.add_child(joint, Vec3::Y * 0.6, 0.45);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+
+        let armature_id = ed.scene.parent_of(body).unwrap();
+        let armature_index = ed.scene.index_of(armature_id).unwrap();
+        ed.scene.set_active(armature_index);
+        let rig = ed.scene.active().rig.as_ref().unwrap();
+        let point = ed.tube_screen(rig.joints()[1].0).unwrap();
+        ed.pointer = Some(point);
+        ed.pointer_down(PointerButton::Primary);
+        assert_eq!(ed.pose_joint, Some((armature_id, 1)));
+
+        let layout = ed.gizmo_layout().unwrap();
+        let ring = layout.rings.unwrap().view_radius;
+        let start = point + Vec2::X * ring;
+        let end = point + Vec2::Y * ring;
+        let before = ed.scene.get(body).unwrap().mesh.positions.clone();
+        let revision = ed.history.revision();
+
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::RigJoint(_)));
+        assert!(ed.pointer_moved(end));
+        ed.cancel_drag();
+        assert_eq!(ed.history.revision(), revision);
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, before);
+
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(end));
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, before);
+        ed.pointer_released();
+        wait_job(&mut ed);
+        let posed = ed.scene.get(body).unwrap().mesh.positions.clone();
+        assert_ne!(posed, before);
+        let root = ed.scene.get(armature_id).unwrap().rig.as_ref().unwrap();
+        let skin = ed.scene.get(body).unwrap().rig.as_ref().unwrap();
+        assert_eq!(root.angles(), skin.angles());
+        assert_ne!(root.angles()[1], Vec3::ZERO);
+        ed.undo_scene();
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, before);
+        assert_eq!(ed.scene.get(armature_id).unwrap().rig.as_ref().unwrap().angles()[1], Vec3::ZERO);
+        ed.redo_scene();
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, posed);
     }
 
     #[test]

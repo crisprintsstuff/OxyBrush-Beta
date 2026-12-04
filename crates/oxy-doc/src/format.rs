@@ -10,6 +10,7 @@
 //! - `CAMR` (optional): saved presentation cameras. See `encode_cameras`.
 //! - `PLIT` (optional): IDs of saved cameras using viewport lights.
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
+//! - `RIGA` (optional): an unweighted scene armature on a meshless piece.
 //! - `RIGF` (optional): marks a piece that follows the pose of its parent.
 //! - `PMAT` (optional): render material of the most recent piece, separate
 //!   from its viewport material. See `encode_render_material`.
@@ -449,10 +450,14 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             sections.push((*b"RIGF", vec![1]));
         }
         if let Some(rig) = p.rig.as_ref().filter(|_| p.multires.is_none()) {
-            let mut raw =
-                oxy_mesh::fur::topology_signature(p.mesh.positions.len(), &p.mesh.triangles).to_le_bytes().to_vec();
-            raw.extend(rig.encode());
-            sections.push((*b"RIGG", raw));
+            if p.mesh.positions.is_empty() {
+                sections.push((*b"RIGA", rig.encode()));
+            } else {
+                let mut raw =
+                    oxy_mesh::fur::topology_signature(p.mesh.positions.len(), &p.mesh.triangles).to_le_bytes().to_vec();
+                raw.extend(rig.encode());
+                sections.push((*b"RIGG", raw));
+            }
         }
         if let Some(coat) = &p.fur {
             let tag = if coat.roots.len() > FUR1_MAX_ROOTS { *b"FUR2" } else { *b"FUR1" };
@@ -1452,7 +1457,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let paint_layers = &tag == b"PLAY";
         let splats = &tag == b"SPLT";
         let splat_binding = &tag == b"SPBD";
-        let rig = &tag == b"RIGG";
+        let rig = matches!(&tag, b"RIGG" | b"RIGA");
         let rig_follower = &tag == b"RIGF";
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
@@ -1873,6 +1878,15 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     && let Some(piece) = scene.pieces.last_mut()
                 {
                     piece.follows_parent_pose = true;
+                }
+            }
+            b"RIGA" => {
+                if let Some(piece) = scene.pieces.last_mut()
+                    && piece.rig.is_none()
+                    && piece.multires.is_none()
+                    && piece.mesh.positions.is_empty()
+                {
+                    piece.rig = oxy_mesh::rig::Rig::decode_armature(&raw);
                 }
             }
             b"RIGG" => {

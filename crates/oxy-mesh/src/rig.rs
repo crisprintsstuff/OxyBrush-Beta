@@ -109,10 +109,32 @@ impl Rig {
         })
     }
 
+    /// Copy the skeleton and pose as a scene armature without skin weights.
+    pub fn unweighted(&self) -> Self {
+        Self {
+            skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights: Vec::new() }),
+            angles: self.angles.clone(),
+            world_from_bind: self.world_from_bind,
+            topology: 0,
+        }
+    }
+
+    pub fn is_unweighted(&self) -> bool {
+        self.skeleton.weights.is_empty()
+    }
+
+    pub fn decode_armature(data: &[u8]) -> Option<Self> {
+        Self::decode_payload(data, 0)
+    }
+
     /// Decode version 1 of the payload shared by add_piece_rig and RIGG.
     /// All matrices are column-major. Weights follow the source vertex order.
-    pub fn decode(mut data: &[u8], vertices: usize) -> Option<Self> {
-        if data.len() > MAX_BYTES || !(1..=MAX_VERTICES).contains(&vertices) || take::<1>(&mut data)? != [1] {
+    pub fn decode(data: &[u8], vertices: usize) -> Option<Self> {
+        (1..=MAX_VERTICES).contains(&vertices).then(|| Self::decode_payload(data, vertices))?
+    }
+
+    fn decode_payload(mut data: &[u8], vertices: usize) -> Option<Self> {
+        if data.len() > MAX_BYTES || take::<1>(&mut data)? != [1] {
             return None;
         }
         let world_from_bind = Mat4::from_cols_array(&floats(&mut data)?);
@@ -143,7 +165,8 @@ impl Rig {
             bones.push(Bone { name: name.to_owned(), parent, bind, base });
             angles.push(offset);
         }
-        let weights = read_weights(data, vertices, bones.len())?;
+        let weights =
+            if vertices == 0 && data.is_empty() { Vec::new() } else { read_weights(data, vertices, bones.len())? };
         Some(Self {
             skeleton: Arc::new(Skeleton { bones: bones.into(), weights }),
             angles,
@@ -275,6 +298,11 @@ impl Rig {
             .zip(self.skeleton.bones.iter())
             .map(|(frame, bone)| (self.world_from_bind.transform_point3(frame.w_axis.truncate()), bone.parent))
             .collect()
+    }
+
+    /// World frame of a joint for its viewport rotation gizmo.
+    pub fn joint_frame(&self, index: usize) -> Option<Mat4> {
+        Some(self.world_from_bind * *self.posed_frames().get(index)?)
     }
 
     fn posed_frames(&self) -> Vec<Mat4> {

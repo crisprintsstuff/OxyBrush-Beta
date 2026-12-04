@@ -69,7 +69,7 @@ pub struct Piece {
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
-    /// The piece's applied skeleton, pose, and weights, stored in RIGG.
+    /// The applied skeleton and pose, stored with skin weights in RIGG or as an armature in RIGA.
     pub rig: Option<oxy_mesh::rig::Rig>,
     /// An outfit piece posed with its body parent, stored in RIGF.
     pub follows_parent_pose: bool,
@@ -398,6 +398,11 @@ impl Piece {
         self.spheres.is_some()
     }
 
+    /// An unweighted skeleton with no renderable surface of its own.
+    pub fn is_armature(&self) -> bool {
+        self.mesh.vertex_count() == 0 && self.rig.as_ref().is_some_and(oxy_mesh::rig::Rig::is_unweighted)
+    }
+
     /// The cage with the mesh's current vertex positions, if it still
     /// describes the mesh (its vertex `i` is the mesh's vertex `i`).
     pub fn current_cage(&self) -> Option<Cage> {
@@ -509,7 +514,7 @@ pub struct PieceData {
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
-    /// The piece's applied skeleton, pose, and weights, stored in RIGG.
+    /// The applied skeleton and pose, stored with skin weights in RIGG or as an armature in RIGA.
     pub rig: Option<oxy_mesh::rig::Rig>,
     /// An outfit piece posed with its body parent, stored in RIGF.
     pub follows_parent_pose: bool,
