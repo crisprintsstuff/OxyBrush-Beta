@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.1] - 2026-12-04
+
 ### Added
 
 - **Sculpt patches (Beta).** Create a checkpoint on one sculpt piece and export later Living Strokes as an offline patch. Review the patch on the matching project copy with strength, solo, and an overlap display, then apply as an undoable group. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
@@ -1632,7 +1634,9 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.10...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...HEAD
+[6.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.11...v6.0.0-beta.1
+[5.0.0-beta.11]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.10...v5.0.0-beta.11
 [5.0.0-beta.10]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.9...v5.0.0-beta.10
 [5.0.0-beta.9]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.8...v5.0.0-beta.9
 [5.0.0-beta.8]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.7...v5.0.0-beta.8
