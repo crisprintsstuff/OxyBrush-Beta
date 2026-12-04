@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.1" date="2026-12-04" type="development">
+      <description>
+        <p>Share and review offline sculpt patches, pose meshes with OxySpheres rigs, and use wider brush sliders in the workspace header.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.1</url>
+    </release>
     <release version="5.0.0~beta.11" date="2026-12-03" type="development">
       <description>
         <p>Unwrap UVs, paint base color, roughness, and metallic in layers, and refine symmetrical retopology with edge sliding and border snapping.</p>

@@ -15,7 +15,7 @@
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.11"><b>Download</b></a> ·
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.1"><b>Download</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
@@ -29,7 +29,7 @@
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **OxyBrush Beta 5.0.0-beta.11** · Unwrap UVs, paint base color, roughness, and metallic in layers, and refine symmetrical retopology with edge sliding and border snapping. [Release notes](docs/releases/v5.0.0-beta.11.md) · [OxyCharacter 0.5.1 add-on](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v5.0.0-beta.11/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
+> **OxyBrush Beta 6.0.0-beta.1** · Share and review offline sculpt patches, pose meshes with OxySpheres rigs, and use wider brush sliders in the workspace header. [Release notes](docs/releases/v6.0.0-beta.1.md) · [OxyCharacter 0.5.1 add-on](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v6.0.0-beta.1/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
 >
 > Poly Edit can flip picked face normals, the viewport has an optional Backface culling toggle, and Character can hand a native body draft off to standalone OxyCharacter.
 
@@ -48,7 +48,7 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 
 ## Download and install
 
-Get **[OxyBrush Beta v5.0.0-beta.11](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v5.0.0-beta.11)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
+Get **[OxyBrush Beta v6.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.1)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
 
 | Platform | File | How |
 |---|---|---|
@@ -90,7 +90,7 @@ The first time OxyBrush starts, a welcome window helps you pick a starting shape
 ![The touch-friendly layout: brush tiles, on-screen Smooth / Mask / Invert, and larger controls](docs/images/layout-touch.png)
 
 - **Desktop workspaces (Beta).** Choose **Workspaces** in **Preferences > Appearance > Layout & Scale** for workflow tabs with tool icons, a compact tool strip, and a narrow viewport toolbar. A workspace switcher keeps the workflows within reach on smaller windows. Mirror axes and subdivision levels sit beside the active tools when there is room. Reach the current brush, favorites, and selection shapes from Sculpt or Paint. The brush picker and keyboard finder use the available window height before scrolling. Use **Brushes** for the full shelf. Switch between Pieces, Layers, and Instances or between Brush, Stroke, Alpha, and Symmetry using inspector tabs. Drag any panel heading, tab, or grip to rearrange it. Each workspace saves its arrangement. **Layout > Open panel** reveals panels in their saved docks. **Layout > Appearance…** opens theme presets, color pickers, tint and brightness, and interface scale. **Find command** is at the right of the menu bar. Project tabs appear beside Undo and Redo on the same row as the right-aligned workflow tabs. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
-- **Sculpt patches (Beta).** In **Tools > Sculpt patches…**, create a checkpoint with Living Strokes enabled and save a copy of the project. Export later strokes as an `.oxypatch` file and review it on the matching piece in the other copy. Fade, solo, or show overlap, then apply as one undoable Living Strokes group. The first version supports single-level pieces with up to 500,000 vertices. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
+- **Sculpt patches (Beta).** In **Tools > Sculpt patches (Beta)…**, create a checkpoint with Living Strokes enabled and save a copy of the project. Export later strokes as an `.oxypatch` file and review it on the matching piece in the other copy. Fade, solo, or show overlap, then apply as one undoable Living Strokes group. The first version supports single-level pieces with up to 500,000 vertices. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
 - **Texture paint (Beta).** In **Paint > Texture paint**, brush color onto the active piece’s UVs. Add paint and solid fill layers, reorder them, and set their visibility and opacity. Select a layer and click **Add mask**, then brush with **Hide** or **Reveal** to edit its coverage. A loaded base map stays under the layers. The editable stack saves with the project, and the same composited map appears in the viewport, in Presentation, and in exported RGB PNGs. In **Paint > UV view**, mark or clear seams on single-level pieces to prepare for unwrapping. Choose **Unwrap and pack…** to preview a checker on the model and packed UV islands before applying a layout. [RFC 0067](docs/rfcs/0067-texture-paint.md)
 - **Roughness and metallic paint (Beta).** In **Paint > Texture paint**, select a channel and add a Fill for a uniform value. Choose **Add paint** above the Fill to brush local changes. Both channels share the layer’s mask with base color. Check the surface under viewport lights and export a packed metallic-roughness PNG. [RFC 0067](docs/rfcs/0067-texture-paint.md#roughness-and-metallic)
 - **Vertex color bake (Beta).** In **Paint > Texture paint > Texture layers**, use **Bake vertex color…** after unwrapping. Preview and apply a new editable Paint layer, then paint it, mask it, or export the base color PNG. [RFC 0067](docs/rfcs/0067-texture-paint.md#bake-vertex-color-to-a-paint-layer)
@@ -296,7 +296,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 0 | Foundations: workspace, CI, renderer, mesh core | ✅ |
 | 1 | Sculpt core: brushes, symmetry, undo, pressure | ✅ (tablet pressure still being verified) |
 | 2 | Pieces, voxel remesh, decimation, face groups, `.oxb` projects, autosave | ✅ first pass |
-| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v5.0.0-beta.11 |
+| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v6.0.0-beta.1 |
 | 3 | **Sculpting depth and iPad:** stabilizer & stroke types ✅, masking/selection ✅, alphas ✅, more brushes & Kelvinlets ✅, subdivision levels ✅, rebuild lower level ✅, touch layout ✅, performance first pass ✅ · 10M-triangle performance, iPad app with Apple Pencil ⏳ | 🚧 |
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |

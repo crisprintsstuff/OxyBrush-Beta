@@ -2,7 +2,7 @@
 
 A look ahead for testers. Nothing here is promised or dated: plans change as
 we learn from you. The newest Beta release is
-[5.0.0-beta.11](releases/v5.0.0-beta.11.md).
+[6.0.0-beta.1](releases/v6.0.0-beta.1.md).
 The detailed engineering plan is in the [roadmap](ROADMAP.md).
 
 Tell us what you think, and what you'd want first, on
@@ -110,6 +110,7 @@ The full design is in [RFC 0017](rfcs/0017-living-strokes.md).
 
 ## Recently shipped (for context)
 
+- **6.0.0-beta.1.** Share and review offline sculpt patches, pose meshes with OxySpheres rigs, and use wider brush sliders in the workspace header. [Release notes](releases/v6.0.0-beta.1.md)
 - **5.0.0-beta.11.** Unwrap UVs, paint base color, roughness, and metallic in layers, and refine symmetrical retopology with edge sliding and border snapping. [Release notes](releases/v5.0.0-beta.11.md)
 - **5.0.0-beta.10.** Repeat Cloth Filter effects on the committed shape and get more stable contact and size retention when draping. [Release notes](releases/v5.0.0-beta.10.md)
 - **5.0.0-beta.9.** Stack Cloth Filter effects in a single preview and reduce clipping against thin surfaces. [Release notes](releases/v5.0.0-beta.9.md)
