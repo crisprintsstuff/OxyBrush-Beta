@@ -7,10 +7,12 @@
 
 use crate::editor::{Editor, Pending};
 use oxy_mcp::{
-    AGENT_LABEL, Action, CameraSet, MaskOp, Space, StrokeParams, ToolResult, View, apply_samples, brush_from_name,
-    build_samples, is_read_only, parse_action, symmetry_label,
+    AGENT_LABEL, Action, CameraSet, MaskOp, ProposalStroke, Space, StrokeParams, ToolResult, View, apply_samples,
+    brush_from_name, build_samples, is_read_only, parse_action, symmetry_label,
 };
 use oxy_sculpt::{AlphaStamp, BrushSettings};
+
+mod sculpt_proposal;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
@@ -376,6 +378,16 @@ fn apply(ed: &mut Editor, name: &str, args: &serde_json::Value) -> Apply {
         }
         Action::SetSymmetry { x, y, z, radial, axis } => Apply::Done(set_symmetry(ed, x, y, z, radial, axis)),
         Action::Stroke { space, points, invert, pressure } => Apply::Done(stroke(ed, space, &points, invert, pressure)),
+        Action::ProposeSculptPatch { name, strokes } => {
+            let proposal = sculpt_proposal::Proposal::capture(ed, name, strokes, editor_view(ed));
+            match proposal {
+                Ok(proposal) => Apply::Background(Box::new(move || match proposal.write() {
+                    Ok(result) => ToolResult::ok(result),
+                    Err(error) => ToolResult::error(error),
+                })),
+                Err(error) => Apply::Done(ToolResult::error(error)),
+            }
+        }
         Action::Mask { op } => Apply::Done(mask(ed, op)),
         Action::Remesh { resolution } => background(ed, |ed| {
             if let Some(resolution) = resolution {

@@ -171,6 +171,7 @@ server-sent-events stream; use `--attach` for clients that require one.
 | `patch_geometry` | Writes absolute positions, colors, or mask at selected vertex indices. Pass `patch.indices` in the vertex order from `get_geometry`, the corresponding arrays, and `topology_version`. |
 | `get_viewport_state` | Returns physical pixel dimensions, camera, and a `view_token` for the current view. Single desktop viewport only. |
 | `set_viewport_image` / `clear_viewport_image` | Shows or removes a temporary image over that viewport. Set uses a local raw RGBA8 file and the matching `view_token`. |
+| `propose_sculpt_patch` | Desktop only. `name` and up to 12 `strokes` with `brush`, world-unit `radius`, `space`, and `points`. Each stroke can also set `strength`, `invert`, and `pressure`. Uses the active piece’s shared checkpoint and returns a local `.oxypatch` for the artist to review. |
 | `list_strokes` | The active piece's living strokes and stroke groups (ids, brush, strength, group), or `enabled: false` while Living strokes is off. Desktop app only |
 | `edit_strokes` | One Strokes window action by `op`: `set_strength`, `delete`, `solo`, `show_all`, `keep_unmasked`, `group`, `add_to_group`, `remove_from_group`, `group_strength`, `group_visible`, `rename_group`, `merge_groups`, `ungroup`, `delete_group`, `bake`, `mirror`, `split_by_side`, `sculpt_into`. Same JSON as the plugin API's [`stroke_command`](plugins/api-reference.md#living-strokes-read_scene-edit_strokes-4). Desktop app only |
 

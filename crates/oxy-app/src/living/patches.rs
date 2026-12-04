@@ -269,6 +269,11 @@ impl Editor {
         Ok((piece, c, local))
     }
 
+    pub(crate) fn patch_proposal_snapshot(&self) -> Result<(Mesh, Arc<Checkpoint>), String> {
+        let (piece, _, _) = self.matching_checkpoint()?;
+        Ok((piece.mesh.clone(), piece.sculpt_checkpoint.as_ref().unwrap().clone()))
+    }
+
     pub(crate) fn export_sculpt_patch(&self) -> Result<(Vec<u8>, usize, usize), String> {
         let (piece, c, mut local) = self.matching_checkpoint()?;
         local.strokes.drain(..c.prefix_len as usize);
