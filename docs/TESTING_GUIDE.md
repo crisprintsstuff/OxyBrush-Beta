@@ -50,7 +50,7 @@ Enable **Mirror across X** and draw a strip with one rail close to the centerlin
 ## 6.0.0-beta.1 smoke test
 
 1. **Sculpt patches.** Follow the [Sculpt Patches smoke test](#sculpt-patches-smoke-test) with two copies of a checkpoint project. Check preview strength, solo, overlap, and Undo after applying.
-2. **Pose rigs.** Bind a single-level mesh to an OxySpheres layout in **Tools > Pose rig (Beta)…**. Pose a joint with the skeleton visible, sculpt on the bound mesh, and pose it again. Save and reopen to check that the rig and sculpt return.
+2. **Pose rigs.** Sculpt a mesh with at least two subdivision levels in a T- or A-pose with Living Strokes enabled. Bind it to an OxySpheres layout in **Tools > Pose rig (Beta)…**, rotate a joint in the viewport, then fade or hide a sculpt layer. Check the coarse and fine levels, Undo and Redo, and save and reopen before posing again. For an A-pose with fingers close to the hips, bend a spine joint without posing the arms or fingers. The hands should follow the chest without warping toward the pelvis. For an older bind, choose **Reset offsets**, then **Apply pose**. Select the mesh, choose **Rebind mesh**, and try the same bend.
 3. **Workspace header.** Open one project and check that its tab is visible. Toggle Mirror X/Y/Z beside Undo and Redo. Drag Size, Strength, and Focal Shift, then narrow the window and check that the controls remain reachable.
 4. **Fill and Paint.** Select a Fill layer, then use **Add paint** for a local roughness or metallic adjustment. Add a mask to the Fill layer and brush on the mask to reveal the layers below.
 

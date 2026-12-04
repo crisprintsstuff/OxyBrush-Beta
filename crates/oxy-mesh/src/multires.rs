@@ -40,7 +40,7 @@ pub(crate) mod rebuild;
 
 use crate::retopo::Cage;
 use crate::{Mesh, MeshData};
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
@@ -373,6 +373,7 @@ impl LevelDisplacements {
 pub struct Multires {
     scheme: Scheme,
     levels: Vec<Level>,
+    base_signature: u64,
     /// Crease weights (0..=1, as Poly Edit stores them) of the base's edges,
     /// `[min, max]` point pairs (Catmull–Clark stacks only).
     creases: Vec<([u32; 2], f32)>,
@@ -410,6 +411,7 @@ impl Multires {
         let d = mesh.to_data();
         Self {
             scheme: Scheme::Loop,
+            base_signature: crate::fur::topology_signature(d.positions.len(), &d.triangles),
             levels: vec![Level {
                 uv: d.uv,
                 triangles: d.triangles,
@@ -634,6 +636,66 @@ impl Multires {
                 lvl.details = lvl.positions.iter().zip(&smooth).map(|(p, s)| *p - *s).collect();
             }
         }
+    }
+
+    pub(crate) fn rig_base_signature(&self) -> u64 {
+        self.base_signature
+    }
+
+    /// Refine affine skin frames like vertex paint. Shared vertices retain
+    /// the same frame at every level, while new vertices interpolate it.
+    pub(crate) fn refine_skin_frames(&self, level: usize, frames: &[Mat4]) -> Option<Vec<Mat4>> {
+        let refine = |column: fn(&Mat4) -> Vec4| {
+            let data = frames.iter().map(|frame| column(frame).truncate()).collect();
+            self.transfer_color_deltas(level - 1, level, data)
+        };
+        let x = refine(|frame| frame.x_axis)?;
+        let y = refine(|frame| frame.y_axis)?;
+        let z = refine(|frame| frame.z_axis)?;
+        let t = refine(|frame| frame.w_axis)?;
+        Some(
+            x.into_iter()
+                .zip(y)
+                .zip(z)
+                .zip(t)
+                .map(|(((x, y), z), t)| Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), t.extend(1.0)))
+                .collect(),
+        )
+    }
+
+    /// Replace the positions across all levels and derive the new detail
+    /// against the posed level below. The caller owns the worker snapshot.
+    pub fn repose_levels(
+        &mut self,
+        mesh: &mut Mesh,
+        frames: &[Vec<Mat4>],
+        mut positions: impl FnMut(usize, &mut [Vec3], &[Mat4]) -> Option<()>,
+    ) -> Option<()> {
+        if !self.is_bound_to(mesh)
+            || self.levels.len() != frames.len()
+            || self.levels.iter().zip(frames).any(|(level, frames)| level.positions.len() != frames.len())
+        {
+            return None;
+        }
+        self.sync_from(mesh);
+        for (k, frames) in frames.iter().enumerate() {
+            positions(k, &mut self.levels[k].positions, frames)?;
+            if self.levels[k].positions.iter().any(|point| !point.is_finite()) {
+                return None;
+            }
+            if k > 0 {
+                let smooth = self.smooth_from(k);
+                let level = &mut self.levels[k];
+                level.details = level.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect();
+                if level.details.iter().all(|&delta| delta == Vec3::ZERO) {
+                    level.details.clear();
+                }
+            }
+        }
+        for (index, source) in self.level_indices(mesh).into_iter().enumerate() {
+            mesh.positions[index] = self.levels[self.active].positions[source as usize];
+        }
+        Some(())
     }
 
     /// The base level's positions (in base order).
@@ -1127,6 +1189,7 @@ impl Multires {
         let base = &mut self.levels[0];
         base.details.clear();
         base.refinement = None;
+        self.base_signature = crate::fur::topology_signature(base.positions.len(), &base.triangles);
         // A base is kept as general polygons (as saved).
         if let Some(Polys::Quads(q)) = &base.polys {
             let n = q.len() as u32;
@@ -1408,6 +1471,8 @@ impl Multires {
             }
         }
         self.identity = false;
+        let base = &self.levels[0];
+        self.base_signature = crate::fur::topology_signature(base.positions.len(), &base.triangles);
     }
 
     /// Clipped vertices and their raw RGB, in active-level order, for saves.
@@ -1509,6 +1574,7 @@ impl Multires {
         }
         Some(Self {
             scheme: Scheme::Loop,
+            base_signature: crate::fur::topology_signature(levels[0].positions.len(), &levels[0].triangles),
             levels,
             creases: Vec::new(),
             active,
@@ -1582,6 +1648,7 @@ impl Multires {
         }
         let mut m = Self {
             scheme: Scheme::CatmullClark,
+            base_signature: crate::fur::topology_signature(n, &base_triangles),
             levels: vec![Level {
                 uv: Vec::new(),
                 triangles: base_triangles,

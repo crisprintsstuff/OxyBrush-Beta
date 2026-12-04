@@ -438,7 +438,7 @@ impl Piece {
                     material: self.material.clone(),
                     render_material: self.render_material,
                     render_textures: self.render_textures.clone(),
-                    rig: None,
+                    rig: self.rig.as_ref().filter(|rig| rig.fits_surface(&self.mesh, self.multires.as_ref())).cloned(),
                     follows_parent_pose: self.follows_parent_pose,
                     instancers: Vec::new(),
                     fur: self.fur.clone(),
@@ -600,7 +600,6 @@ impl PieceData {
                 && coat.topology == oxy_mesh::fur::topology_signature(self.mesh.positions.len(), &self.mesh.triangles)
         });
         let mesh = Mesh::from_data(self.mesh);
-        let rig = self.rig.filter(|_| self.multires.is_none()).and_then(|rig| rig.bind(&mesh));
         let fur = self.fur.and_then(|mut coat| {
             let valid = !fur_fits_saved_mesh || Arc::make_mut(&mut coat).renumber_after_load(&mesh);
             valid.then_some(coat)
@@ -611,6 +610,10 @@ impl PieceData {
         let multires = self.multires.map(|mut mr| {
             mr.bind(&mesh);
             mr
+        });
+        let rig = self.rig.and_then(|rig| match multires.as_ref() {
+            Some(stack) => rig.fits_surface(&mesh, Some(stack)).then_some(rig),
+            None => rig.bind(&mesh),
         });
         // `Mesh::from_data` reorders vertices; remember where each came from
         // in the original file. If this file already carried a map (it was

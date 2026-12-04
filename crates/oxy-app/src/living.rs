@@ -44,7 +44,7 @@ use crate::editor::Editor;
 pub(crate) mod patches;
 mod placed;
 use crate::parts::PlaceChoice;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use oxy_doc::{Piece, SavedStroke, SavedStrokeGroup, SavedStrokes};
 use oxy_mesh::{
     Mesh,
@@ -53,7 +53,7 @@ use oxy_mesh::{
 use oxy_sculpt::recipe::AlphaLookup;
 use oxy_sculpt::{AlphaStamp, BrushKind, Falloff, StrokeRecipe, SurfaceChange, replay_estimate_ms, resculpt};
 pub use placed::FLAG_SOURCE;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -80,6 +80,8 @@ pub enum NoRecipe {
     Transform,
     /// The additive correction made by a sculpt patch conflict painter.
     PatchResolution,
+    /// The original brush path precedes a change of skeletal pose.
+    Reposed,
     /// A mirror copy, or one side of a stroke that was split.
     Copy,
 }
@@ -104,6 +106,9 @@ impl NoRecipe {
             NoRecipe::PatchResolution => {
                 "This stroke stores painted patch choices. Use the layer strength to fade the patch."
             }
+            NoRecipe::Reposed => {
+                "This stroke follows the skin in the new pose. Its strength and visibility are editable."
+            }
             NoRecipe::Copy => {
                 "This is a mirrored copy, or one side of a stroke that was split, not the stroke that was drawn, so its settings can't be edited. Edit the original, or fade this one."
             }
@@ -119,6 +124,7 @@ impl NoRecipe {
             NoRecipe::WholePiece => 3,
             NoRecipe::Transform => 4,
             NoRecipe::PatchResolution => 5,
+            NoRecipe::Reposed => 6,
             NoRecipe::BeforeThisVersion | NoRecipe::LivingOff => return None,
         };
         Some(vec![b'O', b'X', b'N', b'R', tag])
@@ -132,6 +138,7 @@ impl NoRecipe {
                 3 => Some(Self::WholePiece),
                 4 => Some(Self::Transform),
                 5 => Some(Self::PatchResolution),
+                6 => Some(Self::Reposed),
                 _ => None,
             }
         } else {
@@ -300,21 +307,33 @@ impl NativeStroke {
     }
 }
 
-struct LevelStrokeEdit {
+struct StrokeProjectionEdit {
     entry: u64,
     records: Vec<(u64, StrokeProjection)>,
 }
 
-struct StrokeProjection {
+pub(crate) struct StrokeProjection {
     topology: u64,
     points: usize,
     vertices: Vec<u32>,
     deltas: Vec<Vec3>,
     colors: Vec<Vec3>,
     native: Option<NativeStroke>,
+    path: Option<(Option<Arc<StrokeRecipe>>, Option<NoRecipe>)>,
+    applied: f32,
 }
 
 impl StrokeProjection {
+    pub(crate) fn repose(&mut self, frames: &[Mat4]) -> Option<()> {
+        for (&vertex, delta) in self.vertices.iter().zip(&mut self.deltas) {
+            *delta = frames.get(vertex as usize)?.transform_vector3(*delta);
+            if !delta.is_finite() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     fn swap(&mut self, stroke: &mut LivingStroke) {
         std::mem::swap(&mut self.topology, &mut stroke.topology);
         std::mem::swap(&mut self.points, &mut stroke.points);
@@ -322,7 +341,108 @@ impl StrokeProjection {
         std::mem::swap(&mut self.deltas, &mut stroke.deltas);
         std::mem::swap(&mut self.colors, &mut stroke.colors);
         std::mem::swap(&mut self.native, &mut stroke.native);
+        if let Some((recipe, reason)) = &mut self.path {
+            std::mem::swap(recipe, &mut stroke.recipe);
+            std::mem::swap(reason, &mut stroke.no_recipe);
+        }
     }
+}
+
+/// Pose the part of each level independent of editable layers. At a
+/// subdivision boundary skinning and subdivision don't commute. Remove the
+/// old propagated layers, pose the remaining surface, then add the layers
+/// transported at their native level and propagated again.
+pub(crate) fn repose_stack(
+    stack: &mut Multires,
+    mesh: &mut Mesh,
+    frames: &[Vec<Mat4>],
+    records: &mut [(u64, StrokeProjection)],
+) -> Option<()> {
+    let mut layers = BTreeMap::<usize, (Vec<Vec3>, Vec<Vec3>)>::new();
+    for (_, stroke) in &mut *records {
+        if stroke.native.is_none() {
+            let sparse = |values: &[Vec3]| {
+                stroke
+                    .vertices
+                    .iter()
+                    .copied()
+                    .zip(values.iter().copied())
+                    .filter(|&(_, d)| d != Vec3::ZERO)
+                    .collect::<Vec<_>>()
+            };
+            let positions = stack.capture_displacements(mesh, &sparse(&stroke.deltas))?;
+            let colors = if stroke.colors.is_empty() {
+                None
+            } else {
+                Some(stack.capture_displacements(mesh, &sparse(&stroke.colors))?)
+            };
+            stroke.native = Some(NativeStroke { positions, colors });
+        }
+        let native = stroke.native.as_mut()?;
+        let (level, points, displacements) = native.positions.parts();
+        let level_frames = frames.get(level)?;
+        let mut moved = Vec::with_capacity(displacements.len());
+        if !displacements.is_empty() && stroke.applied != 0.0 {
+            let (before, after) =
+                layers.entry(level).or_insert_with(|| (vec![Vec3::ZERO; points], vec![Vec3::ZERO; points]));
+            for &(index, delta) in displacements {
+                let i = index as usize;
+                let transformed = level_frames.get(i)?.transform_vector3(delta);
+                before[i] += delta * stroke.applied;
+                after[i] += transformed * stroke.applied;
+                moved.push((index, transformed));
+            }
+        } else {
+            for &(index, delta) in displacements {
+                moved.push((index, level_frames.get(index as usize)?.transform_vector3(delta)));
+            }
+        }
+        native.positions = LevelDisplacements::from_parts(level, points, moved)?;
+    }
+    let corrections = if layers.is_empty() {
+        Vec::new()
+    } else {
+        (0..stack.level_count())
+            .map(|level| {
+                let mut before_sum = vec![Vec3::ZERO; frames[level].len()];
+                let mut after_sum = before_sum.clone();
+                for (&native, (before, after)) in &layers {
+                    let before = stack.transfer_displacements(native, level, before.clone())?;
+                    let after = stack.transfer_displacements(native, level, after.clone())?;
+                    for (sum, offset) in before_sum.iter_mut().zip(before) {
+                        *sum += offset;
+                    }
+                    for (sum, offset) in after_sum.iter_mut().zip(after) {
+                        *sum += offset;
+                    }
+                }
+                Some((before_sum, after_sum))
+            })
+            .collect::<Option<Vec<_>>>()?
+    };
+    stack.repose_levels(mesh, frames, |level, points, frames| {
+        if let Some((before, after)) = corrections.get(level) {
+            for (i, (point, frame)) in points.iter_mut().zip(frames).enumerate() {
+                *point = frame.transform_point3(*point - before[i]) + after[i];
+            }
+        } else {
+            for (point, frame) in points.iter_mut().zip(frames) {
+                *point = frame.transform_point3(*point);
+            }
+        }
+        Some(())
+    })?;
+    for (_, stroke) in records {
+        let native = stroke.native.as_ref()?;
+        let positions = stack.project_displacements(mesh, &native.positions)?;
+        (stroke.vertices, stroke.deltas, stroke.colors) = if let Some(rgb) = &native.colors {
+            merge_projection(positions, stack.project_color_deltas(mesh, rgb)?)
+        } else {
+            let (vertices, deltas) = positions.into_iter().unzip();
+            (vertices, deltas, Vec::new())
+        };
+    }
+    Some(())
 }
 
 /// Align independently projected position and paint rows by mesh vertex.
@@ -430,7 +550,7 @@ pub struct Living {
     pub strokes: Vec<LivingStroke>,
     pub groups: Vec<StrokeGroup>,
     edits: Vec<PanelEdit>,
-    level_edits: Vec<LevelStrokeEdit>,
+    projection_edits: Vec<StrokeProjectionEdit>,
     next_id: u64,
     next_group: u32,
     /// Selected rows of the panel, by stroke id.
@@ -639,12 +759,52 @@ impl Living {
                 deltas,
                 colors,
                 native: Some(native),
+                path: None,
+                applied: stroke.applied,
             };
             projection.swap(stroke);
             previous.push((id, projection));
         }
         if !previous.is_empty() {
-            self.level_edits.push(LevelStrokeEdit { entry, records: previous });
+            self.projection_edits.push(StrokeProjectionEdit { entry, records: previous });
+        }
+    }
+
+    pub(crate) fn pose_records(&self, piece: &Piece) -> Vec<(u64, StrokeProjection)> {
+        self.strokes
+            .iter()
+            .filter(|stroke| {
+                stroke.piece == piece.id && !stroke.undone && stroke.topology == piece.mesh.topology_version()
+            })
+            .map(|stroke| {
+                (
+                    stroke.id,
+                    StrokeProjection {
+                        topology: stroke.topology,
+                        points: stroke.points,
+                        vertices: stroke.vertices.clone(),
+                        deltas: stroke.deltas.clone(),
+                        colors: stroke.colors.clone(),
+                        native: stroke.native.clone(),
+                        path: stroke.recipe.is_some().then_some((None, Some(NoRecipe::Reposed))),
+                        applied: stroke.applied,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn install_pose_records(&mut self, entry: u64, mut records: Vec<(u64, StrokeProjection)>) {
+        records.retain_mut(|(id, projection)| {
+            let Some(stroke) = self.find_mut(*id) else { return false };
+            projection.swap(stroke);
+            true
+        });
+        if !records.is_empty() {
+            if self.editing.as_ref().is_some_and(|edit| records.iter().any(|(id, _)| *id == edit.id)) {
+                self.editing = None;
+            }
+            self.projection_edits.push(StrokeProjectionEdit { entry, records });
         }
     }
 
@@ -653,7 +813,7 @@ impl Living {
         self.strokes.clear();
         self.groups.clear();
         self.edits.clear();
-        self.level_edits.clear();
+        self.projection_edits.clear();
         self.selected.clear();
         self.solo = None;
         self.drag_from = None;
@@ -1044,7 +1204,7 @@ impl Editor {
         for s in living.strokes.iter_mut().filter(|s| s.entry == entry) {
             s.undone = undone;
         }
-        if let Some(edit) = living.level_edits.iter_mut().find(|edit| edit.entry == entry) {
+        if let Some(edit) = living.projection_edits.iter_mut().find(|edit| edit.entry == entry) {
             for (id, projection) in &mut edit.records {
                 if let Some(stroke) = living.strokes.iter_mut().find(|s| s.id == *id) {
                     projection.swap(stroke);
@@ -1101,7 +1261,7 @@ impl Editor {
     pub fn living_sync(&mut self) {
         if self.living.strokes.is_empty()
             && self.living.edits.is_empty()
-            && self.living.level_edits.is_empty()
+            && self.living.projection_edits.is_empty()
             && self.living.groups.is_empty()
         {
             return;
@@ -1122,7 +1282,7 @@ impl Editor {
             !s.undone || history.can_redo_id(s.entry)
         });
         doc.living.edits.retain(|e| history.can_undo_id(e.entry) || history.can_redo_id(e.entry));
-        doc.living.level_edits.retain_mut(|edit| {
+        doc.living.projection_edits.retain_mut(|edit| {
             edit.records.retain(|(id, _)| doc.living.strokes.iter().any(|s| s.id == *id));
             !edit.records.is_empty() && (history.can_undo_id(edit.entry) || history.can_redo_id(edit.entry))
         });

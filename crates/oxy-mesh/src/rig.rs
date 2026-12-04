@@ -1,7 +1,7 @@
 //! A weighted skeleton bound to the vertex order of a sculptable mesh.
 
-use crate::{Mesh, armature::Armature};
-use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
+use crate::{Mesh, armature::Armature, multires::Multires};
+use glam::{DVec3, EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::sync::Arc;
 
 pub const MAX_BYTES: usize = 8 << 20;
@@ -19,6 +19,36 @@ struct Bone {
 
 type Weights = Vec<Vec<(u16, f32)>>;
 
+struct SkinLink {
+    parent: u16,
+    child: u16,
+    start: DVec3,
+    direction: DVec3,
+    inverse_length_squared: f64,
+}
+
+impl SkinLink {
+    fn project(&self, point: DVec3) -> (f64, f64) {
+        let offset = point - self.start;
+        let t = (offset.dot(self.direction) * self.inverse_length_squared).clamp(0.0, 1.0);
+        ((offset - self.direction * t).length_squared(), t)
+    }
+
+    fn weights(&self, t: f64) -> Vec<(u16, f32)> {
+        // Keep most of the segment on its parent joint. Ease into the
+        // child near the pivot, where the next segment starts.
+        let blend = ((t - 0.5) * 2.0).clamp(0.0, 1.0) as f32;
+        let child = blend * blend * (3.0 - 2.0 * blend);
+        if child == 0.0 {
+            vec![(self.parent, 1.0)]
+        } else if child == 1.0 {
+            vec![(self.child, 1.0)]
+        } else {
+            vec![(self.parent, 1.0 - child), (self.child, child)]
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Skeleton {
     bones: Arc<[Bone]>,
@@ -32,17 +62,30 @@ pub struct Rig {
     angles: Vec<Vec3>,
     world_from_bind: Mat4,
     topology: u64,
+    /// Base triangulation signature for a subdivision rig, in level order.
+    level_base: Option<u64>,
 }
 
 impl Rig {
     /// Bind the current surface to the joints of an OxySpheres armature.
     /// The mesh positions and the generated weights already use chunk order.
     pub fn from_armature(armature: &Armature, mesh: &Mesh) -> Option<Self> {
+        let mut rig = Self::bind_points(armature, &mesh.positions)?;
+        rig.topology = mesh.topology_version();
+        Some(rig)
+    }
+
+    /// Store weights in base-level order so subdivision navigation changes
+    /// which skin is shown without changing the rig.
+    pub fn from_level_armature(armature: &Armature, stack: &Multires) -> Option<Self> {
+        let mut rig = Self::bind_points(armature, stack.base_positions())?;
+        rig.level_base = Some(stack.rig_base_signature());
+        Some(rig)
+    }
+
+    fn bind_points(armature: &Armature, positions: &[Vec3]) -> Option<Self> {
         let count = armature.len();
-        if !(2..=MAX_BONES).contains(&count)
-            || !(1..=MAX_VERTICES).contains(&mesh.vertex_count())
-            || !armature.is_valid()
-        {
+        if !(2..=MAX_BONES).contains(&count) || !(1..=MAX_VERTICES).contains(&positions.len()) || !armature.is_valid() {
             return None;
         }
         // Inserting a sphere into an existing link can give a child a
@@ -52,7 +95,7 @@ impl Rig {
         for (index, &sphere) in order.iter().enumerate() {
             indices[sphere] = index;
         }
-        let bones = order
+        let bones: Arc<[Bone]> = order
             .iter()
             .map(|&index| {
                 let sphere = armature.spheres[index];
@@ -64,49 +107,84 @@ impl Rig {
                 }
             })
             .collect();
-        let joints: Vec<_> = order
-            .iter()
-            .map(|&index| {
-                let sphere = armature.spheres[index];
-                (sphere.center.as_dvec3(), f64::from(sphere.radius).powi(2).recip())
-            })
-            .collect();
-        let weights = mesh
-            .positions
-            .iter()
-            .map(|&position| {
-                position.is_finite().then(|| {
-                    let point = position.as_dvec3();
-                    let mut nearest = [(0, f64::INFINITY); 4];
-                    for (index, &(center, inv_radius_sq)) in joints.iter().enumerate() {
-                        let distance = point.distance_squared(center) * inv_radius_sq;
-                        if let Some(at) = nearest.iter().position(|&(_, previous)| distance < previous) {
-                            nearest[at..].rotate_right(1);
-                            nearest[at] = (index, distance);
-                        }
-                    }
-                    // Radius sets the influence scale. Keep a bounded number
-                    // of influences and normalize their inverse-distance weights.
-                    let scale = 0.01 + nearest[0].1;
-                    let relative = nearest.map(|(_, distance)| (scale / (0.01 + distance)).powi(2));
-                    let sum: f64 = relative.iter().sum();
-                    nearest
-                        .into_iter()
-                        .zip(relative)
-                        .filter_map(|((index, _), weight)| {
-                            let weight = (weight / sum) as f32;
-                            (weight > 0.0).then_some((index as u16, weight))
-                        })
-                        .collect()
-                })
-            })
-            .collect::<Option<_>>()?;
+        let joints: Vec<_> = order.iter().map(|&index| armature.spheres[index].center).collect();
+        let weights = Self::weights_near_links(&bones, &joints, positions)?;
         Some(Self {
             skeleton: Arc::new(Skeleton { bones, weights }),
             angles: vec![Vec3::ZERO; count],
             world_from_bind: Mat4::IDENTITY,
-            topology: mesh.topology_version(),
+            topology: 0,
+            level_base: None,
         })
+    }
+
+    fn weights_near_links(bones: &[Bone], joints: &[Vec3], positions: &[Vec3]) -> Option<Weights> {
+        // Choose a link by geometric distance. Using sphere size to choose
+        // the region can let a large pelvis overpower tiny finger joints.
+        let links: Vec<_> = bones
+            .iter()
+            .enumerate()
+            .filter_map(|(child, bone)| {
+                let parent = bone.parent?;
+                let start = joints[parent].as_dvec3();
+                let direction = joints[child].as_dvec3() - start;
+                let length_squared = direction.length_squared();
+                (length_squared > 0.0).then(|| SkinLink {
+                    parent: parent as u16,
+                    child: child as u16,
+                    start,
+                    direction,
+                    inverse_length_squared: length_squared.recip(),
+                })
+            })
+            .collect();
+        positions
+            .iter()
+            .map(|point| {
+                if !point.is_finite() {
+                    return None;
+                }
+                let point = point.as_dvec3();
+                let nearest = links
+                    .iter()
+                    .map(|link| (link, link.project(point)))
+                    .min_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b));
+                Some(nearest.map_or_else(|| vec![(0, 1.0)], |(link, (_, t))| link.weights(t)))
+            })
+            .collect()
+    }
+
+    /// Weight a replacement sculpt in its current pose using the existing
+    /// joints. The pose and rest skeleton stay fixed when rebinding.
+    pub fn rebind(&self, mesh: &Mesh, stack: Option<&Multires>) -> Option<Self> {
+        let positions = stack.map_or(mesh.positions.as_slice(), Multires::base_positions);
+        if !(1..=MAX_VERTICES).contains(&positions.len()) {
+            return None;
+        }
+        let joints: Vec<_> = self.joints().into_iter().map(|(point, _)| point).collect();
+        let mut next = self.clone();
+        next.skeleton = Arc::new(Skeleton {
+            bones: Arc::clone(&self.skeleton.bones),
+            weights: Self::weights_near_links(&self.skeleton.bones, &joints, positions)?,
+        });
+        next.topology = mesh.topology_version();
+        next.level_base = stack.map(Multires::rig_base_signature);
+        Some(next)
+    }
+
+    /// Weights of the selected joint in the active mesh's order.
+    pub fn joint_weights(&self, joint: usize, mesh: &Mesh, stack: Option<&Multires>) -> Option<Vec<f32>> {
+        if joint >= self.skeleton.bones.len() || !self.fits_surface(mesh, stack) || self.is_unweighted() {
+            return None;
+        }
+        let weight =
+            |rows: &Vec<(u16, f32)>| rows.iter().find(|&&(i, _)| usize::from(i) == joint).map_or(0.0, |&(_, w)| w);
+        if let Some(stack) = stack {
+            let base = self.skeleton.weights.iter().map(|rows| Vec3::X * weight(rows)).collect();
+            let projected = stack.transfer_color_deltas(0, stack.active(), base)?;
+            return Some(stack.level_indices(mesh).iter().map(|&v| projected[v as usize].x).collect());
+        }
+        Some(self.skeleton.weights.iter().map(weight).collect())
     }
 
     /// Copy the skeleton and pose as a scene armature without skin weights.
@@ -116,6 +194,7 @@ impl Rig {
             angles: self.angles.clone(),
             world_from_bind: self.world_from_bind,
             topology: 0,
+            level_base: None,
         }
     }
 
@@ -127,8 +206,27 @@ impl Rig {
         Self::decode_payload(data, 0)
     }
 
-    /// Decode version 1 of the payload shared by add_piece_rig and RIGG.
-    /// All matrices are column-major. Weights follow the source vertex order.
+    /// Decode a subdivision rig, using the stored base topology signature.
+    pub fn decode_levels(data: &[u8], stack: &Multires) -> Option<Self> {
+        let (header, payload) = data.split_first_chunk()?;
+        let signature = u64::from_le_bytes(*header);
+        if signature != stack.rig_base_signature() {
+            return None;
+        }
+        let mut rig = Self::decode(payload, stack.base_positions().len())?;
+        rig.level_base = Some(signature);
+        Some(rig)
+    }
+
+    pub fn encode_levels(&self, stack: &Multires) -> Option<Vec<u8>> {
+        let signature = self.level_base.filter(|&hash| hash == stack.rig_base_signature())?;
+        let mut data = signature.to_le_bytes().to_vec();
+        data.extend(self.encode());
+        Some(data)
+    }
+
+    /// Decode the payload shared by add_piece_rig and RIGG, with column-major
+    /// matrices and weights in the source vertex order.
     pub fn decode(data: &[u8], vertices: usize) -> Option<Self> {
         (1..=MAX_VERTICES).contains(&vertices).then(|| Self::decode_payload(data, vertices))?
     }
@@ -172,6 +270,7 @@ impl Rig {
             angles,
             world_from_bind,
             topology: 0,
+            level_base: None,
         })
     }
 
@@ -187,6 +286,7 @@ impl Rig {
             angles: self.angles.clone(),
             world_from_bind: self.world_from_bind,
             topology: 0,
+            level_base: None,
         })
     }
 
@@ -218,6 +318,9 @@ impl Rig {
 
     /// Match the mesh's chunk-local numbering after import or reopening.
     pub fn bind(mut self, mesh: &Mesh) -> Option<Self> {
+        if self.level_base.is_some() {
+            return None;
+        }
         let skeleton = Arc::make_mut(&mut self.skeleton);
         skeleton.weights =
             mesh.source_vertices().iter().map(|&v| skeleton.weights.get(v as usize).cloned()).collect::<Option<_>>()?;
@@ -226,7 +329,20 @@ impl Rig {
     }
 
     pub fn fits(&self, mesh: &Mesh) -> bool {
-        self.topology == mesh.topology_version() && self.skeleton.weights.len() == mesh.vertex_count()
+        self.level_base.is_none()
+            && self.topology == mesh.topology_version()
+            && self.skeleton.weights.len() == mesh.vertex_count()
+    }
+
+    pub fn fits_surface(&self, mesh: &Mesh, stack: Option<&Multires>) -> bool {
+        match stack {
+            Some(stack) => {
+                stack.is_bound_to(mesh)
+                    && self.level_base == Some(stack.rig_base_signature())
+                    && self.skeleton.weights.len() == stack.base_positions().len()
+            }
+            None => self.fits(mesh),
+        }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -258,35 +374,77 @@ impl Rig {
     /// weighted affine frames into the new ones. Undo stores the exact
     /// positions. A singular blend is rejected before changing the mesh.
     pub fn reposed(&self, next: &Self, positions: &[Vec3]) -> Option<Vec<Vec3>> {
-        if !Arc::ptr_eq(&self.skeleton, &next.skeleton) || positions.len() != self.skeleton.weights.len() {
+        let transforms = self.pose_transforms(next)?;
+        if positions.len() != transforms.len() {
             return None;
         }
-        let before = self.skin_matrices();
-        let after = next.skin_matrices();
-        let to_bind = self.world_from_bind.inverse();
         positions
             .iter()
-            .zip(&self.skeleton.weights)
-            .map(|(&point, influences)| {
-                let blend = |matrices: &[Mat4]| {
-                    if influences.is_empty() {
-                        Mat4::IDENTITY
-                    } else {
-                        influences
-                            .iter()
-                            .fold(Mat4::ZERO, |m, &(bone, weight)| m + matrices[usize::from(bone)] * weight)
-                    }
+            .zip(transforms)
+            .map(|(&point, frame)| {
+                let moved = frame.transform_point3(point);
+                moved.is_finite().then_some(moved)
+            })
+            .collect()
+    }
+
+    /// Per-vertex affine maps between poses. Apply the linear part to a
+    /// stored sculpt displacement so edits follow the same skin as points.
+    pub fn pose_transforms(&self, next: &Self) -> Option<Vec<Mat4>> {
+        if !Arc::ptr_eq(&self.skeleton, &next.skeleton) {
+            return None;
+        }
+        self.between_frames(next, &self.skin_frames(), &next.skin_frames())
+    }
+
+    pub fn level_pose_transforms(&self, next: &Self, stack: &Multires) -> Option<Vec<Vec<Mat4>>> {
+        if self.level_base != Some(stack.rig_base_signature()) || !Arc::ptr_eq(&self.skeleton, &next.skeleton) {
+            return None;
+        }
+        let mut old = self.skin_frames();
+        let mut new = next.skin_frames();
+        let mut transforms = Vec::with_capacity(stack.level_count());
+        for level in 0..stack.level_count() {
+            if level > 0 {
+                old = stack.refine_skin_frames(level, &old)?;
+                new = stack.refine_skin_frames(level, &new)?;
+            }
+            transforms.push(self.between_frames(next, &old, &new)?);
+        }
+        Some(transforms)
+    }
+
+    fn skin_frames(&self) -> Vec<Mat4> {
+        let matrices = self.skin_matrices();
+        self.skeleton
+            .weights
+            .iter()
+            .map(|influences| {
+                let mut blend = if influences.is_empty() {
+                    Mat4::IDENTITY
+                } else {
+                    influences.iter().fold(Mat4::ZERO, |m, &(bone, weight)| m + matrices[usize::from(bone)] * weight)
                 };
-                let old = blend(&before);
-                let new = blend(&after);
+                blend.w_axis.w = 1.0;
+                blend
+            })
+            .collect()
+    }
+
+    fn between_frames(&self, next: &Self, before: &[Mat4], after: &[Mat4]) -> Option<Vec<Mat4>> {
+        let to_bind = self.world_from_bind.inverse();
+        before
+            .iter()
+            .zip(after)
+            .map(|(&old, &new)| {
                 if old == new && self.world_from_bind == next.world_from_bind {
-                    return Some(point);
+                    return Some(Mat4::IDENTITY);
                 }
                 if old.determinant().abs() < 1e-5 || new.determinant().abs() < 1e-5 {
                     return None;
                 }
-                let moved = (next.world_from_bind * new * old.inverse() * to_bind).transform_point3(point);
-                moved.is_finite().then_some(moved)
+                let transform = next.world_from_bind * new * old.inverse() * to_bind;
+                transform.is_finite().then_some(transform)
             })
             .collect()
     }
@@ -381,6 +539,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spine_bend_moves_hands_as_part_of_the_arm_beside_the_hips() {
+        let spine_center = Vec3::Y * 0.35;
+        let mut guide = Armature::new(Vec3::ZERO, 0.33, None);
+        let spine = guide.add_child(0, spine_center, 0.16);
+        let chest = guide.add_child(spine, Vec3::Y * 0.68, 0.19);
+        guide.add_child(0, Vec3::new(0.13, -0.08, 0.0), 0.14);
+        guide.add_child(0, Vec3::new(-0.13, -0.08, 0.0), 0.14);
+
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for side in [-1.0, 1.0] {
+            let shoulder = guide.add_child(chest, Vec3::new(side * 0.24, 0.64, 0.0), 0.06);
+            let elbow = guide.add_child(shoulder, Vec3::new(side * 0.30, 0.37, 0.0), 0.04);
+            let wrist = guide.add_child(elbow, Vec3::new(side * 0.29, 0.13, 0.0), 0.03);
+            for x in [0.25, 0.32] {
+                let middle = guide.add_child(wrist, Vec3::new(side * x, 0.065, 0.0), 0.009);
+                guide.add_child(middle, Vec3::new(side * x, 0.0, 0.0), 0.007);
+                let first = positions.len() as u32;
+                positions.extend([
+                    Vec3::new(side * x, 0.015, 0.012),
+                    Vec3::new(side * x, 0.055, 0.012),
+                    Vec3::new(side * (x + 0.006), 0.035, -0.012),
+                ]);
+                triangles.push([first, first + 1, first + 2]);
+            }
+        }
+        let first = positions.len() as u32;
+        positions.extend([Vec3::new(-0.1, -0.06, 0.0), Vec3::new(0.1, -0.06, 0.0), Vec3::ZERO]);
+        triangles.push([first, first + 1, first + 2]);
+        let mesh = Mesh::new(positions, triangles);
+        let rig = Rig::from_armature(&guide, &mesh).unwrap();
+        guide.spheres[0].radius = 0.03;
+        assert_eq!(Rig::from_armature(&guide, &mesh).unwrap().skeleton.weights, rig.skeleton.weights);
+        let mut pose = rig.clone();
+        let mut angles = rig.angles().to_vec();
+        angles[rig.names().position(|name| name == "Joint 1").unwrap()] = Vec3::X * 21.0;
+        assert!(pose.set_angles(angles));
+        let posed = rig.reposed(&pose, &mesh.positions).unwrap();
+        let rotation = Quat::from_rotation_x(21f32.to_radians());
+        for (&before, &after) in mesh.positions.iter().zip(&posed) {
+            let expected =
+                if before.x.abs() > 0.2 { spine_center + rotation * (before - spine_center) } else { before };
+            assert!(after.abs_diff_eq(expected, 1e-6), "{before:?} moved to {after:?}, expected {expected:?}");
+        }
+
+        let mut posed_mesh = mesh.clone();
+        posed_mesh.replace_positions(posed);
+        let rebound = pose.rebind(&posed_mesh, None).unwrap();
+        let mut rest = rebound.clone();
+        assert!(rest.set_angles(vec![Vec3::ZERO; rebound.angles().len()]));
+        let restored = rebound.reposed(&rest, &posed_mesh.positions).unwrap();
+        for (&before, &after) in mesh.positions.iter().zip(&restored) {
+            assert!(after.abs_diff_eq(before, 1e-6), "{before:?} restored to {after:?}");
+        }
+    }
+
+    #[test]
     fn transfers_sculpt_detail_through_a_weighted_joint_and_back() {
         let root = Bone { name: "Root".into(), parent: None, bind: Mat4::IDENTITY, base: Quat::IDENTITY };
         let joint =
@@ -390,6 +605,7 @@ mod tests {
             angles: vec![Vec3::ZERO; 2],
             world_from_bind: Mat4::IDENTITY,
             topology: 0,
+            level_base: None,
         };
         let bytes = bind.encode();
         assert_eq!(Rig::decode(&bytes, 1), Some(bind.clone()));

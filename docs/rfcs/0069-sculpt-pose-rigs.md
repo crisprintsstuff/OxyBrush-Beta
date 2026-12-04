@@ -8,9 +8,13 @@ OxyBrush already saves [character rigs](0063-addon-workspaces.md#persistent-body
 2. Select the mesh and open **Tools > Pose rig (Beta)…**. Choose the OxySpheres guide and click **Bind mesh**. This creates a separate **Armature** in Pieces and parents the mesh to it. The guide remains available for editing and can be hidden.
 3. Select the armature in Pieces and click a joint in the viewport. Drag a rotation ring to preview the skeleton and release to apply the pose to the skin. Each drag is one Undo step. **Tools > Pose rig (Beta)…** also has numeric local rotations, reset, and joint visibility.
 
-Binding runs in a worker and snapshots the chosen layout. The mesh remains in place and receives up to four normalized influences per vertex based on distance and sphere radius. The armature stores its rest skeleton and pose in an optional `RIGA` section. The mesh keeps its existing `RIGG` skin and the normal scene parent link. Older files with a rig on the mesh can still be posed. The armature and mesh can be selected separately, and dragging a joint rotates it about its pivot. Edit rest joint positions and radii in the OxySpheres guide before binding. Moving the armature as a piece moves its visible descendants with it.
+Binding runs in a worker and snapshots the chosen layout. The mesh remains in place and receives automatic skin weights from the nearest joint links. The armature stores its rest skeleton and pose in an optional `RIGA` section. Single-level skins use the existing `RIGG` section. The mesh uses the normal scene parent link. Older files with a rig on the mesh can still be posed. The armature and mesh can be selected separately, and dragging a joint rotates it about its pivot. Edit joint positions and links in the OxySpheres guide before binding. Sphere radii still set the guide's volume when generating a mesh. Moving the armature as a piece moves its visible descendants with it.
 
-This pass works with an editable single-level mesh of up to 100,000 vertices and a layout of 2 to 256 joints. The weights are a spatial estimate, so closely spaced limbs can pick up each other's influence. Bake editable strokes before posing. A topology change suspends posing until the mesh has its original correspondence. Animation stays in OxyCharacter.
+Bind an editable mesh with up to 100,000 base vertices and 2 to 256 joints. With subdivision levels, bind from any active level. The rig stores weights on the base and interpolates them throughout the stack. The saved `RIGM` section identifies the subdivision base. Posing updates every level and keeps its detail. The active level, paint, and visibility stay as they were.
+
+Artists can sculpt in a T- or A-pose before binding. Living Strokes stay editable for layer strength, visibility, and deletion through a pose change. The pose transports each stroke at the level it was made and updates its contribution across the stack. Brush paths from the previous pose retain their changes as deltas. Undo restores the earlier pose and brush paths.
+
+The binder finds the nearest bone segment and blends its endpoint joints near the pivot. Small finger joints stay part of the hand when the hand lies beside the hips. To update an existing rig affected by the old bind, return it to its rest pose, select the mesh, and choose **Rebind mesh**. Select a joint and choose **Preview joint weights** to see its influence on the skin. After rebuilding the base topology, select the mesh and choose **Rebind mesh**. This recalculates weights in the current pose and keeps the armature and visible shape in place. Rebind is one Undo step. Animation stays in OxyCharacter.
 
 ## Klay references
 
@@ -18,7 +22,7 @@ Klay's public notes show a distinct approach to building and posing armatures. T
 
 Three ideas to evaluate in OxyBrush:
 
-- **Separate joint placement from posing.** This pass uses the existing OxySpheres editor for placement and a small posing panel. A later pass can test picking joints directly in the viewport and refining weights for close limbs.
+- **Separate joint placement from posing.** This pass uses the existing OxySpheres editor for placement and a small posing panel. The posed joints can be picked directly in the viewport, with a separate weight preview to inspect the bind.
 - **Measure the whole interactive stroke.** Replay the same tablet input on 1M and 10M triangle meshes. Measure dab work, normal updates, dirty chunk uploads, and frame latency together. This shows whether the next bottleneck is compute, transfers, or drawing.
 - **Try one GPU path at a time.** Prototype a local fixed-topology Draw brush on wgpu storage buffers, starting with the existing dirty-chunk layout. Compare geometry, masking, symmetry, Undo, and save output against the CPU path. Use this experiment to decide whether to extend GPU sculpting or try a separate dirty-volume SDF prototype.
 

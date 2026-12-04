@@ -93,6 +93,10 @@ pub enum Action {
         invert: bool,
         pressure: f32,
     },
+    ProposeSculptPatch {
+        name: String,
+        strokes: Vec<ProposalStroke>,
+    },
     Mask {
         op: MaskOp,
     },
@@ -155,6 +159,18 @@ pub enum Action {
         undo_group: Option<String>,
         patch: crate::state::GeometryPatch,
     },
+}
+
+/// One fixed-topology dab stroke in an isolated sculpt proposal.
+#[derive(Debug, Clone)]
+pub struct ProposalStroke {
+    pub brush: oxy_sculpt::BrushKind,
+    pub radius: f32,
+    pub strength: f32,
+    pub space: Space,
+    pub points: Vec<glam::Vec3>,
+    pub invert: bool,
+    pub pressure: f32,
 }
 
 /// Camera fields a `set_camera` call may change. Omitted JSON fields stay `None`.
@@ -227,6 +243,7 @@ pub fn parse_action(name: &str, args: &Value) -> Result<Action, String> {
             axis: opt_string(args, "radial_axis")?,
         }),
         "stroke" => parse_stroke(args),
+        "propose_sculpt_patch" => parse_proposal(args),
         "mask" => {
             let name = required_string(args, "op")?;
             let op = MaskOp::parse(&name).ok_or_else(|| {
@@ -328,6 +345,41 @@ fn undo_group(args: &Value) -> Result<Option<String>, String> {
         return Err("undo_group must contain 1–128 bytes and cannot be blank".into());
     }
     Ok(group)
+}
+
+const MAX_PROPOSAL_STROKES: usize = 12;
+const MAX_PROPOSAL_POINTS: usize = 256;
+
+fn parse_proposal(args: &Value) -> Result<Action, String> {
+    let name = required_string(args, "name")?;
+    if name.trim().is_empty() || name.len() > 120 {
+        return Err("Give the proposal a name of up to 120 UTF-8 bytes".into());
+    }
+    let batch = args.get("strokes").and_then(Value::as_array).ok_or("A proposal needs a strokes array")?;
+    if !(1..=MAX_PROPOSAL_STROKES).contains(&batch.len()) {
+        return Err(format!("A proposal needs 1 to {MAX_PROPOSAL_STROKES} strokes"));
+    }
+    let strokes = batch
+        .iter()
+        .map(|args| {
+            let name = required_string(args, "brush")?;
+            let brush = brush_from_name(&name)
+                .filter(|kind| kind.uses_gravity())
+                .ok_or_else(|| format!("'{name}' is not a sculpt dab brush supported by patch proposals"))?;
+            let radius =
+                opt_f32(args, "radius")?.filter(|&r| r > 0.0).ok_or("radius must be positive in world units")?;
+            let strength = opt_f32(args, "strength")?.unwrap_or(0.4);
+            if !(0.0..=1.0).contains(&strength) {
+                return Err("Proposal strength must be between 0 and 1".into());
+            }
+            if args.get("points").and_then(Value::as_array).is_some_and(|p| p.len() > MAX_PROPOSAL_POINTS) {
+                return Err(format!("A proposal stroke supports up to {MAX_PROPOSAL_POINTS} path points"));
+            }
+            let Action::Stroke { space, points, invert, pressure } = parse_stroke(args)? else { unreachable!() };
+            Ok(ProposalStroke { brush, radius, strength, space, points, invert, pressure })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Action::ProposeSculptPatch { name: name.trim().into(), strokes })
 }
 
 fn parse_stroke(args: &Value) -> Result<Action, String> {
@@ -465,6 +517,29 @@ fn tool(name: &str, description: &str, properties: &Value, required: &[&str]) ->
 pub fn tool_defs() -> Vec<Value> {
     let none = json!({});
     vec![
+        tool(
+            "propose_sculpt_patch",
+            "Desktop only. Sculpt a named batch of dab strokes on an isolated copy of the active checkpoint piece and return a local .oxypatch path. The artist opens it in Sculpt Patches to review and apply. Up to 12 strokes with 256 points each. Radius is in world units; screen points use the current viewport.",
+            &json!({
+                "name": {"type": "string"},
+                "strokes": {"type": "array", "minItems": 1, "maxItems": MAX_PROPOSAL_STROKES, "items": {
+                    "type": "object",
+                    "properties": {
+                        "brush": {"type": "string", "description": "Sculpt dab brush, for example Draw, Clay, Smooth, Crease"},
+                        "radius": {"type": "number", "exclusiveMinimum": 0},
+                        "strength": {"type": "number", "minimum": 0, "maximum": 1},
+                        "space": {"enum": ["world", "screen"]},
+                        "points": {"type": "array", "minItems": 1, "maxItems": MAX_PROPOSAL_POINTS, "items": {
+                            "type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "number"}
+                        }},
+                        "invert": {"type": "boolean"},
+                        "pressure": {"type": "number", "minimum": 0, "maximum": 1}
+                    },
+                    "required": ["brush", "radius", "space", "points"]
+                }}
+            }),
+            &["name", "strokes"],
+        ),
         tool(
             "list_strokes",
             "Living strokes (desktop app only): whether recording is on, and the active piece's editable strokes (id, brush, when made, points moved, strength, group) and groups (id, name, strength, visible, stroke ids), newest stroke first.",

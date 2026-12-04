@@ -1,6 +1,6 @@
 # RFC 0070 · Sculpt patches
 
-**Status** · Checkpoint review, conflict painting, surface replay, and CLI diff and merge implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
+**Status** · Checkpoint review, conflict painting, surface replay, CLI diff and merge, and local-agent proposals are implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
 
 A sculpt patch is a small file of edits to one piece since a checkpoint. A mentor can send a 3D paintover, an artist can try a variation in a fork, and two artists can review their changes to a shared sculpt without exchanging a complete project each time. OxyBrush imports and exports the file locally. People can share it over Discord, email, a shared folder, or Git.
 
@@ -53,6 +53,12 @@ oxybrush-cli merge recipient.oxb critique.oxypatch merged.oxb --strength 75
 
 `merge --preview` reports the number of strokes and overlapping vertices. `merge` applies the incoming changes additively as an editable Living Strokes group in a separate project. `--strength` ranges from 0 to 150 percent and defaults to 100 percent. On rebuilt copies, use the desktop replay preview. For per-area overlap decisions, open the patch with **Compare and paint** in the desktop app.
 
+## Local-agent proposals
+
+With the desktop agent enabled, create a checkpoint on the active single-level piece. Use `propose_sculpt_patch` with a name and a batch of supported dab strokes. The agent supplies a world-space brush radius and a world- or screen-space path per stroke. OxyBrush records the batch on a background copy of the current mesh and returns a path to an `.oxypatch` under local application data.
+
+Use **Tools > Sculpt patches (Beta)… > Review patch…** to open the proposal. The same review, overlap painting, and Apply flow works for proposals and patches from another artist. The live sculpt and its Undo history stay untouched until the artist applies the patch.
+
 ## Follow-up phases
 
 | Phase | Scope |
@@ -60,7 +66,7 @@ oxybrush-cli merge recipient.oxb critique.oxypatch merged.oxb --strength 75
 | 1 · Checkpoint and review | Export a patch from one piece, review on a matching checkpoint, and apply as an undoable Living Strokes group. Add overlap display when both sides’ deltas are available. |
 | 2 · Conflict painter | Compare both sides and paint how much of each contribution to keep. Verify resolution survives save and reopen. |
 | 3 · Surface replay | Preview recorded dab strokes on rebuilt checkpoint forks, show projected coverage, and report which strokes could not be placed. |
-| 4 · Local agent and CLI | CLI diff, merge preview, and merge support matching checkpoints. Next, let the local agent stage edits on an isolated draft and return a patch for review. Git merge-driver integration follows explicit CLI operations. |
+| 4 · Local agent and CLI | CLI diff, merge preview, and merge support matching checkpoints. The desktop local agent can stage a batch of sculpt strokes on an isolated copy and return a patch for review. Git merge-driver integration follows explicit CLI operations. |
 
 ## Acceptance for the first Beta
 
