@@ -1033,13 +1033,14 @@ mod tests {
             ctx.enable_accesskit();
             ed.material_brush.channel = channel;
             ed.scene.active_mut().render_textures.base_color_layers.as_mut().unwrap().selected = selected;
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(240.0);
                 layer_controls(ui, &mut ed);
             });
+            output.textures_delta.clear();
             let update = output.platform_output.accesskit_update.expect("accessibility tree");
             let hint =
-                update.nodes.iter().filter_map(|(_, node)| node.label()).find(|label| label.contains(FILL_LAYER_HINT));
+                update.nodes.iter().filter_map(|(_, node)| node.value()).find(|text| text.contains(FILL_LAYER_HINT));
             assert_eq!(
                 hint,
                 action.map(|action| format!("“{action}” updates the whole fill. {FILL_LAYER_HINT}")).as_deref()
