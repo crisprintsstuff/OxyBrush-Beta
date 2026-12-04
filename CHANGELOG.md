@@ -10,6 +10,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
+- **Texture paint (Beta).** Selected Fill layers explain how to paint local changes on a separate layer or reveal lower layers with a mask.
+
 - **Workspaces (Beta).** Show the project tab even with one project open.
   Mirror X/Y/Z sit beside Undo and Redo. Size, Strength, and Focal Shift
   have wider tracks and taller drag targets. Levels and scene controls

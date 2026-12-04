@@ -698,6 +698,8 @@ pub(crate) fn edit_layers(ed: &mut Editor, label: &'static str, edit: impl FnOnc
     ed.history.record(label, oxy_history::Step::RenderTextures { piece, previous });
 }
 
+const FILL_LAYER_HINT: &str = "Choose “Add paint” for local changes, or use a mask to reveal the layers below.";
+
 pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
     let Some(piece) = ed.scene.try_active() else { return };
     let piece_id = piece.id;
@@ -779,6 +781,11 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
         selected_layer_actions(ui, ed, &stack, selected, enabled, color);
         if let Some(channel) = channel {
             material_layer_controls(ui, ed, layer, channel, enabled && has_uvs, &base);
+        }
+        if matches!(layer.source, BaseColorLayerSource::Fill(_)) {
+            let action = if channel.is_some() { "Use brush value" } else { "Use brush color" };
+            let hint = format!("“{action}” updates the whole fill. {FILL_LAYER_HINT}");
+            ui.add(egui::Label::new(hint).wrap());
         }
     }
     if !crate::texture_bake::active(ed) {
@@ -1003,5 +1010,41 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     ui.add(egui::Slider::new(ed.strength_mut(BrushKind::Paint), 0.0..=1.0).text("Strength"));
     if !ed.scene.try_active().is_some_and(|p| p.mesh.has_uvs()) {
         ui.small("Select a piece with UVs.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_layer_hint_only_appears_for_the_selected_fill() {
+        let mut ed = Editor::for_tests();
+        let mut layers = BaseColorLayers::new([4, 4], None);
+        assert!(layers.add(Some([125, 125, 125])));
+        assert!(layers.add(None));
+        ed.scene.active_mut().render_textures.base_color_layers = Some(Box::new(layers));
+        for (selected, channel, action) in [
+            (0, None, Some("Use brush color")),
+            (0, Some(MaterialChannel::Metallic), Some("Use brush value")),
+            (1, Some(MaterialChannel::Metallic), None),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ed.material_brush.channel = channel;
+            ed.scene.active_mut().render_textures.base_color_layers.as_mut().unwrap().selected = selected;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(240.0);
+                layer_controls(ui, &mut ed);
+            });
+            output.textures_delta.clear();
+            let update = output.platform_output.accesskit_update.expect("accessibility tree");
+            let hint =
+                update.nodes.iter().filter_map(|(_, node)| node.value()).find(|text| text.contains(FILL_LAYER_HINT));
+            assert_eq!(
+                hint,
+                action.map(|action| format!("“{action}” updates the whole fill. {FILL_LAYER_HINT}")).as_deref()
+            );
+        }
     }
 }
