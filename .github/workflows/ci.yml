@@ -55,7 +55,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libxkbcommon-x11-0
-      - name: Test viewport shading and path tracing on Vulkan software rendering
+      - name: Test viewport shading, path tracing, and stroke profiling on software Vulkan
         env:
           WGPU_BACKEND: vulkan
         run: |
@@ -65,6 +65,8 @@ jobs:
           cargo test -p oxy-render --test xray -- --ignored
           cargo test -p oxy-render --lib gpu_preview_matches -- --ignored
           cargo test -p oxy-app --bin oxybrush viewport_camera_export -- --ignored
+          cargo test -p oxy-mesh --features profile-moves move_profile_counts_work_since_the_last_read
+          cargo run -p oxy-render --features stroke-profile --example stroke_timing -- smoke draw
       - run: cargo build -p oxy-app
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" env XDG_RUNTIME_DIR=/tmp ./target/debug/oxybrush --demo --screenshot screenshot.png
       - uses: actions/upload-artifact@v4

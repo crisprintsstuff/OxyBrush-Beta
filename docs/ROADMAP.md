@@ -78,6 +78,10 @@ The fundamentals that most separate OxyBrush from mature sculpting tools, plus t
 | 3.9 | **iPad and Apple Pencil polish** | Palm rejection (Pencil vs. finger), pressure tuning, simplified panel layout, testing on real iPads. (4–8 wk) | ⏳ |
 | 3.10 | **TestFlight beta** | Signing and upload from CI; internal testers, then a public beta link. **Blocked on maintainer:** Apple Developer Program membership and App Store Connect API key (planned for later). (~1 wk once unblocked) | ⏳ blocked |
 
+The [dense sculpt stroke benchmark](TESTING_GUIDE.md#profiling-dense-sculpt-strokes)
+measures CPU brush and mesh updates through offscreen frame completion on 1M
+and 10M triangle meshes.
+
 **Exit criteria:** sculpt at 60 fps on a 10M-triangle multires mesh on reference hardware; OxyBrush runs on an iPad with Apple Pencil pressure (distributed via TestFlight once 3.10 is unblocked); every item has tests; README and user docs updated.
 
 ### iPad notes

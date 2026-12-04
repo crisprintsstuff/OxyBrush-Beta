@@ -235,6 +235,35 @@ Each of these is something we couldn't check without you:
 - **From 3.0.5:** try **Tools > Retopology (draw quads)…** on a real sculpt (a head is ideal): does drawing quads feel right, and what do you miss?
 - **Anything confusing:** if you had to guess how something works, that's a bug in the interface.
 
+## Profiling dense sculpt strokes
+
+From a source checkout, run these on the machine you want to measure. Use
+`smoke` in place of the mesh size for a quick check, or change `draw` to
+`smooth` to profile the Smooth brush.
+
+```sh
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- 1m draw
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- 10m draw
+```
+
+Each run uses the same path and pressure ramp across a sphere. It discards
+five warmup frames, then reports median and p95 times over 48 samples. It uses
+the mesh raycast, brush, Undo chunk capture, and viewport renderer. It reports
+normals and bounds separately from the rest of the brush work and shows how
+many dabs, vertex moves, and dirty chunk updates the run made. The 10-million
+triangle case needs more RAM and GPU memory than the 1-million triangle case.
+
+**Dirty buffer staging** measures CPU work that packs changed vertices and
+queues uploads. **Wait for submission** measures the remaining time for the
+queued copies and rendering to finish. Uploads and rendering share a
+submission. The total is for an offscreen frame and includes the explicit
+wait. Desktop input dispatch, UI drawing, monitor presentation, and work at
+the end of a stroke are outside this measurement.
+
+Compare runs with the same adapter, driver, thread count, brush, mesh size,
+and build profile. Include those details and the whole timing table when
+sharing results. Software adapters are useful for checking the benchmark runs.
+
 ## 4. Reporting
 
 - **Bugs:** in the app, **Help > Report a bug…** opens a GitHub issue form with your version, OS and GPU filled in. Please include steps to reproduce and attach the log file (**Help > Open log folder**; after a crash use `oxybrush.previous.log`).
