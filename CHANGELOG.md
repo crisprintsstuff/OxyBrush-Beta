@@ -7,6 +7,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Added
 
 - **Scene armatures (Beta).** Binding creates a selectable armature parent in Pieces. Pick a joint in the viewport and rotate it with the gizmo, then release to apply the pose with one Undo step. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
+- **Sculpt Patch conflict painter.** Compare Mine, Merged, and Theirs and brush how to combine overlapping positional edits. Apply as one Undo step and revisit the saved resolution from Sculpt Patches. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
 
 ## [6.0.0-beta.1] - 2026-12-04
 

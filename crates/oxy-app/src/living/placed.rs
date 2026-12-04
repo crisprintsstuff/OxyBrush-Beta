@@ -306,6 +306,7 @@ impl Editor {
             name: name.clone(),
             strength: 1.0,
             visible: true,
+            resolution: None,
         });
 
         let painted = self.scene.pieces[index].mesh.is_painted()

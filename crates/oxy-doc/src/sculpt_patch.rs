@@ -1,5 +1,5 @@
 //! Persistent correspondence for local sculpt patches (RFC 0070).
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use std::sync::Arc;
 
 pub const MAX_VERTICES: usize = 500_000;
@@ -44,4 +44,28 @@ pub struct Patch {
     pub author: String,
     pub strokes: crate::SavedStrokes,
     pub alphas: Vec<crate::AlphaData>,
+}
+
+/// A positional conflict in checkpoint vertex order. The two mask channels
+/// attenuate the local and incoming contributions, respectively.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConflictPoint {
+    pub vertex: u32,
+    pub local: Vec3,
+    pub incoming: Vec3,
+    pub mask: Vec2,
+}
+
+impl ConflictPoint {
+    pub fn correction(self) -> Vec3 {
+        -self.local * self.mask.x - self.incoming * self.mask.y
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolution {
+    pub checkpoint: [u8; 32],
+    /// Runtime stroke ID or, in a saved stroke group, its STRK index.
+    pub stroke: u64,
+    pub points: Arc<[ConflictPoint]>,
 }

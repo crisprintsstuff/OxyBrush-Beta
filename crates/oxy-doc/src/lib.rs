@@ -723,6 +723,7 @@ pub struct SavedStrokeGroup {
     pub name: String,
     pub strength: f32,
     pub visible: bool,
+    pub resolution: Option<sculpt_patch::Resolution>,
 }
 
 /// One stroke: the points it moved (sorted) and what it did to each.

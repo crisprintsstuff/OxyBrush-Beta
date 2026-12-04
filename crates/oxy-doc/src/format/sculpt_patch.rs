@@ -3,7 +3,8 @@ use super::{
     Error, Reader, Result, decode_alpha, decode_stroke_recipes, decode_strokes, encode_stroke_recipes, encode_strokes,
 };
 use crate::sculpt_patch::{Checkpoint, MAX_FILE, MAX_RECEIPTS, MAX_STROKES, MAX_VERTICES, Patch};
-use glam::Vec3;
+use crate::sculpt_patch::{ConflictPoint, Resolution};
+use glam::{Vec2, Vec3};
 
 const MAX_LABEL: usize = 256;
 const MAX_ALPHAS: usize = 32;
@@ -195,6 +196,57 @@ pub fn decode_patch(data: &[u8]) -> Result<Patch> {
     Ok(patch)
 }
 
+pub(super) const MAX_RESOLUTION: usize = 45 + MAX_VERTICES * 36;
+
+pub(super) fn encode_resolution(group: u32, data: &Resolution) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(45 + data.points.len() * 36);
+    raw.push(1);
+    raw.extend(group.to_le_bytes());
+    raw.extend(data.checkpoint);
+    number(&mut raw, data.stroke as usize);
+    number(&mut raw, data.points.len());
+    for point in data.points.iter() {
+        raw.extend(point.vertex.to_le_bytes());
+        for x in point.local.to_array().into_iter().chain(point.incoming.to_array()).chain(point.mask.to_array()) {
+            raw.extend(x.to_le_bytes());
+        }
+    }
+    raw
+}
+
+pub(super) fn decode_resolution(raw: &[u8], checkpoint: &Checkpoint) -> Result<(u32, Resolution)> {
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u8()? != 1 {
+        return Err(invalid("unsupported sculpt resolution"));
+    }
+    let group = r.u32()?;
+    let id: [u8; 32] = r.take(32)?.try_into().unwrap();
+    let stroke = u64::from(r.u32()?);
+    let count = r.u32()? as usize;
+    if id != checkpoint.id || count == 0 || count > checkpoint.positions.len() || raw.len() != 45 + count * 36 {
+        return Err(invalid("sculpt resolution does not match the checkpoint"));
+    }
+    let mut points = Vec::<ConflictPoint>::with_capacity(count);
+    for _ in 0..count {
+        let vertex = r.u32()?;
+        let local = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+        let incoming = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+        let mask = Vec2::new(r.f32()?, r.f32()?);
+        if vertex as usize >= checkpoint.positions.len()
+            || points.last().is_some_and(|p| p.vertex >= vertex)
+            || !local.is_finite()
+            || !incoming.is_finite()
+            || !(mask.cmpge(Vec2::ZERO).all()
+                && mask.cmple(Vec2::ONE).all()
+                && mask.element_sum() <= 1.0 + f32::EPSILON)
+        {
+            return Err(invalid("invalid sculpt resolution point"));
+        }
+        points.push(ConflictPoint { vertex, local, incoming, mask });
+    }
+    Ok((group, Resolution { checkpoint: id, stroke, points: points.into() }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +281,27 @@ mod tests {
         patch.strokes.strokes[0].vertices[1] = 3;
         patch.strokes.strokes[0].deltas[0].x = f32::NAN;
         assert!(encode_patch(&patch).is_err());
+    }
+    #[test]
+    fn resolution_round_trips_and_rejects_out_of_range_masks() {
+        let checkpoint = Checkpoint {
+            id: [11; 32],
+            topology: [0; 32],
+            prefix: [0; 32],
+            prefix_len: 0,
+            positions: vec![Vec3::ZERO].into(),
+            order: vec![0].into(),
+            receipts: Vec::new(),
+        };
+        let mut data = Resolution {
+            checkpoint: checkpoint.id,
+            stroke: 2,
+            points: vec![ConflictPoint { vertex: 0, local: Vec3::X, incoming: Vec3::Y, mask: Vec2::splat(0.5) }].into(),
+        };
+        let raw = encode_resolution(4, &data);
+        assert_eq!(decode_resolution(&raw, &checkpoint).unwrap(), (4, data.clone()));
+        assert!(decode_resolution(&raw[..raw.len() - 1], &checkpoint).is_err());
+        std::sync::Arc::make_mut(&mut data.points)[0].mask = Vec2::ONE;
+        assert!(decode_resolution(&encode_resolution(4, &data), &checkpoint).is_err());
     }
 }
