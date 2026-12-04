@@ -12,10 +12,22 @@ use oxy_sculpt::recipe::alpha_fingerprint;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+mod replay;
+pub(crate) use replay::ReplayResult;
+
+struct ReplayOffer {
+    document: u64,
+    piece: u64,
+    revision: u64,
+    id: [u8; 32],
+    patch: Patch,
+}
+
 #[derive(Default)]
 pub(crate) struct PatchPanel {
     pub open: bool,
     pub review: Option<Review>,
+    replay_offer: Option<ReplayOffer>,
     name: String,
     author: String,
 }
@@ -35,6 +47,7 @@ pub(crate) struct Review {
     by_vertex: Vec<u32>,
     overlap: Vec<u32>,
     local: SavedStrokes,
+    replay: Option<Vec<replay::Skipped>>,
     conflicts: Vec<ConflictPoint>,
     conflict_by_live: Vec<usize>,
     editing: Option<u32>,
@@ -106,6 +119,20 @@ pub(crate) fn read_patch(path: &std::path::Path) -> Result<([u8; 32], Patch), St
     let mut bytes = Vec::new();
     file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
     Ok((Sha256::digest(&bytes).into(), decode_patch(&bytes).map_err(|err| err.to_string())?))
+}
+
+fn patch_alphas(patch: &Patch) -> Vec<Arc<Alpha>> {
+    patch
+        .alphas
+        .iter()
+        .map(|alpha| {
+            Arc::new(Alpha {
+                name: alpha.name.clone(),
+                size: alpha.size,
+                data: alpha.data.iter().copied().map(|v| v as f32 / 65535.0).collect(),
+            })
+        })
+        .collect()
 }
 
 fn inverse(order: &[u32]) -> Vec<u32> {
@@ -210,10 +237,6 @@ fn verify_baseline(piece: &Piece, c: &Checkpoint, strokes: &SavedStrokes) -> Res
     Ok(())
 }
 
-fn to_live(patch: &Patch, c: &Checkpoint) -> SavedStrokes {
-    patch.strokes.clone().renumbered(&c.order)
-}
-
 fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map: bool) -> Mesh {
     let mut mesh = source.clone();
     let mut touched = BTreeSet::new();
@@ -253,7 +276,8 @@ fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map:
     if map {
         mesh.color.fill(Vec3::splat(0.24));
         for &v in &review.overlap {
-            mesh.color[review.by_vertex[v as usize] as usize] = conflict_color(Vec2::ZERO);
+            mesh.color[review.by_vertex[v as usize] as usize] =
+                if review.replay.is_some() { Vec3::new(0.22, 0.68, 0.9) } else { conflict_color(Vec2::ZERO) };
         }
         for point in &review.conflicts {
             mesh.color[review.by_vertex[point.vertex as usize] as usize] = conflict_color(point.mask);
@@ -388,14 +412,124 @@ impl Editor {
         Ok((bytes, count, original - count))
     }
 
-    pub(crate) fn review_sculpt_patch(&mut self, id: [u8; 32], patch: Patch) -> Result<(), String> {
-        let (piece, c, mut local) = self.matching_checkpoint()?;
-        if patch.checkpoint != c.id || patch.strokes.vertices as usize != c.positions.len() {
+    fn verify_patch_source(&self, checkpoint: &Checkpoint, id: [u8; 32], patch: &Patch) -> Result<(), String> {
+        if patch.checkpoint != checkpoint.id || patch.strokes.vertices as usize != checkpoint.positions.len() {
             return Err("This patch belongs to a different sculpt checkpoint".into());
         }
-        if c.receipts.iter().any(|(other, group)| *other == id && self.living.group(*group).is_some()) {
+        if checkpoint.receipts.iter().any(|(other, group)| *other == id && self.living.group(*group).is_some()) {
             return Err("This sculpt patch is already applied".into());
         }
+        Ok(())
+    }
+
+    pub(crate) fn start_patch_replay(&mut self) -> Result<(), String> {
+        if self.documents.iter().any(|doc| doc.job.is_some()) {
+            return Err("Another operation is still running".into());
+        }
+        let piece = self.patch_piece()?;
+        let offer = self.patches.replay_offer.as_ref().ok_or("Open a patch to replay")?;
+        if offer.document != self.id || offer.piece != piece.id {
+            return Err("Return to the piece you selected to review the patch".into());
+        }
+        if offer.revision != self.history.revision() {
+            self.patches.replay_offer = None;
+            return Err("The project changed. Open the patch again to replay it.".into());
+        }
+        let checkpoint = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
+        self.verify_patch_source(checkpoint, offer.id, &offer.patch)?;
+        let scale = scene_scale(checkpoint);
+        let mesh = piece.mesh.clone();
+        let alphas = self.alphas.clone();
+        let offer = self.patches.replay_offer.take().unwrap();
+        let replay = ReplayResult {
+            document: offer.document,
+            piece: offer.piece,
+            revision: offer.revision,
+            versions: [mesh.topology_version(), mesh.edit_version(), mesh.face_version()],
+            id: offer.id,
+            patch: offer.patch,
+            skipped: Vec::new(),
+        };
+        self.start_job("Project sculpt patch".into(), Vec::new(), move || {
+            if !scale.is_finite() {
+                return Err("The sculpt checkpoint has invalid dimensions".into());
+            }
+            replay::project(replay, mesh, scale, alphas)
+                .map(|result| crate::editor::JobResult::PatchReplay(Box::new(result)))
+        });
+        Ok(())
+    }
+
+    pub(crate) fn finish_patch_replay(&mut self, result: ReplayResult) -> Result<(), String> {
+        let piece = self.patch_piece()?;
+        let mesh = &piece.mesh;
+        if result.document != self.id
+            || result.piece != piece.id
+            || result.revision != self.history.revision()
+            || result.versions != [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]
+        {
+            return Err("Sculpt patch replay expired because the project changed".into());
+        }
+        let checkpoint = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
+        let coverage = result
+            .patch
+            .strokes
+            .strokes
+            .iter()
+            .flat_map(|s| s.vertices.iter().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut review = Review {
+            document: self.id,
+            piece: piece.id,
+            revision: result.revision,
+            topology: result.versions[0],
+            edits: result.versions[1],
+            faces: result.versions[2],
+            id: result.id,
+            patch: result.patch,
+            strength: 1.0,
+            solo: false,
+            show_overlap: false,
+            by_vertex: (0..mesh.vertex_count() as u32).collect(),
+            overlap: coverage,
+            local: SavedStrokes::default(),
+            replay: Some(result.skipped),
+            conflicts: Vec::new(),
+            conflict_by_live: Vec::new(),
+            editing: None,
+            mine: None,
+            comparison: None,
+            brush: ConflictBrush::default(),
+            radius: 45.0,
+            blend: 0.5,
+            painting: None,
+            mesh: mesh.clone(),
+        };
+        review.mesh = preview_mesh(mesh, checkpoint, &review, false, false);
+        self.patches.review = Some(review);
+        self.patches.open = true;
+        Ok(())
+    }
+
+    pub(crate) fn review_sculpt_patch(&mut self, id: [u8; 32], patch: Patch) -> Result<(), String> {
+        self.patches.replay_offer = None;
+        let piece = self.patch_piece()?;
+        let c = piece.sculpt_checkpoint.as_deref().ok_or("Open the shared checkpoint project first")?;
+        if !c.valid() {
+            return Err("This piece has invalid checkpoint geometry".into());
+        }
+        self.verify_patch_source(c, id, &patch)?;
+        if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh, &c.order) != c.topology {
+            self.patches.replay_offer =
+                Some(ReplayOffer { document: self.id, piece: piece.id, revision: self.history.revision(), id, patch });
+            self.patches.open = true;
+            self.status = "Topology changed. Preview the patch’s brush recipes on the current surface.".into();
+            return Ok(());
+        }
+        let mut local = canonical_strokes(&self.living, piece, &c.order);
+        verify_baseline(piece, c, &local)?;
         let scale = scene_scale(c);
         let mut budgets = vec![0.0; c.positions.len()];
         for stroke in &patch.strokes.strokes {
@@ -441,6 +575,7 @@ impl Editor {
             by_vertex,
             overlap: overlap.into_iter().collect(),
             local,
+            replay: None,
             conflicts,
             conflict_by_live,
             editing: None,
@@ -488,10 +623,10 @@ impl Editor {
         let piece = self.scene.active();
         let c = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
         review.strength = strength;
-        review.solo = solo;
+        review.solo = solo && review.replay.is_none();
         review.show_overlap = show_overlap;
         let source = review.mine.as_ref().unwrap_or(&piece.mesh);
-        review.mesh = preview_mesh(source, c, &review, solo, show_overlap);
+        review.mesh = preview_mesh(source, c, &review, review.solo, show_overlap);
         if let Some([mine, _]) = review.comparison.take() {
             let theirs = preview_mesh(source, c, &review, true, false);
             review.comparison = Some([mine, theirs]);
@@ -505,7 +640,17 @@ impl Editor {
             return Err("The patch preview expired after the project changed".into());
         }
         let review = self.patches.review.take().unwrap();
-        let (piece, c, _) = self.matching_checkpoint()?;
+        let (piece, c) = if review.replay.is_some() {
+            let piece = self.patch_piece()?;
+            let checkpoint = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
+            if review.patch.strokes.strokes.is_empty() {
+                return Err("There are no projected strokes to apply".into());
+            }
+            (piece, checkpoint)
+        } else {
+            let (piece, c, _) = self.matching_checkpoint()?;
+            (piece, c)
+        };
         let (piece_id, topology, points) = (piece.id, piece.mesh.topology_version(), piece.mesh.vertex_count());
         let checkpoint = c.id;
         let mut correction: Vec<_> = review
@@ -547,25 +692,16 @@ impl Editor {
         if receipts.len() >= MAX_RECEIPTS {
             return Err("This checkpoint has reached its imported patch limit".into());
         }
-        let strokes = to_live(&review.patch, c);
+        let brought = patch_alphas(&review.patch);
+        let strokes =
+            if review.replay.is_some() { review.patch.strokes } else { review.patch.strokes.renumbered(&c.order) };
         let group = self.living.next_group;
         let name = review.patch.name;
-        let brought: Vec<_> = review
-            .patch
-            .alphas
-            .into_iter()
-            .map(|a| {
-                Arc::new(Alpha {
-                    name: a.name,
-                    size: a.size,
-                    data: a.data.into_iter().map(|v| v as f32 / 65535.0).collect(),
-                })
-            })
-            .collect();
         let mut alphas = self.alphas.clone();
         alphas.extend(brought.iter().cloned());
         let find = |query: AlphaLookup| alphas.iter().find(|alpha| query.matches(alpha)).cloned();
-        let changed = self.living_commit("Apply sculpt patch", piece_id, Vec::new(), |living| {
+        let label = if review.replay.is_some() { "Apply projected sculpt patch" } else { "Apply sculpt patch" };
+        let changed = self.living_commit(label, piece_id, Vec::new(), |living| {
             living.next_group += 1;
             living.groups.push(StrokeGroup {
                 id: group,
@@ -653,7 +789,11 @@ impl Editor {
             self.reveal_vertex_color();
         }
         self.apply_pane_canvas();
-        self.status = format!("Applied sculpt patch {name}");
+        self.status = if let Some(skipped) = review.replay {
+            format!("Applied projected sculpt patch {name} ({} skipped)", skipped.len())
+        } else {
+            format!("Applied sculpt patch {name}")
+        };
         Ok(())
     }
 }
@@ -740,6 +880,7 @@ impl Editor {
             by_vertex,
             overlap: data.points.iter().map(|p| p.vertex).collect(),
             local,
+            replay: None,
             conflicts: data.points.to_vec(),
             editing: Some(group_id),
             mine: Some(mine),
@@ -757,8 +898,9 @@ impl Editor {
     }
 
     pub(crate) fn set_patch_comparison(&mut self, show: bool) -> Result<(), String> {
-        if self.current_patch_preview().is_none() {
-            return Err("The patch preview expired after the project changed".into());
+        let review = self.current_patch_preview().ok_or("The patch preview expired after the project changed")?;
+        if review.replay.is_some() {
+            return Err("Compare and paint requires the original checkpoint topology".into());
         }
         let mut review = self.patches.review.take().unwrap();
         let piece = self.scene.active();
@@ -907,6 +1049,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         ed.status = "Sculpt patch preview closed because the project changed".into();
     }
     if let Some(review) = &ed.patches.review {
+        let count = review.patch.strokes.strokes.len();
         let (mut strength, mut solo, mut overlap) = (review.strength, review.solo, review.show_overlap);
         let mut compare = review.comparison.is_some();
         let (mut brush, mut radius, mut blend) = (review.brush, review.radius, review.blend);
@@ -922,19 +1065,31 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                 if !review.patch.author.is_empty() {
                     ui.label(format!("By {}", review.patch.author));
                 }
-                ui.label(format!(
-                    "{} strokes · {} overlapping vertices",
-                    review.patch.strokes.strokes.len(),
-                    review.overlap.len()
-                ));
+                if let Some(skipped) = &review.replay {
+                    ui.label(format!("{count} projected · {} skipped", skipped.len()));
+                    ui.small("Replayed from recorded brush paths. Check the result on this surface.");
+                    if !skipped.is_empty() {
+                        ui.collapsing("Skipped strokes", |ui| {
+                            egui::ScrollArea::vertical().max_height(144.0).show(ui, |ui| {
+                                for row in skipped {
+                                    ui.label(format!("{} · {} · {}", row.stroke, row.brush, row.reason));
+                                }
+                            });
+                        });
+                    }
+                } else {
+                    ui.label(format!("{count} strokes · {} overlapping vertices", review.overlap.len()));
+                }
                 ui.add(
                     egui::Slider::new(&mut strength, 0.0..=1.5)
                         .text("Strength")
                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                 );
-                ui.add_enabled_ui(!review.conflicts.is_empty(), |ui| {
-                    ui.checkbox(&mut compare, "Compare and paint");
-                });
+                if review.replay.is_none() {
+                    ui.add_enabled_ui(!review.conflicts.is_empty(), |ui| {
+                        ui.checkbox(&mut compare, "Compare and paint");
+                    });
+                }
                 if compare {
                     ui.label("Brush the overlap in Merged.");
                     if overlap {
@@ -955,13 +1110,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                         );
                     }
                     solo = false;
-                } else {
+                } else if review.replay.is_none() {
                     ui.checkbox(&mut solo, "Solo on checkpoint");
                 }
-                ui.add_enabled_ui(!review.overlap.is_empty(), |ui| ui.checkbox(&mut overlap, "Show overlap"));
+                let map_label = if review.replay.is_some() { "Show projected coverage" } else { "Show overlap" };
+                ui.add_enabled_ui(!review.overlap.is_empty(), |ui| ui.checkbox(&mut overlap, map_label));
                 ui.horizontal(|ui| {
                     let label = if review.editing.is_some() { "Apply resolution" } else { "Apply patch" };
-                    apply = ui.button(label).clicked();
+                    apply = ui.add_enabled(count != 0, egui::Button::new(label)).clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
             });
@@ -989,6 +1145,22 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
     let mut open = true;
     let mut action = None;
     egui::Window::new("Sculpt patches (Beta)").open(&mut open).show(ctx, |ui| {
+        if let Some(offer) = &ed.patches.replay_offer {
+            ui.strong(&offer.patch.name);
+            ui.label("This piece’s topology changed after the checkpoint.");
+            ui.small("Project the recorded brush paths onto the current surface to preview the patch.");
+            ui.horizontal(|ui| {
+                if ui.button("Replay on current surface").clicked()
+                    && let Err(err) = ed.start_patch_replay()
+                {
+                    ed.status = err;
+                }
+                if ui.button("Cancel").clicked() {
+                    ed.patches.replay_offer = None;
+                }
+            });
+            return;
+        }
         let has_checkpoint = ed.scene.try_active().is_some_and(|p| p.sculpt_checkpoint.is_some());
         if has_checkpoint {
             ui.label("This piece has a checkpoint.");
@@ -1051,6 +1223,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         }
     });
     ed.patches.open = open;
+    if !open {
+        ed.patches.replay_offer = None;
+    }
     action
 }
 

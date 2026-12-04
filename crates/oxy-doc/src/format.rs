@@ -233,6 +233,7 @@
 //!   the open curve is lost, as it always was.
 //! - `SRES` (optional): the conflict paint for a preceding STRK group.
 //! - `SKPT` (optional): the preceding piece’s sculpt checkpoint and imported patch receipts (RFC 0070).
+//! - `SKPR` (optional): the same checkpoint data for a piece rebuilt with a different vertex count. Its order is retained for ancestry, not for indexing the rebuilt mesh.
 //! - `STRK` (optional, since 4.0.0-beta.9): editable strokes (Living
 //!   strokes, RFC 0017) of the **preceding** `PIEC`, each stored as what it
 //!   changed, so it can still be faded or removed after reopening. See
@@ -530,10 +531,10 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             sections.push((*b"LINK", b));
         }
         if let Some(checkpoint) = &p.sculpt_checkpoint
-            && checkpoint.order.len() == p.mesh.positions.len()
             && checkpoint.valid()
         {
-            sections.push((*b"SKPT", sculpt_patch::encode_checkpoint(checkpoint)));
+            let tag = if checkpoint.order.len() == p.mesh.positions.len() { *b"SKPT" } else { *b"SKPR" };
+            sections.push((tag, sculpt_patch::encode_checkpoint(checkpoint)));
         }
         if let Some(st) = p.strokes.as_ref().filter(|st| !st.strokes.is_empty() || !st.parts.is_empty()) {
             if !st.strokes.is_empty() {
@@ -1467,7 +1468,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let rig_follower = &tag == b"RIGF";
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
-        let checkpoint = &tag == b"SKPT";
+        let checkpoint = matches!(&tag, b"SKPT" | b"SKPR");
         let resolution = &tag == b"SRES";
         let optional = resolution
             || checkpoint
@@ -2026,9 +2027,12 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     log::warn!("ignoring a damaged link on piece {:?}", piece.name);
                 }
             }
-            b"SKPT" => {
-                if let Some(piece) = scene.pieces.last_mut() {
-                    match sculpt_patch::decode_checkpoint(&raw, piece.mesh.positions.len()) {
+            b"SKPT" | b"SKPR" => {
+                if let Some(piece) = scene.pieces.last_mut()
+                    && piece.sculpt_checkpoint.is_none()
+                {
+                    let vertices = (&tag == b"SKPT").then_some(piece.mesh.positions.len());
+                    match sculpt_patch::decode_checkpoint(&raw, vertices) {
                         Ok(checkpoint) => piece.sculpt_checkpoint = Some(checkpoint.into()),
                         Err(e) => log::warn!("ignoring damaged sculpt checkpoint: {e}"),
                     }
@@ -2037,6 +2041,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             b"SRES" => {
                 if let Some(piece) = scene.pieces.last_mut()
                     && let (Some(strokes), Some(checkpoint)) = (&mut piece.strokes, &piece.sculpt_checkpoint)
+                    && checkpoint.order.len() == piece.mesh.positions.len()
                     && let Ok((group_id, resolution)) = sculpt_patch::decode_resolution(&raw, checkpoint)
                     && strokes.strokes.get(resolution.stroke as usize).is_some_and(|s| s.group == Some(group_id))
                     && let Some(group) = strokes.groups.iter_mut().find(|group| group.id == group_id)
