@@ -11347,7 +11347,7 @@ mod tests {
         ed.add_tab("sphere");
         let ctx = egui::Context::default();
         test_apply_theme(&ctx, false, 1.0, ed.layout);
-        let size = egui::vec2(1280.0, 800.0);
+        let size = egui::vec2(1680.0, 800.0);
         let widgets = |ed: &mut Editor, label| {
             widgets_in_screen(ed, &ctx, size, |node| node.label().or_else(|| node.value()) == Some(label))
         };
@@ -11374,6 +11374,29 @@ mod tests {
     }
 
     #[test]
+    fn workspace_stroke_sliders_keep_full_tracks_at_both_header_sizes() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        for width in [610.0, 1680.0] {
+            let ctx = egui::Context::default();
+            test_apply_theme(&ctx, false, 1.0, ed.layout);
+            let sliders = widgets_in_screen(&mut ed, &ctx, egui::vec2(width, 800.0), |node| {
+                node.role() == egui::accesskit::Role::Slider
+            });
+            let tracks: Vec<_> = sliders.iter().filter(|r| r.top() < 200.0).collect();
+            assert_eq!(tracks.len(), 3, "width {width}: {sliders:?}");
+            for track in tracks {
+                assert!(
+                    track.width() >= 100.0 && track.height() >= 20.0 && track.right() <= width,
+                    "width {width}: {track:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn compact_workspace_switcher_keeps_global_controls_in_view() {
         let mut ed = Editor::for_tests();
         ed.layout = UiLayout::Workspaces;
@@ -11384,6 +11407,11 @@ mod tests {
         let widgets = |ed: &mut Editor, label| widgets_in_screen(ed, &ctx, size, |node| node.label() == Some(label));
 
         let chooser = widgets(&mut ed, "Switch workspace")[0];
+        let single_tab = ctx
+            .data(|data| data.get_temp::<Vec<(egui::Rect, egui::Rect)>>(egui::Id::unique("tab_bar_test_tabs")))
+            .unwrap();
+        assert_eq!(single_tab.len(), 1);
+        assert!(single_tab[0].0.is_positive() && single_tab[0].1.right() < chooser.left());
         for label in ["Scene", "Brushes", "Layout"] {
             assert!(
                 widgets(&mut ed, label)
@@ -12412,7 +12440,11 @@ mod tests {
         let ctx = egui::Context::default();
         let id = egui::Id::unique("tab_bar_test_tabs");
         assert!(widgets_labelled(&mut ed, &ctx, "Projects").is_empty());
-        assert!(ctx.data(|d| d.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).is_none());
+        let single = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).unwrap();
+        assert_eq!(single.len(), 1);
+        let (tab, close) = single[0];
+        assert!(tab.is_positive() && tab.left() >= 0.0 && tab.right() <= close.left());
+        assert!(close.is_positive() && close.right() < 1440.0);
 
         for n in 0..10 {
             ed.add_tab("sphere");

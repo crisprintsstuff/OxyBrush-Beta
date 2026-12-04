@@ -8,8 +8,8 @@
 Choose **Workspaces** in Preferences > Appearance > Layout & Scale. Sculpt, Retopology, Paint,
 Materials, and Presentation share the current project and undo history.
 Each starts with its relevant panels open. Undo and Redo sit at the left
-of the header. When multiple projects are open, their tabs follow those
-buttons on the same row as the right-aligned workflows. Long filenames
+of the header. Project tabs follow those buttons on the same row as the
+right-aligned workflows, including when only one project is open. Long filenames
 fit within each tab and show in full on hover. **Projects** lists every
 open file, and the strip brings the active tab into view after a switch.
 
@@ -25,7 +25,8 @@ The key hint follows the assigned shortcut.
 Mirror axes, subdivision levels, **Scene**, **Brushes**, and **Layout** sit
 to the right of the active tools on a wide desktop when Stroke Controls
 is in the top dock and has room. A narrow window or a different dock
-configuration puts these controls on their own row below navigation.
+configuration puts these controls on their own row below navigation. The
+brush sliders keep their full track width as the header gets narrower.
 **Scene** keeps scene status, help, and linked-project actions.
 
 The Sculpt and Paint strips keep the current brush picker, alpha, material,

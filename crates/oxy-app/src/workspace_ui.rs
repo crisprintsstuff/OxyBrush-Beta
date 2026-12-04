@@ -79,8 +79,8 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
             ui.set_min_height(WORKFLOW_HEIGHT);
             history_controls(ui, ed);
             ui.separator();
-            let has_projects = ed.documents.len() > 1;
-            let project_room = if has_projects { 152.0 } else { 0.0 };
+            let has_overflow_menu = ed.documents.len() > 1;
+            let project_room = if has_overflow_menu { 152.0 } else { 116.0 };
             let full_tabs = workflow_tabs_width(ui, ed);
             let tab_room = ui.available_width() - project_room;
             let compact = full_tabs + 1.0 > tab_room;
@@ -89,10 +89,9 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
             let search = if show_search { command_width(tab_room - tab_width - spacing) } else { 0.0 };
             let search_room = if search > 0.0 { search + spacing } else { 0.0 };
             let tabs_left = ui.max_rect().right() - tab_width - search_room;
-            if has_projects {
-                let width = (tabs_left - ui.next_widget_position().x - spacing).max(36.0);
-                ui.scope(|ui| tab_strip(ui, ed, (width - 92.0).max(24.0), true));
-            }
+            let width = (tabs_left - ui.next_widget_position().x - spacing).max(36.0);
+            let reserved = if has_overflow_menu { 92.0 } else { 30.0 };
+            ui.scope(|ui| tab_strip(ui, ed, (width - reserved).max(24.0), true));
             ui.add_space((tabs_left - ui.next_widget_position().x).max(0.0));
             ui.allocate_ui_with_layout(
                 egui::vec2(tab_width, WORKFLOW_HEIGHT),
@@ -108,7 +107,10 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
         });
     });
 
-    let inline = ui.available_width() >= 1240.0
+    // Keep the wider slider tracks intact. Favorites need their own space
+    // before scene controls can share this row.
+    let inline_width = 1480.0 + 30.0 * ed.favorite_brushes.len() as f32;
+    let inline = ui.available_width() >= inline_width
         && ed.show_panels
         && ed.workspace.is_open(Panel::StrokeControls)
         && ed.menu_docks.iter().all(Option::is_none)
@@ -385,8 +387,12 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
                 .any(|entry| entry.dock == dock && entry.panel == Panel::Brushes && ed.workspace.is_open(entry.panel))
             {
                 164.0
+            } else if panel_count == 1 && room.x >= 1120.0 {
+                43.0
+            } else if panels.contains(&Panel::StrokeControls) && room.x < 760.0 {
+                100.0
             } else {
-                if panel_count == 1 && room.x >= 1120.0 { 43.0 } else { 72.0 }
+                72.0
             };
             let min = if shared_top { 38.0 } else { 44.0 };
             (default, min, ((room.y - 145.0) / remaining).clamp(min, 340.0))
@@ -741,16 +747,20 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
     });
 }
 
+const BRUSH_SLIDER_WIDTH: f32 = 112.0;
+
 fn brush_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     current_pickers(ui, ed, false, true);
     selection_control(ui, ed, true);
     // Leave a full row for the sliders when the pickers take most of the width.
-    if ui.available_size_before_wrap().x < if compact { 445.0 } else { 500.0 } {
+    if ui.available_size_before_wrap().x < 650.0 {
         ui.end_row();
     } else {
         ui.separator();
     }
-    ui.spacing_mut().slider_width = if compact { 44.0 } else { 76.0 };
+    let spacing = ui.spacing_mut();
+    spacing.slider_width = BRUSH_SLIDER_WIDTH;
+    spacing.interact_size.y = spacing.interact_size.y.max(24.0);
     quick_controls(ui, ed, compact);
 }
 
