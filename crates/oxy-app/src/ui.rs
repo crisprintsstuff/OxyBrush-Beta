@@ -6823,6 +6823,7 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let mut action_show_all = false;
     let mut action_unparent: Option<Vec<u64>> = None;
     let mut action_parent_to: Option<(Vec<u64>, u64)> = None;
+    let mut action_joint_attachment = None;
     let mut action_toggle_fold = None;
     let mut action_duplicate = None;
     let mut action_delete = None;
@@ -6943,6 +6944,10 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 let p = &doc.scene.pieces[i];
                 let piece_id = p.id;
                 let piece_name = p.name.clone();
+                let can_attach = p.can_attach_to_joint();
+                let joint_label = p.parent_joint.and_then(|_| doc.scene.joint_parent_of(p.id)).and_then(|(parent, joint)| {
+                    Some((parent.name.as_str(), parent.rig.as_ref()?.names().nth(joint)?))
+                });
                 let piece_triangles = p.mesh.triangle_count();
                 let is_visible = p.visible;
                 // Shown lighter (Lighter inactive pieces): a lower level for now.
@@ -7114,13 +7119,20 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                                             egui::vec2(btn_w, 18.0),
                                             egui::Button::selectable(
                                                 is_selected,
-                                                RichText::new(&p.name).color(text_color),
+                                                RichText::new(match joint_label {
+                                                    Some((_, joint)) => format!("{} · {joint}", p.name),
+                                                    None => p.name.clone(),
+                                                }).color(text_color),
                                             )
                                             .frame(false)
                                             .sense(egui::Sense::click_and_drag())
                                             .truncate(),
                                         );
-                                        let btn = tips::hover(btn, plain::PIECE_ACTIVATE);
+                                        let btn = if let Some((armature, joint)) = joint_label {
+                                            btn.on_hover_text(format!("{} → {armature} / {joint}", p.name))
+                                        } else {
+                                            tips::hover(btn, plain::PIECE_ACTIVATE)
+                                        };
                                         if keyboard_select == Some(i) {
                                             btn.request_focus();
                                             btn.scroll_to_me(None);
@@ -7289,6 +7301,14 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                             action_unparent = Some(context_ids.clone());
                             ui.close();
                         }
+                    }
+                    if context_ids.len() == 1
+                        && can_attach
+                        && ed.scene.pieces.iter().any(|p| p.is_armature() && ed.scene.can_parent(piece_id, p.id))
+                        && ui.button("Joint attachment…").clicked()
+                    {
+                        action_joint_attachment = Some(i);
+                        ui.close();
                     }
                     let can_have_parent = ed.scene.pieces.iter().any(|other| {
                         !context_ids.contains(&other.id)
@@ -7489,6 +7509,10 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     }
     if let Some(ids) = action_unparent {
         ed.unparent_pieces(&ids);
+    }
+    if let Some(i) = action_joint_attachment {
+        ed.scene.set_active(i);
+        ed.open_pose_rig();
     }
     if let Some((child_ids, parent_id)) = action_parent_to {
         ed.place_pieces_as_children(&child_ids, parent_id);

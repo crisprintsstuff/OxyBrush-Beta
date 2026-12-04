@@ -27,6 +27,7 @@ pub struct CopiedPiece {
     pub render_textures: oxy_mesh::render_material::RenderTextures,
     pub rig: Option<oxy_mesh::rig::Rig>,
     pub follows_parent_pose: bool,
+    pub parent_joint: Option<u32>,
     /// Index in the same clipboard batch when its parent was copied alongside it.
     pub parent_in_batch: Option<usize>,
     pub strokes: Vec<crate::living::LivingStroke>,
@@ -477,7 +478,7 @@ impl Editor {
         {
             return false;
         }
-        let previous = p.parent;
+        let previous = Step::parent(p);
         let child_name = p.name.clone();
         let target_name = parent_id.and_then(|id| self.scene.get(id)).map(|p| p.name.clone());
         self.scene.set_parent(child_id, parent_id);
@@ -486,7 +487,7 @@ impl Editor {
                 Some(name) => format!("Parent {child_name} to {name}"),
                 None => format!("Unparent {child_name}"),
             },
-            vec![Step::Parent { piece: child_id, previous }],
+            vec![previous],
         );
         self.status = match &target_name {
             Some(name) => format!("Parented {child_name} under {name}"),
@@ -502,12 +503,12 @@ impl Editor {
         let mut first_name = String::new();
         for &id in piece_ids {
             let Some(p) = self.scene.get(id) else { continue };
-            if let Some(prev) = p.parent {
+            if p.parent.is_some() {
                 if first_name.is_empty() {
                     first_name = p.name.clone();
                 }
+                steps.push(Step::parent(p));
                 self.scene.set_parent(id, None);
-                steps.push(Step::Parent { piece: id, previous: Some(prev) });
                 count += 1;
             }
         }
@@ -537,6 +538,7 @@ impl Editor {
         }
         let Some(p) = self.scene.get(piece_id) else { return };
         let prev_parent = p.parent;
+        let previous = Step::parent(p);
         let child_name = p.name.clone();
 
         // Check parenting validity if changing parent
@@ -576,7 +578,7 @@ impl Editor {
             if let Some(pid) = new_parent {
                 self.folded_pieces.remove(&pid);
             }
-            steps.push(Step::Parent { piece: piece_id, previous: prev_parent });
+            steps.push(previous);
         }
 
         if from_idx != insert_idx {
@@ -623,8 +625,8 @@ impl Editor {
             let Some(p) = self.scene.get(cid) else { continue };
             let prev_parent = p.parent;
             if prev_parent != Some(parent_id) {
+                steps.push(Step::parent(p));
                 self.scene.set_parent(cid, Some(parent_id));
-                steps.push(Step::Parent { piece: cid, previous: prev_parent });
             }
         }
         self.folded_pieces.remove(&parent_id);
@@ -710,6 +712,7 @@ impl Editor {
                     render_textures: piece.render_textures.clone(),
                     rig: piece.rig.as_ref().filter(|rig| rig.fits(&piece.mesh)).cloned(),
                     follows_parent_pose: piece.follows_parent_pose,
+                    parent_joint: piece.parent_joint,
                     parent_in_batch,
                     strokes,
                     groups,
@@ -769,6 +772,7 @@ impl Editor {
         for (k, item) in batch.iter().enumerate() {
             if let Some(p_idx) = item.parent_in_batch {
                 self.scene.pieces[base_idx + k].parent = Some(new_ids[p_idx]);
+                self.scene.pieces[base_idx + k].parent_joint = item.parent_joint;
             }
         }
         let doc_idx = self.active_document;

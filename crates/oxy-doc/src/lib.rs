@@ -83,6 +83,9 @@ pub struct Piece {
     /// The piece this piece is parented to, if any. Transforming the parent
     /// transforms this piece and all other descendants with it.
     pub parent: Option<u64>,
+    /// Joint index on the parent armature. Mesh coordinates and the applied
+    /// pose together describe the offset from the joint.
+    pub parent_joint: Option<u32>,
     /// When this piece is a linked copy of another (#327): its mesh is the
     /// original's, moved by the transform, and the app keeps it so.
     pub link: Option<PieceLink>,
@@ -340,6 +343,7 @@ impl Piece {
             fur: None,
             fur_colors: None,
             parent: None,
+            parent_joint: None,
             link: None,
             own_level: None,
         }
@@ -398,6 +402,15 @@ impl Piece {
         self.spheres.is_some()
     }
 
+    /// An independently editable mesh can follow an armature without deforming.
+    pub fn can_attach_to_joint(&self) -> bool {
+        self.rig.is_none()
+            && !self.follows_parent_pose
+            && !self.is_spheres()
+            && self.link.is_none()
+            && self.mesh.triangle_count() != 0
+    }
+
     /// An unweighted skeleton with no renderable surface of its own.
     pub fn is_armature(&self) -> bool {
         self.mesh.vertex_count() == 0 && self.rig.as_ref().is_some_and(oxy_mesh::rig::Rig::is_unweighted)
@@ -444,6 +457,7 @@ impl Piece {
                     fur: self.fur.clone(),
                     fur_colors: self.fur_colors,
                     parent: None,
+                    parent_joint: None,
                     link: None,
                     own_level: None,
                     polygons: None,
@@ -472,6 +486,7 @@ impl Piece {
                 fur: self.fur.clone(),
                 fur_colors: self.fur_colors,
                 parent: None,
+                parent_joint: None,
                 link: None,
                 own_level: None,
                 polygons: SavedPolygons::of(&self.mesh),
@@ -526,6 +541,8 @@ pub struct PieceData {
     pub fur_colors: Option<oxy_mesh::fur::Colors>,
     /// The `PARN` section: parent piece index. Filled in by [`Scene::to_data`].
     pub parent: Option<u32>,
+    /// The optional JPAR section. Joint index on the saved parent armature.
+    pub parent_joint: Option<u32>,
     /// The `LINK` section: the original's index and the transform, when
     /// the piece is a linked copy. Filled in by [`Scene::to_data`].
     pub link: Option<(u32, Mat4)>,
@@ -674,6 +691,7 @@ impl PieceData {
             fur,
             fur_colors: self.fur_colors,
             parent: None,
+            parent_joint: None,
             link: None,
             own_level: self.own_level,
         }
@@ -1097,6 +1115,29 @@ impl Scene {
         self.get(id)?.parent
     }
 
+    /// Resolve the attachment against the current parent armature.
+    pub fn joint_parent_of(&self, child: u64) -> Option<(&Piece, usize)> {
+        let child = self.get(child)?;
+        let joint = child.parent_joint? as usize;
+        let parent = self.get(child.parent?)?;
+        (child.can_attach_to_joint() && parent.is_armature() && joint < parent.rig.as_ref()?.angles().len())
+            .then_some((parent, joint))
+    }
+
+    /// Attach to a joint while keeping the piece in its current world placement.
+    pub fn set_joint_parent(&mut self, child: u64, parent: u64, joint: u32) -> bool {
+        if !self.get(child).is_some_and(Piece::can_attach_to_joint)
+            || !self.get(parent).is_some_and(|p| {
+                p.is_armature() && p.rig.as_ref().is_some_and(|rig| (joint as usize) < rig.angles().len())
+            })
+            || !self.set_parent(child, Some(parent))
+        {
+            return false;
+        }
+        self.get_mut(child).expect("validated child").parent_joint = Some(joint);
+        true
+    }
+
     /// All pieces whose immediate parent is `id`, in scene piece order.
     pub fn children_of(&self, id: u64) -> Vec<u64> {
         self.pieces.iter().filter(|p| p.parent == Some(id)).map(|p| p.id).collect()
@@ -1154,6 +1195,7 @@ impl Scene {
         }
         if let Some(p) = self.get_mut(child) {
             p.parent = parent;
+            p.parent_joint = None;
             true
         } else {
             false
@@ -1170,6 +1212,7 @@ impl Scene {
                 saved.generated_mesh = recipe.generated_mesh.and_then(|id| self.index_of(id)).map(|i| i as u64);
             }
             data.parent = p.parent.and_then(|pid| self.index_of(pid)).map(|idx| idx as u32);
+            data.parent_joint = data.parent.and(p.parent_joint);
             data.link = p.link.and_then(|l| Some((self.index_of(l.source)? as u32, l.transform)));
             data.instancers = p
                 .instancers
@@ -1225,7 +1268,7 @@ impl Scene {
         }
         let saved_instancers: Vec<Vec<SavedInstancer>> =
             data.pieces.iter_mut().map(|p| std::mem::take(&mut p.instancers)).collect();
-        let saved_parents: Vec<Option<u32>> = data.pieces.iter_mut().map(|p| p.parent.take()).collect();
+        let saved_parents: Vec<_> = data.pieces.iter_mut().map(|p| (p.parent.take(), p.parent_joint.take())).collect();
         let saved_links: Vec<Option<(u32, Mat4)>> = data.pieces.iter_mut().map(|p| p.link.take()).collect();
         let saved_skin_targets: Vec<_> =
             data.pieces.iter().map(|p| p.spheres.as_deref().and_then(|r| r.generated_mesh)).collect();
@@ -1253,7 +1296,8 @@ impl Scene {
         pieces.extend(from_skins);
         // Sources and parents are found by their place in the list; ids are new.
         let ids: Vec<u64> = pieces.iter().map(|p| p.id).collect();
-        for (i, (p, &parent_idx)) in pieces.iter_mut().zip(&saved_parents).enumerate() {
+        for (i, (p, (parent_idx, joint))) in pieces.iter_mut().zip(saved_parents).enumerate() {
+            p.parent_joint = joint;
             if let Some(parent_idx) = parent_idx {
                 let parent_idx = parent_idx as usize;
                 if parent_idx < ids.len() && parent_idx != i {
@@ -1314,10 +1358,17 @@ impl Scene {
             }
             safe_parents.push(ok_parent);
         }
-        let mut pieces = temp_scene.pieces;
-        for (p, parent) in pieces.iter_mut().zip(safe_parents) {
+        let mut scene = temp_scene;
+        for (p, parent) in scene.pieces.iter_mut().zip(safe_parents) {
             p.parent = parent;
         }
+        for i in 0..scene.pieces.len() {
+            let p = &scene.pieces[i];
+            if p.parent_joint.is_some() && scene.joint_parent_of(p.id).is_none() {
+                scene.set_parent(p.id, None);
+            }
+        }
+        let pieces = scene.pieces;
         let active = data.active.min(pieces.len() - 1);
         Some(Self {
             pieces,

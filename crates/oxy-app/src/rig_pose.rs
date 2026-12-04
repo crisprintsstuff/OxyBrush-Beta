@@ -8,7 +8,7 @@ use crate::{
 };
 use egui::{ComboBox, Ui};
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3};
-use oxy_doc::{Piece, Scene};
+use oxy_doc::{Piece, PieceLink, Scene};
 use oxy_history::Step;
 use oxy_mesh::{
     Mesh, MeshData,
@@ -16,12 +16,16 @@ use oxy_mesh::{
     multires::Multires,
     rig::{MAX_ANGLE, MAX_BONES, MAX_JOINT_NAME_BYTES, MAX_VERTICES, Rig},
 };
+use std::collections::HashMap;
 
 fn source(mesh: &Mesh) -> [u64; 3] {
     [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]
 }
 
 fn armature_for_rebind<'a>(scene: &'a Scene, skin: &'a Piece) -> Option<&'a Rig> {
+    if skin.parent_joint.is_some() {
+        return None;
+    }
     skin.parent
         .and_then(|id| scene.get(id))
         .filter(|piece| piece.is_armature() || skin.follows_parent_pose)
@@ -46,8 +50,78 @@ pub(crate) struct PosePart {
     source: [u64; 3],
     mesh: Mesh,
     stack: Option<Multires>,
-    rig: Rig,
+    rig: Option<Rig>,
+    link: Option<PieceLink>,
     strokes: Vec<(u64, StrokeProjection)>,
+}
+
+impl PosePart {
+    fn new(piece: &Piece, strokes: Vec<(u64, StrokeProjection)>) -> Self {
+        Self {
+            id: piece.id,
+            source: source(&piece.mesh),
+            mesh: piece.mesh.clone(),
+            stack: piece.multires.clone(),
+            rig: piece.rig.clone(),
+            link: piece.link,
+            strokes,
+        }
+    }
+
+    fn skin(&mut self, angles: &[Vec3]) -> Result<(), &'static str> {
+        let rig = self.rig.as_ref().expect("skin rig");
+        let mut next = rig.clone();
+        if !next.set_angles(angles.to_vec()) {
+            return Err("Invalid rig pose angles");
+        }
+        if let Some(stack) = &mut self.stack {
+            let frames = rig
+                .level_pose_transforms(&next, stack)
+                .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
+            crate::living::repose_stack(stack, &mut self.mesh, &frames, &mut self.strokes)
+                .ok_or("Couldn't pose the subdivision mesh and its layers")?;
+        } else {
+            let frames =
+                rig.pose_transforms(&next).ok_or("This pose collapses part of the skin. Try a smaller rotation.")?;
+            self.move_points(frames.iter().copied())?;
+            for (_, stroke) in &mut self.strokes {
+                stroke.repose(&frames).ok_or("Couldn't move an editable stroke with the rig")?;
+            }
+        }
+        self.rig = Some(next);
+        Ok(())
+    }
+
+    fn move_rigid(&mut self, transform: Mat4, motions: &HashMap<u64, Mat4>) -> Result<(), &'static str> {
+        if let Some(stack) = &mut self.stack {
+            stack.transform_rigid(&mut self.mesh, transform).ok_or("Couldn't move the attached subdivision mesh")?;
+        } else {
+            self.move_points(std::iter::repeat(transform))?;
+        }
+        for (_, stroke) in &mut self.strokes {
+            stroke.transform_rigid(transform).ok_or("Couldn't move an editable stroke on the attached piece")?;
+        }
+        if let Some(rig) = &mut self.rig
+            && !rig.transform(transform)
+        {
+            return Err("Couldn't move the attached rig");
+        }
+        if let Some(link) = &mut self.link {
+            let source = motions.get(&link.source).map_or(Mat4::IDENTITY, |motion| motion.inverse());
+            link.transform = transform * link.transform * source;
+        }
+        Ok(())
+    }
+
+    fn move_points(&mut self, frames: impl Iterator<Item = Mat4>) -> Result<(), &'static str> {
+        for (point, frame) in self.mesh.positions.iter_mut().zip(frames) {
+            *point = frame.transform_point3(*point);
+            if !point.is_finite() {
+                return Err("This pose produced invalid mesh coordinates");
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct RigBinding {
@@ -99,6 +173,9 @@ fn bind_unavailable(piece: &Piece) -> Option<String> {
     if points > MAX_VERTICES {
         return Some(format!("Rig binding supports up to {MAX_VERTICES} vertices on the base mesh."));
     }
+    if piece.parent_joint.is_some() {
+        return Some("Detach this piece from its joint before binding.".into());
+    }
     if piece.follows_parent_pose || piece.rig.is_some() {
         return Some("This piece already has a rig.".into());
     }
@@ -130,16 +207,13 @@ pub(crate) fn finish_bind(doc: &mut Document, binding: RigBinding) -> String {
     let armature_id = armature.id;
     doc.scene.pieces.push(armature);
     let piece = doc.scene.get_mut(binding.piece).expect("validated mesh");
+    let previous = Step::parent(piece);
     piece.parent = Some(armature_id);
     piece.rig = Some(binding.rig);
     let status = format!("Bound {} to {armature_name}", piece.name);
     doc.history.record_compound(
         "Bind pose rig",
-        vec![
-            Step::Inserted { index },
-            Step::Parent { piece: binding.piece, previous: previous_parent },
-            Step::Rig { piece: binding.piece, previous: None },
-        ],
+        vec![Step::Inserted { index }, previous, Step::Rig { piece: binding.piece, previous: None }],
     );
     status
 }
@@ -147,6 +221,24 @@ pub(crate) fn finish_bind(doc: &mut Document, binding: RigBinding) -> String {
 impl Editor {
     pub(crate) fn open_pose_rig(&mut self) {
         self.show_rig_tools = true;
+    }
+
+    pub(crate) fn attach_piece_to_joint(&mut self, child: u64, parent: u64, joint: u32) {
+        self.pointer_up();
+        let Some(piece) = self.scene.get(child) else { return };
+        if piece.parent == Some(parent) && piece.parent_joint == Some(joint) {
+            return;
+        }
+        let previous = Step::parent(piece);
+        if !self.scene.set_joint_parent(child, parent, joint) {
+            self.status = "Choose a joint on an armature outside this piece’s hierarchy.".into();
+            return;
+        }
+        self.folded_pieces.remove(&parent);
+        self.history.record("Attach piece to joint", previous);
+        let name =
+            self.scene.joint_parent_of(child).and_then(|(armature, index)| armature.rig.as_ref()?.names().nth(index));
+        self.status = format!("Piece attached to {}", name.unwrap_or("joint"));
     }
 
     pub(crate) fn bind_pose_rig(&mut self, guide: u64) {
@@ -317,12 +409,12 @@ impl Editor {
             self.status = "Unparent pose followers in Pieces before removing a shared rig.".into();
             return;
         }
-        let armature = armature_parent(&self.scene, piece).map(|parent| (parent.id, parent.parent));
+        let armature_parent = armature_parent(&self.scene, piece).map(|parent| parent.parent);
         if let Some(previous) = self.scene.active_mut().rig.take() {
             let mut steps = vec![Step::Rig { piece: id, previous: Some(previous) }];
-            if let Some((parent, next_parent)) = armature {
+            if let Some(next_parent) = armature_parent {
+                steps.push(Step::parent(self.scene.active()));
                 self.scene.set_parent(id, next_parent);
-                steps.push(Step::Parent { piece: id, previous: Some(parent) });
             }
             self.history.record_compound("Remove pose rig", steps);
             self.status = "Rig removed. The current shape is kept.".into();
@@ -355,19 +447,32 @@ impl Editor {
             self.status = reason;
             return;
         }
-        let pieces = std::iter::once(body).chain(followers(&self.scene, body.id));
-        let parts: Vec<_> = pieces
-            .filter_map(|piece| {
-                let rig = piece.rig.as_ref()?;
-                (rig.angles() != angles).then(|| PosePart {
-                    id: piece.id,
-                    source: source(&piece.mesh),
-                    mesh: piece.mesh.clone(),
-                    stack: piece.multires.clone(),
-                    rig: rig.clone(),
-                    strokes: self.living.pose_records(piece),
-                })
-            })
+        let mut next = rig.clone();
+        if !next.set_angles(angles.clone()) {
+            self.status = "Invalid rig pose angles".into();
+            return;
+        }
+        let mut motions = HashMap::new();
+        if rig.angles() != angles {
+            for id in self.scene.children_of(body.id) {
+                let Some((_, joint)) = self.scene.joint_parent_of(id) else { continue };
+                let Some(transform) = joint_motion(rig, &next, joint) else {
+                    self.status = "Couldn't move a piece attached to this joint".into();
+                    return;
+                };
+                if transform != Mat4::IDENTITY {
+                    motions.insert(id, transform);
+                    for child in self.scene.descendants_of(id) {
+                        motions.insert(child, transform);
+                    }
+                }
+            }
+        }
+        let parts: Vec<_> = std::iter::once(body)
+            .chain(followers(&self.scene, body.id))
+            .filter(|piece| piece.rig.as_ref().is_some_and(|rig| rig.angles() != angles))
+            .chain(self.scene.pieces.iter().filter(|piece| motions.contains_key(&piece.id)))
+            .map(|piece| PosePart::new(piece, self.living.pose_records(piece)))
             .collect();
         if parts.is_empty() {
             return;
@@ -378,36 +483,14 @@ impl Editor {
             let parts = parts
                 .into_iter()
                 .map(|mut part| {
-                    let mut next = part.rig.clone();
-                    if !next.set_angles(angles.clone()) {
-                        return Err("Invalid rig pose angles");
-                    }
-                    if let Some(stack) = &mut part.stack {
-                        let frames = part
-                            .rig
-                            .level_pose_transforms(&next, stack)
-                            .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
-                        crate::living::repose_stack(stack, &mut part.mesh, &frames, &mut part.strokes)
-                            .ok_or("Couldn't pose the subdivision mesh and its layers")?;
+                    if let Some(&transform) = motions.get(&part.id) {
+                        part.move_rigid(transform, &motions)?;
                     } else {
-                        let frames = part
-                            .rig
-                            .pose_transforms(&next)
-                            .ok_or("This pose collapses part of the skin. Try a smaller rotation.")?;
-                        for (point, &frame) in part.mesh.positions.iter_mut().zip(&frames) {
-                            *point = frame.transform_point3(*point);
-                            if !point.is_finite() {
-                                return Err("This pose produced invalid mesh coordinates");
-                            }
-                        }
-                        for (_, stroke) in &mut part.strokes {
-                            stroke.repose(&frames).ok_or("Couldn't move an editable stroke with the rig")?;
-                        }
+                        part.skin(&angles)?;
                     }
                     let vertices: Vec<u32> = (0..part.mesh.vertex_count() as u32).collect();
                     part.mesh.update_after_move(&vertices);
                     part.mesh.tighten_bounds();
-                    part.rig = next;
                     Ok(part)
                 })
                 .collect::<Result<Vec<_>, &str>>()?;
@@ -420,7 +503,9 @@ pub(crate) fn finish_pose(doc: &mut Document, parts: Vec<PosePart>, revision: u6
     // A changed attachment, deleted piece, or edit invalidates the entire pose.
     if doc.history.revision() != revision
         || parts.iter().any(|part| {
-            !doc.scene.get(part.id).is_some_and(|piece| piece.rig.is_some() && source(&piece.mesh) == part.source)
+            !doc.scene
+                .get(part.id)
+                .is_some_and(|piece| piece.rig.is_some() == part.rig.is_some() && source(&piece.mesh) == part.source)
         })
     {
         return "Pose discarded because the rigged pieces changed".into();
@@ -435,8 +520,14 @@ pub(crate) fn finish_pose(doc: &mut Document, parts: Vec<PosePart>, revision: u6
             let previous_multires = std::mem::replace(&mut piece.multires, part.stack);
             steps.push(Step::Topology { piece: part.id, previous, previous_multires });
         }
-        let previous_rig = piece.rig.replace(part.rig).expect("validated rig");
-        steps.push(Step::Rig { piece: part.id, previous: Some(previous_rig) });
+        if let Some(rig) = part.rig {
+            let previous = piece.rig.replace(rig);
+            steps.push(Step::Rig { piece: part.id, previous });
+        }
+        if piece.link != part.link {
+            let previous = std::mem::replace(&mut piece.link, part.link);
+            steps.push(Step::Link { piece: part.id, previous });
+        }
     }
     doc.history.record_compound(label, steps);
     if let Some(entry) = doc.history.newest_id() {
@@ -474,7 +565,89 @@ struct JointNameDraft {
     focus: bool,
 }
 
+fn attachment_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) -> bool {
+    let Some(piece) = ed.scene.try_active().filter(|piece| piece.can_attach_to_joint()) else { return false };
+    let id = piece.id;
+    let armatures: Vec<_> =
+        ed.scene.pieces.iter().filter(|parent| parent.is_armature() && ed.scene.can_parent(id, parent.id)).collect();
+    if armatures.is_empty() && piece.parent_joint.is_none() {
+        return false;
+    }
+    let applied = ed.scene.joint_parent_of(id).map(|(parent, joint)| (parent.id, joint as u32));
+    let mut attach = None;
+    let mut detach = false;
+    ui.add_enabled_ui(!busy, |ui| {
+        ui.strong("Joint attachment");
+        let attached = ed
+            .scene
+            .joint_parent_of(id)
+            .and_then(|(armature, index)| Some((armature, armature.rig.as_ref()?.names().nth(index)?)));
+        if let Some((armature, name)) = attached {
+            ui.small(format!("Attached to {} / {name}", armature.name));
+        } else if piece.parent_joint.is_some() {
+            ui.small("The attached joint is missing.");
+        }
+        if let Some(first) = armatures.first() {
+            let key = ui.make_persistent_id(("joint_attachment", ed.id, id));
+            let mut draft = ui
+                .data(|data| data.get_temp::<(u64, u32)>(key))
+                .filter(|(parent, _)| armatures.iter().any(|p| p.id == *parent))
+                .or(applied)
+                .unwrap_or((first.id, 0));
+            let armature = armatures.iter().find(|p| p.id == draft.0).unwrap_or(first);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Armature");
+                let old = draft.0;
+                ComboBox::from_id_salt("attach_armature").selected_text(&armature.name).truncate().show_ui(ui, |ui| {
+                    for p in &armatures {
+                        ui.selectable_value(&mut draft.0, p.id, &p.name);
+                    }
+                });
+                if draft.0 != old {
+                    draft.1 = 0;
+                }
+            });
+            let rig = ed.scene.get(draft.0).and_then(|p| p.rig.as_ref()).expect("listed armature");
+            if draft.1 as usize >= rig.angles().len() {
+                draft.1 = 0;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Joint");
+                ComboBox::from_id_salt("attach_joint")
+                    .selected_text(rig.names().nth(draft.1 as usize).unwrap_or_default())
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for (index, name) in rig.names().enumerate() {
+                            ui.selectable_value(&mut draft.1, index as u32, name);
+                        }
+                    });
+            });
+            if ui
+                .add_enabled(applied != Some(draft), egui::Button::new("Attach to joint"))
+                .on_hover_text("Keep the piece where it is and make it follow this joint")
+                .clicked()
+            {
+                attach = Some(draft);
+            }
+            ui.data_mut(|data| data.insert_temp(key, draft));
+        }
+        if piece.parent_joint.is_some() {
+            detach = ui.button("Detach from joint").on_hover_text("Keep the current placement").clicked();
+        }
+    });
+    ui.separator();
+    if let Some((parent, joint)) = attach {
+        ed.attach_piece_to_joint(id, parent, joint);
+    } else if detach {
+        ed.unparent_pieces(&[id]);
+    }
+    true
+}
+
 pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    if attachment_controls(ui, ed, busy) {
+        return;
+    }
     let Some(piece) = ed.scene.try_active() else { return };
     if piece.follows_parent_pose {
         let owner =
@@ -615,10 +788,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .default_width(280.0)
         .show(ctx, |ui| {
             let busy = ed.documents.iter().any(|doc| doc.job.is_some());
-            let Some(piece) = ed.scene.try_active() else {
+            if ed.scene.try_active().is_none() {
                 ui.label("Select a mesh to bind or pose.");
                 return;
-            };
+            }
+            let show_attachment = attachment_controls(ui, ed, busy);
+            let piece = ed.scene.active();
             if piece.rig.is_some() || piece.follows_parent_pose || armature_for_rebind(&ed.scene, piece).is_some() {
                 let can_rebind = !piece.is_armature() && armature_for_rebind(&ed.scene, piece).is_some();
                 let can_inspect = piece.rig.is_some() && !piece.follows_parent_pose;
@@ -629,7 +804,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small("Click a joint in the viewport, then drag a rotation ring.");
                     }
                 }
-                controls(ui, ed, busy);
+                if !show_attachment {
+                    controls(ui, ed, busy);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ed.rig_weights.as_ref().is_some_and(|preview| preview.matches(ed)) {
                         if ui.button("Hide weights").clicked() {
@@ -657,7 +834,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 return;
             }
             if let Some(reason) = bind_unavailable(piece) {
-                ui.label(reason);
+                if !show_attachment || piece.parent_joint.is_none() {
+                    ui.label(reason);
+                }
                 return;
             }
             ui.strong(&piece.name);
@@ -671,6 +850,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 .map(|guide| (guide.id, guide.name.clone()))
                 .collect();
             if guides.is_empty() {
+                if show_attachment {
+                    return;
+                }
                 ui.label("Build a joint layout with OxySpheres and click Keep spheres. Then select the mesh to bind.");
                 return;
             }
@@ -723,6 +905,18 @@ fn joint_axes(frame: Mat4) -> Option<Mat3> {
     let x = frame.x_axis.truncate().try_normalize()?;
     let z = x.cross(frame.y_axis.truncate()).try_normalize()?;
     Some(Mat3::from_cols(x, z.cross(x), z))
+}
+
+fn joint_motion(before: &Rig, after: &Rig, joint: usize) -> Option<Mat4> {
+    let old = before.joint_frame(joint)?;
+    let new = after.joint_frame(joint)?;
+    if new == old {
+        return Some(Mat4::IDENTITY);
+    }
+    let rotation = joint_axes(new)? * joint_axes(old)?.transpose();
+    let rotation = Quat::from_mat3(&rotation).normalize();
+    let shift = new.w_axis.truncate() - rotation * old.w_axis.truncate();
+    Some(Mat4::from_rotation_translation(rotation, shift))
 }
 
 impl Editor {

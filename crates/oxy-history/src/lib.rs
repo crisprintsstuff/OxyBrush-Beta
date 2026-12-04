@@ -134,6 +134,7 @@ enum Change {
     Parent {
         piece: u64,
         parent: Option<u64>,
+        joint: Option<u32>,
     },
     /// The piece became, or stopped being, a linked copy.
     Link {
@@ -238,16 +239,23 @@ pub enum Step {
         edge: [u32; 2],
         previous: bool,
     },
-    /// The piece's parent was changed; this is its previous parent id.
+    /// The piece's parent or joint attachment was changed.
     Parent {
         piece: u64,
         previous: Option<u64>,
+        previous_joint: Option<u32>,
     },
     /// The piece's link (linked copy) was changed; this is the old one.
     Link {
         piece: u64,
         previous: Option<oxy_doc::PieceLink>,
     },
+}
+
+impl Step {
+    pub fn parent(piece: &Piece) -> Self {
+        Self::Parent { piece: piece.id, previous: piece.parent, previous_joint: piece.parent_joint }
+    }
 }
 
 impl From<Step> for Change {
@@ -280,7 +288,9 @@ impl From<Step> for Change {
                 Change::UvSeam { piece, topology, edge, marked: previous }
             }
             Step::Reordered { from, to } => Change::Reorder { from: to, to: from },
-            Step::Parent { piece, previous } => Change::Parent { piece, parent: previous },
+            Step::Parent { piece, previous, previous_joint } => {
+                Change::Parent { piece, parent: previous, joint: previous_joint }
+            }
             Step::Link { piece, previous } => Change::Link { piece, link: previous },
         }
     }
@@ -596,9 +606,10 @@ impl Change {
                 *marked = !*marked;
                 Some(*piece)
             }
-            Change::Parent { piece, parent } => {
+            Change::Parent { piece, parent, joint } => {
                 let p = scene.get_mut(*piece)?;
                 std::mem::swap(&mut p.parent, parent);
+                std::mem::swap(&mut p.parent_joint, joint);
                 Some(*piece)
             }
             Change::Link { piece, link } => {
@@ -1689,7 +1700,7 @@ mod tests {
 
         let mut h = History::default();
         s.set_parent(child_id, Some(parent_id));
-        h.record_compound("Parent piece", vec![Step::Parent { piece: child_id, previous: None }]);
+        h.record_compound("Parent piece", vec![Step::Parent { piece: child_id, previous: None, previous_joint: None }]);
 
         assert_eq!(s.parent_of(child_id), Some(parent_id));
         assert_eq!(h.undo(&mut s).as_deref(), Some("Parent piece"));

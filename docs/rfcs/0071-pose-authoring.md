@@ -1,6 +1,6 @@
 # RFC 0071 · Pose authoring tools for Beta
 
-**Status** · Proposed
+**Status** · Joint naming and rigid attachments in testing. Pose library and weight painting proposed.
 
 **Scope** · Joint names, a project pose library, rigid joint attachments, and skin weight painting.
 
@@ -22,9 +22,11 @@ Start with a searchable name list. An optional thumbnail can show the sculpt at 
 
 ## 4. Attach a piece to a joint
 
-Select a rigid mesh in Pieces, choose an armature and joint, and attach it while keeping its current placement. Store the piece's transform relative to the joint in that pose. As the joint moves, the piece follows as a rigid body. An artist can adjust that offset or detach the piece and keep its visible placement.
+Select a rigid mesh in Pieces and choose **Joint attachment…**. Pick an armature and joint, then choose **Attach to joint**. The prop retains its current placement and follows later poses as a rigid body. Move it with the piece gizmo to adjust the offset, or choose **Detach from joint** to keep its visible placement without following the next pose.
 
-Use the named joint in the Pieces row, with the armature available in the scene hierarchy. Include prop movement in the same Undo step as the pose. Detect an attachment that would create a cycle, and preserve a piece's placement when its joint is missing after an edit or load.
+Pieces shows the named joint on the prop row beneath the armature. A pose Undo restores both the skin and the props. An attachment that would create a cycle is rejected. If the saved joint is missing on load, the prop stays in place and can be attached again.
+
+The optional `JPAR` section stores the joint index on the armature named by `PARN`. The prop vertices and the saved pose define the offset in world space. A pose change converts the prop geometry between the old and new joint frames, including its subdivision levels.
 
 ## 5. Paint skin weights
 

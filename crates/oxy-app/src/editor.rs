@@ -7597,6 +7597,7 @@ impl Editor {
         self.add_piece(
             Piece {
                 parent: src.parent,
+                parent_joint: src.parent_joint,
                 symmetry_center,
                 multires,
                 material,
@@ -8718,8 +8719,9 @@ impl Editor {
         let mut steps = vec![Step::Removed { index, piece: Box::new(piece) }];
         for p in &mut self.scene.pieces {
             if p.parent == Some(piece_id) {
-                steps.push(Step::Parent { piece: p.id, previous: p.parent });
+                steps.push(Step::parent(p));
                 p.parent = None;
+                p.parent_joint = None;
             }
         }
         for id in sources {
@@ -12784,6 +12786,121 @@ mod tests {
         wait_job(&mut reopened);
         assert_ne!(reopened.scene.active().mesh.positions, before);
         assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), &[Vec3::ZERO; 2]);
+    }
+
+    #[test]
+    fn rig_attachment_keeps_its_offset_and_moves_with_pose_through_undo_and_reload() {
+        let mut ed = editor();
+        let body = ed.scene.active().id;
+        let mut spheres = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        let middle = spheres.add_child(0, Vec3::ZERO, 0.45);
+        let wrist = spheres.add_child(middle, Vec3::Y * 0.6, 0.45) as u32;
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(spheres, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let owner = ed.scene.parent_of(body).expect("bound armature");
+        ed.rename_pose_joint(wrist as usize, "Left wrist");
+        let first = vec![Vec3::ZERO, Vec3::ZERO, Vec3::Z * 25.0];
+        ed.pose_rig(first);
+        wait_job(&mut ed);
+        let body_before = ed.scene.get(body).unwrap().mesh.positions.clone();
+
+        let prop = Piece::new("Gauntlet", primitives::icosphere(0, 0.2));
+        let prop_id = prop.id;
+        ed.add_piece(prop, "Add gauntlet");
+        ed.add_level();
+        wait_job(&mut ed);
+        let prop_levels = |scene: &Scene, id| {
+            let piece = scene.get(id).unwrap();
+            let mut stack = piece.multires.clone().unwrap();
+            stack.sync_from(&piece.mesh);
+            stack.parts().1.into_iter().map(<[Vec3]>::to_vec).collect::<Vec<_>>()
+        };
+        let initial = prop_levels(&ed.scene, prop_id);
+        let revision = ed.history.revision();
+        ed.attach_piece_to_joint(prop_id, body, wrist);
+        ed.attach_piece_to_joint(prop_id, owner, 99);
+        assert_eq!(ed.history.revision(), revision);
+        ed.attach_piece_to_joint(prop_id, owner, wrist);
+        assert_eq!(ed.scene.joint_parent_of(prop_id).map(|(p, j)| (p.id, j)), Some((owner, wrist as usize)));
+        assert_eq!(prop_levels(&ed.scene, prop_id), initial);
+        assert!(!ed.scene.set_parent(owner, Some(prop_id)), "a joint prop is still in the scene hierarchy");
+        ed.undo_scene();
+        assert_eq!(ed.scene.parent_of(prop_id), None);
+        ed.redo_scene();
+        assert_eq!(ed.scene.parent_of(prop_id), Some(owner));
+
+        ed.symmetry.x = false;
+        assert!(ed.apply_gizmo_transform(
+            "Adjust prop placement",
+            crate::pose::Transform { translate: Vec3::new(0.21, 0.69, 0.13), linear: glam::Mat3::IDENTITY }
+        ));
+        let placed = prop_levels(&ed.scene, prop_id);
+        assert_ne!(placed, initial);
+        let detail = Piece::new("Fastener", primitives::icosphere(0, 0.04));
+        let detail_id = detail.id;
+        let detail_before = detail.mesh.positions.clone();
+        ed.scene.pieces.push(detail);
+        assert!(ed.scene.set_parent(detail_id, Some(prop_id)));
+        let still = Piece::new("Unattached", primitives::icosphere(0, 0.1));
+        let still_id = still.id;
+        let still_before = still.mesh.positions.clone();
+        ed.scene.pieces.push(still);
+        assert!(ed.scene.set_parent(still_id, Some(owner)));
+
+        let owner_index = ed.scene.index_of(owner).unwrap();
+        ed.scene.set_active(owner_index);
+        let frame =
+            |scene: &Scene, id| scene.get(id).unwrap().rig.as_ref().unwrap().joint_frame(wrist as usize).unwrap();
+        let placed_frame = frame(&ed.scene, owner);
+        ed.pose_rig(vec![Vec3::ZERO, Vec3::X * 30.0, Vec3::Z * 60.0]);
+        wait_job(&mut ed);
+        let posed = prop_levels(&ed.scene, prop_id);
+        assert_ne!(posed, placed, "{}", ed.status);
+        let motion = frame(&ed.scene, owner) * placed_frame.inverse();
+        let check_placement = |new: &[Vec3], old: &[Vec3]| {
+            assert_eq!(new.len(), old.len());
+            for (&new, &old) in new.iter().zip(old) {
+                assert!(new.abs_diff_eq(motion.transform_point3(old), 2e-5));
+            }
+        };
+        for (new, old) in posed.iter().zip(&placed) {
+            check_placement(new, old);
+        }
+        check_placement(&ed.scene.get(detail_id).unwrap().mesh.positions, &detail_before);
+        assert_eq!(ed.scene.get(still_id).unwrap().mesh.positions, still_before);
+        assert_ne!(ed.scene.get(body).unwrap().mesh.positions, body_before);
+        ed.undo_scene();
+        assert_eq!(prop_levels(&ed.scene, prop_id), placed);
+        assert_eq!(ed.scene.get(detail_id).unwrap().mesh.positions, detail_before);
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, body_before);
+        ed.redo_scene();
+        assert_eq!(prop_levels(&ed.scene, prop_id), posed);
+
+        ed.scene.set_active(owner_index);
+        let mut reopened = editor();
+        reopened.scene = Scene::from_data(format::decode(&format::encode(&ed.scene_data())).unwrap()).unwrap();
+        let prop = reopened.scene.pieces.iter().find(|p| p.name == "Gauntlet").unwrap();
+        let prop_id = prop.id;
+        let (owner, index) = reopened.scene.joint_parent_of(prop_id).unwrap();
+        assert_eq!(owner.rig.as_ref().unwrap().names().nth(index), Some("Left wrist"));
+        let owner_index = reopened.scene.index_of(owner.id).unwrap();
+        reopened.scene.set_active(owner_index);
+        let saved = prop_levels(&reopened.scene, prop_id);
+        reopened.unparent_pieces(&[prop_id]);
+        assert_eq!(prop_levels(&reopened.scene, prop_id), saved);
+        reopened.pose_rig(vec![Vec3::ZERO; 3]);
+        wait_job(&mut reopened);
+        assert_eq!(prop_levels(&reopened.scene, prop_id), saved);
+        reopened.undo_scene();
+        reopened.undo_scene();
+        assert!(reopened.scene.joint_parent_of(prop_id).is_some());
+        reopened.scene.set_active(owner_index);
+        reopened.pose_rig(vec![Vec3::ZERO; 3]);
+        wait_job(&mut reopened);
+        assert_ne!(prop_levels(&reopened.scene, prop_id), saved);
     }
 
     #[test]
