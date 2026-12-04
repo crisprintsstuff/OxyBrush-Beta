@@ -427,7 +427,7 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
     }
     vec![
         item(MenuId::SculptPatchesWindow, "Sculpt patches (Beta)…"),
-        cmd(Cmd::PoseRig, "Pose rig (Beta)…"),
+        cmd(Cmd::PoseRig, "OxyPose (Beta)…"),
         cmd(Cmd::DeformWindow, "Deform…"),
         cmd(Cmd::ClothFilter, "Cloth Filter…"),
         cmd_check(Cmd::ClothBrush, "Cloth Brush", ed.cloth_brush),
