@@ -81,7 +81,11 @@ The fundamentals that most separate OxyBrush from mature sculpting tools, plus t
 
 The [dense sculpt stroke benchmark](TESTING_GUIDE.md#profiling-dense-sculpt-strokes)
 measures CPU brush and mesh updates through offscreen frame completion on 1M
-and 10M triangle meshes.
+and 10M triangle meshes. Dense dabs reuse face normals across neighboring
+vertices and grow each incident chunk once per moved vertex. In one 10M Draw
+run on Linux with Mesa software Vulkan and two Rayon threads, median CPU
+normals-and-bounds time went from 9.64 ms to 9.23 ms and p95 from 49.27 ms to
+42.25 ms. Results at 1M triangles varied with the brush.
 
 **Exit criteria:** sculpt at 60 fps on a 10M-triangle multires mesh on reference hardware; OxyBrush runs on an iPad with Apple Pencil pressure (distributed via TestFlight once 3.10 is unblocked); every item has tests; README and user docs updated.
 
@@ -99,6 +103,7 @@ and 10M triangle meshes.
 | **Dynamic topology** | ✅ First version, **Dynamic detail** ([RFC 0006](rfcs/0006-dynamic-detail.md)): sculpting brushes split and collapse edges under the brush, detail relative to brush size, symmetry, masks, one undo step per stroke; smooth up to a few hundred thousand triangles. ✅ Even triangles: edge flips, relaxation along the surface and curved splits, and refining stays at the brush. ⏳ Incremental chunk-local edits (no full rebuild) for large meshes, constant detail and detail flood fill | 3–5 wk left |
 | **Vertex color painting** | ✅ Paint brush, fills (all / cavities / peaks) respecting the mask, saved in projects. ✅ Color Filter (hue/sat/value/brightness/contrast/smooth/RGB). ✅ **Also paint** on sculpt brushes ([RFC 0052](rfcs/0052-also-paint.md)). ✅ Kept through remesh, merge, booleans and decimate. ✅ In glTF/GLB, PLY and OBJ exports. ⏳ Materials per region | 1–2 wk left |
 | **Sculpt pose rigs** | Beta. OxySpheres binding creates an armature parent in Pieces. Bind at any subdivision level and rotate viewport joints. The project keeps the full stack and editable sculpt layers. [RFC 0069](rfcs/0069-sculpt-pose-rigs.md) | Testing |
+| **Pose authoring tools** | Joint names, a project pose library, rigid joint attachments, and skin weight painting. [RFC 0071](rfcs/0071-pose-authoring.md) | Proposed |
 | **Sculpt layers** | ✅ Living strokes groups with strength and visibility controls, editable sculpt and paint across subdivision levels, masked gizmo poses, and glTF shape key export | done |
 | **Symmetry repair and projection** | ✅ Symmetrize (any axis, weld). ✅ Scene Project brush. ✅ **Project detail** Phase 1 ([RFC 0051](rfcs/0051-detail-reproject.md), [#516](https://github.com/crisprintsstuff/OxyBrush/issues/516)): Mesh > Project detail / Project onto… snaps the active piece onto other pieces (closest point; background job). ⏳ Mask-aware project, paint transfer, subdivide-then-project outside Retopo | 1–2 wk left |
 | **Deformers and posing** | ✅ Mask-driven posing with the transform gizmo (pivot on the mask edge, soft falloff). ✅ Curve Move: bend and stretch a part along an editable curve ([RFC 0005](rfcs/0005-curve-move.md)). ✅ An open curve is saved with the project. ✅ Deform window: bend, twist, taper, skew, flatten, squeeze, sag, inflate, spherize, noise, smooth, polish and relax for the whole piece, held back by the mask ([RFC 0016](rfcs/0016-deform-window.md)). ✅ Surface Noise Phase 1: scale / strength / octaves / seed / pattern window with live preview and Apply ([RFC 0045](rfcs/0045-surface-noise.md), [#541](https://github.com/crisprintsstuff/OxyBrush/issues/541)). ⏳ Twist and taper along the curve; topological masking from a click; Surface Noise response curve / layers | 4–6 wk |

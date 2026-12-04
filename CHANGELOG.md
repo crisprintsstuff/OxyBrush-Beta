@@ -14,6 +14,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Sculpt Patch surface replay (Beta).** Project recorded brush paths onto a rebuilt copy of the shared sculpt. Review projected coverage and skipped strokes before applying as one undoable group. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
 - **Sculpt Patch conflict painter.** Compare Mine, Merged, and Theirs and brush how to combine overlapping positional edits. Apply as one Undo step and revisit the saved resolution from Sculpt Patches. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
 
+### Changed
+
+- Reuse nearby face normals and skip repeated chunk bounds updates during dense sculpt strokes. [Dense stroke benchmark](docs/TESTING_GUIDE.md#profiling-dense-sculpt-strokes)
+
 ## [6.0.0-beta.1] - 2026-12-04
 
 ### Added
