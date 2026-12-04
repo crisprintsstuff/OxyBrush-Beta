@@ -81,7 +81,11 @@ The fundamentals that most separate OxyBrush from mature sculpting tools, plus t
 
 The [dense sculpt stroke benchmark](TESTING_GUIDE.md#profiling-dense-sculpt-strokes)
 measures CPU brush and mesh updates through offscreen frame completion on 1M
-and 10M triangle meshes.
+and 10M triangle meshes. Dense dabs reuse face normals across neighboring
+vertices and grow each incident chunk once per moved vertex. In one 10M Draw
+run on Linux with Mesa software Vulkan and two Rayon threads, median CPU
+normals-and-bounds time went from 9.64 ms to 9.23 ms and p95 from 49.27 ms to
+42.25 ms. Results at 1M triangles varied with the brush.
 
 **Exit criteria:** sculpt at 60 fps on a 10M-triangle multires mesh on reference hardware; OxyBrush runs on an iPad with Apple Pencil pressure (distributed via TestFlight once 3.10 is unblocked); every item has tests; README and user docs updated.
 

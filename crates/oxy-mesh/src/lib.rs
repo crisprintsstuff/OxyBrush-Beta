@@ -2099,9 +2099,28 @@ impl Mesh {
             stamp,
         );
 
-        // 2. normals: unchanged maths, parallel above a threshold so tiny dabs avoid fork/join cost.
+        // 2. Nearby vertices usually share faces. Dense jobs reuse those
+        // cross products in worker-local scratch. Small dabs use the direct
+        // calculation to avoid creating a cache or launching parallel work.
         let normals: Vec<Vec3> = if verts.len() > PAR_ABOVE {
-            verts.par_iter().map(|&v| self.compute_vertex_normal(v)).collect()
+            const CACHE_SIZE: usize = 256;
+            verts
+                .par_iter()
+                .with_min_len(512)
+                .map_init(
+                    || ([u32::MAX; CACHE_SIZE], [Vec3::ZERO; CACHE_SIZE]),
+                    |(ids, normals), &v| {
+                        self.compute_vertex_normal_with(v, |triangle| {
+                            let slot = triangle as usize % CACHE_SIZE;
+                            if ids[slot] != triangle {
+                                normals[slot] = self.face_normal_unnormalized(triangle);
+                                ids[slot] = triangle;
+                            }
+                            normals[slot]
+                        })
+                    },
+                )
+                .collect()
         } else {
             verts.iter().map(|&v| self.compute_vertex_normal(v)).collect()
         };
@@ -2116,8 +2135,14 @@ impl Mesh {
             let mut last = (u32::MAX, 0usize); // cache: neighbours are usually in one chunk
             for &v in part {
                 let p = self.positions[v as usize];
+                let mut previous_chunk = u32::MAX;
                 for &t in self.vertex_triangles.get(v as usize) {
                     let c = self.triangle_chunk(t);
+                    // A moved vertex only expands each incident chunk once.
+                    if c == previous_chunk {
+                        continue;
+                    }
+                    previous_chunk = c;
                     if last.0 != c {
                         let i = acc.iter().position(|e| e.0 == c).unwrap_or_else(|| {
                             acc.push((c, Aabb::EMPTY));
@@ -2293,10 +2318,14 @@ impl Mesh {
     }
 
     fn compute_vertex_normal(&self, v: u32) -> Vec3 {
+        self.compute_vertex_normal_with(v, |t| self.face_normal_unnormalized(t))
+    }
+
+    fn compute_vertex_normal_with(&self, v: u32, mut face: impl FnMut(u32) -> Vec3) -> Vec3 {
         let mut n = Vec3::ZERO;
         for &t in self.vertex_triangles.get(v as usize) {
             // Unnormalized cross product = area-weighted face normal.
-            n += self.face_normal_unnormalized(t);
+            n += face(t);
         }
         n.try_normalize().unwrap_or(Vec3::Z)
     }
@@ -3340,10 +3369,20 @@ mod tests {
             for &v in &moved {
                 m.positions[v as usize] += Vec3::new(0.01, 0.02, -0.01) * ((round + 1) as f32);
             }
+            m.take_dirty();
             m.update_after_move(&moved);
 
+            let dirty = m.take_dirty();
             let mut ref_mesh = m.clone();
             ref_mesh.recompute_all_normals();
+            for &v in &moved {
+                assert!(dirty.contains(&m.vertex_chunk(v)));
+                for &t in m.vertex_triangles(v) {
+                    for &neighbor in &m.triangles[t as usize] {
+                        assert!(dirty.contains(&m.vertex_chunk(neighbor)));
+                    }
+                }
+            }
             for v in 0..vcount {
                 let diff = (m.normals[v as usize] - ref_mesh.normals[v as usize]).length();
                 assert!(diff < 1e-4, "normal mismatch at vertex {v} in round {round}: diff {diff}");
