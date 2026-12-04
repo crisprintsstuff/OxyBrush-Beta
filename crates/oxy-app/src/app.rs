@@ -1764,7 +1764,7 @@ impl App {
                 self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::SculptPatchOpened {
                     document,
                     piece,
-                    patch: path.map(|path| crate::living::patches::read_patch(&path)),
+                    patch: path.map(|path| oxy_doc::sculpt_patch::read_patch(&path)),
                 });
             }
             UiAction::LoadReference => {

@@ -2669,6 +2669,7 @@ dependencies = [
  "oxy-mcp",
  "oxy-mesh",
  "oxy-plugin",
+ "oxy-sculpt",
  "oxy-topo",
 ]
 
@@ -2682,6 +2683,7 @@ dependencies = [
  "log",
  "lz4_flex",
  "oxy-mesh",
+ "sha2",
 ]
 
 [[package]]
