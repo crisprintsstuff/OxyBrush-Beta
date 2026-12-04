@@ -13,6 +13,8 @@ use oxy_mesh::Mesh;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod patches;
+
 const USAGE: &str = "\
 oxybrush-cli: headless OxyBrush tools
 
@@ -23,6 +25,10 @@ USAGE:
   oxybrush-cli decimate <input> <output> (--keep PERCENT | --triangles N)
   oxybrush-cli lod      <input> <output-prefix> [--levels N] [--format EXT]
   oxybrush-cli split    <input> <output-folder> [--by groups|parts] [--format EXT]
+  oxybrush-cli diff     <checkpoint.oxb> <edited.oxb> <out.oxypatch> [--piece NAME]
+                        [--name NAME] [--author NAME]
+  oxybrush-cli merge    <recipient.oxb> <patch.oxypatch> (<out.oxb> | --preview)
+                        [--piece NAME] [--strength PERCENT]
   oxybrush-cli mcp      [file]            stdio MCP server for a local agent (no socket)
   oxybrush-cli mcp      --attach 127.0.0.1:PORT --token TOKEN
   oxybrush-cli addon    pack <plugin-folder> <out.oxyaddon>
@@ -35,6 +41,9 @@ Any command writing .glb/.gltf takes --compress meshopt|quantize|none:
   meshopt   quantized + EXT_meshopt_compression, usually a fifth or less
 Readers must support the extension (three.js, Babylon.js, Blender do).
 .3mf takes --mm-per-unit N (millimetres per scene unit, default 10).
+
+Sculpt patch diff and merge require a shared checkpoint and matching topology.
+Merge previews report overlap without writing a file. Merged groups default to 100%.
 
 `mcp` writes the protocol to stdout. Do not mix it with other commands.
 It refuses to attach to anything but 127.0.0.1 or localhost. See docs/mcp.md.
@@ -80,6 +89,9 @@ fn main() -> ExitCode {
 /// Run one command; returns the message to print.
 fn run(args: &[String]) -> Result<String, String> {
     let Some(cmd) = args.first() else { return Ok(USAGE.to_string()) };
+    if matches!(cmd.as_str(), "diff" | "merge") {
+        return patches::run(cmd, &args[1..]);
+    }
     let pos: Vec<&str> = positional(&args[1..]);
     let export = export_options(args)?;
     let need = |n: usize| -> Result<(), String> {

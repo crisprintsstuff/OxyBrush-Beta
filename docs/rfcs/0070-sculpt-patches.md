@@ -1,6 +1,6 @@
 # RFC 0070 · Sculpt patches
 
-**Status** · Checkpoint review, conflict painting, and the first surface replay pass implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
+**Status** · Checkpoint review, conflict painting, surface replay, and CLI diff and merge implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
 
 A sculpt patch is a small file of edits to one piece since a checkpoint. A mentor can send a 3D paintover, an artist can try a variation in a fork, and two artists can review their changes to a shared sculpt without exchanging a complete project each time. OxyBrush imports and exports the file locally. People can share it over Discord, email, a shared folder, or Git.
 
@@ -39,6 +39,20 @@ Placement is approximate and assumes the sculpt is still near the original shape
 
 Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformers, may have no portable recipe or no retained delta record. A delta-only stroke can transfer when the recorded correspondence still matches. An edit without either record is skipped. Remesh and similar topology changes can bake existing strokes, so artists may need to export before rebuilding the source.
 
+## Command-line workflow
+
+Save a copy of the project right after creating the checkpoint. Save later edits to a separate project with Living Strokes saved. Run these commands with the saved projects.
+
+```sh
+oxybrush-cli diff checkpoint.oxb edited.oxb critique.oxypatch --piece "Head" --name "Critique"
+oxybrush-cli merge recipient.oxb critique.oxypatch --preview
+oxybrush-cli merge recipient.oxb critique.oxypatch merged.oxb --strength 75
+```
+
+`diff` checks the common checkpoint and exports each eligible stroke made after it. Include `--piece` when more than one piece matches. The selected piece can have a different name in the other project because the CLI matches checkpoint IDs. Use `--author` to add attribution.
+
+`merge --preview` reports the number of strokes and overlapping vertices. `merge` applies the incoming changes additively as an editable Living Strokes group in a separate project. `--strength` ranges from 0 to 150 percent and defaults to 100 percent. On rebuilt copies, use the desktop replay preview. For per-area overlap decisions, open the patch with **Compare and paint** in the desktop app.
+
 ## Follow-up phases
 
 | Phase | Scope |
@@ -46,7 +60,7 @@ Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformer
 | 1 · Checkpoint and review | Export a patch from one piece, review on a matching checkpoint, and apply as an undoable Living Strokes group. Add overlap display when both sides’ deltas are available. |
 | 2 · Conflict painter | Compare both sides and paint how much of each contribution to keep. Verify resolution survives save and reopen. |
 | 3 · Surface replay | Preview recorded dab strokes on rebuilt checkpoint forks, show projected coverage, and report which strokes could not be placed. |
-| 4 · Local agent and CLI | Let the local agent stage edits on an isolated draft and return a patch for review. Add explicit CLI diff or merge operations for matching checkpoints before considering Git merge-driver integration. |
+| 4 · Local agent and CLI | CLI diff, merge preview, and merge support matching checkpoints. Next, let the local agent stage edits on an isolated draft and return a patch for review. Git merge-driver integration follows explicit CLI operations. |
 
 ## Acceptance for the first Beta
 

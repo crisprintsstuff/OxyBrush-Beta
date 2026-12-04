@@ -4,13 +4,15 @@ use crate::editor::{Drag, Editor};
 use crate::oxymorph::ComparePane;
 use crate::ui::UiAction;
 use glam::Vec2;
-use oxy_doc::format::{decode_patch, encode_patch};
-use oxy_doc::sculpt_patch::{Checkpoint, ConflictPoint, MAX_FILE, MAX_RECEIPTS, MAX_VERTICES, Patch, Resolution};
+use oxy_doc::format::encode_patch;
+use oxy_doc::sculpt_patch::{
+    Checkpoint, ConflictPoint, MAX_RECEIPTS, MAX_VERTICES, Patch, Resolution, checkpoint_strokes, inverse,
+    overlap_vertices, prefix_hash, scene_scale, topology, validate_displacements, verify_baseline,
+};
 use oxy_mesh::{Mesh, morph::surface_dab};
 use oxy_sculpt::alpha::Alpha;
 use oxy_sculpt::recipe::alpha_fingerprint;
 use sha2::{Digest, Sha256};
-use std::io::Read;
 
 mod replay;
 pub(crate) use replay::ReplayResult;
@@ -114,13 +116,6 @@ fn conflict_color(mask: Vec2) -> Vec3 {
         + Vec3::new(1.0, 0.26, 0.07) * (1.0 - mask.element_sum()).max(0.0)
 }
 
-pub(crate) fn read_patch(path: &std::path::Path) -> Result<([u8; 32], Patch), String> {
-    let file = std::fs::File::open(path).map_err(|err| err.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
-    Ok((Sha256::digest(&bytes).into(), decode_patch(&bytes).map_err(|err| err.to_string())?))
-}
-
 fn patch_alphas(patch: &Patch) -> Vec<Arc<Alpha>> {
     patch
         .alphas
@@ -135,106 +130,10 @@ fn patch_alphas(patch: &Patch) -> Vec<Arc<Alpha>> {
         .collect()
 }
 
-fn inverse(order: &[u32]) -> Vec<u32> {
-    let mut result = vec![0; order.len()];
-    for (vertex, &id) in order.iter().enumerate() {
-        result[id as usize] = vertex as u32;
-    }
-    result
-}
-
-fn topology(mesh: &oxy_mesh::Mesh, order: &[u32]) -> [u8; 32] {
-    let mut faces: Vec<_> = mesh
-        .triangles
-        .iter()
-        .map(|face| {
-            let mut ids = face.map(|v| order[v as usize]);
-            if ids[1] < ids[0] && ids[1] < ids[2] {
-                ids.rotate_left(1);
-            } else if ids[2] < ids[0] {
-                ids.rotate_left(2);
-            }
-            ids
-        })
-        .collect();
-    faces.sort_unstable();
-    let mut hash = Sha256::new();
-    hash.update((order.len() as u64).to_le_bytes());
-    for face in faces {
-        for id in face {
-            hash.update(id.to_le_bytes());
-        }
-    }
-    hash.finalize().into()
-}
-
 fn canonical_strokes(living: &Living, piece: &Piece, order: &[u32]) -> SavedStrokes {
-    let Some(mut saved) = living.saved(piece) else {
-        return SavedStrokes { vertices: order.len() as u32, ..Default::default() };
-    };
-    for stroke in &mut saved.strokes {
-        if let Some(group) = stroke.group.take().and_then(|gid| living.group(gid)) {
-            stroke.strength *= group.factor();
-        }
-    }
-    saved.groups.clear();
-    saved.parts.clear();
-    saved.renumbered(&inverse(order))
-}
-
-fn prefix_hash(strokes: &[SavedStroke]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for stroke in strokes {
-        hash.update((stroke.brush.len() as u32).to_le_bytes());
-        hash.update(&stroke.brush);
-        hash.update(stroke.made.to_le_bytes());
-        hash.update(stroke.strength.to_le_bytes());
-        hash.update((stroke.vertices.len() as u32).to_le_bytes());
-        hash.update((stroke.colors.len() as u32).to_le_bytes());
-        for &vertex in &stroke.vertices {
-            hash.update(vertex.to_le_bytes());
-        }
-        for value in stroke.deltas.iter().chain(&stroke.colors).flat_map(|v| v.to_array()) {
-            hash.update(value.to_le_bytes());
-        }
-    }
-    hash.finalize().into()
-}
-
-fn scene_scale(c: &Checkpoint) -> f32 {
-    oxy_mesh::Aabb::from_points(c.positions.iter().copied()).extent().max_element().max(1e-6)
-}
-
-fn verify_baseline(piece: &Piece, c: &Checkpoint, strokes: &SavedStrokes) -> Result<(), String> {
-    let (Some(prefix), Some(after)) =
-        (strokes.strokes.get(..c.prefix_len as usize), strokes.strokes.get(c.prefix_len as usize..))
-    else {
-        return Err("The checkpoint’s original strokes are missing".into());
-    };
-    if prefix_hash(prefix) != c.prefix {
-        return Err("The checkpoint’s original strokes have changed".into());
-    }
-    let mut expected = c.positions.to_vec();
-    let mut rounding = vec![Vec3::ZERO; expected.len()];
-    for stroke in after {
-        for (&v, &delta) in stroke.vertices.iter().zip(&stroke.deltas) {
-            let v = v as usize;
-            let delta = delta * stroke.strength;
-            rounding[v] += expected[v].abs() + delta.abs();
-            expected[v] += delta;
-        }
-    }
-    let scale = scene_scale(c);
-    for (&actual, &id) in piece.mesh.positions.iter().zip(c.order.iter()) {
-        let id = id as usize;
-        let drift = (actual - expected[id]).abs();
-        let epsilon =
-            (Vec3::splat(scale) + expected[id].abs()) * (32.0 * f32::EPSILON) + rounding[id] * (4.0 * f32::EPSILON);
-        if !actual.is_finite() || !expected[id].is_finite() || !drift.cmple(epsilon).all() {
-            return Err("This piece has changes outside its saved strokes. Use the original checkpoint copy.".into());
-        }
-    }
-    Ok(())
+    let saved =
+        living.saved(piece).unwrap_or_else(|| SavedStrokes { vertices: order.len() as u32, ..Default::default() });
+    checkpoint_strokes(saved, order)
 }
 
 fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map: bool) -> Mesh {
@@ -323,7 +222,7 @@ impl Editor {
         let piece = self.patch_piece()?;
         let piece_id = piece.id;
         let order: Vec<u32> = (0..piece.mesh.vertex_count() as u32).collect();
-        let topology = topology(&piece.mesh, &order);
+        let topology = topology(&piece.mesh.triangles, &order);
         let strokes = canonical_strokes(&self.living, piece, &order);
         let prefix = prefix_hash(&strokes.strokes);
         let mut id = Sha256::new();
@@ -359,11 +258,14 @@ impl Editor {
         let piece = self.patch_piece()?;
         let c =
             piece.sculpt_checkpoint.as_deref().ok_or("Create a checkpoint or open the shared project copy first")?;
-        if c.order.len() != piece.mesh.vertex_count() || !c.valid() || topology(&piece.mesh, &c.order) != c.topology {
+        if c.order.len() != piece.mesh.vertex_count()
+            || !c.valid()
+            || topology(&piece.mesh.triangles, &c.order) != c.topology
+        {
             return Err("The mesh topology no longer matches the sculpt checkpoint".into());
         }
         let local = canonical_strokes(&self.living, piece, &c.order);
-        verify_baseline(piece, c, &local)?;
+        verify_baseline(&piece.mesh.positions, c, &local)?;
         Ok((piece, c, local))
     }
 
@@ -521,7 +423,7 @@ impl Editor {
             return Err("This piece has invalid checkpoint geometry".into());
         }
         self.verify_patch_source(c, id, &patch)?;
-        if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh, &c.order) != c.topology {
+        if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh.triangles, &c.order) != c.topology {
             self.patches.replay_offer =
                 Some(ReplayOffer { document: self.id, piece: piece.id, revision: self.history.revision(), id, patch });
             self.patches.open = true;
@@ -529,32 +431,14 @@ impl Editor {
             return Ok(());
         }
         let mut local = canonical_strokes(&self.living, piece, &c.order);
-        verify_baseline(piece, c, &local)?;
-        let scale = scene_scale(c);
-        let mut budgets = vec![0.0; c.positions.len()];
+        verify_baseline(&piece.mesh.positions, c, &local)?;
         for stroke in &patch.strokes.strokes {
             if oxy_sculpt::preset::kind_from_key(&stroke.brush).is_none() {
                 return Err(format!("This version does not recognize the {} brush in the patch", stroke.brush));
             }
-            for (&id, delta) in stroke.vertices.iter().zip(&stroke.deltas) {
-                budgets[id as usize] += delta.abs().max_element() * stroke.strength * 1.5;
-                if !budgets[id as usize].is_finite() || budgets[id as usize] > scale * 100.0 {
-                    return Err("Sculpt patch displacement exceeds the bounds of this piece".into());
-                }
-            }
         }
-        let local_vertices: BTreeSet<_> = local.strokes[c.prefix_len as usize..]
-            .iter()
-            .filter(|s| s.strength > 0.0)
-            .flat_map(|s| s.vertices.iter().copied())
-            .collect();
-        let overlap: BTreeSet<_> = patch
-            .strokes
-            .strokes
-            .iter()
-            .flat_map(|s| s.vertices.iter().copied())
-            .filter(|v| local_vertices.contains(v))
-            .collect();
+        validate_displacements(c, &patch)?;
+        let overlap = overlap_vertices(&local.strokes[c.prefix_len as usize..], &patch.strokes.strokes);
         local.strokes.drain(..c.prefix_len as usize);
         local.strokes.iter_mut().for_each(|stroke| stroke.recipe.clear());
         let conflicts = conflict_points(&local.strokes, &patch.strokes.strokes, c.order.len());
@@ -573,7 +457,7 @@ impl Editor {
             solo: false,
             show_overlap: false,
             by_vertex,
-            overlap: overlap.into_iter().collect(),
+            overlap,
             local,
             replay: None,
             conflicts,

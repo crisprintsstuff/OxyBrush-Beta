@@ -16,10 +16,10 @@ oxy-mesh.workspace = true
 oxy-io.workspace = true
 oxy-topo.workspace = true
 oxy-doc.workspace = true
+oxy-sculpt.workspace = true
 oxy-mcp.workspace = true
 oxy-plugin.workspace = true
 
-[dev-dependencies]
 glam.workspace = true
 
 [lints]

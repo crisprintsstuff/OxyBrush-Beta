@@ -148,6 +148,7 @@ unparent the shirt, then pose again.
 4. Try the patch on an unrelated project. Verify the import is rejected and the sculpt stays intact.
 5. **Conflict painting.** Make overlapping Draw strokes in both copies and an unrelated stroke in the recipient. Use **Compare and paint** and brush **Keep mine**, **Keep theirs**, and **Blend** in the middle pane. Check that the unrelated stroke stays put. Apply, undo, redo, and reopen the project. Use **Edit patch resolution** to revise the same group.
 6. **Surface replay.** Voxel remesh a fresh copy of the checkpoint sphere and save and reopen it. Review the same patch and choose **Replay on current surface**. Use **Show projected coverage** to confirm the strokes land where expected and expand **Skipped strokes** if any. Cancel once, then repeat and apply. Undo should restore the rebuilt sculpt in one step. Redo, save, and reopen. Opening the same patch again should report it is already applied.
+7. **CLI.** Export from the checkpoint and edited files with `oxybrush-cli diff`. Run `merge --preview` on a recipient copy with an overlapping stroke. Check the overlap count, write a different project with `merge`, and open the output in OxyBrush. The incoming group should be editable in Layers and reviewing the same patch again should report it is already applied.
 
 ## Line Split smoke test
 
