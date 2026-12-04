@@ -1,0 +1,62 @@
+# RFC 0070 · Sculpt patches
+
+**Status** · Proposed for OxyBrush 6.0.0-beta.1. The first milestone is offline sharing and review on a common sculpt checkpoint.
+
+A sculpt patch is a small file of edits to one piece since a checkpoint. A mentor can send a 3D paintover, an artist can try a variation in a fork, and two artists can review their changes to a shared sculpt without exchanging a complete project each time. OxyBrush imports and exports the file locally. People can share it over Discord, email, a shared folder, or Git.
+
+## First milestone · Fork and review
+
+1. Choose **Create sculpt checkpoint** on a piece with Living Strokes enabled. Save the project so both people can start from copies containing the same checkpoint. The checkpoint records which strokes were already present and identifies the piece, subdivision level, and ordered vertices and faces.
+2. Sculpt in either copy. Choose **Export sculpt patch** to write the eligible strokes added after the checkpoint. Show the included and skipped edits before saving. If an edit changed vertex correspondence or baked the required records, report that the affected strokes are unavailable.
+3. Open the patch on the matching piece. Show its name, optional author, stroke count, and overlap with local edits. Preview it as a group with a display color. Fade it from 0–150%, or solo it against the checkpoint shape. Cancel leaves the recipient’s sculpt and history intact.
+4. Apply the preview to add a named Living Strokes group in one Undo step. The group stays editable after reopening. The recipient can adjust its strength, hide it, or remove strokes later.
+
+## Checkpoint and patch data
+
+A checkpoint needs a persistent identifier and a canonical fingerprint of the starting piece, including the active level, ordered topology, and vertex positions. Imported deltas require the shared checkpoint and valid vertex correspondence. The recipient may have added Living Strokes since the checkpoint. For the first milestone, both copies must retain the checkpoint stroke boundary and a reconstructable starting shape. Report untracked edits that prevent recovering that shape before enabling review. A mesh with the same vertex count or a similar silhouette can still have different vertex identities.
+
+The standalone, versioned patch file stores a patch ID, checkpoint reference, group name, optional author, and the ordered eligible strokes. Store sparse per-vertex displacement and any supported paint changes, along with portable recipes where available. Vertex indices are relative to the checkpoint. Export stroke assets that are required to interpret the patch within the format’s size limits. Do not include local paths, account details, or unrelated project content. An optional project section can store checkpoint and import metadata while leaving older readers able to open the mesh.
+
+Import validates versions, declared sizes, finite values, stroke references, and vertex bounds before creating a preview. Imported data is never executed. Detect a previously applied patch ID and let the user know before it could be applied twice. Apply the group atomically, with no change to the document when an import fails or is canceled.
+
+## Overlap and conflict resolution
+
+The exact-match preview can highlight vertices changed by both sides since the same checkpoint. Treat that overlap as information. Local and imported deltas compose like layers, so overlapping strokes can add together and are not re-evaluated in the order that either artist originally sculpted them.
+
+A later phase can compare mine, theirs, and the merged preview, using OxyMorph’s brush interaction for **Keep mine**, **Keep theirs**, and a blend. Reuse its painter and split-view interaction where possible. Store the resolution with the patch group so an artist can revisit it. A paint stroke should change the contribution from the patch while preserving unrelated local edits.
+
+## Replay on rebuilt surfaces
+
+Remesh, decimation, booleans, or a level change can invalidate the exact vertex mapping. A later **Replay on current surface** path can use Recipe Box placement for supported recipes. It needs a clear preview, projected coverage, and a list of strokes that could not be placed. Replay is approximate since the recipient’s current surface can change how a brush behaves. The importer must not apply recorded deltas using guessed vertex indices.
+
+Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformers, may have no portable recipe or no retained delta record. A delta-only stroke can transfer when the recorded correspondence still matches. An edit without either record is skipped. Remesh and similar topology changes can bake existing strokes, so artists may need to export before rebuilding the source.
+
+## Follow-up phases
+
+| Phase | Scope |
+| --- | --- |
+| 1 · Checkpoint and review | Export a patch from one piece, review on a matching checkpoint, and apply as an undoable Living Strokes group. Add overlap display when both sides’ deltas are available. |
+| 2 · Conflict painter | Compare both sides and paint how much of each contribution to keep. Verify resolution survives save and reopen. |
+| 3 · Surface replay | Preview Recipe Box replay on changed topology and report unsupported strokes or ambiguous placements. |
+| 4 · Local agent and CLI | Let the local agent stage edits on an isolated draft and return a patch for review. Add explicit CLI diff or merge operations for matching checkpoints before considering Git merge-driver integration. |
+
+## Acceptance for the first Beta
+
+- Export a patch after several supported strokes and confirm it contains only changes after the checkpoint.
+- Import onto the untouched fork and compare the resulting vertex changes with the sender’s. Import onto a fork with local edits and confirm that fading, soloing, and canceling preserve those edits.
+- Reject an unrelated piece with the same vertex count, a different level, reordered vertices, truncated files, and unsupported revisions without editing the project.
+- Apply, undo, redo, save, and reopen the group. Check duplicate import handling and confirm previewing and exporting do not transmit anything.
+- Have a tester use the workflow for a real critique or variation and report whether the preview made the change easy to understand.
+
+## Open questions
+
+- Should creating a checkpoint turn on Living Strokes for that piece automatically, or should the artist confirm first?
+- Which context would be the best first tester exercise: mentor feedback, a personal variation, or two artists sharing one piece?
+- Which patch metadata should be visible to reviewers? Author attribution should be optional.
+
+## Related work
+
+- [Editable and portable strokes](0025-editable-and-portable-strokes.md) covers Living Strokes, deltas, and recipes.
+- [Recipe Box and shared details](0026-parts-bin.md) covers portable stroke placement.
+- [Sculpt variants](0056-sculpt-variants.md) covers OxyMorph comparison and blend painting.
+- [Local agent](0003-mcp.md) covers the existing opt-in local interface.
