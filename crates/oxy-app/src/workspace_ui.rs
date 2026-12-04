@@ -111,7 +111,7 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
 
     // Keep the wider slider tracks intact. Favorites need their own space
     // before scene controls can share this row.
-    let inline_width = 1360.0 + 30.0 * ed.favorite_brushes.len() as f32;
+    let inline_width = 1520.0 + 30.0 * ed.favorite_brushes.len() as f32;
     let inline = ui.available_width() >= inline_width
         && ed.show_panels
         && ed.workspace.is_open(Panel::StrokeControls)
@@ -764,7 +764,7 @@ fn brush_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     current_pickers(ui, ed, false, true);
     selection_control(ui, ed, true);
     // Leave a full row for the sliders when the pickers take most of the width.
-    if ui.available_size_before_wrap().x < 650.0 {
+    if ui.available_size_before_wrap().x < 805.0 {
         ui.end_row();
     } else {
         ui.separator();

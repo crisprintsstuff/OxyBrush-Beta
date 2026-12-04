@@ -3557,24 +3557,40 @@ fn quick_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
         ed.carve = true;
     }
     ui.separator();
-    let size_label = "Size";
-    ui.label(RichText::new(size_label).weak());
-    tips::hover(ui.add(crate::widgets::Bar(size_slider(ed).trailing_fill(true))), Cmd::Radius.tip());
+    quick_slider(ui, "Size", size_slider(ed), Cmd::Radius.tip());
     let shift_smooth = ed.brush_roles().shift;
     let k = if shift_smooth { BrushKind::Smooth } else { ed.brush_kind };
     let strength_label = if shift_smooth { "Smooth Strength" } else { "Strength" };
-    ui.label(RichText::new(strength_label).weak());
-    tips::hover(
-        ui.add(crate::widgets::Bar(strength_slider(ed, k).trailing_fill(true))),
+    quick_slider(
+        ui,
+        strength_label,
+        strength_slider(ed, k),
         if shift_smooth { "Smoothing intensity when holding Shift".to_string() } else { Cmd::Strength.tip() },
     );
-    ui.label(RichText::new("Focal shift").weak());
-    tips::hover(
-        ui.add(crate::widgets::Bar(
-            egui::Slider::new(&mut ed.focal_shift, -1.0..=1.0).max_decimals(2).trailing_fill(true),
-        )),
+    quick_slider(
+        ui,
+        "Focal shift",
+        egui::Slider::new(&mut ed.focal_shift, -1.0..=1.0).max_decimals(2),
         plain::FOCAL_SHIFT,
     );
+}
+
+/// Leave room for the label, track, and number field before placing a slider.
+/// Egui can wrap the label in a horizontal row, but the slider lays out its
+/// own track and value together and can extend past the edge.
+fn quick_slider(ui: &mut Ui, label: &str, slider: egui::Slider<'_>, tip: impl Into<String>) {
+    if ui.layout().main_wrap() {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let label_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font, Color32::WHITE).size().x);
+        let spacing = ui.spacing();
+        let width =
+            label_width + spacing.slider_width + spacing.interact_size.x.max(42.0) + 3.0 * spacing.item_spacing.x;
+        if ui.available_size_before_wrap().x < width {
+            ui.end_row();
+        }
+    }
+    ui.label(RichText::new(label).weak());
+    tips::hover(ui.add(crate::widgets::Bar(slider.trailing_fill(true))), tip);
 }
 
 /// Size/strength menu at the cursor (right click on the viewport, or hold Q).
