@@ -228,6 +228,15 @@ impl MeshData {
 /// A set of edges as point pairs `[low, high]`.
 pub type EdgeSet = std::collections::HashSet<[u32; 2]>;
 
+/// Accumulated local normal and bounds work from sculpt dabs.
+#[cfg(feature = "profile-moves")]
+#[derive(Debug, Default, Clone)]
+pub struct MoveProfile {
+    pub elapsed: std::time::Duration,
+    /// Cumulative moved vertices, counting a vertex again on each dab.
+    pub moved_vertices: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub positions: Vec<Vec3>,
@@ -266,6 +275,8 @@ pub struct Mesh {
     stamp: u32,
     /// Counts in-place edits (anything that marks a chunk for re-upload).
     edits: u64,
+    #[cfg(feature = "profile-moves")]
+    move_profile: MoveProfile,
     quad_cache: std::sync::OnceLock<(usize, std::sync::Arc<std::collections::HashSet<[u32; 2]>>)>,
     /// Edges inside polygons of more than four corners (between the
     /// triangles an n-gon was split into), when the mesh was built from
@@ -406,6 +417,8 @@ impl Mesh {
             vert_stamp: Stamps::new(vcount),
             stamp: 0,
             edits: 0,
+            #[cfg(feature = "profile-moves")]
+            move_profile: MoveProfile::default(),
             quad_cache: std::sync::OnceLock::new(),
             ngon_edges: std::sync::OnceLock::new(),
             polygon_inner_neighbors: std::sync::OnceLock::new(),
@@ -2066,6 +2079,8 @@ impl Mesh {
         if moved.is_empty() {
             return;
         }
+        #[cfg(feature = "profile-moves")]
+        let started = std::time::Instant::now();
         self.edits += 1;
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
@@ -2125,6 +2140,17 @@ impl Mesh {
             chunk.aabb = chunk.aabb.union(&b);
             self.loose_bounds[c as usize] = true;
         }
+        #[cfg(feature = "profile-moves")]
+        {
+            self.move_profile.elapsed += started.elapsed();
+            self.move_profile.moved_vertices += moved.len();
+        }
+    }
+
+    /// Get the move work since the last reset.
+    #[cfg(feature = "profile-moves")]
+    pub fn take_move_profile(&mut self) -> MoveProfile {
+        std::mem::take(&mut self.move_profile)
     }
 
     /// Replace every position at once (same topology) and bring normals and
@@ -2581,6 +2607,19 @@ fn triangulate_cap(poly: &[u32], positions: &[Vec3], normal: Vec3, triangles: &m
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "profile-moves")]
+    #[test]
+    fn move_profile_counts_work_since_the_last_read() {
+        let mut mesh = crate::primitives::plane(2, 1.0);
+        mesh.update_after_move(&[0, 1]);
+        mesh.update_after_move(&[]);
+        mesh.update_after_move(&[1]);
+        assert_eq!(mesh.take_move_profile().moved_vertices, 3);
+        let empty = mesh.take_move_profile();
+        assert_eq!(empty.moved_vertices, 0);
+        assert_eq!(empty.elapsed, std::time::Duration::ZERO);
+    }
+
     #[test]
     fn grow_all_uses_welded_islands_and_seeds_from_any_mask() {
         // Three faces in a chain, plus a disconnected face whose points
