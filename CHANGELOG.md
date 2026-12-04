@@ -11,8 +11,9 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Fixed
 
 - **Workspaces (Beta).** Show the project tab even with one project open.
-  Size, Strength, and Focal Shift have wider tracks and taller drag
-  targets. Scene controls take their own row when the tools need the space.
+  Mirror X/Y/Z sit beside Undo and Redo. Size, Strength, and Focal Shift
+  have wider tracks and taller drag targets. Levels and scene controls
+  take their own row when the tools need the space.
 
 ## [5.0.0-beta.11] - 2026-12-03
 

@@ -79,6 +79,8 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
             ui.set_min_height(WORKFLOW_HEIGHT);
             history_controls(ui, ed);
             ui.separator();
+            mirror_controls(ui, ed);
+            ui.separator();
             let has_overflow_menu = ed.documents.len() > 1;
             let project_room = if has_overflow_menu { 152.0 } else { 116.0 };
             let full_tabs = workflow_tabs_width(ui, ed);
@@ -109,7 +111,7 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
 
     // Keep the wider slider tracks intact. Favorites need their own space
     // before scene controls can share this row.
-    let inline_width = 1480.0 + 30.0 * ed.favorite_brushes.len() as f32;
+    let inline_width = 1360.0 + 30.0 * ed.favorite_brushes.len() as f32;
     let inline = ui.available_width() >= inline_width
         && ed.show_panels
         && ed.workspace.is_open(Panel::StrokeControls)
@@ -124,7 +126,7 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
     if !inline {
         egui::Panel::top("workspace_scene_controls").frame(frame).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                scene_controls(ui, ed);
+                level_controls(ui, ed);
                 ui.separator();
                 scene_menu(ui, ed);
                 brushes_toggle(ui, ed);
@@ -587,11 +589,11 @@ fn draw_entry(
                     scene_menu(ui, ed);
                     ui.separator();
                     ui.allocate_ui_with_layout(
-                        egui::vec2(306.0, WORKFLOW_HEIGHT),
+                        egui::vec2(176.0, WORKFLOW_HEIGHT),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            scene_controls(ui, ed);
+                            level_controls(ui, ed);
                         },
                     );
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -3117,6 +3117,12 @@ fn history_controls(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn scene_controls(ui: &mut Ui, ed: &mut Editor) {
+    mirror_controls(ui, ed);
+    ui.separator();
+    level_controls(ui, ed);
+}
+
+fn mirror_controls(ui: &mut Ui, ed: &mut Editor) {
     ui.label(RichText::new("Mirror").weak());
     let tip_x = Cmd::SymX.tip_in(&ed.keymap);
     let tip_y = Cmd::SymY.tip_in(&ed.keymap);
@@ -3124,8 +3130,9 @@ fn scene_controls(ui: &mut Ui, ed: &mut Editor) {
     widgets::chip(ui, &mut ed.symmetry.x, "X", &tip_x);
     widgets::chip(ui, &mut ed.symmetry.y, "Y", &tip_y);
     widgets::chip(ui, &mut ed.symmetry.z, "Z", &tip_z);
-    ui.separator();
+}
 
+fn level_controls(ui: &mut Ui, ed: &mut Editor) {
     let levels = ed.multires_level();
     let text = match levels {
         Some((a, c)) => format!("Level {} / {c}", a + 1),
@@ -11323,15 +11330,12 @@ mod tests {
             let levels = widgets(&mut ed, "No levels")[0];
             let scene = widgets(&mut ed, "Scene")[0];
             assert!(mirror.top() < 110.0 && levels.top() < 110.0);
-            assert!(levels.right() <= size.x && mirror.center().x < levels.center().x);
-            assert!((mirror.center().y - scene.center().y).abs() < 8.0, "mirror should share the tool row");
+            assert!(levels.right() <= size.x);
+            assert!(mirror.bottom() <= levels.top(), "mirror belongs beside Undo");
+            assert!((levels.center().y - scene.center().y).abs() < 8.0, "levels should stay beside Scene");
             let x = widgets(&mut ed, "X")
                 .into_iter()
-                .find(|r| {
-                    r.left() >= mirror.right()
-                        && r.right() <= levels.left()
-                        && (r.center().y - mirror.center().y).abs() < 8.0
-                })
+                .find(|r| r.left() >= mirror.right() && (r.center().y - mirror.center().y).abs() < 8.0)
                 .expect("X axis in the toolbar");
             let on = ed.symmetry.x;
             click_in_screen(&mut ed, &ctx, x.center(), size);
@@ -11359,11 +11363,13 @@ mod tests {
         let mirror = widgets(&mut ed, "Mirror")[0];
         let brushes = widgets(&mut ed, "Brushes")[0];
         let focal_shift = widgets(&mut ed, "Focal shift")[0];
+        let levels = widgets(&mut ed, "No levels")[0];
         assert!((projects.center().y - workflow.center().y).abs() < 8.0, "{projects:?}, {workflow:?}");
         assert!(projects.right() < workflow.left());
-        assert!(mirror.top() >= workflow.bottom());
-        assert!((focal_shift.center().y - mirror.center().y).abs() < 8.0, "{focal_shift:?}, {mirror:?}");
-        assert!(focal_shift.right() < mirror.left() && mirror.right() < brushes.left());
+        assert!((mirror.center().y - projects.center().y).abs() < 8.0);
+        assert!(mirror.right() < projects.left() && levels.top() >= workflow.bottom());
+        assert!((focal_shift.center().y - levels.center().y).abs() < 8.0, "{focal_shift:?}, {levels:?}");
+        assert!(focal_shift.right() < levels.left() && levels.right() < brushes.left());
 
         let mut viewport = egui::Rect::NOTHING;
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
