@@ -8,6 +8,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Pose rigs (Beta).** Bind an editable mesh to an OxySpheres joint layout in **Tools > Pose rig (Beta)…**. Show the skeleton, pose joints, and save the rig with the project. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
 
+## [5.0.0-beta.11] - 2026-12-03
+
+### Added
+
 - **Roughness and metallic paint (Beta).** Paint or fill both channels in the shared texture layer stack. The Paint viewport previews the lit material. Editable layers save with the project and supply Presentation and packed PNG export. [RFC 0067](docs/rfcs/0067-texture-paint.md#roughness-and-metallic)
 - **Vertex color bake (Beta).** Preview and transfer a piece’s vertex colors to an editable Paint layer on its current UVs. The layer supports Undo and saves with the original vertex paint. [RFC 0067](docs/rfcs/0067-texture-paint.md#bake-vertex-color-to-a-paint-layer)
 

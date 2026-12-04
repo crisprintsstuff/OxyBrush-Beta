@@ -189,6 +189,9 @@ changes, such as an `.oxb` change older versions can't read, bump MAJOR.
    Windows installer/zip, Linux Flatpak/tarball and macOS universal DMG, and
    attaches them with `SHA256SUMS.txt`. Tags containing `-` are marked
    pre-release.
+5. Once the Beta packages are attached, verify the download link and prepare
+   a copy-ready Discord announcement for the maintainer to post. Include the
+   version, the main changes, and a few things for testers to try.
 
 Regenerate icons with `python3 packaging/icons/make_icons.py` if the design
 changes; never hand-edit the generated PNG/ICO files.
