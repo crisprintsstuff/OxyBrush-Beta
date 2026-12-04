@@ -10,6 +10,7 @@
 //! - `CAMR` (optional): saved presentation cameras. See `encode_cameras`.
 //! - `PLIT` (optional): IDs of saved cameras using viewport lights.
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
+//! - `RIGM` (optional): a posed skeleton weighted in subdivision base order.
 //! - `RIGA` (optional): an unweighted scene armature on a meshless piece.
 //! - `RIGF` (optional): marks a piece that follows the pose of its parent.
 //! - `PMAT` (optional): render material of the most recent piece, separate
@@ -451,8 +452,12 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         if p.follows_parent_pose {
             sections.push((*b"RIGF", vec![1]));
         }
-        if let Some(rig) = p.rig.as_ref().filter(|_| p.multires.is_none()) {
-            if p.mesh.positions.is_empty() {
+        if let Some(rig) = &p.rig {
+            if let Some(stack) = &p.multires {
+                if let Some(data) = rig.encode_levels(stack) {
+                    sections.push((*b"RIGM", data));
+                }
+            } else if p.mesh.positions.is_empty() {
                 sections.push((*b"RIGA", rig.encode()));
             } else {
                 let mut raw =
@@ -1464,7 +1469,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let paint_layers = &tag == b"PLAY";
         let splats = &tag == b"SPLT";
         let splat_binding = &tag == b"SPBD";
-        let rig = matches!(&tag, b"RIGG" | b"RIGA");
+        let rig = matches!(&tag, b"RIGG" | b"RIGA" | b"RIGM");
         let rig_follower = &tag == b"RIGF";
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
@@ -1899,6 +1904,14 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     && piece.mesh.positions.is_empty()
                 {
                     piece.rig = oxy_mesh::rig::Rig::decode_armature(&raw);
+                }
+            }
+            b"RIGM" => {
+                if let Some(piece) = scene.pieces.last_mut()
+                    && piece.rig.is_none()
+                    && let Some(stack) = &piece.multires
+                {
+                    piece.rig = oxy_mesh::rig::Rig::decode_levels(&raw, stack);
                 }
             }
             b"RIGG" => {

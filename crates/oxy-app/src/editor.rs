@@ -1182,6 +1182,7 @@ pub struct ImportRead {
 pub enum JobResult {
     PatchReplay(Box<crate::living::patches::ReplayResult>),
     RigBinding(Box<crate::rig_pose::RigBinding>),
+    RigInspection(Box<crate::rig_pose::RigInspection>),
     RigPose {
         parts: Vec<crate::rig_pose::PosePart>,
         revision: u64,
@@ -1683,6 +1684,7 @@ pub struct Editor {
     pub show_rig_tools: bool,
     pub show_rig_joints: bool,
     pub(crate) pose_joint: Option<(u64, usize)>,
+    pub(crate) rig_weights: Option<crate::rig_pose::RigWeightPreview>,
     /// Opt-in local agent (MCP). Off unless the user turns them on.
     pub agent_enabled: bool,
     /// `http://127.0.0.1:<port>/mcp` while the listener is up.
@@ -2027,6 +2029,7 @@ impl Default for Editor {
             show_rig_tools: false,
             show_rig_joints: true,
             pose_joint: None,
+            rig_weights: None,
             agent_enabled: false,
             agent_endpoint: String::new(),
             agent_token: String::new(),
@@ -10058,6 +10061,7 @@ impl Editor {
                 }
             }
             Ok(JobResult::RigBinding(binding)) => crate::rig_pose::finish_bind(&mut self.documents[doc_idx], *binding),
+            Ok(JobResult::RigInspection(result)) => self.finish_rig_inspection(doc_idx, *result),
             Ok(JobResult::RigPose { parts, revision }) => {
                 crate::rig_pose::finish_pose(&mut self.documents[doc_idx], parts, revision, &job.label)
             }
@@ -12634,6 +12638,130 @@ mod tests {
     }
 
     #[test]
+    fn rig_poses_a_sculpted_subdivision_stack_with_editable_layers() {
+        let mut ed = editor();
+        ed.add_level();
+        wait_job(&mut ed);
+        assert_eq!(ed.multires_level(), Some((1, 2)));
+        ed.living.enabled = true;
+        ed.living.save = true;
+        ed.symmetry.x = false;
+        ed.pointer = Some(Vec2::new(370.0, 293.0));
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_moved(Vec2::new(425.0, 306.0));
+        ed.pointer_up();
+        let id = ed.living.strokes.last().unwrap().id;
+        ed.living.selected.insert(id);
+        let group = ed.living_group_selected().unwrap();
+
+        let positions = |ed: &Editor| {
+            let p = ed.scene.active();
+            let mut stack = p.multires.clone().unwrap();
+            stack.sync_from(&p.mesh);
+            stack.parts().1.into_iter().map(<[Vec3]>::to_vec).collect::<Vec<_>>()
+        };
+        let sculpted = ed.scene.active().mesh.positions.clone();
+        let mut spheres = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        let joint = spheres.add_child(0, Vec3::ZERO, 0.45);
+        spheres.add_child(joint, Vec3::Y * 0.6, 0.45);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(spheres, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        assert!(ed.scene.active().rig.is_some(), "{}", ed.status);
+        assert_eq!(ed.scene.active().mesh.positions, sculpted);
+        let unposed = positions(&ed);
+
+        let angles = vec![Vec3::ZERO, Vec3::Z * 60.0, Vec3::ZERO];
+        ed.pose_rig(angles.clone());
+        wait_job(&mut ed);
+        let posed = positions(&ed);
+        let surface = ed.scene.active().mesh.positions.clone();
+        assert_ne!(unposed[0], posed[0], "{}", ed.status);
+        assert_ne!(unposed[1], posed[1]);
+        assert!(ed.living.strokes[0].recipe.is_none());
+        assert!(ed.living.strokes[0].has_native_level());
+        ed.undo_scene();
+        assert_eq!(positions(&ed), unposed);
+        assert!(ed.living.strokes[0].recipe.is_some());
+        assert_eq!(ed.scene.active().mesh.positions, sculpted);
+        ed.redo_scene();
+        assert_eq!(positions(&ed), posed);
+        assert_eq!(ed.scene.active().mesh.positions, surface);
+
+        ed.living_set_group_strength(group, 0.0);
+        assert_ne!(ed.scene.active().mesh.positions, surface);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.positions, surface);
+        ed.step_level(-1);
+        wait_job(&mut ed);
+        assert_eq!(ed.multires_level(), Some((0, 2)));
+        assert_eq!(positions(&ed), posed);
+
+        let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.living.enabled = true;
+        reopened.living.save = true;
+        reopened.scene = Scene::from_data(data).unwrap();
+        reopened.living_adopt_loaded();
+        let piece = reopened.scene.active();
+        assert_eq!(piece.rig.as_ref().unwrap().angles(), &angles);
+        assert!(piece.rig.as_ref().unwrap().fits_surface(&piece.mesh, piece.multires.as_ref()));
+        assert!(reopened.living.strokes[0].has_native_level());
+        reopened.step_level(1);
+        wait_job(&mut reopened);
+        assert_eq!(positions(&reopened), posed);
+        reopened.pose_rig(vec![Vec3::ZERO; 3]);
+        wait_job(&mut reopened);
+        for (actual, expected) in positions(&reopened).iter().zip(&unposed) {
+            assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff_eq(*b, 2e-4)));
+        }
+    }
+
+    #[test]
+    fn rig_rebinds_rebuilt_skin_and_previews_joint_weights_without_editing_it() {
+        let mut ed = editor();
+        let mut layout = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        layout.add_child(0, Vec3::Y * 0.6, 0.45);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(layout, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let armature = ed.scene.active().parent.unwrap();
+        let angles = vec![Vec3::ZERO, Vec3::Z * 35.0];
+        ed.pose_rig(angles.clone());
+        wait_job(&mut ed);
+
+        ed.replace_active_mesh("Rebuilt", oxy_mesh::primitives::icosphere(3, 1.0));
+        let source = ed.scene.active().mesh.positions.clone();
+        assert!(!ed.scene.active().rig.as_ref().unwrap().fits(&ed.scene.active().mesh));
+        ed.rebind_pose_rig();
+        wait_job(&mut ed);
+        let skin = ed.scene.active();
+        assert_eq!(skin.parent, Some(armature));
+        assert_eq!(skin.mesh.positions, source);
+        assert_eq!(skin.rig.as_ref().unwrap().angles(), &angles);
+        assert!(skin.rig.as_ref().unwrap().fits(&skin.mesh));
+        ed.undo_scene();
+        assert!(!ed.scene.active().rig.as_ref().unwrap().fits(&ed.scene.active().mesh));
+        ed.redo_scene();
+        ed.open_pose_rig();
+        ed.pose_joint = Some((armature, 1));
+        let revision = ed.history.revision();
+        ed.inspect_rig_weights();
+        wait_job(&mut ed);
+        assert!(ed.rig_weight_mesh().is_some(), "{}", ed.status);
+        assert_eq!(ed.history.revision(), revision);
+        assert_eq!(ed.scene.active().mesh.positions, source);
+        ed.pose_rig(vec![Vec3::ZERO; 2]);
+        wait_job(&mut ed);
+        assert_ne!(ed.scene.active().mesh.positions, source);
+        assert!(ed.rig_weight_mesh().is_none());
+    }
+
+    #[test]
     fn armature_viewport_joint_gizmo_poses_the_skin_as_one_edit() {
         let mut ed = editor();
         let body = ed.scene.active().id;
@@ -14771,8 +14899,18 @@ mod tests {
         let reset = vec![Vec3::ZERO; angles.len()];
         reopened.pose_rig(reset.clone());
         assert!(reopened.job.is_none());
-        assert!(reopened.status.contains("T-shirt needs its original rig"));
+        assert!(reopened.status.contains("T-shirt needs matching skin weights"));
         assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles);
+        let body_index = reopened.scene.active_index();
+        reopened.scene.set_active(0);
+        reopened.rebind_pose_rig();
+        wait_job(&mut reopened);
+        let shirt = reopened.scene.active();
+        assert!(shirt.rig.as_ref().unwrap().fits(&shirt.mesh));
+        assert_eq!(shirt.rig.as_ref().unwrap().angles(), angles);
+        reopened.undo();
+        assert!(reopened.scene.active().rig.is_none());
+        reopened.scene.set_active(body_index);
         assert!(reopened.scene.set_parent(shirt_id, None));
         reopened.pose_rig(reset);
         wait_job(&mut reopened);

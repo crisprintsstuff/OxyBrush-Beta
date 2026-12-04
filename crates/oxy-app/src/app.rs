@@ -873,6 +873,7 @@ impl App {
         // piece under a reserved id.
         const PREVIEW_ID: u64 = u64::MAX;
         const MIX_ID: u64 = u64::MAX - 1;
+        const RIG_WEIGHT_ID: u64 = u64::MAX - 4;
         const PATCH_SIDES: [u64; 2] = [u64::MAX - 2, u64::MAX - 3];
         // The additive plugin draft has its own draw IDs, outside scene piece IDs.
         const DRAFT_ID: u64 = 1 << 60;
@@ -925,6 +926,15 @@ impl App {
         let proxy_id = |id: u64| id | PROXY_FLAG;
         let draft_count = if !comparing { ed.plugin_draft().len() } else { 0 };
         let draft_ids = DRAFT_ID..DRAFT_ID + draft_count as u64;
+        let weight_angle = ed.view.hard_edge_angle;
+        let weight_skin = if !comparing && curve_piece.is_none() && morph_pair.is_none() {
+            ed.rig_weight_mesh().map(|(piece, mesh)| {
+                g.viewport.sync(&g.device, &g.queue, RIG_WEIGHT_ID, mesh, weight_angle, false);
+                piece
+            })
+        } else {
+            None
+        };
         let kept_proxies: Vec<u64> = ed.documents[ed.active_document].proxies.keys().map(|&id| proxy_id(id)).collect();
         g.viewport.retain(|id| {
             ids.contains(&id)
@@ -934,6 +944,7 @@ impl App {
                 || (morph_pair.is_some() && id == MIX_ID)
                 || (comparing && ed.scene.get(id).is_some())
                 || (patch_compare && PATCH_SIDES.contains(&id))
+                || (weight_skin.is_some() && id == RIG_WEIGHT_ID)
                 || kept_proxies.contains(&id)
                 || crate::fur::strand_host(id).is_some_and(|host| ed.scene.get(host).is_some_and(|p| p.fur.is_some()))
         });
@@ -1079,6 +1090,20 @@ impl App {
                 && Some(p.id) != retopo_piece
                 && !morph_pair.is_some_and(|pair| pair.contains(&p.id))
             {
+                if weight_skin == Some(p.id) {
+                    items.push(oxy_render::DrawItem {
+                        id: RIG_WEIGHT_ID,
+                        active: true,
+                        preview: false,
+                        material: 0,
+                        instances: None,
+                        wireframe: false,
+                        color_map: true,
+                        fur_colors: None,
+                        glass: None,
+                    });
+                    continue;
+                }
                 let material = slot_of(p.id);
                 let shown = if proxied.contains(&p.id) { proxy_id(p.id) } else { p.id };
                 items.push(oxy_render::DrawItem {
