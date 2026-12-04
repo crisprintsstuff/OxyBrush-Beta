@@ -11385,9 +11385,9 @@ mod tests {
         ed.layout = UiLayout::Workspaces;
         ed.show_welcome = false;
         ed.show_inspector = false;
-        for width in [610.0, 1680.0] {
-            let ctx = egui::Context::default();
-            test_apply_theme(&ctx, false, 1.0, ed.layout);
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        for width in [1680.0, 1024.0, 610.0] {
             let sliders = widgets_in_screen(&mut ed, &ctx, egui::vec2(width, 800.0), |node| {
                 node.role() == egui::accesskit::Role::Slider
             });

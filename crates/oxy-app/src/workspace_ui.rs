@@ -380,6 +380,7 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
             entry.dock == dock && entry.panel.is_inspector() && ed.show_inspector && ed.workspace.is_open(entry.panel)
         });
         let (default, min, cap): (f32, f32, f32) = if horizontal {
+            let narrow_stroke_dock = panel_count == 1 && panels.contains(&Panel::StrokeControls) && room.x < 760.0;
             let default = if shared_top {
                 38.0
             } else if has_properties {
@@ -396,7 +397,15 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
             } else {
                 72.0
             };
-            let min = if shared_top { 38.0 } else { 44.0 };
+            // A resized window can have a saved dock height from when the
+            // controls fit in fewer rows. Keep their extra row available.
+            let min = if shared_top {
+                38.0
+            } else if narrow_stroke_dock {
+                100.0
+            } else {
+                44.0
+            };
             (default, min, ((room.y - 145.0) / remaining).clamp(min, 340.0))
         } else if narrow_brush_dock {
             // The workspace shelf also has a draggable heading and scrollbars.
