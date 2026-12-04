@@ -62,7 +62,7 @@ pub(super) fn encode_checkpoint(c: &Checkpoint) -> Vec<u8> {
     out
 }
 
-pub(super) fn decode_checkpoint(data: &[u8], vertices: usize) -> Result<Checkpoint> {
+pub(super) fn decode_checkpoint(data: &[u8], vertices: Option<usize>) -> Result<Checkpoint> {
     let mut r = Reader { data, pos: 0 };
     let id = hash(&mut r)?;
     let topology = hash(&mut r)?;
@@ -70,7 +70,10 @@ pub(super) fn decode_checkpoint(data: &[u8], vertices: usize) -> Result<Checkpoi
     let prefix_len = r.u32()?;
     let count = r.u32()? as usize;
     let receipt_count = r.u32()? as usize;
-    if count != vertices || !(1..=MAX_VERTICES).contains(&count) || receipt_count > MAX_RECEIPTS {
+    if vertices.is_some_and(|vertices| count != vertices)
+        || !(1..=MAX_VERTICES).contains(&count)
+        || receipt_count > MAX_RECEIPTS
+    {
         return Err(invalid("Sculpt checkpoint does not match the piece"));
     }
     r.check(count, 16)?;

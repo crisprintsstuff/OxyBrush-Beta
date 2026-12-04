@@ -1,6 +1,6 @@
 # RFC 0070 · Sculpt patches
 
-**Status** · Checkpoint review and conflict painting implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
+**Status** · Checkpoint review, conflict painting, and the first surface replay pass implemented in Beta. The checkpoint review first shipped in OxyBrush 6.0.0-beta.1.
 
 A sculpt patch is a small file of edits to one piece since a checkpoint. A mentor can send a 3D paintover, an artist can try a variation in a fork, and two artists can review their changes to a shared sculpt without exchanging a complete project each time. OxyBrush imports and exports the file locally. People can share it over Discord, email, a shared folder, or Git.
 
@@ -31,7 +31,11 @@ Apply records the incoming strokes and their resolution as one Living Strokes gr
 
 ## Replay on rebuilt surfaces
 
-Remesh, decimation, booleans, or a level change can invalidate the exact vertex mapping. A later **Replay on current surface** path can use Recipe Box placement for supported recipes. It needs a clear preview, projected coverage, and a list of strokes that could not be placed. Replay is approximate since the recipient’s current surface can change how a brush behaves. The importer must not apply recorded deltas using guessed vertex indices.
+Remesh, decimation, and other topology changes can invalidate the exact vertex mapping. When the selected piece still has the shared checkpoint, **Review patch…** offers **Replay on current surface**. The checkpoint remains in the project through a save and reopen after a rebuild. A skippable `SKPR` section carries the checkpoint and patch receipts when the rebuilt vertex count differs from the checkpoint.
+
+Replay projects each recorded brush sample near its original position along the saved normal. It skips the entire stroke when a sample misses or has an ambiguous hit, so a gap does not turn into a new connecting stroke. Supported dab brushes and vertex Paint run in order on a background copy of the current mesh using the same stroke replay engine as the Recipe Box. The resulting group keeps editable strengths and can be applied or canceled as one operation. **Show projected coverage** highlights affected vertices, and **Skipped strokes** lists each omitted stroke and its reason.
+
+Placement is approximate and assumes the sculpt is still near the original shape and location. The first pass supports single-level pieces and same-checkpoint forks. Grab-style brushes, topology-editing tools, and overlap painting for projected edits remain future work. Projects saved by an earlier version after losing their checkpoint need a fresh copy of the shared project.
 
 Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformers, may have no portable recipe or no retained delta record. A delta-only stroke can transfer when the recorded correspondence still matches. An edit without either record is skipped. Remesh and similar topology changes can bake existing strokes, so artists may need to export before rebuilding the source.
 
@@ -41,7 +45,7 @@ Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformer
 | --- | --- |
 | 1 · Checkpoint and review | Export a patch from one piece, review on a matching checkpoint, and apply as an undoable Living Strokes group. Add overlap display when both sides’ deltas are available. |
 | 2 · Conflict painter | Compare both sides and paint how much of each contribution to keep. Verify resolution survives save and reopen. |
-| 3 · Surface replay | Preview Recipe Box replay on changed topology and report unsupported strokes or ambiguous placements. |
+| 3 · Surface replay | Preview recorded dab strokes on rebuilt checkpoint forks, show projected coverage, and report which strokes could not be placed. |
 | 4 · Local agent and CLI | Let the local agent stage edits on an isolated draft and return a patch for review. Add explicit CLI diff or merge operations for matching checkpoints before considering Git merge-driver integration. |
 
 ## Acceptance for the first Beta
