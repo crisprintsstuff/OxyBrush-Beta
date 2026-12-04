@@ -1395,6 +1395,7 @@ pub struct Editor {
     /// A stamp drag moved since the last frame; `flush_stamp` redraws it once.
     pub(crate) viewport_image: Option<crate::viewport_image::ViewportImage>,
     pub(crate) shot_preview: crate::shot_preview::Preview,
+    pub(crate) patches: crate::living::patches::PatchPanel,
     stamp_queued: bool,
     finishing_stamp: Option<scene_stamp::FinishingPreview>,
     /// Pen pressure that already counts as full (0.3..1).
@@ -1868,6 +1869,7 @@ impl Default for Editor {
             pen_seen: false,
             viewport_image: None,
             shot_preview: Default::default(),
+            patches: Default::default(),
             stamp_queued: false,
             finishing_stamp: None,
             pressure_full: 1.0,
@@ -6496,6 +6498,11 @@ impl Editor {
         data.oxymorph = doc.oxymorph.as_ref().and_then(|morph| morph.saved(doc));
         for (d, p) in data.pieces.iter_mut().zip(&doc.scene.pieces) {
             d.strokes = doc.living.saved(p);
+            if let Some(checkpoint) = &mut d.sculpt_checkpoint {
+                std::sync::Arc::make_mut(checkpoint)
+                    .receipts
+                    .retain(|(_, group)| d.strokes.as_ref().is_some_and(|s| s.groups.iter().any(|g| g.id == *group)));
+            }
             d.own_level = self.own_level(idx, p.id);
         }
         if let Some(c) = doc.curve.as_ref().filter(|c| c.kind == BrushKind::CurveMove)
@@ -8429,6 +8436,9 @@ impl Editor {
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
     /// or a curve stroke), if any.
     pub fn preview_mesh_mut(&mut self) -> Option<&mut Mesh> {
+        if self.current_patch_preview().is_some() {
+            return self.patches.review.as_mut().map(|r| &mut r.mesh);
+        }
         if self.cloth_piece().is_some() {
             return self.cloth_preview();
         }
@@ -8492,6 +8502,9 @@ impl Editor {
 
     /// The piece replaced by a preview that keeps the piece's material.
     pub fn preview_in_place(&self) -> Option<u64> {
+        if let Some(review) = self.current_patch_preview() {
+            return Some(review.piece);
+        }
         if let Some(piece) = self.cloth_piece() {
             return Some(piece);
         }
@@ -11927,6 +11940,132 @@ fn base_mesh(bytes: &[u8]) -> Mesh {
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
+    #[test]
+    fn sculpt_patch_round_trip_reviews_applies_and_preserves_local_strokes() {
+        use sha2::{Digest, Sha256};
+
+        let draw = |ed: &mut Editor, y| {
+            ed.pointer = Some(Vec2::new(330.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            for x in 1..=30 {
+                ed.pointer_moved(Vec2::new(330.0 + x as f32 * 4.0, y));
+            }
+            ed.pointer_up();
+        };
+        let mut sender = editor();
+        sender.living.enabled = true;
+        sender.living.save = true;
+        sender.symmetry.x = false;
+        draw(&mut sender, 272.0);
+        sender.create_sculpt_checkpoint().unwrap();
+        let original = format::encode(&sender.scene_data());
+        sender.documents[0].add_project_alpha(std::sync::Arc::new(
+            oxy_sculpt::Alpha::from_luma16("Mentor stamp", 16, 16, &[45001; 256]).unwrap(),
+        ));
+        draw(&mut sender, 299.0);
+        let (bytes, count, _) = sender.export_sculpt_patch().unwrap();
+        assert_eq!(count, 1, "the earlier stroke stays in the common checkpoint");
+        let patch = format::decode_patch(&bytes).unwrap();
+        assert_eq!(patch.alphas[0].name, "Mentor stamp");
+        let id = Sha256::digest(&bytes).into();
+
+        let mut recipient = editor();
+        recipient.living.enabled = true;
+        recipient.living.save = true;
+        recipient.symmetry.x = false;
+        recipient.scene = Scene::from_data(format::decode(&original).unwrap()).unwrap();
+        recipient.living_adopt_loaded();
+        let for_checkpoint = |ed: &Editor| {
+            let piece = ed.scene.active();
+            let c = piece.sculpt_checkpoint.as_ref().unwrap();
+            let mut canonical = vec![Vec3::ZERO; c.order.len()];
+            for (&p, &index) in piece.mesh.positions.iter().zip(c.order.iter()) {
+                canonical[index as usize] = p;
+            }
+            canonical
+        };
+        let matches = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).all(|(x, y)| (*x - *y).length() < 1e-5);
+        let shared = recipient.scene.active().mesh.positions.clone();
+        recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+        assert_eq!(recipient.scene.active().mesh.positions, shared, "review leaves saved geometry alone");
+        assert_ne!(recipient.current_patch_preview().unwrap().mesh.positions, shared);
+        recipient.apply_sculpt_patch().unwrap();
+        assert!(matches(&for_checkpoint(&recipient), &for_checkpoint(&sender)));
+        assert_eq!(
+            recipient.living.strokes.last().unwrap().recipe.as_ref().unwrap().alpha.as_ref().unwrap().alpha.name,
+            "Mentor stamp"
+        );
+        assert!(recipient.scene_data().alphas.iter().any(|a| a.name == "Mentor stamp"));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, shared);
+        draw(&mut recipient, 326.0);
+        let local = recipient.scene.active().mesh.positions.clone();
+        let old_group_count = recipient.living.groups.len();
+        let revision = recipient.history.revision();
+        recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+        recipient.update_sculpt_preview(0.0, true, false).unwrap();
+        assert_eq!(recipient.current_patch_preview().unwrap().mesh.positions, shared);
+        assert_eq!(recipient.scene.active().mesh.positions, local);
+        assert_eq!(recipient.history.revision(), revision);
+        recipient.patches.review = None;
+        assert_eq!(recipient.scene.active().mesh.positions, local, "Cancel preserves the student's edits");
+
+        recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+        recipient.update_sculpt_preview(1.25, false, false).unwrap();
+        let preview = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        recipient.apply_sculpt_patch().unwrap();
+        assert!(matches(&recipient.scene.active().mesh.positions, &preview));
+        assert_eq!(recipient.living.groups.len(), old_group_count + 1);
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, local);
+        assert_eq!(recipient.living.groups.len(), old_group_count);
+        recipient.redo_scene();
+        assert!(matches(&recipient.scene.active().mesh.positions, &preview));
+        assert!(recipient.review_sculpt_patch(id, patch.clone()).unwrap_err().contains("already applied"));
+        let saved = format::encode(&recipient.scene_data());
+        let mut reopened = editor();
+        reopened.living.enabled = true;
+        reopened.living.save = true;
+        reopened.scene = Scene::from_data(format::decode(&saved).unwrap()).unwrap();
+        reopened.living_adopt_loaded();
+        assert!(matches(&for_checkpoint(&reopened), &for_checkpoint(&recipient)));
+        assert!(reopened.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
+    fn sculpt_patch_rejects_an_untracked_change_or_different_checkpoint() {
+        let mut ed = editor();
+        ed.living.enabled = true;
+        ed.living.save = true;
+        ed.create_sculpt_checkpoint().unwrap();
+        let positions = ed.scene.active().mesh.positions.clone();
+        let mut patch = oxy_doc::sculpt_patch::Patch {
+            checkpoint: [0; 32],
+            name: "Study".into(),
+            author: String::new(),
+            alphas: Vec::new(),
+            strokes: oxy_doc::SavedStrokes {
+                vertices: positions.len() as u32,
+                strokes: vec![oxy_doc::SavedStroke {
+                    brush: "draw".into(),
+                    vertices: vec![0],
+                    deltas: vec![Vec3::X * 0.01],
+                    strength: 1.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        };
+        let revision = ed.history.revision();
+        assert!(ed.review_sculpt_patch([1; 32], patch.clone()).unwrap_err().contains("different sculpt checkpoint"));
+        assert_eq!(ed.scene.active().mesh.positions, positions);
+        patch.checkpoint = ed.scene.active().sculpt_checkpoint.as_ref().unwrap().id;
+        ed.scene.active_mut().mesh.positions[0].y += 0.3;
+        assert!(ed.review_sculpt_patch([1; 32], patch).unwrap_err().contains("outside its saved strokes"));
+        assert_eq!(ed.history.revision(), revision);
+        assert!(ed.patches.review.is_none());
+    }
+
     #[test]
     fn presentation_material_and_camera_edits_are_undoable() {
         let mut ed = editor();

@@ -41,6 +41,7 @@
 
 use crate::editor::Editor;
 
+pub(crate) mod patches;
 mod placed;
 use crate::parts::PlaceChoice;
 use glam::Vec3;
@@ -1878,6 +1879,16 @@ impl Editor {
                     no_recipe,
                 });
                 taken += 1;
+            }
+            if let Some(checkpoint) = &mut p.sculpt_checkpoint {
+                Arc::make_mut(checkpoint).receipts.retain_mut(|(_, group)| {
+                    if let Some(&mapped) = group_ids.get(group) {
+                        *group = mapped;
+                        true
+                    } else {
+                        false
+                    }
+                });
             }
             let loaded = placed::adopt_saved_parts(&mut doc.living, p, saved.parts, &group_ids, &new_ids);
             for part in loaded {

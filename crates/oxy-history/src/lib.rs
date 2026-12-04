@@ -89,6 +89,10 @@ enum Change {
         piece: u64,
         coat: Option<Arc<oxy_mesh::fur::Coat>>,
     },
+    SculptCheckpoint {
+        piece: u64,
+        checkpoint: Option<Arc<oxy_doc::sculpt_patch::Checkpoint>>,
+    },
     FurColors {
         piece: u64,
         colors: Option<oxy_mesh::fur::Colors>,
@@ -197,6 +201,10 @@ pub enum Step {
         piece: u64,
         previous: Option<Arc<oxy_mesh::fur::Coat>>,
     },
+    SculptCheckpoint {
+        piece: u64,
+        previous: Option<Arc<oxy_doc::sculpt_patch::Checkpoint>>,
+    },
     FurColors {
         piece: u64,
         previous: Option<oxy_mesh::fur::Colors>,
@@ -261,6 +269,7 @@ impl From<Step> for Change {
             }
             Step::Instancers { piece, previous } => Change::Instancers { piece, list: previous },
             Step::Fur { piece, previous } => Change::Fur { piece, coat: previous },
+            Step::SculptCheckpoint { piece, previous } => Change::SculptCheckpoint { piece, checkpoint: previous },
             Step::FurColors { piece, previous } => Change::FurColors { piece, colors: previous },
             Step::Visible { piece, previous } => Change::Visible { piece, visible: previous },
             Step::Material { piece, previous } => Change::Material { piece, key: previous },
@@ -340,6 +349,7 @@ impl Change {
             | Change::CompressedFaces { piece, .. }
             | Change::Instancers { piece, .. }
             | Change::Fur { piece, .. }
+            | Change::SculptCheckpoint { piece, .. }
             | Change::FurColors { piece, .. }
             | Change::Visible { piece, .. }
             | Change::Material { piece, .. }
@@ -377,6 +387,7 @@ impl Change {
             | Change::CompressedFaces { piece, .. }
             | Change::Instancers { piece, .. }
             | Change::Fur { piece, .. }
+            | Change::SculptCheckpoint { piece, .. }
             | Change::FurColors { piece, .. }
             | Change::Visible { piece, .. }
             | Change::Material { piece, .. }
@@ -414,6 +425,7 @@ impl Change {
             Change::CompressedFaces { data, .. } => data.len() + 32,
             Change::Rig { previous, .. } => 96 + previous.as_ref().map_or(0, |rig| rig.angles().len() * 12),
             Change::Instancers { list, .. } => list.len() * 64 + 32,
+            Change::SculptCheckpoint { checkpoint, .. } => checkpoint.as_ref().map_or(0, |c| c.bytes()),
             Change::FurColors { .. } => 16,
             Change::Fur { coat, .. } => {
                 32 + coat.as_ref().map_or(0, |coat| {
@@ -539,6 +551,10 @@ impl Change {
             Change::Instancers { piece, list } => {
                 let p = scene.get_mut(*piece)?;
                 std::mem::swap(&mut p.instancers, list);
+                Some(*piece)
+            }
+            Change::SculptCheckpoint { piece, checkpoint } => {
+                std::mem::swap(&mut scene.get_mut(*piece)?.sculpt_checkpoint, checkpoint);
                 Some(*piece)
             }
             Change::FurColors { piece, colors } => {

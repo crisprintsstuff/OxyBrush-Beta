@@ -57,6 +57,7 @@ pub enum MenuId {
     MaterialsPanel,
     DockMenu(DockMenu, PanelSide),
     ReferencesWindow,
+    SculptPatchesWindow,
     Xray,
     XrayScope(oxy_render::XrayScope),
     RecipeBox,
@@ -425,6 +426,7 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         }
     }
     vec![
+        item(MenuId::SculptPatchesWindow, "Sculpt patches (Beta)…"),
         cmd(Cmd::PoseRig, "Pose rig (Beta)…"),
         cmd(Cmd::DeformWindow, "Deform…"),
         cmd(Cmd::ClothFilter, "Cloth Filter…"),
@@ -682,6 +684,7 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
         MenuId::Xray => ed.view.xray = !ed.view.xray,
         MenuId::XrayScope(scope) => ed.view.xray_scope = scope,
         MenuId::ReferencesWindow => ed.show_references = true,
+        MenuId::SculptPatchesWindow => ed.patches.open = true,
         MenuId::ShadingWindow => ed.show_shading = true,
         MenuId::MaterialsPanel => crate::ui::show_materials_panel(ctx, ed),
         MenuId::DockMenu(menu, side) => menu_dock::place(ctx, ed, menu, side),

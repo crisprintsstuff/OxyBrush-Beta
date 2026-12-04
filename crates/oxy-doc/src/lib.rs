@@ -8,6 +8,7 @@
 pub mod autosave;
 pub mod cameras;
 pub mod format;
+pub mod sculpt_patch;
 pub mod splats;
 
 use glam::{Mat4, Vec3};
@@ -61,6 +62,7 @@ pub struct Piece {
     /// point numbers already in this mesh's order. The app takes them on
     /// load; they aren't kept here afterwards.
     pub strokes: Option<Box<SavedStrokes>>,
+    pub sculpt_checkpoint: Option<Arc<sculpt_patch::Checkpoint>>,
     /// The matcap the piece is shown with, if not the scene's: `preset:KEY`
     /// (a built-in matcap) or `custom:NAME` (a matcap the user loaded).
     pub material: Option<String>,
@@ -328,6 +330,7 @@ impl Piece {
             spheres: None,
             curve: None,
             strokes: None,
+            sculpt_checkpoint: None,
             material: None,
             render_material: RenderMaterial::default(),
             render_textures: Default::default(),
@@ -426,6 +429,7 @@ impl Piece {
                     skin_of: None,
                     curve: None,
                     strokes: None,
+                    sculpt_checkpoint: None,
                     material: self.material.clone(),
                     render_material: self.render_material,
                     render_textures: self.render_textures.clone(),
@@ -453,6 +457,7 @@ impl Piece {
                 skin_of: None,
                 curve: self.curve.clone(),
                 strokes: None,
+                sculpt_checkpoint: self.sculpt_checkpoint.clone(),
                 material: self.material.clone(),
                 render_material: self.render_material,
                 render_textures: self.render_textures.clone(),
@@ -498,6 +503,7 @@ pub struct PieceData {
     /// The `STRK` section: editable strokes (Living strokes), with point
     /// numbers in `mesh`'s order. Filled in by the app when it saves.
     pub strokes: Option<SavedStrokes>,
+    pub sculpt_checkpoint: Option<Arc<sculpt_patch::Checkpoint>>,
     /// The `MATL` section: the piece's viewport material key.
     pub material: Option<String>,
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
@@ -629,6 +635,15 @@ impl PieceData {
             }
             fits.then(|| Box::new(st.renumbered(mesh.source_vertices())))
         });
+        let sculpt_checkpoint = self.sculpt_checkpoint.and_then(|mut checkpoint| {
+            if multires.is_some() || mesh.vertex_count() != checkpoint.order.len() {
+                return None;
+            }
+            let order: Option<Vec<u32>> =
+                mesh.source_vertices().iter().map(|&v| checkpoint.order.get(v as usize).copied()).collect();
+            Arc::make_mut(&mut checkpoint).order = order?.into();
+            checkpoint.valid().then_some(checkpoint)
+        });
         Piece {
             id: new_piece_id(),
             name: self.name,
@@ -642,6 +657,7 @@ impl PieceData {
             spheres: self.spheres,
             curve: self.curve,
             strokes,
+            sculpt_checkpoint,
             material: self.material,
             render_material: self.render_material,
             render_textures: self.render_textures,
