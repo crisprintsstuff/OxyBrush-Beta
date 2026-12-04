@@ -5,12 +5,12 @@ OxyBrush already saves [character rigs](0063-addon-workspaces.md#persistent-body
 ## Bind and pose
 
 1. Place OxySpheres inside the mesh at the root and the joints you want to turn. Build the parent and child links in OxySpheres, then choose **Keep spheres**.
-2. Select the mesh and open **Tools > Pose rig (Beta)…**. Choose the OxySpheres piece as the armature and click **Bind mesh**. You can hide the OxySpheres piece in the Pieces list after binding.
-3. In **Applied rig**, select a joint, set its local rotation, and click **Apply pose**. **Show joints** draws the applied skeleton over the active mesh while the window is open. **Reset offsets**, followed by **Apply pose**, returns the joints to their bind rotations.
+2. Select the mesh and open **Tools > Pose rig (Beta)…**. Choose the OxySpheres guide and click **Bind mesh**. This creates a separate **Armature** in Pieces and parents the mesh to it. The guide remains available for editing and can be hidden.
+3. Select the armature in Pieces and click a joint in the viewport. Drag a rotation ring to preview the skeleton and release to apply the pose to the skin. Each drag is one Undo step. **Tools > Pose rig (Beta)…** also has numeric local rotations, reset, and joint visibility.
 
-Binding runs in a worker and snapshots the chosen joint layout. The current mesh remains in place and receives up to four normalized influences per vertex based on distance and sphere radius. Later changes to the OxySpheres piece do not change the bound rig. The result uses the existing `RIGG` section, so reopening a project preserves the binding and pose. Binding, posing, and removing the rig support Undo. Removing a rig keeps the posed shape.
+Binding runs in a worker and snapshots the chosen layout. The mesh remains in place and receives up to four normalized influences per vertex based on distance and sphere radius. The armature stores its rest skeleton and pose in an optional `RIGA` section. The mesh keeps its existing `RIGG` skin and the normal scene parent link. Older files with a rig on the mesh can still be posed. The armature and mesh can be selected separately, and dragging a joint rotates it about its pivot. Edit rest joint positions and radii in the OxySpheres guide before binding. Moving the armature as a piece moves its visible descendants with it.
 
-The first pass works with an editable single-level mesh of up to 100,000 vertices and an OxySpheres layout of 2 to 256 joints. The weights are a spatial estimate, so closely spaced limbs can pick up each other's influence. Bake editable strokes before posing. A topology change suspends posing because the original correspondence is gone. Animation stays in OxyCharacter.
+This pass works with an editable single-level mesh of up to 100,000 vertices and a layout of 2 to 256 joints. The weights are a spatial estimate, so closely spaced limbs can pick up each other's influence. Bake editable strokes before posing. A topology change suspends posing until the mesh has its original correspondence. Animation stays in OxyCharacter.
 
 ## Klay references
 
