@@ -30,7 +30,7 @@ The optional `JPAR` section stores the joint index on the armature named by `PAR
 
 ## 5. Paint skin weights
 
-Select a skinned piece in Pieces and choose **Paint weights** in OxyPose. Pick a joint and use **Add**, **Subtract**, or **Smooth** with the brush size and **Weight strength**. The overlay shows the draft weights as you paint. Dragging respects the sculpt mask and hidden faces. Each completed stroke updates both the weights and the posed surface while preserving the underlying sculpt. Undo reverses the entire stroke.
+Select a skinned piece in Pieces and choose **Paint weights** in OxyPose. Pick a joint and use **Add**, **Subtract**, or **Smooth** with the brush size and **Weight strength**. The overlay shows the draft weights as you paint. Dragging respects the sculpt mask and hidden faces. For a coated piece, **Hide fur** starts enabled while painting so the overlay is visible. Toggle it in the weight controls to see the coat during the session. Finishing the session restores the coat. Each completed stroke updates both the weights and the posed surface while preserving the underlying sculpt. Undo reverses the entire stroke.
 
 Paint on the base subdivision level. The overlay on finer levels shows how the base weights interpolate. The existing rig sections save painted weights with the project. If the base topology changes, **Rebind mesh** restores a valid weight table before painting can resume.
 

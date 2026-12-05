@@ -549,7 +549,7 @@ impl Change {
                 std::mem::swap(&mut p.mesh, mesh);
                 let current = p.multires.take().map(Box::new);
                 p.multires = std::mem::replace(multires, current).map(|b| *b);
-                p.mesh.mark_all_dirty();
+                p.mesh.mark_replaced(mesh);
                 Some(*piece)
             }
             Change::Faces { piece, groups, hidden } => {
@@ -655,7 +655,7 @@ impl Change {
                 std::mem::swap(&mut p.mesh, mesh);
                 let current = p.cage.take().map(Box::new);
                 p.cage = std::mem::replace(cage, current).map(|b| *b);
-                p.mesh.mark_all_dirty();
+                p.mesh.mark_replaced(mesh);
                 Some(*piece)
             }
             Change::Reorder { from, to } => {

@@ -16,6 +16,7 @@ pub(crate) struct WeightSession {
     piece: u64,
     mode: WeightPaintMode,
     strength: f32,
+    hide_fur: bool,
 }
 
 pub struct WeightStroke {
@@ -48,7 +49,7 @@ impl Editor {
         self.rig_weights = None;
         self.rig_weight_paint = mode.and_then(|mode| {
             let piece = self.scene.try_active()?;
-            Some(WeightSession { doc: self.id, piece: piece.id, mode, strength: 0.5 })
+            Some(WeightSession { doc: self.id, piece: piece.id, mode, strength: 0.5, hide_fur: true })
         });
         if mode.is_some() {
             self.refresh_weight_overlay();
@@ -65,6 +66,12 @@ impl Editor {
                         piece.id == session.piece && piece.rig.as_ref().is_some_and(|rig| !rig.is_unweighted())
                     })
             })
+    }
+
+    pub(crate) fn weight_paint_fur_hidden(&self) -> Option<u64> {
+        self.rig_weight_paint
+            .filter(|session| session.hide_fur && self.weight_paint_active())
+            .map(|session| session.piece)
     }
 
     pub(super) fn refresh_weight_overlay(&mut self) {
@@ -238,6 +245,7 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         && rig.fits_surface(&piece.mesh, piece.multires.as_ref())
         && rig.shares_skeleton(owner_rig);
     let fine = piece.multires.as_ref().is_some_and(|stack| stack.active() > 0);
+    let has_fur = piece.fur.is_some();
 
     ui.add_enabled_ui(!busy && !matches!(ed.drag, Drag::RigWeight(_)), |ui| {
         toggle = ui
@@ -266,6 +274,9 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 }
             });
             ui.add(egui::Slider::new(&mut settings.strength, 0.0..=1.0).text("Weight strength"));
+            if has_fur {
+                ui.checkbox(&mut settings.hide_fur, "Hide fur");
+            }
             ui.small(if !valid {
                 "Show the mesh and rebind it if necessary."
             } else if fine {

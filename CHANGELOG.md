@@ -4,6 +4,14 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **OxyPose (Beta).** Smooth automatic weights along nearest-bone boundaries, use a whole-mesh refresh after posing, and hide fur by default during weight painting.
+
+### Fixed
+
+- **Fur (Beta).** Rebuild the coat preview after Undo and Redo restore a posed mesh.
+
 ## [6.0.0-beta.2] - 2026-12-05
 
 ### Added

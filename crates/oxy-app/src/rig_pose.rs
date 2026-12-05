@@ -122,9 +122,7 @@ impl PosePart {
     }
 
     fn refresh_mesh(&mut self) {
-        let vertices: Vec<u32> = (0..self.mesh.vertex_count() as u32).collect();
-        self.mesh.update_after_move(&vertices);
-        self.mesh.tighten_bounds();
+        self.mesh.refresh_positions();
     }
 
     fn move_points(&mut self, frames: impl Iterator<Item = Mat4>) -> Result<(), &'static str> {

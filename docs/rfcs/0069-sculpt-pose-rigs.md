@@ -14,7 +14,32 @@ Bind an editable mesh with up to 100,000 base vertices and 2 to 256 joints. With
 
 Artists can sculpt in a T- or A-pose before binding. Living Strokes stay editable for layer strength, visibility, and deletion through a pose change. The pose transports each stroke at the level it was made and updates its contribution across the stack. Brush paths from the previous pose retain their changes as deltas. Undo restores the earlier pose and brush paths.
 
-The binder finds the nearest bone segment and blends its endpoint joints near the pivot. Small finger joints stay part of the hand when the hand lies beside the hips. To update an existing rig affected by the old bind, return it to its rest pose, select the mesh, and choose **Rebind mesh**. Select a joint and choose **Preview joint weights** to see its influence on the skin. After rebuilding the base topology, select the mesh and choose **Rebind mesh**. This recalculates weights in the current pose and keeps the armature and visible shape in place. Rebind is one Undo step. Animation stays in OxyCharacter.
+The binder finds the nearest bone segment and blends its endpoint joints near the pivot. Where adjacent vertices choose different links, it blends across one ring of mesh edges and keeps the four strongest influences. This softens transitions such as the armpit and avoids smoothing across a gap between surface islands. Small finger joints stay part of the hand when the hand lies beside the hips. To update an existing rig affected by the old bind, return it to its rest pose, select the mesh, and choose **Rebind mesh**. Select a joint and choose **Preview joint weights** to see its influence on the skin. After rebuilding the base topology, select the mesh and choose **Rebind mesh**. This recalculates weights in the current pose and keeps the armature and visible shape in place. Rebind is one Undo step. Animation stays in OxyCharacter.
+
+## Subdivision pose caching
+
+While dragging a joint, the viewport previews the skeleton. On release the
+pose worker currently deforms every subdivision level and transports the
+editable stroke deltas. Even with the base level visible, the release waits
+for the fine levels. The visible mesh refresh uses a whole-mesh normal and
+bounds pass so it can avoid the work of visiting every vertex as a local edit.
+In a Linux run with two Rayon threads and the optimized development profile,
+the median of seven refreshes dropped from 43 to 12 ms on a 1M-triangle
+sphere, and from 446 to 148 ms on a 10M-triangle sphere. This measured normals
+and bounds, after positions had already moved.
+
+A future cache should apply the displayed level first and materialize finer
+levels when needed. Keep the original sculpt detail and each editable
+stroke's native-level contribution available. Track the pose and the mesh,
+weight, and stroke revisions that produced each cached level. A level switch,
+sculpt operation, save, or export that needs a stale level must resolve it
+before reading it. Undo and Redo should restore the pose and its detail in
+one step, including when cached levels have since been regenerated.
+
+Measure worker time and peak memory at the base and high levels on a dense
+sculpt. Compare deferred results against the current eager update after a
+fine-level edit, a pose change, level switches, Undo and Redo, and a project
+round trip.
 
 ## Klay references
 

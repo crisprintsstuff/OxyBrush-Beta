@@ -12666,6 +12666,57 @@ mod tests {
     }
 
     #[test]
+    fn posed_fur_follows_the_skin_through_undo_and_weight_paint_preview() {
+        use oxy_mesh::fur::{Coat, Settings};
+        use oxy_mesh::rig::WeightPaintMode;
+
+        let mut ed = editor();
+        let guide = {
+            let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.7, 0.35, None);
+            let knee = guide.add_child(0, Vec3::ZERO, 0.35);
+            guide.add_child(knee, Vec3::Y * 0.7, 0.35);
+            Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3))
+        };
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let body = ed.scene.active().id;
+        let piece = ed.scene.active_mut();
+        let settings = Settings { spacing: 0.2, ..Settings::for_span(2.0) };
+        let coat = Arc::new(Coat::generate(&piece.mesh.to_data(), settings));
+        piece.fur = Some(Arc::clone(&coat));
+        let mut preview = crate::fur::Preview::default();
+        let draws = |preview: &mut crate::fur::Preview, ed: &Editor| {
+            preview.draws(&[ed.scene.get(body).unwrap()]).pop().unwrap()
+        };
+        let rest = draws(&mut preview, &ed);
+
+        ed.pose_rig(vec![Vec3::ZERO, Vec3::Z * 35.0, Vec3::ZERO]);
+        wait_job(&mut ed);
+        let posed = draws(&mut preview, &ed);
+        assert_ne!(*rest.transforms, *posed.transforms);
+        ed.undo_scene();
+        let undone = draws(&mut preview, &ed);
+        assert_ne!(undone.generation, posed.generation);
+        assert_eq!(*undone.transforms, *rest.transforms);
+        ed.redo_scene();
+        assert_eq!(*draws(&mut preview, &ed).transforms, *posed.transforms);
+        ed.pose_rig(vec![Vec3::ZERO; 3]);
+        wait_job(&mut ed);
+        let returned = draws(&mut preview, &ed);
+        assert_ne!(*returned.transforms, *posed.transforms);
+        assert!(returned.transforms.iter().zip(rest.transforms.iter()).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
+
+        ed.open_pose_rig();
+        ed.set_weight_paint(Some(WeightPaintMode::Add));
+        assert_eq!(ed.weight_paint_fur_hidden(), Some(body));
+        ed.set_weight_paint(None);
+        assert_eq!(ed.weight_paint_fur_hidden(), None);
+        assert!(Arc::ptr_eq(ed.scene.get(body).unwrap().fur.as_ref().unwrap(), &coat));
+    }
+
+    #[test]
     fn rig_poses_a_sculpted_subdivision_stack_with_editable_layers() {
         let mut ed = editor();
         ed.add_level();
