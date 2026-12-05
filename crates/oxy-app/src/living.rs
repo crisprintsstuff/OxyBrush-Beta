@@ -334,6 +334,22 @@ impl StrokeProjection {
         Some(())
     }
 
+    pub(crate) fn transform_rigid(&mut self, transform: Mat4) -> Option<()> {
+        for delta in &mut self.deltas {
+            *delta = transform.transform_vector3(*delta);
+            if !delta.is_finite() {
+                return None;
+            }
+        }
+        if let Some(native) = &mut self.native {
+            let (level, points, displacements) = native.positions.parts();
+            let moved =
+                displacements.iter().map(|&(index, delta)| (index, transform.transform_vector3(delta))).collect();
+            native.positions = LevelDisplacements::from_parts(level, points, moved)?;
+        }
+        Some(())
+    }
+
     fn swap(&mut self, stroke: &mut LivingStroke) {
         std::mem::swap(&mut self.topology, &mut stroke.topology);
         std::mem::swap(&mut self.points, &mut stroke.points);

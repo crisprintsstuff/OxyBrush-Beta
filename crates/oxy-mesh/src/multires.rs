@@ -698,6 +698,30 @@ impl Multires {
         Some(())
     }
 
+    /// Move the entire subdivision stack by the same rigid transform. Its
+    /// detail offsets are vectors and only receive the rotation.
+    pub fn transform_rigid(&mut self, mesh: &mut Mesh, transform: Mat4) -> Option<()> {
+        if !self.is_bound_to(mesh) {
+            return None;
+        }
+        self.sync_from(mesh);
+        for level in &mut self.levels {
+            for point in &mut level.positions {
+                *point = transform.transform_point3(*point);
+                if !point.is_finite() {
+                    return None;
+                }
+            }
+            for detail in &mut level.details {
+                *detail = transform.transform_vector3(*detail);
+            }
+        }
+        for point in &mut mesh.positions {
+            *point = transform.transform_point3(*point);
+        }
+        Some(())
+    }
+
     /// The base level's positions (in base order).
     pub fn base_positions(&self) -> &[Vec3] {
         &self.levels[0].positions

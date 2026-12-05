@@ -12,6 +12,7 @@
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
 //! - `RIGM` (optional): a posed skeleton weighted in subdivision base order.
 //! - `RIGA` (optional): an unweighted scene armature on a meshless piece.
+//! - `JPAR` (optional): little-endian u32 joint index on the `PARN` armature.
 //! - `RIGF` (optional): marks a piece that follows the pose of its parent.
 //! - `PMAT` (optional): render material of the most recent piece, separate
 //!   from its viewport material. See `encode_render_material`.
@@ -515,6 +516,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         }
         if let Some(parent) = p.parent {
             sections.push((*b"PARN", parent.to_le_bytes().to_vec()));
+            if let Some(joint) = p.parent_joint {
+                sections.push((*b"JPAR", joint.to_le_bytes().to_vec()));
+            }
         }
         if let Some(level) = p.own_level {
             sections.push((*b"LITE", level.to_le_bytes().to_vec()));
@@ -1471,6 +1475,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let splat_binding = &tag == b"SPBD";
         let rig = matches!(&tag, b"RIGG" | b"RIGA" | b"RIGM");
         let rig_follower = &tag == b"RIGF";
+        let joint_parent = &tag == b"JPAR";
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
         let checkpoint = matches!(&tag, b"SKPT" | b"SKPR");
@@ -1486,6 +1491,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             || render_texture
             || paint_layers
             || rig
+            || joint_parent
             || rig_follower
             || fur_colors
             || fur_locks;
@@ -1530,6 +1536,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             continue;
         }
         if fur_colors && (!matches!(raw_len, 4 | 7) || scene.pieces.is_empty()) {
+            continue;
+        }
+        if joint_parent && (raw_len != 4 || scene.pieces.is_empty()) {
             continue;
         }
         if rig_follower && (raw_len != 1 || scene.pieces.is_empty()) {
@@ -1888,6 +1897,11 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     piece.render_textures.base_color_layers = Some(Box::new(stack));
                 } else {
                     log::warn!("ignoring unsupported or damaged base color layers");
+                }
+            }
+            b"JPAR" => {
+                if let Some(piece) = scene.pieces.last_mut() {
+                    piece.parent_joint = Some(u32::from_le_bytes(raw.try_into().expect("validated joint index")));
                 }
             }
             b"RIGF" => {
@@ -3383,6 +3397,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         render_textures: Default::default(),
         rig: None,
         follows_parent_pose: false,
+        parent_joint: None,
         instancers: Vec::new(),
         fur: None,
         fur_colors: None,
@@ -4087,6 +4102,7 @@ mod tests {
                     render_textures: Default::default(),
                     rig: None,
                     follows_parent_pose: false,
+                    parent_joint: None,
                     instancers: Vec::new(),
                     fur: None,
                     fur_colors: None,
@@ -4114,6 +4130,7 @@ mod tests {
                     render_textures: Default::default(),
                     rig: None,
                     follows_parent_pose: false,
+                    parent_joint: None,
                     instancers: Vec::new(),
                     fur: None,
                     fur_colors: None,
@@ -4331,6 +4348,7 @@ mod tests {
             render_textures: Default::default(),
             rig: None,
             follows_parent_pose: false,
+            parent_joint: None,
             instancers: Vec::new(),
             fur: None,
             fur_colors: None,
@@ -5168,6 +5186,7 @@ mod tests {
                 render_textures: Default::default(),
                 rig: None,
                 follows_parent_pose: false,
+                parent_joint: None,
                 instancers: Vec::new(),
                 fur: None,
                 fur_colors: None,
@@ -5482,6 +5501,51 @@ mod tests {
         skipped[at..at + 4].copy_from_slice(b"NOPE");
         let decoded = decode(&skipped).unwrap();
         assert_eq!(decoded.pieces[1].parent, None);
+    }
+
+    #[test]
+    fn joint_parent_round_trips_and_a_missing_joint_keeps_the_saved_placement() {
+        use crate::{Piece, Scene};
+        use oxy_mesh::{Mesh, MeshData, armature::Armature, rig::Rig};
+
+        let mut guide = Armature::new(Vec3::ZERO, 0.1, None);
+        guide.add_child(0, Vec3::Y, 0.1);
+        let mut owner = Piece::new("Armature", Mesh::from_data(MeshData::default()));
+        let skin = oxy_mesh::primitives::icosphere(0, 1.0);
+        owner.rig = Some(Rig::from_armature(&guide, &skin).unwrap().unweighted().bind(&owner.mesh).unwrap());
+        let owner_id = owner.id;
+        let mut scene = Scene::new(Piece::new("Prop", skin));
+        let prop_id = scene.active().id;
+        scene.pieces.push(owner);
+        assert!(scene.set_parent(owner_id, Some(prop_id)));
+        assert!(!scene.set_joint_parent(prop_id, owner_id, 1));
+        assert_eq!(scene.parent_of(prop_id), None);
+        assert!(scene.set_parent(owner_id, None));
+        assert!(scene.set_joint_parent(prop_id, owner_id, 1));
+
+        let mut data = scene.to_data();
+        let positions = data.pieces[0].mesh.positions.clone();
+        let bytes = encode(&data);
+        let mut skipped = bytes.clone();
+        let at = skipped.windows(4).position(|w| w == b"JPAR").unwrap();
+        skipped[at..at + 4].copy_from_slice(b"NOPE");
+        let plain = decode(&skipped).unwrap();
+        assert_eq!(plain.pieces[0].parent, Some(1));
+        assert_eq!(plain.pieces[0].parent_joint, None);
+        assert_eq!(plain.pieces[0].mesh.positions, positions);
+
+        let round_trip = Scene::from_data(decode(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            round_trip.joint_parent_of(round_trip.active().id).map(|(p, j)| (p.id, j)),
+            Some((round_trip.pieces[1].id, 1))
+        );
+        assert_eq!(round_trip.to_data().pieces[0].mesh.positions, positions);
+
+        data.pieces[0].parent_joint = Some(99);
+        let invalid = Scene::from_data(decode(&encode(&data)).unwrap()).unwrap();
+        assert!(invalid.active().parent.is_none());
+        assert!(invalid.active().parent_joint.is_none());
+        assert_eq!(invalid.to_data().pieces[0].mesh.positions, positions);
     }
 
     #[test]
