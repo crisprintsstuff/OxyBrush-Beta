@@ -129,3 +129,10 @@ Undo and Redo in the Retopology window cover loose-point edits and the
 first contour before a face exists. Undoing the first face restores the
 loose points so drawing can continue. The tool uses scene history for
 cage edits, including when per-piece Undo is enabled in Preferences.
+
+### Cage visibility
+
+Drawing and picking use the same current-camera visibility check, including
+during orbit. Back-facing cage faces and points behind a visible scene
+piece are excluded. Loose points are tested against the visible pieces.
+[Beta #102](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/102)

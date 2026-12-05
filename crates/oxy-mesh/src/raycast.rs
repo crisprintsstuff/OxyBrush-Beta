@@ -80,6 +80,12 @@ impl RaycastIndex {
         self.nearest_matching::<true>(surface, origin, direction, length, |hit| hit.t >= 0.0)
     }
 
+    /// Whether a visible triangle blocks the forward ray before the limit.
+    /// Pass the same unchanged mesh used to build the index.
+    pub fn blocks_view(&self, mesh: &Mesh, origin: Vec3, direction: Vec3, limit: f32) -> bool {
+        limit > 0.0 && self.first_on_segment(mesh.into(), origin, direction, limit).is_some()
+    }
+
     /// Project onto a nearby, similarly oriented visible triangle. Unlike
     /// brush rays, reprojection includes hits exactly on the source point.
     pub(crate) fn project_normal(

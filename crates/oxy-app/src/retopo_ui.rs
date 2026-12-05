@@ -309,7 +309,10 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         }
     }
 
-    for f in &cage.faces {
+    for (f, &front) in cage.faces.iter().zip(&r.front_faces) {
+        if !front {
+            continue;
+        }
         let pts: Option<Vec<egui::Pos2>> = corners(f).iter().map(|&v| at(v)).collect();
         if let Some(pts) = pts {
             painter.add(egui::Shape::convex_polygon(pts, FACE, Stroke::NONE));
