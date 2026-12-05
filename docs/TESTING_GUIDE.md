@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.1).
+Download [OxyBrush Beta 6.0.0-beta.2](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.2).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.1](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.1-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.2-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -46,6 +46,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
 Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
+## 6.0.0-beta.2 smoke test
+
+1. **Drag and save a pose.** Bind an OxySpheres layout to a sculpt with two subdivision levels and an editable sculpt layer. Rename a wrist, attach a rigid prop with **Pieces > Joint attachment…**, then drag the wrist marker on the selected armature. Check that the skeleton previews and releasing poses both the skin and prop. Try Escape to cancel a pull, then Undo and Redo an applied pull. Save a named pose in **Pose library**, reopen the project, and apply it at both subdivision levels.
+2. **Paint out unwanted influence.** Select the bound mesh at its base level. In **OxyPose (Beta) > Paint weights**, select a joint and try **Add**, **Subtract**, and **Smooth** on a posed figure. Check the overlay on a higher level, pose again, and confirm that Undo and reopening preserve the expected sculpt and weights.
+3. **Review two overlapping edits.** Save two projects from the same Sculpt Patches checkpoint. Edit the same area in both, export one as a patch, and review it on the other. Turn on **Compare and paint**, brush the overlap using **Keep mine**, **Keep theirs**, or **Blend**, and apply. Save and reopen, then use **Edit patch resolution**.
+4. **Replay a patch on a rebuild.** Remesh a separate copy of the checkpoint project, then review a patch with supported dab strokes using **Replay on current surface**. Inspect projected coverage and skipped strokes before applying. Undo the applied group.
 
 ## 6.0.0-beta.1 smoke test
 

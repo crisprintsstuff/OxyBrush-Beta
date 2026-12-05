@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.2] - 2026-12-05
+
 ### Added
 
 - **OxyPose joint dragging (Beta).** Pull a joint marker in the viewport to pose a limb and release to apply the pose to the skin and attached pieces in one Undo step. [RFC 0072](docs/rfcs/0072-viewport-joint-pulls.md)
@@ -1653,7 +1655,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.2...HEAD
+[6.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...v6.0.0-beta.2
 [6.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.11...v6.0.0-beta.1
 [5.0.0-beta.11]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.10...v5.0.0-beta.11
 [5.0.0-beta.10]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.9...v5.0.0-beta.10
