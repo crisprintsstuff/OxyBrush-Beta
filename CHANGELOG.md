@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **OxyPose (Beta).** Enable **Use mask** to protect skinned areas when applying a pose. In **Paint weights**, drag a lasso, rectangle, circle, or ellipse to add, subtract, or smooth a selected joint's weights in one Undo step.
+
 ### Changed
 
 - **Subdivision levels.** Pose workers, level changes, saves, and Undo share cached level buffers until a buffer changes, making snapshots of dense sculpts quicker.

@@ -1,12 +1,16 @@
 //! Edit a draft rig while painting and commit it with the existing pose worker.
 
 use super::{PosePart, source};
-use crate::editor::{Drag, Editor, JobResult};
+use crate::editor::{Drag, Editor, JobResult, SelectShape, point_in_polygon};
+use crate::select_shapes::select_outline;
 use egui::{ComboBox, Ui};
 use glam::{Vec2, Vec3};
 use oxy_doc::Piece;
+use oxy_mesh::Mesh;
 use oxy_mesh::rig::{Rig, WeightPaintMode};
+use oxy_render::Camera;
 use oxy_sculpt::Falloff;
+use rayon::prelude::*;
 
 pub(super) const LABEL: &str = "Paint skin weights";
 
@@ -17,6 +21,8 @@ pub(crate) struct WeightSession {
     mode: WeightPaintMode,
     strength: f32,
     hide_fur: bool,
+    shape: Option<SelectShape>,
+    front_only: bool,
 }
 
 pub struct WeightStroke {
@@ -29,6 +35,67 @@ pub struct WeightStroke {
     draft: Rig,
     changed: bool,
     last: Vec2,
+    region: Option<WeightRegion>,
+}
+
+struct WeightRegion {
+    shape: SelectShape,
+    points: Vec<Vec2>,
+    camera: Camera,
+    origin: Vec2,
+    size: Vec2,
+}
+
+impl WeightStroke {
+    pub(crate) fn region_outline(&self) -> Option<Vec<Vec2>> {
+        let region = self.region.as_ref()?;
+        Some(select_outline(region.shape, &region.points))
+    }
+}
+
+impl WeightRegion {
+    fn extend(&mut self, point: Vec2, pixels_per_point: f32) {
+        if self.shape == SelectShape::Lasso {
+            if self.points.last().is_none_or(|p| p.distance(point) >= 3.0 * pixels_per_point) {
+                self.points.push(point);
+            }
+        } else if self.points.len() == 1 {
+            self.points.push(point);
+        } else {
+            self.points[1] = point;
+        }
+    }
+
+    fn coverage(&self, mesh: &Mesh, session: WeightSession) -> Vec<(u32, f32)> {
+        let local: Vec<_> = self.points.iter().map(|point| *point - self.origin).collect();
+        let outline = select_outline(self.shape, &local);
+        let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default().max(Vec2::ZERO);
+        let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default().min(self.size);
+        let forward = self.camera.forward();
+        let eye = self.camera.eye();
+        let view_projection = self.camera.view_projection(self.size.x / self.size.y);
+        mesh.positions
+            .par_iter()
+            .enumerate()
+            .filter_map(|(i, &point)| {
+                let vertex = i as u32;
+                if mesh.is_vertex_hidden(vertex) || mesh.mask[i] >= 1.0 {
+                    return None;
+                }
+                let clip = view_projection * point.extend(1.0);
+                if clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w {
+                    return None;
+                }
+                let ndc = clip.truncate() / clip.w;
+                let pixel = Vec2::new(ndc.x + 1.0, 1.0 - ndc.y) * self.size * 0.5;
+                if !pixel.cmpge(min).all() || !pixel.cmple(max).all() || !point_in_polygon(pixel, &outline) {
+                    return None;
+                }
+                let toward = if self.camera.orthographic { forward } else { point - eye };
+                (!session.front_only || mesh.normals[i].dot(toward) < 0.0).then_some((vertex, session.strength))
+            })
+            .collect()
+    }
 }
 
 pub(super) fn color(weight: f32) -> Vec3 {
@@ -49,7 +116,15 @@ impl Editor {
         self.rig_weights = None;
         self.rig_weight_paint = mode.and_then(|mode| {
             let piece = self.scene.try_active()?;
-            Some(WeightSession { doc: self.id, piece: piece.id, mode, strength: 0.5, hide_fur: true })
+            Some(WeightSession {
+                doc: self.id,
+                piece: piece.id,
+                mode,
+                strength: 0.5,
+                hide_fur: true,
+                shape: None,
+                front_only: true,
+            })
         });
         if mode.is_some() {
             self.refresh_weight_overlay();
@@ -66,6 +141,10 @@ impl Editor {
                         piece.id == session.piece && piece.rig.as_ref().is_some_and(|rig| !rig.is_unweighted())
                     })
             })
+    }
+
+    pub(crate) fn weight_gesture_active(&self) -> bool {
+        self.rig_weight_paint.is_some_and(|session| session.shape.is_some()) && self.weight_paint_active()
     }
 
     pub(crate) fn weight_paint_fur_hidden(&self) -> Option<u64> {
@@ -98,10 +177,13 @@ impl Editor {
     }
 
     pub(crate) fn begin_weight_stroke(&mut self, point: Vec2) -> bool {
-        if self.job.is_some() || !self.weight_paint_active() || self.surface_hit_at(point).is_none() {
+        if self.job.is_some() || !self.weight_paint_active() {
             return false;
         }
         let session = self.rig_weight_paint.expect("active weight painter");
+        if session.shape.is_none() && self.surface_hit_at(point).is_none() {
+            return false;
+        }
         let piece = self.scene.active();
         let Some(rig) = &piece.rig else { return false };
         let Some(order) = rig.weight_paint_order(&piece.mesh, piece.multires.as_ref()) else {
@@ -125,8 +207,17 @@ impl Editor {
             draft: rig.clone(),
             changed: false,
             last: point,
+            region: session.shape.map(|shape| WeightRegion {
+                shape,
+                points: vec![point],
+                camera: self.camera,
+                origin: -self.canvas_local(Vec2::ZERO),
+                size: self.canvas_size(),
+            }),
         });
-        self.weight_dab(&mut stroke, point);
+        if stroke.region.is_none() {
+            self.weight_dab(&mut stroke, point);
+        }
         self.drag = Drag::RigWeight(stroke);
         true
     }
@@ -185,6 +276,11 @@ impl Editor {
 
     pub(crate) fn move_weight_stroke(&mut self, point: Vec2) -> bool {
         let Drag::RigWeight(mut stroke) = std::mem::replace(&mut self.drag, Drag::None) else { unreachable!() };
+        if let Some(region) = &mut stroke.region {
+            region.extend(point, self.pixels_per_point);
+            self.drag = Drag::RigWeight(stroke);
+            return true;
+        }
         let distance = stroke.last.distance(point);
         let spacing = (self.brush_radius_pt * self.pixels_per_point * 0.24).max(2.0);
         if distance >= spacing {
@@ -204,13 +300,27 @@ impl Editor {
         if !matches!(self.drag, Drag::RigWeight(_)) {
             return;
         }
-        let Drag::RigWeight(stroke) = std::mem::replace(&mut self.drag, Drag::None) else { unreachable!() };
-        if !stroke.changed {
+        let Drag::RigWeight(mut stroke) = std::mem::replace(&mut self.drag, Drag::None) else { unreachable!() };
+        if stroke.changed {
+            self.rig_weights = None;
+        }
+        if cancel || !self.valid_weight_stroke(&stroke) || self.job.is_some() {
+            if stroke.changed || stroke.region.is_some() {
+                self.status = "Weight edit cancelled".into();
+            }
             return;
         }
-        self.rig_weights = None;
-        if cancel || !self.valid_weight_stroke(&stroke) || self.job.is_some() {
-            self.status = "Weight stroke cancelled".into();
+        if let Some(region) = &mut stroke.region {
+            if let Some(point) = self.pointer {
+                region.extend(point, self.pixels_per_point);
+            }
+            let min_points = if region.shape == SelectShape::Lasso { 3 } else { 2 };
+            if region.points.len() < min_points
+                || !region.points.iter().any(|p| p.distance(region.points[0]) >= 4.0 * self.pixels_per_point)
+            {
+                return;
+            }
+        } else if !stroke.changed {
             return;
         }
         let id = stroke.session.piece;
@@ -218,10 +328,20 @@ impl Editor {
         let piece = self.scene.active();
         let mut part = PosePart::new(piece, self.living.pose_records(piece));
         self.start_job(LABEL.into(), vec![id], move || {
+            if let Some(region) = &stroke.region {
+                let dab = region.coverage(&part.mesh, stroke.session);
+                if stroke
+                    .draft
+                    .paint_joint_weights(&part.mesh, &stroke.order, stroke.joint, stroke.session.mode, &dab)
+                    .is_empty()
+                {
+                    return Err("No skin weights changed in the selection".into());
+                }
+            }
             if !stroke.draft.weights_fit_file() {
                 return Err("This stroke exceeds the project's skin weight storage limit".into());
             }
-            part.repose(stroke.draft).map_err(
+            part.repose(stroke.draft, false).map_err(
                 |_| "Couldn't update the skin in this pose. Try a smaller weight change or return to the rest pose.",
             )?;
             part.refresh_mesh();
@@ -273,6 +393,22 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                     ui.selectable_value(&mut settings.mode, mode, name);
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Shape");
+                ComboBox::from_id_salt("weight_paint_shape")
+                    .selected_text(settings.shape.map_or("Brush", SelectShape::label))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut settings.shape, None, "Brush");
+                        for shape in
+                            [SelectShape::Rectangle, SelectShape::Lasso, SelectShape::Circle, SelectShape::Ellipse]
+                        {
+                            ui.selectable_value(&mut settings.shape, Some(shape), shape.label());
+                        }
+                    });
+                if settings.shape.is_some() {
+                    ui.checkbox(&mut settings.front_only, "Front faces only");
+                }
+            });
             ui.add(egui::Slider::new(&mut settings.strength, 0.0..=1.0).text("Weight strength"));
             if has_fur {
                 ui.checkbox(&mut settings.hide_fur, "Hide fur");
@@ -281,6 +417,8 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 "Show the mesh and rebind it if necessary."
             } else if fine {
                 "Switch to the base subdivision level to paint."
+            } else if settings.shape.is_some() {
+                "Drag to select vertices, then release to apply. Esc cancels."
             } else {
                 "Drag on the mesh with the current brush size. Esc cancels a stroke."
             });
@@ -292,5 +430,95 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     } else if session.is_some() {
         ed.rig_weight_paint = session;
         ed.pose_joint = Some((owner_id, joint));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::PointerButton;
+    use oxy_doc::Scene;
+    use oxy_mesh::{armature::Armature, primitives};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn lasso_and_box_change_weights_on_release_as_one_undo_step() {
+        let mut ed = Editor::default();
+        ed.canvas = [30.0, 20.0, 800.0, 600.0];
+        ed.scene = Scene::new(Piece::new("Skin", primitives::icosphere(3, 1.0)));
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        let mut guide = Armature::new(Vec3::NEG_Y * 0.6, 0.4, None);
+        guide.add_child(0, Vec3::Y * 0.6, 0.3);
+        let source = Piece::spheres_piece("Guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = source.id;
+        ed.scene.pieces.push(source);
+        let wait = |ed: &mut Editor| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !ed.poll_job() {
+                assert!(Instant::now() < until, "{}", ed.status);
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        };
+        ed.bind_pose_rig(guide_id);
+        wait(&mut ed);
+        ed.open_pose_rig();
+        ed.set_weight_paint(Some(WeightPaintMode::Subtract));
+        wait(&mut ed);
+        let weights = |ed: &Editor| {
+            let piece = ed.scene.active();
+            piece.rig.as_ref().unwrap().joint_weights(0, &piece.mesh, None).unwrap()
+        };
+        let before = weights(&ed);
+        let revision = ed.history.revision();
+        let mid = -ed.canvas_local(Vec2::ZERO) + ed.canvas_size() * 0.5;
+        let a = mid + Vec2::new(-160.0, -20.0);
+        let b = mid + Vec2::new(-12.0, 180.0);
+        let outline = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)];
+        let lasso = |ed: &mut Editor| {
+            ed.pointer = Some(a);
+            ed.pointer_down(PointerButton::Primary);
+            for &point in outline.iter().skip(1) {
+                ed.pointer_moved(point);
+            }
+            assert!(matches!(&ed.drag, Drag::RigWeight(stroke) if stroke.region_outline().is_some()));
+        };
+        ed.rig_weight_paint.as_mut().unwrap().shape = Some(SelectShape::Lasso);
+        lasso(&mut ed);
+        assert_eq!(weights(&ed), before);
+        ed.cancel_drag();
+        assert_eq!(ed.history.revision(), revision);
+        lasso(&mut ed);
+        ed.pointer_released();
+        wait(&mut ed);
+        let subtracted = weights(&ed);
+        assert!(before.iter().zip(&subtracted).any(|(a, b)| a > b));
+        assert!(before.iter().zip(&subtracted).all(|(a, b)| a >= b));
+        let mesh = &ed.scene.active().mesh;
+        for (i, (&original, &edited)) in before.iter().zip(&subtracted).enumerate() {
+            if original != edited {
+                assert!(mesh.normals[i].dot(mesh.positions[i] - ed.camera.eye()) < 0.0);
+            }
+        }
+        ed.undo_scene();
+        assert_eq!(weights(&ed), before);
+        ed.redo_scene();
+        assert_eq!(weights(&ed), subtracted);
+
+        ed.set_weight_paint(Some(WeightPaintMode::Add));
+        wait(&mut ed);
+        let session = ed.rig_weight_paint.as_mut().unwrap();
+        session.shape = Some(SelectShape::Rectangle);
+        session.front_only = false;
+        ed.pointer = Some(a);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_moved(b);
+        ed.pointer_released();
+        wait(&mut ed);
+        let added = weights(&ed);
+        assert!(added.iter().zip(&subtracted).any(|(a, b)| a > b));
+        assert!(added.iter().zip(&subtracted).all(|(a, b)| a >= b));
+        ed.undo_scene();
+        assert_eq!(weights(&ed), subtracted);
     }
 }

@@ -71,26 +71,44 @@ impl PosePart {
         }
     }
 
-    fn skin(&mut self, angles: &[Vec3]) -> Result<(), &'static str> {
+    fn skin(&mut self, angles: &[Vec3], use_mask: bool) -> Result<(), &'static str> {
         let rig = self.rig.as_ref().expect("skin rig");
         let mut next = rig.clone();
         if !next.set_angles(angles.to_vec()) {
             return Err("Invalid rig pose angles");
         }
-        self.repose(next)
+        self.repose(next, use_mask)
     }
 
-    fn repose(&mut self, next: Rig) -> Result<(), &'static str> {
+    fn repose(&mut self, next: Rig, use_mask: bool) -> Result<(), &'static str> {
         let rig = self.rig.as_ref().expect("skin rig");
+        let masked = use_mask && self.mesh.mask.iter().any(|&amount| amount > 0.0);
         if let Some(stack) = &mut self.stack {
             let frames = rig
                 .level_pose_transforms(&next, stack)
                 .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
-            crate::living::repose_stack(stack, &mut self.mesh, &frames, &mut self.strokes)
+            let masks = if masked {
+                Some(
+                    subdivision_pose_masks(stack, &self.mesh, &frames)
+                        .ok_or("Couldn't carry the pose mask across levels")?,
+                )
+            } else {
+                None
+            };
+            crate::living::repose_stack(stack, &mut self.mesh, &frames, masks.as_deref(), &mut self.strokes)
                 .ok_or("Couldn't pose the subdivision mesh and its layers")?;
         } else {
-            let frames =
+            let mut frames =
                 rig.pose_transforms(&next).ok_or("This pose collapses part of the skin. Try a smaller rotation.")?;
+            if masked {
+                for (frame, &mask) in frames.iter_mut().zip(&self.mesh.mask) {
+                    if mask >= 1.0 {
+                        *frame = Mat4::IDENTITY;
+                    } else if mask > 0.0 {
+                        *frame = Mat4::IDENTITY + (*frame - Mat4::IDENTITY) * (1.0 - mask);
+                    }
+                }
+            }
             self.move_points(frames.iter().copied())?;
             for (_, stroke) in &mut self.strokes {
                 stroke.repose(&frames).ok_or("Couldn't move an editable stroke with the rig")?;
@@ -134,6 +152,25 @@ impl PosePart {
         }
         Ok(())
     }
+}
+
+// Mask values at the displayed level are authoritative for this pose.
+// Coarse levels inherit the shared vertex prefix. Finer levels interpolate
+// new values with the same linear weights used to carry painted attributes.
+fn subdivision_pose_masks(stack: &Multires, mesh: &Mesh, frames: &[Vec<Mat4>]) -> Option<Vec<Vec<f32>>> {
+    let active = stack.active();
+    let mut values = vec![Vec3::ZERO; mesh.vertex_count()];
+    for (v, source) in stack.level_indices(mesh).into_iter().enumerate() {
+        values[source as usize].x = mesh.mask[v].clamp(0.0, 1.0);
+    }
+    let mut masks = Vec::with_capacity(frames.len());
+    for (level, frames) in frames.iter().enumerate() {
+        if level > active {
+            values = stack.transfer_color_deltas(level - 1, level, values)?;
+        }
+        masks.push(values.get(..frames.len())?.iter().map(|value| value.x).collect());
+    }
+    Some(masks)
 }
 
 pub(crate) struct RigBinding {
@@ -499,6 +536,7 @@ impl Editor {
         }
         let revision = self.history.revision();
         let consumed = parts.iter().map(|part| part.id).collect();
+        let use_mask = self.pose_use_mask;
         self.start_job("Pose rig".into(), consumed, move || {
             let parts = parts
                 .into_iter()
@@ -506,7 +544,7 @@ impl Editor {
                     if let Some(&transform) = motions.get(&part.id) {
                         part.move_rigid(transform, &motions)?;
                     } else {
-                        part.skin(&angles)?;
+                        part.skin(&angles, use_mask)?;
                     }
                     part.refresh_mesh();
                     Ok(part)
@@ -827,6 +865,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 let can_inspect = piece.rig.is_some() && !piece.follows_parent_pose;
                 let can_remove = can_inspect && !piece.is_armature() && followers(&ed.scene, piece.id).next().is_none();
                 if !piece.follows_parent_pose {
+                    if can_inspect {
+                        ui.add_enabled(!busy, egui::Checkbox::new(&mut ed.pose_use_mask, "Use mask")).on_hover_text(
+                            "Protect masked skin when applying a pose. Partial masks soften the movement.",
+                        );
+                    }
                     ui.checkbox(&mut ed.show_rig_joints, "Show joints");
                     if ed.viewport_rig().is_some() && !ed.weight_paint_active() {
                         ui.small("Drag a joint to pull the limb, or use its rotation rings.");

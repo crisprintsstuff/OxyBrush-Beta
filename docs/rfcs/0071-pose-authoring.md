@@ -32,11 +32,33 @@ The optional `JPAR` section stores the joint index on the armature named by `PAR
 
 Select a skinned piece in Pieces and choose **Paint weights** in OxyPose. Pick a joint and use **Add**, **Subtract**, or **Smooth** with the brush size and **Weight strength**. The overlay shows the draft weights as you paint. Dragging respects the sculpt mask and hidden faces. For a coated piece, **Hide fur** starts enabled while painting so the overlay is visible. Toggle it in the weight controls to see the coat during the session. Finishing the session restores the coat. Each completed stroke updates both the weights and the posed surface while preserving the underlying sculpt. Undo reverses the entire stroke.
 
+In **Shape**, choose **Brush** for dabs or **Lasso**, **Rectangle**,
+**Circle**, or **Ellipse** to edit a region. Drag the outline and release
+to apply the chosen mode and strength once. The outline can start on empty
+space. **Front faces only** limits the gesture to vertices facing the view.
+Clear it to select through to the far side. Hidden and fully masked vertices
+remain protected. Escape cancels before release.
+
 Paint on the base subdivision level. The overlay on finer levels shows how the base weights interpolate. The existing rig sections save painted weights with the project. If the base topology changes, **Rebind mesh** restores a valid weight table before painting can resume.
 
-## 6. Acceptance
+## 6. Use the sculpt mask when posing
+
+Mask the area to hold on the bound skin, then enable **Use mask** in OxyPose.
+Every bound skin uses its own mask captured at pose commit. Fully masked
+vertices stay in place and partial masks blend the move. In a subdivision
+stack coarse levels inherit mask values on shared vertices and finer levels
+interpolate them. The mask also blends how the pose transports editable
+sculpt layers. Rigid attachments follow their joints.
+
+The checkbox starts off and applies to the next pose edit. Each applied pose
+becomes the starting shape for later edits. Undo restores the previous
+geometry and pose together.
+
+## 7. Acceptance
 
 - Name the shoulder, wrist, and fingers. Check that the names appear in the viewport and OxyPose and survive Undo, Redo, save, and reopen.
 - Save two poses with the same rig, rename a joint, and apply each pose. Check the fine sculpt detail and the attached props in both.
 - Attach a gauntlet to a wrist. Rotate the spine and wrist, then reopen and test detach and Undo. The gauntlet should keep its shape and local offset.
 - Paint down stray pelvis influence on the hand of a posed sculpt. Check the overlay, a spine bend, normalized weights, both subdivision levels, and a project round trip.
+- Mask the torso and pose an arm. Test a soft mask edge, switch subdivision levels, and Undo and Redo. Reopen the saved project and check the protected shape.
+- Use Lasso with **Subtract** and Rectangle with **Add** on the base level. Test Escape, **Front faces only**, and Undo.
