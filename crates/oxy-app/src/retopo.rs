@@ -23,6 +23,7 @@ use glam::{Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
 use oxy_mesh::Mesh;
+use oxy_mesh::raycast::RaycastIndex;
 use oxy_mesh::retopo::{Cage, corners};
 use std::collections::BTreeMap;
 
@@ -75,10 +76,9 @@ pub struct Retopo {
     /// cage changes.
     pub screen: Vec<Option<Vec2>>,
     view_key: Option<ViewKey>,
-    /// Which points the surface hid at the last full check.
-    occluded: Vec<bool>,
-    /// The last refresh was the quick one (camera moving): do a full one next.
-    needs_full: bool,
+    occluder_indices: Vec<RaycastIndex>,
+    /// Faces whose winding faces the current camera.
+    pub front_faces: Vec<bool>,
     /// Bumped on every change to the cage's points.
     generation: u64,
 }
@@ -119,6 +119,7 @@ struct ViewKey {
     revision: u64,
     generation: u64,
     count: usize,
+    occluders: Vec<(u64, u64, u64, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -397,8 +398,8 @@ impl Editor {
             guide: None,
             screen: Vec::new(),
             view_key: None,
-            occluded: Vec::new(),
-            needs_full: false,
+            occluder_indices: Vec::new(),
+            front_faces: Vec::new(),
             generation: 0,
         });
         self.retopo_sync();
@@ -547,96 +548,109 @@ impl Editor {
         Some(s + Vec2::new(self.canvas[0], self.canvas[1]))
     }
 
-    /// Recompute where the cage's points are on screen and which are
-    /// hidden behind the surface, if the view or the cage changed.
+    /// Refresh drawing and picking together when the camera or geometry changes.
     pub fn retopo_refresh_view(&mut self) {
-        let Some(r) = self.retopo.as_ref() else { return };
-        let count = self.retopo_cage().map_or(0, |c| c.positions.len());
+        let (Some(r), Some(cage)) = (self.retopo.as_ref(), self.retopo_cage()) else { return };
+        let overlay_piece = r.cage_piece.filter(|&id| id != r.surface);
+        let occluders: Vec<_> = self.scene.pieces.iter().filter(|p| p.visible && Some(p.id) != overlay_piece).collect();
         let key = ViewKey {
             camera: self.camera,
             canvas: self.canvas,
             revision: self.history.revision(),
             generation: r.generation,
-            count,
+            count: cage.positions.len(),
+            occluders: occluders
+                .iter()
+                .map(|p| (p.id, p.mesh.topology_version(), p.mesh.edit_version(), p.mesh.face_version()))
+                .collect(),
         };
-        if r.view_key.as_ref() == Some(&key) && !r.needs_full {
+        if r.view_key.as_ref() == Some(&key) {
             return;
         }
-        // Only the camera moved (orbiting): a quick check now, the full one
-        // when it stops. Ray tests cost ~10 µs a point on a dense sculpt.
-        let camera_only = r.view_key.as_ref().is_some_and(|k| {
-            (k.camera != key.camera || k.canvas != key.canvas)
-                && k.revision == key.revision
-                && k.generation == key.generation
-                && k.count == key.count
-        });
-        // Likewise while points are being dragged; the full check runs on release.
-        let quick = camera_only || matches!(self.drag, Drag::Retopo(_));
-        let (screen, occluded) = if quick { self.retopo_quick_screen() } else { self.retopo_compute_screen() };
+        let rebuilt = r
+            .view_key
+            .as_ref()
+            .is_none_or(|previous| previous.occluders != key.occluders)
+            .then(|| occluders.iter().map(|p| RaycastIndex::new(&p.mesh)).collect::<Vec<_>>());
+        let indices = rebuilt.as_deref().unwrap_or(&r.occluder_indices);
+        let (screen, front_faces) = self.retopo_compute_screen(cage, &occluders, indices);
         let r = self.retopo.as_mut().unwrap();
-        r.screen = screen;
-        r.needs_full = quick;
-        if let Some(o) = occluded {
-            r.occluded = o;
+        if let Some(rebuilt) = rebuilt {
+            r.occluder_indices = rebuilt;
         }
+        r.screen = screen;
+        r.front_faces = front_faces;
         r.view_key = Some(key);
     }
 
-    /// Screen positions while the camera moves: points facing away are
-    /// hidden, the rest keep what the last full check found.
-    fn retopo_quick_screen(&self) -> (Vec<Option<Vec2>>, Option<Vec<bool>>) {
-        let (Some(r), Some(cage)) = (self.retopo.as_ref(), self.retopo_cage()) else { return (Vec::new(), None) };
+    fn retopo_compute_screen(
+        &self,
+        cage: &Cage,
+        occluders: &[&Piece],
+        indices: &[RaycastIndex],
+    ) -> (Vec<Option<Vec2>>, Vec<bool>) {
+        use rayon::prelude::*;
         let size = self.canvas_size();
         let origin = Vec2::new(self.canvas[0], self.canvas[1]);
-        let eye = self.camera.eye();
-        let normals = vertex_normals(cage);
+        let camera = self.camera;
+        let projection = camera.view_projection(size.x / size.y);
+        let inverse = projection.inverse();
+        let eye = camera.eye();
+        let forward = camera.forward();
+        let mut facing = vec![true; cage.positions.len()];
+        for face in &cage.faces {
+            for &v in corners(face) {
+                facing[v as usize] = false;
+            }
+        }
+        let front_faces: Vec<_> = cage
+            .faces
+            .iter()
+            .map(|face| {
+                let vertices = corners(face);
+                let points: Vec<_> = vertices.iter().map(|&v| cage.positions[v as usize]).collect();
+                let toward = if camera.orthographic { -forward } else { eye - points[0] };
+                let front = oxy_mesh::retopo::polygon_normal(&points).dot(toward) >= 0.0;
+                if front {
+                    for &v in vertices {
+                        facing[v as usize] = true;
+                    }
+                }
+                front
+            })
+            .collect();
+        let tolerance = self.surface_piece().map_or(1e-6, |p| p.mesh.bounds().extent().length() * 2e-3).max(1e-6);
         let screen = cage
             .positions
-            .iter()
-            .enumerate()
-            .map(|(v, &p)| {
-                if r.occluded.get(v).copied().unwrap_or(false) {
-                    return None;
-                }
-                let toward = if self.camera.orthographic { -self.camera.forward() } else { eye - p };
-                if normals[v].dot(toward) < 0.0 {
-                    return None;
-                }
-                self.camera.project(p, size).map(|s| s + origin)
-            })
-            .collect();
-        (screen, None)
-    }
-
-    fn retopo_compute_screen(&self) -> (Vec<Option<Vec2>>, Option<Vec<bool>>) {
-        use rayon::prelude::*;
-        let (Some(cage), Some(surface)) = (self.retopo_cage(), self.surface_piece()) else {
-            return (Vec::new(), None);
-        };
-        let size = self.canvas_size();
-        let origin = Vec2::new(self.canvas[0], self.canvas[1]);
-        // Only plain data goes to the worker threads.
-        let camera = self.camera;
-        let surface = &surface.mesh;
-        let extent = surface.bounds().extent().length().max(1e-6);
-        let tolerance = extent * 2e-3;
-        let result: Vec<(Option<Vec2>, bool)> = cage
-            .positions
             .par_iter()
-            .map(|&p| {
-                let Some(s) = camera.project(p, size) else { return (None, false) };
-                if s.x < -50.0 || s.y < -50.0 || s.x > size.x + 50.0 || s.y > size.y + 50.0 {
-                    return (None, false);
+            .zip(facing.par_iter())
+            .map(|(&p, &front)| {
+                if !front {
+                    return None;
                 }
-                // Hidden if the surface is hit clearly before the point.
-                let (o, d) = camera.ray(s, size);
-                let dist = (p - o).dot(d);
-                let hidden = surface.raycast(o, d).is_some_and(|h| h.t < dist - tolerance);
-                ((!hidden).then_some(s + origin), hidden)
+                let clip = projection * p.extend(1.0);
+                if clip.w <= 0.0 {
+                    return None;
+                }
+                let ndc = clip.truncate().truncate() / clip.w;
+                let s = (ndc * Vec2::new(0.5, -0.5) + Vec2::splat(0.5)) * size;
+                if s.x < -50.0 || s.y < -50.0 || s.x > size.x + 50.0 || s.y > size.y + 50.0 {
+                    return None;
+                }
+                // Recompute depth from this view even while orbiting. A point
+                // snaps back into view as soon as the surface in front clears.
+                let ray_origin = inverse.project_point3(ndc.extend(0.0));
+                let ray_end = inverse.project_point3(ndc.extend(1.0));
+                let direction = (ray_end - ray_origin).normalize();
+                let limit = (p - ray_origin).dot(direction) - tolerance;
+                let hidden = occluders
+                    .iter()
+                    .zip(indices)
+                    .any(|(p, index)| index.blocks_view(&p.mesh, ray_origin, direction, limit));
+                (!hidden).then_some(s + origin)
             })
             .collect();
-        let (screen, occluded) = result.into_iter().unzip();
-        (screen, Some(occluded))
+        (screen, front_faces)
     }
 
     /// The point, edge or face of the cage under window pixel `p`.
@@ -658,7 +672,10 @@ impl Editor {
         cage.faces
             .iter()
             .enumerate()
-            .find(|(_, f)| {
+            .find(|(i, f)| {
+                if !r.front_faces.get(*i).copied().unwrap_or(false) {
+                    return false;
+                }
                 let pts: Option<Vec<Vec2>> = corners(f).iter().map(|&v| at(v)).collect();
                 pts.is_some_and(|pts| inside(&pts, p))
             })
@@ -2068,7 +2085,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_points_stay_hidden_while_orbiting_and_are_checked_when_it_stops() {
+    fn faces_are_visible_as_soon_as_the_camera_returns_to_the_front() {
         let mut e = editor();
         first_quad(&mut e);
         e.retopo_refresh_view();
@@ -2078,12 +2095,30 @@ mod tests {
         e.camera.yaw += std::f32::consts::PI;
         e.retopo_refresh_view();
         assert_eq!(shown(&e), 0, "facing away while orbiting");
-        e.retopo_refresh_view();
-        assert_eq!(shown(&e), 0, "and hidden by the sphere once the view settles");
         e.camera.yaw -= std::f32::consts::PI;
         e.retopo_refresh_view();
+        assert_eq!(shown(&e), 4, "no hidden-point state carried from the previous view");
+    }
+
+    #[test]
+    fn a_visible_piece_in_front_hides_cage_points_and_picks() {
+        let mut e = editor();
+        first_quad(&mut e);
         e.retopo_refresh_view();
-        assert_eq!(shown(&e), 4);
+        let point = e.retopo.as_ref().unwrap().screen[0].unwrap();
+        assert!(matches!(e.retopo_hit(point), Some(Hit::Vertex(0))));
+
+        let mut cube = oxy_mesh::primitives::cube(1, 0.8);
+        let center = e.camera.eye().lerp(e.camera.target, 0.5);
+        cube.replace_positions(cube.positions.iter().map(|&p| p + center).collect());
+        e.scene.pieces.push(Piece::new("Occluder", cube));
+        e.retopo_refresh_view();
+        assert!(e.retopo.as_ref().unwrap().screen.iter().all(Option::is_none));
+        assert!(e.retopo_hit(point).is_none());
+
+        e.scene.pieces.last_mut().unwrap().visible = false;
+        e.retopo_refresh_view();
+        assert!(matches!(e.retopo_hit(point), Some(Hit::Vertex(0))));
     }
 
     /// Every vertex has a partner at its mirrored position (or is on the plane).
