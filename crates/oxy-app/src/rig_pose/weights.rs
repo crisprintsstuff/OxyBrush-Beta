@@ -426,6 +426,7 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     });
 
     if toggle {
+        ed.pose_bone_rotation = false;
         ed.set_weight_paint((!active).then_some(WeightPaintMode::Add));
     } else if session.is_some() {
         ed.rig_weight_paint = session;

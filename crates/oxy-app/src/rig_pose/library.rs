@@ -55,9 +55,9 @@ impl Editor {
             .pose_owner()
             .filter(|piece| piece.is_armature())
             .and_then(|piece| piece.rig.as_ref()?.saved_poses().get(index))
-            .map(|pose| pose.angles.to_vec());
-        if let Some(angles) = saved {
-            self.pose_rig(angles);
+            .map(|entry| entry.pose.as_ref().clone());
+        if let Some(pose) = saved {
+            self.apply_rig_pose(pose);
         }
     }
 }
@@ -88,7 +88,7 @@ pub(super) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool, unavailable: Op
         ui.add_enabled_ui(!(busy || ed.job.is_some()), |ui| {
             let save = ui
                 .add_enabled(poses.len() < MAX_SAVED_POSES, egui::Button::new("Save pose…"))
-                .on_hover_text("Save the currently applied joint angles");
+                .on_hover_text("Save the currently applied pose");
             if save.clicked() {
                 state.name = Some(NameEdit { original: None, text: String::new(), focus: true });
             }
@@ -118,7 +118,7 @@ pub(super) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool, unavailable: Op
                     ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(
-                                unavailable.is_none() && pose.angles.as_ref() != rig.angles(),
+                                unavailable.is_none() && pose.pose.as_ref() != rig.pose(),
                                 egui::Button::new("Apply saved pose"),
                             )
                             .on_disabled_hover_text(unavailable.unwrap_or("This pose is already applied"))
@@ -134,8 +134,8 @@ pub(super) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool, unavailable: Op
                             });
                         }
                         if ui
-                            .add_enabled(pose.angles.as_ref() != rig.angles(), egui::Button::new("Update from current"))
-                            .on_hover_text("Replace this preset with the currently applied joint angles")
+                            .add_enabled(pose.pose.as_ref() != rig.pose(), egui::Button::new("Update from current"))
+                            .on_hover_text("Replace this preset with the currently applied pose")
                             .clicked()
                         {
                             edit = Some(PoseLibraryEdit::Update(index));

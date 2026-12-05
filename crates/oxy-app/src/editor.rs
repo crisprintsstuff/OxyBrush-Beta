@@ -1687,6 +1687,8 @@ pub struct Editor {
     pub show_rig_joints: bool,
     pub(crate) pose_use_mask: bool,
     pub(crate) pose_joint: Option<(u64, usize)>,
+    pub(crate) pose_bone_rotation: bool,
+    pub(crate) pose_world_axes: bool,
     pub(crate) rig_weights: Option<crate::rig_pose::RigWeightPreview>,
     pub(crate) rig_weight_paint: Option<crate::rig_pose::weights::WeightSession>,
     /// Opt-in local agent (MCP). Off unless the user turns them on.
@@ -2034,6 +2036,8 @@ impl Default for Editor {
             show_rig_joints: true,
             pose_use_mask: false,
             pose_joint: None,
+            pose_bone_rotation: false,
+            pose_world_axes: false,
             rig_weights: None,
             rig_weight_paint: None,
             agent_enabled: false,
@@ -13133,7 +13137,10 @@ mod tests {
         ed.rename_pose_joint(wrist as usize, "Left wrist");
         assert!(ed.edit_pose_library(Rename(0, "Reach forward".into())));
         assert!(ed.edit_pose_library(Update(0)));
-        assert_eq!(ed.scene.active().rig.as_ref().unwrap().saved_poses()[0].angles.as_ref(), angles_b.as_slice());
+        assert_eq!(
+            ed.scene.active().rig.as_ref().unwrap().saved_poses()[0].pose.joint_angles.as_slice(),
+            angles_b.as_slice()
+        );
         assert_eq!(points(&ed), shape_b);
         ed.undo_scene();
         assert!(ed.edit_pose_library(Remove(0)));
@@ -13147,7 +13154,7 @@ mod tests {
         assert_eq!(points(&ed), shape_b);
         let library = ed.scene.active().rig.as_ref().unwrap().saved_poses();
         assert_eq!(library[0].name, "Reach forward");
-        assert_eq!(library[0].angles.as_ref(), angles_a.as_slice());
+        assert_eq!(library[0].pose.joint_angles.as_slice(), angles_a.as_slice());
         assert_eq!(library[1].name, "Stand");
 
         let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
@@ -13371,6 +13378,129 @@ mod tests {
         assert_eq!(ed.scene.get(armature_id).unwrap().rig.as_ref().unwrap().angles()[1], Vec3::ZERO);
         ed.redo_scene();
         assert_eq!(ed.scene.get(body).unwrap().mesh.positions, posed);
+    }
+
+    #[test]
+    fn viewport_bone_ring_changes_one_branch_and_saves_the_pose() {
+        use crate::rig_pose::library::PoseLibraryEdit;
+        use oxy_mesh::rig::RigPose;
+
+        let mut ed = editor();
+        let body = ed.scene.active().id;
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::ZERO, 0.3, None);
+        guide.add_child(0, Vec3::new(-0.8, 0.3, 0.0), 0.3);
+        guide.add_child(0, Vec3::new(0.7, 0.3, 0.0), 0.3);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let owner = ed.scene.parent_of(body).unwrap();
+        let prop = Piece::new("Attached prop", primitives::icosphere(0, 0.15));
+        let prop_id = prop.id;
+        ed.add_piece(prop, "Add prop");
+        ed.attach_piece_to_joint(prop_id, owner, 1);
+        let owner_index = ed.scene.index_of(owner).unwrap();
+        ed.scene.set_active(owner_index);
+
+        let rest = ed.scene.active().rig.as_ref().unwrap().joints();
+        let pivot = rest[0].0;
+        let direction = rest[1].0 - pivot;
+        let click = ed.tube_screen(pivot + direction * 0.5).unwrap();
+        let revision = ed.history.revision();
+        ed.pointer = Some(click);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        assert_eq!(ed.pose_joint, Some((owner, 1)), "{}", ed.status);
+        assert!(ed.pose_bone_rotation);
+        assert_eq!(ed.history.revision(), revision);
+
+        let local = ed.rig_gizmo_layout().unwrap();
+        assert!(local.pivot.abs_diff_eq(pivot, 1e-6));
+        assert!(local.axis_dirs[1].abs_diff_eq(direction.normalize(), 1e-5));
+        ed.pose_world_axes = true;
+        let world = ed.rig_gizmo_layout().unwrap();
+        assert_eq!(world.axis_dirs, [Vec3::X, Vec3::Y, Vec3::Z]);
+        assert_eq!(world.pivot, local.pivot);
+
+        let origin = -ed.canvas_local(Vec2::ZERO);
+        let joints_on_screen: Vec<_> = rest.iter().map(|&(v, _)| ed.tube_screen(v).unwrap()).collect();
+        let rings = world.rings.as_ref().unwrap();
+        let (point, _) = rings.points[2]
+            .iter()
+            .copied()
+            .find(|&(p, front)| {
+                front
+                    && world.pick(p, pose::PICK_PT * ed.pixels_per_point) == Some(pose::Handle::Axis(2))
+                    && joints_on_screen.iter().all(|j| j.distance(p + origin) > 8.0 * ed.pixels_per_point)
+            })
+            .expect("pickable world Z ring");
+        let tangent = rings.tangent_at(2, point).unwrap();
+        let start = point + origin;
+        let end = start + tangent * 0.4;
+        let skin_before = ed.scene.get(body).unwrap().mesh.positions.clone();
+        let prop_before = ed.scene.get(prop_id).unwrap().mesh.positions.clone();
+
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::RigJoint(_)), "{}", ed.status);
+        assert!(ed.pointer_moved(end));
+        ed.cancel_drag();
+        assert_eq!(ed.history.revision(), revision);
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(end));
+        ed.pointer_released();
+        wait_job(&mut ed);
+
+        let pose = ed.scene.active().rig.as_ref().unwrap();
+        let joints = pose.joints();
+        let turn = glam::Quat::from_rotation_z(0.4);
+        assert!(joints[1].0.abs_diff_eq(pivot + turn * direction, 1e-5));
+        assert_eq!(joints[0], rest[0]);
+        assert_eq!(joints[2], rest[2]);
+        assert!(pose.angles().iter().all(|&angle| angle == Vec3::ZERO));
+        let applied = pose.pose().clone();
+        let skin_after = ed.scene.get(body).unwrap().mesh.positions.clone();
+        let prop_after = ed.scene.get(prop_id).unwrap().mesh.positions.clone();
+        assert_ne!(skin_before, skin_after);
+        assert_ne!(prop_before, prop_after);
+        let other_bone = ed.tube_screen(pivot.lerp(rest[2].0, 0.5)).unwrap();
+        let revision = ed.history.revision();
+        ed.pointer = Some(other_bone);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        assert_eq!(ed.pose_joint, Some((owner, 2)));
+        assert!(ed.pose_bone_rotation);
+        assert_eq!(ed.history.revision(), revision);
+        ed.undo_scene();
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, skin_before);
+        assert_eq!(ed.scene.get(prop_id).unwrap().mesh.positions, prop_before);
+        ed.redo_scene();
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, skin_after);
+        assert_eq!(ed.scene.get(prop_id).unwrap().mesh.positions, prop_after);
+        assert!(ed.edit_pose_library(PoseLibraryEdit::Save("Independent branch".into())));
+
+        let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.scene = Scene::from_data(data).unwrap();
+        let rig = reopened.scene.active().rig.as_ref().unwrap();
+        assert_eq!(rig.pose(), &applied);
+        assert_eq!(rig.saved_poses()[0].pose.as_ref(), &applied);
+        reopened.apply_rig_pose(RigPose::rest(rest.len()));
+        wait_job(&mut reopened);
+        reopened.apply_saved_pose(0);
+        wait_job(&mut reopened);
+        let rig = reopened.scene.active().rig.as_ref().unwrap();
+        assert_eq!(rig.pose(), &applied);
+        assert_eq!(rig.joints(), joints);
+        let skin = reopened.scene.pieces.iter().find(|p| p.name == "Sphere").unwrap();
+        assert_eq!(skin.mesh.vertex_count(), skin_after.len());
+        // Opening the file may repartition the posed mesh into chunks.
+        for (&point, &source) in skin.mesh.positions.iter().zip(skin.mesh.source_vertices()) {
+            let expected = skin_after[source as usize];
+            assert!(point.abs_diff_eq(expected, 1e-5), "{point} != {expected} at saved vertex {source}");
+        }
     }
 
     #[test]

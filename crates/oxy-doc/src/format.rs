@@ -5544,7 +5544,7 @@ mod tests {
         let rig = scene.active().rig.as_ref().unwrap();
         assert_eq!(rig.angles(), applied);
         assert_eq!(rig.saved_poses()[0].name, "Reach");
-        assert_eq!(rig.saved_poses()[0].angles.as_ref(), saved.as_slice());
+        assert_eq!(rig.saved_poses()[0].pose.joint_angles.as_slice(), saved.as_slice());
         let offset = bytes.windows(4).position(|w| w == b"RPOS").unwrap();
 
         let mut skipped = bytes.clone();

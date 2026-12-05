@@ -17,7 +17,7 @@ use oxy_mesh::{
     Mesh, MeshData,
     armature::Armature,
     multires::Multires,
-    rig::{MAX_ANGLE, MAX_BONES, MAX_JOINT_NAME_BYTES, MAX_VERTICES, Rig},
+    rig::{MAX_ANGLE, MAX_BONES, MAX_JOINT_NAME_BYTES, MAX_VERTICES, Rig, RigPose},
 };
 use std::collections::HashMap;
 
@@ -71,11 +71,14 @@ impl PosePart {
         }
     }
 
-    fn skin(&mut self, angles: &[Vec3], use_mask: bool) -> Result<(), &'static str> {
+    fn skin(&mut self, pose: &RigPose, use_mask: bool) -> Result<(), &'static str> {
         let rig = self.rig.as_ref().expect("skin rig");
         let mut next = rig.clone();
-        if !next.set_angles(angles.to_vec()) {
+        if !next.set_pose(pose.clone()) {
             return Err("Invalid rig pose angles");
+        }
+        if pose.has_bone_offsets() && !rig.pose().has_bone_offsets() && !next.weights_fit_file() {
+            return Err("The bone offsets would exceed the project's skin weight storage limit");
         }
         self.repose(next, use_mask)
     }
@@ -495,7 +498,15 @@ impl Editor {
         None
     }
 
+    #[cfg(test)]
     pub(crate) fn pose_rig(&mut self, angles: Vec<Vec3>) {
+        let Some(rig) = self.pose_owner().and_then(|piece| piece.rig.as_ref()) else { return };
+        let mut pose = rig.pose().clone();
+        pose.joint_angles = angles;
+        self.apply_rig_pose(pose);
+    }
+
+    pub(crate) fn apply_rig_pose(&mut self, pose: RigPose) {
         self.pointer_up();
         self.living_end_drag();
         let Some(body) = self.pose_owner() else { return };
@@ -505,12 +516,12 @@ impl Editor {
             return;
         }
         let mut next = rig.clone();
-        if !next.set_angles(angles.clone()) {
+        if !next.set_pose(pose.clone()) {
             self.status = "Invalid rig pose angles".into();
             return;
         }
         let mut motions = HashMap::new();
-        if rig.angles() != angles {
+        if rig.pose() != &pose {
             for id in self.scene.children_of(body.id) {
                 let Some((_, joint)) = self.scene.joint_parent_of(id) else { continue };
                 let Some(transform) = joint_motion(rig, &next, joint) else {
@@ -527,7 +538,7 @@ impl Editor {
         }
         let parts: Vec<_> = std::iter::once(body)
             .chain(followers(&self.scene, body.id))
-            .filter(|piece| piece.rig.as_ref().is_some_and(|rig| rig.angles() != angles))
+            .filter(|piece| piece.rig.as_ref().is_some_and(|rig| rig.pose() != &pose))
             .chain(self.scene.pieces.iter().filter(|piece| motions.contains_key(&piece.id)))
             .map(|piece| PosePart::new(piece, self.living.pose_records(piece)))
             .collect();
@@ -544,7 +555,7 @@ impl Editor {
                     if let Some(&transform) = motions.get(&part.id) {
                         part.move_rigid(transform, &motions)?;
                     } else {
-                        part.skin(&angles, use_mask)?;
+                        part.skin(&pose, use_mask)?;
                     }
                     part.refresh_mesh();
                     Ok(part)
@@ -617,8 +628,7 @@ pub(crate) fn move_rig(piece: &mut Piece, pivot: Vec3, motion: &crate::pose::Tra
 #[derive(Clone)]
 struct PoseDraft {
     rig: Rig,
-    applied: Vec<Vec3>,
-    angles: Vec<Vec3>,
+    pose: RigPose,
     bone: usize,
     rename: Option<JointNameDraft>,
 }
@@ -730,6 +740,7 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let mut apply = None;
     let mut rename = None;
     let mut selected = ed.pose_joint.filter(|&(id, _)| id == piece.id).map(|(_, index)| index);
+    let mut rotate_bone = selected.is_some() && ed.pose_bone_rotation;
     egui::CollapsingHeader::new("Applied rig").default_open(ed.show_rig_tools).show(ui, |ui| {
         ui.strong(&piece.name);
         let attached = followers(&ed.scene, piece.id).count();
@@ -740,8 +751,7 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         let key = ui.make_persistent_id(("applied_body_angles", ed.id, piece.id));
         let mut draft: PoseDraft = ui.data(|data| data.get_temp(key)).unwrap_or_else(|| PoseDraft {
             rig: rig.clone(),
-            applied: rig.angles().to_vec(),
-            angles: rig.angles().to_vec(),
+            pose: rig.pose().clone(),
             bone: 0,
             rename: None,
         });
@@ -749,15 +759,13 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         if !same_skeleton {
             draft.rename = None;
         }
-        if draft.applied != rig.angles() || !same_skeleton {
+        if draft.rig.pose() != rig.pose() || !same_skeleton {
             draft.rig = rig.clone();
-            draft.applied = rig.angles().to_vec();
-            draft.angles.clone_from(&draft.applied);
-            draft.bone = draft.bone.min(draft.angles.len().saturating_sub(1));
+            draft.pose.clone_from(rig.pose());
         }
-        if let Some(index) = selected {
-            draft.bone = index;
-        }
+        let last_joint = rig.angles().len() - 1;
+        selected = selected.filter(|&index| index <= last_joint);
+        draft.bone = selected.unwrap_or(draft.bone.min(last_joint));
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Joint");
@@ -768,6 +776,7 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                         for (index, name) in rig.names().enumerate() {
                             if ui.selectable_value(&mut draft.bone, index, name).clicked() {
                                 selected = Some(index);
+                                rotate_bone = false;
                             }
                         }
                     });
@@ -816,28 +825,46 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 ui.label(reason);
                 return;
             }
-            let offset = &mut draft.angles[draft.bone];
+            rotate_bone &= rig.has_bone(draft.bone);
+            ui.horizontal(|ui| {
+                ui.label("Rotate");
+                if ui.selectable_label(!rotate_bone, "Joint").clicked() {
+                    selected = Some(draft.bone);
+                    rotate_bone = false;
+                }
+                if ui
+                    .add_enabled(rig.has_bone(draft.bone), egui::Button::selectable(rotate_bone, "Bone"))
+                    .on_hover_text("Rotate this bone and its descendants about the parent joint")
+                    .clicked()
+                {
+                    selected = Some(draft.bone);
+                    rotate_bone = true;
+                }
+            });
+            let offsets = if rotate_bone { &mut draft.pose.bone_angles } else { &mut draft.pose.joint_angles };
+            let offset = &mut offsets[draft.bone];
             for (name, value) in [("Local X", &mut offset.x), ("Local Y", &mut offset.y), ("Local Z", &mut offset.z)] {
                 ui.add(egui::Slider::new(value, -MAX_ANGLE..=MAX_ANGLE).text(name).suffix("°"));
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(draft.angles != draft.applied, egui::Button::new("Apply pose")).clicked() {
-                    apply = Some(draft.angles.clone());
+                if ui.add_enabled(&draft.pose != rig.pose(), egui::Button::new("Apply pose")).clicked() {
+                    apply = Some(draft.pose.clone());
                 }
                 if ui.button("Reset offsets").clicked() {
-                    draft.angles.fill(Vec3::ZERO);
+                    draft.pose = RigPose::rest(rig.angles().len());
                 }
             });
         });
         ui.data_mut(|data| data.insert_temp(key, draft));
     });
     ed.pose_joint = selected.map(|index| (piece.id, index));
+    ed.pose_bone_rotation = rotate_bone;
     ui.separator();
     if let Some((joint, name)) = rename {
         ed.rename_pose_joint(joint, &name);
     }
-    if let Some(angles) = apply {
-        ed.pose_rig(angles);
+    if let Some(pose) = apply {
+        ed.apply_rig_pose(pose);
     }
     library::controls(ui, ed, busy, unavailable.as_deref());
 }
@@ -872,7 +899,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                     ui.checkbox(&mut ed.show_rig_joints, "Show joints");
                     if ed.viewport_rig().is_some() && !ed.weight_paint_active() {
-                        ui.small("Drag a joint to pull the limb, or use its rotation rings.");
+                        ui.small("Drag a joint to pull the limb. Click a bone to rotate its branch.");
                     }
                 }
                 if !show_attachment {
@@ -960,9 +987,38 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     ed.show_rig_tools = open;
 }
 
+#[derive(Clone, Copy)]
+enum RotationTarget {
+    Joint(usize),
+    Bone(usize),
+}
+
+impl RotationTarget {
+    fn frame(self, rig: &Rig) -> Option<Mat4> {
+        match self {
+            Self::Joint(joint) => rig.joint_frame(joint),
+            Self::Bone(joint) => rig.bone_frame(joint),
+        }
+    }
+
+    fn offset_mut(self, pose: &mut RigPose) -> &mut Vec3 {
+        match self {
+            Self::Joint(joint) => &mut pose.joint_angles[joint],
+            Self::Bone(joint) => &mut pose.bone_angles[joint],
+        }
+    }
+
+    fn offset(self, rig: &Rig) -> Vec3 {
+        match self {
+            Self::Joint(joint) => rig.angles()[joint],
+            Self::Bone(joint) => rig.pose().bone_angles[joint],
+        }
+    }
+}
+
 pub struct RigJointDrag {
     owner: u64,
-    joint: usize,
+    target: RotationTarget,
     start: Vec2,
     rotation: Quat,
     rig: Rig,
@@ -987,9 +1043,9 @@ pub struct RigPointDrag {
 impl RigJointDrag {
     fn preview_rig(&self) -> Rig {
         let mut rig = self.rig.clone();
-        let mut angles = rig.angles().to_vec();
-        angles[self.joint] = self.angle;
-        rig.set_angles(angles);
+        let mut pose = rig.pose().clone();
+        *self.target.offset_mut(&mut pose) = self.angle;
+        rig.set_pose(pose);
         rig
     }
 }
@@ -1037,20 +1093,44 @@ impl Editor {
         rig.names().nth(joint)
     }
 
+    fn pose_rotation_target(&self, owner: u64, rig: &Rig) -> Option<RotationTarget> {
+        let (id, joint) = self.pose_joint?;
+        if owner != id || joint >= rig.angles().len() {
+            return None;
+        }
+        Some(if self.pose_bone_rotation && rig.has_bone(joint) {
+            RotationTarget::Bone(joint)
+        } else {
+            RotationTarget::Joint(joint)
+        })
+    }
+
     pub(crate) fn rig_gizmo_layout(&self) -> Option<Layout> {
         if self.weight_paint_active() || matches!(&self.drag, Drag::RigPoint(drag) if drag.preview.is_some()) {
             return None;
         }
         let (owner, rig) = self.viewport_rig()?;
-        let (id, joint) = self.pose_joint?;
-        if owner.id != id {
-            return None;
-        }
-        let frame = match &self.drag {
-            Drag::RigJoint(drag) => drag.preview_rig().joint_frame(joint)?,
-            _ => rig.joint_frame(joint)?,
+        let target = self.pose_rotation_target(owner.id, rig)?;
+        let preview;
+        let rig = if let Drag::RigJoint(drag) = &self.drag {
+            preview = drag.preview_rig();
+            &preview
+        } else {
+            rig
         };
-        self.gizmo_layout_at(GizmoMode::Rotate, frame.w_axis.truncate(), joint_axes(frame)?)
+        let frame = match target {
+            RotationTarget::Joint(joint) => rig.joint_gizmo_frame(joint)?,
+            RotationTarget::Bone(joint) => rig.bone_frame(joint)?,
+        };
+        let axes = if self.pose_world_axes {
+            Mat3::IDENTITY
+        } else {
+            // Keep Y along the displayed bone after a nonuniform piece scale.
+            let y = frame.y_axis.truncate().try_normalize()?;
+            let z = frame.x_axis.truncate().cross(y).try_normalize()?;
+            Mat3::from_cols(y.cross(z), y, z)
+        };
+        self.gizmo_layout_at(GizmoMode::Rotate, frame.w_axis.truncate(), axes)
     }
 
     pub(crate) fn rig_pointer_down(&mut self, p: Vec2) -> bool {
@@ -1060,9 +1140,10 @@ impl Editor {
         }
         let id = owner.id;
         let reach = (8.0 * self.pixels_per_point).powi(2);
-        let joint = rig
-            .joints()
-            .into_iter()
+        let joints = rig.joints();
+        let joint = joints
+            .iter()
+            .copied()
             .enumerate()
             .filter_map(|(joint, (pos, parent))| Some((joint, pos, parent, self.tube_screen(pos)?.distance_squared(p))))
             .filter(|&(_, _, _, distance)| distance <= reach)
@@ -1098,15 +1179,39 @@ impl Editor {
             };
             self.status = status;
             self.pose_joint = Some((id, joint));
+            self.pose_bone_rotation = false;
             if let Some(drag) = drag {
                 self.drag = Drag::RigPoint(Box::new(drag));
             }
             return true;
         }
 
-        let Some(layout) = self.rig_gizmo_layout() else { return false };
         let local = self.canvas_local(p);
-        let Some(handle) = layout.pick(local, pose::PICK_PT * self.pixels_per_point) else { return false };
+        let picked = self.rig_gizmo_layout().and_then(|layout| {
+            layout.pick(local, pose::PICK_PT * self.pixels_per_point).map(|handle| (layout, handle))
+        });
+        let bone = joints
+            .iter()
+            .enumerate()
+            .filter_map(|(joint, &(end, parent))| {
+                let start = joints[parent?].0;
+                let distance = pose::segment_distance(p, self.tube_screen(start)?, self.tube_screen(end)?);
+                (distance <= 6.0 * self.pixels_per_point && rig.has_bone(joint)).then_some((joint, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((joint, distance)) = bone {
+            // At a shared pivot a ring can cross the next bone. A precise
+            // click on that line switches branches while the rings stay open.
+            let selected = self.pose_bone_rotation && self.pose_joint == Some((id, joint));
+            if picked.is_none() || (!selected && distance <= 3.0 * self.pixels_per_point) {
+                let name = rig.names().nth(joint).unwrap_or("Joint");
+                self.status = format!("Bone to {name} · Drag a rotation ring");
+                self.pose_joint = Some((id, joint));
+                self.pose_bone_rotation = true;
+                return true;
+            }
+        }
+        let Some((layout, handle)) = picked else { return false };
         if self.job.is_some() {
             self.status = "Wait for the rig operation to finish".into();
             return true;
@@ -1115,8 +1220,11 @@ impl Editor {
             self.status = reason;
             return true;
         }
-        let Some((_, joint)) = self.pose_joint else { return false };
-        let rotation = Quat::from_mat3(&Mat3::from_cols(layout.axis_dirs[0], layout.axis_dirs[1], layout.axis_dirs[2]));
+        let Some(target) = self.pose_rotation_target(id, rig) else { return false };
+        let Some(axes) = target.frame(rig).and_then(joint_axes) else { return false };
+        // The drawn rings can use world axes. Convert their rotation back
+        // through the actual pose frame before changing the stored offset.
+        let rotation = Quat::from_mat3(&axes);
         let screen_axis = match handle {
             Handle::Axis(axis) => layout.rings.as_ref().and_then(|rings| rings.tangent_at(axis, local)),
             Handle::Center => Some(local - layout.center),
@@ -1138,13 +1246,13 @@ impl Editor {
         };
         self.drag = Drag::RigJoint(Box::new(RigJointDrag {
             owner: id,
-            joint,
+            target,
             start: p,
             rotation,
             rig: rig.clone(),
             revision: self.history.revision(),
             input,
-            angle: rig.angles()[joint],
+            angle: target.offset(rig),
         }));
         true
     }
@@ -1155,7 +1263,7 @@ impl Editor {
         drag.input.delta = p - drag.start;
         drag.input.snap = snap;
         let motion = pose::drag_transform(&drag.input);
-        let original = drag.rig.angles()[drag.joint];
+        let original = drag.target.offset(&drag.rig);
         drag.angle = if motion.linear == Mat3::IDENTITY {
             original
         } else {
@@ -1193,7 +1301,7 @@ impl Editor {
             _ => return,
         };
         if self.history.revision() == revision && self.pose_owner().is_some_and(|piece| piece.id == owner) {
-            self.pose_rig(rig.angles().to_vec());
+            self.apply_rig_pose(rig.pose().clone());
         }
     }
 }
@@ -1219,14 +1327,20 @@ pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     let accent = ed.accent_color();
     let color = egui::Color32::from_white_alpha(175);
     let selected = ed.pose_joint.filter(|&(id, _)| id == piece.id).map(|(_, index)| index);
-    for &(position, parent) in &joints {
+    let bone_selected = ed.pose_bone_rotation && !ed.weight_paint_active();
+    for (index, &(position, parent)) in joints.iter().enumerate() {
         if let Some(ends) = position.zip(parent.and_then(|p| joints[p].0)) {
-            painter.line_segment([ends.0, ends.1], egui::Stroke::new(1.5, color));
+            let stroke = if bone_selected && selected == Some(index) {
+                egui::Stroke::new(3.0, accent)
+            } else {
+                egui::Stroke::new(1.5, color)
+            };
+            painter.line_segment([ends.0, ends.1], stroke);
         }
     }
     for (index, (position, _)) in joints.into_iter().enumerate() {
         if let Some(position) = position {
-            if selected == Some(index) {
+            if !bone_selected && selected == Some(index) {
                 painter.circle_filled(position, 5.5, accent);
                 painter.circle_stroke(position, 5.5, egui::Stroke::new(1.0, color));
             } else {
