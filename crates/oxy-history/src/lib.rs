@@ -39,6 +39,7 @@ enum Change {
     Rig {
         piece: u64,
         previous: Option<Box<oxy_mesh::rig::Rig>>,
+        weight_bytes: usize,
     },
     /// Points edited in place. `topology` is the mesh's topology version
     /// when they were recorded: the snapshots only fit that mesh.
@@ -150,6 +151,12 @@ pub enum Step {
     Rig {
         piece: u64,
         previous: Option<oxy_mesh::rig::Rig>,
+    },
+    /// A paint stroke owns a separate weight table. Charge it to Undo's memory budget.
+    SkinWeights {
+        piece: u64,
+        previous: oxy_mesh::rig::Rig,
+        weight_bytes: usize,
     },
     Cameras {
         previous: oxy_doc::cameras::ShotCameras,
@@ -265,7 +272,10 @@ impl From<Step> for Change {
             Step::SplatReference { previous } => Change::SplatReference(previous),
             Step::SplatPlacement { previous } => Change::SplatPlacement(previous),
             Step::SplatBinding { previous } => Change::SplatBinding(previous),
-            Step::Rig { piece, previous } => Change::Rig { piece, previous: previous.map(Box::new) },
+            Step::Rig { piece, previous } => Change::Rig { piece, previous: previous.map(Box::new), weight_bytes: 0 },
+            Step::SkinWeights { piece, previous, weight_bytes } => {
+                Change::Rig { piece, previous: Some(Box::new(previous)), weight_bytes }
+            }
             Step::Cameras { previous } => Change::Cameras(previous),
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
@@ -433,8 +443,8 @@ impl Change {
             }
             Change::Faces { groups, .. } => groups.len() * 5,
             Change::CompressedFaces { data, .. } => data.len() + 32,
-            Change::Rig { previous, .. } => {
-                96 + previous.as_ref().map_or(0, |rig| rig.angles().len() * 12 + rig.saved_pose_bytes())
+            Change::Rig { previous, weight_bytes, .. } => {
+                96 + weight_bytes + previous.as_ref().map_or(0, |rig| rig.angles().len() * 12 + rig.saved_pose_bytes())
             }
             Change::Instancers { list, .. } => list.len() * 64 + 32,
             Change::SculptCheckpoint { checkpoint, .. } => checkpoint.as_ref().map_or(0, |c| c.bytes()),
@@ -554,7 +564,7 @@ impl Change {
                 mesh.set_hidden(old_hidden);
                 Some(*piece)
             }
-            Change::Rig { piece, previous } => {
+            Change::Rig { piece, previous, .. } => {
                 let rig = &mut scene.get_mut(*piece)?.rig;
                 let current = rig.take().map(Box::new);
                 *rig = std::mem::replace(previous, current).map(|previous| *previous);
@@ -952,7 +962,7 @@ impl History {
 
     /// Finish a whole-piece transform together with its rig placement.
     pub fn commit_with_rig(&mut self, previous: oxy_mesh::rig::Rig) {
-        self.commit_with_extra(|piece| Change::Rig { piece, previous: Some(Box::new(previous)) });
+        self.commit_with_extra(|piece| Change::Rig { piece, previous: Some(Box::new(previous)), weight_bytes: 0 });
     }
 
     fn commit_with_extra(&mut self, extra: impl FnOnce(u64) -> Change) {
@@ -1530,6 +1540,37 @@ mod tests {
         let mr = s.active().multires.as_ref().unwrap();
         assert_eq!(mr.level_count(), 2);
         assert!(mr.is_bound_to(&s.active().mesh));
+    }
+
+    #[test]
+    fn paint_weight_history_charges_the_weight_table_and_swaps_it() {
+        use glam::Vec3;
+        use oxy_mesh::{
+            armature::Armature,
+            rig::{Rig, WeightPaintMode},
+        };
+
+        let mut s = scene();
+        let id = s.active().id;
+        let mut guide = Armature::new(Vec3::ZERO, 0.1, None);
+        guide.add_child(0, Vec3::X, 0.1);
+        let previous = Rig::from_armature(&guide, &s.active().mesh).unwrap();
+        let mut painted = previous.clone();
+        let mesh = &s.active().mesh;
+        let order = previous.weight_paint_order(mesh, None).unwrap();
+        let weights = previous.joint_weights(0, mesh, None).unwrap();
+        let vertex = weights.iter().position(|&w| w > 0.0).unwrap() as u32;
+        assert!(!painted.paint_joint_weights(mesh, &order, 0, WeightPaintMode::Subtract, &[(vertex, 1.0)]).is_empty());
+
+        let weight_bytes = previous.weight_memory_bytes().max(painted.weight_memory_bytes());
+        s.active_mut().rig = Some(painted.clone());
+        let mut h = History::default();
+        h.record("Paint weights", Step::SkinWeights { piece: id, previous: previous.clone(), weight_bytes });
+        assert!(h.used_bytes() >= weight_bytes);
+        h.undo(&mut s);
+        assert_eq!(s.active().rig.as_ref(), Some(&previous));
+        h.redo(&mut s);
+        assert_eq!(s.active().rig.as_ref(), Some(&painted));
     }
 
     #[test]

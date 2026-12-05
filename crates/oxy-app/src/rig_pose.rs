@@ -1,6 +1,7 @@
 //! Bind and re-pose sculpt rigs while preserving sculpt edits.
 
 pub(crate) mod library;
+pub(crate) mod weights;
 
 use crate::{
     document::Document,
@@ -76,6 +77,11 @@ impl PosePart {
         if !next.set_angles(angles.to_vec()) {
             return Err("Invalid rig pose angles");
         }
+        self.repose(next)
+    }
+
+    fn repose(&mut self, next: Rig) -> Result<(), &'static str> {
+        let rig = self.rig.as_ref().expect("skin rig");
         if let Some(stack) = &mut self.stack {
             let frames = rig
                 .level_pose_transforms(&next, stack)
@@ -115,6 +121,12 @@ impl PosePart {
         Ok(())
     }
 
+    fn refresh_mesh(&mut self) {
+        let vertices: Vec<u32> = (0..self.mesh.vertex_count() as u32).collect();
+        self.mesh.update_after_move(&vertices);
+        self.mesh.tighten_bounds();
+    }
+
     fn move_points(&mut self, frames: impl Iterator<Item = Mat4>) -> Result<(), &'static str> {
         for (point, frame) in self.mesh.positions.iter_mut().zip(frames) {
             *point = frame.transform_point3(*point);
@@ -143,6 +155,7 @@ pub(crate) struct RigWeightPreview {
     revision: u64,
     source: [u64; 3],
     mesh: Box<Mesh>,
+    quiet: bool,
 }
 
 pub(crate) enum RigInspection {
@@ -156,7 +169,7 @@ impl RigWeightPreview {
             && self.doc == ed.id
             && self.revision == ed.history.revision()
             && ed.pose_joint == Some((self.owner, self.joint))
-            && ed.pose_owner().is_some_and(|p| p.id == self.owner)
+            && ed.weight_owner().is_some_and(|p| p.id == self.owner)
             && ed.scene.get(self.piece).is_some_and(|p| p.visible && source(&p.mesh) == self.source)
     }
 }
@@ -335,8 +348,12 @@ impl Editor {
     }
 
     pub(crate) fn inspect_rig_weights(&mut self) {
+        self.request_weight_preview(false);
+    }
+
+    fn request_weight_preview(&mut self, quiet: bool) {
         let Some(active) = self.scene.try_active() else { return };
-        let Some(owner) = self.pose_owner() else { return };
+        let Some(owner) = self.weight_owner() else { return };
         let piece = if active.is_armature() {
             let Some(skin) = followers(&self.scene, owner.id).find(|p| p.visible) else { return };
             skin
@@ -344,7 +361,7 @@ impl Editor {
             active
         };
         let Some(rig) = piece.rig.clone() else { return };
-        let joint = self.pose_joint.filter(|&(id, _)| id == owner.id).map_or(0, |(_, i)| i);
+        let joint = self.pose_joint.filter(|&(id, i)| id == owner.id && i < rig.angles().len()).map_or(0, |(_, i)| i);
         let owner = owner.id;
         let piece_id = piece.id;
         let revision = self.history.revision();
@@ -352,14 +369,12 @@ impl Editor {
         let doc = self.id;
         let mut mesh = piece.mesh.clone();
         let stack = piece.multires.clone();
+        let status = quiet.then(|| self.status.clone());
         self.pose_joint = Some((owner, joint));
         self.start_job("Inspect joint weights".into(), vec![piece_id], move || {
             let weights =
                 rig.joint_weights(joint, &mesh, stack.as_ref()).ok_or("Rebind the skin to preview its weights")?;
-            mesh.color = weights
-                .into_iter()
-                .map(|weight| Vec3::new(0.12, 0.13, 0.18).lerp(Vec3::new(0.98, 0.55, 0.08), weight.clamp(0.0, 1.0)))
-                .collect();
+            mesh.color = weights.into_iter().map(weights::color).collect();
             mesh.mark_all_dirty();
             Ok(JobResult::RigInspection(Box::new(RigInspection::Weights(RigWeightPreview {
                 doc,
@@ -369,8 +384,12 @@ impl Editor {
                 revision,
                 source,
                 mesh: Box::new(mesh),
+                quiet,
             }))))
         });
+        if let Some(status) = status {
+            self.status = status;
+        }
     }
 
     pub(crate) fn finish_rig_inspection(&mut self, doc_idx: usize, inspection: RigInspection) -> String {
@@ -391,8 +410,9 @@ impl Editor {
                 if self.active_document != doc_idx || !preview.matches(self) {
                     return "Weight preview expired because the selection or mesh changed".into();
                 }
+                let quiet = preview.quiet;
                 self.rig_weights = Some(preview);
-                "Selected joint weights shown on the skin".into()
+                if quiet { self.status.clone() } else { "Selected joint weights shown on the skin".into() }
             }
         }
     }
@@ -490,9 +510,7 @@ impl Editor {
                     } else {
                         part.skin(&angles)?;
                     }
-                    let vertices: Vec<u32> = (0..part.mesh.vertex_count() as u32).collect();
-                    part.mesh.update_after_move(&vertices);
-                    part.mesh.tighten_bounds();
+                    part.refresh_mesh();
                     Ok(part)
                 })
                 .collect::<Result<Vec<_>, &str>>()?;
@@ -512,6 +530,7 @@ pub(crate) fn finish_pose(doc: &mut Document, parts: Vec<PosePart>, revision: u6
     {
         return "Pose discarded because the rigged pieces changed".into();
     }
+    let painted = label == weights::LABEL;
     let mut steps = Vec::with_capacity(2 * parts.len());
     let mut strokes = Vec::new();
     for part in parts {
@@ -523,8 +542,16 @@ pub(crate) fn finish_pose(doc: &mut Document, parts: Vec<PosePart>, revision: u6
             steps.push(Step::Topology { piece: part.id, previous, previous_multires });
         }
         if let Some(rig) = part.rig {
+            let weight_bytes = if painted { rig.weight_memory_bytes() } else { 0 };
             let previous = piece.rig.replace(rig);
-            steps.push(Step::Rig { piece: part.id, previous });
+            steps.push(match previous {
+                Some(previous) if painted => Step::SkinWeights {
+                    piece: part.id,
+                    weight_bytes: weight_bytes.max(previous.weight_memory_bytes()),
+                    previous,
+                },
+                previous => Step::Rig { piece: part.id, previous },
+            });
         }
         if piece.link != part.link {
             let previous = std::mem::replace(&mut piece.link, part.link);
@@ -535,7 +562,7 @@ pub(crate) fn finish_pose(doc: &mut Document, parts: Vec<PosePart>, revision: u6
     if let Some(entry) = doc.history.newest_id() {
         doc.living.install_pose_records(entry, strokes);
     }
-    "Rig pose applied".into()
+    if painted { "Skin weights painted" } else { "Rig pose applied" }.into()
 }
 
 /// A rigid whole-piece gizmo edit moves the rig along with the body.
@@ -803,7 +830,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 let can_remove = can_inspect && !piece.is_armature() && followers(&ed.scene, piece.id).next().is_none();
                 if !piece.follows_parent_pose {
                     ui.checkbox(&mut ed.show_rig_joints, "Show joints");
-                    if ed.viewport_rig().is_some() {
+                    if ed.viewport_rig().is_some() && !ed.weight_paint_active() {
                         ui.small("Click a joint in the viewport, then drag a rotation ring.");
                     }
                 }
@@ -811,13 +838,17 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     controls(ui, ed, busy);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ed.rig_weights.as_ref().is_some_and(|preview| preview.matches(ed)) {
-                        if ui.button("Hide weights").clicked() {
-                            ed.rig_weights = None;
+                    if !ed.weight_paint_active() {
+                        if ed.rig_weights.as_ref().is_some_and(|preview| preview.matches(ed)) {
+                            if ui.button("Hide weights").clicked() {
+                                ed.rig_weights = None;
+                            }
+                        } else if ui
+                            .add_enabled(can_inspect && !busy, egui::Button::new("Preview joint weights"))
+                            .clicked()
+                        {
+                            ed.inspect_rig_weights();
                         }
-                    } else if ui.add_enabled(can_inspect && !busy, egui::Button::new("Preview joint weights")).clicked()
-                    {
-                        ed.inspect_rig_weights();
                     }
                     if ui
                         .add_enabled(can_rebind && !busy, egui::Button::new("Rebind mesh"))
@@ -827,6 +858,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ed.rebind_pose_rig();
                     }
                 });
+                weights::panel(ui, ed, busy);
                 if ui
                     .add_enabled(can_remove && !busy, egui::Button::new("Remove rig"))
                     .on_hover_text("Keep the current shape and detach its rig")
@@ -879,6 +911,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ed.bind_pose_rig(selected);
             }
         });
+    if open {
+        ed.refresh_weight_overlay();
+    } else {
+        ed.set_weight_paint(None);
+    }
     ed.show_rig_tools = open;
 }
 
@@ -937,6 +974,9 @@ impl Editor {
     }
 
     pub(crate) fn rig_joint_name(&self) -> Option<&str> {
+        if self.weight_paint_active() {
+            return None;
+        }
         let (owner, rig) = self.viewport_rig()?;
         let (id, joint) = self.pose_joint?;
         (owner.id == id).then_some(())?;
@@ -944,6 +984,9 @@ impl Editor {
     }
 
     pub(crate) fn rig_gizmo_layout(&self) -> Option<Layout> {
+        if self.weight_paint_active() {
+            return None;
+        }
         let (owner, rig) = self.viewport_rig()?;
         let (id, joint) = self.pose_joint?;
         if owner.id != id {
