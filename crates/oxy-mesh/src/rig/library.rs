@@ -1,4 +1,4 @@
-//! A named collection of applied joint offsets owned by a scene armature.
+//! A named collection of applied poses owned by an armature or standalone rigged mesh.
 
 use super::{MAX_BONES, Rig, RigPose, extend_floats, floats, take};
 use glam::Vec3;
@@ -20,11 +20,8 @@ impl Rig {
     }
 
     pub fn save_pose(&mut self, name: &str) -> Result<(), &'static str> {
-        if !self.is_unweighted() {
-            return Err("Select the scene armature to save a pose");
-        }
         if self.saved_poses.len() == MAX_SAVED_POSES {
-            return Err("This armature's pose library is full");
+            return Err("This rig's pose library is full");
         }
         let name = pose_name(name, self.saved_poses.iter())?;
         let mut poses = self.saved_poses.to_vec();
@@ -73,7 +70,7 @@ impl Rig {
             .sum()
     }
 
-    /// RPOS, little-endian. Header: version (u8), layout fingerprint (u64),
+    /// RPOS or RPSG, little-endian. Header: version (u8), layout fingerprint (u64),
     /// entry count (u16). Each entry holds a UTF-8 name (u8 length) and XYZ
     /// degrees for each joint. Version 2 appends the bone offsets. Version 3
     /// appends the root offset after the bone offsets of each entry.
@@ -102,7 +99,7 @@ impl Rig {
     /// Optional metadata must match the owning rig's bind frames and order.
     /// Leave the current library and applied pose intact on a malformed section.
     pub fn decode_pose_library(&mut self, mut data: &[u8]) -> Option<()> {
-        if !self.is_unweighted() || !self.saved_poses.is_empty() || data.len() > MAX_POSE_LIBRARY_BYTES {
+        if !self.saved_poses.is_empty() || data.len() > MAX_POSE_LIBRARY_BYTES {
             return None;
         }
         let [version @ 1..=3] = take::<1>(&mut data)? else { return None };
