@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.2" date="2026-12-05" type="development">
+      <description>
+        <p>Drag and paint OxyPose rigs on subdivided sculpts, save poses, attach props to joints, and review or replay offline Sculpt Patches.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.2</url>
+    </release>
     <release version="6.0.0~beta.1" date="2026-12-04" type="development">
       <description>
         <p>Share and review offline sculpt patches, pose meshes with OxySpheres rigs, and use wider brush sliders in the workspace header.</p>
