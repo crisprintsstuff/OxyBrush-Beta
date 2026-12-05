@@ -11,6 +11,7 @@
 //! - `PLIT` (optional): IDs of saved cameras using viewport lights.
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
 //! - `RIGM` (optional): a posed skeleton weighted in subdivision base order.
+//! - `RPOS` (optional): named saved poses for the preceding scene armature.
 //! - `RIGA` (optional): an unweighted scene armature on a meshless piece.
 //! - `JPAR` (optional): little-endian u32 joint index on the `PARN` armature.
 //! - `RIGF` (optional): marks a piece that follows the pose of its parent.
@@ -460,6 +461,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
                 }
             } else if p.mesh.positions.is_empty() {
                 sections.push((*b"RIGA", rig.encode()));
+                if let Some(poses) = rig.encode_pose_library() {
+                    sections.push((*b"RPOS", poses));
+                }
             } else {
                 let mut raw =
                     oxy_mesh::fur::topology_signature(p.mesh.positions.len(), &p.mesh.triangles).to_le_bytes().to_vec();
@@ -1475,6 +1479,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let splat_binding = &tag == b"SPBD";
         let rig = matches!(&tag, b"RIGG" | b"RIGA" | b"RIGM");
         let rig_follower = &tag == b"RIGF";
+        let pose_library = &tag == b"RPOS";
         let joint_parent = &tag == b"JPAR";
         let fur_colors = &tag == b"FCL1";
         let fur_locks = &tag == b"FLK1";
@@ -1492,6 +1497,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             || paint_layers
             || rig
             || joint_parent
+            || pose_library
             || rig_follower
             || fur_colors
             || fur_locks;
@@ -1539,6 +1545,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             continue;
         }
         if joint_parent && (raw_len != 4 || scene.pieces.is_empty()) {
+            continue;
+        }
+        if pose_library && (raw_len > oxy_mesh::rig::MAX_POSE_LIBRARY_BYTES as u64 || scene.pieces.is_empty()) {
             continue;
         }
         if rig_follower && (raw_len != 1 || scene.pieces.is_empty()) {
@@ -1918,6 +1927,17 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     && piece.mesh.positions.is_empty()
                 {
                     piece.rig = oxy_mesh::rig::Rig::decode_armature(&raw);
+                }
+            }
+            b"RPOS" => {
+                if scene
+                    .pieces
+                    .last_mut()
+                    .and_then(|piece| piece.rig.as_mut())
+                    .and_then(|rig| rig.decode_pose_library(&raw))
+                    .is_none()
+                {
+                    log::warn!("ignoring a damaged or incompatible pose library");
                 }
             }
             b"RIGM" => {
@@ -5501,6 +5521,45 @@ mod tests {
         skipped[at..at + 4].copy_from_slice(b"NOPE");
         let decoded = decode(&skipped).unwrap();
         assert_eq!(decoded.pieces[1].parent, None);
+    }
+
+    #[test]
+    fn pose_library_is_optional_and_round_trips_with_the_owning_armature() {
+        use crate::{Piece, Scene};
+        use oxy_mesh::{Mesh, MeshData, armature::Armature, rig::Rig};
+
+        let mut guide = Armature::new(Vec3::ZERO, 0.1, None);
+        guide.add_child(0, Vec3::Y, 0.1);
+        let mut armature = Piece::new("Armature", Mesh::from_data(MeshData::default()));
+        let surface = oxy_mesh::primitives::icosphere(0, 1.0);
+        let mut rig = Rig::from_armature(&guide, &surface).unwrap().unweighted().bind(&armature.mesh).unwrap();
+        let saved = vec![Vec3::ZERO, Vec3::Z * 45.0];
+        assert!(rig.set_angles(saved.clone()));
+        rig.save_pose("Reach").unwrap();
+        let applied = vec![Vec3::ZERO; 2];
+        assert!(rig.set_angles(applied.clone()));
+        armature.rig = Some(rig);
+        let bytes = encode(&Scene::new(armature).to_data());
+        let scene = Scene::from_data(decode(&bytes).unwrap()).unwrap();
+        let rig = scene.active().rig.as_ref().unwrap();
+        assert_eq!(rig.angles(), applied);
+        assert_eq!(rig.saved_poses()[0].name, "Reach");
+        assert_eq!(rig.saved_poses()[0].angles.as_ref(), saved.as_slice());
+        let offset = bytes.windows(4).position(|w| w == b"RPOS").unwrap();
+
+        let mut skipped = bytes.clone();
+        skipped[offset..offset + 4].copy_from_slice(b"NOPE");
+        let old = Scene::from_data(decode(&skipped).unwrap()).unwrap();
+        let rig = old.active().rig.as_ref().unwrap();
+        assert_eq!(rig.angles(), applied);
+        assert!(rig.saved_poses().is_empty());
+
+        let mut damaged = bytes;
+        damaged[offset + 20] ^= 1; // CRC field of this optional section.
+        let open = Scene::from_data(decode(&damaged).unwrap()).unwrap();
+        let rig = open.active().rig.as_ref().unwrap();
+        assert_eq!(rig.angles(), applied);
+        assert!(rig.saved_poses().is_empty());
     }
 
     #[test]

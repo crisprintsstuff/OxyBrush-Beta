@@ -1,5 +1,9 @@
 //! A weighted skeleton bound to the vertex order of a sculptable mesh.
 
+mod library;
+
+pub use library::{MAX_POSE_LIBRARY_BYTES, MAX_POSE_NAME_BYTES, MAX_SAVED_POSES, SavedPose};
+
 use crate::{Mesh, armature::Armature, multires::Multires};
 use glam::{DVec3, EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::sync::Arc;
@@ -63,6 +67,7 @@ pub struct Rig {
     // Keep labels independent of bind frames and shared vertex weights.
     names: Arc<[String]>,
     angles: Vec<Vec3>,
+    saved_poses: Arc<[SavedPose]>,
     world_from_bind: Mat4,
     topology: u64,
     /// Base triangulation signature for a subdivision rig, in level order.
@@ -117,6 +122,7 @@ impl Rig {
             skeleton: Arc::new(Skeleton { bones, weights }),
             names,
             angles: vec![Vec3::ZERO; count],
+            saved_poses: Arc::default(),
             world_from_bind: Mat4::IDENTITY,
             topology: 0,
             level_base: None,
@@ -198,6 +204,7 @@ impl Rig {
             skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights: Vec::new() }),
             names: Arc::clone(&self.names),
             angles: self.angles.clone(),
+            saved_poses: Arc::default(),
             world_from_bind: self.world_from_bind,
             topology: 0,
             level_base: None,
@@ -277,6 +284,7 @@ impl Rig {
             skeleton: Arc::new(Skeleton { bones: bones.into(), weights }),
             names: names.into(),
             angles,
+            saved_poses: Arc::default(),
             world_from_bind,
             topology: 0,
             level_base: None,
@@ -294,6 +302,7 @@ impl Rig {
             skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights }),
             names: Arc::clone(&self.names),
             angles: self.angles.clone(),
+            saved_poses: Arc::default(),
             world_from_bind: self.world_from_bind,
             topology: 0,
             level_base: None,
@@ -655,6 +664,7 @@ mod tests {
             skeleton: Arc::new(Skeleton { bones: vec![root, joint].into(), weights: vec![vec![(0, 0.25), (1, 0.75)]] }),
             names: vec!["Root".into(), "Arm".into()].into(),
             angles: vec![Vec3::ZERO; 2],
+            saved_poses: Arc::default(),
             world_from_bind: Mat4::IDENTITY,
             topology: 0,
             level_base: None,

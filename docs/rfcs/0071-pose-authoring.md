@@ -1,6 +1,6 @@
 # RFC 0071 · Pose authoring tools for Beta
 
-**Status** · Joint naming and rigid attachments in testing. Pose library and weight painting proposed.
+**Status** · Joint naming, rigid attachments, and the pose library in testing. Weight painting proposed.
 
 **Scope** · Joint names, a project pose library, rigid joint attachments, and skin weight painting.
 
@@ -16,9 +16,9 @@ The armature is the source of joint labels for its attached skins. A reference t
 
 ## 3. Save and reuse poses
 
-Choose **Save pose**, enter a name, and pick the result from a list on the armature. Save the local joint rotations with the project. Choose **Apply pose** to run the existing pose operation and record one Undo step. Let the artist rename, update, and remove a preset without moving the figure.
+Apply the current pose, open **Pose library**, and choose **Save pose…** to name it. The library stores the applied local joint angles with the scene armature. Find an entry by name and choose **Apply saved pose** to run the existing pose operation. One Undo step covers the rig, its skins, and rigid attachments. Rename, **Update from current**, and **Remove** each have their own Undo step and leave the figure in place.
 
-Start with a searchable name list. An optional thumbnail can show the sculpt at the saved pose and framing. The list works while thumbnails are generating or when a thumbnail is unavailable. Apply only to the compatible armature and joint layout. Existing projects open with their saved current pose and an empty list.
+The optional `RPOS` project section stores a fingerprint of the armature's ordered bind frames and parent indices. Renaming a joint keeps the poses available. Older projects open with the applied pose and an empty library. The first version uses a searchable list of up to 64 poses per armature. Thumbnails are planned as a later enhancement.
 
 ## 4. Attach a piece to a joint
 
