@@ -234,6 +234,10 @@ impl Rig {
         }
         let joints: Vec<_> = self.joints().into_iter().map(|(point, _)| point).collect();
         let mut next = self.clone();
+        // Binding a skin from a scene armature leaves its library on the armature.
+        if self.is_unweighted() {
+            next.saved_poses = Arc::default();
+        }
         next.skeleton = Arc::new(Skeleton {
             bones: Arc::clone(&self.skeleton.bones),
             weights: Self::weights_near_links(&self.skeleton.bones, &joints, positions, triangles)?,

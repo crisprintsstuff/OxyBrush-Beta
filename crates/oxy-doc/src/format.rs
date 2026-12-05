@@ -12,6 +12,7 @@
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
 //! - `RIGM` (optional): a posed skeleton weighted in subdivision base order.
 //! - `RPOS` (optional): named saved poses for the preceding scene armature.
+//! - `RPSG` (optional): named saved poses for the preceding standalone weighted rig.
 //! - `RIGA` (optional): an unweighted scene armature on a meshless piece.
 //! - `JPAR` (optional): little-endian u32 joint index on the `PARN` armature.
 //! - `RIGF` (optional): marks a piece that follows the pose of its parent.
@@ -456,20 +457,23 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             sections.push((*b"RIGF", vec![1]));
         }
         if let Some(rig) = &p.rig {
-            if let Some(stack) = &p.multires {
-                if let Some(data) = rig.encode_levels(stack) {
-                    sections.push((*b"RIGM", data));
-                }
+            let entry = if let Some(stack) = &p.multires {
+                rig.encode_levels(stack).map(|data| (*b"RIGM", data))
             } else if p.mesh.positions.is_empty() {
-                sections.push((*b"RIGA", rig.encode()));
-                if let Some(poses) = rig.encode_pose_library() {
-                    sections.push((*b"RPOS", poses));
-                }
+                Some((*b"RIGA", rig.encode()))
             } else {
                 let mut raw =
                     oxy_mesh::fur::topology_signature(p.mesh.positions.len(), &p.mesh.triangles).to_le_bytes().to_vec();
                 raw.extend(rig.encode());
-                sections.push((*b"RIGG", raw));
+                Some((*b"RIGG", raw))
+            };
+            if let Some((tag, data)) = entry {
+                sections.push((tag, data));
+                if !p.follows_parent_pose
+                    && let Some(poses) = rig.encode_pose_library()
+                {
+                    sections.push((if &tag == b"RIGA" { *b"RPOS" } else { *b"RPSG" }, poses));
+                }
             }
         }
         if let Some(coat) = &p.fur {
@@ -1483,7 +1487,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let splat_binding = &tag == b"SPBD";
         let rig = matches!(&tag, b"RIGG" | b"RIGA" | b"RIGM");
         let rig_follower = &tag == b"RIGF";
-        let pose_library = &tag == b"RPOS";
+        let pose_library = matches!(&tag, b"RPOS" | b"RPSG");
         let joint_parent = &tag == b"JPAR";
         let fur_colors = &tag == b"FCL1";
         let fur_gradient = &tag == b"FCG1";
@@ -1938,11 +1942,12 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                     piece.rig = oxy_mesh::rig::Rig::decode_armature(&raw);
                 }
             }
-            b"RPOS" => {
+            b"RPOS" | b"RPSG" => {
                 if scene
                     .pieces
                     .last_mut()
                     .and_then(|piece| piece.rig.as_mut())
+                    .filter(|rig| rig.is_unweighted() == (&tag == b"RPOS"))
                     .and_then(|rig| rig.decode_pose_library(&raw))
                     .is_none()
                 {

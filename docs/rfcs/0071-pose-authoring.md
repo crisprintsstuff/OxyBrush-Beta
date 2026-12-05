@@ -16,9 +16,9 @@ The armature is the source of joint labels for its attached skins. A reference t
 
 ## 3. Save and reuse poses
 
-Apply the current pose, open **Pose library**, and choose **Save pose…** to name it. The library stores the applied local joint angles with the scene armature. Find an entry by name and choose **Apply saved pose** to run the existing pose operation. One Undo step covers the rig, its skins, and rigid attachments. Rename, **Update from current**, and **Remove** each have their own Undo step and leave the figure in place.
+Apply the current pose, open **Pose library**, and choose **Save pose…** to name it. The library stores the applied local joint angles with the scene armature or the standalone rigged mesh that owns the pose. Find an entry by name and choose **Apply saved pose** to run the existing pose operation. One Undo step covers the rig, its skins, and rigid attachments. Rename, **Update from current**, and **Remove** each have their own Undo step and leave the figure in place.
 
-The optional `RPOS` project section stores a fingerprint of the armature's ordered bind frames and parent indices. Renaming a joint keeps the poses available. Older projects open with the applied pose and an empty library. The first version uses a searchable list of up to 64 poses per armature. Thumbnails are planned as a later enhancement.
+The optional `RPOS` project section stores a fingerprint of the armature's ordered bind frames and parent indices. A standalone rigged mesh uses the optional `RPSG` section with the same payload. Older apps keep reading the applied pose and can skip `RPSG`. Renaming a joint keeps the poses available. Older projects open with the applied pose and an empty library. The first version uses a searchable list of up to 64 poses per library. Thumbnails are planned as a later enhancement.
 
 ## 4. Attach a piece to a joint
 

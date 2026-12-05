@@ -13260,6 +13260,67 @@ mod tests {
     }
 
     #[test]
+    fn standalone_rig_pose_library_survives_rebind_and_reload() {
+        use crate::rig_pose::library::PoseLibraryEdit::Save;
+        use oxy_mesh::rig::Rig;
+
+        for subdivided in [false, true] {
+            let mut ed = editor();
+            if subdivided {
+                ed.add_level();
+                wait_job(&mut ed);
+                assert!(ed.scene.active().multires.is_some());
+            }
+            let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.4, None);
+            guide.add_child(0, Vec3::Y * 0.6, 0.4);
+            let skin = ed.scene.active_mut();
+            skin.rig = Some(match &skin.multires {
+                Some(stack) => Rig::from_level_armature(&guide, stack).unwrap(),
+                None => Rig::from_armature(&guide, &skin.mesh).unwrap(),
+            });
+            let rest = skin.mesh.positions.clone();
+            assert!(ed.edit_pose_library(Save("Rest".into())));
+            let turned = vec![Vec3::ZERO, Vec3::Z * 35.0];
+            ed.pose_rig(turned.clone());
+            wait_job(&mut ed);
+            assert_ne!(ed.scene.active().mesh.positions, rest, "{}", ed.status);
+            assert!(ed.edit_pose_library(Save("Turn".into())));
+            let pose = ed.scene.active().mesh.positions.clone();
+
+            ed.rebind_pose_rig();
+            wait_job(&mut ed);
+            assert_eq!(ed.scene.active().rig.as_ref().unwrap().saved_poses().len(), 2);
+            assert!(ed.scene.active().mesh.positions == pose, "rebind kept the current shape");
+            let bytes = format::encode(&ed.scene_data());
+            let tag = bytes.windows(4).position(|tag| tag == b"RPSG").unwrap();
+            let mut skipped = bytes.clone();
+            skipped[tag..tag + 4].copy_from_slice(b"NOPE");
+            let old = Scene::from_data(format::decode(&skipped).unwrap()).unwrap();
+            let old_rig = old.active().rig.as_ref().unwrap();
+            assert_eq!(old_rig.angles(), turned);
+            assert!(old_rig.saved_poses().is_empty());
+
+            let mut reopened = editor();
+            reopened.scene = Scene::from_data(format::decode(&bytes).unwrap()).unwrap();
+            let body = reopened.scene.active();
+            assert!(!body.is_armature());
+            assert!(body.parent.is_none());
+            assert!(body.mesh.positions == old.active().mesh.positions, "library data did not change the loaded shape");
+            let reopened_pose = body.mesh.positions.clone();
+            let library = body.rig.as_ref().unwrap().saved_poses();
+            assert_eq!(library.len(), 2);
+            assert_eq!(library[0].name, "Rest");
+            assert_eq!(library[1].pose.joint_angles, turned);
+            reopened.apply_saved_pose(0);
+            wait_job(&mut reopened);
+            assert_ne!(reopened.scene.active().rig.as_ref().unwrap().angles(), turned);
+            assert!(reopened.scene.active().mesh.positions != reopened_pose);
+            reopened.undo_scene();
+            assert!(reopened.scene.active().mesh.positions == reopened_pose);
+        }
+    }
+
+    #[test]
     fn rig_pose_library_reapplies_subdivision_sculpt_and_props_after_reload() {
         use crate::rig_pose::library::PoseLibraryEdit::{Remove, Rename, Save, Update};
 

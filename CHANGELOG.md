@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **OxyPose.** The Pose library is available on older rigs saved directly on a mesh. Named poses survive save and reopen without converting the rig.
+
 ### Added
 
 - **Surface Noise** can displace from an alpha image with a projection plane, scale, X/Y offset, and rotation. Use **Invert** to reverse image or procedural displacement. [RFC 0045](docs/rfcs/0045-surface-noise.md)

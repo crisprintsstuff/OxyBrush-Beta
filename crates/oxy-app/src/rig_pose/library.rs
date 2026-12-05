@@ -1,4 +1,4 @@
-//! Capture the applied pose on the armature and recall it through the pose worker.
+//! Capture the applied pose on its owning rig and recall it through the pose worker.
 
 use crate::editor::Editor;
 use egui::{ComboBox, Ui};
@@ -17,9 +17,10 @@ impl Editor {
         if self.job.is_some() {
             return false;
         }
-        let Some(piece) = self.pose_owner().filter(|piece| piece.is_armature()) else { return false };
+        let Some(piece) = self.pose_owner() else { return false };
+        let Some(rig) = piece.rig.as_ref() else { return false };
         let id = piece.id;
-        let mut next = piece.rig.as_ref().expect("scene armature").clone();
+        let mut next = rig.clone();
         let (label, status, result) = match edit {
             PoseLibraryEdit::Save(name) => ("Save pose", "Pose saved", next.save_pose(&name).map(|()| true)),
             PoseLibraryEdit::Rename(index, name) => {
@@ -34,7 +35,7 @@ impl Editor {
         };
         match result {
             Ok(true) => {
-                let previous = self.scene.get_mut(id).expect("scene armature").rig.replace(next);
+                let previous = self.scene.get_mut(id).expect("pose owner").rig.replace(next);
                 self.history.record(label, Step::Rig { piece: id, previous });
                 self.status = status.into();
                 true
@@ -53,7 +54,6 @@ impl Editor {
         }
         let saved = self
             .pose_owner()
-            .filter(|piece| piece.is_armature())
             .and_then(|piece| piece.rig.as_ref()?.saved_poses().get(index))
             .map(|entry| entry.pose.as_ref().clone());
         if let Some(pose) = saved {
@@ -77,8 +77,8 @@ struct NameEdit {
 }
 
 pub(super) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool, unavailable: Option<&str>) {
-    let Some(piece) = ed.pose_owner().filter(|piece| piece.is_armature()) else { return };
-    let rig = piece.rig.as_ref().expect("scene armature");
+    let Some(piece) = ed.pose_owner() else { return };
+    let Some(rig) = piece.rig.as_ref() else { return };
     let poses = rig.saved_poses();
     let key = ui.make_persistent_id(("saved_poses", ed.id, piece.id));
     let mut state = ui.data(|data| data.get_temp::<LibraryUi>(key)).unwrap_or_default();
