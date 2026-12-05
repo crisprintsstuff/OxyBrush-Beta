@@ -54,7 +54,7 @@ impl Rig {
             let distance = p.distance_squared(end_goal);
             if distance < error {
                 error = distance;
-                best.angles.clone_from(&next.angles);
+                best.pose.joint_angles.clone_from(&next.pose.joint_angles);
             }
             if error <= tolerance || iteration == 4 {
                 break;
@@ -75,12 +75,12 @@ impl Rig {
         if delta == Quat::IDENTITY {
             return;
         }
-        let [x, y, z] = self.angles[joint].to_array().map(f32::to_radians);
+        let [x, y, z] = self.pose.joint_angles[joint].to_array().map(f32::to_radians);
         let offset = (Quat::from_euler(EulerRot::XYZ, x, y, z) * delta).normalize();
         let (x, y, z) = offset.to_euler(EulerRot::XYZ);
         let angles = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
         if angles.is_finite() {
-            self.angles[joint] = angles.clamp(Vec3::splat(-MAX_ANGLE), Vec3::splat(MAX_ANGLE));
+            self.pose.joint_angles[joint] = angles.clamp(Vec3::splat(-MAX_ANGLE), Vec3::splat(MAX_ANGLE));
         }
     }
 }

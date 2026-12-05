@@ -444,7 +444,7 @@ impl Change {
             Change::Faces { groups, .. } => groups.len() * 5,
             Change::CompressedFaces { data, .. } => data.len() + 32,
             Change::Rig { previous, weight_bytes, .. } => {
-                96 + weight_bytes + previous.as_ref().map_or(0, |rig| rig.angles().len() * 12 + rig.saved_pose_bytes())
+                96 + weight_bytes + previous.as_ref().map_or(0, |rig| rig.angles().len() * 24 + rig.saved_pose_bytes())
             }
             Change::Instancers { list, .. } => list.len() * 64 + 32,
             Change::SculptCheckpoint { checkpoint, .. } => checkpoint.as_ref().map_or(0, |c| c.bytes()),

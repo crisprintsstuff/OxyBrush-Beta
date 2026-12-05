@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **OxyPose (Beta).** Click an individual bone to rotate its branch at the parent joint. Switch the rotation gizmo between Local and World axes. Bone rotations save with the project and pose library. [RFC 0072](docs/rfcs/0072-viewport-joint-pulls.md)
 - **OxyPose (Beta).** Enable **Use mask** to protect skinned areas when applying a pose. In **Paint weights**, drag a lasso, rectangle, circle, or ellipse to add, subtract, or smooth a selected joint's weights in one Undo step.
 
 ### Changed
