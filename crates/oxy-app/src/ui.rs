@@ -5046,10 +5046,20 @@ fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
                 .show(ui, |ui| {
                     if let Some(name) = &joint {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("Rotate {name}")).strong());
+                            let target = if ed.pose_bone_rotation {
+                                format!("Rotate bone to {name}")
+                            } else {
+                                format!("Rotate {name}")
+                            };
+                            ui.label(RichText::new(target).strong());
+                            ui.selectable_value(&mut ed.pose_world_axes, false, "Local")
+                                .on_hover_text("Align the rotation rings with the selected bone or root joint");
+                            ui.selectable_value(&mut ed.pose_world_axes, true, "World")
+                                .on_hover_text("Align the rotation rings with the scene axes");
                             tips::hover(ui.toggle_value(&mut ed.gizmo_snap, "Snap"), plain::GIZMO_SNAP);
                             if ui.button("Done").clicked() {
                                 ed.pose_joint = None;
+                                ed.pose_bone_rotation = false;
                             }
                         });
                         return;

@@ -2,9 +2,11 @@
 
 mod library;
 mod paint;
+mod pose;
 mod pull;
 
 pub use paint::WeightPaintMode;
+pub use pose::RigPose;
 
 pub use library::{MAX_POSE_LIBRARY_BYTES, MAX_POSE_NAME_BYTES, MAX_SAVED_POSES, SavedPose};
 
@@ -14,7 +16,7 @@ use crate::{
     armature::Armature,
     multires::Multires,
 };
-use glam::{DVec3, EulerRot, Mat4, Quat, Vec3, Vec4};
+use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
 use std::sync::Arc;
 
 pub const MAX_BYTES: usize = 8 << 20;
@@ -75,7 +77,7 @@ pub struct Rig {
     skeleton: Arc<Skeleton>,
     // Keep labels independent of bind frames and shared vertex weights.
     names: Arc<[String]>,
-    angles: Vec<Vec3>,
+    pose: RigPose,
     saved_poses: Arc<[SavedPose]>,
     world_from_bind: Mat4,
     topology: u64,
@@ -130,7 +132,7 @@ impl Rig {
         Some(Self {
             skeleton: Arc::new(Skeleton { bones, weights }),
             names,
-            angles: vec![Vec3::ZERO; count],
+            pose: RigPose::rest(count),
             saved_poses: Arc::default(),
             world_from_bind: Mat4::IDENTITY,
             topology: 0,
@@ -260,7 +262,7 @@ impl Rig {
         Self {
             skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights: Vec::new() }),
             names: Arc::clone(&self.names),
-            angles: self.angles.clone(),
+            pose: self.pose.clone(),
             saved_poses: Arc::default(),
             world_from_bind: self.world_from_bind,
             topology: 0,
@@ -302,9 +304,10 @@ impl Rig {
     }
 
     fn decode_payload(mut data: &[u8], vertices: usize) -> Option<Self> {
-        if data.len() > MAX_BYTES || take::<1>(&mut data)? != [1] {
+        if data.len() > MAX_BYTES {
             return None;
         }
+        let [version @ (1 | 2)] = take::<1>(&mut data)? else { return None };
         let world_from_bind = Mat4::from_cols_array(&floats(&mut data)?);
         let count = usize::from(u16::from_le_bytes(take(&mut data)?));
         if !(1..=MAX_BONES).contains(&count) || !affine(world_from_bind) {
@@ -312,7 +315,7 @@ impl Rig {
         }
         let mut bones = Vec::with_capacity(count);
         let mut names = Vec::with_capacity(count);
-        let mut angles = Vec::with_capacity(count);
+        let mut pose = RigPose::rest(count);
         for i in 0..count {
             let [len] = take::<1>(&mut data)?;
             let (name, rest) = data.split_at_checked(usize::from(len))?;
@@ -322,30 +325,28 @@ impl Rig {
             let parent = (parent != u16::MAX).then_some(usize::from(parent));
             let bind = Mat4::from_cols_array(&floats(&mut data)?);
             let base = Quat::from_array(floats(&mut data)?);
-            let offset = Vec3::from_array(floats(&mut data)?);
-            if name.trim().is_empty()
-                || parent.is_some_and(|p| p >= i)
-                || !affine(bind)
-                || !base.is_normalized()
-                || !valid_angles(offset)
-            {
+            pose.joint_angles[i] = Vec3::from_array(floats(&mut data)?);
+            if version == 2 {
+                pose.bone_angles[i] = Vec3::from_array(floats(&mut data)?);
+            }
+            if name.trim().is_empty() || parent.is_some_and(|p| p >= i) || !affine(bind) || !base.is_normalized() {
                 return None;
             }
             bones.push(Bone { parent, bind, base });
             names.push(name.to_owned());
-            angles.push(offset);
         }
         let weights =
             if vertices == 0 && data.is_empty() { Vec::new() } else { read_weights(data, vertices, bones.len())? };
-        Some(Self {
+        let mut rig = Self {
             skeleton: Arc::new(Skeleton { bones: bones.into(), weights }),
             names: names.into(),
-            angles,
+            pose: RigPose::rest(count),
             saved_poses: Arc::default(),
             world_from_bind,
             topology: 0,
             level_base: None,
-        })
+        };
+        rig.set_pose(pose).then_some(rig)
     }
 
     /// Bind another mesh to the same bones and starting pose.
@@ -357,7 +358,7 @@ impl Rig {
         Some(Self {
             skeleton: Arc::new(Skeleton { bones: self.skeleton.bones.clone(), weights }),
             names: Arc::clone(&self.names),
-            angles: self.angles.clone(),
+            pose: self.pose.clone(),
             saved_poses: Arc::default(),
             world_from_bind: self.world_from_bind,
             topology: 0,
@@ -366,7 +367,8 @@ impl Rig {
     }
 
     fn header_bytes(&self) -> usize {
-        67 + self.names.iter().map(|name| 95 + name.len()).sum::<usize>()
+        let bone_bytes = if self.pose.has_bone_offsets() { 107 } else { 95 };
+        67 + self.names.iter().map(|name| bone_bytes + name.len()).sum::<usize>()
     }
 
     pub fn shares_skeleton(&self, other: &Self) -> bool {
@@ -374,16 +376,20 @@ impl Rig {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![1];
+        let has_bones = self.pose.has_bone_offsets();
+        let mut out = vec![if has_bones { 2 } else { 1 }];
         extend_floats(&mut out, self.world_from_bind.to_cols_array());
         out.extend((self.skeleton.bones.len() as u16).to_le_bytes());
-        for ((bone, name), angles) in self.skeleton.bones.iter().zip(self.names.iter()).zip(&self.angles) {
+        for (i, (bone, name)) in self.skeleton.bones.iter().zip(self.names.iter()).enumerate() {
             out.push(name.len() as u8);
             out.extend(name.as_bytes());
             out.extend(bone.parent.map_or(u16::MAX, |p| p as u16).to_le_bytes());
             extend_floats(&mut out, bone.bind.to_cols_array());
             extend_floats(&mut out, bone.base.to_array());
-            extend_floats(&mut out, angles.to_array());
+            extend_floats(&mut out, self.pose.joint_angles[i].to_array());
+            if has_bones {
+                extend_floats(&mut out, self.pose.bone_angles[i].to_array());
+            }
         }
         for influences in &self.skeleton.weights {
             out.push(influences.len() as u8);
@@ -443,18 +449,6 @@ impl Rig {
         }
         Arc::make_mut(&mut self.names)[index] = name.to_owned();
         Ok(true)
-    }
-
-    pub fn angles(&self) -> &[Vec3] {
-        &self.angles
-    }
-
-    pub fn set_angles(&mut self, angles: Vec<Vec3>) -> bool {
-        if angles.len() != self.angles.len() || angles.iter().any(|&angle| !valid_angles(angle)) {
-            return false;
-        }
-        self.angles = angles;
-        true
     }
 
     pub fn transform(&mut self, transform: Mat4) -> bool {
@@ -566,17 +560,6 @@ impl Rig {
     /// World frame of a joint for its viewport rotation gizmo.
     pub fn joint_frame(&self, index: usize) -> Option<Mat4> {
         Some(self.world_from_bind * *self.posed_frames().get(index)?)
-    }
-
-    fn posed_frames(&self) -> Vec<Mat4> {
-        // The same parent-first local rotation convention as OxyCharacter.
-        let mut posed = Vec::with_capacity(self.skeleton.bones.len());
-        for (bone, &offset) in self.skeleton.bones.iter().zip(&self.angles) {
-            let frame = bone.parent.map_or(bone.bind, |p| posed[p] * self.skeleton.bones[p].bind.inverse() * bone.bind);
-            let [x, y, z] = offset.to_array().map(f32::to_radians);
-            posed.push(frame * Mat4::from_quat(bone.base * Quat::from_euler(EulerRot::XYZ, x, y, z)));
-        }
-        posed
     }
 
     fn skin_matrices(&self) -> Vec<Mat4> {
@@ -776,7 +759,7 @@ mod tests {
         let bind = Rig {
             skeleton: Arc::new(Skeleton { bones: vec![root, joint].into(), weights: vec![vec![(0, 0.25), (1, 0.75)]] }),
             names: vec!["Root".into(), "Arm".into()].into(),
-            angles: vec![Vec3::ZERO; 2],
+            pose: RigPose::rest(2),
             saved_poses: Arc::default(),
             world_from_bind: Mat4::IDENTITY,
             topology: 0,

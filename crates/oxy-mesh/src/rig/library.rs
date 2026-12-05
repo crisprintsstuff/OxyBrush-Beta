@@ -1,17 +1,17 @@
 //! A named collection of applied joint offsets owned by a scene armature.
 
-use super::{MAX_BONES, Rig, extend_floats, floats, take, valid_angles};
+use super::{MAX_BONES, Rig, RigPose, extend_floats, floats, take};
 use glam::Vec3;
 use std::sync::Arc;
 
 pub const MAX_SAVED_POSES: usize = 64;
 pub const MAX_POSE_NAME_BYTES: usize = 80;
-pub const MAX_POSE_LIBRARY_BYTES: usize = 11 + MAX_SAVED_POSES * (1 + MAX_POSE_NAME_BYTES + MAX_BONES * 12);
+pub const MAX_POSE_LIBRARY_BYTES: usize = 11 + MAX_SAVED_POSES * (1 + MAX_POSE_NAME_BYTES + MAX_BONES * 24);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedPose {
     pub name: String,
-    pub angles: Arc<[Vec3]>,
+    pub pose: Arc<RigPose>,
 }
 
 impl Rig {
@@ -28,7 +28,7 @@ impl Rig {
         }
         let name = pose_name(name, self.saved_poses.iter())?;
         let mut poses = self.saved_poses.to_vec();
-        poses.push(SavedPose { name, angles: Arc::from(self.angles()) });
+        poses.push(SavedPose { name, pose: Arc::new(self.pose().clone()) });
         self.saved_poses = poses.into();
         Ok(())
     }
@@ -46,11 +46,11 @@ impl Rig {
 
     pub fn update_saved_pose(&mut self, index: usize) -> bool {
         let Some(pose) = self.saved_poses.get(index) else { return false };
-        if pose.angles.as_ref() == self.angles() {
+        if pose.pose.as_ref() == self.pose() {
             return false;
         }
-        let angles = Arc::from(self.angles());
-        Arc::make_mut(&mut self.saved_poses)[index].angles = angles;
+        let pose = Arc::new(self.pose().clone());
+        Arc::make_mut(&mut self.saved_poses)[index].pose = pose;
         true
     }
 
@@ -67,24 +67,30 @@ impl Rig {
     pub fn saved_pose_bytes(&self) -> usize {
         self.saved_poses
             .iter()
-            .map(|pose| size_of::<SavedPose>() + pose.name.len() + size_of_val(pose.angles.as_ref()))
+            .map(|pose| {
+                size_of::<SavedPose>() + pose.name.len() + size_of::<RigPose>() + pose.pose.joint_angles.len() * 24
+            })
             .sum()
     }
 
-    /// RPOS v1, little-endian. Header: version (u8), layout fingerprint (u64),
-    /// entry count (u16). Each entry holds a length-prefixed UTF-8 name (u8
-    /// length) and one XYZ rotation in degrees per joint in the owning rig.
+    /// RPOS, little-endian. Header: version (u8), layout fingerprint (u64),
+    /// entry count (u16). Each entry holds a UTF-8 name (u8 length) and XYZ
+    /// degrees for each joint. Version 2 appends all bone offsets to each entry.
     pub fn encode_pose_library(&self) -> Option<Vec<u8>> {
         if self.saved_poses.is_empty() {
             return None;
         }
-        let mut data = vec![1];
+        let has_bones = self.saved_poses.iter().any(|entry| entry.pose.has_bone_offsets());
+        let mut data = vec![if has_bones { 2 } else { 1 }];
         data.extend(self.pose_layout().to_le_bytes());
         data.extend((self.saved_poses.len() as u16).to_le_bytes());
         for pose in self.saved_poses() {
             data.push(pose.name.len() as u8);
             data.extend(pose.name.as_bytes());
-            extend_floats(&mut data, pose.angles.iter().flat_map(|angles| angles.to_array()));
+            extend_floats(&mut data, pose.pose.joint_angles.iter().flat_map(|angles| angles.to_array()));
+            if has_bones {
+                extend_floats(&mut data, pose.pose.bone_angles.iter().flat_map(|angles| angles.to_array()));
+            }
         }
         Some(data)
     }
@@ -92,12 +98,11 @@ impl Rig {
     /// Optional metadata must match the owning rig's bind frames and order.
     /// Leave the current library and applied pose intact on a malformed section.
     pub fn decode_pose_library(&mut self, mut data: &[u8]) -> Option<()> {
-        if !self.is_unweighted()
-            || !self.saved_poses.is_empty()
-            || data.len() > MAX_POSE_LIBRARY_BYTES
-            || take::<1>(&mut data)? != [1]
-            || u64::from_le_bytes(take(&mut data)?) != self.pose_layout()
-        {
+        if !self.is_unweighted() || !self.saved_poses.is_empty() || data.len() > MAX_POSE_LIBRARY_BYTES {
+            return None;
+        }
+        let [version @ (1 | 2)] = take::<1>(&mut data)? else { return None };
+        if u64::from_le_bytes(take(&mut data)?) != self.pose_layout() {
             return None;
         }
         let count = usize::from(u16::from_le_bytes(take(&mut data)?));
@@ -110,13 +115,19 @@ impl Rig {
             let (name, rest) = data.split_at_checked(usize::from(len))?;
             let name = pose_name(std::str::from_utf8(name).ok()?, poses.iter()).ok()?;
             data = rest;
-            let angles: Vec<_> = (0..self.angles().len())
-                .map(|_| {
-                    let angle = Vec3::from_array(floats(&mut data)?);
-                    valid_angles(angle).then_some(angle)
-                })
-                .collect::<Option<_>>()?;
-            poses.push(SavedPose { name, angles: angles.into() });
+            let mut pose = RigPose::rest(self.angles().len());
+            for angle in &mut pose.joint_angles {
+                *angle = Vec3::from_array(floats(&mut data)?);
+            }
+            if version == 2 {
+                for angle in &mut pose.bone_angles {
+                    *angle = Vec3::from_array(floats(&mut data)?);
+                }
+            }
+            if !self.valid_pose(&pose) {
+                return None;
+            }
+            poses.push(SavedPose { name, pose: Arc::new(pose) });
         }
         if !data.is_empty() {
             return None;
@@ -176,7 +187,7 @@ mod tests {
         assert!(rig.save_pose("reach").is_err());
         assert!(rig.save_pose(" ").is_err());
         assert!(rig.set_angles(vec![Vec3::ZERO; 2]));
-        assert_eq!(rig.saved_poses()[0].angles.as_ref(), angles.as_slice());
+        assert_eq!(rig.saved_poses()[0].pose.joint_angles.as_slice(), angles.as_slice());
         assert!(rig.rename_saved_pose(0, "Reach forward").unwrap());
         assert!(rig.rename_joint(1, "Shoulder").unwrap());
         assert!(rig.transform(Mat4::from_translation(Vec3::Z)));

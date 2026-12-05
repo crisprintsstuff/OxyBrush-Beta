@@ -127,7 +127,7 @@ pub struct Rings {
 }
 
 /// Distance from `p` to segment `a`–`b`.
-fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(crate) fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
     (a + ab * t).distance(p)
