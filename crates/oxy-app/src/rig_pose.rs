@@ -77,8 +77,10 @@ impl PosePart {
         if !next.set_pose(pose.clone()) {
             return Err("Invalid rig pose angles");
         }
-        if pose.has_bone_offsets() && !rig.pose().has_bone_offsets() && !next.weights_fit_file() {
-            return Err("The bone offsets would exceed the project's skin weight storage limit");
+        let adds_bones = pose.has_bone_offsets() && !rig.pose().has_bone_offsets();
+        let adds_root_offset = pose.root_offset != Vec3::ZERO && rig.pose().root_offset == Vec3::ZERO;
+        if (adds_bones || adds_root_offset) && !next.weights_fit_file() {
+            return Err("The pose offsets would exceed the project's skin weight storage limit");
         }
         self.repose(next, use_mask)
     }
@@ -498,6 +500,28 @@ impl Editor {
         None
     }
 
+    fn pinned_joint(&self, owner: u64, rig: &Rig) -> Option<usize> {
+        let (id, joint) = self.pose_pin?;
+        (id == owner && joint < rig.angles().len()).then_some(joint)
+    }
+
+    pub(crate) fn set_pose_pin(&mut self, joint: Option<usize>) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(owner) = self.pose_owner() else { return };
+        let Some(rig) = &owner.rig else { return };
+        if let Some(joint) = joint {
+            let Some(name) = rig.names().nth(joint) else { return };
+            let status = format!("Pinned {name}");
+            self.pose_pin = Some((owner.id, joint));
+            self.status = status;
+        } else if self.pinned_joint(owner.id, rig).is_some() {
+            self.pose_pin = None;
+            self.status = "Joint unpinned".into();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pose_rig(&mut self, angles: Vec<Vec3>) {
         let Some(rig) = self.pose_owner().and_then(|piece| piece.rig.as_ref()) else { return };
@@ -516,10 +540,17 @@ impl Editor {
             return;
         }
         let mut next = rig.clone();
-        if !next.set_pose(pose.clone()) {
-            self.status = "Invalid rig pose angles".into();
+        if !next.set_pose(pose) {
+            self.status = "Invalid rig pose offsets".into();
             return;
         }
+        if let Some(joint) = self.pinned_joint(body.id, rig)
+            && next.keep_joint_position(rig, joint).is_none()
+        {
+            self.status = "Couldn't hold the pinned joint".into();
+            return;
+        }
+        let pose = next.pose().clone();
         let mut motions = HashMap::new();
         if rig.pose() != &pose {
             for id in self.scene.children_of(body.id) {
@@ -737,6 +768,8 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     let Some(piece) = ed.pose_owner() else { return };
     let Some(rig) = &piece.rig else { return };
     let unavailable = ed.pose_unavailable(piece, rig);
+    let pinned = ed.pinned_joint(piece.id, rig);
+    let mut pin_change = None;
     let mut apply = None;
     let mut rename = None;
     let mut selected = ed.pose_joint.filter(|&(id, _)| id == piece.id).map(|(_, index)| index);
@@ -821,6 +854,26 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                     draft.rename = None;
                 }
             }
+            ui.horizontal_wrapped(|ui| {
+                if let Some(joint) = pinned {
+                    ui.small(format!("Pinned {}", rig.names().nth(joint).unwrap_or("joint")));
+                    if ui.button("Unpin").clicked() {
+                        pin_change = Some(None);
+                    }
+                }
+                let label = if pinned.is_some() { "Move pin" } else { "Pin joint" };
+                if ui
+                    .add_enabled(
+                        selected.is_some() && selected != pinned && unavailable.is_none(),
+                        egui::Button::new(label),
+                    )
+                    .on_hover_text("Hold the selected joint in place while posing")
+                    .on_disabled_hover_text("Select a joint in the viewport or the Joint picker")
+                    .clicked()
+                {
+                    pin_change = Some(selected);
+                }
+            });
             if let Some(reason) = &unavailable {
                 ui.label(reason);
                 return;
@@ -862,6 +915,9 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     ui.separator();
     if let Some((joint, name)) = rename {
         ed.rename_pose_joint(joint, &name);
+    }
+    if let Some(joint) = pin_change {
+        ed.set_pose_pin(joint);
     }
     if let Some(pose) = apply {
         ed.apply_rig_pose(pose);
@@ -1018,6 +1074,7 @@ impl RotationTarget {
 
 pub struct RigJointDrag {
     owner: u64,
+    pin: Option<usize>,
     target: RotationTarget,
     start: Vec2,
     rotation: Quat,
@@ -1029,6 +1086,7 @@ pub struct RigJointDrag {
 
 pub struct RigPointDrag {
     owner: u64,
+    pin: Option<usize>,
     joint: usize,
     start: Vec2,
     point: Vec3,
@@ -1045,7 +1103,14 @@ impl RigJointDrag {
         let mut rig = self.rig.clone();
         let mut pose = rig.pose().clone();
         *self.target.offset_mut(&mut pose) = self.angle;
-        rig.set_pose(pose);
+        if !rig.set_pose(pose) {
+            return self.rig.clone();
+        }
+        if let Some(joint) = self.pin
+            && rig.keep_joint_position(&self.rig, joint).is_none()
+        {
+            return self.rig.clone();
+        }
         rig
     }
 }
@@ -1139,6 +1204,7 @@ impl Editor {
             return false;
         }
         let id = owner.id;
+        let pin = self.pinned_joint(id, rig);
         let reach = (8.0 * self.pixels_per_point).powi(2);
         let joints = rig.joints();
         let joint = joints
@@ -1150,12 +1216,14 @@ impl Editor {
             .min_by(|left, right| left.3.total_cmp(&right.3));
         if let Some((joint, point, parent, _)) = joint {
             let name = rig.names().nth(joint).unwrap_or("Joint");
-            let status = if parent.is_none() {
+            let status = if pin == Some(joint) {
+                format!("{name} · Pinned in place")
+            } else if parent.is_none() {
                 format!("{name} · Use the rings to rotate the root")
             } else {
                 format!("{name} · Drag the joint or a rotation ring")
             };
-            let drag = if parent.is_none() {
+            let drag = if parent.is_none() || pin == Some(joint) {
                 None
             } else if self.job.is_some() {
                 self.status = "Wait for the rig operation to finish".into();
@@ -1166,6 +1234,7 @@ impl Editor {
             } else {
                 Some(RigPointDrag {
                     owner: id,
+                    pin,
                     joint,
                     start: p,
                     point,
@@ -1246,6 +1315,7 @@ impl Editor {
         };
         self.drag = Drag::RigJoint(Box::new(RigJointDrag {
             owner: id,
+            pin,
             target,
             start: p,
             rotation,
@@ -1286,7 +1356,12 @@ impl Editor {
             drag.preview = None;
         } else {
             let target = drag.point + (drag.right * delta.x - drag.up * delta.y) * drag.world_per_pixel;
-            drag.preview = drag.rig.pull_joint(drag.joint, target, drag.up);
+            drag.preview = drag.rig.pull_joint(drag.joint, target, drag.up).and_then(|mut preview| {
+                if let Some(joint) = drag.pin {
+                    preview.keep_joint_position(&drag.rig, joint)?;
+                }
+                Some(preview)
+            });
         }
         true
     }
@@ -1328,6 +1403,7 @@ pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     let color = egui::Color32::from_white_alpha(175);
     let selected = ed.pose_joint.filter(|&(id, _)| id == piece.id).map(|(_, index)| index);
     let bone_selected = ed.pose_bone_rotation && !ed.weight_paint_active();
+    let pinned = ed.pinned_joint(piece.id, rig);
     for (index, &(position, parent)) in joints.iter().enumerate() {
         if let Some(ends) = position.zip(parent.and_then(|p| joints[p].0)) {
             let stroke = if bone_selected && selected == Some(index) {
@@ -1340,7 +1416,11 @@ pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     }
     for (index, (position, _)) in joints.into_iter().enumerate() {
         if let Some(position) = position {
-            if !bone_selected && selected == Some(index) {
+            if pinned == Some(index) {
+                let outline = egui::Stroke::new(1.0, color);
+                let marker = egui::Rect::from_center_size(position, egui::vec2(11.0, 11.0));
+                painter.rect(marker, 2.0, accent, outline, egui::StrokeKind::Outside);
+            } else if !bone_selected && selected == Some(index) {
                 painter.circle_filled(position, 5.5, accent);
                 painter.circle_stroke(position, 5.5, egui::Stroke::new(1.0, color));
             } else {

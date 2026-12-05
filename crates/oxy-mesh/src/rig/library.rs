@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 pub const MAX_SAVED_POSES: usize = 64;
 pub const MAX_POSE_NAME_BYTES: usize = 80;
-pub const MAX_POSE_LIBRARY_BYTES: usize = 11 + MAX_SAVED_POSES * (1 + MAX_POSE_NAME_BYTES + MAX_BONES * 24);
+pub const MAX_POSE_LIBRARY_BYTES: usize = 11 + MAX_SAVED_POSES * (1 + MAX_POSE_NAME_BYTES + MAX_BONES * 24 + 12);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedPose {
@@ -75,21 +75,25 @@ impl Rig {
 
     /// RPOS, little-endian. Header: version (u8), layout fingerprint (u64),
     /// entry count (u16). Each entry holds a UTF-8 name (u8 length) and XYZ
-    /// degrees for each joint. Version 2 appends all bone offsets to each entry.
+    /// degrees for each joint. Version 2 appends the bone offsets. Version 3
+    /// appends the root offset after the bone offsets of each entry.
     pub fn encode_pose_library(&self) -> Option<Vec<u8>> {
         if self.saved_poses.is_empty() {
             return None;
         }
-        let has_bones = self.saved_poses.iter().any(|entry| entry.pose.has_bone_offsets());
-        let mut data = vec![if has_bones { 2 } else { 1 }];
+        let version = self.saved_poses.iter().map(|entry| entry.pose.encoding_version()).max()?;
+        let mut data = vec![version];
         data.extend(self.pose_layout().to_le_bytes());
         data.extend((self.saved_poses.len() as u16).to_le_bytes());
         for pose in self.saved_poses() {
             data.push(pose.name.len() as u8);
             data.extend(pose.name.as_bytes());
             extend_floats(&mut data, pose.pose.joint_angles.iter().flat_map(|angles| angles.to_array()));
-            if has_bones {
+            if version >= 2 {
                 extend_floats(&mut data, pose.pose.bone_angles.iter().flat_map(|angles| angles.to_array()));
+            }
+            if version == 3 {
+                extend_floats(&mut data, pose.pose.root_offset.to_array());
             }
         }
         Some(data)
@@ -101,7 +105,7 @@ impl Rig {
         if !self.is_unweighted() || !self.saved_poses.is_empty() || data.len() > MAX_POSE_LIBRARY_BYTES {
             return None;
         }
-        let [version @ (1 | 2)] = take::<1>(&mut data)? else { return None };
+        let [version @ 1..=3] = take::<1>(&mut data)? else { return None };
         if u64::from_le_bytes(take(&mut data)?) != self.pose_layout() {
             return None;
         }
@@ -119,10 +123,13 @@ impl Rig {
             for angle in &mut pose.joint_angles {
                 *angle = Vec3::from_array(floats(&mut data)?);
             }
-            if version == 2 {
+            if version >= 2 {
                 for angle in &mut pose.bone_angles {
                     *angle = Vec3::from_array(floats(&mut data)?);
                 }
+            }
+            if version == 3 {
+                pose.root_offset = Vec3::from_array(floats(&mut data)?);
             }
             if !self.valid_pose(&pose) {
                 return None;

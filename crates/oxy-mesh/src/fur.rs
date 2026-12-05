@@ -325,6 +325,24 @@ impl Coat {
         })
     }
 
+    /// Carry root faces from the chunked mesh into the topology used by
+    /// the project file. The face order changes, while its corners stay in
+    /// the same order so the root's barycentric coordinates still apply.
+    pub fn renumber_for_save(&mut self, faces: &[u32], saved: &MeshData) -> bool {
+        if self
+            .roots
+            .iter()
+            .any(|root| faces.get(root.triangle as usize).is_none_or(|&index| index as usize >= saved.triangles.len()))
+        {
+            return false;
+        }
+        for root in Arc::make_mut(&mut self.roots) {
+            root.triangle = faces[root.triangle as usize];
+        }
+        self.topology = topology_signature(saved.positions.len(), &saved.triangles);
+        true
+    }
+
     /// Rebind saved face indices after Mesh::from_data packs triangles
     /// into chunks. It keeps the corner order within each triangle.
     pub fn renumber_after_load(&mut self, mesh: &Mesh) -> bool {

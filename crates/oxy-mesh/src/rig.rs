@@ -307,15 +307,16 @@ impl Rig {
         if data.len() > MAX_BYTES {
             return None;
         }
-        let [version @ (1 | 2)] = take::<1>(&mut data)? else { return None };
+        let [version @ 1..=3] = take::<1>(&mut data)? else { return None };
         let world_from_bind = Mat4::from_cols_array(&floats(&mut data)?);
+        let root_offset = if version == 3 { Vec3::from_array(floats(&mut data)?) } else { Vec3::ZERO };
         let count = usize::from(u16::from_le_bytes(take(&mut data)?));
         if !(1..=MAX_BONES).contains(&count) || !affine(world_from_bind) {
             return None;
         }
         let mut bones = Vec::with_capacity(count);
         let mut names = Vec::with_capacity(count);
-        let mut pose = RigPose::rest(count);
+        let mut pose = RigPose { root_offset, ..RigPose::rest(count) };
         for i in 0..count {
             let [len] = take::<1>(&mut data)?;
             let (name, rest) = data.split_at_checked(usize::from(len))?;
@@ -326,7 +327,7 @@ impl Rig {
             let bind = Mat4::from_cols_array(&floats(&mut data)?);
             let base = Quat::from_array(floats(&mut data)?);
             pose.joint_angles[i] = Vec3::from_array(floats(&mut data)?);
-            if version == 2 {
+            if version >= 2 {
                 pose.bone_angles[i] = Vec3::from_array(floats(&mut data)?);
             }
             if name.trim().is_empty() || parent.is_some_and(|p| p >= i) || !affine(bind) || !base.is_normalized() {
@@ -367,8 +368,10 @@ impl Rig {
     }
 
     fn header_bytes(&self) -> usize {
-        let bone_bytes = if self.pose.has_bone_offsets() { 107 } else { 95 };
-        67 + self.names.iter().map(|name| bone_bytes + name.len()).sum::<usize>()
+        let version = self.pose.encoding_version();
+        let bone_bytes = if version >= 2 { 107 } else { 95 };
+        let header = if version == 3 { 79 } else { 67 };
+        header + self.names.iter().map(|name| bone_bytes + name.len()).sum::<usize>()
     }
 
     pub fn shares_skeleton(&self, other: &Self) -> bool {
@@ -376,9 +379,12 @@ impl Rig {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let has_bones = self.pose.has_bone_offsets();
-        let mut out = vec![if has_bones { 2 } else { 1 }];
+        let version = self.pose.encoding_version();
+        let mut out = vec![version];
         extend_floats(&mut out, self.world_from_bind.to_cols_array());
+        if version == 3 {
+            extend_floats(&mut out, self.pose.root_offset.to_array());
+        }
         out.extend((self.skeleton.bones.len() as u16).to_le_bytes());
         for (i, (bone, name)) in self.skeleton.bones.iter().zip(self.names.iter()).enumerate() {
             out.push(name.len() as u8);
@@ -387,7 +393,7 @@ impl Rig {
             extend_floats(&mut out, bone.bind.to_cols_array());
             extend_floats(&mut out, bone.base.to_array());
             extend_floats(&mut out, self.pose.joint_angles[i].to_array());
-            if has_bones {
+            if version >= 2 {
                 extend_floats(&mut out, self.pose.bone_angles[i].to_array());
             }
         }
@@ -453,7 +459,7 @@ impl Rig {
 
     pub fn transform(&mut self, transform: Mat4) -> bool {
         let placed = transform * self.world_from_bind;
-        if !affine(placed) {
+        if !affine(placed) || !placed.transform_point3(self.pose.root_offset).is_finite() {
             return false;
         }
         self.world_from_bind = placed;
@@ -531,18 +537,20 @@ impl Rig {
     }
 
     fn between_frames(&self, next: &Self, before: &[Mat4], after: &[Mat4]) -> Option<Vec<Mat4>> {
-        let to_bind = self.world_from_bind.inverse();
+        let old_world = self.world_from_pose();
+        let new_world = next.world_from_pose();
+        let to_bind = old_world.inverse();
         before
             .iter()
             .zip(after)
             .map(|(&old, &new)| {
-                if old == new && self.world_from_bind == next.world_from_bind {
+                if old == new && old_world == new_world {
                     return Some(Mat4::IDENTITY);
                 }
                 if old.determinant().abs() < 1e-5 || new.determinant().abs() < 1e-5 {
                     return None;
                 }
-                let transform = next.world_from_bind * new * old.inverse() * to_bind;
+                let transform = new_world * new * old.inverse() * to_bind;
                 transform.is_finite().then_some(transform)
             })
             .collect()
@@ -550,16 +558,17 @@ impl Rig {
 
     /// World-space positions and parent indices for the currently applied pose.
     pub fn joints(&self) -> Vec<(Vec3, Option<usize>)> {
+        let world = self.world_from_pose();
         self.posed_frames()
             .into_iter()
             .zip(self.skeleton.bones.iter())
-            .map(|(frame, bone)| (self.world_from_bind.transform_point3(frame.w_axis.truncate()), bone.parent))
+            .map(|(frame, bone)| (world.transform_point3(frame.w_axis.truncate()), bone.parent))
             .collect()
     }
 
     /// World frame of a joint for its viewport rotation gizmo.
     pub fn joint_frame(&self, index: usize) -> Option<Mat4> {
-        Some(self.world_from_bind * *self.posed_frames().get(index)?)
+        Some(self.world_from_pose() * *self.posed_frames().get(index)?)
     }
 
     fn skin_matrices(&self) -> Vec<Mat4> {

@@ -4,7 +4,11 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.3] - 2026-12-05
+
 ### Added
+
+- **OxyPose (Beta).** Pin one selected joint to hold a contact point while posing. The resulting root shift is undoable and saved with the project and pose library.
 
 - **OxyPose (Beta).** Click an individual bone to rotate its branch at the parent joint. Switch the rotation gizmo between Local and World axes. Bone rotations save with the project and pose library. [RFC 0072](docs/rfcs/0072-viewport-joint-pulls.md)
 - **OxyPose (Beta).** Enable **Use mask** to protect skinned areas when applying a pose. In **Paint weights**, drag a lasso, rectangle, circle, or ellipse to add, subtract, or smooth a selected joint's weights in one Undo step.
@@ -17,7 +21,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
-- **Fur (Beta).** Rebuild the coat preview after Undo and Redo restore a posed mesh.
+- **Fur (Beta).** Rebuild the coat preview after Undo and Redo restore a posed mesh. Preserve fur root bindings when saving and reopening a posed subdivision mesh.
 
 ## [6.0.0-beta.2] - 2026-12-05
 
