@@ -32,7 +32,7 @@ impl NoisePattern {
 pub struct SurfaceNoiseOptions {
     /// Feature size relative to the piece extent (typical 0.05..2).
     pub scale: f32,
-    /// Displacement amplitude relative to the piece extent (0..1).
+    /// Displacement amplitude relative to the piece extent. Negative values reverse displacement.
     pub strength: f32,
     /// FBM octaves (1..=8). Ignored for Cellular.
     pub octaves: u32,
@@ -62,41 +62,49 @@ pub fn apply_surface_noise(
     let scale = opts.scale.clamp(0.01, 8.0);
     // Larger scale → lower frequency → broader bumps.
     let freq = 1.0 / (scale * size);
-    let amp = opts.strength.clamp(0.0, 2.0) * size * 0.25;
     let octaves = opts.octaves.clamp(1, 8);
     let seed = opts.seed;
     let offset = opts.offset;
+    displace_along_normals(original, normals, weights, size, opts.strength, |p| {
+        let q = (p + offset) * freq;
+        match opts.pattern {
+            NoisePattern::Smooth => fbm3(q, octaves, seed),
+            NoisePattern::Turbulent => {
+                let mut sum = 0.0;
+                let mut a = 1.0;
+                let mut f = 1.0;
+                let mut norm = 0.0;
+                for i in 0..octaves {
+                    sum += value_noise3(q * f, seed.wrapping_add(i * 97)).abs() * a;
+                    norm += a;
+                    a *= 0.5;
+                    f *= 2.0;
+                }
+                (sum / norm.max(1e-6)) * 2.0 - 1.0
+            }
+            NoisePattern::Cellular => {
+                let (d1, _) = worley3(q * 2.0, seed);
+                (1.0 - d1.clamp(0.0, 1.0)) * 2.0 - 1.0
+            }
+        }
+    })
+}
+
+/// Displace along the original normals using a procedural or image sampler.
+pub fn displace_along_normals(
+    original: &[Vec3],
+    normals: &[Vec3],
+    weights: &[f32],
+    extent: f32,
+    strength: f32,
+    sample: impl Fn(Vec3) -> f32 + Sync,
+) -> Vec<Vec3> {
+    let amplitude = strength.clamp(-2.0, 2.0) * extent.max(1e-6) * 0.25;
     original
         .par_iter()
         .zip(normals.par_iter())
         .zip(weights.par_iter())
-        .map(|((&p, &n), &w)| {
-            if w <= 0.0 || amp == 0.0 {
-                return p;
-            }
-            let q = (p + offset) * freq;
-            let nval = match opts.pattern {
-                NoisePattern::Smooth => fbm3(q, octaves, seed),
-                NoisePattern::Turbulent => {
-                    let mut sum = 0.0;
-                    let mut a = 1.0;
-                    let mut f = 1.0;
-                    let mut norm = 0.0;
-                    for i in 0..octaves {
-                        sum += value_noise3(q * f, seed.wrapping_add(i * 97)).abs() * a;
-                        norm += a;
-                        a *= 0.5;
-                        f *= 2.0;
-                    }
-                    (sum / norm.max(1e-6)) * 2.0 - 1.0
-                }
-                NoisePattern::Cellular => {
-                    let (d1, _) = worley3(q * 2.0, seed);
-                    (1.0 - d1.clamp(0.0, 1.0)) * 2.0 - 1.0
-                }
-            };
-            p + n * (nval * amp * w)
-        })
+        .map(|((&p, &n), &w)| if w <= 0.0 || amplitude == 0.0 { p } else { p + n * (sample(p) * amplitude * w) })
         .collect()
 }
 

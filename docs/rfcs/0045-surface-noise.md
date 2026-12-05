@@ -1,6 +1,6 @@
 # RFC 0045 — Surface Noise
 
-- **Status:** Phase 1 implemented
+- **Status:** Procedural and alpha displacement implemented
 - **Issue:** [#541](https://github.com/crisprintsstuff/OxyBrush/issues/541)
 - **Name in UI:** **Surface Noise** (generic; not a third-party product name)
 
@@ -56,7 +56,6 @@ feature. Naming ZBrush only when identifying the issue request is fine.
 - Non-destructive viewport-only bump (always bake on Apply)
 - Mix stacks of several noises
 - Noise-as-brush-setting for every brush
-- Image / alpha-driven noise maps (later)
 - Curve editor for remapping the noise response (later)
 
 ## Phases
@@ -72,3 +71,13 @@ feature. Naming ZBrush only when identifying the issue request is fine.
 - Unit tests for noise apply (masked verts unchanged, strength 0 = identity)
 - Editor-level open / apply / undo test
 - AGENTS checks before push
+
+## Alpha displacement
+
+**Load alpha** uses an image in place of the procedural pattern. The source
+is scoped to the open Surface Noise operation. Choose a projection plane
+and adjust the tile size, offsets, rotation, and strength. The tiles are
+centered on the piece. Black pixels leave vertices in place and white pixels
+use the full displacement. **Invert** reverses both image and procedural
+displacement. Masking, preview, Apply, and Undo use the same path for both
+sources. [Stable #707](https://github.com/crisprintsstuff/OxyBrush/issues/707)

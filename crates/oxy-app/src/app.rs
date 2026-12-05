@@ -155,6 +155,10 @@ enum DialogReply {
         doc_id: u64,
         imported: Option<Result<crate::alpha_library::Imported, String>>,
     },
+    LoadSurfaceNoiseAlpha {
+        doc_id: u64,
+        imported: Option<Result<oxy_sculpt::Alpha, String>>,
+    },
     ExportAlpha(Option<PathBuf>),
     ImportBrush(Option<PathBuf>),
     SculptPatchSaved(Option<Result<String, String>>),
@@ -1809,7 +1813,7 @@ impl App {
                     imported: path.map(|path| crate::references::load(&path)),
                 });
             }
-            UiAction::LoadAlpha => {
+            UiAction::LoadAlpha | UiAction::LoadSurfaceNoiseAlpha => {
                 if self.dialog_active {
                     return;
                 }
@@ -1824,11 +1828,18 @@ impl App {
                     dialog = dialog.set_parent(&g.window);
                 }
                 let doc_id = self.editor.documents[self.editor.active_document].id;
-                let dir = self.editor.alpha_dir.clone();
-                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadAlpha {
-                    doc_id,
-                    imported: path.map(|path| crate::alpha_library::import(&path, dir.as_deref())),
-                });
+                if action == UiAction::LoadSurfaceNoiseAlpha {
+                    self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadSurfaceNoiseAlpha {
+                        doc_id,
+                        imported: path.map(|path| crate::support::load_alpha_image(&path)),
+                    });
+                } else {
+                    let dir = self.editor.alpha_dir.clone();
+                    self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadAlpha {
+                        doc_id,
+                        imported: path.map(|path| crate::alpha_library::import(&path, dir.as_deref())),
+                    });
+                }
             }
             UiAction::ExportAlpha => {
                 if self.dialog_active {
@@ -2175,6 +2186,14 @@ impl App {
                         self.editor.status = "Return to the piece you selected to review the patch".into();
                     } else if let Err(err) = result.and_then(|(id, patch)| self.editor.review_sculpt_patch(id, patch)) {
                         self.editor.status = format!("Could not review sculpt patch: {err}");
+                    }
+                }
+                DialogReply::LoadSurfaceNoiseAlpha { doc_id, imported: Some(result) }
+                    if self.editor.id == doc_id && self.editor.show_surface_noise =>
+                {
+                    match result {
+                        Ok(alpha) => self.editor.surface_noise_set_alpha(Some(alpha)),
+                        Err(err) => self.editor.status = format!("Could not load Surface Noise alpha: {err}"),
                     }
                 }
                 DialogReply::ImportBrush(Some(p)) => match crate::presets::read_file(&p) {

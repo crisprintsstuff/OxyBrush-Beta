@@ -5,8 +5,27 @@
 use crate::editor::Editor;
 use crate::tips;
 use egui::RichText;
-use glam::Vec3;
-use oxy_mesh::surface_noise::{NoisePattern, SurfaceNoiseOptions, apply_surface_noise};
+use glam::{Mat2, Vec2, Vec3};
+use oxy_mesh::surface_noise::{NoisePattern, SurfaceNoiseOptions, apply_surface_noise, displace_along_normals};
+use oxy_sculpt::Alpha;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum AlphaPlane {
+    #[default]
+    Xy,
+    Xz,
+    Yz,
+}
+
+impl AlphaPlane {
+    fn project(self, p: Vec3) -> Vec2 {
+        match self {
+            Self::Xy => Vec2::new(p.x, p.y),
+            Self::Xz => Vec2::new(p.x, p.z),
+            Self::Yz => Vec2::new(p.y, p.z),
+        }
+    }
+}
 
 /// Panel knobs (remembered while the window is open).
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +36,10 @@ pub struct SurfaceNoiseSettings {
     pub seed: u32,
     pub pattern: NoisePattern,
     pub use_mask: bool,
+    invert: bool,
+    alpha_plane: AlphaPlane,
+    alpha_offset: Vec2,
+    alpha_angle: f32,
 }
 
 impl Default for SurfaceNoiseSettings {
@@ -29,6 +52,10 @@ impl Default for SurfaceNoiseSettings {
             seed: d.seed,
             pattern: d.pattern,
             use_mask: true,
+            invert: false,
+            alpha_plane: AlphaPlane::default(),
+            alpha_offset: Vec2::ZERO,
+            alpha_angle: 0.0,
         }
     }
 }
@@ -37,7 +64,7 @@ impl SurfaceNoiseSettings {
     fn options(&self) -> SurfaceNoiseOptions {
         SurfaceNoiseOptions {
             scale: self.scale,
-            strength: self.strength,
+            strength: if self.invert { -self.strength } else { self.strength },
             octaves: self.octaves,
             seed: self.seed,
             pattern: self.pattern,
@@ -52,13 +79,14 @@ pub struct SurfaceNoiseSession {
     original: Vec<Vec3>,
     normals: Vec<Vec3>,
     extent: f32,
+    center: Vec3,
+    alpha: Option<Alpha>,
     /// History has been begun for an uncommitted preview.
     pub previewing: bool,
 }
 
 impl Editor {
-    fn surface_noise_weights(&self, use_mask: bool) -> Vec<f32> {
-        let mesh = &self.scene.active().mesh;
+    fn surface_noise_weights(mesh: &oxy_mesh::Mesh, use_mask: bool) -> Vec<f32> {
         (0..mesh.vertex_count())
             .map(|v| {
                 if mesh.is_vertex_hidden(v as u32) {
@@ -98,12 +126,14 @@ impl Editor {
             self.status = "Nothing to displace".into();
             return false;
         }
-        let extent = mesh.bounds().extent().max_element().max(1e-6);
+        let bounds = mesh.bounds();
         doc.surface_noise_session = Some(SurfaceNoiseSession {
             piece: piece.id,
             original: mesh.positions.clone(),
             normals: mesh.normals.clone(),
-            extent,
+            extent: bounds.extent().max_element().max(1e-6),
+            center: bounds.center(),
+            alpha: None,
             previewing: false,
         });
         self.show_surface_noise = true;
@@ -111,27 +141,48 @@ impl Editor {
         true
     }
 
+    pub fn surface_noise_set_alpha(&mut self, alpha: Option<Alpha>) {
+        if let Some(session) = self.documents[self.active_document].surface_noise_session.as_mut() {
+            session.alpha = alpha;
+            self.surface_noise_preview();
+        }
+    }
+
     /// Refresh the live preview from the current settings.
     pub fn surface_noise_preview(&mut self) {
-        let (piece_id, original, normals, extent) = {
-            let Some(session) = self.surface_noise_session.as_ref() else { return };
-            (session.piece, session.original.clone(), session.normals.clone(), session.extent)
+        let Some(session) = self.surface_noise_session.as_ref() else { return };
+        let piece_id = session.piece;
+        let settings = &self.surface_noise;
+        let opts = settings.options();
+        let Some(piece) = self.scene.get(piece_id) else {
+            self.surface_noise_close();
+            return;
         };
-        let opts = self.surface_noise.options();
-        let use_mask = self.surface_noise.use_mask;
-        let weights = self.surface_noise_weights(use_mask);
-        let positions = apply_surface_noise(&original, &normals, &weights, extent, opts);
-
-        let doc = &mut self.documents[self.active_document];
-        let Some(i) = doc.scene.index_of(piece_id) else {
-            let was_previewing = doc.surface_noise_session.as_ref().is_some_and(|s| s.previewing);
-            if was_previewing {
+        if piece.mesh.vertex_count() != session.original.len() {
+            let previewing = session.previewing;
+            let doc = &mut self.documents[self.active_document];
+            if previewing {
                 doc.history.cancel();
             }
             doc.surface_noise_session = None;
             self.show_surface_noise = false;
             return;
+        }
+        let weights = Self::surface_noise_weights(&piece.mesh, settings.use_mask);
+        let positions = if let Some(alpha) = &session.alpha {
+            let rotation = Mat2::from_angle(-settings.alpha_angle.to_radians());
+            let frequency = 2.0 / (opts.scale * session.extent);
+            displace_along_normals(&session.original, &session.normals, &weights, session.extent, opts.strength, |p| {
+                let uv = settings.alpha_plane.project(p - session.center) * frequency;
+                let uv = rotation * (uv - settings.alpha_offset * 2.0);
+                alpha.sample_wrapped(uv)
+            })
+        } else {
+            apply_surface_noise(&session.original, &session.normals, &weights, session.extent, opts)
         };
+
+        let doc = &mut self.documents[self.active_document];
+        let i = doc.scene.index_of(piece_id).expect("preview piece was checked");
         let needs_begin = doc.surface_noise_session.as_ref().is_some_and(|s| !s.previewing);
         if needs_begin {
             let piece = &doc.scene.pieces[i];
@@ -173,14 +224,13 @@ impl Editor {
         }
         doc.scene.pieces[i].mesh.tighten_bounds();
         doc.history.commit();
-        let (positions, normals, extent) = {
-            let mesh = &doc.scene.pieces[i].mesh;
-            (mesh.positions.clone(), mesh.normals.clone(), mesh.bounds().extent().max_element().max(1e-6))
-        };
+        let mesh = &doc.scene.pieces[i].mesh;
+        let bounds = mesh.bounds();
         if let Some(session) = doc.surface_noise_session.as_mut() {
-            session.original = positions;
-            session.normals = normals;
-            session.extent = extent;
+            session.original.clone_from(&mesh.positions);
+            session.normals.clone_from(&mesh.normals);
+            session.extent = bounds.extent().max_element().max(1e-6);
+            session.center = bounds.center();
             session.previewing = false;
         }
         self.status = "Surface Noise applied".into();
@@ -196,7 +246,9 @@ impl Editor {
         if !previewing {
             return;
         }
-        if let Some(i) = doc.scene.index_of(piece) {
+        if let Some(i) = doc.scene.index_of(piece)
+            && doc.scene.pieces[i].mesh.vertex_count() == original.len()
+        {
             doc.scene.pieces[i].mesh.replace_positions(original);
         }
         doc.history.cancel();
@@ -214,19 +266,21 @@ impl Editor {
     }
 }
 
-pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) {
+pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) -> bool {
     if !ed.show_surface_noise {
         if ed.surface_noise_session.is_some() {
             ed.surface_noise_close();
         }
-        return;
+        return false;
     }
     if ed.surface_noise_session.is_none() && !ed.surface_noise_open() {
         ed.show_surface_noise = false;
-        return;
+        return false;
     }
 
     let mut open = true;
+    let mut load_alpha = false;
+    let mut clear_alpha = false;
     let before = ed.surface_noise.clone();
     egui::Window::new("Surface Noise")
         .open(&mut open)
@@ -243,6 +297,18 @@ pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) {
                 .small(),
             );
             ui.add_space(6.0);
+            let alpha = ed.surface_noise_session.as_ref().and_then(|s| s.alpha.as_ref());
+            let has_alpha = alpha.is_some();
+            ui.horizontal(|ui| {
+                ui.label("Source");
+                ui.label(alpha.map_or("Procedural", |alpha| alpha.name.as_str()));
+            });
+            ui.horizontal(|ui| {
+                load_alpha = ui.button("Load alpha…").clicked();
+                if has_alpha {
+                    clear_alpha = ui.button("Use procedural").clicked();
+                }
+            });
 
             tips::hover(
                 ui.add(egui::Slider::new(&mut ed.surface_noise.scale, 0.05..=2.0).text("Scale")),
@@ -252,28 +318,44 @@ pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.add(egui::Slider::new(&mut ed.surface_noise.strength, 0.0..=1.0).text("Strength")),
                 "How far points move along the normal, relative to the piece size.",
             );
-            tips::hover(
-                ui.add(egui::Slider::new(&mut ed.surface_noise.octaves, 1..=8).text("Octaves")),
-                "Finer detail layers for Smooth and Turbulent. Cellular ignores this.",
-            );
-            ui.horizontal(|ui| {
-                tips::hover(
-                    ui.add(egui::DragValue::new(&mut ed.surface_noise.seed).speed(1.0).prefix("Seed ")),
-                    "Changes which pattern you get at the same scale.",
-                );
-                if ui.button("New seed").clicked() {
-                    ed.surface_noise.seed = ed.surface_noise.seed.wrapping_add(1).max(1);
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("Pattern");
-                for p in NoisePattern::ALL {
-                    if ui.selectable_label(ed.surface_noise.pattern == p, p.label()).clicked() {
-                        ed.surface_noise.pattern = p;
+            ui.checkbox(&mut ed.surface_noise.invert, "Invert")
+                .on_hover_text("Reverse the displacement along the surface normals.");
+            if has_alpha {
+                ui.horizontal(|ui| {
+                    ui.label("Projection plane");
+                    for (plane, label) in [(AlphaPlane::Xy, "XY"), (AlphaPlane::Xz, "XZ"), (AlphaPlane::Yz, "YZ")] {
+                        ui.selectable_value(&mut ed.surface_noise.alpha_plane, plane, label);
                     }
-                }
-            });
+                });
+                ui.add(egui::Slider::new(&mut ed.surface_noise.alpha_offset.x, -1.0..=1.0).text("X offset"));
+                ui.add(egui::Slider::new(&mut ed.surface_noise.alpha_offset.y, -1.0..=1.0).text("Y offset"));
+                ui.add(
+                    egui::Slider::new(&mut ed.surface_noise.alpha_angle, -180.0..=180.0).text("Rotation").suffix("°"),
+                );
+            } else {
+                tips::hover(
+                    ui.add(egui::Slider::new(&mut ed.surface_noise.octaves, 1..=8).text("Octaves")),
+                    "Finer detail layers for Smooth and Turbulent. Cellular ignores this.",
+                );
+                ui.horizontal(|ui| {
+                    tips::hover(
+                        ui.add(egui::DragValue::new(&mut ed.surface_noise.seed).speed(1.0).prefix("Seed ")),
+                        "Changes which pattern you get at the same scale.",
+                    );
+                    if ui.button("New seed").clicked() {
+                        ed.surface_noise.seed = ed.surface_noise.seed.wrapping_add(1).max(1);
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Pattern");
+                    for p in NoisePattern::ALL {
+                        if ui.selectable_label(ed.surface_noise.pattern == p, p.label()).clicked() {
+                            ed.surface_noise.pattern = p;
+                        }
+                    }
+                });
+            }
             tips::hover(
                 ui.checkbox(&mut ed.surface_noise.use_mask, "Use mask"),
                 "When on, masked vertices stay put. Turn off to displace the whole piece.",
@@ -290,12 +372,15 @@ pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) {
             });
         });
 
-    if ed.surface_noise != before {
+    if clear_alpha {
+        ed.surface_noise_set_alpha(None);
+    } else if ed.surface_noise != before {
         ed.surface_noise_preview();
     }
     if !open {
         ed.surface_noise_close();
     }
+    load_alpha && open
 }
 
 #[cfg(test)]
@@ -306,6 +391,32 @@ mod tests {
         let mut e = Editor::default();
         e.show_welcome = false;
         e
+    }
+
+    #[test]
+    fn alpha_noise_uses_independent_source_and_reverses_with_invert() {
+        let mut e = editor();
+        let original = e.scene.active().mesh.positions.clone();
+        let brush_alpha = e.alpha;
+        assert!(e.surface_noise_open());
+        e.surface_noise.scale = 2.0;
+        e.surface_noise_set_alpha(Alpha::from_luma("Half white", 2, 2, &[0, 255, 0, 255]));
+        let raised = e.scene.active().mesh.positions.clone();
+        assert_ne!(raised, original);
+        e.surface_noise.alpha_offset.x = 0.35;
+        e.surface_noise_preview();
+        assert_ne!(e.scene.active().mesh.positions, raised);
+        e.surface_noise.alpha_offset.x = 0.0;
+        e.surface_noise.invert = true;
+        e.surface_noise_preview();
+        let inverted = &e.scene.active().mesh.positions;
+        for ((&base, &up), &down) in original.iter().zip(&raised).zip(inverted) {
+            assert!((up + down).distance(base * 2.0) < 2e-6);
+        }
+        assert_eq!(e.alpha, brush_alpha);
+        e.surface_noise_apply();
+        e.undo();
+        assert_eq!(e.scene.active().mesh.positions, original);
     }
 
     #[test]
