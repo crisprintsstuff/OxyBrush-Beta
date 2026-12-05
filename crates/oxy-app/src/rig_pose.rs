@@ -831,7 +831,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 if !piece.follows_parent_pose {
                     ui.checkbox(&mut ed.show_rig_joints, "Show joints");
                     if ed.viewport_rig().is_some() && !ed.weight_paint_active() {
-                        ui.small("Click a joint in the viewport, then drag a rotation ring.");
+                        ui.small("Drag a joint to pull the limb, or use its rotation rings.");
                     }
                 }
                 if !show_attachment {
@@ -930,6 +930,19 @@ pub struct RigJointDrag {
     angle: Vec3,
 }
 
+pub struct RigPointDrag {
+    owner: u64,
+    joint: usize,
+    start: Vec2,
+    point: Vec3,
+    right: Vec3,
+    up: Vec3,
+    world_per_pixel: f32,
+    rig: Rig,
+    revision: u64,
+    preview: Option<Rig>,
+}
+
 impl RigJointDrag {
     fn preview_rig(&self) -> Rig {
         let mut rig = self.rig.clone();
@@ -984,7 +997,7 @@ impl Editor {
     }
 
     pub(crate) fn rig_gizmo_layout(&self) -> Option<Layout> {
-        if self.weight_paint_active() {
+        if self.weight_paint_active() || matches!(&self.drag, Drag::RigPoint(drag) if drag.preview.is_some()) {
             return None;
         }
         let (owner, rig) = self.viewport_rig()?;
@@ -1010,13 +1023,43 @@ impl Editor {
             .joints()
             .into_iter()
             .enumerate()
-            .filter_map(|(joint, (pos, _))| Some((joint, self.tube_screen(pos)?.distance_squared(p))))
-            .filter(|&(_, distance)| distance <= reach)
-            .min_by(|left, right| left.1.total_cmp(&right.1));
-        if let Some((joint, _)) = joint {
+            .filter_map(|(joint, (pos, parent))| Some((joint, pos, parent, self.tube_screen(pos)?.distance_squared(p))))
+            .filter(|&(_, _, _, distance)| distance <= reach)
+            .min_by(|left, right| left.3.total_cmp(&right.3));
+        if let Some((joint, point, parent, _)) = joint {
             let name = rig.names().nth(joint).unwrap_or("Joint");
-            self.status = format!("{name} · Drag a rotation ring to pose");
+            let status = if parent.is_none() {
+                format!("{name} · Use the rings to rotate the root")
+            } else {
+                format!("{name} · Drag the joint or a rotation ring")
+            };
+            let drag = if parent.is_none() {
+                None
+            } else if self.job.is_some() {
+                self.status = "Wait for the rig operation to finish".into();
+                return true;
+            } else if let Some(reason) = self.pose_unavailable(owner, rig) {
+                self.status = reason;
+                return true;
+            } else {
+                Some(RigPointDrag {
+                    owner: id,
+                    joint,
+                    start: p,
+                    point,
+                    right: self.camera.forward().cross(self.camera.up()).normalize_or(Vec3::X),
+                    up: self.camera.up(),
+                    world_per_pixel: self.camera.world_per_pixel(point, self.canvas_size().y),
+                    rig: rig.clone(),
+                    revision: self.history.revision(),
+                    preview: None,
+                })
+            };
+            self.status = status;
             self.pose_joint = Some((id, joint));
+            if let Some(drag) = drag {
+                self.drag = Drag::RigPoint(Box::new(drag));
+            }
             return true;
         }
 
@@ -1086,10 +1129,30 @@ impl Editor {
         true
     }
 
+    pub(crate) fn rig_point_moved(&mut self, p: Vec2) -> bool {
+        let limit = 3.0 * self.pixels_per_point.max(0.1);
+        let Drag::RigPoint(drag) = &mut self.drag else { return false };
+        let delta = p - drag.start;
+        if delta.length_squared() < limit * limit {
+            drag.preview = None;
+        } else {
+            let target = drag.point + (drag.right * delta.x - drag.up * delta.y) * drag.world_per_pixel;
+            drag.preview = drag.rig.pull_joint(drag.joint, target, drag.up);
+        }
+        true
+    }
+
     pub(crate) fn rig_pointer_up(&mut self) {
-        let Drag::RigJoint(drag) = std::mem::replace(&mut self.drag, Drag::None) else { return };
-        if self.history.revision() == drag.revision && self.pose_owner().is_some_and(|piece| piece.id == drag.owner) {
-            self.pose_rig(drag.preview_rig().angles().to_vec());
+        let (owner, revision, rig) = match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::RigJoint(drag) => (drag.owner, drag.revision, drag.preview_rig()),
+            Drag::RigPoint(drag) => {
+                let Some(preview) = drag.preview else { return };
+                (drag.owner, drag.revision, preview)
+            }
+            _ => return,
+        };
+        if self.history.revision() == revision && self.pose_owner().is_some_and(|piece| piece.id == owner) {
+            self.pose_rig(rig.angles().to_vec());
         }
     }
 }
@@ -1097,11 +1160,13 @@ impl Editor {
 pub(crate) fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     let Some((piece, rig)) = ed.viewport_rig() else { return };
     let preview;
-    let rig = if let Drag::RigJoint(drag) = &ed.drag {
-        preview = drag.preview_rig();
-        &preview
-    } else {
-        rig
+    let rig = match &ed.drag {
+        Drag::RigJoint(drag) if drag.owner == piece.id => {
+            preview = drag.preview_rig();
+            &preview
+        }
+        Drag::RigPoint(drag) if drag.owner == piece.id => drag.preview.as_ref().unwrap_or(rig),
+        _ => rig,
     };
     let scale = ed.pixels_per_point.max(0.1);
     let joints: Vec<_> = rig

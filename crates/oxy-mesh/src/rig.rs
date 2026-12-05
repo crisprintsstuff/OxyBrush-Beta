@@ -2,6 +2,7 @@
 
 mod library;
 mod paint;
+mod pull;
 
 pub use paint::WeightPaintMode;
 

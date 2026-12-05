@@ -5627,7 +5627,7 @@ pub fn context_hint(ed: &Editor) -> String {
         return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
     }
     if ed.scene.try_active().is_some_and(oxy_doc::Piece::is_armature) {
-        return "Pick a joint · drag a rotation ring · drag empty space to orbit".into();
+        return "Drag a joint to pose · drag a ring to rotate · drag empty space to orbit".into();
     }
     if let Some(hint) = crate::texture_bake::hint(ed)
         .or_else(|| ed.uv_seam_hint())

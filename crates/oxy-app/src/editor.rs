@@ -837,6 +837,7 @@ pub enum SelectAction {
 pub enum Drag {
     None,
     RigJoint(Box<crate::rig_pose::RigJointDrag>),
+    RigPoint(Box<crate::rig_pose::RigPointDrag>),
     RigWeight(Box<crate::rig_pose::weights::WeightStroke>),
     PatchPaint,
     OxyMorphPaint,
@@ -4606,6 +4607,7 @@ impl Editor {
             }
             Drag::Gizmo(_) => self.gizmo_to(pos),
             Drag::RigJoint(_) => self.rig_pointer_moved(pos),
+            Drag::RigPoint(_) => self.rig_point_moved(pos),
             Drag::RigWeight(_) => self.move_weight_stroke(pos),
             Drag::PatchPaint => {
                 self.patch_paint_move(pos);
@@ -4912,7 +4914,7 @@ impl Editor {
             self.finish_weight_stroke(false);
             return;
         }
-        if matches!(self.drag, Drag::RigJoint(_)) {
+        if matches!(self.drag, Drag::RigJoint(_) | Drag::RigPoint(_)) {
             self.rig_pointer_up();
             return;
         }
@@ -5148,6 +5150,11 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
+        if matches!(self.drag, Drag::RigPoint(_)) {
+            self.drag = Drag::None;
+            self.status = "Joint pull cancelled".into();
+            return;
+        }
         if matches!(self.drag, Drag::RigWeight(_)) {
             self.finish_weight_stroke(true);
             return;
@@ -13219,6 +13226,69 @@ mod tests {
         assert_eq!(ed.scene.get(armature_id).unwrap().rig.as_ref().unwrap().angles()[1], Vec3::ZERO);
         ed.redo_scene();
         assert_eq!(ed.scene.get(body).unwrap().mesh.positions, posed);
+    }
+
+    #[test]
+    fn pulling_a_bound_joint_previews_and_undoes_the_skin_and_prop_together() {
+        let mut ed = editor();
+        let skin = ed.scene.active().id;
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        let middle = guide.add_child(0, Vec3::ZERO, 0.45);
+        let tip = guide.add_child(middle, Vec3::Y * 0.6, 0.45) as u32;
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let armature = ed.scene.parent_of(skin).unwrap();
+        let prop = Piece::new("Gauntlet", primitives::icosphere(0, 0.15));
+        let prop_id = prop.id;
+        ed.add_piece(prop, "Add prop");
+        ed.attach_piece_to_joint(prop_id, armature, tip);
+        let owner_index = ed.scene.index_of(armature).unwrap();
+        ed.scene.set_active(owner_index);
+
+        let joint = |ed: &Editor| ed.scene.get(armature).unwrap().rig.as_ref().unwrap().joints()[tip as usize].0;
+        let points = |ed: &Editor, id| ed.scene.get(id).unwrap().mesh.positions.clone();
+        let start = ed.tube_screen(joint(&ed)).unwrap();
+        let end = start + Vec2::new(65.0, 35.0);
+        let revision = ed.history.revision();
+        let skin_before = points(&ed, skin);
+        let prop_before = points(&ed, prop_id);
+
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        assert_eq!(ed.pose_joint, Some((armature, tip as usize)));
+        assert_eq!(ed.history.revision(), revision);
+
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::RigPoint(_)), "{}", ed.status);
+        assert!(ed.pointer_moved(end));
+        assert_eq!(ed.history.revision(), revision);
+        assert_eq!(points(&ed, skin), skin_before);
+        assert_eq!(points(&ed, prop_id), prop_before);
+        ed.cancel_drag();
+        assert_eq!(ed.history.revision(), revision);
+
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(end));
+        ed.pointer_released();
+        wait_job(&mut ed);
+        let moved = ed.tube_screen(joint(&ed)).unwrap();
+        assert!(moved.distance(end) < start.distance(end) * 0.5, "{moved:?} is too far from {end:?}");
+        let skin_after = points(&ed, skin);
+        let prop_after = points(&ed, prop_id);
+        assert_ne!(skin_before, skin_after);
+        assert_ne!(prop_before, prop_after);
+        ed.undo_scene();
+        assert_eq!(points(&ed, skin), skin_before);
+        assert_eq!(points(&ed, prop_id), prop_before);
+        ed.redo_scene();
+        assert_eq!(points(&ed, skin), skin_after);
+        assert_eq!(points(&ed, prop_id), prop_after);
     }
 
     #[test]
