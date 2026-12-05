@@ -4,13 +4,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **OxyPose.** The Pose library is available on older rigs saved directly on a mesh. Named poses survive save and reopen without converting the rig.
+
 ### Added
 
 - **Limit to Segment.** Bound Line and Curve cuts for Plane Clip, Line Split, and Cut Away at the drawn endpoints.
-
-### Fixed
-
-- **OxyPose.** The Pose library is available on older rigs saved directly on a mesh. Named poses survive save and reopen without converting the rig.
 
 ## [6.0.0-beta.3] - 2026-12-05
 
