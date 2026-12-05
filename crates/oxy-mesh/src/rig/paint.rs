@@ -9,6 +9,8 @@ pub enum WeightPaintMode {
     #[default]
     Add,
     Subtract,
+    /// Subtract from the selected joint and give the removed weight to this joint.
+    TransferTo(usize),
     Smooth,
 }
 
@@ -41,6 +43,11 @@ impl Rig {
         if joint >= bones.len() || bones.len() < 2 || order.len() != mesh.vertex_count() {
             return Vec::new();
         }
+        let recipient = match mode {
+            WeightPaintMode::TransferTo(to) if to < bones.len() && to != joint => Some(to as u16),
+            WeightPaintMode::TransferTo(_) => return Vec::new(),
+            _ => None,
+        };
         let joint = joint as u16;
         // A fully assigned vertex still needs another influence when removing
         // weight. Prefer the nearest joint in the hierarchy.
@@ -63,7 +70,7 @@ impl Rig {
                 let before = value(v)?;
                 let target = match mode {
                     WeightPaintMode::Add => 1.0,
-                    WeightPaintMode::Subtract => 0.0,
+                    WeightPaintMode::Subtract | WeightPaintMode::TransferTo(_) => 0.0,
                     WeightPaintMode::Smooth => {
                         let (sum, n) = mesh
                             .neighbors(v)
@@ -76,7 +83,15 @@ impl Rig {
                     }
                 };
                 let after = (before + (target - before) * coverage).clamp(0.0, 1.0);
-                ((after - before).abs() > 1e-6).then_some((v, index, after))
+                if let Some(to) = recipient {
+                    let row = &weights[index];
+                    // When a partial transfer needs another slot in a full
+                    // imported row, leave its existing influences in place.
+                    if after > 0.0 && row.len() == usize::from(u8::MAX) && joint_weight(row, to) == 0.0 {
+                        return None;
+                    }
+                }
+                ((after - before).abs() > 1e-6).then_some((v, index, before, after))
             })
             .collect();
         if changes.is_empty() {
@@ -85,9 +100,19 @@ impl Rig {
         let weights = &mut Arc::make_mut(&mut self.skeleton).weights;
         changes
             .into_iter()
-            .map(|(vertex, row, value)| {
-                replace_weight(&mut weights[row], joint, value, fallback);
-                (vertex, value)
+            .map(|(vertex, row, before, after)| {
+                let row = &mut weights[row];
+                if let Some(to) = recipient {
+                    let received = joint_weight(row, to) + (before - after);
+                    row.retain(|&(bone, weight)| bone != joint && bone != to && weight > 0.0);
+                    row.push((to, received));
+                    if after > 0.0 {
+                        row.push((joint, after));
+                    }
+                } else {
+                    replace_weight(row, joint, after, fallback);
+                }
+                (vertex, after)
             })
             .collect()
     }
@@ -174,6 +199,29 @@ mod tests {
         let row = &rig.skeleton.weights[target as usize];
         assert!((row.iter().map(|(_, w)| w).sum::<f32>() - 1.0).abs() < 1e-6);
         assert!(Rig::decode(&rig.encode(), mesh.vertex_count()).is_some());
+    }
+
+    #[test]
+    fn transferring_two_joint_weights_keeps_both_cleared() {
+        let mesh = primitives::icosphere(0, 1.0);
+        let mut guide = Armature::new(Vec3::ZERO, 0.2, None);
+        for point in [Vec3::X, Vec3::Y, Vec3::Z] {
+            guide.add_child(0, point, 0.2);
+        }
+        let mut rig = Rig::from_armature(&guide, &mesh).unwrap();
+        Arc::make_mut(&mut rig.skeleton).weights[0] = vec![(0, 0.25), (1, 0.25), (3, 0.5)];
+        let order = rig.weight_paint_order(&mesh, None).unwrap();
+        assert!(rig.paint_joint_weights(&mesh, &order, 0, WeightPaintMode::TransferTo(0), &[(0, 1.0)]).is_empty());
+        for (joint, coverage) in [(0, 0.5), (0, 1.0), (1, 1.0)] {
+            let changed =
+                rig.paint_joint_weights(&mesh, &order, joint, WeightPaintMode::TransferTo(2), &[(0, coverage)]);
+            assert_eq!(changed, [(0, if coverage == 0.5 { 0.125 } else { 0.0 })]);
+        }
+        let row = &rig.skeleton.weights[0];
+        assert_eq!(joint_weight(row, 0), 0.0);
+        assert_eq!(joint_weight(row, 1), 0.0);
+        assert_eq!(joint_weight(row, 2), 0.5);
+        assert_eq!(joint_weight(row, 3), 0.5);
     }
 
     #[test]

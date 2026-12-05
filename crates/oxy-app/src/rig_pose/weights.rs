@@ -19,6 +19,7 @@ pub(crate) struct WeightSession {
     doc: u64,
     piece: u64,
     mode: WeightPaintMode,
+    transfer_to: Option<usize>,
     strength: f32,
     hide_fur: bool,
     shape: Option<SelectShape>,
@@ -120,6 +121,7 @@ impl Editor {
                 doc: self.id,
                 piece: piece.id,
                 mode,
+                transfer_to: None,
                 strength: 0.5,
                 hide_fur: true,
                 shape: None,
@@ -180,7 +182,7 @@ impl Editor {
         if self.job.is_some() || !self.weight_paint_active() {
             return false;
         }
-        let session = self.rig_weight_paint.expect("active weight painter");
+        let mut session = self.rig_weight_paint.expect("active weight painter");
         if session.shape.is_none() && self.surface_hit_at(point).is_none() {
             return false;
         }
@@ -197,6 +199,15 @@ impl Editor {
         let Some(preview) = self.rig_weights.as_ref().filter(|p| p.piece == piece.id && p.matches(self)) else {
             return false;
         };
+        if session.mode == WeightPaintMode::Subtract
+            && let Some(to) = session.transfer_to
+        {
+            if to == preview.joint {
+                self.status = "Choose a different destination joint for the removed weight".into();
+                return false;
+            }
+            session.mode = WeightPaintMode::TransferTo(to);
+        }
         let mut stroke = Box::new(WeightStroke {
             session,
             owner: preview.owner,
@@ -393,6 +404,29 @@ pub(super) fn panel(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                     ui.selectable_value(&mut settings.mode, mode, name);
                 }
             });
+            if settings.mode == WeightPaintMode::Subtract {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Transfer to").on_hover_text(
+                        "Choose which joint receives removed weight. Automatic uses the other current influences.",
+                    );
+                    ComboBox::from_id_salt("weight_transfer_joint")
+                        .selected_text(
+                            settings.transfer_to.and_then(|to| owner_rig.names().nth(to)).unwrap_or("Automatic"),
+                        )
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut settings.transfer_to, None, "Automatic");
+                            for (index, name) in owner_rig.names().enumerate() {
+                                if index != joint {
+                                    ui.selectable_value(&mut settings.transfer_to, Some(index), name);
+                                }
+                            }
+                        });
+                });
+                if settings.transfer_to == Some(joint) {
+                    ui.small("Choose a different destination joint.");
+                }
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Shape");
                 ComboBox::from_id_salt("weight_paint_shape")
@@ -441,6 +475,66 @@ mod tests {
     use oxy_doc::Scene;
     use oxy_mesh::{armature::Armature, primitives};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn transferring_weights_from_two_joints_survives_switching_joints_and_finishing_paint() {
+        let mut ed = Editor::default();
+        ed.canvas = [30.0, 20.0, 800.0, 600.0];
+        let mut piece = Piece::new("Skin", primitives::icosphere(2, 1.0));
+        let mut guide = Armature::new(Vec3::NEG_Y * 0.6, 0.4, None);
+        guide.add_child(0, Vec3::new(-0.65, 0.55, 0.0), 0.3);
+        guide.add_child(0, Vec3::new(0.65, 0.55, 0.0), 0.3);
+        piece.rig = Some(Rig::from_armature(&guide, &piece.mesh).unwrap());
+        let id = piece.id;
+        ed.scene = Scene::new(piece);
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        let weights = |ed: &Editor, joint| {
+            let piece = ed.scene.active();
+            piece.rig.as_ref().unwrap().joint_weights(joint, &piece.mesh, None).unwrap()
+        };
+        let wait = |ed: &mut Editor| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !ed.poll_job() {
+                assert!(Instant::now() < until, "{}", ed.status);
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        };
+        let a = -ed.canvas_local(Vec2::ZERO) + Vec2::splat(2.0);
+        let b = a + ed.canvas_size() - Vec2::splat(4.0);
+        let clear = |ed: &mut Editor, joint| {
+            ed.pose_joint = Some((id, joint));
+            ed.refresh_weight_overlay();
+            wait(ed);
+            ed.pointer = Some(a);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(&ed.drag, Drag::RigWeight(_)), "{}", ed.status);
+            ed.pointer_moved(b);
+            ed.pointer_released();
+            wait(ed);
+        };
+        assert!(weights(&ed, 1).iter().any(|&weight| weight > 0.0));
+        assert!(weights(&ed, 2).iter().any(|&weight| weight > 0.0));
+        ed.open_pose_rig();
+        ed.set_weight_paint(Some(WeightPaintMode::Subtract));
+        wait(&mut ed);
+        let session = ed.rig_weight_paint.as_mut().unwrap();
+        session.transfer_to = Some(0);
+        session.shape = Some(SelectShape::Rectangle);
+        session.front_only = false;
+        session.strength = 1.0;
+        clear(&mut ed, 1);
+        let second_before = weights(&ed, 2);
+        clear(&mut ed, 2);
+        ed.set_weight_paint(None);
+        ed.set_weight_paint(Some(WeightPaintMode::Subtract));
+        wait(&mut ed);
+        assert!(weights(&ed, 1).iter().chain(weights(&ed, 2).iter()).all(|&weight| weight == 0.0));
+        assert!(weights(&ed, 0).iter().all(|&weight| (weight - 1.0).abs() < 1e-6));
+        ed.undo_scene();
+        assert_eq!(weights(&ed, 2), second_before);
+        assert!(weights(&ed, 1).iter().all(|&weight| weight == 0.0));
+    }
 
     #[test]
     fn lasso_and_box_change_weights_on_release_as_one_undo_step() {
