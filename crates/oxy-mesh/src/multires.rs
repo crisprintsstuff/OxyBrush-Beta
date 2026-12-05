@@ -727,6 +727,10 @@ impl Multires {
         &self.levels[0].positions
     }
 
+    pub(crate) fn base_triangles(&self) -> &[[u32; 3]] {
+        &self.levels[0].triangles
+    }
+
     /// Build a level-zero collision proxy without cloning or changing the subdivision stack.
     pub(crate) fn base_collision_data(&self, mesh: &Mesh) -> Option<MeshData> {
         if self.active == 0 || !self.is_bound_to(mesh) {

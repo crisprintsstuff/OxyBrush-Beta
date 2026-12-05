@@ -2061,6 +2061,13 @@ impl Mesh {
         self.dirty.iter_mut().for_each(|d| *d = true);
     }
 
+    /// Invalidate mesh caches after swapping in a snapshot. Its local edit
+    /// counter can overlap the version of the mesh it replaced.
+    pub fn mark_replaced(&mut self, previous: &Self) {
+        self.edits = self.edits.max(previous.edits);
+        self.mark_all_dirty();
+    }
+
     /// Returns and clears the set of dirty chunks.
     pub fn take_dirty(&mut self) -> Vec<u32> {
         let mut out = Vec::new();
@@ -2188,6 +2195,11 @@ impl Mesh {
     pub fn replace_positions(&mut self, positions: Vec<Vec3>) {
         assert_eq!(positions.len(), self.positions.len());
         self.positions = positions;
+        self.refresh_positions();
+    }
+
+    /// Refresh normals and exact bounds after editing the whole position buffer.
+    pub fn refresh_positions(&mut self) {
         self.edits += 1;
         let pos = &self.positions;
         let face: Vec<Vec3> = self

@@ -1127,6 +1127,7 @@ impl App {
         // Surface instances: the source's mesh, drawn once per copy. The
         // transforms are uploaded only when they change.
         let mut draws = if comparing { Vec::new() } else { ed.instance_draws() };
+        let hidden_weight_fur = ed.weight_paint_fur_hidden();
         let hosts: Vec<_> = ed
             .scene
             .pieces
@@ -1134,6 +1135,7 @@ impl App {
             .filter(|p| {
                 !comparing
                     && p.fur.is_some()
+                    && Some(p.id) != hidden_weight_fur
                     && p.visible
                     && p.multires.is_none()
                     && Some(p.id) != curve_piece

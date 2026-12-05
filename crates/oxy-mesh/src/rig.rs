@@ -8,7 +8,12 @@ pub use paint::WeightPaintMode;
 
 pub use library::{MAX_POSE_LIBRARY_BYTES, MAX_POSE_NAME_BYTES, MAX_SAVED_POSES, SavedPose};
 
-use crate::{Mesh, armature::Armature, multires::Multires};
+use crate::{
+    Mesh,
+    adjacency::{Csr, Neighbors},
+    armature::Armature,
+    multires::Multires,
+};
 use glam::{DVec3, EulerRot, Mat4, Quat, Vec3, Vec4};
 use std::sync::Arc;
 
@@ -82,7 +87,7 @@ impl Rig {
     /// Bind the current surface to the joints of an OxySpheres armature.
     /// The mesh positions and the generated weights already use chunk order.
     pub fn from_armature(armature: &Armature, mesh: &Mesh) -> Option<Self> {
-        let mut rig = Self::bind_points(armature, &mesh.positions)?;
+        let mut rig = Self::bind_points(armature, &mesh.positions, &mesh.triangles)?;
         rig.topology = mesh.topology_version();
         Some(rig)
     }
@@ -90,12 +95,12 @@ impl Rig {
     /// Store weights in base-level order so subdivision navigation changes
     /// which skin is shown without changing the rig.
     pub fn from_level_armature(armature: &Armature, stack: &Multires) -> Option<Self> {
-        let mut rig = Self::bind_points(armature, stack.base_positions())?;
+        let mut rig = Self::bind_points(armature, stack.base_positions(), stack.base_triangles())?;
         rig.level_base = Some(stack.rig_base_signature());
         Some(rig)
     }
 
-    fn bind_points(armature: &Armature, positions: &[Vec3]) -> Option<Self> {
+    fn bind_points(armature: &Armature, positions: &[Vec3], triangles: &[[u32; 3]]) -> Option<Self> {
         let count = armature.len();
         if !(2..=MAX_BONES).contains(&count) || !(1..=MAX_VERTICES).contains(&positions.len()) || !armature.is_valid() {
             return None;
@@ -121,7 +126,7 @@ impl Rig {
         let names =
             order.iter().map(|&index| if index == 0 { "Root".into() } else { format!("Joint {index}") }).collect();
         let joints: Vec<_> = order.iter().map(|&index| armature.spheres[index].center).collect();
-        let weights = Self::weights_near_links(&bones, &joints, positions)?;
+        let weights = Self::weights_near_links(&bones, &joints, positions, triangles)?;
         Some(Self {
             skeleton: Arc::new(Skeleton { bones, weights }),
             names,
@@ -133,7 +138,12 @@ impl Rig {
         })
     }
 
-    fn weights_near_links(bones: &[Bone], joints: &[Vec3], positions: &[Vec3]) -> Option<Weights> {
+    fn weights_near_links(
+        bones: &[Bone],
+        joints: &[Vec3],
+        positions: &[Vec3],
+        triangles: &[[u32; 3]],
+    ) -> Option<Weights> {
         // Choose a link by geometric distance. Using sphere size to choose
         // the region can let a large pelvis overpower tiny finger joints.
         let links: Vec<_> = bones
@@ -153,7 +163,7 @@ impl Rig {
                 })
             })
             .collect();
-        positions
+        let (nearest, mut weights): (Vec<_>, Weights) = positions
             .iter()
             .map(|point| {
                 if !point.is_finite() {
@@ -162,17 +172,61 @@ impl Rig {
                 let point = point.as_dvec3();
                 let nearest = links
                     .iter()
-                    .map(|link| (link, link.project(point)))
-                    .min_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b));
-                Some(nearest.map_or_else(|| vec![(0, 1.0)], |(link, (_, t))| link.weights(t)))
+                    .enumerate()
+                    .map(|(index, link)| (index, link, link.project(point)))
+                    .min_by(|(_, _, (a, _)), (_, _, (b, _))| a.total_cmp(b));
+                Some(
+                    nearest
+                        .map_or_else(|| (None, vec![(0, 1.0)]), |(index, link, (_, t))| (Some(index), link.weights(t))),
+                )
             })
-            .collect()
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        let adjacency = Csr::vertex_triangles(positions.len(), triangles);
+        // A nearest-link boundary can cross the surface under an arm and
+        // give neighboring vertices very different skin weights. Soften that
+        // boundary along mesh edges. Disconnected fingers and limbs cannot
+        // borrow weights from each other across a gap.
+        let mut boundary = Vec::new();
+        for (vertex, link) in nearest.iter().enumerate() {
+            let neighbors = Neighbors::gather(vertex as u32, adjacency.get(vertex), triangles, |_| true);
+            if neighbors.iter().any(|&v| nearest[v as usize] != *link) {
+                let mut blended = [0.0; MAX_BONES];
+                for &(joint, weight) in &weights[vertex] {
+                    blended[joint as usize] = weight * 0.5;
+                }
+                let share = 0.5 / neighbors.len() as f32;
+                for &neighbor in &neighbors {
+                    for &(joint, weight) in &weights[neighbor as usize] {
+                        blended[joint as usize] += weight * share;
+                    }
+                }
+                let mut row: Vec<_> = blended
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(joint, weight)| (weight > 0.0).then_some((joint as u16, weight)))
+                    .collect();
+                row.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                row.truncate(4);
+                let sum = row.iter().map(|(_, weight)| weight).sum::<f32>();
+                for (_, weight) in &mut row {
+                    *weight /= sum;
+                }
+                boundary.push((vertex, row));
+            }
+        }
+        for (vertex, row) in boundary {
+            weights[vertex] = row;
+        }
+        Some(weights)
     }
 
     /// Weight a replacement sculpt in its current pose using the existing
     /// joints. The pose and rest skeleton stay fixed when rebinding.
     pub fn rebind(&self, mesh: &Mesh, stack: Option<&Multires>) -> Option<Self> {
         let positions = stack.map_or(mesh.positions.as_slice(), Multires::base_positions);
+        let triangles = stack.map_or(mesh.triangles.as_slice(), Multires::base_triangles);
         if !(1..=MAX_VERTICES).contains(&positions.len()) {
             return None;
         }
@@ -180,7 +234,7 @@ impl Rig {
         let mut next = self.clone();
         next.skeleton = Arc::new(Skeleton {
             bones: Arc::clone(&self.skeleton.bones),
-            weights: Self::weights_near_links(&self.skeleton.bones, &joints, positions)?,
+            weights: Self::weights_near_links(&self.skeleton.bones, &joints, positions, triangles)?,
         });
         next.topology = mesh.topology_version();
         next.level_base = stack.map(Multires::rig_base_signature);
@@ -588,6 +642,50 @@ fn extend_floats(out: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn armpit_boundary_borrows_torso_support_along_the_skin() {
+        let mut guide = Armature::new(Vec3::ZERO, 0.2, None);
+        let chest = guide.add_child(0, Vec3::Y, 0.2);
+        let shoulder = guide.add_child(chest, Vec3::new(0.30, 1.0, 0.0), 0.07);
+        guide.add_child(shoulder, Vec3::new(0.38, 0.3, 0.0), 0.05);
+        let armpit = Vec3::new(0.24, 0.68, 0.02);
+        let mesh = Mesh::new(
+            vec![
+                armpit,
+                Vec3::new(0.09, 0.60, 0.02),
+                Vec3::new(0.09, 0.75, 0.02),
+                Vec3::new(0.41, 0.63, 0.02),
+                Vec3::new(0.43, 0.51, 0.02),
+                Vec3::new(0.43, 0.62, 0.02),
+                Vec3::new(0.46, 0.54, 0.02),
+            ],
+            vec![[0, 1, 2], [0, 3, 2], [4, 5, 6]],
+        );
+        let rig = Rig::from_armature(&guide, &mesh).unwrap();
+        let mut pose = rig.clone();
+        let mut angles = rig.angles().to_vec();
+        angles[shoulder] = Vec3::Z * 45.0;
+        assert!(pose.set_angles(angles));
+        let moved = rig.reposed(&pose, &mesh.positions).unwrap();
+
+        let index = mesh.positions.iter().position(|p| *p == armpit).unwrap();
+        let row = &rig.skeleton.weights[index];
+        let arm_weight = paint::joint_weight(row, shoulder as u16);
+        assert!((0.55..0.75).contains(&arm_weight), "{row:?}");
+        assert!((row.iter().map(|&(_, w)| w).sum::<f32>() - 1.0).abs() < 1e-6);
+        let pivot = guide.spheres[shoulder].center;
+        let rotation = Quat::from_rotation_z(45f32.to_radians());
+        let full_displacement = armpit.distance(pivot + rotation * (armpit - pivot));
+        assert!(moved[index].distance(armpit) < full_displacement * 0.8);
+
+        for (index, &source) in mesh.source_vertices().iter().enumerate().filter(|&(_, &s)| s >= 4) {
+            let point = mesh.positions[index];
+            let row = &rig.skeleton.weights[index];
+            assert!(row.iter().all(|&(joint, _)| joint >= shoulder as u16), "{source}: {row:?}");
+            assert!(moved[index].abs_diff_eq(pivot + rotation * (point - pivot), 1e-6));
+        }
+    }
 
     #[test]
     fn spine_bend_moves_hands_as_part_of_the_arm_beside_the_hips() {
