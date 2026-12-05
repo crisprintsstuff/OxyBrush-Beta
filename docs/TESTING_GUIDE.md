@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.2](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.2).
+Download [OxyBrush Beta 6.0.0-beta.3](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.3).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.2](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.2-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.3-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -46,6 +46,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
 Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
+## 6.0.0-beta.3 smoke test
+
+1. **Plant a contact.** Open a bound, subdivided sculpt and select an ankle in **OxyPose**. Choose **Pin joint**, then turn the root with a rotation ring. Check that the pinned marker stays in place during preview and after applying. Select a hand and choose **Move pin**. Check Undo and Redo on the posed skin.
+2. **Pose branches independently.** Click a clavicle, hip link, or finger base to rotate that branch. Toggle **Local** and **World**. On a figure with a prop attached to one hand, check that the other arm and the prop move only as their joints dictate.
+3. **Use masks and weight gestures.** Mask an area, enable **Use mask**, and apply a pose. At the base subdivision level, use Lasso with Subtract and Rectangle with Add. Try Escape and Undo. A coated piece can hide the fur during weight painting.
+4. **Check the saved figure.** Grow fur on a single-level prop attached to the rig. Pose the subdivided sculpt and undo and redo the result. Save a named pose and reopen the project. Verify the coated prop and fine sculpt detail with the saved pose recalled.
 
 ## 6.0.0-beta.2 smoke test
 

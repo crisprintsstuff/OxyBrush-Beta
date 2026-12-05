@@ -9,15 +9,27 @@ pub struct RigPose {
     pub joint_angles: Vec<Vec3>,
     /// Local XYZ angles for the incoming bone of each joint. Roots use zero.
     pub bone_angles: Vec<Vec3>,
+    /// Pose displacement in bind space, independent of the piece transform.
+    pub root_offset: Vec3,
 }
 
 impl RigPose {
     pub fn rest(joints: usize) -> Self {
-        Self { joint_angles: vec![Vec3::ZERO; joints], bone_angles: vec![Vec3::ZERO; joints] }
+        Self { joint_angles: vec![Vec3::ZERO; joints], bone_angles: vec![Vec3::ZERO; joints], root_offset: Vec3::ZERO }
     }
 
     pub fn has_bone_offsets(&self) -> bool {
         self.bone_angles.iter().any(|&angles| angles != Vec3::ZERO)
+    }
+
+    pub(super) fn encoding_version(&self) -> u8 {
+        if self.root_offset != Vec3::ZERO {
+            3
+        } else if self.has_bone_offsets() {
+            2
+        } else {
+            1
+        }
     }
 }
 
@@ -48,7 +60,8 @@ impl Rig {
 
     pub(super) fn valid_pose(&self, pose: &RigPose) -> bool {
         let count = self.skeleton.bones.len();
-        pose.joint_angles.len() == count
+        self.world_from_bind.transform_point3(pose.root_offset).is_finite()
+            && pose.joint_angles.len() == count
             && pose.bone_angles.len() == count
             && pose.joint_angles.iter().copied().all(valid_angles)
             && pose
@@ -56,6 +69,32 @@ impl Rig {
                 .iter()
                 .enumerate()
                 .all(|(joint, &angle)| angle == Vec3::ZERO || (valid_angles(angle) && self.bone_basis(joint).is_some()))
+    }
+
+    /// Adjust a proposed pose to hold one joint in the starting pose's
+    /// position. Both poses use the same placement and bind layout.
+    pub fn keep_joint_position(&mut self, before: &Self, joint: usize) -> Option<()> {
+        if self.world_from_bind != before.world_from_bind || !self.shares_skeleton(before) {
+            return None;
+        }
+        let current = self.posed_frames().get(joint)?.w_axis.truncate();
+        let anchor = before.posed_frames().get(joint)?.w_axis.truncate();
+        let offset = before.pose.root_offset + (anchor - current);
+        if !self.world_from_bind.transform_point3(offset).is_finite() {
+            return None;
+        }
+        self.pose.root_offset = offset;
+        Some(())
+    }
+
+    /// The whole skin, including vertices with no bone weights, follows the
+    /// pose displacement. Keep it separate from each weighted bone frame.
+    pub(super) fn world_from_pose(&self) -> Mat4 {
+        let mut frame = self.world_from_bind;
+        if self.pose.root_offset != Vec3::ZERO {
+            frame.w_axis += self.world_from_bind.transform_vector3(self.pose.root_offset).extend(0.0);
+        }
+        frame
     }
 
     /// A nonzero incoming bone has a pivot and a direction in the parent frame.
@@ -72,7 +111,7 @@ impl Rig {
     pub fn bone_frame(&self, index: usize) -> Option<Mat4> {
         let (parent, basis) = self.bone_basis(index)?;
         let angle = self.pose.bone_angles[index];
-        Some(self.world_from_bind * self.posed_frames()[parent] * Mat4::from_quat(basis * rotation(angle)))
+        Some(self.world_from_pose() * self.posed_frames()[parent] * Mat4::from_quat(basis * rotation(angle)))
     }
 
     pub fn has_bone(&self, index: usize) -> bool {
@@ -114,6 +153,38 @@ fn rotation(angle: Vec3) -> Quat {
 mod tests {
     use super::*;
     use crate::{armature::Armature, primitives};
+
+    #[test]
+    fn one_pin_holds_the_joint_through_repeated_pose_changes_and_serialization() {
+        let mut guide = Armature::new(Vec3::ZERO, 0.2, None);
+        guide.add_child(0, Vec3::NEG_Y, 0.2);
+        let mesh = primitives::icosphere(2, 1.0);
+        let mut placed = Rig::from_armature(&guide, &mesh).unwrap();
+        assert!(placed.transform(Mat4::from_scale_rotation_translation(
+            Vec3::new(1.5, 0.75, 2.0),
+            Quat::from_rotation_y(0.31),
+            Vec3::new(2.0, 3.0, 4.0),
+        )));
+        let foot = placed.joints()[1].0;
+        let root = placed.joints()[0].0;
+        for angle in [20.0, -18.0, 42.0, -22.0] {
+            let mut next = placed.clone();
+            assert!(next.set_angles(vec![Vec3::Z * angle, Vec3::ZERO]));
+            next.keep_joint_position(&placed, 1).unwrap();
+            assert!(next.joints()[1].0.abs_diff_eq(foot, 1e-5));
+            assert!(next.joints()[0].0.distance(root) > 0.1);
+            placed = next;
+        }
+
+        let data = placed.encode();
+        assert_eq!(data[0], 3);
+        let decoded = Rig::decode(&data, mesh.vertex_count()).unwrap();
+        assert_eq!(decoded.pose(), placed.pose());
+        assert_eq!(decoded.joints(), placed.joints());
+        let mut malformed = data;
+        malformed[65..69].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Rig::decode(&malformed, mesh.vertex_count()).is_none());
+    }
 
     #[test]
     fn incoming_bone_turns_its_subtree_about_the_parent_and_round_trips() {

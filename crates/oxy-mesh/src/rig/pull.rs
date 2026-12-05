@@ -8,7 +8,7 @@ impl Rig {
     /// anchored and rotate only its nearest two usable parent joints.
     pub fn pull_joint(&self, joint: usize, target: Vec3, bend_hint: Vec3) -> Option<Self> {
         let parent = self.skeleton.bones.get(joint)?.parent?;
-        let world_to_rig = self.world_from_bind.inverse();
+        let world_to_rig = self.world_from_pose().inverse();
         let target = world_to_rig.transform_point3(target);
         let hint = world_to_rig.transform_vector3(bend_hint);
         if !target.is_finite() || !hint.is_finite() {

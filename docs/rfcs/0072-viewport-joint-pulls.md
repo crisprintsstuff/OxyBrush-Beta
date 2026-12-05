@@ -37,6 +37,28 @@ Opening a project with version 2 rig data in an earlier app preserves its
 saved mesh geometry. Editing that rig requires a build that supports the new
 payload.
 
+## Pin a joint
+
+Select an ankle, hand, or other joint in OxyPose and choose **Pin joint**.
+The viewport marks the pinned joint. Rotate the root or another joint or
+bone, pull another joint marker, or apply a saved pose. The rig shifts to
+keep the pinned joint at its applied world position. The skeleton previews
+the same shift during a drag. Choose **Unpin** to continue from the current
+pose freely. Selecting a different joint lets you move the pin.
+
+One pin is active per open project. The pin applies during OxyPose edits.
+The piece transform still places the whole armature in the scene. The pose
+worker carries the shift through the skin, editable subdivision detail, fur,
+and joint attachments. **Use mask** can hold individual skin vertices in
+place. Undo and Redo cover the pose and its shift together.
+
+The pin selection belongs to the open session. The applied root offset is
+part of the pose in rig space, so both project saves and named poses can
+recall the shifted figure. A rig payload with a root offset uses version 3,
+with the offset as three floats after the placement matrix and the same
+joint records as version 2. RPOS version 3 adds three floats after the bone
+angles of each entry. Versions 1 and 2 load with zero root offset.
+
 ## Acceptance
 
 - Drag a wrist or ankle across the viewport, then Undo and Redo the result with a prop linked to the dragged joint.
@@ -46,3 +68,5 @@ payload.
 - Rotate one clavicle, hip branch, or finger base from its shared pivot. Verify the other branches, parent, and prop on an unselected branch stay in place.
 - With the armature turned off the scene axes, switch between Local and World. Verify both ring sets rotate around the same pivot using their displayed axes.
 - Undo a bone rotation, save a pose containing it, reopen the project, then recall the saved pose. Compare joint positions and the bound skin.
+- Pin an ankle, rotate the hips, then switch the anchor to a hand. Check that the selected contact stays put through the skeleton preview and pose commit.
+- Save a pose after pinning and rotating a sculpted figure with fur and a rigid joint attachment. Undo, Redo, save, reopen, and recall the named pose. Check the contact, fine detail, fur, and attachment.

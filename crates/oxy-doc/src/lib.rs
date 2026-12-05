@@ -434,6 +434,15 @@ impl Piece {
             Some(mr) => {
                 let mut mr = mr.clone();
                 let mesh = mr.export_active(&self.mesh);
+                let mut fur = self.fur.clone();
+                if let Some(coat) = &mut fur
+                    && mr.is_bound_to(&self.mesh)
+                    && coat.fits(&self.mesh)
+                    && coat.topology != oxy_mesh::fur::topology_signature(mesh.positions.len(), &mesh.triangles)
+                {
+                    let faces = mr.level_triangle_indices(&self.mesh);
+                    Arc::make_mut(coat).renumber_for_save(&faces, &mesh);
+                }
                 PieceData {
                     name: self.name.clone(),
                     visible: self.visible,
@@ -454,7 +463,7 @@ impl Piece {
                     rig: self.rig.as_ref().filter(|rig| rig.fits_surface(&self.mesh, self.multires.as_ref())).cloned(),
                     follows_parent_pose: self.follows_parent_pose,
                     instancers: Vec::new(),
-                    fur: self.fur.clone(),
+                    fur,
                     fur_colors: self.fur_colors,
                     parent: None,
                     parent_joint: None,
@@ -613,8 +622,7 @@ impl PieceData {
             recipe.generated_mesh = None;
         }
         let fur_fits_saved_mesh = self.fur.as_ref().is_some_and(|coat| {
-            self.multires.is_none()
-                && coat.topology == oxy_mesh::fur::topology_signature(self.mesh.positions.len(), &self.mesh.triangles)
+            coat.topology == oxy_mesh::fur::topology_signature(self.mesh.positions.len(), &self.mesh.triangles)
         });
         let mesh = Mesh::from_data(self.mesh);
         let fur = self.fur.and_then(|mut coat| {

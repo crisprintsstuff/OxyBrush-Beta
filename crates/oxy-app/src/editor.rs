@@ -12800,6 +12800,127 @@ mod tests {
     }
 
     #[test]
+    fn pinned_pose_keeps_contact_with_masked_subdivision_skin_fur_and_prop() {
+        use crate::rig_pose::library::PoseLibraryEdit;
+        use oxy_mesh::{
+            fur::{Coat, Settings},
+            rig::RigPose,
+        };
+
+        let mut ed = editor();
+        ed.add_level();
+        wait_job(&mut ed);
+        ed.living.enabled = true;
+        ed.living.save = true;
+        ed.symmetry.x = false;
+        ed.pointer = Some(Vec2::new(370.0, 293.0));
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_moved(Vec2::new(425.0, 306.0));
+        ed.pointer_up();
+        assert!(!ed.living.strokes.is_empty());
+        let piece = ed.scene.active_mut();
+        piece.mesh.mask[0] = 1.0;
+        let settings = Settings { spacing: 0.15, ..Settings::for_span(2.0) };
+        piece.fur = Some(Arc::new(Coat::generate(&piece.mesh.to_data(), settings)));
+        let body = piece.id;
+
+        let foot = Vec3::new(0.24, -0.7, 0.0);
+        let hand = Vec3::new(-0.65, 0.3, 0.0);
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::ZERO, 0.3, None);
+        guide.add_child(0, foot, 0.16);
+        guide.add_child(0, hand, 0.16);
+        guide.add_child(0, Vec3::new(0.65, 0.3, 0.0), 0.16);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let owner = ed.scene.parent_of(body).unwrap();
+        let joints = ed.scene.get(owner).unwrap().rig.as_ref().unwrap().joints();
+        let foot_index = joints.iter().position(|(point, _)| *point == foot).unwrap();
+        let hand_index = joints.iter().position(|(point, _)| *point == hand).unwrap();
+        let prop = Piece::new("Attached prop", primitives::icosphere(0, 0.1));
+        let prop_id = prop.id;
+        ed.add_piece(prop, "Add prop");
+        ed.attach_piece_to_joint(prop_id, owner, hand_index as u32);
+        let owner_index = ed.scene.index_of(owner).unwrap();
+        ed.scene.set_active(owner_index);
+        ed.open_pose_rig();
+        let revision = ed.history.revision();
+        ed.set_pose_pin(Some(foot_index));
+        assert_eq!(ed.pose_pin, Some((owner, foot_index)));
+        assert_eq!(ed.history.revision(), revision);
+        ed.pose_use_mask = true;
+
+        let mut preview = crate::fur::Preview::default();
+        let coat = |preview: &mut crate::fur::Preview, ed: &Editor| {
+            preview.draws(&[ed.scene.get(body).unwrap()]).pop().unwrap().transforms
+        };
+        let coat_before = coat(&mut preview, &ed);
+        let skin_before = ed.scene.get(body).unwrap().mesh.positions.clone();
+        let prop_before = ed.scene.get(prop_id).unwrap().mesh.positions.clone();
+        let mut pose = RigPose::rest(joints.len());
+        pose.joint_angles[0] = Vec3::Z * 31.0;
+        pose.bone_angles[hand_index] = Vec3::Z * 16.0;
+        ed.apply_rig_pose(pose);
+        wait_job(&mut ed);
+
+        let rig = ed.scene.active().rig.as_ref().unwrap();
+        let pinned = rig.pose().clone();
+        assert!(ed.living.strokes.last().unwrap().has_native_level());
+        assert!(rig.joints()[foot_index].0.abs_diff_eq(foot, 1e-6));
+        assert_ne!(rig.joints()[0].0, joints[0].0);
+        assert_ne!(pinned.root_offset, Vec3::ZERO);
+        let skin_after = ed.scene.get(body).unwrap().mesh.positions.clone();
+        let prop_after = ed.scene.get(prop_id).unwrap().mesh.positions.clone();
+        let coat_after = coat(&mut preview, &ed);
+        assert_eq!(skin_after[0], skin_before[0]);
+        assert_ne!(skin_after, skin_before);
+        assert_ne!(prop_after, prop_before);
+        assert_ne!(coat_after, coat_before);
+
+        ed.undo_scene();
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, skin_before);
+        assert_eq!(ed.scene.get(prop_id).unwrap().mesh.positions, prop_before);
+        assert_eq!(coat(&mut preview, &ed), coat_before);
+        ed.redo_scene();
+        assert_eq!(ed.scene.get(body).unwrap().mesh.positions, skin_after);
+        assert_eq!(ed.scene.get(prop_id).unwrap().mesh.positions, prop_after);
+        assert_eq!(coat(&mut preview, &ed), coat_after);
+        ed.set_pose_pin(None);
+        assert!(ed.edit_pose_library(PoseLibraryEdit::Save("Planted foot".into())));
+
+        let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.living.enabled = true;
+        reopened.living.save = true;
+        reopened.scene = Scene::from_data(data).unwrap();
+        reopened.living_adopt_loaded();
+        assert!(reopened.pose_pin.is_none());
+        assert!(reopened.living.strokes.last().unwrap().has_native_level());
+        let rig = reopened.scene.active().rig.as_ref().unwrap();
+        assert_eq!(rig.pose(), &pinned);
+        assert_eq!(rig.saved_poses()[0].pose.as_ref(), &pinned);
+        reopened.pose_use_mask = true;
+        reopened.apply_rig_pose(RigPose::rest(joints.len()));
+        wait_job(&mut reopened);
+        reopened.apply_saved_pose(0);
+        wait_job(&mut reopened);
+        let rig = reopened.scene.active().rig.as_ref().unwrap();
+        assert!(rig.joints()[foot_index].0.abs_diff_eq(foot, 1e-6));
+        assert_eq!(rig.pose(), &pinned);
+        let body = reopened.scene.pieces.iter().find(|p| p.name == "Sphere").unwrap();
+        assert_eq!(body.multires.as_ref().unwrap().level_count(), 2);
+        assert!(body.fur.as_ref().unwrap().fits(&body.mesh));
+        let mut preview = crate::fur::Preview::default();
+        let restored = preview.draws(&[body]).pop().unwrap().transforms;
+        assert_eq!(restored.len(), coat_after.len());
+        for (restored, posed) in restored.iter().zip(coat_after.iter()) {
+            assert!(restored.w_axis.abs_diff_eq(posed.w_axis, 1e-4));
+        }
+    }
+
+    #[test]
     fn rig_poses_a_sculpted_subdivision_stack_with_editable_layers() {
         let mut ed = editor();
         ed.add_level();

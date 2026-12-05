@@ -1420,6 +1420,11 @@ impl Multires {
         if self.identity { (0..mesh.vertex_count() as u32).collect() } else { mesh.source_vertices().to_vec() }
     }
 
+    /// For each mesh triangle, return its index in the saved active level.
+    pub fn level_triangle_indices(&self, mesh: &Mesh) -> Vec<u32> {
+        if self.identity { (0..mesh.triangle_count() as u32).collect() } else { mesh.source_triangles().to_vec() }
+    }
+
     /// Approximate memory use in bytes (for the undo budget).
     pub fn approx_bytes(&self) -> usize {
         let levels: usize = self
