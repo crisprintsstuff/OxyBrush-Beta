@@ -3911,7 +3911,7 @@ fn selection_tile(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn selection_control(ui: &mut Ui, ed: &mut Editor, compact: bool) {
-    use crate::editor::CutterShape;
+    use crate::editor::{CutterShape, SelectShape};
     let cutter = ed.brush_kind.is_curve_cut();
     let group_paint = ed.brush_kind == BrushKind::PaintGroups;
     // Modifier keys choose the gesture without changing the shelf layout.
@@ -3937,6 +3937,10 @@ fn selection_control(ui: &mut Ui, ed: &mut Editor, compact: bool) {
             "Selection"
         };
         ui.label(RichText::new(heading).strong());
+        if cutter && matches!(ed.cut_shape, CutterShape::Line | CutterShape::Shape(SelectShape::Curve)) {
+            ui.checkbox(&mut ed.cut_limit_segment, "Limit to Segment")
+                .on_hover_text("Stop Line or Curve cuts at the drawn endpoints");
+        }
         let mut picked = None;
         let mut option = |ui: &mut Ui, shape: Option<CutterShape>, icon, label, tip: &str| {
             // A labeled row presents the icon and text as one click target.
@@ -9839,12 +9843,22 @@ fn draw_select_curve(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
     if pts.len() >= 2 {
         let faint = EStroke::new(1.0, c.linear_multiply(0.5));
         let far = 4000.0;
-        let (a, b) = (pts[0], pts[1]);
-        let d = (b - a).normalize_or_zero();
-        painter.line_segment([to_pt(a), to_pt(a - d * far)], faint);
-        let (y, z) = (pts[pts.len() - 2], pts[pts.len() - 1]);
-        let d = (z - y).normalize_or_zero();
-        painter.line_segment([to_pt(z), to_pt(z + d * far)], faint);
+        let limited =
+            ed.cut_limit_segment && matches!(curve.target, crate::editor::CurveSelectionTarget::Cutter { .. });
+        if limited {
+            if let Some(limit) = crate::select_shapes::SegmentLimit::new(&pts, ed.modifiers.alt) {
+                for p in [pts[0], pts[pts.len() - 1]] {
+                    painter.line_segment([to_pt(p), to_pt(p + limit.side * far)], faint);
+                }
+            }
+        } else {
+            let (a, b) = (pts[0], pts[1]);
+            let d = (b - a).normalize_or_zero();
+            painter.line_segment([to_pt(a), to_pt(a - d * far)], faint);
+            let (y, z) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+            let d = (z - y).normalize_or_zero();
+            painter.line_segment([to_pt(z), to_pt(z + d * far)], faint);
+        }
         // Ticks toward the side it selects: the right as you draw (y down).
         let flip = if ed.modifiers.alt { -1.0 } else { 1.0 };
         // A tick every few samples along the curve.
@@ -10082,6 +10096,13 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
                 let mut n = egui::vec2(delta.y, -delta.x) / len;
                 if ed.modifiers.alt {
                     n = -n;
+                }
+                if ed.cut_limit_segment {
+                    let stroke = EStroke::new(1.0, line_color.linear_multiply(0.5));
+                    let reach = canvas.size().length();
+                    for point in [s0, s1] {
+                        painter.line_segment([point, point + n * reach], stroke);
+                    }
                 }
                 // Shaded region on the cut side
                 let band = 60.0;

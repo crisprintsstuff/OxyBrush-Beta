@@ -115,6 +115,10 @@ pub(crate) fn curve_side(points: &[Vec2], p: Vec2) -> bool {
 
 /// Closest point on the open path, and whether it selects `p`.
 pub(crate) fn nearest_on_curve(points: &[Vec2], p: Vec2) -> Option<(Vec2, bool)> {
+    nearest_on_path(points, p, true)
+}
+
+fn nearest_on_path(points: &[Vec2], p: Vec2, extend: bool) -> Option<(Vec2, bool)> {
     points
         .windows(2)
         .enumerate()
@@ -125,11 +129,70 @@ pub(crate) fn nearest_on_curve(points: &[Vec2], p: Vec2) -> Option<(Vec2, bool)>
                 return None;
             }
             let t = (p - a).dot(d) / d.length_squared();
-            let lo = if i == 0 { f32::NEG_INFINITY } else { 0.0 };
-            let hi = if i + 2 == points.len() { f32::INFINITY } else { 1.0 };
+            let lo = if extend && i == 0 { f32::NEG_INFINITY } else { 0.0 };
+            let hi = if extend && i + 2 == points.len() { f32::INFINITY } else { 1.0 };
             Some((a + d * t.clamp(lo, hi), d.perp_dot(p - a) > 0.0))
         })
         .min_by(|(a, _), (b, _)| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+}
+
+/// The end caps pass through the path endpoints, perpendicular to their chord.
+#[derive(Clone, Copy)]
+pub(crate) struct SegmentLimit {
+    start: Vec2,
+    end: Vec2,
+    direction: Vec2,
+    length: f32,
+    pub(crate) side: Vec2,
+}
+
+impl SegmentLimit {
+    pub(crate) fn new(path: &[Vec2], opposite: bool) -> Option<Self> {
+        let (&start, &end) = (path.first()?, path.last()?);
+        let chord = end - start;
+        let length = chord.length();
+        if !length.is_finite() || length < 1.0 {
+            return None;
+        }
+        let direction = chord / length;
+        let normal = Vec2::new(-direction.y, direction.x);
+        let side = if opposite { -normal } else { normal };
+        Some(Self { start, end, direction, length, side })
+    }
+
+    pub(crate) fn depth(self, point: Vec2) -> f32 {
+        (point - self.start).dot(self.side)
+    }
+
+    pub(crate) fn outline(self, path: &[Vec2], depth: f32) -> Vec<Vec2> {
+        let mut outline = path.to_vec();
+        outline.extend([self.end + self.side * depth, self.start + self.side * depth]);
+        // An overshooting or looping curve can cross an end cap. Clip the
+        // whole outline to the strip instead of extending its end segments.
+        let distance = |point: Vec2| (point - self.start).dot(self.direction);
+        let start = clip_polygon(&outline, distance);
+        clip_polygon(&start, |p| self.length - distance(p))
+    }
+
+    pub(crate) fn nearest(self, path: &[Vec2], point: Vec2) -> Vec2 {
+        let target = nearest_on_path(path, point, false).map_or(point, |(target, _)| target);
+        let distance = (target - self.start).dot(self.direction);
+        target + self.direction * (distance.clamp(0.0, self.length) - distance)
+    }
+}
+
+fn clip_polygon(outline: &[Vec2], distance: impl Fn(Vec2) -> f32) -> Vec<Vec2> {
+    let mut output = Vec::new();
+    for (&a, &b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        let (da, db) = (distance(a), distance(b));
+        if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+            output.push(a.lerp(b, da / (da - db)));
+        }
+        if db >= 0.0 {
+            output.push(b);
+        }
+    }
+    output
 }
 
 /// Closest point on a closed outline, including the closing edge.
@@ -309,6 +372,21 @@ mod tests {
             .filter(|(_, k)| **k > 0.5)
             .filter_map(|(p, _)| e.camera.project(*p, e.canvas_size()))
             .collect()
+    }
+
+    #[test]
+    fn segment_limits_keep_both_sides_inside_the_end_caps() {
+        let path = [Vec2::ZERO, Vec2::new(-3.0, 4.0), Vec2::new(6.0, 5.0), Vec2::new(10.0, 0.0)];
+        for opposite in [false, true] {
+            let limit = SegmentLimit::new(&path, opposite).unwrap();
+            let outline = limit.outline(&path, 20.0);
+            assert!(outline.iter().all(|p| (-1e-5..=10.0 + 1e-5).contains(&p.x)));
+            let side = if opposite { -1.0 } else { 1.0 };
+            assert!(crate::editor::point_in_polygon(Vec2::new(5.0, side * 12.0), &outline));
+            assert!(!crate::editor::point_in_polygon(Vec2::new(11.0, side * 12.0), &outline));
+            assert!(!crate::editor::point_in_polygon(Vec2::new(5.0, -side * 12.0), &outline));
+            assert!(limit.nearest(&path, Vec2::new(-4.0, 5.0)).x >= 0.0);
+        }
     }
 
     #[test]

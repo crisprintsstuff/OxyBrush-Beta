@@ -1419,6 +1419,7 @@ pub struct Editor {
     /// to Curve (the two-point cutting line); closed shapes flatten, group
     /// or trim the region they enclose.
     pub cut_shape: CutterShape,
+    pub cut_limit_segment: bool,
     /// A curve selection being clicked out (`SelectShape::Curve`).
     pub select_curve: Option<SelectCurve>,
     /// Set by the UI to ask the platform layer for an alpha file dialog.
@@ -1890,6 +1891,7 @@ impl Default for Editor {
             selection_shape: SelectShape::Rectangle,
             group_paint_shape: None,
             cut_shape: CutterShape::Line,
+            cut_limit_segment: false,
             select_curve: None,
             request_load_alpha: false,
             request_export_alpha: false,
@@ -5295,6 +5297,30 @@ impl Editor {
         let size = self.canvas_size();
         let center = self.symmetry_center();
         let transforms = self.symmetry.transforms();
+        let path = outline;
+        let mut limit = None;
+        let bounded;
+        let (outline, opposite, curve) = if curve && self.cut_limit_segment {
+            let Some(segment) = crate::select_shapes::SegmentLimit::new(path, opposite) else {
+                self.status = "Draw distinct endpoints to limit the cut".into();
+                return;
+            };
+            let far = transforms
+                .iter()
+                .flat_map(|t| {
+                    self.scene.active().mesh.positions.iter().filter_map(move |&p| {
+                        let p = center + *t * (p - center);
+                        camera.project(p, size).filter(|p| p.is_finite()).map(|p| segment.depth(p))
+                    })
+                })
+                .chain(path.iter().map(|&p| segment.depth(p)))
+                .fold(0.0f32, f32::max);
+            bounded = segment.outline(path, far + 8.0);
+            limit = Some(segment);
+            (bounded.as_slice(), false, false)
+        } else {
+            (outline, opposite, curve)
+        };
         let contains = |pixel| {
             if curve { crate::select_shapes::curve_side(outline, pixel) } else { point_in_polygon(pixel, outline) }
         };
@@ -5356,8 +5382,13 @@ impl Editor {
                         if inside == opposite {
                             continue;
                         }
-                        let target =
-                            if curve { target } else { crate::select_shapes::nearest_on_outline(outline, pixel) };
+                        let target = if let Some(segment) = limit {
+                            segment.nearest(path, pixel)
+                        } else if curve {
+                            target
+                        } else {
+                            crate::select_shapes::nearest_on_outline(outline, pixel)
+                        };
                         // Move sideways at this vertex's depth, then map the
                         // displacement back from the symmetry copy.
                         let delta = target - pixel;
@@ -5383,7 +5414,8 @@ impl Editor {
                     self.status = format!("Clipped {} vertices {region}", moved.len());
                 }
             }
-            BrushKind::LineSplit => self.split_outline(outline, opposite, curve),
+            BrushKind::LineSplit => self.split_outline(kind, outline, opposite, curve),
+            BrushKind::CutAway if limit.is_some() => self.split_outline(kind, outline, false, false),
             BrushKind::CutAway => {
                 let mesh = &self.scene.active().mesh;
                 let keep = |ti: usize| {
@@ -5422,15 +5454,15 @@ impl Editor {
         }
     }
 
-    fn split_outline(&mut self, outline: &[Vec2], opposite: bool, curve: bool) {
-        let mesh = self.scene.active().mesh.clone();
+    fn split_outline(&mut self, kind: BrushKind, outline: &[Vec2], opposite: bool, curve: bool) {
+        let mut mesh = self.scene.active().mesh.clone();
         let source = repair_source(&mesh);
         let outline = outline.to_vec();
         let size = self.canvas_size();
         let projection = self.camera.view_projection(size.x / size.y);
         let center = self.symmetry_center();
         let transforms = self.symmetry.transforms();
-        self.start_job(BrushKind::LineSplit.label().into(), Vec::new(), move || {
+        self.start_job(kind.label().into(), Vec::new(), move || {
             let project = |copy: usize, point: Vec3| {
                 let p = center + transforms[copy] * (point - center);
                 let clip = projection * p.extend(1.0);
@@ -5455,6 +5487,28 @@ impl Editor {
             };
             let cut = screen_cut::line_split(&mesh, &outline, curve, transforms.len(), project, selected)
                 .map_err(|error| error.to_string())?;
+            let cut = if kind == BrushKind::CutAway {
+                let Some(cut) = cut else { return Ok(JobResult::OutlineSplit { cut: None, source }) };
+                let cap = oxy_topo::check_watertight(&mesh);
+                let group = mesh.next_free_group();
+                let inside = match cut {
+                    OutlineSplit::Topology(split) => {
+                        mesh = *split;
+                        mesh.groups().to_vec()
+                    }
+                    OutlineSplit::Groups(groups) => groups,
+                };
+                let mut data = mesh.extract(|i| inside[i] != group);
+                if data.triangles.is_empty() {
+                    return Err("That cut would remove the whole piece".into());
+                }
+                if cap {
+                    oxy_mesh::topo::close_holes(&mut data);
+                }
+                Some(OutlineSplit::Topology(Box::new(Mesh::from_data(data))))
+            } else {
+                cut
+            };
             Ok(JobResult::OutlineSplit { cut, source })
         });
     }
@@ -5462,6 +5516,12 @@ impl Editor {
     fn finish_curve_cut(&mut self, kind: BrushKind, p0: Vec2, p1: Vec2) {
         let size = self.canvas_size();
         let origin = Vec2::new(self.canvas[0], self.canvas[1]);
+        if self.cut_limit_segment {
+            // Straight cutter strokes shade to the left. Curve regions use
+            // the right side, so send these endpoints in drawing reverse.
+            self.finish_region_cut(kind, &[p1 - origin, p0 - origin], self.modifiers.alt, true);
+            return;
+        }
         let ray = |p: Vec2| self.camera.ray(p - origin, size);
         let (o0, d0) = ray(p0);
         let (o1, d1) = ray(p1);
@@ -10419,10 +10479,10 @@ impl Editor {
                     JobResult::OutlineSplit { cut, source } => {
                         let piece = &mut doc.scene.pieces[target_index];
                         if repair_source(&piece.mesh) != source {
-                            return "Line Split cancelled because the piece changed".into();
+                            return format!("{} cancelled because the piece changed", job.label);
                         }
                         let Some(cut) = cut else { return "No faces in that shape".into() };
-                        if is_active {
+                        if is_active && job.label == BrushKind::LineSplit.label() {
                             self.view.show_groups = true;
                         }
                         match cut {
@@ -23421,6 +23481,76 @@ Connections: {
             assert!(moved > 0, "{shape:?}");
             e.undo();
             assert_eq!(e.scene.active().mesh.positions, before);
+        }
+    }
+
+    #[test]
+    fn line_and_curve_cutters_stay_between_the_drawn_endpoints() {
+        let left = Vec2::new(342.0, 330.0);
+        let right = Vec2::new(458.0, 330.0);
+        for curve in [false, true] {
+            for kind in [BrushKind::PlaneClip, BrushKind::LineSplit, BrushKind::CutAway] {
+                let mut e = editor();
+                e.brush_kind = kind;
+                e.cut_shape = if curve { CutterShape::Shape(SelectShape::Curve) } else { CutterShape::Line };
+                e.cut_limit_segment = true;
+                e.symmetry = Symmetry::default();
+                let before = e.scene.active().mesh.clone();
+                if curve {
+                    for point in [left, Vec2::new(400.0, 270.0), right] {
+                        e.pointer = Some(point);
+                        e.pointer_down(PointerButton::Primary);
+                        e.pointer_up();
+                    }
+                    e.select_curve_apply(false);
+                } else {
+                    e.pointer = Some(left);
+                    e.pointer_down(PointerButton::Primary);
+                    e.pointer_moved(right);
+                    e.pointer_up();
+                }
+                if kind != BrushKind::PlaneClip {
+                    wait_job(&mut e);
+                }
+                let after = &e.scene.active().mesh;
+                assert_ne!(before.positions, after.positions, "{kind:?}: {}", e.status);
+                let on_screen = |point| e.camera.project(point, e.canvas_size()).unwrap().x;
+                let inside = |x| (left.x - 0.01..=right.x + 0.01).contains(&x);
+                match kind {
+                    BrushKind::PlaneClip => {
+                        for (&old, &new) in before.positions.iter().zip(&after.positions) {
+                            if !inside(on_screen(old)) {
+                                assert_eq!(old, new);
+                            }
+                        }
+                    }
+                    BrushKind::LineSplit => {
+                        assert!(oxy_topo::check_watertight(after));
+                        let mut selected = 0;
+                        for (&face, &group) in after.triangles.iter().zip(after.groups()) {
+                            if group != 0 {
+                                assert!(face.iter().all(|&v| inside(on_screen(after.positions[v as usize]))));
+                                selected += 1;
+                            }
+                        }
+                        assert!(selected > 0);
+                    }
+                    BrushKind::CutAway => {
+                        assert!(oxy_topo::check_watertight(after));
+                        let positions: std::collections::HashSet<_> =
+                            after.positions.iter().map(|p| p.to_array().map(f32::to_bits)).collect();
+                        for &point in &before.positions {
+                            if !inside(on_screen(point)) {
+                                assert!(positions.contains(&point.to_array().map(f32::to_bits)));
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                e.undo();
+                assert_eq!(e.scene.active().mesh.positions, before.positions);
+                assert_eq!(e.scene.active().mesh.triangles, before.triangles);
+            }
         }
     }
 
