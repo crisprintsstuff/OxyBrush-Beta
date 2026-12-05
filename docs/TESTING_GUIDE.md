@@ -52,7 +52,7 @@ Enable **Mirror across X** and draw a strip with one rail close to the centerlin
 1. **Plant a contact.** Open a bound, subdivided sculpt and select an ankle in **OxyPose**. Choose **Pin joint**, then turn the root with a rotation ring. Check that the pinned marker stays in place during preview and after applying. Select a hand and choose **Move pin**. Check Undo and Redo on the posed skin.
 2. **Pose branches independently.** Click a clavicle, hip link, or finger base to rotate that branch. Toggle **Local** and **World**. On a figure with a prop attached to one hand, check that the other arm and the prop move only as their joints dictate.
 3. **Use masks and weight gestures.** Mask an area, enable **Use mask**, and apply a pose. At the base subdivision level, use Lasso with Subtract and Rectangle with Add. Try Escape and Undo. A coated piece can hide the fur during weight painting.
-4. **Check the saved figure.** Reveal the fur and pose the model. Undo and redo the result, then save a named pose and reopen the project. Verify fur, the rigid prop, and fine sculpt detail with the saved pose recalled.
+4. **Check the saved figure.** Grow fur on a single-level prop attached to the rig. Pose the subdivided sculpt and undo and redo the result. Save a named pose and reopen the project. Verify the coated prop and fine sculpt detail with the saved pose recalled.
 
 ## 6.0.0-beta.2 smoke test
 
