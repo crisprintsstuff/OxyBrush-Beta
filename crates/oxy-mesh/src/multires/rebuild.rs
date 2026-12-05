@@ -32,7 +32,7 @@ impl Multires {
         self.scheme == Scheme::CatmullClark
             && self.creases.is_empty()
             && base.uv.is_empty()
-            && base.polys.as_ref().is_some_and(|p| p.len() * 4 == p.corner_total())
+            && base.polys.as_deref().is_some_and(|p| p.len() * 4 == p.corner_total())
     }
 
     /// Add one level below the current base, keeping the upper levels and
@@ -62,7 +62,7 @@ impl Multires {
                 rebuilt.levels.push(child);
                 rebuilt.active = index + 1;
                 rebuilt.install_active_positions(remap(&source.positions, &vertices));
-                rebuilt.levels[index + 1].paint = remap(&source.paint, &vertices);
+                rebuilt.levels[index + 1].paint = remap(&source.paint, &vertices).into();
             }
             if index == self.active {
                 active_vertices = Some(vertices.clone());
@@ -102,7 +102,7 @@ impl Multires {
 }
 
 fn quad_triangles(level: &Level) -> Result<Vec<QuadTriangles>, RebuildError> {
-    let polys = level.polys.as_ref().ok_or(NotAllQuads)?;
+    let polys = level.polys.as_deref().ok_or(NotAllQuads)?;
     match polys {
         Polys::Quads(quads) => Ok(quads.iter().enumerate().map(|(f, &q)| (q, [2 * f, 2 * f + 1])).collect()),
         Polys::Mixed { tri_offsets, tris, .. } => (0..polys.len())
@@ -159,7 +159,7 @@ fn recover_base(positions: &[Vec3], faces: &[QuadTriangles]) -> Result<(Multires
         return Err(NoSubdivision);
     }
     let old_quads: HashSet<_> = quads.into_iter().map(oriented).collect();
-    let Some(Polys::Quads(quads)) = &child.polys else { return Err(NoSubdivision) };
+    let Some(Polys::Quads(quads)) = child.polys.as_deref() else { return Err(NoSubdivision) };
     if old_quads.len() != quads.len()
         || !quads.iter().all(|q| old_quads.contains(&oriented(q.map(|v| vertices[v as usize]))))
     {
@@ -184,8 +184,8 @@ fn lift_vertices(
     let new = cc_refinement(new_child)?;
     let edges: HashMap<_, _> =
         old.edges.iter().enumerate().map(|(i, e)| (key([e.a, e.b]), (old.n_prev + i) as u32)).collect();
-    let old_polys = old_parent.polys.as_ref().ok_or(NoSubdivision)?;
-    let new_polys = new_parent.polys.as_ref().ok_or(NoSubdivision)?;
+    let old_polys = old_parent.polys.as_deref().ok_or(NoSubdivision)?;
+    let new_polys = new_parent.polys.as_deref().ok_or(NoSubdivision)?;
     let f_start = old.n_prev + old.edges.len();
     if old_polys.len() != new_polys.len() {
         return Err(NoSubdivision);
@@ -225,7 +225,7 @@ fn triangle_map(
     vertices: &[u32],
 ) -> Result<Vec<u32>, RebuildError> {
     let old_faces: HashMap<_, _> = old_faces.iter().map(|&(q, pair)| (oriented(q), pair)).collect();
-    let Some(Polys::Quads(quads)) = &level.polys else { return Err(NoSubdivision) };
+    let Some(Polys::Quads(quads)) = level.polys.as_deref() else { return Err(NoSubdivision) };
     let mut mapped = Vec::with_capacity(level.triangles.len());
     for (&q, tris) in quads.iter().zip(level.triangles.as_chunks::<2>().0) {
         let [a, b] = *old_faces.get(&oriented(q.map(|v| vertices[v as usize]))).ok_or(NoSubdivision)?;
@@ -246,7 +246,7 @@ fn triangle_map(
 }
 
 fn cc_refinement(level: &Level) -> Result<&CcRefinement, RebuildError> {
-    match level.refinement.as_ref() {
+    match level.refinement.as_deref() {
         Some(Refinement::Cc(refinement)) => Ok(refinement),
         _ => Err(NoSubdivision),
     }
