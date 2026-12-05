@@ -9,6 +9,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Surface Noise** can displace from an alpha image with a projection plane, scale, X/Y offset, and rotation. Use **Invert** to reverse image or procedural displacement. [RFC 0045](docs/rfcs/0045-surface-noise.md)
 
 - **Limit to Segment.** Bound Line and Curve cuts for Plane Clip, Line Split, and Cut Away at the drawn endpoints.
+- **Fur.** Adjust where the root and tip colors meet and how gradually they blend with **Gradient center** and **Gradient spread**.
 
 ### Fixed
 

@@ -175,7 +175,7 @@ fn xray_and_glass_respect_opaque_depth() {
     let instance_card = DrawItem { id: 6, instances: Some(1), ..item };
     assert_ne!(center(&render(&culled, &[instance_card], None)), center(&bg), "surface instances stay double sided");
 
-    let gradient = oxy_mesh::fur::Colors { root: [255, 0, 0], tip: Some([0, 0, 255]) };
+    let gradient = oxy_mesh::fur::Colors::new([255, 0, 0], Some([0, 0, 255]));
     let strand = DrawItem { id: 4, instances: Some(1), fur_colors: Some(gradient), ..item };
     let no_paint = ViewSettings { show_vertex_color: false, ..settings };
     let dyed = render(&no_paint, &[strand], None);
@@ -183,6 +183,14 @@ fn xray_and_glass_respect_opaque_depth() {
     let tip = sample(&dyed, 32, 18);
     assert!(root[0] > root[2], "root should be red: {root:?}");
     assert!(tip[2] > tip[0], "tip should be blue: {tip:?}");
+    let shifted = oxy_mesh::fur::Colors { center: 85, spread: 10, ..gradient };
+    let shifted_frame = render(&no_paint, &[DrawItem { fur_colors: Some(shifted), ..strand }], None);
+    let wide = oxy_mesh::fur::Colors { spread: 100, ..shifted };
+    let wide_frame = render(&no_paint, &[DrawItem { fur_colors: Some(wide), ..strand }], None);
+    let a = sample(&shifted_frame, 32, 18);
+    let b = sample(&wide_frame, 32, 18);
+    assert!(a[0] > a[2], "moving the transition toward the tip extends the red area: {a:?}");
+    assert!(a[2] < b[2], "the narrower transition has less blue below its midpoint");
     let undyed = render(&no_paint, &[DrawItem { fur_colors: None, ..strand }], None);
     assert_ne!(sample(&undyed, 32, 42), root, "clearing custom colors restores the piece material");
 

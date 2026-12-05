@@ -600,7 +600,7 @@ impl Editor {
 
 fn color_controls(ui: &mut egui::Ui, ed: &mut Editor, before: Option<Colors>, key: egui::Id) {
     let mut custom = before.is_some();
-    let mut colors = before.unwrap_or(Colors { root: [111, 70, 48], tip: None });
+    let mut colors = before.unwrap_or(Colors::new([111, 70, 48], None));
     ui.strong("Coat color");
     ui.checkbox(&mut custom, "Custom color").on_hover_text("Give the fur a color independent of the piece material.");
     if custom {
@@ -617,6 +617,10 @@ fn color_controls(ui: &mut egui::Ui, ed: &mut Editor, before: Option<Colors>, ke
                 ui.label("Tip color");
                 ui.color_edit_button_srgb(tip);
             });
+            ui.add(egui::Slider::new(&mut colors.center, 0..=100).text("Gradient center").suffix("%"))
+                .on_hover_text("Position of the midpoint between root and tip colors.");
+            ui.add(egui::Slider::new(&mut colors.spread, 1..=100).text("Gradient spread").suffix("%"))
+                .on_hover_text("Length of the transition between the two colors.");
         }
     }
     let value = custom.then_some(colors);
