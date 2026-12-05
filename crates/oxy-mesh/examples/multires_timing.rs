@@ -64,6 +64,6 @@ fn run(mut mr: Multires, base: Mesh) {
     );
     let t = Instant::now();
     let undo_copy = mr.clone();
-    println!("undo copy of the level stack (on the worker): {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    println!("snapshot of the level stack: {:.1} µs", t.elapsed().as_secs_f64() * 1e6);
     drop((prepared, undo_copy));
 }

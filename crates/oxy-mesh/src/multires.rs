@@ -43,6 +43,7 @@ use crate::{Mesh, MeshData};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 const NONE: u32 = u32::MAX;
 /// Sharpness of a border, or of a crease of weight 1: never runs out.
@@ -196,21 +197,23 @@ impl Polys {
 
 #[derive(Debug, Clone)]
 struct Level {
-    uv: Vec<[Vec2; 3]>,
-    triangles: Vec<[u32; 3]>,
-    positions: Vec<Vec3>,
+    // Workers, Undo and saves snapshot the stack. Share the cached buffers
+    // until a caller changes a particular field of a level.
+    uv: Arc<Vec<[Vec2; 3]>>,
+    triangles: Arc<Vec<[u32; 3]>>,
+    positions: Arc<Vec<Vec3>>,
     /// Empty for level 0 or when all displacements are zero.
-    details: Vec<Vec3>,
+    details: Arc<Vec<Vec3>>,
     /// Vertex color this level has beyond what carrying the level below's
     /// colors up gives (per point, added on the way up), so painted detail
     /// finer than the level below survives stepping down and back up
     /// (#416). Empty when there is none or the stack is unpainted; filled
     /// when the level is left for a lower one.
-    paint: Vec<Vec3>,
+    paint: Arc<Vec<Vec3>>,
     /// None for level 0.
-    refinement: Option<Refinement>,
+    refinement: Option<Arc<Refinement>>,
     /// The level's polygons (Catmull–Clark stacks only).
-    polys: Option<Polys>,
+    polys: Option<Arc<Polys>>,
     /// Made with the smoothing rules (Loop or Catmull–Clark); false: split
     /// without smoothing (new points at edge middles and face centres, old
     /// points left where they are), which keeps the shape as it was.
@@ -225,7 +228,7 @@ impl Level {
         if self.uv.is_empty() {
             return Some(Vec::new());
         }
-        match &self.polys {
+        match self.polys.as_deref() {
             None => Some(
                 self.uv
                     .par_iter()
@@ -413,11 +416,11 @@ impl Multires {
             scheme: Scheme::Loop,
             base_signature: crate::fur::topology_signature(d.positions.len(), &d.triangles),
             levels: vec![Level {
-                uv: d.uv,
-                triangles: d.triangles,
-                positions: d.positions,
-                details: Vec::new(),
-                paint: Vec::new(),
+                uv: d.uv.into(),
+                triangles: d.triangles.into(),
+                positions: d.positions.into(),
+                details: Arc::default(),
+                paint: Arc::default(),
                 refinement: None,
                 polys: None,
                 smooth: true,
@@ -438,7 +441,7 @@ impl Multires {
         let (polys, creases) = base_polygons(mesh, cage);
         let mut m = Self::new(mesh);
         m.scheme = Scheme::CatmullClark;
-        m.levels[0].polys = Some(polys);
+        m.levels[0].polys = Some(polys.into());
         m.creases = creases;
         m
     }
@@ -489,7 +492,7 @@ impl Multires {
     pub fn bind(&mut self, mesh: &Mesh) {
         self.bound_topology = mesh.topology_version();
         self.identity = false;
-        let Some(polys) = &self.levels[self.active].polys else { return };
+        let Some(polys) = self.levels[self.active].polys.as_deref() else { return };
         let src = mesh.source_vertices();
         if src.len() != self.levels[self.active].positions.len() {
             return;
@@ -556,32 +559,24 @@ impl Multires {
     pub fn sync_from(&mut self, mesh: &Mesh) {
         assert!(self.is_bound_to(mesh), "multires stack is not bound to this mesh");
         let k = self.active;
-        {
-            let lvl = &mut self.levels[k];
-            let mut changed = false;
-            if self.identity {
-                changed = lvl.positions != mesh.positions;
-                lvl.positions.copy_from_slice(&mesh.positions);
-            } else {
-                for (v, &src) in mesh.source_vertices().iter().enumerate() {
-                    let p = &mut lvl.positions[src as usize];
-                    changed |= *p != mesh.positions[v];
-                    *p = mesh.positions[v];
-                }
-            }
-            // Nothing edited since the last sync: the other levels are
-            // already right. (Spreading again would nudge the lower levels
-            // on every level switch, and move a projected retopology base.)
-            if !changed {
-                return;
-            }
+        let positions = &self.levels[k].positions;
+        let changed = if self.identity {
+            positions.as_slice() != mesh.positions
+        } else {
+            mesh.source_vertices().iter().enumerate().any(|(v, &src)| positions[src as usize] != mesh.positions[v])
+        };
+        // Spreading again would nudge the lower levels on every level
+        // switch and copy a buffer still shared with the pose/Undo snapshot.
+        if !changed {
+            return;
         }
+        self.copy_active_positions(mesh);
         // Propagate deformations downward to coarse levels so lower levels
         // reflect sculpting done at higher subdivision levels.
         for j in (1..=k).rev() {
             let smooth = self.smooth_from(j);
             let (lower, upper) = self.levels.split_at_mut(j);
-            let coarse_pos = &mut lower[j - 1].positions;
+            let coarse_pos = Arc::make_mut(&mut lower[j - 1].positions);
             let fine_pos = &upper[0].positions;
             for (p_coarse, (&p_fine, &sm)) in coarse_pos.iter_mut().zip(fine_pos.iter().zip(&smooth)) {
                 let disp = p_fine - sm;
@@ -591,18 +586,18 @@ impl Multires {
             let lvl = &mut self.levels[j];
             let all_zero = lvl.positions.iter().zip(&new_smooth).all(|(p, s)| *p == *s);
             if all_zero {
-                lvl.details.clear();
+                lvl.details = Arc::default();
             } else {
-                lvl.details = lvl.positions.iter().zip(&new_smooth).map(|(p, s)| *p - *s).collect();
+                lvl.details = lvl.positions.iter().zip(&new_smooth).map(|(p, s)| *p - *s).collect::<Vec<_>>().into();
             }
         }
         for j in k + 1..self.levels.len() {
             let smooth = self.smooth_from(j);
             let lvl = &mut self.levels[j];
             if lvl.details.is_empty() {
-                lvl.positions = smooth;
+                lvl.positions = smooth.into();
             } else {
-                lvl.positions = smooth.iter().zip(&lvl.details).map(|(s, d)| *s + *d).collect();
+                lvl.positions = smooth.iter().zip(lvl.details.iter()).map(|(s, d)| *s + *d).collect::<Vec<_>>().into();
             }
         }
     }
@@ -616,24 +611,26 @@ impl Multires {
     pub fn set_active_positions(&mut self, mesh: &Mesh) {
         assert!(self.is_bound_to(mesh), "multires stack is not bound to this mesh");
         let k = self.active;
-        {
-            let lvl = &mut self.levels[k];
-            if self.identity {
-                lvl.positions.copy_from_slice(&mesh.positions);
-            } else {
-                for (v, &src) in mesh.source_vertices().iter().enumerate() {
-                    lvl.positions[src as usize] = mesh.positions[v];
-                }
-            }
-        }
+        self.copy_active_positions(mesh);
         if k > 0 {
             let smooth = self.smooth_from(k);
             let lvl = &mut self.levels[k];
             let all_zero = lvl.positions.iter().zip(&smooth).all(|(p, s)| *p == *s);
             if all_zero {
-                lvl.details.clear();
+                lvl.details = Arc::default();
             } else {
-                lvl.details = lvl.positions.iter().zip(&smooth).map(|(p, s)| *p - *s).collect();
+                lvl.details = lvl.positions.iter().zip(&smooth).map(|(p, s)| *p - *s).collect::<Vec<_>>().into();
+            }
+        }
+    }
+
+    fn copy_active_positions(&mut self, mesh: &Mesh) {
+        let positions = Arc::make_mut(&mut self.levels[self.active].positions);
+        if self.identity {
+            positions.copy_from_slice(&mesh.positions);
+        } else {
+            for (v, &src) in mesh.source_vertices().iter().enumerate() {
+                positions[src as usize] = mesh.positions[v];
             }
         }
     }
@@ -679,16 +676,16 @@ impl Multires {
         }
         self.sync_from(mesh);
         for (k, frames) in frames.iter().enumerate() {
-            positions(k, &mut self.levels[k].positions, frames)?;
+            positions(k, Arc::make_mut(&mut self.levels[k].positions).as_mut_slice(), frames)?;
             if self.levels[k].positions.iter().any(|point| !point.is_finite()) {
                 return None;
             }
             if k > 0 {
                 let smooth = self.smooth_from(k);
                 let level = &mut self.levels[k];
-                level.details = level.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect();
+                level.details = level.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect::<Vec<_>>().into();
                 if level.details.iter().all(|&delta| delta == Vec3::ZERO) {
-                    level.details.clear();
+                    level.details = Arc::default();
                 }
             }
         }
@@ -706,13 +703,13 @@ impl Multires {
         }
         self.sync_from(mesh);
         for level in &mut self.levels {
-            for point in &mut level.positions {
+            for point in Arc::make_mut(&mut level.positions) {
                 *point = transform.transform_point3(*point);
                 if !point.is_finite() {
                     return None;
                 }
             }
-            for detail in &mut level.details {
+            for detail in Arc::make_mut(&mut level.details) {
                 *detail = transform.transform_vector3(*detail);
             }
         }
@@ -737,7 +734,7 @@ impl Multires {
             return None;
         }
         let base = &self.levels[0];
-        let mut positions = base.positions.clone();
+        let mut positions = base.positions.to_vec();
         let active = &self.levels[self.active];
         // Inherited vertices keep their IDs when subdividing. Carry any
         // unsynced movement of those vertices onto the stored base.
@@ -769,7 +766,7 @@ impl Multires {
         } else {
             vec![false; base.triangles.len()]
         };
-        Some(MeshData { positions, triangles: base.triangles.clone(), hidden, ..Default::default() })
+        Some(MeshData { positions, triangles: base.triangles.to_vec(), hidden, ..Default::default() })
     }
 
     /// Subdivided positions of level `k − 1`, in level `k` order, by the
@@ -780,7 +777,7 @@ impl Multires {
 
     fn refine_positions(&self, k: usize, positions: &[Vec3]) -> Vec<Vec3> {
         let smooth = self.levels[k].smooth;
-        match self.levels[k].refinement.as_ref().expect("levels above 0 have a refinement") {
+        match self.levels[k].refinement.as_deref().expect("levels above 0 have a refinement") {
             Refinement::Loop(r) if smooth => loop_positions(positions, r),
             Refinement::Loop(r) => positions
                 .iter()
@@ -788,10 +785,10 @@ impl Multires {
                 .chain(r.edges.iter().map(|e| (positions[e.a as usize] + positions[e.b as usize]) * 0.5))
                 .collect(),
             Refinement::Cc(r) if smooth => {
-                cc_positions(positions, self.levels[k - 1].polys.as_ref().expect("quad level"), r)
+                cc_positions(positions, self.levels[k - 1].polys.as_deref().expect("quad level"), r)
             }
             Refinement::Cc(r) => {
-                linear_cc_points(positions.to_vec(), self.levels[k - 1].polys.as_ref().expect("quad level"), r)
+                linear_cc_points(positions.to_vec(), self.levels[k - 1].polys.as_deref().expect("quad level"), r)
             }
         }
     }
@@ -919,15 +916,15 @@ impl Multires {
             if level > record.level {
                 deltas = self.refine_positions(level, &deltas);
             }
-            for (position, delta) in self.levels[level].positions.iter_mut().zip(&deltas) {
+            for (position, delta) in Arc::make_mut(&mut self.levels[level].positions).iter_mut().zip(&deltas) {
                 *position += *delta;
             }
             if level > 0 {
                 let smooth = self.smooth_from(level);
                 let current = &mut self.levels[level];
-                current.details = current.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect();
+                current.details = current.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect::<Vec<_>>().into();
                 if current.details.iter().all(|&delta| delta == Vec3::ZERO) {
-                    current.details.clear();
+                    current.details = Arc::default();
                 }
             }
         }
@@ -972,7 +969,7 @@ impl Multires {
         for k in self.active + 1..=record.level {
             let coarse = self.levels[k - 1].positions.len();
             let inherited = self.refine_colors(k, native[..coarse].to_vec());
-            let detail = &mut self.levels[k].paint;
+            let detail = Arc::make_mut(&mut self.levels[k].paint);
             if detail.is_empty() {
                 detail.resize(inherited.len(), Vec3::ZERO);
             }
@@ -1030,9 +1027,9 @@ impl Multires {
             let lvl = &mut self.levels[k];
             let all_zero = lvl.positions.iter().zip(&base).all(|(p, s)| *p == *s);
             if all_zero {
-                lvl.details.clear();
+                lvl.details = Arc::default();
             } else {
-                lvl.details = lvl.positions.iter().zip(&base).map(|(p, s)| *p - *s).collect();
+                lvl.details = lvl.positions.iter().zip(&base).map(|(p, s)| *p - *s).collect::<Vec<_>>().into();
             }
         }
         true
@@ -1040,7 +1037,7 @@ impl Multires {
 
     /// The crease sharpness of level `k`'s edges, as a lookup.
     fn sharpness_of(&self, k: usize) -> Box<dyn Fn(u32, u32) -> f32 + Sync + '_> {
-        match self.levels[k].refinement.as_ref() {
+        match self.levels[k].refinement.as_deref() {
             Some(Refinement::Cc(r)) => Box::new(move |a: u32, b: u32| child_sharpness(r, a, b)),
             _ => {
                 let map: HashMap<[u32; 2], f32> = self.creases.iter().map(|&(k, w)| (k, sharpness(w))).collect();
@@ -1053,16 +1050,16 @@ impl Multires {
     fn refine_level(&self, top: usize, smooth: bool) -> Level {
         let lvl = &self.levels[top];
         let uv = lvl.refined_uvs().unwrap_or_default();
-        let mut level = match &lvl.polys {
+        let mut level = match lvl.polys.as_deref() {
             None => {
                 let (triangles, refinement) = refine(&lvl.triangles, lvl.positions.len());
                 Level {
-                    uv,
-                    triangles,
-                    positions: Vec::new(),
-                    details: Vec::new(),
-                    paint: Vec::new(),
-                    refinement: Some(Refinement::Loop(refinement)),
+                    uv: uv.into(),
+                    triangles: triangles.into(),
+                    positions: Arc::default(),
+                    details: Arc::default(),
+                    paint: Arc::default(),
+                    refinement: Some(Refinement::Loop(refinement).into()),
                     polys: None,
                     smooth,
                 }
@@ -1070,31 +1067,32 @@ impl Multires {
             Some(polys) => {
                 let sharp = self.sharpness_of(top);
                 let (quads, refinement) = refine_cc(polys, lvl.positions.len(), &*sharp);
-                let triangles = quads.par_iter().flat_map_iter(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
+                let triangles: Vec<_> =
+                    quads.par_iter().flat_map_iter(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
                 Level {
-                    uv,
-                    triangles,
-                    positions: Vec::new(),
-                    details: Vec::new(),
-                    paint: Vec::new(),
-                    refinement: Some(Refinement::Cc(refinement)),
-                    polys: Some(Polys::Quads(quads)),
+                    uv: uv.into(),
+                    triangles: triangles.into(),
+                    positions: Arc::default(),
+                    details: Arc::default(),
+                    paint: Arc::default(),
+                    refinement: Some(Refinement::Cc(refinement).into()),
+                    polys: Some(Polys::Quads(quads).into()),
                     smooth,
                 }
             }
         };
         let prev = &lvl.positions;
-        level.positions = match level.refinement.as_ref().expect("just made") {
+        let positions = match level.refinement.as_deref().expect("just made") {
             Refinement::Loop(r) if smooth => loop_positions(prev, r),
             Refinement::Loop(r) => prev
                 .iter()
                 .copied()
                 .chain(r.edges.iter().map(|e| (prev[e.a as usize] + prev[e.b as usize]) * 0.5))
                 .collect(),
-            Refinement::Cc(r) if smooth => cc_positions(prev, lvl.polys.as_ref().expect("quad level"), r),
-            Refinement::Cc(r) => linear_cc_points(prev.to_vec(), lvl.polys.as_ref().expect("quad level"), r),
+            Refinement::Cc(r) if smooth => cc_positions(prev, lvl.polys.as_deref().expect("quad level"), r),
+            Refinement::Cc(r) => linear_cc_points(prev.to_vec(), lvl.polys.as_deref().expect("quad level"), r),
         };
-        level.details = Vec::new();
+        level.positions = positions.into();
         level
     }
 
@@ -1195,7 +1193,7 @@ impl Multires {
         if self.active > 0 && self.scheme == Scheme::CatmullClark {
             // The new base keeps the creases its edges have at this level.
             let sharp = self.sharpness_of(self.active);
-            let polys = self.levels[self.active].polys.as_ref().expect("quad level");
+            let polys = self.levels[self.active].polys.as_deref().expect("quad level");
             let mut creases: Vec<([u32; 2], f32)> = Vec::new();
             let mut seen = HashSet::new();
             for f in 0..polys.len() {
@@ -1215,18 +1213,21 @@ impl Multires {
         self.levels.drain(..self.active);
         self.active = 0;
         let base = &mut self.levels[0];
-        base.details.clear();
+        base.details = Arc::default();
         base.refinement = None;
         self.base_signature = crate::fur::topology_signature(base.positions.len(), &base.triangles);
         // A base is kept as general polygons (as saved).
-        if let Some(Polys::Quads(q)) = &base.polys {
+        if let Some(Polys::Quads(q)) = base.polys.as_deref() {
             let n = q.len() as u32;
-            base.polys = Some(Polys::Mixed {
-                offsets: (0..=n).map(|f| 4 * f).collect(),
-                corners: q.iter().flatten().copied().collect(),
-                tri_offsets: (0..=n).map(|f| 2 * f).collect(),
-                tris: (0..2 * n).collect(),
-            });
+            base.polys = Some(
+                Polys::Mixed {
+                    offsets: (0..=n).map(|f| 4 * f).collect(),
+                    corners: q.iter().flatten().copied().collect(),
+                    tri_offsets: (0..=n).map(|f| 2 * f).collect(),
+                    tris: (0..2 * n).collect(),
+                }
+                .into(),
+            );
         }
     }
 
@@ -1276,7 +1277,7 @@ impl Multires {
                 if diff.iter().all(|d| d.abs().max_element() < 1e-6) { Vec::new() } else { diff }
             }
         };
-        self.levels[k].paint = paint;
+        self.levels[k].paint = paint.into();
     }
 
     /// Attributes of level `k − 1` carried up to level `k`, with the
@@ -1288,7 +1289,7 @@ impl Multires {
             if up.color.is_empty() {
                 up.color.resize(paint.len(), crate::WHITE);
             }
-            for (c, d) in up.color.iter_mut().zip(paint) {
+            for (c, d) in up.color.iter_mut().zip(paint.iter()) {
                 *c += *d;
             }
         }
@@ -1327,23 +1328,25 @@ impl Multires {
         if colors.is_empty() {
             return colors;
         }
-        match self.levels[k].refinement.as_ref().expect("refined level") {
+        match self.levels[k].refinement.as_deref().expect("refined level") {
             Refinement::Loop(r) => {
                 let edges: Vec<_> =
                     r.edges.iter().map(|e| (colors[e.a as usize] + colors[e.b as usize]) * 0.5).collect();
                 colors.extend(edges);
                 colors
             }
-            Refinement::Cc(r) => linear_cc_points(colors, self.levels[k - 1].polys.as_ref().expect("quad level"), r),
+            Refinement::Cc(r) => linear_cc_points(colors, self.levels[k - 1].polys.as_deref().expect("quad level"), r),
         }
     }
 
     /// Attributes of level `k − 1` carried up to level `k` (interpolated).
     fn attributes_up_carried(&self, k: usize, mut a: Attributes) -> Attributes {
         a.color = self.refine_colors(k, a.color);
-        let r = match self.levels[k].refinement.as_ref().expect("refined level") {
+        let r = match self.levels[k].refinement.as_deref().expect("refined level") {
             Refinement::Loop(r) => r,
-            Refinement::Cc(r) => return cc_attributes_up(self.levels[k - 1].polys.as_ref().expect("quad level"), r, a),
+            Refinement::Cc(r) => {
+                return cc_attributes_up(self.levels[k - 1].polys.as_deref().expect("quad level"), r, a);
+            }
         };
         let mut mask = a.mask;
         let edge_mask: Vec<f32> = r.edges.iter().map(|e| (mask[e.a as usize] + mask[e.b as usize]) * 0.5).collect();
@@ -1372,13 +1375,13 @@ impl Multires {
     fn level_data(&self, a: Attributes) -> MeshData {
         let lvl = &self.levels[self.active];
         MeshData {
-            positions: lvl.positions.clone(),
-            triangles: lvl.triangles.clone(),
+            positions: lvl.positions.to_vec(),
+            triangles: lvl.triangles.to_vec(),
             mask: a.mask,
             groups: a.groups,
             hidden: a.hidden,
             color: a.color,
-            uv: lvl.uv.clone(),
+            uv: lvl.uv.to_vec(),
             uv_seams: Vec::new(),
         }
     }
@@ -1429,7 +1432,7 @@ impl Multires {
                     + l.triangles.len() * 12
                     + l.uv.len() * 24
                     + l.positions.len() * 16
-                    + l.polys.as_ref().map_or(0, Polys::bytes)
+                    + l.polys.as_deref().map_or(0, Polys::bytes)
             })
             .sum();
         levels + self.unclamped_paint.capacity() * 16
@@ -1467,11 +1470,15 @@ impl Multires {
     pub fn mirror(&mut self, active: &mut MeshData, scale: Vec3) {
         let flip = |p: &mut Vec3| *p *= scale;
         for (k, lvl) in self.levels.iter_mut().enumerate() {
-            lvl.positions.iter_mut().for_each(flip);
-            lvl.details.iter_mut().for_each(flip);
-            let quads = matches!(lvl.polys, Some(Polys::Quads(_)));
-            mirror_faces(&mut lvl.triangles, &mut lvl.uv, quads);
-            match &mut lvl.polys {
+            Arc::make_mut(&mut lvl.positions).iter_mut().for_each(flip);
+            Arc::make_mut(&mut lvl.details).iter_mut().for_each(flip);
+            let quads = matches!(lvl.polys.as_deref(), Some(Polys::Quads(_)));
+            mirror_faces(
+                Arc::make_mut(&mut lvl.triangles).as_mut_slice(),
+                Arc::make_mut(&mut lvl.uv).as_mut_slice(),
+                quads,
+            );
+            match lvl.polys.as_mut().map(Arc::make_mut) {
                 Some(Polys::Quads(q)) => q.iter_mut().for_each(|[_, b, _, d]| std::mem::swap(b, d)),
                 Some(Polys::Mixed { offsets, corners, .. }) => {
                     for f in 0..offsets.len() - 1 {
@@ -1533,7 +1540,7 @@ impl Multires {
             && paint.iter().flatten().all(|c| c.is_finite());
         if fits {
             for (l, p) in self.levels.iter_mut().zip(paint) {
-                l.paint = p;
+                l.paint = p.into();
             }
         }
         fits
@@ -1545,15 +1552,15 @@ impl Multires {
         if uv.len() != self.levels[0].triangles.len() || uv.iter().flatten().any(|p| !p.is_finite()) {
             return false;
         }
-        self.levels[0].uv = uv;
+        self.levels[0].uv = uv.into();
         for i in 1..self.levels.len() {
             let Some(uv) = self.levels[i - 1].refined_uvs() else {
                 for level in &mut self.levels {
-                    level.uv.clear();
+                    level.uv = Arc::default();
                 }
                 return false;
             };
-            self.levels[i].uv = uv;
+            self.levels[i].uv = uv.into();
         }
         true
     }
@@ -1571,11 +1578,11 @@ impl Multires {
             return None;
         }
         let mut levels = vec![Level {
-            uv: Vec::new(),
-            triangles: base_triangles,
-            positions: base_pos,
-            details: Vec::new(),
-            paint: Vec::new(),
+            uv: Arc::default(),
+            triangles: base_triangles.into(),
+            positions: base_pos.into(),
+            details: Arc::default(),
+            paint: Arc::default(),
             refinement: None,
             polys: None,
             smooth: true,
@@ -1590,12 +1597,12 @@ impl Multires {
             let all_zero = pos.iter().zip(&smooth).all(|(p, s)| *p == *s);
             let details = if all_zero { Vec::new() } else { pos.iter().zip(&smooth).map(|(p, s)| *p - *s).collect() };
             levels.push(Level {
-                uv: Vec::new(),
-                triangles,
-                positions: pos,
-                details,
-                paint: Vec::new(),
-                refinement: Some(Refinement::Loop(refinement)),
+                uv: Arc::default(),
+                triangles: triangles.into(),
+                positions: pos.into(),
+                details: details.into(),
+                paint: Arc::default(),
+                refinement: Some(Refinement::Loop(refinement).into()),
                 polys: None,
                 smooth: true,
             });
@@ -1616,7 +1623,7 @@ impl Multires {
     /// corners and its base triangles, as flat lists with offsets, and the
     /// base creases. None for Loop stacks.
     pub fn base_polygons(&self) -> Option<BasePolygons<'_>> {
-        match self.levels[0].polys.as_ref()? {
+        match self.levels[0].polys.as_deref()? {
             Polys::Mixed { offsets, corners, tri_offsets, tris } => Some(BasePolygons {
                 offsets: offsets.as_slice(),
                 corners: corners.as_slice(),
@@ -1678,13 +1685,13 @@ impl Multires {
             scheme: Scheme::CatmullClark,
             base_signature: crate::fur::topology_signature(n, &base_triangles),
             levels: vec![Level {
-                uv: Vec::new(),
-                triangles: base_triangles,
-                positions: base_pos,
-                details: Vec::new(),
-                paint: Vec::new(),
+                uv: Arc::default(),
+                triangles: base_triangles.into(),
+                positions: base_pos.into(),
+                details: Arc::default(),
+                paint: Arc::default(),
                 refinement: None,
-                polys: Some(Polys::Mixed { offsets, corners, tri_offsets, tris }),
+                polys: Some(Polys::Mixed { offsets, corners, tri_offsets, tris }.into()),
                 smooth: true,
             }],
             creases,
@@ -1698,13 +1705,13 @@ impl Multires {
             if pos.len() != level.positions.len() {
                 return None;
             }
-            let all_zero = pos.iter().zip(&level.positions).all(|(p, s)| *p == *s);
+            let all_zero = pos.iter().zip(level.positions.iter()).all(|(p, s)| *p == *s);
             if all_zero {
-                level.details.clear();
+                level.details = Arc::default();
             } else {
-                level.details = pos.iter().zip(&level.positions).map(|(p, s)| *p - *s).collect();
+                level.details = pos.iter().zip(level.positions.iter()).map(|(p, s)| *p - *s).collect::<Vec<_>>().into();
             }
-            level.positions = pos;
+            level.positions = pos.into();
             m.levels.push(level);
         }
         Some(m)
@@ -1720,7 +1727,7 @@ impl Multires {
     /// this is a CC stack and `level > 0`: previous vertex count and each
     /// edge's endpoints in the level below.
     pub fn cc_edge_endpoints(&self, level: usize) -> Option<(usize, Vec<(u32, u32)>)> {
-        let Refinement::Cc(r) = self.levels.get(level)?.refinement.as_ref()? else {
+        let Refinement::Cc(r) = self.levels.get(level)?.refinement.as_deref()? else {
             return None;
         };
         Some((r.n_prev, r.edges.iter().map(|e| (e.a, e.b)).collect()))
@@ -1732,13 +1739,13 @@ impl Multires {
     pub fn install_active_positions(&mut self, positions: Vec<Vec3>) {
         let lvl = &mut self.levels[self.active];
         assert_eq!(positions.len(), lvl.positions.len());
-        let details: Vec<Vec3> = positions.iter().zip(&lvl.positions).map(|(p, s)| *p - *s).collect();
+        let details: Vec<_> = positions.iter().zip(lvl.positions.iter()).map(|(p, s)| *p - *s).collect();
         if details.iter().all(|d| d.length_squared() < 1e-20) {
-            lvl.details.clear();
+            lvl.details = Arc::default();
         } else {
-            lvl.details = details;
+            lvl.details = details.into();
         }
-        lvl.positions = positions;
+        lvl.positions = positions.into();
     }
 
     /// Active level as [`MeshData`] with empty attributes (mask/groups cleared).
@@ -2370,6 +2377,61 @@ mod tests {
     }
 
     #[test]
+    fn pose_snapshots_share_subdivision_buffers_and_detach_changed_geometry() {
+        for scheme in [Scheme::Loop, Scheme::CatmullClark] {
+            let base = crate::primitives::quad_sphere(3, 1.0);
+            let mut stack = Multires::new_with(&base, scheme, None);
+            let mut fine = Mesh::from_data(stack.add_level(&base));
+            stack.bind(&fine);
+            let tip = fine.positions.len() - 1;
+            fine.positions[tip] += Vec3::new(0.0, 0.125, 0.0);
+            stack.set_active_positions(&fine);
+            let unposed_fine = stack.levels[1].positions.clone();
+            let mut base = Mesh::from_data(stack.set_level(&fine, 0));
+            stack.bind(&base);
+            let paint = vec![Vec3::splat(0.2); fine.vertex_count()];
+            assert!(stack.restore_level_paint(vec![Vec::new(), paint]));
+            let mut posed = stack.clone();
+            // A clean save/level sync preserves the position buffers, even
+            // when the active mesh has a reordered point layout.
+            posed.sync_from(&base);
+            for (source, snapshot) in stack.levels.iter().zip(&posed.levels) {
+                assert!(Arc::ptr_eq(&source.positions, &snapshot.positions));
+                assert!(Arc::ptr_eq(&source.details, &snapshot.details));
+                assert!(Arc::ptr_eq(&source.triangles, &snapshot.triangles));
+            }
+
+            let shift = Vec3::new(0.5, -0.25, 0.125);
+            let frames: Vec<_> =
+                stack.levels.iter().map(|level| vec![Mat4::from_translation(shift); level.positions.len()]).collect();
+            posed
+                .repose_levels(&mut base, &frames, |_, points, frames| {
+                    for (point, frame) in points.iter_mut().zip(frames) {
+                        *point = frame.transform_point3(*point);
+                    }
+                    Some(())
+                })
+                .unwrap();
+
+            for (source, snapshot) in stack.levels.iter().zip(&posed.levels) {
+                assert!(!Arc::ptr_eq(&source.positions, &snapshot.positions));
+                assert!(Arc::ptr_eq(&source.triangles, &snapshot.triangles));
+                assert!(Arc::ptr_eq(&source.uv, &snapshot.uv));
+                assert!(Arc::ptr_eq(&source.paint, &snapshot.paint));
+                if let (Some(a), Some(b)) = (&source.refinement, &snapshot.refinement) {
+                    assert!(Arc::ptr_eq(a, b));
+                }
+                assert!(source.positions.iter().zip(snapshot.positions.iter()).all(|(&a, &b)| b == a + shift));
+            }
+            assert!(Arc::ptr_eq(&unposed_fine, &stack.levels[1].positions));
+            let seen_fine = posed.set_level(&base, 1);
+            assert!(
+                seen_fine.positions.iter().zip(unposed_fine.iter()).all(|(&after, &before)| after == before + shift)
+            );
+        }
+    }
+
+    #[test]
     fn base_collider_carries_live_coarse_vertices_and_visibility_for_both_schemes() {
         let mut base = crate::primitives::plane(2, 1.0);
         let hidden =
@@ -2520,7 +2582,7 @@ mod tests {
         stack.apply_level_displacements(&mut coarse, &layer, -1.0).unwrap();
         assert_eq!(coarse.positions, coarse_before);
         let data = stack.set_level(&coarse, 1);
-        assert_eq!(data.positions, before);
+        assert_eq!(data.positions.as_slice(), before.as_slice());
         let fine = rebuild(&mut stack, data);
         let data = stack.set_level(&fine, 0);
         let mut coarse = rebuild(&mut stack, data);
@@ -2580,7 +2642,7 @@ mod tests {
                     let expected = stack.transfer_displacements(1, target, deltas.clone()).unwrap();
                     let before = &stack.levels[target].positions;
                     let after = stack.clone().set_level(&edited, target).positions;
-                    for ((&after, &before), expected) in after.iter().zip(before).zip(expected) {
+                    for ((&after, &before), expected) in after.iter().zip(before.iter()).zip(expected) {
                         assert!((after - before - expected).length() < 1e-5, "{scheme:?}, {smooth}, {target}");
                     }
                 }

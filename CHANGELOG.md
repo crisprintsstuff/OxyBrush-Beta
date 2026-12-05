@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Subdivision levels.** Pose workers, level changes, saves, and Undo share cached level buffers until a buffer changes, making snapshots of dense sculpts quicker.
+
 - **OxyPose (Beta).** Smooth automatic weights along nearest-bone boundaries, use a whole-mesh refresh after posing, and hide fur by default during weight painting.
 
 ### Fixed
