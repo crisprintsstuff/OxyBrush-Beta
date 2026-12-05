@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **OxyPose joint dragging (Beta).** Pull a joint marker in the viewport to pose a limb and release to apply the pose to the skin and attached pieces in one Undo step. [RFC 0072](docs/rfcs/0072-viewport-joint-pulls.md)
 - **OxyPose skin-weight painting (Beta).** Paint, subtract, or smooth a joint’s influence on the base mesh, including when the figure is posed. Inspect the weight overlay on any subdivision level. Each stroke is undoable and the weights save with the project. [RFC 0071](docs/rfcs/0071-pose-authoring.md)
 - **OxyPose pose library (Beta).** Save named poses on an armature, find them by name, and reapply them after reopening a project. Rename, update, and remove presets with Undo. [RFC 0071](docs/rfcs/0071-pose-authoring.md)
 - **OxyPose joint attachments (Beta).** Attach a solid piece to a named joint from Pieces. It follows the joint without bending, and the attachment saves with the project. [RFC 0071](docs/rfcs/0071-pose-authoring.md)
