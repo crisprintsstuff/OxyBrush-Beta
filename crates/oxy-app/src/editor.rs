@@ -12904,6 +12904,107 @@ mod tests {
     }
 
     #[test]
+    fn rig_pose_library_reapplies_subdivision_sculpt_and_props_after_reload() {
+        use crate::rig_pose::library::PoseLibraryEdit::{Remove, Rename, Save, Update};
+
+        let mut ed = editor();
+        ed.add_level();
+        wait_job(&mut ed);
+        assert_eq!(ed.multires_level(), Some((1, 2)));
+        ed.living.enabled = true;
+        ed.living.save = true;
+        ed.symmetry.x = false;
+        ed.pointer = Some(Vec2::new(370.0, 293.0));
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_moved(Vec2::new(425.0, 306.0));
+        ed.pointer_up();
+
+        let skin = ed.scene.active().id;
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        let elbow = guide.add_child(0, Vec3::ZERO, 0.45);
+        let wrist = guide.add_child(elbow, Vec3::Y * 0.6, 0.45) as u32;
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let owner = ed.scene.parent_of(skin).expect("bound armature");
+        let prop = Piece::new("Gauntlet", primitives::icosphere(0, 0.2));
+        let prop_id = prop.id;
+        ed.add_piece(prop, "Add gauntlet");
+        ed.attach_piece_to_joint(prop_id, owner, wrist);
+        let owner_index = ed.scene.index_of(owner).unwrap();
+        ed.scene.set_active(owner_index);
+
+        let angles_a = vec![Vec3::ZERO, Vec3::X * 20.0, Vec3::Z * 35.0];
+        let angles_b = vec![Vec3::Y * 15.0, Vec3::ZERO, Vec3::ZERO];
+        let points = |ed: &Editor| {
+            ["Sphere", "Gauntlet"]
+                .map(|name| ed.scene.pieces.iter().find(|piece| piece.name == name).unwrap().mesh.positions.clone())
+        };
+        let check_shape = |left: &[Vec<Vec3>; 2], right: &[Vec<Vec3>; 2]| {
+            for (left, right) in left.iter().zip(right) {
+                assert_eq!(left.len(), right.len());
+                assert!(left.iter().zip(right).all(|(p, &q)| p.abs_diff_eq(q, 2e-4)));
+            }
+        };
+        ed.pose_rig(angles_a.clone());
+        wait_job(&mut ed);
+        let shape_a = points(&ed);
+        assert!(ed.edit_pose_library(Save("Reach".into())));
+
+        ed.pose_rig(angles_b.clone());
+        wait_job(&mut ed);
+        let shape_b = points(&ed);
+        assert_ne!(shape_a[0], shape_b[0]);
+        assert_ne!(shape_a[1], shape_b[1]);
+        assert!(ed.edit_pose_library(Save("Stand".into())));
+        ed.rename_pose_joint(wrist as usize, "Left wrist");
+        assert!(ed.edit_pose_library(Rename(0, "Reach forward".into())));
+        assert!(ed.edit_pose_library(Update(0)));
+        assert_eq!(ed.scene.active().rig.as_ref().unwrap().saved_poses()[0].angles.as_ref(), angles_b.as_slice());
+        assert_eq!(points(&ed), shape_b);
+        ed.undo_scene();
+        assert!(ed.edit_pose_library(Remove(0)));
+        assert_eq!(ed.scene.active().rig.as_ref().unwrap().saved_poses().len(), 1);
+        assert_eq!(points(&ed), shape_b);
+        ed.undo_scene();
+        ed.apply_saved_pose(0);
+        wait_job(&mut ed);
+        check_shape(&points(&ed), &shape_a);
+        ed.undo_scene();
+        assert_eq!(points(&ed), shape_b);
+        let library = ed.scene.active().rig.as_ref().unwrap().saved_poses();
+        assert_eq!(library[0].name, "Reach forward");
+        assert_eq!(library[0].angles.as_ref(), angles_a.as_slice());
+        assert_eq!(library[1].name, "Stand");
+
+        let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.living.enabled = true;
+        reopened.living.save = true;
+        reopened.scene = Scene::from_data(data).unwrap();
+        reopened.living_adopt_loaded();
+        assert!(reopened.scene.active().is_armature());
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().names().nth(wrist as usize), Some("Left wrist"));
+        let before = points(&reopened);
+        reopened.apply_saved_pose(0);
+        wait_job(&mut reopened);
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles_a);
+        let after = points(&reopened);
+        assert_ne!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        reopened.apply_saved_pose(1);
+        wait_job(&mut reopened);
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), angles_b);
+        check_shape(&points(&reopened), &before);
+        reopened.undo_scene();
+        assert_eq!(points(&reopened), after);
+        reopened.redo_scene();
+        check_shape(&points(&reopened), &before);
+    }
+
+    #[test]
     fn rig_rebinds_rebuilt_skin_and_previews_joint_weights_without_editing_it() {
         let mut ed = editor();
         let mut layout = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);

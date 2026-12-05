@@ -1,5 +1,7 @@
 //! Bind and re-pose sculpt rigs while preserving sculpt edits.
 
+pub(crate) mod library;
+
 use crate::{
     document::Document,
     editor::{Drag, Editor, JobResult},
@@ -661,12 +663,12 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     }
     let Some(piece) = ed.pose_owner() else { return };
     let Some(rig) = &piece.rig else { return };
+    let unavailable = ed.pose_unavailable(piece, rig);
     let mut apply = None;
     let mut rename = None;
     let mut selected = ed.pose_joint.filter(|&(id, _)| id == piece.id).map(|(_, index)| index);
     egui::CollapsingHeader::new("Applied rig").default_open(ed.show_rig_tools).show(ui, |ui| {
         ui.strong(&piece.name);
-        let unavailable = ed.pose_unavailable(piece, rig);
         let attached = followers(&ed.scene, piece.id).count();
         if attached > 0 {
             let noun = if attached == 1 { "mesh" } else { "meshes" };
@@ -747,7 +749,7 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                     draft.rename = None;
                 }
             }
-            if let Some(reason) = unavailable {
+            if let Some(reason) = &unavailable {
                 ui.label(reason);
                 return;
             }
@@ -774,6 +776,7 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if let Some(angles) = apply {
         ed.pose_rig(angles);
     }
+    library::controls(ui, ed, busy, unavailable.as_deref());
 }
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
