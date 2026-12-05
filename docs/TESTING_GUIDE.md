@@ -288,6 +288,26 @@ Compare runs with the same adapter, driver, thread count, brush, mesh size,
 and build profile. Include those details and the whole timing table when
 sharing results. Software adapters are useful for checking the benchmark runs.
 
+### Experimental Draw compute
+
+Run the fixed-topology Draw comparison on the adapter you want to measure.
+The `smoke` case checks CPU geometry parity, masks, hidden faces, mirrored
+stamps, exact Undo and Redo, and project encoding and decoding.
+
+```sh
+cargo run --release -p oxy-render --example gpu_draw_timing -- smoke
+cargo run --release -p oxy-render --example gpu_draw_timing -- 1m
+cargo run --release -p oxy-render --example gpu_draw_timing -- 10m
+```
+
+Both paths apply the same Draw stamps, including overlapping X mirror copies.
+The compute path measures candidate packing, transfer and dispatch through
+readback, then CPU Undo capture and mesh updates. Each timing sample includes
+both mirror copies. The benchmark excludes raycasting, stroke interpolation,
+rendering, and presentation. Use `stroke_timing` above for offscreen frame
+measurements. Include the adapter, profile, and timing table when sharing
+results. Mesa llvmpipe validates the compute path on a CPU.
+
 ## 4. Reporting
 
 - **Bugs:** in the app, **Help > Report a bug…** opens a GitHub issue form with your version, OS and GPU filled in. Please include steps to reproduce and attach the log file (**Help > Open log folder**; after a crash use `oxybrush.previous.log`).

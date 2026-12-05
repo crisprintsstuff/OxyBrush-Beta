@@ -24,6 +24,7 @@ rayon.workspace = true
 pollster.workspace = true
 
 [dev-dependencies]
+oxy-doc.workspace = true
 oxy-history.workspace = true
 oxy-sculpt.workspace = true
 # Validates the WGSL shaders in tests without a GPU (pure Rust, part of wgpu).

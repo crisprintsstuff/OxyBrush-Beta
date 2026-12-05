@@ -30,5 +30,33 @@ One Linux cloud run of the existing `oxy-sculpt` `dab_timing` example used
 1,310,720 triangles and two Rayon threads. It measured about 2.2 ms per
 wide Draw dab and 7.0 ms per wide Smooth dab. Updating normals and bounds
 for roughly 14,600 vertices in isolation took about 1.1 ms. These are CPU
-measurements from an optimized development build. The next measurement is
-input-to-frame latency on a hardware GPU, including upload and drawing.
+measurements from an optimized development build. The offscreen stroke
+profiler now measures the pipeline through frame completion. Physical GPU
+and display measurements remain open.
+
+### Draw compute experiment
+
+The `gpu_draw_timing` example runs a fixed-topology Draw stamp on wgpu
+storage buffers. It packs only vertices from chunks intersecting the brush.
+Compute evaluates smooth falloff, mask and facing, reduces the weighted area
+normal, and displaces the candidates. Each symmetry copy runs in stroke order.
+The CPU applies the readback through the usual mesh update and Undo paths.
+The benchmark is standalone and covers a fixed Draw configuration.
+
+On Linux with Mesa llvmpipe (software Vulkan), two Rayon threads and the
+optimized development profile, 48 timed mirrored stamps produced these
+results. Mesh positions matched the CPU brush within 0.0000064 units on the
+radius-one sphere. The smoke case also verified exact Undo, Redo, and
+project round-trip positions.
+
+| Triangles | CPU median / p95 | Compute with transfers median / p95 |
+| --- | --- | --- |
+| 1,002,252 | 1.31 / 3.25 ms | 3.69 / 15.81 ms |
+| 10,002,828 | 10.01 / 13.04 ms | 20.66 / 29.10 ms |
+
+The compute path includes candidate packing, upload, dispatch, readback,
+and CPU mesh updates. Its transfer-and-compute phase took 11.43 ms median
+in the 10M run. Before integrating a brush, test on hardware and compare
+a GPU-resident preview that reads positions back once per stroke against this
+per-dab baseline. Use the [profiling guide](../TESTING_GUIDE.md#experimental-draw-compute)
+to repeat the comparison.
