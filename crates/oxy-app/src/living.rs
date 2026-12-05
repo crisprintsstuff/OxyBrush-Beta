@@ -372,8 +372,14 @@ pub(crate) fn repose_stack(
     stack: &mut Multires,
     mesh: &mut Mesh,
     frames: &[Vec<Mat4>],
+    masks: Option<&[Vec<f32>]>,
     records: &mut [(u64, StrokeProjection)],
 ) -> Option<()> {
+    let blend = |level: usize, i: usize, before: Vec3, after: Vec3| match masks.map_or(0.0, |masks| masks[level][i]) {
+        0.0 => after,
+        1.0 => before,
+        mask => before.lerp(after, 1.0 - mask),
+    };
     let mut layers = BTreeMap::<usize, (Vec<Vec3>, Vec<Vec3>)>::new();
     for (_, stroke) in &mut *records {
         if stroke.native.is_none() {
@@ -401,16 +407,19 @@ pub(crate) fn repose_stack(
         if !displacements.is_empty() && stroke.applied != 0.0 {
             let (before, after) =
                 layers.entry(level).or_insert_with(|| (vec![Vec3::ZERO; points], vec![Vec3::ZERO; points]));
+            // Keep the full layer contribution for computing the unmasked
+            // target. Store the masked native deltas for later layer edits.
             for &(index, delta) in displacements {
                 let i = index as usize;
                 let transformed = level_frames.get(i)?.transform_vector3(delta);
                 before[i] += delta * stroke.applied;
                 after[i] += transformed * stroke.applied;
-                moved.push((index, transformed));
+                moved.push((index, blend(level, i, delta, transformed)));
             }
         } else {
             for &(index, delta) in displacements {
-                moved.push((index, level_frames.get(index as usize)?.transform_vector3(delta)));
+                let i = index as usize;
+                moved.push((index, blend(level, i, delta, level_frames.get(i)?.transform_vector3(delta))));
             }
         }
         native.positions = LevelDisplacements::from_parts(level, points, moved)?;
@@ -439,11 +448,11 @@ pub(crate) fn repose_stack(
     stack.repose_levels(mesh, frames, |level, points, frames| {
         if let Some((before, after)) = corrections.get(level) {
             for (i, (point, frame)) in points.iter_mut().zip(frames).enumerate() {
-                *point = frame.transform_point3(*point - before[i]) + after[i];
+                *point = blend(level, i, *point, frame.transform_point3(*point - before[i]) + after[i]);
             }
         } else {
-            for (point, frame) in points.iter_mut().zip(frames) {
-                *point = frame.transform_point3(*point);
+            for (i, (point, frame)) in points.iter_mut().zip(frames).enumerate() {
+                *point = blend(level, i, *point, frame.transform_point3(*point));
             }
         }
         Some(())

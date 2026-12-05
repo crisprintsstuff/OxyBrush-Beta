@@ -9941,6 +9941,16 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
         painter.circle_stroke(pos, ed.brush_radius_pt, EStroke::new(1.0, ed.accent_color()));
         return;
     }
+    if ed.weight_gesture_active() {
+        if let Drag::RigWeight(stroke) = &ed.drag
+            && let Some(outline) = stroke.region_outline()
+        {
+            let points = outline.into_iter().map(|p| egui::pos2(p.x, p.y) / ed.pixels_per_point).collect();
+            painter.add(egui::Shape::closed_line(points, EStroke::new(1.5, ed.accent_color())));
+        }
+        return;
+    }
+
     if ed.texture_paint_active() && !ed.brush_roles().ctrl {
         if ed.texture_retouch.tool == crate::texture_retouch::Tool::Eyedropper {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

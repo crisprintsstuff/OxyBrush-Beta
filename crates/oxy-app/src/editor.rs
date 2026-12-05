@@ -1685,6 +1685,7 @@ pub struct Editor {
     pub show_focal_length: bool,
     pub show_rig_tools: bool,
     pub show_rig_joints: bool,
+    pub(crate) pose_use_mask: bool,
     pub(crate) pose_joint: Option<(u64, usize)>,
     pub(crate) rig_weights: Option<crate::rig_pose::RigWeightPreview>,
     pub(crate) rig_weight_paint: Option<crate::rig_pose::weights::WeightSession>,
@@ -2031,6 +2032,7 @@ impl Default for Editor {
             show_focal_length: false,
             show_rig_tools: false,
             show_rig_joints: true,
+            pose_use_mask: false,
             pose_joint: None,
             rig_weights: None,
             rig_weight_paint: None,
@@ -12717,6 +12719,83 @@ mod tests {
     }
 
     #[test]
+    fn posing_uses_mask_coverage_on_single_and_subdivision_level_skins() {
+        for subdivided in [false, true] {
+            let mut ed = editor();
+            if subdivided {
+                ed.add_level();
+                wait_job(&mut ed);
+                ed.step_level(-1);
+                wait_job(&mut ed);
+                assert_eq!(ed.multires_level(), Some((0, 2)));
+            }
+            let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.4, None);
+            let joint = guide.add_child(0, Vec3::ZERO, 0.4);
+            guide.add_child(joint, Vec3::Y * 0.6, 0.3);
+            let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+            let guide_id = guide.id;
+            ed.scene.pieces.push(guide);
+            ed.bind_pose_rig(guide_id);
+            wait_job(&mut ed);
+
+            let base = ed.scene.active().mesh.positions.clone();
+            let angles = vec![Vec3::ZERO, Vec3::Z * 43.0, Vec3::ZERO];
+            ed.pose_rig(angles.clone());
+            wait_job(&mut ed);
+            let unmasked = ed.scene.active().mesh.positions.clone();
+            assert_ne!(unmasked, base);
+            ed.undo_scene();
+
+            let mask: Vec<_> = base
+                .iter()
+                .map(|p| {
+                    if p.x < -0.25 {
+                        1.0
+                    } else if p.x > 0.25 {
+                        0.0
+                    } else {
+                        0.5
+                    }
+                })
+                .collect();
+            ed.scene.active_mut().mesh.mask.clone_from(&mask);
+            ed.pose_use_mask = true;
+            ed.pose_rig(angles);
+            wait_job(&mut ed);
+            let moved = &ed.scene.active().mesh;
+            for (i, (&before, &target)) in base.iter().zip(&unmasked).enumerate() {
+                assert!(moved.positions[i].abs_diff_eq(before.lerp(target, 1.0 - mask[i]), 2e-6));
+                if mask[i] == 1.0 {
+                    assert_eq!(moved.positions[i], before);
+                }
+            }
+            assert_eq!(moved.mask, mask);
+            let expected = moved.positions.clone();
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.positions, base);
+            ed.redo_scene();
+            assert_eq!(ed.scene.active().mesh.positions, expected);
+
+            if subdivided {
+                let saved = format::decode(&format::encode(&ed.scene_data())).unwrap();
+                let restored = Scene::from_data(saved).unwrap();
+                let mut reopened = editor();
+                reopened.scene = restored;
+                ed.step_level(1);
+                wait_job(&mut ed);
+                reopened.step_level(1);
+                wait_job(&mut reopened);
+                let sorted = |ed: &Editor| {
+                    let mut positions = ed.scene.active().mesh.positions.clone();
+                    positions.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)).then(a.z.total_cmp(&b.z)));
+                    positions
+                };
+                assert_eq!(sorted(&ed), sorted(&reopened));
+            }
+        }
+    }
+
+    #[test]
     fn rig_poses_a_sculpted_subdivision_stack_with_editable_layers() {
         let mut ed = editor();
         ed.add_level();
@@ -12796,6 +12875,21 @@ mod tests {
         for (actual, expected) in positions(&reopened).iter().zip(&unposed) {
             assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff_eq(*b, 2e-4)));
         }
+
+        let part = reopened.scene.active_mut();
+        let before = part.mesh.positions.clone();
+        for (&point, mask) in before.iter().zip(&mut part.mesh.mask) {
+            *mask = if point.x < 0.0 { 1.0 } else { 0.0 };
+        }
+        reopened.pose_use_mask = true;
+        reopened.pose_rig(angles);
+        wait_job(&mut reopened);
+        let after = &reopened.scene.active().mesh.positions;
+        assert!(before.iter().zip(after.iter()).filter(|(p, _)| p.x < 0.0).all(|(p, q)| p == q));
+        assert!(before.iter().zip(after.iter()).filter(|(p, _)| p.x > 0.0).any(|(p, q)| p != q));
+        assert!(reopened.living.strokes[0].has_native_level());
+        reopened.undo_scene();
+        assert_eq!(reopened.scene.active().mesh.positions, before);
     }
 
     #[test]
