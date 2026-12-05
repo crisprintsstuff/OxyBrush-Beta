@@ -169,7 +169,8 @@ struct PieceUniforms {
     glass_tint: [f32; 4],
     /// Roughness, encoded frost seed, absorption, and exit refraction.
     glass_surface: [f32; 4],
-    /// Linear strand colors. Root alpha enables the override.
+    /// Linear strand colors. Root w is zero when disabled, or one plus the gradient center.
+    /// Tip w is the gradient spread.
     fur_root: [f32; 4],
     fur_tip: [f32; 4],
 }
@@ -2210,11 +2211,13 @@ impl ViewportRenderer {
                 let (glass_tint, glass_surface) =
                     item.glass.map_or(([0.0; 4], [0.0; 4]), |glass| glass.uniforms(item.instances.is_some()));
                 let (fur_root, fur_tip) = item.fur_colors.map_or(([0.0; 4], [0.0; 4]), |colors| {
-                    let linear = |rgb: [u8; 3]| {
+                    let linear = |rgb: [u8; 3], parameter| {
                         let [r, g, b] = rgb.map(|value| (f32::from(value) / 255.0).powf(2.2));
-                        [r, g, b, 1.0]
+                        [r, g, b, parameter]
                     };
-                    (linear(colors.root), linear(colors.tip.unwrap_or(colors.root)))
+                    let center = f32::from(colors.center.min(100)) * 0.01;
+                    let spread = f32::from(colors.spread.clamp(1, 100)) * 0.01;
+                    (linear(colors.root, 1.0 + center), linear(colors.tip.unwrap_or(colors.root), spread))
                 });
                 queue.write_buffer(
                     &gpu.piece_uniforms,

@@ -19115,8 +19115,8 @@ mod tests {
         let coat = Arc::new(Coat::generate(&piece.mesh.to_data(), Settings::for_span(2.0)));
         piece.fur = Some(Arc::clone(&coat));
 
-        let solid = Colors { root: [69, 40, 22], tip: None };
-        let gradient = Colors { tip: Some([226, 145, 76]), ..solid };
+        let solid = Colors::new([69, 40, 22], None);
+        let gradient = Colors { tip: Some([226, 145, 76]), center: 32, spread: 45, ..solid };
         e.set_fur_colors(Some(solid), true);
         e.set_fur_colors(Some(gradient), false);
         assert_eq!(e.scene.active().fur_colors, Some(gradient));

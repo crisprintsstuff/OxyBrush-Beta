@@ -155,6 +155,12 @@ save and reopen. The optional `FCL1` project section stores the sRGB
 root and optional tip. Projects with no override use the piece material.
 Colors appear in the viewport and viewport image export.
 
+With **Separate tip color** on, **Gradient center** moves the midpoint
+along the strand and **Gradient spread** changes the transition length.
+The default center of 50% and spread of 100% preserve older coat colors.
+The optional `FCG1` section stores these values alongside `FCL1`, which
+still supplies the original colors to older versions. [Beta #70](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/70)
+
 ## Editable locks in Beta
 
 **Materials > Fur > Locks > New lock** arms a circular selection. Click the

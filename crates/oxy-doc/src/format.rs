@@ -62,6 +62,7 @@
 //! - `FTR1` (optional, follows the coat): the topology signature and an edited length per root.
 //! - `FLK1` (optional, follows the coat): member roots and guide directions of fur locks.
 //! - `FCL1` (optional): color settings for any coat grown on the most recent piece.
+//! - `FCG1` (optional): gradient center and spread for that coat color.
 //! - `FRB1` (optional, follows the coat): the prior surface point, normal,
 //!   and world guide heading of each paused coat root.
 //! - `INST` (optional, since 4.0.0-beta.12): surface instances on the
@@ -499,6 +500,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
                 raw.extend_from_slice(&tip);
             }
             sections.push((*b"FCL1", raw));
+            if colors.center != 50 || colors.spread != 100 {
+                sections.push((*b"FCG1", vec![1, colors.center, colors.spread]));
+            }
         }
         if p.instancers.iter().any(|ins| ins.settings.place.needs_ins3()) {
             let legacy: Vec<_> = p.instancers.iter().filter(|ins| !ins.settings.place.extended()).cloned().collect();
@@ -1482,6 +1486,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
         let pose_library = &tag == b"RPOS";
         let joint_parent = &tag == b"JPAR";
         let fur_colors = &tag == b"FCL1";
+        let fur_gradient = &tag == b"FCG1";
         let fur_locks = &tag == b"FLK1";
         let checkpoint = matches!(&tag, b"SKPT" | b"SKPR");
         let resolution = &tag == b"SRES";
@@ -1500,6 +1505,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             || pose_library
             || rig_follower
             || fur_colors
+            || fur_gradient
             || fur_locks;
         if !optional && raw_len > MAX_SECTION_BYTES {
             return Err(Error::Corrupt("section too large".into()));
@@ -1542,6 +1548,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             continue;
         }
         if fur_colors && (!matches!(raw_len, 4 | 7) || scene.pieces.is_empty()) {
+            continue;
+        }
+        if fur_gradient && (raw_len != 3 || scene.pieces.last().is_none_or(|p| p.fur_colors.is_none())) {
             continue;
         }
         if joint_parent && (raw_len != 4 || scene.pieces.is_empty()) {
@@ -1994,14 +2003,20 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             b"FCL1" => {
                 // FCL1 v1: version, sRGB8 root, and optional sRGB8 tip.
                 let colors = match raw.as_slice() {
-                    [1, r, g, b] => Some(oxy_mesh::fur::Colors { root: [*r, *g, *b], tip: None }),
-                    [1, r, g, b, tr, tg, tb] => {
-                        Some(oxy_mesh::fur::Colors { root: [*r, *g, *b], tip: Some([*tr, *tg, *tb]) })
-                    }
+                    [1, r, g, b] => Some(oxy_mesh::fur::Colors::new([*r, *g, *b], None)),
+                    [1, r, g, b, tr, tg, tb] => Some(oxy_mesh::fur::Colors::new([*r, *g, *b], Some([*tr, *tg, *tb]))),
                     _ => None,
                 };
                 if let (Some(piece), Some(colors)) = (scene.pieces.last_mut(), colors) {
                     piece.fur_colors = Some(colors);
+                }
+            }
+            b"FCG1" => {
+                if let [1, center @ 0..=100, spread @ 1..=100] = raw.as_slice()
+                    && let Some(colors) = scene.pieces.last_mut().and_then(|piece| piece.fur_colors.as_mut())
+                {
+                    colors.center = *center;
+                    colors.spread = *spread;
                 }
             }
             b"FRB1" => {
@@ -3964,7 +3979,7 @@ mod tests {
         let coat = Coat::generate(&piece.mesh, Settings::for_span(2.0));
         piece.fur = Some(coat.clone().into());
         for tip in [None, Some([223, 180, 162])] {
-            let colors = Colors { root: [62, 24, 37], tip };
+            let colors = Colors::new([62, 24, 37], tip);
             scene.pieces[0].fur_colors = Some(colors);
             let mut bytes = encode(&scene);
             let decoded = decode(&bytes).unwrap();
@@ -3977,6 +3992,21 @@ mod tests {
             assert_eq!(decoded.pieces[0].fur_colors, None);
             assert_eq!(decoded.pieces[0].fur.as_deref(), Some(&coat));
         }
+    }
+
+    #[test]
+    fn a_damaged_fur_gradient_keeps_legacy_root_and_tip_colors() {
+        use oxy_mesh::fur::Colors;
+        let mut scene = sample();
+        let defaults = Colors::new([60, 25, 10], Some([225, 188, 165]));
+        let adjusted = Colors { center: 20, spread: 70, ..defaults };
+        scene.pieces[0].fur_colors = Some(adjusted);
+        let mut bytes = encode(&scene);
+        assert_eq!(decode(&bytes).unwrap().pieces[0].fur_colors, Some(adjusted));
+
+        let tag = bytes.windows(4).position(|w| w == b"FCG1").unwrap();
+        bytes[tag + 20] ^= 1;
+        assert_eq!(decode(&bytes).unwrap().pieces[0].fur_colors, Some(defaults));
     }
 
     #[test]

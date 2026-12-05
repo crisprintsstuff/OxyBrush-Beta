@@ -28,6 +28,16 @@ pub enum Region {
 pub struct Colors {
     pub root: [u8; 3],
     pub tip: Option<[u8; 3]>,
+    /// Midpoint of the transition from root to tip, in percent of strand length.
+    pub center: u8,
+    /// Width of the transition, in percent of strand length.
+    pub spread: u8,
+}
+
+impl Colors {
+    pub const fn new(root: [u8; 3], tip: Option<[u8; 3]>) -> Self {
+        Self { root, tip, center: 50, spread: 100 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
