@@ -28,7 +28,23 @@ the median of seven refreshes dropped from 43 to 12 ms on a 1M-triangle
 sphere, and from 446 to 148 ms on a 10M-triangle sphere. This measured normals
 and bounds, after positions had already moved.
 
-A future cache should apply the displayed level first and materialize finer
+### Shared subdivision snapshots
+
+Pose workers, level changes, saves, and Undo share each level's position,
+detail, paint, UV, and topology buffers. Writing a buffer detaches it from
+the earlier snapshot. A pose can therefore reuse the same triangles,
+refinement tables, and paint while storing its own deformed positions.
+Syncing an unedited active mesh keeps its position buffer shared.
+
+In an optimized Linux development build, a five-level Catmull–Clark sphere
+with 38,988 active triangles and 9,980,928 triangles at the finest level
+took a median of 106.6 ms to clone the subdivision stack before sharing and
+under 1 microsecond after sharing, across nine snapshots. The measurement
+covers creating the stack snapshot.
+
+### Deferred deformation
+
+The next pass should apply the displayed level first and materialize finer
 levels when needed. Keep the original sculpt detail and each editable
 stroke's native-level contribution available. Track the pose and the mesh,
 weight, and stroke revisions that produced each cached level. A level switch,
