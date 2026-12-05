@@ -1,6 +1,9 @@
 //! A weighted skeleton bound to the vertex order of a sculptable mesh.
 
 mod library;
+mod paint;
+
+pub use paint::WeightPaintMode;
 
 pub use library::{MAX_POSE_LIBRARY_BYTES, MAX_POSE_NAME_BYTES, MAX_SAVED_POSES, SavedPose};
 
@@ -188,8 +191,7 @@ impl Rig {
         if joint >= self.skeleton.bones.len() || !self.fits_surface(mesh, stack) || self.is_unweighted() {
             return None;
         }
-        let weight =
-            |rows: &Vec<(u16, f32)>| rows.iter().find(|&&(i, _)| usize::from(i) == joint).map_or(0.0, |&(_, w)| w);
+        let weight = |rows: &Vec<(u16, f32)>| paint::joint_weight(rows, joint as u16);
         if let Some(stack) = stack {
             let base = self.skeleton.weights.iter().map(|rows| Vec3::X * weight(rows)).collect();
             let projected = stack.transfer_color_deltas(0, stack.active(), base)?;
@@ -293,8 +295,7 @@ impl Rig {
 
     /// Bind another mesh to the same bones and starting pose.
     pub fn follower(&self, weights: &[u8], vertices: usize) -> Option<Self> {
-        let bone_bytes: usize = self.names.iter().map(|name| 95 + name.len()).sum();
-        if 67 + bone_bytes + weights.len() > MAX_BYTES {
+        if self.header_bytes() + weights.len() > MAX_BYTES {
             return None;
         }
         let weights = read_weights(weights, vertices, self.skeleton.bones.len())?;
@@ -307,6 +308,10 @@ impl Rig {
             topology: 0,
             level_base: None,
         })
+    }
+
+    fn header_bytes(&self) -> usize {
+        67 + self.names.iter().map(|name| 95 + name.len()).sum::<usize>()
     }
 
     pub fn shares_skeleton(&self, other: &Self) -> bool {
@@ -427,14 +432,14 @@ impl Rig {
     /// Per-vertex affine maps between poses. Apply the linear part to a
     /// stored sculpt displacement so edits follow the same skin as points.
     pub fn pose_transforms(&self, next: &Self) -> Option<Vec<Mat4>> {
-        if !Arc::ptr_eq(&self.skeleton, &next.skeleton) {
+        if !self.same_skin_order(next) {
             return None;
         }
         self.between_frames(next, &self.skin_frames(), &next.skin_frames())
     }
 
     pub fn level_pose_transforms(&self, next: &Self, stack: &Multires) -> Option<Vec<Vec<Mat4>>> {
-        if self.level_base != Some(stack.rig_base_signature()) || !Arc::ptr_eq(&self.skeleton, &next.skeleton) {
+        if self.level_base != Some(stack.rig_base_signature()) || !self.same_skin_order(next) {
             return None;
         }
         let mut old = self.skin_frames();
@@ -448,6 +453,15 @@ impl Rig {
             transforms.push(self.between_frames(next, &old, &new)?);
         }
         Some(transforms)
+    }
+
+    /// Painting replaces weight rows but retains their vertex order and
+    /// the shared immutable bind frames.
+    fn same_skin_order(&self, other: &Self) -> bool {
+        self.topology == other.topology
+            && self.level_base == other.level_base
+            && self.skeleton.weights.len() == other.skeleton.weights.len()
+            && Arc::ptr_eq(&self.skeleton.bones, &other.skeleton.bones)
     }
 
     fn skin_frames(&self) -> Vec<Mat4> {

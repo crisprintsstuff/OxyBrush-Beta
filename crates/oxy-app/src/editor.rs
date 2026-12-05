@@ -837,6 +837,7 @@ pub enum SelectAction {
 pub enum Drag {
     None,
     RigJoint(Box<crate::rig_pose::RigJointDrag>),
+    RigWeight(Box<crate::rig_pose::weights::WeightStroke>),
     PatchPaint,
     OxyMorphPaint,
     TexturePaint(Box<crate::texture_paint::Stroke>),
@@ -1685,6 +1686,7 @@ pub struct Editor {
     pub show_rig_joints: bool,
     pub(crate) pose_joint: Option<(u64, usize)>,
     pub(crate) rig_weights: Option<crate::rig_pose::RigWeightPreview>,
+    pub(crate) rig_weight_paint: Option<crate::rig_pose::weights::WeightSession>,
     /// Opt-in local agent (MCP). Off unless the user turns them on.
     pub agent_enabled: bool,
     /// `http://127.0.0.1:<port>/mcp` while the listener is up.
@@ -2030,6 +2032,7 @@ impl Default for Editor {
             show_rig_joints: true,
             pose_joint: None,
             rig_weights: None,
+            rig_weight_paint: None,
             agent_enabled: false,
             agent_endpoint: String::new(),
             agent_token: String::new(),
@@ -3096,7 +3099,7 @@ impl Editor {
             };
             return;
         }
-        if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_)) {
+        if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_) | Drag::RigWeight(_)) {
             self.pointer_up();
         }
         let comparison = self.oxymorph_comparison().is_some();
@@ -3173,6 +3176,13 @@ impl Editor {
         }
         // A curve selection being clicked out takes every click.
         if self.select_curve_click(p) {
+            return;
+        }
+        if self.weight_paint_active() {
+            let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
+            if action.is_some() || !self.begin_weight_stroke(p) {
+                self.drag = self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button);
+            }
             return;
         }
         // Give sphere editing and pose joints their viewport clicks before sculpt tools.
@@ -4596,6 +4606,7 @@ impl Editor {
             }
             Drag::Gizmo(_) => self.gizmo_to(pos),
             Drag::RigJoint(_) => self.rig_pointer_moved(pos),
+            Drag::RigWeight(_) => self.move_weight_stroke(pos),
             Drag::PatchPaint => {
                 self.patch_paint_move(pos);
                 true
@@ -4897,6 +4908,10 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if matches!(self.drag, Drag::RigWeight(_)) {
+            self.finish_weight_stroke(false);
+            return;
+        }
         if matches!(self.drag, Drag::RigJoint(_)) {
             self.rig_pointer_up();
             return;
@@ -5133,6 +5148,10 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
+        if matches!(self.drag, Drag::RigWeight(_)) {
+            self.finish_weight_stroke(true);
+            return;
+        }
         if self.cloth.is_some() || (self.cloth_brush && matches!(self.drag, Drag::None)) {
             self.cloth_cancel();
             self.cloth_brush = false;
@@ -13002,6 +13021,106 @@ mod tests {
         assert_eq!(points(&reopened), after);
         reopened.redo_scene();
         check_shape(&points(&reopened), &before);
+    }
+
+    #[test]
+    fn rig_paints_weights_on_the_posed_base_with_undo_and_projects_to_finer_levels() {
+        use oxy_mesh::rig::WeightPaintMode;
+
+        let mut ed = editor();
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::Z * 0.6, 0.45, None);
+        guide.add_child(0, Vec3::Y * 0.7, 0.45);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let guide_id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.add_level();
+        wait_job(&mut ed);
+        ed.bind_pose_rig(guide_id);
+        wait_job(&mut ed);
+        let skin = ed.scene.active().id;
+        let owner = ed.scene.parent_of(skin).unwrap();
+        let weights = |ed: &Editor| {
+            let piece = ed.scene.active();
+            piece.rig.as_ref().unwrap().joint_weights(0, &piece.mesh, piece.multires.as_ref()).unwrap()
+        };
+        let pose = vec![Vec3::ZERO, Vec3::Y * 48.0];
+        ed.pose_rig(pose.clone());
+        wait_job(&mut ed);
+        let fine_before = weights(&ed);
+        assert_eq!(ed.multires_level(), Some((1, 2)));
+
+        ed.open_pose_rig();
+        ed.pose_joint = Some((owner, 0));
+        ed.set_weight_paint(Some(WeightPaintMode::Subtract));
+        wait_job(&mut ed);
+        assert!(ed.rig_weight_mesh().is_some());
+        let center = -ed.canvas_local(Vec2::ZERO) + ed.canvas_size() * 0.5;
+        let revision = ed.history.revision();
+        ed.pointer = Some(center);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(!matches!(ed.drag, Drag::RigWeight(_)));
+        ed.pointer_up();
+        assert_eq!(ed.history.revision(), revision);
+
+        ed.step_level(-1);
+        wait_job(&mut ed);
+        assert_eq!(ed.multires_level(), Some((0, 2)));
+        ed.inspect_rig_weights();
+        wait_job(&mut ed);
+        let original = weights(&ed);
+        let original_positions = ed.scene.active().mesh.positions.clone();
+        let revision = ed.history.revision();
+        ed.brush_radius_pt = 100.0;
+        ed.pointer = Some(center);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::RigWeight(_)), "{}", ed.status);
+        ed.pointer_moved(center + Vec2::new(55.0, 0.0));
+        assert_eq!(ed.history.revision(), revision, "draft weights have no history entry");
+        assert_eq!(weights(&ed), original);
+        ed.cancel_drag();
+        assert_eq!(weights(&ed), original);
+        assert_eq!(ed.history.revision(), revision);
+
+        ed.inspect_rig_weights();
+        wait_job(&mut ed);
+        ed.pointer = Some(center);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_moved(center + Vec2::new(55.0, 0.0));
+        ed.pointer_released();
+        wait_job(&mut ed);
+        let edited = weights(&ed);
+        let posed_positions = ed.scene.active().mesh.positions.clone();
+        assert!(edited.iter().zip(&original).any(|(a, b)| a < b), "{}", ed.status);
+        assert_ne!(posed_positions, original_positions, "the painted skin updates in its applied pose");
+        assert_eq!(ed.scene.active().rig.as_ref().unwrap().angles(), pose);
+        ed.undo_scene();
+        assert_eq!(weights(&ed), original);
+        assert_eq!(ed.scene.active().mesh.positions, original_positions);
+        ed.redo_scene();
+        assert_eq!(weights(&ed), edited);
+        assert_eq!(ed.scene.active().mesh.positions, posed_positions);
+
+        ed.step_level(1);
+        wait_job(&mut ed);
+        let fine_after = weights(&ed);
+        assert_eq!(fine_before.len(), fine_after.len());
+        assert!(fine_after.iter().zip(fine_before).any(|(a, b)| (a - b).abs() > 0.01));
+        let data = format::decode(&format::encode(&ed.scene_data())).unwrap();
+        let mut reopened = editor();
+        reopened.scene = Scene::from_data(data).unwrap();
+        let mut expected = fine_after.clone();
+        expected.sort_by(f32::total_cmp);
+        let mut actual = weights(&reopened);
+        actual.sort_by(f32::total_cmp);
+        assert_eq!(actual, expected);
+        assert_eq!(reopened.scene.active().rig.as_ref().unwrap().angles(), pose);
+        let before = reopened.scene.active().mesh.positions.clone();
+        reopened.pose_rig(vec![Vec3::ZERO; 2]);
+        wait_job(&mut reopened);
+        assert_ne!(reopened.scene.active().mesh.positions, before);
+
+        ed.scene.active_mut().rig = None;
+        assert!(!ed.weight_paint_active(), "normal viewport input returns after the rig is removed");
     }
 
     #[test]

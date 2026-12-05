@@ -1,6 +1,6 @@
 # RFC 0071 · Pose authoring tools for Beta
 
-**Status** · Joint naming, rigid attachments, and the pose library in testing. Weight painting proposed.
+**Status** · Implemented in Beta.
 
 **Scope** · Joint names, a project pose library, rigid joint attachments, and skin weight painting.
 
@@ -30,9 +30,9 @@ The optional `JPAR` section stores the joint index on the armature named by `PAR
 
 ## 5. Paint skin weights
 
-Select a skinned piece and a joint, show its weight overlay, and paint with **Add**, **Subtract**, or **Smooth**. Scale other weights to keep each vertex normalized within the format's supported influence count. Respect hidden faces and the sculpt mask. Each stroke has its own Undo step. The artist can compare the result by posing and return to a saved pose to keep refining.
+Select a skinned piece in Pieces and choose **Paint weights** in OxyPose. Pick a joint and use **Add**, **Subtract**, or **Smooth** with the brush size and **Weight strength**. The overlay shows the draft weights as you paint. Dragging respects the sculpt mask and hidden faces. Each completed stroke updates both the weights and the posed surface while preserving the underlying sculpt. Undo reverses the entire stroke.
 
-For a subdivision rig, preview weights on the displayed level and store the editable weights on its base. Start with painting on the base mesh so the brush has a direct mapping. The artist can switch back to a finer level to inspect how the weights carry through. After a topology rebuild, ask for an explicit rebind before editing weights on the new topology.
+Paint on the base subdivision level. The overlay on finer levels shows how the base weights interpolate. The existing rig sections save painted weights with the project. If the base topology changes, **Rebind mesh** restores a valid weight table before painting can resume.
 
 ## 6. Acceptance
 
