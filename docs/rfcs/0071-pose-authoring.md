@@ -39,6 +39,12 @@ space. **Front faces only** limits the gesture to vertices facing the view.
 Clear it to select through to the far side. Hidden and fully masked vertices
 remain protected. Escape cancels before release.
 
+In **Subtract**, use **Transfer to** to send the removed weight to a specific
+joint. To remove two unwanted influences from the same area, transfer both
+to the joint that should move that area. **Automatic** distributes the removed
+weight among existing influences or uses a neighboring joint when the selected
+joint is the only influence.
+
 Paint on the base subdivision level. The overlay on finer levels shows how the base weights interpolate. The existing rig sections save painted weights with the project. If the base topology changes, **Rebind mesh** restores a valid weight table before painting can resume.
 
 ## 6. Use the sculpt mask when posing
