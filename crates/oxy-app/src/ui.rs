@@ -12714,11 +12714,35 @@ mod tests {
             ],
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw, |ui| {
+        ctx.run_ui(raw, |ui| {
             draw(ui, &mut ed);
-        });
+        })
+        .textures_delta
+        .clear();
         assert!(ed.palette.is_none());
         assert_eq!(ed.brush_kind, BrushKind::Clay);
+    }
+
+    #[test]
+    fn workspace_command_search_exposes_the_menu_path_on_a_clickable_result() {
+        use crate::palette::{Palette, PaletteMode};
+
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        let mut palette = Palette::new(PaletteMode::Everything);
+        palette.query = "tools > sculpt versions > sculpt patches".into();
+        ed.palette = Some(palette);
+
+        let result =
+            widgets_labelled(&mut ed, &ctx, "Sculpt patches (Beta)…, Tools › Sculpt versions › Sculpt patches (Beta)…");
+        assert_eq!(result.len(), 1);
+        assert!(result[0].height() >= 40.0);
+        click_at(&mut ed, &ctx, result[0].center());
+        assert!(ed.palette.is_none());
+        assert!(ed.patches.open);
     }
 
     #[test]

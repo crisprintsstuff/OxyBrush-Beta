@@ -62,6 +62,8 @@ pub struct Entry {
     pub label: String,
     /// Shortcut or short explanation, shown dimmed on the right.
     pub detail: String,
+    /// Menu location generated from the current menu model.
+    pub menu_path: Option<String>,
     /// Extra words that should match but aren't shown.
     pub keywords: &'static str,
     /// Hover text: what it does, and the shortcut when it has one.
@@ -75,13 +77,13 @@ pub struct Entry {
 fn cmd(ed: &Editor, id: Cmd, keywords: &'static str, f: fn(&mut Editor)) -> Entry {
     let detail = id.shortcut_in(&ed.keymap);
     let tooltip = id.tip_in(&ed.keymap);
-    Entry { label: id.label().into(), detail, keywords, tooltip, act: Act::Run(f), cmd: Some(id) }
+    Entry { label: id.label().into(), detail, menu_path: None, keywords, tooltip, act: Act::Run(f), cmd: Some(id) }
 }
 
 fn ui_cmd(ed: &Editor, id: Cmd, keywords: &'static str, a: UiAction) -> Entry {
     let detail = id.shortcut_in(&ed.keymap);
     let tooltip = id.tip_in(&ed.keymap);
-    Entry { label: id.label().into(), detail, keywords, tooltip, act: Act::Ui(a), cmd: Some(id) }
+    Entry { label: id.label().into(), detail, menu_path: None, keywords, tooltip, act: Act::Ui(a), cmd: Some(id) }
 }
 
 /// Every command the palette offers (menus have the same actions).
@@ -247,6 +249,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
                 e.surface_noise_open();
             },
         ),
+        cmd(ed, Cmd::SculptPatches, "checkpoint review export import fork collaboration", |e| e.patches.open = true),
         cmd(ed, Cmd::OxyMorph, "oxymorph morph blend sculpt variants fork mix", Editor::oxymorph_open),
         cmd(
             ed,
@@ -428,6 +431,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Sculptor".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style dark sculptor clay charcoal tactile cards sliders appearance",
             tooltip: "Tactile studio with dark charcoal panels, concentric clay sliders and card brush tiles".into(),
             act: Act::Run(|e| {
@@ -441,6 +445,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Studio".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style dark studio flat neutral appearance",
             tooltip: "Switch to the flat neutral Studio theme".into(),
             act: Act::Run(|e| {
@@ -454,6 +459,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Graphite".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style dark graphite appearance",
             tooltip: "Switch to neutral dark Graphite theme".into(),
             act: Act::Run(|e| {
@@ -467,6 +473,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Matte".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style dark matte workstation appearance",
             tooltip: "Matte dark panels with clearly visible buttons".into(),
             act: Act::Run(|e| {
@@ -480,6 +487,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Midnight".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style dark midnight navy blue glass pill appearance",
             tooltip: "Deep navy glass panels with thin blue outlines".into(),
             act: Act::Run(|e| {
@@ -493,6 +501,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Charcoal".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style dark charcoal oled black appearance",
             tooltip: "Switch to OLED deep dark Charcoal theme".into(),
             act: Act::Run(|e| {
@@ -506,6 +515,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Slate".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style slate blue cool dark appearance",
             tooltip: "Switch to cool slate blue-gray theme".into(),
             act: Act::Run(|e| {
@@ -519,6 +529,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Warm Umber".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style warm umber clay dark appearance",
             tooltip: "Switch to warm sculpting studio umber theme".into(),
             act: Act::Run(|e| {
@@ -532,6 +543,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: Studio Light".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style light bright appearance",
             tooltip: "Switch to clean bright Studio Light theme".into(),
             act: Act::Run(|e| {
@@ -545,6 +557,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Theme: High Contrast".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "theme style high contrast black white accessibility",
             tooltip: "Switch to High Contrast theme".into(),
             act: Act::Run(|e| {
@@ -558,6 +571,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Terracotta".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color clay terracotta orange",
             tooltip: "Switch accent color to Terracotta clay".into(),
             act: Act::Run(|e| {
@@ -569,6 +583,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Tangerine".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color orange tangerine highlight",
             tooltip: "Switch the accent color to tangerine orange".into(),
             act: Act::Run(|e| {
@@ -580,6 +595,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Cyan".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color cyan blue electric",
             tooltip: "Switch accent color to Electric Cyan".into(),
             act: Act::Run(|e| {
@@ -591,6 +607,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Emerald".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color emerald green mint",
             tooltip: "Switch accent color to Emerald Mint".into(),
             act: Act::Run(|e| {
@@ -602,6 +619,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Amber".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color amber gold yellow",
             tooltip: "Switch accent color to Golden Amber".into(),
             act: Act::Run(|e| {
@@ -613,6 +631,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Crimson".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color crimson red ruby",
             tooltip: "Switch accent color to Vivid Crimson".into(),
             act: Act::Run(|e| {
@@ -624,6 +643,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         Entry {
             label: "Accent: Violet".into(),
             detail: String::new(),
+            menu_path: None,
             keywords: "accent color violet purple",
             tooltip: "Switch accent color to Studio Violet".into(),
             act: Act::Run(|e| {
@@ -688,6 +708,7 @@ fn brush_entries(ed: &Editor, prefix: &str) -> Vec<Entry> {
         .map(|&k| Entry {
             label: format!("{prefix}{}", k.label()),
             detail: ed.number_key(k).unwrap_or_default(),
+            menu_path: None,
             keywords: widgets::brush_description(k),
             tooltip: crate::tips::brush_tip(k, ed.number_key(k).as_deref()),
             act: Act::Brush(k),
@@ -705,6 +726,7 @@ fn preset_entries(ed: &Editor) -> Vec<Entry> {
         .map(|(name, kind, fav)| Entry {
             label: format!("Preset: {name}"),
             detail: if fav { "★".into() } else { String::new() },
+            menu_path: None,
             keywords: "preset brush favourite favorite saved",
             tooltip: format!("Apply the saved “{name}” brush preset ({}).", kind.label()),
             act: Act::Preset(name),
@@ -723,6 +745,10 @@ pub fn entries(ed: &Editor, mode: PaletteMode) -> Vec<Entry> {
         }
         PaletteMode::Everything => {
             let mut v = commands(ed);
+            let mut paths = crate::menu_model::command_paths(ed);
+            for entry in &mut v {
+                entry.menu_path = entry.cmd.and_then(|id| paths.remove(&id));
+            }
             v.extend(brush_entries(ed, "Brush: "));
             v.extend(preset_entries(ed));
             v.extend(ed.recent_files.iter().map(|p| Entry {
@@ -731,6 +757,7 @@ pub fn entries(ed: &Editor, mode: PaletteMode) -> Vec<Entry> {
                     p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
                 ),
                 detail: String::new(),
+                menu_path: None,
                 keywords: "file",
                 tooltip: crate::tips::recent_tip(p),
                 act: Act::Recent(p.clone()),
@@ -742,6 +769,7 @@ pub fn entries(ed: &Editor, mode: PaletteMode) -> Vec<Entry> {
                     v.push(Entry {
                         label: format!("Plugin: {} — {}", p.name, c.button_label()),
                         detail: String::new(),
+                        menu_path: None,
                         keywords: "plugin wasm",
                         tooltip: if p.description.is_empty() {
                             format!("Run the {} plugin's {} command.", p.name, c.button_label())
@@ -756,6 +784,7 @@ pub fn entries(ed: &Editor, mode: PaletteMode) -> Vec<Entry> {
             v.extend(crate::guide::TOPICS.iter().enumerate().map(|(i, t)| Entry {
                 label: format!("Guide: {}", t.title),
                 detail: String::new(),
+                menu_path: None,
                 keywords: t.keywords,
                 tooltip: format!("Open the guide topic “{}”.", t.title),
                 act: Act::Guide(i),
@@ -800,16 +829,18 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
 }
 
 /// Entries matching `query`, best first. The label counts fully; hidden
-/// keywords count as a weaker fallback.
+/// keywords and menu paths are weaker matches.
 pub fn ranked(entries: Vec<Entry>, query: &str) -> Vec<Entry> {
     if query.trim().is_empty() {
         return entries;
     }
+    let path_query = query.replace(['>', '›'], " ");
     let mut scored: Vec<(i32, usize, Entry)> = entries
         .into_iter()
         .enumerate()
         .filter_map(|(i, e)| {
             let s = fuzzy_score(query, &e.label)
+                .or_else(|| e.menu_path.as_deref().is_some_and(|path| words_match(&path_query, path)).then_some(-900))
                 .or_else(|| words_match(query, e.keywords).then_some(-1000))
                 .or_else(|| words_match(query, &e.label).then_some(-1100))?;
             Some((s, i, e))
@@ -898,10 +929,8 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
     };
     window.show(ctx, |ui| {
         let brush_finder = p.mode == PaletteMode::Brushes;
-        if brush_finder {
-            let height = screen.bottom() - ui.next_widget_position().y - frame.total_margin().bottom;
-            ui.set_max_height(height.max(0.0));
-        }
+        let available_height = screen.bottom() - ui.next_widget_position().y - frame.total_margin().bottom;
+        ui.set_max_height(available_height.max(0.0));
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).strong());
             ui.label(RichText::new("Up/Down move · Enter choose · Esc close").weak().small());
@@ -936,7 +965,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
             ui.label(RichText::new("Nothing matches").weak());
         }
         let first_frame = std::mem::take(&mut p.first_frame);
-        let reveal_selection = !brush_finder || first_frame || query_changed || up || down;
+        let reveal_selection = first_frame || query_changed || up || down;
         let height = if brush_finder { f32::INFINITY } else { 360.0 };
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             for (i, e) in list.iter().enumerate() {
@@ -958,37 +987,51 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
 }
 
 fn entry_row(ui: &mut Ui, e: &Entry, selected: bool) -> egui::Response {
-    let h = 26.0;
+    let h = if e.menu_path.is_some() { 42.0 } else { 26.0 };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    let accessible_label = e.menu_path.as_ref().map_or_else(|| e.label.clone(), |path| format!("{}, {path}", e.label));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, accessible_label.as_str()));
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
+
     let v = ui.visuals();
+    let painter = ui.painter().with_clip_rect(rect);
     if selected || r.hovered() {
-        ui.painter().rect_filled(
+        painter.rect_filled(
             rect,
             crate::widgets::rounding(4.0),
             if selected { v.selection.bg_fill } else { v.widgets.hovered.bg_fill },
         );
     }
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &e.label));
-    let text_color = if selected { v.selection.stroke.color } else { v.text_color() };
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.painter().text(
-        rect.left_center() + egui::vec2(8.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        &e.label,
-        font.clone(),
-        text_color,
-    );
-    let r = crate::tips::hover(r, e.tooltip.clone());
-    if !e.detail.is_empty() {
-        ui.painter().text(
-            rect.right_center() - egui::vec2(8.0, 0.0),
-            egui::Align2::RIGHT_CENTER,
-            &e.detail,
-            egui::TextStyle::Small.resolve(ui.style()),
-            v.weak_text_color(),
-        );
+    let text_color = v.text_color();
+    let secondary_color = if selected { text_color.gamma_multiply(0.85) } else { v.weak_text_color() };
+    let title_font = egui::TextStyle::Body.resolve(ui.style());
+    let small_font = egui::TextStyle::Small.resolve(ui.style());
+    let left = rect.left() + 8.0;
+    let right = rect.right() - 8.0;
+    let title_y = if e.menu_path.is_some() { rect.top() + 12.0 } else { rect.center().y };
+    let title_right = if e.detail.is_empty() {
+        right
+    } else {
+        let detail = painter.layout_no_wrap(e.detail.clone(), small_font.clone(), secondary_color);
+        let x = right - detail.size().x;
+        painter.galley(egui::pos2(x, title_y - detail.size().y * 0.5), detail, secondary_color);
+        x - 8.0
+    };
+    let draw_line = |text: &str, font_id, color, y, max_width: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(0.0));
+        let galley = painter.layout_job(job);
+        painter.galley(egui::pos2(left, y - galley.size().y * 0.5), galley, color);
+    };
+    draw_line(&e.label, title_font, text_color, title_y, title_right - left);
+    if let Some(path) = &e.menu_path {
+        draw_line(path, small_font, secondary_color, rect.top() + 30.0, right - left);
+        crate::tips::hover(r, format!("{path}\n\n{}", e.tooltip))
+    } else {
+        crate::tips::hover(r, e.tooltip.clone())
     }
-    r
 }
 
 #[cfg(test)]
@@ -1026,6 +1069,31 @@ mod tests {
         assert_eq!(ranked(brushes.clone(), "cs")[0].label, "Clay Strips");
         assert_eq!(ranked(brushes.clone(), "sm")[0].label, "Smooth");
         assert_eq!(ranked(brushes, "")[0].label, ed.brush_order[0].label());
+    }
+
+    #[test]
+    fn menu_paths_are_searchable_and_open_the_existing_commands() {
+        let mut ed = Editor::default();
+        let all = entries(&ed, PaletteMode::Everything);
+        for (query, id, path) in [
+            ("pieces > split > masked geometry", Cmd::SplitMasked, "Pieces › Split › Masked geometry"),
+            ("mesh repair close holes", Cmd::CloseHoles, "Mesh › Repair › Close holes"),
+            (
+                "tools sculpt versions sculpt patches",
+                Cmd::SculptPatches,
+                "Tools › Sculpt versions › Sculpt patches (Beta)…",
+            ),
+        ] {
+            let result = ranked(all.clone(), query).remove(0);
+            assert_eq!(result.cmd, Some(id));
+            assert_eq!(result.menu_path.as_deref(), Some(path));
+        }
+
+        let patches = ranked(all, "sculpt patches").remove(0);
+        assert_eq!(patches.cmd, Some(Cmd::SculptPatches));
+        assert!(run(&mut ed, patches.act).is_none());
+        assert!(ed.patches.open);
+        assert!(entries(&ed, PaletteMode::Brushes).iter().all(|entry| entry.menu_path.is_none()));
     }
 
     #[test]

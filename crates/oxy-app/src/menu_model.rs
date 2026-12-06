@@ -18,6 +18,7 @@ use crate::settings::PanelSide;
 use crate::tips::Cmd;
 use crate::ui::UiAction;
 use oxy_render::{InactiveLook, MatcapPreset};
+use std::collections::HashMap;
 
 /// What an item does when chosen.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,7 +58,6 @@ pub enum MenuId {
     MaterialsPanel,
     DockMenu(DockMenu, PanelSide),
     ReferencesWindow,
-    SculptPatchesWindow,
     Xray,
     XrayScope(oxy_render::XrayScope),
     RecipeBox,
@@ -163,6 +163,27 @@ pub fn menus(ed: &Editor) -> Vec<Menu> {
         Menu { title: "Plugins", items: plugins_menu(ed, busy) },
         Menu { title: "Help", items: help_menu(ed) },
     ]
+}
+
+/// Use the first menu location in display order when a command appears twice.
+pub(crate) fn command_paths(ed: &Editor) -> HashMap<Cmd, String> {
+    fn collect(nodes: &[Node], parent: &str, paths: &mut HashMap<Cmd, String>) {
+        for node in nodes {
+            match node {
+                Node::Sub { label, items, .. } => collect(items, &format!("{parent} › {label}"), paths),
+                Node::Item(Item { id: MenuId::Cmd(id), label, .. }) => {
+                    paths.entry(*id).or_insert_with(|| format!("{parent} › {label}"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut paths = HashMap::new();
+    for menu in menus(ed) {
+        collect(&menu.items, menu.title, &mut paths);
+    }
+    paths
 }
 
 fn file_menu(ed: &Editor) -> Vec<Node> {
@@ -434,7 +455,7 @@ pub(crate) fn surface_detail_menu() -> Node {
 pub(crate) fn sculpt_versions_menu() -> Node {
     sub(
         "Sculpt versions",
-        vec![cmd(Cmd::OxyMorph, "OxyMorph (Beta)…"), item(MenuId::SculptPatchesWindow, "Sculpt patches (Beta)…")],
+        vec![cmd(Cmd::OxyMorph, "OxyMorph (Beta)…"), cmd(Cmd::SculptPatches, "Sculpt patches (Beta)…")],
     )
 }
 
@@ -722,7 +743,6 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
         MenuId::Xray => ed.view.xray = !ed.view.xray,
         MenuId::XrayScope(scope) => ed.view.xray_scope = scope,
         MenuId::ReferencesWindow => ed.show_references = true,
-        MenuId::SculptPatchesWindow => ed.patches.open = true,
         MenuId::ShadingWindow => ed.show_shading = true,
         MenuId::MaterialsPanel => crate::ui::show_materials_panel(ctx, ed),
         MenuId::DockMenu(menu, side) => menu_dock::place(ctx, ed, menu, side),
@@ -875,7 +895,7 @@ mod tests {
         assert!(commands(group("Pieces", "Split")).contains(&MenuId::Cmd(Cmd::SplitHidden)));
         assert!(commands(group("Mesh", "Repair")).contains(&MenuId::Cmd(Cmd::CloseHoles)));
         assert!(commands(group("Tools", "Surface detail")).contains(&MenuId::Cmd(Cmd::SurfaceNoiseWindow)));
-        assert!(commands(group("Tools", "Sculpt versions")).contains(&MenuId::SculptPatchesWindow));
+        assert!(commands(group("Tools", "Sculpt versions")).contains(&MenuId::Cmd(Cmd::SculptPatches)));
     }
 
     #[test]
