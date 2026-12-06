@@ -1728,6 +1728,20 @@ impl ViewportRenderer {
         let m = mesh;
         let stride = std::mem::size_of::<GpuVertex>() as u64;
         for run in runs {
+            let fans = gpu.hard.fans_in(run.start as u32..run.end as u32);
+            if run.len() <= 4096
+                && fans.is_empty()
+                && let Some(mut staging) = queue.write_buffer_with(
+                    &gpu.vertices,
+                    run.start as u64 * stride,
+                    wgpu::BufferSize::new(run.len() as u64 * stride).expect("nonempty dirty run"),
+                )
+            {
+                // Build ordinary vertices directly in the upload allocation.
+                // Hard-edge runs below also need their packed vertices in CPU memory.
+                pack_vertex_run(m, run.start, &gpu.group_lut, staging.slice(..));
+                continue;
+            }
             let mut staging: Vec<GpuVertex> = if run.len() > 4096 {
                 run.clone().into_par_iter().map(|i| vertex(m, i, &gpu.group_lut)).collect()
             } else {
@@ -1737,7 +1751,7 @@ impl ViewportRenderer {
             // (which are a run of their own, see HardEdges).
             let mut copies: Vec<GpuVertex> = Vec::new();
             let mut first_copy = None;
-            for i in gpu.hard.fans_in(run.start as u32..run.end as u32) {
+            for i in fans {
                 let f = &gpu.hard.fans[i];
                 let mut v = staging[f.vertex as usize - run.start];
                 v.normal = gpu.hard.normal(m, i).to_array();
@@ -2741,6 +2755,16 @@ fn gpu_vertices(mesh: &Mesh, lut: &[u32], hard: &hard_edges::HardEdges) -> Vec<G
     vertices
 }
 
+fn pack_vertex_run(mesh: &Mesh, start: usize, lut: &[u32], staging: wgpu::WriteOnly<'_, [u8]>) {
+    const STRIDE: usize = std::mem::size_of::<GpuVertex>();
+    let (slots, remainder) = staging.into_chunks::<STRIDE>();
+    debug_assert!(remainder.is_empty());
+    for (offset, slot) in slots.into_iter().enumerate() {
+        let vertex = vertex(mesh, start + offset, lut);
+        slot.write(*bytemuck::bytes_of(&vertex).first_chunk::<STRIDE>().unwrap());
+    }
+}
+
 fn vertex(mesh: &Mesh, i: usize, lut: &[u32]) -> GpuVertex {
     // When the shader uses primitive_index (exact_face_colors), per-vertex group color
     // is unused, so passing an empty lut completely skips face color calculations.
@@ -2769,6 +2793,22 @@ fn pack_color(c: glam::Vec3) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_vertex_staging_matches_regular_vertex_bytes() {
+        let mut mesh = oxy_mesh::primitives::quad_sphere(32, 1.0);
+        mesh.mask[8] = 0.35;
+        mesh.color[8] = glam::Vec3::new(0.21, 0.42, 0.84);
+        mesh.set_groups(vec![1; mesh.triangle_count()]);
+        let lut = [0, group_color(1)];
+        let start = 5;
+        for count in [20, 4096] {
+            let mut staging = vec![0; count * std::mem::size_of::<GpuVertex>()];
+            pack_vertex_run(&mesh, start, &lut, wgpu::WriteOnly::from_mut(staging.as_mut_slice()));
+            let expected: Vec<_> = (start..start + count).map(|i| vertex(&mesh, i, &lut)).collect();
+            assert_eq!(staging, bytemuck::cast_slice::<_, u8>(&expected));
+        }
+    }
 
     fn validate(name: &str, src: &str) {
         let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));

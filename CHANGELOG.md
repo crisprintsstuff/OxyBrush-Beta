@@ -4,6 +4,11 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Project tabs.** Keep the active project in view as the workspace row narrows. The Projects menu scrolls and shows full file paths on hover.
+- **Viewport uploads.** Pack small runs of changed vertices directly in the GPU upload buffer, removing a temporary allocation and copy for those runs.
+
 ## [6.0.0-beta.3.1] - 2026-12-06
 
 ### Changed

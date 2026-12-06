@@ -101,3 +101,26 @@ in the 10M run. Before integrating a brush, test on hardware and compare
 a GPU-resident preview that reads positions back once per stroke against this
 per-dab baseline. Use the [profiling guide](../TESTING_GUIDE.md#experimental-draw-compute)
 to repeat the comparison.
+
+### Direct staging for viewport uploads
+
+The viewport packs small runs of changed vertices directly into wgpu's
+write-only staging memory. This removes a CPU allocation and copy for each
+such run. Longer runs still use parallel CPU packing. Runs that touch split
+normals keep their packed vertices in CPU memory to build the hard-edge
+copies. The brush continues to edit the CPU mesh and the renderer uploads
+the same dirty chunks.
+
+The existing offscreen Draw benchmark ran on Linux with Mesa llvmpipe
+25.0.7, two Rayon threads, and optimized development builds. Each run used
+the same mesh, brush settings, and 48 timed samples. These are CPU staging
+times in milliseconds.
+
+| Triangles | Before median / p95 | Direct staging median / p95 |
+| --- | --- | --- |
+| 1,002,252 | 0.355 / 0.584 | 0.338 / 0.525 |
+| 10,002,828 | 2.043 / 6.968 | 1.567 / 2.434 |
+
+The 10M case spent about 0.48 ms less per sample on staging at the median.
+Viewport rasterization on the software adapter dominated the full frame time.
+Physical GPU and display measurements remain open.
