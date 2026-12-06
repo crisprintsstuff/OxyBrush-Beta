@@ -7651,16 +7651,16 @@ impl Editor {
         if !self.need_scene_piece() {
             return;
         }
+        self.pointer_up();
+        self.living_end_drag();
         let src = self.scene.active();
-        // A piece with subdivision levels keeps them (#366): the copy gets
-        // the stack too, mirrored with the mesh for a mirror duplicate.
         let mut multires = src.multires.clone();
-        let mut data = match multires.as_mut() {
-            Some(mr) => mr.export_active(&src.mesh),
-            None => src.mesh.to_data(),
-        };
         let reflection = mirror_axis.map(|axis| Vec3::ONE - 2.0 * axis.vector());
-        if let Some(scale) = reflection {
+        let (mesh, rig, strokes, groups) = if let Some(scale) = reflection {
+            let mut data = match multires.as_mut() {
+                Some(mr) => mr.export_active(&src.mesh),
+                None => src.mesh.to_data(),
+            };
             match multires.as_mut() {
                 Some(mr) => mr.mirror(&mut data, scale),
                 None => {
@@ -7668,23 +7668,25 @@ impl Editor {
                     data.flip_winding();
                 }
             }
-        }
-        let mesh = Mesh::from_data(data);
-        if let Some(mr) = multires.as_mut() {
-            mr.bind(&mesh);
-        }
+            let mesh = Mesh::from_data(data);
+            if let Some(mr) = multires.as_mut() {
+                mr.bind(&mesh);
+            }
+            let rig = src.rig.as_ref().filter(|rig| rig.fits(&src.mesh)).cloned().and_then(|rig| {
+                let mut rig = rig.bind(&mesh)?;
+                rig.transform(glam::Mat4::from_scale(scale));
+                Some(rig)
+            });
+            (mesh, rig, Vec::new(), Vec::new())
+        } else {
+            // The stroke deltas and the subdivision stack use chunk-local indices.
+            // Keep the mesh's vertex order instead of rebuilding it from MeshData.
+            let (strokes, groups) = self.living.copy_for_piece(src);
+            let rig = src.rig.as_ref().filter(|rig| rig.fits_surface(&src.mesh, src.multires.as_ref())).cloned();
+            (src.mesh.clone(), rig, strokes, groups)
+        };
         let base = if reflection.is_some() { format!("{} (mirror)", src.name) } else { src.name.clone() };
         let symmetry_center = src.symmetry_center.map(|c| c * reflection.unwrap_or(Vec3::ONE));
-        let material = src.material.clone();
-        let render_material = src.render_material;
-        let render_textures = src.render_textures.clone();
-        let rig = src.rig.as_ref().filter(|rig| rig.fits(&src.mesh)).cloned().and_then(|rig| {
-            let mut rig = rig.bind(&mesh)?;
-            if let Some(scale) = reflection {
-                rig.transform(glam::Mat4::from_scale(scale));
-            }
-            Some(rig)
-        });
         let name = self.scene.unique_name(&base);
         self.add_piece(
             Piece {
@@ -7692,9 +7694,9 @@ impl Editor {
                 parent_joint: src.parent_joint,
                 symmetry_center,
                 multires,
-                material,
-                render_material,
-                render_textures,
+                material: src.material.clone(),
+                render_material: src.render_material,
+                render_textures: src.render_textures.clone(),
                 fur_colors: src.fur_colors,
                 rig,
                 follows_parent_pose: src.follows_parent_pose,
@@ -7702,7 +7704,14 @@ impl Editor {
             },
             if reflection.is_some() { "Mirror duplicate" } else { "Duplicate" },
         );
+        let doc = &mut self.documents[self.active_document];
+        let copy = doc.scene.active();
+        let entry = doc.history.newest_id().expect("duplicate has an undo entry");
+        let copied = doc.living.paste_for_pieces(&[(copy.id, &copy.mesh, &strokes, &groups)], entry);
         self.status = format!("Created {name}");
+        if copied.is_err() {
+            self.status.push_str(" (living strokes baked: stroke budget full)");
+        }
     }
 
     /// Turn a drawn path (physical px) into an editable curve stroke on the
@@ -24617,6 +24626,55 @@ Connections: {
         e.living.enabled = true;
         e.symmetry = Symmetry::default();
         e
+    }
+
+    #[test]
+    fn duplicate_keeps_independent_sculpt_layers() {
+        for multires in [false, true] {
+            let mut e = with_living();
+            if multires {
+                e.add_level();
+            }
+            let base = e.scene.active().mesh.positions.clone();
+            let source = e.scene.active().id;
+            e.living_new_layer();
+            drag(&mut e, Vec2::new(350.0, 300.0), Vec2::new(450.0, 305.0));
+            let stroke = e.living.listed(source)[0].id;
+            let group = e.living.listed(source)[0].group.unwrap();
+            e.living_rename_group(group, "Surface detail");
+            e.living_set_group_strength(group, 0.6);
+            e.living_toggle_group(group);
+            let hidden = e.scene.active().mesh.positions.clone();
+
+            e.duplicate_active(None);
+            let copy = e.scene.active().id;
+            assert_ne!(copy, source);
+            assert_eq!(e.scene.active().mesh.positions, hidden);
+            let new_stroke = e.living.listed(copy)[0];
+            assert_ne!(new_stroke.id, stroke);
+            let new_group = new_stroke.group.unwrap();
+            assert_ne!(new_group, group);
+            let layer = e.living.group(new_group).unwrap();
+            assert_eq!((layer.name.as_str(), layer.strength, layer.visible), ("Surface detail", 0.6, false));
+
+            e.undo();
+            assert!(e.scene.get(copy).is_none());
+            e.redo();
+            assert_eq!(e.scene.active().id, copy);
+            assert_eq!(e.living.listed(copy)[0].group, Some(new_group));
+            e.living_toggle_group(new_group);
+            assert!(e.scene.active().mesh.positions.iter().zip(&base).any(|(p, b)| p.distance(*b) > 1e-4));
+            assert_eq!(e.scene.get(source).unwrap().mesh.positions, hidden);
+            assert!(!e.living.group(group).unwrap().visible);
+
+            let bytes = format::encode(&e.scene_data());
+            let mut reopened = with_living();
+            reopened.replace_document(Scene::from_data(format::decode(&bytes).unwrap()).unwrap(), None);
+            for (piece, visible) in reopened.scene.pieces.iter().zip([false, true]) {
+                let layer = reopened.living.group(reopened.living.listed(piece.id)[0].group.unwrap()).unwrap();
+                assert_eq!((layer.name.as_str(), layer.strength, layer.visible), ("Surface detail", 0.6, visible));
+            }
+        }
     }
 
     #[test]

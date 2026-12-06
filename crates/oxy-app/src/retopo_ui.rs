@@ -309,19 +309,13 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         }
     }
 
-    for (f, &front) in cage.faces.iter().zip(&r.front_faces) {
-        if !front {
-            continue;
-        }
-        let pts: Option<Vec<egui::Pos2>> = corners(f).iter().map(|&v| at(v)).collect();
-        if let Some(pts) = pts {
-            painter.add(egui::Shape::convex_polygon(pts, FACE, Stroke::NONE));
+    for (i, face) in cage.faces.iter().enumerate() {
+        if let Some(points) = r.visible_face(i, corners(face)) {
+            painter.add(egui::Shape::convex_polygon(points.into_iter().map(to_ui).collect(), FACE, Stroke::NONE));
         }
     }
-    for [a, b] in cage.edges() {
-        if let (Some(pa), Some(pb)) = (at(a), at(b)) {
-            painter.line_segment([pa, pb], Stroke::new(1.5, EDGE));
-        }
+    for edge in &r.visible_edges {
+        painter.line_segment(edge.points.map(to_ui), Stroke::new(1.5, EDGE));
     }
     let open = cage.open_vertices();
     let used = cage.used();
@@ -428,18 +422,20 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
             }
         }
         Some(Hit::Edge(a, b, t)) => {
-            if let (Some(pa), Some(pb)) = (at(a), at(b)) {
+            if let Some(edge) = r.visible_edge(a, b) {
+                let [pa, pb] = edge.points.map(to_ui);
                 painter.line_segment([pa, pb], Stroke::new(3.0, color));
                 if m.ctrl && !m.shift {
                     // Where the new loop would cross this edge.
-                    painter.circle_filled(pa + (pb - pa) * t, 4.0, color);
+                    let [start, end] = edge.range;
+                    let along = ((t - start) / (end - start).max(1e-6)).clamp(0.0, 1.0);
+                    painter.circle_filled(pa.lerp(pb, along), 4.0, color);
                 }
             }
         }
         Some(Hit::Face(f)) => {
-            let pts: Option<Vec<egui::Pos2>> = corners(&cage.faces[f]).iter().map(|&v| at(v)).collect();
-            if let Some(pts) = pts {
-                painter.add(egui::Shape::closed_line(pts, Stroke::new(2.0, color)));
+            if let Some(points) = r.visible_face(f, corners(&cage.faces[f])) {
+                painter.add(egui::Shape::closed_line(points.into_iter().map(to_ui).collect(), Stroke::new(2.0, color)));
             }
         }
         None => {}
