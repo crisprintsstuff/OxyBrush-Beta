@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.3](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.3).
+Download [OxyBrush Beta 6.0.0-beta.3.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.3.1).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.3](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.3-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.3.1-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -46,6 +46,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
 Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
+## 6.0.0-beta.3.1 smoke test
+
+1. Open an older project with a rig saved directly on the mesh. Select the mesh and open **Tools > OxyPose (Beta)… > Pose library**. Save two poses, reopen the project, apply both, and check Undo.
+2. Repeat with a subdivided mesh and check that the saved pose restores the sculpt at both low and high levels.
+3. In **Paint weights**, choose **Subtract > Transfer to** and select the joint that should move the area. Clear two other joints from the same area, then choose **Done painting** and reopen the tool. Check that both cleared weights stay at zero.
+4. Try **Limit to Segment** on a short Line cut, then orbit a sculpt with a visible Retopology cage.
+5. Load an alpha in **Surface Noise** and invert the displacement. On a fur coat, choose separate tip color and change **Gradient center** and **Gradient spread**.
 
 ## 6.0.0-beta.3 smoke test
 
