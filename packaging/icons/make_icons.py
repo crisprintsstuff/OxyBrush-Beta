@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the OxyBrush application icon (PNG sizes + Windows .ico).
+"""Generate OxyBrush Beta's menu mark and application icons (PNG and ICO).
 
-The mark is `logo_mark.png` (cyan/magenta circuit-brush emblem). Each size composites it onto a dark rounded square so the
-window, taskbar and installer icons match the README branding. Pillow is
-required: `pip install Pillow`.
+The transparent split O in `logo_mark.png` is used directly in the menu bar.
+The application and installer icons place it on a dark rounded square.
+Pillow is required: `pip install Pillow`.
 
 Usage: python3 packaging/icons/make_icons.py   (writes into packaging/icons/)
 """
@@ -102,8 +102,10 @@ def ico(pngs: dict[int, bytes], imgs: dict[int, Image.Image]) -> bytes:
 
 def main() -> None:
     if not MARK.is_file():
-        raise SystemExit(f"missing {MARK}: extract the circular logo mark first")
+        raise SystemExit(f"missing {MARK}: add the transparent logo mark first")
     mark = Image.open(MARK).convert("RGBA")
+    menu_mark = mark.resize((48, 48), Image.Resampling.LANCZOS)
+    (OUT / "oxybrush-menu.png").write_bytes(png_bytes(menu_mark))
     pngs: dict[int, bytes] = {}
     imgs: dict[int, Image.Image] = {}
     for s in SIZES:
@@ -112,7 +114,7 @@ def main() -> None:
         pngs[s] = png_bytes(img)
         (OUT / f"oxybrush-{s}.png").write_bytes(pngs[s])
     (OUT / "oxybrush.ico").write_bytes(ico({s: pngs[s] for s in ICO_SIZES}, imgs))
-    print("wrote", ", ".join(f"oxybrush-{s}.png" for s in SIZES), "and oxybrush.ico")
+    print("wrote oxybrush-menu.png,", ", ".join(f"oxybrush-{s}.png" for s in SIZES), "and oxybrush.ico")
 
 
 if __name__ == "__main__":

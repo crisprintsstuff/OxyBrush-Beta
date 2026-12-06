@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Beta branding.** Use the orange split O in the app title bar, desktop and installer icons, and README.
+
 ## [6.0.0-beta.4] - 2026-12-06
 
 ### Changed
