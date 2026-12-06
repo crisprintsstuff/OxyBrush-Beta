@@ -907,8 +907,10 @@ pub enum Drag {
         grab_plane: (Vec3, Vec3),
         /// Stabilizer: where the brush actually is (physical px), trailing the pointer.
         lazy: Option<Vec2>,
-        /// Last pointer position queued for the next frame redraw if coalescing is on.
-        queued: Option<Vec2>,
+        /// Latest pointer position and calibrated pressure for the next redraw.
+        queued: Option<(Vec2, f32)>,
+        /// The pen is up but the stroke still has budgeted dabs to apply.
+        released: bool,
         /// Freehand strokes that may turn into a curve when the pointer is
         /// held still (see [`Editor::tick_hold`]).
         hold: Option<Box<HoldWatch>>,
@@ -3077,8 +3079,17 @@ impl Editor {
         }
     }
 
+    /// Finish the released stroke on its current piece before the next edit
+    /// or before asking whether the current document has unsaved changes.
+    pub(crate) fn finish_released_stroke(&mut self) {
+        if matches!(&self.drag, Drag::Stroke { released: true, .. }) {
+            self.pointer_up();
+        }
+    }
+
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
+        self.finish_released_stroke();
         if self.viewing_shot().is_some() {
             if button == PointerButton::Primary && self.shot_focus_pick {
                 self.pick_shot_focus(p);
@@ -3571,8 +3582,15 @@ impl Editor {
                 recipe: None,
             })
         });
-        self.drag =
-            Drag::Stroke { stroke, grab_plane: (hit.point, self.camera.forward()), lazy, queued: None, hold, dyn_topo };
+        self.drag = Drag::Stroke {
+            stroke,
+            grab_plane: (hit.point, self.camera.forward()),
+            lazy,
+            queued: None,
+            released: false,
+            hold,
+            dyn_topo,
+        };
         // Detail first, then the dab, so the dab shapes the new triangles.
         self.dyntopo_step(Some(sample.position), true);
         let changed = matches!(&self.drag, Drag::Stroke { dyn_topo: Some(d), .. } if d.changed);
@@ -3687,6 +3705,17 @@ impl Editor {
         if let Some(piece) = doc.scene.try_active_mut() {
             stroke.finish(&mut piece.mesh, &mut |mesh, chunk| doc.history.touch(mesh, chunk));
         }
+    }
+
+    fn commit_freehand_stroke(
+        &mut self,
+        stroke: &mut Stroke,
+        dyn_topo: Option<Box<DynStroke>>,
+        hold: Option<Box<HoldWatch>>,
+    ) {
+        self.finish_stroke_dab(stroke);
+        let recipe = stroke.take_recipe();
+        self.finish_stroke(stroke.kind(), stroke.last_position(), dyn_topo, hold, recipe);
     }
 
     fn finish_stroke(
@@ -4456,7 +4485,7 @@ impl Editor {
         {
             return true;
         }
-        if let Drag::Stroke { hold: Some(h), .. } = &mut self.drag {
+        if let Drag::Stroke { hold: Some(h), released: false, .. } = &mut self.drag {
             if h.path.last().is_none_or(|l| l.distance(pos) > 2.0) {
                 h.path.push(pos);
             }
@@ -4669,11 +4698,15 @@ impl Editor {
                 }
                 true
             }
-            Drag::Stroke { queued, .. } if self.coalesce_strokes => {
-                *queued = Some(pos);
+            Drag::Stroke { released: true, .. } => true,
+            Drag::Stroke { .. } if self.coalesce_strokes => {
+                let pressure = self.stroke_pressure();
+                if let Drag::Stroke { queued, .. } = &mut self.drag {
+                    *queued = Some((pos, pressure));
+                }
                 true
             }
-            Drag::Stroke { .. } => self.stroke_to(pos),
+            Drag::Stroke { .. } => self.stroke_to(pos, self.stroke_pressure()),
             Drag::GizmoSnapOrMask { start, hit, ray_dir } | Drag::MaskBlurOrPaint { start, hit, ray_dir, .. } => {
                 let ppp = self.pixels_per_point.max(0.1);
                 if pos.distance(*start) >= 4.0 * ppp {
@@ -4726,9 +4759,8 @@ impl Editor {
     }
 
     /// Feed a pointer position into the active stroke.
-    pub fn stroke_to(&mut self, pos: Vec2) -> bool {
+    fn stroke_to(&mut self, pos: Vec2, pressure: f32) -> bool {
         let size = self.canvas_size();
-        let pressure_now = self.stroke_pressure();
         let stabilizer_pt = self.stabilizer_pt;
         let ppp = self.pixels_per_point;
         let (stroke, grab_plane, lazy) = match &mut self.drag {
@@ -4741,6 +4773,7 @@ impl Editor {
                 let r = stabilizer_pt * ppp;
                 let dist = b.distance(pos);
                 if dist <= r {
+                    self.flush_pending_stroke_dabs();
                     return true;
                 }
                 *b = pos - (pos - *b) / dist * r;
@@ -4758,16 +4791,14 @@ impl Editor {
             let (pp, pn) = *grab_plane;
             let denom = d.dot(pn);
             if denom.abs() < 1e-6 {
-                return false;
+                return self.flush_pending_stroke_dabs();
             }
             let t = (pp - o).dot(pn) / denom;
-            StrokeSample { position: o + d * t, normal: -pn, pressure: pressure_now }
+            StrokeSample { position: o + d * t, normal: -pn, pressure }
         } else {
             match piece.mesh.raycast(o, d) {
-                Some(hit) => {
-                    StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure: pressure_now }
-                }
-                None => return false,
+                Some(hit) => StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure },
+                None => return self.flush_pending_stroke_dabs(),
             }
         };
         // Detail first, then the dab, so the dab shapes the new triangles.
@@ -4860,7 +4891,32 @@ impl Editor {
             Drag::Stroke { queued, .. } => queued.take(),
             _ => None,
         };
-        queued.is_some_and(|pos| self.stroke_to(pos))
+        if let Some((pos, pressure)) = queued {
+            return self.stroke_to(pos, pressure);
+        }
+        let changed = self.flush_pending_stroke_dabs();
+        if matches!(&self.drag, Drag::Stroke { released: true, .. }) && !self.has_pending_stroke_dabs() {
+            let Drag::Stroke { mut stroke, dyn_topo, hold, .. } = std::mem::replace(&mut self.drag, Drag::None) else {
+                unreachable!("checked above")
+            };
+            self.commit_freehand_stroke(&mut stroke, dyn_topo, hold);
+        }
+        changed
+    }
+
+    pub(crate) fn has_pending_stroke_dabs(&self) -> bool {
+        matches!(&self.drag, Drag::Stroke { stroke, .. } if stroke.has_pending_dabs())
+    }
+
+    fn flush_pending_stroke_dabs(&mut self) -> bool {
+        let Drag::Stroke { stroke, .. } = &mut self.drag else { return false };
+        if !stroke.has_pending_dabs() {
+            return false;
+        }
+        let doc = &mut self.documents[self.active_document];
+        let piece = doc.scene.active_mut();
+        let history = &mut doc.history;
+        stroke.flush_pending_dabs(&mut piece.mesh, &mut |m, c| history.touch(m, c))
     }
 
     /// Call once per frame before drawing to process any queued pointer actions.
@@ -5012,13 +5068,16 @@ impl Editor {
         }
         self.snap_orbit = None;
         self.dyntopo_step(None, true);
+        if background
+            && let Drag::Stroke { stroke, released, .. } = &mut self.drag
+            && stroke.has_pending_dabs()
+        {
+            *released = true;
+            return;
+        }
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Orbit => self.performance_operation = Some(crate::performance_report::Operation::Orbit),
-            Drag::Stroke { mut stroke, dyn_topo, hold, .. } => {
-                self.finish_stroke_dab(&mut stroke);
-                let recipe = stroke.take_recipe();
-                self.finish_stroke(stroke.kind(), stroke.last_position(), dyn_topo, hold, recipe)
-            }
+            Drag::Stroke { mut stroke, dyn_topo, hold, .. } => self.commit_freehand_stroke(&mut stroke, dyn_topo, hold),
             Drag::GroupPaint { piece, before, changed, relax, .. } => {
                 self.finish_group_paint(piece, before, changed, false, relax)
             }
@@ -5233,9 +5292,8 @@ impl Editor {
         }
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Stroke { mut stroke, dyn_topo, hold, .. } => {
-                self.finish_stroke_dab(&mut stroke);
-                let recipe = stroke.take_recipe();
-                self.finish_stroke(stroke.kind(), stroke.last_position(), dyn_topo, hold, recipe)
+                stroke.discard_pending_dabs();
+                self.commit_freehand_stroke(&mut stroke, dyn_topo, hold)
             }
             Drag::GroupPaint { piece, before, changed, relax, .. } => {
                 self.finish_group_paint(piece, before, changed, true, relax)
@@ -6146,6 +6204,7 @@ impl Editor {
 
     /// Ask before discarding unsaved changes; otherwise run immediately.
     pub fn request(&mut self, action: Pending) {
+        self.finish_released_stroke();
         let is_dirty = match &action {
             Pending::CloseTab(idx) => self.documents.get(*idx).is_some_and(|d| d.is_dirty()),
             Pending::Quit => self.documents.iter().any(|d| d.is_dirty()),
@@ -6375,6 +6434,9 @@ impl Editor {
     pub fn perform_close_tab(&mut self, index: usize) {
         if index >= self.documents.len() {
             return;
+        }
+        if index == self.active_document {
+            self.finish_released_stroke();
         }
         // Cancel background job on this tab if any
         self.documents[index].job = None;
@@ -8111,7 +8173,7 @@ impl Editor {
     /// has been still, as a fraction of the hold time (for the cursor).
     pub fn hold_progress(&self, now: std::time::Instant) -> Option<f32> {
         match &self.drag {
-            Drag::Stroke { hold: Some(h), .. } if self.hold_to_curve && self.hold_reaches(h) => {
+            Drag::Stroke { hold: Some(h), released: false, .. } if self.hold_to_curve && self.hold_reaches(h) => {
                 Some(now.saturating_duration_since(h.still_since).as_secs_f32() / HOLD_TO_CURVE.as_secs_f32())
             }
             _ => None,
@@ -8129,8 +8191,11 @@ impl Editor {
     /// an editable curve; the press now drags the curve's end, so moving on
     /// extends and reshapes it. True if it did.
     pub fn tick_hold(&mut self, now: std::time::Instant) -> bool {
-        let Drag::Stroke { hold: Some(h), .. } = &self.drag else { return false };
-        if !self.hold_to_curve || now.saturating_duration_since(h.still_since) < HOLD_TO_CURVE || !self.hold_reaches(h)
+        let Drag::Stroke { hold: Some(h), released: false, .. } = &self.drag else { return false };
+        if self.has_pending_stroke_dabs()
+            || !self.hold_to_curve
+            || now.saturating_duration_since(h.still_since) < HOLD_TO_CURVE
+            || !self.hold_reaches(h)
         {
             return false;
         }
@@ -18827,6 +18892,55 @@ mod tests {
         }
         e.pointer_up();
         assert!(e.history.can_undo());
+    }
+
+    #[test]
+    fn released_fast_stroke_completes_in_frames_with_the_queued_pressure_and_one_undo() {
+        let mut e = editor();
+        e.coalesce_strokes = true;
+        e.dab_budget_ms = 0.001;
+        e.spacing = 0.04;
+        e.brush_radius_pt = 18.0;
+        let before = e.scene.active().mesh.positions.clone();
+        center(&mut e);
+        let from = e.pointer.unwrap();
+        e.pressure = 0.25;
+        e.pointer_down(PointerButton::Primary);
+        e.pressure = 0.8;
+        let expected_pressure = e.stroke_pressure();
+        e.pointer_moved(from + Vec2::new(105.0, 0.0));
+        e.pressure = 0.1;
+        e.pointer_released();
+        assert!(matches!(e.drag, Drag::Stroke { released: true, .. }));
+        assert!(e.has_pending_stroke_dabs());
+        assert!(!e.history.can_undo());
+
+        // A hover event after release must never become a new brush sample.
+        e.pointer_moved(from - Vec2::new(30.0, 0.0));
+        for _ in 0..512 {
+            if !e.is_stroking() {
+                break;
+            }
+            e.flush_stroke();
+        }
+        assert!(!e.is_stroking(), "remaining dabs completed after release");
+        let after = e.scene.active().mesh.positions.clone();
+        assert_ne!(before, after);
+        let recipe = e.last_stroke.as_ref().and_then(|last| last.recipe.as_ref()).expect("recorded Draw stroke");
+        let pressures: Vec<_> = recipe
+            .events
+            .iter()
+            .filter_map(|event| {
+                if let oxy_sculpt::RecipeEvent::Sample { sample, .. } = event { Some(sample.pressure) } else { None }
+            })
+            .collect();
+        assert_eq!(pressures.len(), 2);
+        assert_eq!(pressures[1], expected_pressure);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.positions, before);
+        assert!(!e.history.can_undo(), "the released stroke is one entry");
+        e.redo();
+        assert_eq!(e.scene.active().mesh.positions, after);
     }
 
     #[test]
