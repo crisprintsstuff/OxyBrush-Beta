@@ -133,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // That makes the peak specific to the upload instead of the whole program.
     let pre_upload_rss =
         if upload_only && cfg!(target_os = "linux") && std::fs::write("/proc/self/clear_refs", "5").is_ok() {
-            process_memory_kib("VmRSS:")
+            oxy_render::diagnostics::process_memory_kib("VmRSS:")
         } else {
             None
         };
@@ -150,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             start.elapsed().as_secs_f64() * 1000.0,
             renderer.exact_face_colors(),
         );
-        if let (Some(before), Some(peak)) = (pre_upload_rss, process_memory_kib("VmHWM:")) {
+        if let (Some(before), Some(peak)) = (pre_upload_rss, oxy_render::diagnostics::process_memory_kib("VmHWM:")) {
             println!(
                 "Resident memory before upload {before} KiB, peak {peak} KiB, rise {} KiB",
                 peak.saturating_sub(before)
@@ -236,11 +236,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{label:<29} {median:9.3} {p95:9.3}");
     }
     Ok(())
-}
-
-fn process_memory_kib(field: &str) -> Option<u64> {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix(field)?.split_whitespace().next()?.parse().ok())
 }

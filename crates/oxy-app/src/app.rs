@@ -109,6 +109,7 @@ pub struct App {
     shot_reply: Option<std::sync::mpsc::Sender<oxy_mcp::ToolResult>>,
     screenshot_request: Option<crate::snapshot::Request>,
     screenshot_result: Option<std::sync::mpsc::Receiver<String>>,
+    performance_report: Option<std::sync::mpsc::Receiver<String>>,
     /// Running Python plugin process.
     plugin_process: Option<crate::plugins::PluginProcess>,
     /// The running Python plugin's own MCP listener (not the agent's).
@@ -356,6 +357,7 @@ impl App {
             shot_reply: None,
             screenshot_request: None,
             screenshot_result: None,
+            performance_report: None,
             plugin_process: None,
             plugin_inbox: None,
             egui_repaint_at: None,
@@ -837,6 +839,14 @@ impl App {
             }
         }
         let to_free: Vec<egui::TextureId> = textures.free.drain().collect();
+        crate::performance_report::update_copy(
+            &self.egui_ctx,
+            ed,
+            &g.viewport,
+            &g.device,
+            &mut self.performance_report,
+            &mut out.platform_output,
+        );
         g.egui_state.handle_platform_output(&g.window, out.platform_output);
         let ppp = out.pixels_per_point;
         ed.pixels_per_point = ppp;

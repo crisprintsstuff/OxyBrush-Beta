@@ -116,7 +116,7 @@ through sculpting and painting.
 measures the saved allocations and checks that the source remains intact.
 The [dense mesh lifecycle profiler](TESTING_GUIDE.md#profiling-dense-mesh-open-duplication-and-editing)
 breaks out process memory and shared viewport buffers during project open,
-duplication, and the first stroke.
+duplication, and the first stroke. **Help > Copy performance report** collects scene, memory, and buffer measurements directly from the running app.
 
 **Exit criteria:** sculpt at 60 fps on a 10M-triangle multires mesh on reference hardware; OxyBrush runs on an iPad with Apple Pencil pressure (distributed via TestFlight once 3.10 is unblocked); every item has tests; README and user docs updated.
 

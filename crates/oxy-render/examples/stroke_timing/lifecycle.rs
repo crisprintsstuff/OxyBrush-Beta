@@ -202,7 +202,7 @@ impl Viewport<'_> {
     }
 
     fn report(&self, elapsed: Duration, reset_peak: bool) {
-        let ram = process_memory();
+        let ram = oxy_render::diagnostics::process_memory();
         let buffers = self.renderer.mesh_buffer_profile();
         println!("  {:.3} ms", elapsed.as_secs_f64() * 1000.0);
         if let Some(ram) = ram {
@@ -240,54 +240,4 @@ fn mib(bytes: u64) -> f64 {
 
 fn memory_field(bytes: Option<u64>) -> String {
     bytes.map_or_else(|| "unavailable".into(), |value| format!("{:.2}", mib(value)))
-}
-
-struct ProcessMemory {
-    resident: u64,
-    peak: Option<u64>,
-    private_commit: Option<u64>,
-}
-
-#[cfg(target_os = "linux")]
-fn process_memory() -> Option<ProcessMemory> {
-    Some(ProcessMemory {
-        resident: super::process_memory_kib("VmRSS:")? * 1024,
-        peak: super::process_memory_kib("VmHWM:").map(|kib| kib * 1024),
-        private_commit: None,
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn process_memory() -> Option<ProcessMemory> {
-    let query = format!(
-        "$p = Get-Process -Id {}; '{{0}} {{1}} {{2}}' -f $p.WorkingSet64,$p.PeakWorkingSet64,$p.PrivateMemorySize64",
-        std::process::id()
-    );
-    let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-Command", &query]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?;
-    let mut values = text.split_whitespace().map(str::parse);
-    Some(ProcessMemory {
-        resident: values.next()?.ok()?,
-        peak: values.next().and_then(std::result::Result::ok),
-        private_commit: values.next().and_then(std::result::Result::ok),
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn process_memory() -> Option<ProcessMemory> {
-    let output =
-        std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let kib: u64 = std::str::from_utf8(&output.stdout).ok()?.trim().parse().ok()?;
-    Some(ProcessMemory { resident: kib * 1024, peak: None, private_commit: None })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn process_memory() -> Option<ProcessMemory> {
-    None
 }

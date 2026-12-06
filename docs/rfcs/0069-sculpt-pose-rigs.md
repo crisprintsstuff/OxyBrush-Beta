@@ -168,7 +168,10 @@ allocations on software Vulkan. The total viewport memory and maximum scene
 size still need the original hardware test. The
 [dense mesh lifecycle profiler](../TESTING_GUIDE.md#profiling-dense-mesh-open-duplication-and-editing)
 separates project decode, mesh build, viewport upload, duplication, and the
-first edit, with process memory and deduplicated viewport buffer totals.
+first edit, with process memory and deduplicated viewport buffer totals. The
+[desktop performance report](../TESTING_GUIDE.md#copying-a-performance-report-from-the-app)
+uses the same counters for a snapshot after a tester action. It gathers
+platform memory once per copy request, outside the drawing loop.
 
 ### Dense wireframe builds
 

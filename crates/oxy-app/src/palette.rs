@@ -671,6 +671,9 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         }),
         cmd(ed, Cmd::Palette, "commands search find run", |e| e.palette = Some(Palette::new(PaletteMode::Everything))),
         cmd(ed, Cmd::FindBrush, "brush pick search find", |e| e.palette = Some(Palette::new(PaletteMode::Brushes))),
+        cmd(ed, Cmd::CopyPerformanceReport, "diagnostics memory ram vram GPU dense mesh benchmark", |e| {
+            e.copy_performance_report = true;
+        }),
     ]
 }
 

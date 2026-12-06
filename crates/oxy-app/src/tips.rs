@@ -215,6 +215,7 @@ commands! {
     Shortcuts => "Shortcuts", "F1", "Show every keyboard and mouse shortcut.";
     Guide => "Guide", "F2", "Open the built-in guide. It works offline.";
     Welcome => "Welcome screen", "", "Open the welcome window.";
+    CopyPerformanceReport => "Copy performance report", "", "Copy mesh counts, process memory, and viewport buffer measurements to the clipboard.";
     CheckUpdates => "Check for updates…", "", "Look for a new version. Nothing about you or your work is sent.";
     Revert => "Revert to saved", "", "Reload the project as you last saved it, dropping the changes since then. You are asked first.";
     PrintTools => "3D print…", "", "Size, volume and weight for printing, a wall thickness check, hollowing with drain holes, and splitting into parts with alignment pins.";

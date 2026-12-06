@@ -45,6 +45,7 @@ pub struct Document {
     // Scene & History
     pub scene: Scene,
     pub history: History,
+    pub(crate) performance_operation: Option<crate::performance_report::Operation>,
     /// The armature and joint held during OxyPose edits in this tab.
     pub(crate) pose_pin: Option<(u64, usize)>,
     pub(crate) import_findings: Vec<ImportFinding>,
@@ -232,6 +233,7 @@ impl Document {
             autosave_path: None,
             scene,
             history: History::default(),
+            performance_operation: None,
             pose_pin: None,
             import_findings: Vec::new(),
             show_import_inspection: false,
