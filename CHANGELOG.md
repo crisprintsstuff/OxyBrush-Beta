@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Wireframe settings.** Right-click Wireframe in the viewport tools to adjust opacity and color in place. Settings show the active piece's triangle limit when it prevents the overlay.
+- **Dense wireframes.** Build line indices for fully visible dense meshes in parallel. A piece with no visible edges skips the line-buffer allocation.
 - **Project tabs.** Keep the active project in view as the workspace row narrows. The Projects menu scrolls and shows full file paths on hover.
 - **Viewport uploads.** Pack small runs of changed vertices directly in the GPU upload buffer, removing a temporary allocation and copy for those runs.
 

@@ -568,8 +568,7 @@ struct GpuMesh {
     vertices: wgpu::Buffer,
     partitions: Vec<GpuPartition>,
     total_index_count: u32,
-    line_indices: wgpu::Buffer,
-    line_index_count: u32,
+    line_indices: Option<(wgpu::Buffer, u32)>,
     piece_uniforms: wgpu::Buffer,
     wire_bind_group: wgpu::BindGroup,
     topology_version: u64,
@@ -1655,31 +1654,13 @@ impl ViewportRenderer {
 
             let wire_bind_group = partitions[0].bind_group.clone();
 
-            let (line_index_buffer, line_index_count) = if want_wireframe {
-                let line_indices = wire_lines(mesh);
-                let count = line_indices.len() as u32 * 2;
-                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxy line indices"),
-                    contents: if line_indices.is_empty() { &[0u8; 8] } else { bytemuck::cast_slice(&line_indices) },
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                (buf, count)
-            } else {
-                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxy dummy line indices"),
-                    contents: &[0u8; 8],
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                (buf, 0)
-            };
             self.meshes.insert(
                 id,
                 GpuMesh {
                     vertices,
                     partitions,
                     total_index_count: index_count,
-                    line_indices: line_index_buffer,
-                    line_index_count,
+                    line_indices: want_wireframe.then(|| upload_wire_lines(device, mesh)).flatten(),
                     piece_uniforms,
                     wire_bind_group,
                     topology_version: mesh.topology_version(),
@@ -1691,25 +1672,11 @@ impl ViewportRenderer {
                 },
             );
             return mesh.take_dirty().len();
-        } else if let Some(gpu) = self.meshes.get_mut(&id) {
-            if want_wireframe && (gpu.line_index_count == 0 || !gpu.wireframe) {
-                let lines = wire_lines(mesh);
-                gpu.line_index_count = lines.len() as u32 * 2;
-                gpu.line_indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxy line indices"),
-                    contents: if lines.is_empty() { &[0u8; 8] } else { bytemuck::cast_slice(&lines) },
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                gpu.wireframe = true;
-            } else if !want_wireframe && gpu.wireframe {
-                gpu.line_indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxy dummy line indices"),
-                    contents: &[0u8; 8],
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                gpu.line_index_count = 0;
-                gpu.wireframe = false;
-            }
+        } else if let Some(gpu) = self.meshes.get_mut(&id)
+            && gpu.wireframe != want_wireframe
+        {
+            gpu.line_indices = want_wireframe.then(|| upload_wire_lines(device, mesh)).flatten();
+            gpu.wireframe = want_wireframe;
         }
         let gpu = &self.meshes[&id];
         let dirty = mesh.take_dirty();
@@ -2084,9 +2051,7 @@ impl ViewportRenderer {
         let mut instanced = None;
         for item in items.filter(|i| all_wires || i.wireframe) {
             let Some(gpu) = self.meshes.get(&item.id) else { continue };
-            if gpu.line_index_count == 0 {
-                continue;
-            }
+            let Some((lines, count_indices)) = &gpu.line_indices else { continue };
             let Some(count) = self.bind_instances(
                 pass,
                 item,
@@ -2097,8 +2062,8 @@ impl ViewportRenderer {
             };
             pass.set_bind_group(1, &gpu.wire_bind_group, &[]);
             pass.set_vertex_buffer(0, gpu.vertices.slice(..));
-            pass.set_index_buffer(gpu.line_indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..gpu.line_index_count, 0, 0..count);
+            pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*count_indices, 0, 0..count);
         }
     }
 
@@ -2626,6 +2591,19 @@ fn rgba(c: [f64; 3]) -> [f32; 4] {
     [c[0] as f32, c[1] as f32, c[2] as f32, 1.0]
 }
 
+fn upload_wire_lines(device: &wgpu::Device, mesh: &Mesh) -> Option<(wgpu::Buffer, u32)> {
+    let lines = wire_lines(mesh);
+    if lines.is_empty() {
+        return None;
+    }
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("oxy line indices"),
+        contents: bytemuck::cast_slice(&lines),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    Some((buffer, lines.len() as u32 * 2))
+}
+
 /// The wireframe's lines: each visible triangle's edges, leaving out quad
 /// diagonals and edges inside n-gons so the wireframe shows the polygons.
 ///
@@ -2635,23 +2613,42 @@ fn rgba(c: [f64; 3]) -> [f32; 4] {
 /// two triangles (#270). Copies sit where their vertex is, so the lines
 /// look the same.
 fn wire_lines(mesh: &Mesh) -> Vec<[u32; 2]> {
-    let hidden = mesh.any_hidden();
-    let visible = mesh.triangles.iter().enumerate().filter(|&(t, _)| !hidden || !mesh.hidden()[t]).map(|(_, t)| t);
-    let polygons = mesh.quad_count() > 0 || !mesh.ngon_edges().is_empty();
-    let mut lines = Vec::with_capacity(mesh.triangles.len() * if polygons { 2 } else { 3 });
-    for tri in visible {
-        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            if !polygons {
-                lines.push([u, v]);
-                continue;
-            }
-            let edge = if u < v { [u, v] } else { [v, u] };
-            if !mesh.is_inner_edge(edge) {
-                lines.push(edge);
-            }
+    const OMIT: [u32; 2] = [u32::MAX; 2];
+    const PARALLEL_TRIANGLES: usize = 32_768;
+
+    let diagonals = mesh.quad_diagonals_ref();
+    let ngon_edges = mesh.ngon_edges();
+    let polygons = !diagonals.is_empty() || !ngon_edges.is_empty();
+    let triangle_lines = |&[a, b, c]: &[u32; 3]| {
+        let edges = [[a, b], [b, c], [c, a]];
+        if !polygons {
+            return edges;
         }
+        edges.map(|[u, v]| {
+            let edge = [u.min(v), u.max(v)];
+            if diagonals.contains(&edge) || ngon_edges.contains(&edge) { OMIT } else { edge }
+        })
+    };
+    if mesh.triangle_count() >= PARALLEL_TRIANGLES && !mesh.any_hidden() {
+        // Indexed collection preserves the draw order and writes each
+        // triangle's three slots into one allocation.
+        let batches: Vec<_> = mesh.triangles.par_iter().map(triangle_lines).collect();
+        let mut lines = batches.into_flattened();
+        if polygons {
+            lines.retain(|&edge| edge != OMIT);
+        }
+        return lines;
     }
-    lines
+
+    // Hidden triangles contribute no edges. Keep the compact serial path
+    // when a large part of the mesh may be hidden.
+    mesh.triangles
+        .iter()
+        .zip(mesh.hidden())
+        .filter(|&(_, &hidden)| !hidden)
+        .flat_map(|(tri, _)| triangle_lines(tri))
+        .filter(|&edge| edge != OMIT)
+        .collect()
 }
 
 impl UvImage {
@@ -2863,6 +2860,36 @@ mod tests {
         assert_eq!(unique.len(), 12, "{unique:?}");
         // Every line is between the mesh's own vertices.
         assert!(lines.iter().flatten().all(|&v| (v as usize) < cube.positions.len()));
+    }
+
+    #[test]
+    fn dense_wireframe_keeps_edge_order_and_skips_inner_and_hidden_edges() {
+        let mut mesh = oxy_mesh::primitives::quad_sphere(56, 1.0);
+        let extra_inner_edge = wire_lines(&mesh)[0];
+        mesh.set_ngon_edges([extra_inner_edge].into_iter().collect());
+        let expected = |mesh: &Mesh| {
+            mesh.triangles
+                .iter()
+                .zip(mesh.hidden())
+                .filter(|&(_, &hidden)| !hidden)
+                .flat_map(|(&[a, b, c], _)| [[a, b], [b, c], [c, a]])
+                .map(|[u, v]| [u.min(v), u.max(v)])
+                .filter(|&edge| !mesh.is_inner_edge(edge))
+                .collect::<Vec<_>>()
+        };
+        let lines = wire_lines(&mesh);
+        assert_eq!(lines, expected(&mesh));
+        assert!(!lines.contains(&extra_inner_edge));
+
+        let mut hidden = vec![false; mesh.triangle_count()];
+        hidden[0] = true;
+        mesh.set_hidden(hidden);
+        let visible = wire_lines(&mesh);
+        assert_eq!(visible, expected(&mesh));
+        assert!(visible.len() < lines.len());
+
+        mesh.set_hidden(vec![true; mesh.triangle_count()]);
+        assert!(wire_lines(&mesh).is_empty());
     }
 
     #[test]
