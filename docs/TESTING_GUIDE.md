@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.4](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4).
+Download [OxyBrush Beta 6.0.0-beta.4.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.1).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.4](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.4-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.4.1-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -46,6 +46,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
 Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
+## 6.0.0-beta.4.1 smoke test
+
+1. Enable Living Strokes, sculpt into a layer, and adjust its strength or hide it. Duplicate the piece with **Duplicate Object**. Toggle the layer on the copy and check that the source is unchanged. Undo and Redo the duplication, then save and reopen the project. Repeat on a piece with subdivision levels.
+2. In Retopology, rotate a cage across a silhouette or place another piece in front of half of a cage face. Check that you can still pick and edit the exposed edges and face area, and orbit back to reveal the rest of the cage.
+3. On a copy of a dense project, compare opening and first display with beta.4. Try the same mesh with a single face group and with several. If it hits a limit, report the triangle count, RAM, GPU and VRAM, and where it stalled or crashed.
 
 ## 6.0.0-beta.4 smoke test
 
