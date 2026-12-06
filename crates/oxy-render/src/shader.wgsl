@@ -497,7 +497,7 @@ fn fs_main(
     //PRIM @builtin(primitive_index) prim: u32,
 ) -> FsOut {
     var gc = i.group_color;
-    //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
+    //PRIM if (piece.flags.x > 0.5) { gc = face_colors[min(prim, arrayLength(&face_colors) - 1u)]; }
     return shade_mesh(i, front, gc, vec4<f32>(0.0), false, vec2<f32>(-1.0));
 }
 
@@ -508,7 +508,7 @@ fn fs_uv(
     //PRIM @builtin(primitive_index) prim: u32,
 ) -> FsOut {
     var gc = i.group_color;
-    //PRIM if (piece.flags.x > 0.5) { gc = face_colors[prim]; }
+    //PRIM if (piece.flags.x > 0.5) { gc = face_colors[min(prim, arrayLength(&face_colors) - 1u)]; }
     var base = vec4<f32>(0.0);
     if (uv_display.x != 0u) {
         base = textureSample(base_color_map, base_color_sampler, vec2<f32>(i.surface_uv.x, 1.0 - i.surface_uv.y));

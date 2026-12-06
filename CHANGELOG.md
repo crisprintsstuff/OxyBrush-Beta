@@ -7,6 +7,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Changed
 
 - **Beta branding.** Use the orange split O in the app title bar, desktop and installer icons, and README.
+- **Dense viewport uploads.** Pack the first vertex upload in mapped upload memory, generate bounded face and index buffers, and share one color for pieces with a single face group.
 
 ## [6.0.0-beta.4] - 2026-12-06
 

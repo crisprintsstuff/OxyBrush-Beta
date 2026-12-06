@@ -12,7 +12,7 @@ const SIZE: (u32, u32) = (1440, 900);
 const SAMPLES: usize = 48;
 const WARMUP: usize = 5;
 const MESH_ID: u64 = 1;
-const USAGE: &str = "stroke_timing [smoke|1m|10m] [draw|smooth] (default: 1m draw)";
+const USAGE: &str = "stroke_timing [smoke|1m|10m|20m] [draw|smooth|upload|upload-vertex-groups] (default: 1m draw)";
 
 struct Frame {
     pick: Duration,
@@ -37,10 +37,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("smoke") => 8,
         None | Some("1m") => 289,
         Some("10m") => 913,
+        Some("20m") => 1291,
         _ => return Err(USAGE.into()),
     };
-    let brush = match args.next().as_deref() {
-        None | Some("draw") => BrushKind::Draw,
+    let mode = args.next();
+    let upload_only = matches!(mode.as_deref(), Some("upload" | "upload-vertex-groups"));
+    let brush = match mode.as_deref() {
+        None | Some("draw" | "upload" | "upload-vertex-groups") => BrushKind::Draw,
         Some("smooth") => BrushKind::Smooth,
         _ => return Err(USAGE.into()),
     };
@@ -61,7 +64,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("sculpt stroke timing"),
         required_limits: adapter.limits(),
-        required_features: adapter.features() & oxy_render::optional_features(),
+        required_features: if mode.as_deref() == Some("upload-vertex-groups") {
+            wgpu::Features::empty()
+        } else {
+            adapter.features() & oxy_render::optional_features()
+        },
         ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -94,7 +101,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut camera = Camera::default();
     camera.frame(mesh.bounds());
     println!(
-        "{brush:?} on {} triangles / {} vertices / {} chunks, {} Rayon threads, {}×{} viewport",
+        "{} on {} triangles / {} vertices / {} chunks, {} Rayon threads, {}×{} viewport",
+        if upload_only { "Upload" } else { brush.label() },
         mesh.triangle_count(),
         mesh.vertex_count(),
         mesh.chunks.len(),
@@ -103,7 +111,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rt.viewport[3],
     );
     let mut renderer = ViewportRenderer::new(&device, &queue, format);
-    renderer.sync(&device, &queue, MESH_ID, &mut mesh, settings.hard_edge_angle, false);
+    // Linux can reset this process's RSS high-water mark after the mesh build.
+    // That makes the peak specific to the upload instead of the whole program.
+    let pre_upload_rss =
+        if upload_only && cfg!(target_os = "linux") && std::fs::write("/proc/self/clear_refs", "5").is_ok() {
+            process_memory_kib("VmRSS:")
+        } else {
+            None
+        };
+    let start = Instant::now();
+    let uploaded = renderer.sync(&device, &queue, MESH_ID, &mut mesh, settings.hard_edge_angle, false);
+    if upload_only {
+        if uploaded != mesh.chunks.len() {
+            return Err("initial viewport upload did not complete".into());
+        }
+        let submission = queue.submit([]);
+        device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })?;
+        println!(
+            "Initial viewport upload {:.1} ms, exact face colors {}",
+            start.elapsed().as_secs_f64() * 1000.0,
+            renderer.exact_face_colors(),
+        );
+        if let (Some(before), Some(peak)) = (pre_upload_rss, process_memory_kib("VmHWM:")) {
+            println!(
+                "Resident memory before upload {before} KiB, peak {peak} KiB, rise {} KiB",
+                peak.saturating_sub(before)
+            );
+        }
+        return Ok(());
+    }
 
     let brush_settings =
         BrushSettings { kind: brush, radius: 0.25, spacing: 0.08, strength: 0.4, ..Default::default() };
@@ -182,4 +218,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{label:<29} {median:9.3} {p95:9.3}");
     }
     Ok(())
+}
+
+fn process_memory_kib(field: &str) -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix(field)?.split_whitespace().next()?.parse().ok())
 }
