@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.4.2" date="2026-12-06" type="development">
+      <description>
+        <p>Reduce RAM use for dense meshes, share viewport buffers between identical duplicates, and reorganize modeling and paint tools.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.2</url>
+    </release>
     <release version="6.0.0~beta.4.1" date="2026-12-06" type="development">
       <description>
         <p>Reduce memory during dense viewport uploads, keep sculpt layers on duplicate pieces, and edit exposed parts of partly covered retopology cages.</p>

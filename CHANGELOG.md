@@ -4,9 +4,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.4.2] - 2026-12-06
+
 ### Changed
 
-- **Dense mesh construction.** Free source arrays as they are reordered and allocate the initial normals once, lowering peak RAM when building an editable mesh. Editable duplicates now share read-only topology tables, saving RAM per copy.
+- **Dense mesh construction.** Free source arrays as they are reordered and allocate the initial normals once, lowering peak RAM when building an editable mesh. Editable duplicates share read-only topology tables, saving RAM per copy.
+- **Duplicate Object.** Identical copies share viewport vertex, triangle index, and face-color buffers where applicable. The first vertex edit gives the edited piece its own vertex buffer so the source stays independent.
+- **Menus and workspaces.** Pieces groups split and join operations. Mesh groups subdivision and repair tools and opens Poly Edit and Retopology directly. Tools groups surface detail and sculpt versions. Retopology offers Poly Edit, and vertex-color Paint offers Color Filter.
 
 ## [6.0.0-beta.4.1] - 2026-12-06
 
@@ -1719,7 +1723,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.2...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.2...HEAD
+[6.0.0-beta.4.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.1...v6.0.0-beta.4.2
 [6.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...v6.0.0-beta.2
 [6.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.11...v6.0.0-beta.1
 [5.0.0-beta.11]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.10...v5.0.0-beta.11
