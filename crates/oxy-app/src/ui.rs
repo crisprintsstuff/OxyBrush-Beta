@@ -691,6 +691,18 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
             let bar = ui
                 .scope_builder(egui::UiBuilder::new().sense(bar_sense), |ui| {
                     egui::MenuBar::new().ui(ui, |ui| {
+                        if own_bar {
+                            let mark = widgets::cached_texture(ui.ctx(), "beta-menu-mark", || {
+                                let png = include_bytes!("../../../packaging/icons/oxybrush-menu.png");
+                                crate::matcaps::decode_png(png).map_or_else(
+                                    |_| egui::ColorImage::filled([1, 1], Color32::TRANSPARENT),
+                                    |(w, h, rgba)| {
+                                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)
+                                    },
+                                )
+                            });
+                            ui.add(egui::Image::new((mark.id(), egui::vec2(16.0, 16.0))).alt_text("OxyBrush Beta"));
+                        }
                         tips::menu(ui, "File", plain::FILE, |ui| {
                             tips::menu(ui, "New", plain::NEW, |ui| {
                                 for (label, which, cmd) in [
@@ -11170,6 +11182,10 @@ mod tests {
         test_apply_theme(&ctx, false, 1.0, ed.layout);
         let file = widgets_labelled(&mut ed, &ctx, "File");
         assert_eq!(file.len(), 1, "{file:?}");
+        let mark = widgets_labelled(&mut ed, &ctx, "OxyBrush Beta");
+        assert_eq!(mark.len(), 1);
+        assert!(mark[0].right() <= file[0].left());
+        assert!(mark[0].width() <= 16.0);
         let empty = egui::pos2(1000.0, file[0].center().y);
         // The tabs stay in their own row under the bar.
         let plus = widgets_labelled(&mut ed, &ctx, "New project");
@@ -11231,6 +11247,7 @@ mod tests {
         // With the system title bar the menu bar is only menus.
         ed.own_title_bar = false;
         assert!(widgets_labelled(&mut ed, &ctx, "Close").is_empty());
+        assert!(widgets_labelled(&mut ed, &ctx, "OxyBrush Beta").is_empty());
         click_with(&mut ed, &ctx, empty, egui::Modifiers::NONE, 2);
         assert_eq!(ed.window_request.take(), None);
     }

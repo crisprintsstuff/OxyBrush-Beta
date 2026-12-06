@@ -3360,6 +3360,7 @@ mod tests {
         for png in [
             &include_bytes!("../../../packaging/icons/oxybrush-32.png")[..],
             &include_bytes!("../../../packaging/icons/oxybrush-256.png")[..],
+            &include_bytes!("../../../packaging/icons/oxybrush-menu.png")[..],
         ] {
             assert!(super::window_icon(png).is_some());
         }
