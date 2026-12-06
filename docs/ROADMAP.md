@@ -189,6 +189,7 @@ Hardware timing and a GPU-resident preview remain open.
 - Multi-light studio setups, environment lighting & atmospheric depth fog
 - Hair/fiber and mesh instancing
 - ✅ Pack small runs of changed vertices directly into viewport upload memory. [RFC 0069](rfcs/0069-sculpt-pose-rigs.md#direct-staging-for-viewport-uploads)
+- ✅ Keep the Sculpt header compact without shortening sliders and skip redundant piece-setting uploads during navigation. [RFC 0062](rfcs/0062-desktop-workspaces.md) · [RFC 0069](rfcs/0069-sculpt-pose-rigs.md#piece-settings-during-navigation)
 - ✅ Build dense wireframe indices in parallel and adjust opacity and color in the viewport tools. [RFC 0069](rfcs/0069-sculpt-pose-rigs.md#dense-wireframe-builds)
 - Exploratory: [GPU sculpt stroke profiling and prototype](rfcs/0069-sculpt-pose-rigs.md#klay-references), OpenXR, opt-in AI plugins
 

@@ -274,6 +274,19 @@ Each of these is something we couldn't check without you:
 - **From 3.0.5:** try **Tools > Retopology (draw quads)…** on a real sculpt (a head is ideal): does drawing quads feel right, and what do you miss?
 - **Anything confusing:** if you had to guess how something works, that's a bug in the interface.
 
+## Sculpt navigation smoke test
+
+1. In **Workspaces > Sculpt**, open several projects and star two brushes.
+   Resize the window through wide, medium, and narrow widths. Check that
+   the active project tab, Levels, Scene, Brushes, and Layout stay in
+   reach. Drag Size, Strength, and Focal Shift across their full tracks.
+2. Orbit, pan, and zoom a scene with several visible pieces with wireframe
+   off and again with it on. After navigating, switch the active piece,
+   change its material, and adjust wireframe opacity. Check each change in
+   the viewport as you make it.
+3. Make a Draw stroke immediately after orbiting and undo it. If you have
+   two viewport panes open, check the result in both.
+
 ## Profiling dense sculpt strokes
 
 From a source checkout, run these on the machine you want to measure. Use

@@ -570,6 +570,7 @@ struct GpuMesh {
     total_index_count: u32,
     line_indices: Option<(wgpu::Buffer, u32)>,
     piece_uniforms: wgpu::Buffer,
+    uploaded_piece_uniforms: Option<PieceUniforms>,
     wire_bind_group: wgpu::BindGroup,
     topology_version: u64,
     face_version: u64,
@@ -1662,6 +1663,7 @@ impl ViewportRenderer {
                     total_index_count: index_count,
                     line_indices: want_wireframe.then(|| upload_wire_lines(device, mesh)).flatten(),
                     piece_uniforms,
+                    uploaded_piece_uniforms: None,
                     wire_bind_group,
                     topology_version: mesh.topology_version(),
                     face_version: mesh.face_version(),
@@ -2158,8 +2160,10 @@ impl ViewportRenderer {
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         let multiple = items.len() > 1;
+        let [r, g, b] = settings.inactive_color.map(|v| v.clamp(0.0, 1.0).powf(2.2));
+        let inactive_color = [r, g, b, 0.0];
         for item in items {
-            if let Some(gpu) = self.meshes.get(&item.id) {
+            if let Some(gpu) = self.meshes.get_mut(&item.id) {
                 let flags = [
                     if settings.show_groups { 1.0 } else { 0.0 },
                     // 2 = preview glaze, 1 = active, 0 = inactive (dimmed).
@@ -2185,8 +2189,6 @@ impl ViewportRenderer {
                     settings.inactive_strength.clamp(0.0, 1.0),
                     if item.color_map { 1.0 } else { 0.0 },
                 ];
-                let c = settings.inactive_color.map(|v| v.clamp(0.0, 1.0).powf(2.2));
-                let inactive_color = [c[0], c[1], c[2], 0.0];
                 let (glass_tint, glass_surface) =
                     item.glass.map_or(([0.0; 4], [0.0; 4]), |glass| glass.uniforms(item.instances.is_some()));
                 let (fur_root, fur_tip) = item.fur_colors.map_or(([0.0; 4], [0.0; 4]), |colors| {
@@ -2198,19 +2200,15 @@ impl ViewportRenderer {
                     let spread = f32::from(colors.spread.clamp(1, 100)) * 0.01;
                     (linear(colors.root, 1.0 + center), linear(colors.tip.unwrap_or(colors.root), spread))
                 });
-                queue.write_buffer(
-                    &gpu.piece_uniforms,
-                    0,
-                    bytemuck::bytes_of(&PieceUniforms {
-                        flags,
-                        material,
-                        inactive_color,
-                        glass_tint,
-                        glass_surface,
-                        fur_root,
-                        fur_tip,
-                    }),
-                );
+                let uniforms =
+                    PieceUniforms { flags, material, inactive_color, glass_tint, glass_surface, fur_root, fur_tip };
+                let bytes = bytemuck::bytes_of(&uniforms);
+                // Camera movement changes the view uniforms above. Upload
+                // per-piece state only when the shader would see new bytes.
+                if gpu.uploaded_piece_uniforms.as_ref().is_none_or(|previous| bytemuck::bytes_of(previous) != bytes) {
+                    queue.write_buffer(&gpu.piece_uniforms, 0, bytes);
+                    gpu.uploaded_piece_uniforms = Some(uniforms);
+                }
             }
         }
 

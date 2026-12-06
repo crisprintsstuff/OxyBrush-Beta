@@ -109,11 +109,7 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
         });
     });
 
-    // Keep the wider slider tracks intact. Favorites need their own space
-    // before scene controls can share this row.
-    let inline_width = 1520.0 + 30.0 * ed.favorite_brushes.len() as f32;
-    let inline = ui.available_width() >= inline_width
-        && ed.show_panels
+    let inline = ed.show_panels
         && ed.workspace.is_open(Panel::StrokeControls)
         && ed.menu_docks.iter().all(Option::is_none)
         && ed
@@ -122,7 +118,8 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
             .iter()
             .filter(|entry| entry.dock == Dock::Top)
             .map(|entry| entry.panel)
-            .eq([Panel::StrokeControls]);
+            .eq([Panel::StrokeControls])
+        && ui.available_width() >= inline_tool_row_width(ui, ed);
     if !inline {
         egui::Panel::top("workspace_scene_controls").frame(frame).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -135,6 +132,51 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
         });
     }
     inline
+}
+
+fn inline_tool_row_width(ui: &Ui, ed: &Editor) -> f32 {
+    if ed.workspace.selected != Workspace::Sculpt || ed.workspace.addon().is_some() {
+        return 1520.0 + 30.0 * ed.favorite_brushes.len() as f32;
+    }
+
+    let painter = ui.painter();
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let button_text_width =
+        |label: &str| painter.layout_no_wrap(label.to_owned(), button_font.clone(), Color32::WHITE).size().x;
+    let alpha = ed.alpha.and_then(|i| ed.alphas.get(i)).map_or("No alpha", |alpha| alpha.name.as_str());
+    let material =
+        if ed.view.lighting.enabled && !ed.view.lighting.light_matcap { "Custom".into() } else { ed.material_label() };
+    let selection = selection_picker_display(selection_picker_choice(ed)).1;
+    let pickers: f32 = [ed.brush_kind.label(), alpha, material.as_str(), selection]
+        .into_iter()
+        .map(|label| (button_text_width(label) + 8.0).clamp(26.0, COMPACT_PICKER_WIDTH))
+        .sum();
+    // The compact drag grip and picker spacing occupy the rest of this group.
+    let picker_row = pickers + 42.0 + 28.0 * ed.favorite_brushes.len() as f32;
+    let scene = level_controls_width(ui, ed)
+        + ["Scene", "Brushes", "Layout"].into_iter().map(button_text_width).sum::<f32>()
+        + 6.0 * ui.spacing().button_padding.x
+        + 6.0 * ui.spacing().item_spacing.x;
+    picker_row + compact_brush_controls_width(ui) + scene + 20.0
+}
+
+fn compact_brush_controls_width(ui: &Ui) -> f32 {
+    // The compact Shift label fits in the same space as Strength.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let labels: f32 = ["Size", "Strength", "Focal shift"]
+        .into_iter()
+        .map(|label| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE).size().x)
+        .sum();
+    labels + 3.0 * (BRUSH_SLIDER_WIDTH + 42.0 + 9.0) + 112.0
+}
+
+fn level_controls_width(ui: &Ui, ed: &Editor) -> f32 {
+    let label = ui.painter().layout_no_wrap(
+        level_status_text(ed.multires_level()),
+        egui::TextStyle::Body.resolve(ui.style()),
+        Color32::WHITE,
+    );
+    label.size().x + 3.0 * (ui.spacing().interact_size.y.max(26.0) + 4.0)
 }
 
 fn scene_menu(ui: &mut Ui, ed: &mut Editor) {
@@ -598,7 +640,7 @@ fn draw_entry(
                     scene_menu(ui, ed);
                     ui.separator();
                     ui.allocate_ui_with_layout(
-                        egui::vec2(176.0, WORKFLOW_HEIGHT),
+                        egui::vec2(level_controls_width(ui, ed), WORKFLOW_HEIGHT),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -764,7 +806,8 @@ fn brush_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     current_pickers(ui, ed, false, true);
     selection_control(ui, ed, true);
     // Leave a full row for the sliders when the pickers take most of the width.
-    if ui.available_size_before_wrap().x < 805.0 {
+    let slider_room = if compact { compact_brush_controls_width(ui) } else { 805.0 };
+    if ui.available_size_before_wrap().x < slider_room {
         ui.end_row();
     } else {
         ui.separator();

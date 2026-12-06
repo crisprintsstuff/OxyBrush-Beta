@@ -146,3 +146,27 @@ construction after warming the quad cache.
 
 The benchmark excludes mesh creation, quad detection, GPU upload, and
 display time.
+
+### Piece settings during navigation
+
+Each GPU mesh remembers the last per-piece settings uploaded for it.
+The renderer compares the packed shader values and uploads again after
+a change in material, active state, wireframe opacity, or other piece
+settings. Rebuilding a GPU mesh gives its new buffer a fresh upload.
+Camera uniforms still update for every pane.
+
+The offscreen orbit comparison used Linux Mesa llvmpipe 25.0.7, two Rayon
+threads, optimized development builds, and a 720 × 540 render target.
+Each case measured the median and p95 of 48 camera moves after eight
+warmup frames. All times below are in milliseconds.
+
+| Scene | Wireframe | Encode and submit before → after | Frame completion before → after |
+| --- | --- | --- | --- |
+| 1,002,252 triangles, one piece | Off | 0.179 / 0.245 → 0.179 / 0.308 | 218.967 / 243.553 → 229.501 / 256.728 |
+| 1,002,252 triangles, one piece | On | 0.183 / 0.262 → 0.180 / 0.382 | 364.079 / 410.869 → 356.696 / 398.494 |
+| 3,072 triangles, 256 pieces | Off | 3.619 / 3.975 → 0.621 / 0.791 | 11.383 / 13.520 → 7.818 / 8.752 |
+| 3,072 triangles, 256 pieces | On | 5.318 / 5.954 → 0.924 / 1.136 | 16.280 / 18.753 → 11.425 / 14.089 |
+
+The many-piece scene benefits from avoiding repeated writes. Dense
+single-piece frames are dominated by software rasterization. Physical
+GPU and display measurements remain open.
