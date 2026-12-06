@@ -23,7 +23,10 @@ uses a blue-charcoal palette in Workspaces and keeps your accent, tint and
 brightness settings. **Find command** opens an anchored command palette
 from the right side of the menu bar. A narrow window can show a magnifier
 in its place, and systems with a native menu bar put it on the workflow row.
-The key hint follows the assigned shortcut.
+The key hint follows the assigned shortcut. Command results display the first
+menu path in menu order, using the same labels as native and docked menus.
+Search by menu or submenu name, by the command label, or by a copied path.
+Paths appear below the result so the assigned shortcut stays on the right.
 Subdivision levels, **Scene**, **Brushes**, and **Layout** sit to the right
 of the active tools when Stroke Controls is in the top dock and has room.
 Sculpt accounts for the displayed picker labels and favorites when deciding

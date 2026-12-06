@@ -22,7 +22,7 @@ use oxy_sculpt::{BrushKind, Falloff};
 /// shortcut label (empty when there is none).
 macro_rules! commands {
     ($($variant:ident => $label:literal, $shortcut:literal, $what:literal);+ $(;)?) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum Cmd {
             $($variant,)+
         }
@@ -95,6 +95,7 @@ commands! {
     ClothBrush => "Cloth Brush", "", "Toggle the Cloth Brush. Drag on the mesh to pull local folds.";
     DenseCloth => "Allow dense cloth meshes", "", "Raise the cloth mesh limit from 24,000 to 250,000 triangles for this session. Dense cloth can take longer to preview.";
     SurfaceNoiseWindow => "Surface Noise…", "", "Open Surface Noise: displace the whole piece along its normals with procedural noise (scale, strength, octaves, seed, pattern). Preview live; Apply bakes one undo step. Masked parts stay put.";
+    SculptPatches => "Sculpt patches (Beta)…", "", "Open Sculpt Patches to create a checkpoint, export strokes, or review a patch.";
     OxyMorph => "OxyMorph (Beta)…", "", "Sculpt matched variants side by side, paint the live blend, and create a new piece from the mix.";
     ScaleCoverWindow => "Scale cover…", "", "Open Scale cover (Dino mode): place overlapping scale plates on the active piece with surface instances. Pick a built-in plate (or types by face group), Flow / scatter-on-mask / scatter-on-group placement, then Apply. Edit source and Make real as with Instances.";
     ColorFilterWindow => "Color Filter…", "", "Open the Color Filter window: fill, hue, saturation, value, brightness, contrast, smooth and RGB adjustments for the whole piece (or its unmasked part). Drag a bar to see it, let go to apply.";
