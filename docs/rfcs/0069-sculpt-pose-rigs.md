@@ -124,3 +124,25 @@ times in milliseconds.
 The 10M case spent about 0.48 ms less per sample on staging at the median.
 Viewport rasterization on the software adapter dominated the full frame time.
 Physical GPU and display measurements remain open.
+
+### Dense wireframe builds
+
+Fully visible meshes with at least 32,768 triangles build their line indices in
+parallel. Each triangle writes three slots in order. The renderer compacts
+the result to omit subdivision diagonals and n-gon interior edges. Meshes
+with hidden faces use the compact serial path so temporary storage follows
+the number of visible edges. The GPU buffer contains the same line indices
+as before. Pieces that produce zero lines leave the buffer unallocated.
+
+On Linux with two Rayon threads and optimized development builds, the
+existing loop and parallel path produced identical indices for both quad
+spheres. The median of seven alternating builds measured CPU index
+construction after warming the quad cache.
+
+| Triangles | Previous loop | Parallel build |
+| --- | --- | --- |
+| 1,002,252 | 122.91 ms | 68.51 ms |
+| 4,915,200 | 1131.73 ms | 588.71 ms |
+
+The benchmark excludes mesh creation, quad detection, GPU upload, and
+display time.

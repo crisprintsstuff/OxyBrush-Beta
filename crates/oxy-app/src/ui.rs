@@ -2695,22 +2695,39 @@ fn wireframe_window(ctx: &egui::Context, ed: &mut Editor) {
 
 fn wireframe_controls(ui: &mut Ui, ed: &mut Editor) {
     tips::check_km(ui, &ed.keymap, &mut ed.view.wireframe, "Wireframe enabled", Cmd::Wireframe);
+    if ed.view.wireframe
+        && ed.scene.try_active().is_some_and(|p| p.mesh.triangle_count() > oxy_render::MAX_WIREFRAME_TRIANGLES)
+    {
+        ui.label(
+            RichText::new(format!(
+                "Wireframe skips the active piece above {} triangles.",
+                fmt_count(oxy_render::MAX_WIREFRAME_TRIANGLES)
+            ))
+            .weak()
+            .small(),
+        );
+    }
     ui.add_space(4.0);
     tips::hover(
-        ui.add(crate::widgets::Bar(egui::Slider::new(&mut ed.view.wireframe_opacity, 0.05..=1.0).text("Line opacity"))),
+        ui.add(crate::widgets::Bar(
+            egui::Slider::new(&mut ed.view.wireframe_opacity, 0.05..=1.0)
+                .text("Line opacity")
+                .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                .custom_parser(|text| text.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)),
+        )),
         "Wireframe line opacity",
     );
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label("Line color:");
+        ui.label("Line color");
         edit_linear_color(ui, &mut ed.view.wireframe_color).on_hover_text("Color of the wireframe lines");
         if ui.button("Reset").on_hover_text("Reset wireframe color to default").clicked() {
             ed.view.wireframe_color = oxy_render::ViewSettings::default().wireframe_color;
         }
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label("Color presets:");
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Presets");
         let presets: [(&str, [f64; 3]); 6] = [
             ("Dark Slate", [0.10, 0.12, 0.16]),
             ("Light Gray", [0.85, 0.88, 0.92]),
@@ -2719,12 +2736,18 @@ fn wireframe_controls(ui: &mut Ui, ed: &mut Editor) {
             ("Emerald Mint", [0.20, 0.78, 0.55]),
             ("Golden Amber", [0.95, 0.72, 0.20]),
         ];
+        let current = ed.view.wireframe_color.map(linear_to_srgb_byte);
         for (name, col) in presets {
-            let srgb = col.map(linear_to_srgb_byte);
-            let color = Color32::from_rgb(srgb[0], srgb[1], srgb[2]);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-            ui.painter().rect_filled(rect, widgets::rounding(3.0), color);
-            if resp.on_hover_text(name).clicked() {
+            let [r, g, b] = col.map(linear_to_srgb_byte);
+            let selected = current == [r, g, b];
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+            let rounding = widgets::rounding(4.0);
+            ui.painter().rect_filled(rect.shrink(3.0), rounding, Color32::from_rgb(r, g, b));
+            if selected || response.hovered() || response.has_focus() {
+                ui.painter().rect_stroke(rect, rounding, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+            }
+            if response.on_hover_text(name).clicked() {
                 ed.view.wireframe_color = col;
             }
         }
@@ -5013,12 +5036,14 @@ fn view_buttons(ui: &mut Ui, ed: &mut Editor) {
     let wireframe = ed.view.wireframe;
     let tip = format!("{}\nRight-click for wireframe settings", Cmd::Wireframe.tip_in(&ed.keymap));
     let btn = widgets::icon_button(ui, Icon::Wireframe, wireframe, true, &tip);
+    btn.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, wireframe, "Wireframe"));
     if btn.clicked() {
         ed.view.wireframe = !wireframe;
     }
-    if btn.secondary_clicked() {
-        ed.show_wireframe = true;
-    }
+    egui::Popup::context_menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(270.0);
+        wireframe_controls(ui, ed);
+    });
     let floor = ed.floor_grid;
     if widgets::icon_button(ui, Icon::Floor, floor, true, &Cmd::FloorGrid.tip_in(&ed.keymap)).clicked() {
         ed.floor_grid = !floor;
@@ -10964,6 +10989,45 @@ mod tests {
         }
         assert!(canvas.width() >= 100.0, "remaining viewport width: {}", canvas.width());
         assert_eq!(ed.inspector_width, 420.0);
+    }
+
+    #[test]
+    fn viewport_wireframe_settings_open_at_the_control() {
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        let pos = widgets_labelled(&mut ed, &ctx, "Wireframe")[0].center();
+        frames_with(
+            &mut ed,
+            &ctx,
+            vec![
+                vec![egui::Event::PointerMoved(pos)],
+                [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect(),
+                vec![],
+            ],
+        );
+
+        let enable = widgets_matching(&mut ed, &ctx, |node| {
+            node.label().is_some_and(|label| label.starts_with("Wireframe enabled"))
+        });
+        assert_eq!(enable.len(), 1);
+        assert!(!ed.show_wireframe);
+        click_at(&mut ed, &ctx, enable[0].center());
+        assert!(ed.view.wireframe);
+        let cyan = widgets_labelled(&mut ed, &ctx, "Electric Cyan");
+        assert_eq!(cyan.len(), 1, "the controls stay open after enabling the overlay");
+        click_at(&mut ed, &ctx, cyan[0].center());
+        assert_eq!(ed.view.wireframe_color, [0.22, 0.74, 0.97]);
     }
 
     #[test]
