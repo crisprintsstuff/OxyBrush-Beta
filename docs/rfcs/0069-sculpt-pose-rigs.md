@@ -131,8 +131,7 @@ The first upload of a dense piece writes packed vertices directly into
 mapped upload memory. When face visibility or hard edges require remapping,
 only one partition's indices are held in temporary CPU storage. Exact face
 colors use one bounded buffer per partition. Pieces with one face group
-share a single color entry across all draws. The viewport vertex buffer
-still uses one allocation per piece.
+share a single color entry across all draws.
 
 The [upload benchmark](../TESTING_GUIDE.md#profiling-initial-viewport-uploads)
 measures this path separately from mesh construction and subsequent dabs.
@@ -152,6 +151,21 @@ resident memory immediately before upload to the peak during upload.
 The exact path reduced upload memory at both sizes. Upload time varied on
 the software adapter. Testing the maximum scene size on a physical GPU
 remains open.
+
+### Viewport buffers for editable duplicates
+
+Duplicate Object lets an identical copy reuse the existing vertex, index,
+and face-color buffers, with separate display uniforms for each piece.
+The first vertex edit gives the edited piece its own vertex buffer through a
+GPU-to-GPU copy, then uploads the affected chunks. Index and face-color
+buffers stay shared through vertex edits. A changed topology, visibility, or
+face group rebuilds the affected draw data.
+
+The Vulkan regression test checks both copies' vertex bytes after an edit.
+On its 1,310,720-triangle sphere, the duplicate shared 23,593,032 bytes of
+vertex buffers and 15,728,640 bytes of index buffers. This measures buffer
+allocations on software Vulkan. The total viewport memory and maximum scene
+size still need the original hardware test.
 
 ### Dense wireframe builds
 

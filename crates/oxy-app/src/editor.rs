@@ -7653,9 +7653,10 @@ impl Editor {
         }
         self.pointer_up();
         self.living_end_drag();
+        let reflection = mirror_axis.map(|axis| Vec3::ONE - 2.0 * axis.vector());
+        let shared_copy = reflection.is_none().then(|| self.scene.active_mut().mesh.clone_for_viewport());
         let src = self.scene.active();
         let mut multires = src.multires.clone();
-        let reflection = mirror_axis.map(|axis| Vec3::ONE - 2.0 * axis.vector());
         let (mesh, rig, strokes, groups) = if let Some(scale) = reflection {
             let mut data = match multires.as_mut() {
                 Some(mr) => mr.export_active(&src.mesh),
@@ -7683,7 +7684,7 @@ impl Editor {
             // Keep the mesh's vertex order instead of rebuilding it from MeshData.
             let (strokes, groups) = self.living.copy_for_piece(src);
             let rig = src.rig.as_ref().filter(|rig| rig.fits_surface(&src.mesh, src.multires.as_ref())).cloned();
-            (src.mesh.clone(), rig, strokes, groups)
+            (shared_copy.expect("ordinary duplicate has a mesh copy"), rig, strokes, groups)
         };
         let base = if reflection.is_some() { format!("{} (mirror)", src.name) } else { src.name.clone() };
         let symmetry_center = src.symmetry_center.map(|c| c * reflection.unwrap_or(Vec3::ONE));
@@ -24648,6 +24649,9 @@ Connections: {
 
             e.duplicate_active(None);
             let copy = e.scene.active().id;
+            let viewport_share = e.scene.active().mesh.viewport_share();
+            assert!(viewport_share.is_some());
+            assert_eq!(viewport_share, e.scene.get(source).unwrap().mesh.viewport_share());
             assert_ne!(copy, source);
             assert_eq!(e.scene.active().mesh.positions, hidden);
             let new_stroke = e.living.listed(copy)[0];
