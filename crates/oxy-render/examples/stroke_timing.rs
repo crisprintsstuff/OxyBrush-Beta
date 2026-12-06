@@ -8,11 +8,15 @@ use oxy_render::{Camera, DrawItem, RenderTarget, ViewSettings, ViewportRenderer}
 use oxy_sculpt::{BrushKind, BrushSettings, Stroke, StrokeSample, Symmetry};
 use std::time::{Duration, Instant};
 
+#[path = "stroke_timing/lifecycle.rs"]
+mod lifecycle;
+
 const SIZE: (u32, u32) = (1440, 900);
 const SAMPLES: usize = 48;
 const WARMUP: usize = 5;
 const MESH_ID: u64 = 1;
-const USAGE: &str = "stroke_timing [smoke|1m|10m|20m] [draw|smooth|upload|upload-vertex-groups] (default: 1m draw)";
+const USAGE: &str = "stroke_timing [smoke|1m|10m|20m] [draw|smooth|upload|upload-vertex-groups] (default: 1m draw)\n\
+stroke_timing lifecycle [smoke|1m|10m|25m-quads|project.oxb] (default: smoke)";
 
 struct Frame {
     pick: Duration,
@@ -28,7 +32,17 @@ struct Frame {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let lifecycle = if args.next_if(|arg| arg == "lifecycle").is_some() {
+        let input = lifecycle::Input::parse(args.next())?;
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        Some(input)
+    } else {
+        None
+    };
+    let mut args = args.map(|arg| arg.to_string_lossy().into_owned());
     let divisions = match args.next().as_deref() {
         Some("--help" | "-h") => {
             println!("{USAGE}");
@@ -85,6 +99,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let view = color.create_view(&Default::default());
     let rt = RenderTarget { view: &view, size: SIZE, viewport: [206.0, 70.0, 844.0, 800.0], clear: true };
     let settings = ViewSettings { ambient_occlusion: 0.0, cavity: 0.0, ..Default::default() };
+    if let Some(input) = lifecycle {
+        let renderer = ViewportRenderer::new(&device, &queue, format);
+        return lifecycle::run(input, &device, &queue, renderer, rt, settings);
+    }
     let items = [DrawItem {
         id: MESH_ID,
         active: true,

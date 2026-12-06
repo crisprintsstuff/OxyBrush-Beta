@@ -583,6 +583,14 @@ struct GpuMesh {
     wireframe: bool,
 }
 
+/// Unique live mesh buffers requested from wgpu by the viewport.
+#[cfg(feature = "stroke-profile")]
+pub struct MeshBufferProfile {
+    pub meshes: usize,
+    pub bytes: u64,
+    pub largest: u64,
+}
+
 pub struct ViewportRenderer {
     pipeline: wgpu::RenderPipeline,
     pipeline_culled: wgpu::RenderPipeline,
@@ -1499,6 +1507,29 @@ impl ViewportRenderer {
             }
             None => Some(1),
         }
+    }
+
+    /// Count each wgpu mesh buffer once, even when two pieces share its handle.
+    /// Textures, staging, and driver allocations are outside this total.
+    #[cfg(feature = "stroke-profile")]
+    pub fn mesh_buffer_profile(&self) -> MeshBufferProfile {
+        let mut buffers = Vec::new();
+        for mesh in self.meshes.values() {
+            buffers.extend([mesh.vertices.as_ref(), &mesh.piece_uniforms]);
+            for part in &mesh.partitions {
+                buffers.extend([&part.indices, &part.face_colors]);
+            }
+            if let Some((lines, _)) = &mesh.line_indices {
+                buffers.push(lines);
+            }
+        }
+        buffers.sort_unstable();
+        buffers.dedup();
+        let (bytes, largest) = buffers
+            .into_iter()
+            .map(wgpu::Buffer::size)
+            .fold((0, 0), |(total, largest), size| (total + size, largest.max(size)));
+        MeshBufferProfile { meshes: self.meshes.len(), bytes, largest }
     }
 
     /// Upload changes for one piece: full rebuild on a topology, face or
@@ -2978,6 +3009,8 @@ mod tests {
         mesh.set_groups((0..mesh.triangle_count()).map(|t| (t % 3) as u32).collect());
         let angle = DEFAULT_SPLIT_ANGLE_DEG;
         renderer.sync(&device, &queue, 1, &mut mesh, angle, true);
+        #[cfg(feature = "stroke-profile")]
+        let initial_profile = renderer.mesh_buffer_profile();
         let original_vertices = Arc::clone(&renderer.meshes[&1].vertices);
         let mut copy = mesh.clone_for_viewport();
         renderer.sync(&device, &queue, 1, &mut mesh, angle, true);
@@ -2996,6 +3029,14 @@ mod tests {
         assert_ne!(source.piece_uniforms, duplicate.piece_uniforms);
         assert_ne!(source.partitions[0].bind_group, duplicate.partitions[0].bind_group);
 
+        #[cfg(feature = "stroke-profile")]
+        {
+            let profile = renderer.mesh_buffer_profile();
+            assert_eq!(profile.meshes, 2);
+            assert_eq!(profile.bytes - initial_profile.bytes, duplicate.piece_uniforms.size());
+            assert_eq!(profile.largest, initial_profile.largest);
+        }
+
         // Sculpt and paint the duplicate, then read both allocations after
         // the GPU copy and the dirty uploads have completed.
         copy.positions[0] += glam::Vec3::new(0.1, 0.0, 0.2);
@@ -3010,6 +3051,11 @@ mod tests {
         assert_eq!(source.partitions[0].face_colors, duplicate.partitions[0].face_colors);
 
         let size = source.vertices.size();
+        #[cfg(feature = "stroke-profile")]
+        assert_eq!(
+            renderer.mesh_buffer_profile().bytes - initial_profile.bytes,
+            size + duplicate.piece_uniforms.size()
+        );
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("read both duplicate buffers"),
             size: size * 2,

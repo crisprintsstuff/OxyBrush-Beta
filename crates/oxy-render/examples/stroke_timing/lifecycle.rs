@@ -1,0 +1,293 @@
+use glam::Vec3;
+use oxy_doc::{Piece, Scene, format};
+use oxy_history::History;
+use oxy_mesh::{Mesh, primitives};
+use oxy_render::{Camera, DrawItem, RenderTarget, ViewSettings, ViewportRenderer};
+use oxy_sculpt::{BrushKind, BrushSettings, Stroke, StrokeSample, Symmetry};
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const SOURCE: u64 = 1;
+const COPY: u64 = 2;
+
+pub enum Input {
+    Sphere(u32),
+    Project(PathBuf),
+}
+
+impl Input {
+    pub fn parse(arg: Option<OsString>) -> Result<Self> {
+        let path = PathBuf::from(arg.unwrap_or_else(|| "smoke".into()));
+        Ok(match path.to_str() {
+            Some("smoke") => Self::Sphere(8),
+            Some("1m") => Self::Sphere(289),
+            Some("10m") => Self::Sphere(913),
+            Some("25m-quads") => Self::Sphere(2041), // 24,994,086 quads
+            _ if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("oxb")) => Self::Project(path),
+            _ => return Err(super::USAGE.into()),
+        })
+    }
+}
+
+pub fn run(
+    input: Input,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: ViewportRenderer,
+    target: RenderTarget<'_>,
+    settings: ViewSettings,
+) -> Result<()> {
+    let mut viewport = Viewport { device, queue, renderer, target, settings };
+    println!(
+        "Dense mesh lifecycle | {} Rayon threads | max GPU buffer {:.2} MiB",
+        rayon::current_num_threads(),
+        mib(device.limits().max_buffer_size)
+    );
+    println!("Baseline, before loading geometry");
+    viewport.report(Duration::ZERO, false);
+    let mut scene = match input {
+        Input::Sphere(divisions) => viewport.measure("Build quad sphere", |_| {
+            Ok(Scene::new(Piece::new("Sphere", primitives::quad_sphere(divisions, 1.0))))
+        })?,
+        Input::Project(path) => {
+            let data = viewport.measure("Read and decode project", |_| Ok(format::load(&path)?))?;
+            viewport.measure("Build editable project", |_| Scene::from_data(data).ok_or("unreadable scene".into()))?
+        }
+    };
+    if scene.pieces.is_empty() || !scene.active().visible || scene.active().mesh.triangle_count() == 0 {
+        return Err("the project needs an active, visible piece with faces".into());
+    }
+
+    let piece = scene.active_mut();
+    let source = &mut piece.mesh;
+    println!(
+        "Active piece: {} | {} triangles | {} vertices | {} chunks",
+        piece.name,
+        source.triangle_count(),
+        source.vertex_count(),
+        source.chunks.len()
+    );
+    let mut camera = Camera::default();
+    camera.frame(source.bounds());
+    let original = draw_item(SOURCE, true);
+    let copies = [draw_item(SOURCE, false), draw_item(COPY, true)];
+
+    viewport.measure("First viewport frame", |v| {
+        if v.sync(SOURCE, source) != source.chunks.len() {
+            return Err(
+                "initial mesh upload did not complete. Check the adapter's buffer limit and available memory".into()
+            );
+        }
+        v.frame(&camera, &[original])
+    })?;
+    let mut copy = viewport.measure("Clone editable mesh on CPU", |_| Ok(source.clone_for_viewport()))?;
+    viewport.measure("First frame with duplicate", |v| {
+        v.sync(SOURCE, source);
+        v.sync(COPY, &mut copy);
+        if v.renderer.mesh_buffer_profile().meshes != 2 {
+            return Err("duplicate mesh upload did not complete".into());
+        }
+        v.frame(&camera, &copies)
+    })?;
+
+    // Resolve a deterministic surface point before timing the stroke. There
+    // is no desktop pointer input or brush-hover raycast in this benchmark.
+    let sample = front_sample(&copy).ok_or("no visible surface hit for the Draw stroke")?;
+    let radius = copy.bounds().extent().length() * 0.075;
+    let settings = BrushSettings { kind: BrushKind::Draw, radius, strength: 0.4, ..Default::default() };
+    let mut history = History::default();
+    viewport.measure("First Draw stroke and viewport frame", |v| {
+        let mut stroke = Stroke::new(settings, Symmetry::default(), false);
+        history.begin("Benchmark stroke", COPY, &copy);
+        {
+            let mut touch = |mesh: &Mesh, chunk| history.touch(mesh, chunk);
+            stroke.add_sample(&mut copy, sample, &mut touch);
+            stroke.finish(&mut copy, &mut touch);
+        }
+        history.commit();
+        if v.sync(COPY, &mut copy) == 0 {
+            return Err(
+                "the stroke did not upload changed geometry. Use a piece with an unmasked visible surface".into()
+            );
+        }
+        v.frame(&camera, &copies)
+    })?;
+    Ok(())
+}
+
+fn front_sample(mesh: &Mesh) -> Option<StrokeSample> {
+    let bounds = mesh.bounds();
+    let center = bounds.center();
+    let size = bounds.extent();
+    let distance = size.length();
+    if !distance.is_finite() || distance <= 0.0 {
+        return None;
+    }
+    let editable = |triangle: [u32; 3]| triangle.iter().any(|&vertex| mesh.mask[vertex as usize] < 1.0);
+    for offset in [Vec3::ZERO, Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y] {
+        let origin = center + offset * size * 0.25 + Vec3::Z * distance;
+        if let Some(hit) = mesh.raycast(origin, -Vec3::Z)
+            && editable(mesh.triangles[hit.triangle as usize])
+        {
+            return Some(StrokeSample { position: hit.point, normal: hit.normal, pressure: 0.8 });
+        }
+    }
+    // Thin or off-centre pieces may miss all frontal rays.
+    mesh.triangles.iter().copied().zip(mesh.hidden()).find_map(|(triangle, &hidden)| {
+        if hidden || !editable(triangle) {
+            return None;
+        }
+        let [a, b, c] = triangle.map(|vertex| mesh.positions[vertex as usize]);
+        let normal = (b - a).cross(c - a).try_normalize()?;
+        Some(StrokeSample { position: (a + b + c) / 3.0, normal, pressure: 0.8 })
+    })
+}
+
+fn draw_item(id: u64, active: bool) -> DrawItem {
+    DrawItem {
+        id,
+        active,
+        preview: false,
+        material: 0,
+        instances: None,
+        wireframe: false,
+        color_map: false,
+        fur_colors: None,
+        glass: None,
+    }
+}
+
+struct Viewport<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    renderer: ViewportRenderer,
+    target: RenderTarget<'a>,
+    settings: ViewSettings,
+}
+
+impl Viewport<'_> {
+    fn measure<T>(&mut self, label: &str, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        println!("Stage: {label}");
+        io::stdout().flush()?;
+        let gpu_errors = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal]
+            .map(|filter| self.device.push_error_scope(filter));
+        let reset_peak = cfg!(target_os = "linux") && std::fs::write("/proc/self/clear_refs", "5").is_ok();
+        let start = Instant::now();
+        let result = run(self);
+        let elapsed = start.elapsed();
+        let mut gpu_error = None;
+        for scope in gpu_errors.into_iter().rev() {
+            gpu_error = pollster::block_on(scope.pop()).or(gpu_error);
+        }
+        self.report(elapsed, reset_peak);
+        if let Some(error) = gpu_error {
+            return Err(format!("{label}: {error}").into());
+        }
+        result.map_err(|error| format!("{label}: {error}").into())
+    }
+
+    fn sync(&mut self, id: u64, mesh: &mut Mesh) -> usize {
+        self.renderer.sync(self.device, self.queue, id, mesh, self.settings.hard_edge_angle, false)
+    }
+
+    fn frame(&mut self, camera: &Camera, items: &[DrawItem]) -> Result<()> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.renderer.render(self.device, self.queue, &mut encoder, &self.target, camera, &self.settings, items);
+        let submission = self.queue.submit([encoder.finish()]);
+        self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })?;
+        Ok(())
+    }
+
+    fn report(&self, elapsed: Duration, reset_peak: bool) {
+        let ram = process_memory();
+        let buffers = self.renderer.mesh_buffer_profile();
+        println!("  {:.3} ms", elapsed.as_secs_f64() * 1000.0);
+        if let Some(ram) = ram {
+            println!(
+                "  Process RAM (MiB): resident {:.2} | peak {} {} | private commit {}",
+                mib(ram.resident),
+                if reset_peak { "stage" } else { "process" },
+                memory_field(ram.peak),
+                memory_field(ram.private_commit)
+            );
+        } else {
+            println!("  Process RAM: unavailable");
+        }
+        println!(
+            "  Viewport mesh buffers: {} pieces, {:.2} MiB unique, {:.2} MiB largest buffer",
+            buffers.meshes,
+            mib(buffers.bytes),
+            mib(buffers.largest),
+        );
+        if let Some(allocator) = self.device.generate_allocator_report() {
+            println!(
+                "  GPU allocator (MiB): {:.2} allocated | {:.2} reserved",
+                mib(allocator.total_allocated_bytes),
+                mib(allocator.total_reserved_bytes)
+            );
+        } else {
+            println!("  GPU allocator: unavailable on this adapter");
+        }
+    }
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+fn memory_field(bytes: Option<u64>) -> String {
+    bytes.map_or_else(|| "unavailable".into(), |value| format!("{:.2}", mib(value)))
+}
+
+struct ProcessMemory {
+    resident: u64,
+    peak: Option<u64>,
+    private_commit: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+fn process_memory() -> Option<ProcessMemory> {
+    Some(ProcessMemory {
+        resident: super::process_memory_kib("VmRSS:")? * 1024,
+        peak: super::process_memory_kib("VmHWM:").map(|kib| kib * 1024),
+        private_commit: None,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn process_memory() -> Option<ProcessMemory> {
+    let query = format!(
+        "$p = Get-Process -Id {}; '{{0}} {{1}} {{2}}' -f $p.WorkingSet64,$p.PeakWorkingSet64,$p.PrivateMemorySize64",
+        std::process::id()
+    );
+    let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-Command", &query]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let mut values = text.split_whitespace().map(str::parse);
+    Some(ProcessMemory {
+        resident: values.next()?.ok()?,
+        peak: values.next().and_then(std::result::Result::ok),
+        private_commit: values.next().and_then(std::result::Result::ok),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn process_memory() -> Option<ProcessMemory> {
+    let output =
+        std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let kib: u64 = std::str::from_utf8(&output.stdout).ok()?.trim().parse().ok()?;
+    Some(ProcessMemory { resident: kib * 1024, peak: None, private_commit: None })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn process_memory() -> Option<ProcessMemory> {
+    None
+}
