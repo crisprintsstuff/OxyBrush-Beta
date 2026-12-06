@@ -75,6 +75,8 @@ fn xray_and_glass_respect_opaque_depth() {
     pane.replace_positions(pane.positions.iter().map(|p| tilt * (*p * Vec3::new(1.2, 1.1, 0.02))).collect());
     viewport.sync(&device, &queue, 5, &mut pane, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
     viewport.set_instances(&device, &queue, 1, &[Mat4::IDENTITY]);
+    let jade = oxy_render::matcap::generate(oxy_render::MatcapPreset::Jade, oxy_render::MATCAP_SIZE);
+    viewport.set_material_slot(&queue, 1, &jade);
     let camera = Camera::default();
     let item = DrawItem {
         id: 1,
@@ -137,6 +139,28 @@ fn xray_and_glass_respect_opaque_depth() {
     }
     let bg = render(&settings, &[], None);
     let solid = render(&settings, &[item], None);
+    let orbit = Camera { yaw: 0.35, pitch: 0.22, ..camera };
+    next_view.set(Some((target, orbit)));
+    let after_orbit = render(&settings, &[item], None);
+    assert_ne!(after_orbit, solid, "camera changes reach the shader");
+    next_view.set(Some((target, orbit)));
+    assert_eq!(render(&settings, &[item], None), after_orbit, "an unchanged piece retains its settings");
+
+    let different_material = DrawItem { material: 1, ..item };
+    next_view.set(Some((target, orbit)));
+    assert_ne!(render(&settings, &[different_material], None), after_orbit, "a changed material uploads immediately");
+    let wire = ViewSettings { wireframe: true, ..settings };
+    let strong = render(&wire, &[item], None);
+    let faint = render(&ViewSettings { wireframe_opacity: 0.2, ..wire }, &[item], None);
+    assert_ne!(faint, strong, "wireframe opacity changes upload without a rebuild");
+    let selected = render(&settings, &[item, rear], None);
+    assert_ne!(
+        render(&settings, &[DrawItem { active: false, ..item }, DrawItem { active: true, ..rear }], None),
+        selected,
+        "selection updates both pieces"
+    );
+    assert_eq!(render(&settings, &[item], None), solid, "restoring settings redraws the original colors");
+
     let smooth_settings = ViewSettings { anti_aliasing: true, ..settings };
     let smooth = render(&smooth_settings, &[item], None);
     assert_eq!(sample(&smooth, 32, 32), sample(&solid, 32, 32), "interior colors stay sharp");

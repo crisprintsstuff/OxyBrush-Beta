@@ -3178,13 +3178,16 @@ fn mirror_controls(ui: &mut Ui, ed: &mut Editor) {
     widgets::chip(ui, &mut ed.symmetry.z, "Z", &tip_z);
 }
 
+fn level_status_text(levels: Option<(usize, usize)>) -> String {
+    match levels {
+        Some((active, count)) => format!("Level {} / {count}", active + 1),
+        None => "No levels".into(),
+    }
+}
+
 fn level_controls(ui: &mut Ui, ed: &mut Editor) {
     let levels = ed.multires_level();
-    let text = match levels {
-        Some((a, c)) => format!("Level {} / {c}", a + 1),
-        None => "No levels".into(),
-    };
-    tips::hover(ui.label(RichText::new(text).weak()), plain::LEVELS);
+    tips::hover(ui.label(RichText::new(level_status_text(levels)).weak()), plain::LEVELS);
     if widgets::icon_button(
         ui,
         Icon::Down,
@@ -3606,7 +3609,11 @@ fn quick_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     quick_slider(ui, "Size", size_slider(ed), Cmd::Radius.tip());
     let shift_smooth = ed.brush_roles().shift;
     let k = if shift_smooth { BrushKind::Smooth } else { ed.brush_kind };
-    let strength_label = if shift_smooth { "Smooth Strength" } else { "Strength" };
+    let strength_label = match (shift_smooth, compact) {
+        (true, true) => "Smooth",
+        (true, false) => "Smooth Strength",
+        (false, _) => "Strength",
+    };
     quick_slider(
         ui,
         strength_label,
@@ -3943,23 +3950,33 @@ fn selection_tile(ui: &mut Ui, ed: &mut Editor) {
     selection_control(ui, ed, false);
 }
 
+fn selection_picker_choice(ed: &Editor) -> Option<crate::editor::CutterShape> {
+    use crate::editor::CutterShape;
+    // Modifier keys choose the gesture without changing the shelf layout.
+    if ed.brush_kind.is_curve_cut() {
+        Some(ed.cut_shape)
+    } else if ed.brush_kind == BrushKind::PaintGroups {
+        ed.group_paint_shape.map(CutterShape::Shape)
+    } else {
+        Some(CutterShape::Shape(ed.selection_shape))
+    }
+}
+
+fn selection_picker_display(choice: Option<crate::editor::CutterShape>) -> (Icon, &'static str) {
+    use crate::editor::CutterShape;
+    match choice {
+        None => (Icon::Groups, "Freehand"),
+        Some(CutterShape::Line) => (Icon::CutLine, "Line"),
+        Some(CutterShape::Shape(shape)) => (Icon::Selection(shape), shape.label()),
+    }
+}
+
 fn selection_control(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     use crate::editor::{CutterShape, SelectShape};
     let cutter = ed.brush_kind.is_curve_cut();
     let group_paint = ed.brush_kind == BrushKind::PaintGroups;
-    // Modifier keys choose the gesture without changing the shelf layout.
-    let active = if cutter {
-        Some(ed.cut_shape)
-    } else if group_paint {
-        ed.group_paint_shape.map(CutterShape::Shape)
-    } else {
-        Some(CutterShape::Shape(ed.selection_shape))
-    };
-    let (icon, label) = match active {
-        None => (Icon::Groups, "Freehand"),
-        Some(CutterShape::Line) => (Icon::CutLine, "Line"),
-        Some(CutterShape::Shape(shape)) => (Icon::Selection(shape), shape.label()),
-    };
+    let active = selection_picker_choice(ed);
+    let (icon, label) = selection_picker_display(active);
     let tile = picker_button(ui, widgets::TilePreview::Icon(icon), label, SELECTION_PICKER_TIP, compact);
     egui::Popup::from_toggle_button_response(&tile).show(|ui| {
         let heading = if cutter {
@@ -4030,6 +4047,8 @@ fn selection_control(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     });
 }
 
+const COMPACT_PICKER_WIDTH: f32 = 120.0;
+
 fn picker_button(
     ui: &mut Ui,
     preview: widgets::TilePreview<'_>,
@@ -4042,7 +4061,7 @@ fn picker_button(
     }
     let response = ui
         .scope(|ui| {
-            ui.set_max_width(120.0);
+            ui.set_max_width(COMPACT_PICKER_WIDTH);
             ui.add(egui::Button::new(label).truncate())
         })
         .inner;
@@ -11562,9 +11581,11 @@ mod tests {
         ed.layout = UiLayout::Workspaces;
         ed.show_welcome = false;
         ed.add_tab("sphere");
+        ed.add_tab("cube");
+        ed.favorite_brushes = vec![BrushKind::Draw, BrushKind::Clay];
         let ctx = egui::Context::default();
         test_apply_theme(&ctx, false, 1.0, ed.layout);
-        let size = egui::vec2(1680.0, 800.0);
+        let size = egui::vec2(1440.0, 800.0);
         let widgets = |ed: &mut Editor, label| {
             widgets_in_screen(ed, &ctx, size, |node| node.label().or_else(|| node.value()) == Some(label))
         };
@@ -11598,9 +11619,21 @@ mod tests {
         ed.layout = UiLayout::Workspaces;
         ed.show_welcome = false;
         ed.show_inspector = false;
+        ed.add_tab("sphere");
+        ed.add_tab("cube");
+        ed.favorite_brushes = vec![BrushKind::Draw, BrushKind::Clay];
         let ctx = egui::Context::default();
         test_apply_theme(&ctx, false, 1.0, ed.layout);
-        for width in [1680.0, 1024.0, 610.0] {
+        for width in [1440.0, 1024.0, 800.0, 610.0, 1440.0] {
+            for control in ["No levels", "Scene", "Brushes", "Layout", "Projects"] {
+                let buttons = widgets_in_screen(&mut ed, &ctx, egui::vec2(width, 800.0), |node| {
+                    node.label().or_else(|| node.value()) == Some(control)
+                });
+                assert!(
+                    buttons.iter().any(|r| r.right() <= width && r.top() < 200.0),
+                    "width {width}, {control}: {buttons:?}"
+                );
+            }
             let sliders = widgets_in_screen(&mut ed, &ctx, egui::vec2(width, 800.0), |node| {
                 node.role() == egui::accesskit::Role::Slider
             });

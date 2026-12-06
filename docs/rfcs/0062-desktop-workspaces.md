@@ -24,11 +24,12 @@ brightness settings. **Find command** opens an anchored command palette
 from the right side of the menu bar. A narrow window can show a magnifier
 in its place, and systems with a native menu bar put it on the workflow row.
 The key hint follows the assigned shortcut.
-Subdivision levels, **Scene**, **Brushes**, and **Layout** sit
-to the right of the active tools on a wide desktop when Stroke Controls
-is in the top dock and has room. A narrow window or a different dock
-configuration puts these controls on their own row below navigation. The
-brush sliders keep their full track width as the header gets narrower.
+Subdivision levels, **Scene**, **Brushes**, and **Layout** sit to the right
+of the active tools when Stroke Controls is in the top dock and has room.
+Sculpt accounts for the displayed picker labels and favorites when deciding
+whether the controls fit. A narrower window or a different dock
+configuration puts scene controls on their own row below navigation. The
+brush sliders keep their full track width.
 **Scene** keeps scene status, help, and linked-project actions.
 
 The Sculpt and Paint strips keep the current brush picker, alpha, material,
