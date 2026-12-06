@@ -55,6 +55,8 @@ Enable **Mirror across X** and draw a strip with one rail close to the centerlin
 
 ## Tool locations smoke test
 
+In **Find command**, search for **Pieces > Split > Masked geometry**. Check that **Split masked** shows the same path as the menu. Search for **Mesh Repair** to find the repair tools, and use Enter to open **Sculpt patches** from **Tools Sculpt versions**.
+
 1. In **Retopology**, start **Poly Edit…** on a low-polygon piece and use **Done modeling** to return to **Draw quads**. The **Mesh** menu also opens each modeling tool directly.
 2. In **Paint**, use **Color Filter…** from the vertex paint strip. Narrow the window and check that the brush slider tracks stay usable.
 3. Dock **Pieces** and **Mesh**. Check that **Pieces > Split** contains masked and hidden geometry and that **Mesh > Repair** contains Close holes. In **Tools**, open a surface detail action and a sculpt version action from their groups.
