@@ -53,6 +53,16 @@ Enable **Mirror across X** and draw a strip with one rail close to the centerlin
 2. Sculpt or paint the copy and verify the original stays unchanged. Repeat with a piece that has subdivision levels and editable sculpt layers. Compare memory before and after the first edit.
 3. Follow the tool locations checks below on the layout you use. On macOS, compare the native menu paths with the docked menus.
 
+## Fast freehand stroke smoke test
+
+Use **Draw**, **Freehand**, **No alpha**, and **Spacing 0.15**. Compare a slow
+stroke with a quick flick on the same area, varying pen pressure. Check that
+the quick stroke fills its path, including the end after pen-up. Press Undo
+once to remove the whole stroke and Redo once to restore it. If you use
+Living Strokes, replay the fast stroke and check that it keeps its coverage.
+Repeat on a dense mesh and use **Help > Copy performance report** when
+reporting any gaps or lag.
+
 ## Tool locations smoke test
 
 In **Find command**, search for **Pieces > Split > Masked geometry**. Check that **Split masked** shows the same path as the menu. Search for **Mesh Repair** to find the repair tools, and use Enter to open **Sculpt patches** from **Tools Sculpt versions**.

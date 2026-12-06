@@ -26,7 +26,7 @@ pub use smooth::SmoothMode;
 use glam::{Mat3, Vec2, Vec3};
 use oxy_mesh::{Mesh, raycast::RaycastIndex};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1021,6 +1021,43 @@ impl SceneProjectTargets {
     }
 }
 
+/// Progress through the original sample pair. Holding the segment rather than a
+/// list of dabs keeps the queue small even when the pointer makes a long jump.
+struct DabSegment {
+    from: StrokeSample,
+    to: StrokeSample,
+    delta: Vec3,
+    length: f32,
+    next: f32,
+    step: f32,
+    modulation: (f32, f32),
+    plan: (f32, f32, u32),
+    placed: u32,
+}
+
+impl DabSegment {
+    fn has_dabs(&self) -> bool {
+        self.length.is_finite() && self.next <= self.length
+    }
+
+    fn next_sample(&mut self) -> StrokeSample {
+        let t = if self.length > 0.0 { self.next / self.length } else { 0.0 };
+        let advanced = self.next + self.step;
+        // At very extreme scales a float increment can stop advancing.
+        self.next = if advanced > self.next { advanced } else { f32::INFINITY };
+        self.placed += 1;
+        StrokeSample {
+            position: self.from.position + self.delta * t,
+            normal: self.from.normal.lerp(self.to.normal, t).normalize_or(self.to.normal),
+            pressure: self.from.pressure + (self.to.pressure - self.from.pressure) * t,
+        }
+    }
+
+    fn recipe_event(&self, max_dabs: u32) -> RecipeEvent {
+        RecipeEvent::Sample { sample: self.to, spacing: self.plan.0, strength: self.plan.1, max_dabs }
+    }
+}
+
 /// An in-progress stroke.
 pub struct Stroke {
     settings: BrushSettings,
@@ -1058,6 +1095,9 @@ pub struct Stroke {
     /// [`Stroke::set_modulation`]).
     modulation: (f32, f32),
     budget: Option<DabBudget>,
+    pending_samples: VecDeque<(StrokeSample, (f32, f32))>,
+    pending_segment: Option<DabSegment>,
+    recorded_modulation: (f32, f32),
     strength_scale: f32,
     /// How much wider than set the dabs of the current sample are spaced
     /// (1.0 unless a budget, or a replayed recipe, widened them).
@@ -1100,6 +1140,9 @@ impl Stroke {
             sym_center: Vec3::ZERO,
             modulation: (1.0, 1.0),
             budget: None,
+            pending_samples: VecDeque::new(),
+            pending_segment: None,
+            recorded_modulation: (1.0, 1.0),
             strength_scale: 1.0,
             scene_targets: None,
         }
@@ -1117,9 +1160,6 @@ impl Stroke {
         self
     }
 
-    /// Bound each `add_sample` call to approximately `ms` milliseconds by
-    /// widening spacing and scaling strength when dabs take longer.
-    /// The brush this stroke uses.
     /// Where the stroke is now: its last dab, or its last sample.
     pub fn last_position(&self) -> Option<Vec3> {
         self.last_dab.or(self.last.map(|s| s.position))
@@ -1129,6 +1169,8 @@ impl Stroke {
         self.settings.kind
     }
 
+    /// Bound each live dab batch to about `ms` milliseconds. Excess dabs can
+    /// be processed on later frames or completed when the stroke finishes.
     pub fn with_budget(mut self, ms: f32) -> Self {
         if ms > 0.0 {
             self.budget = Some(DabBudget::new(ms));
@@ -1174,7 +1216,10 @@ impl Stroke {
     /// [`Stroke::discard_recipe`]).
     /// RETURNS: None when not recording; recording stops.
     pub fn take_recipe(&mut self) -> Option<StrokeRecipe> {
-        let events = self.log.take()?;
+        let mut events = self.log.take()?;
+        if let Some(segment) = &self.pending_segment {
+            events.push(segment.recipe_event(segment.placed));
+        }
         Some(StrokeRecipe {
             settings: self.settings,
             invert: self.invert,
@@ -1274,9 +1319,16 @@ impl Stroke {
     /// options are.
     pub fn set_modulation(&mut self, size: f32, strength: f32) {
         self.modulation = (size.max(0.0), strength.max(0.0));
+        if self.budget.is_none() || self.settings.kind.is_grab_like() {
+            self.record_modulation();
+        }
+    }
+
+    fn record_modulation(&mut self) {
         if let Some(log) = &mut self.log {
             log.push(RecipeEvent::Modulation { size: self.modulation.0, strength: self.modulation.1 });
         }
+        self.recorded_modulation = self.modulation;
     }
 
     /// Mirror and rotate the symmetry copies about `center` instead of the
@@ -1335,15 +1387,69 @@ impl Stroke {
         }
     }
 
-    /// Feed a pointer sample. `touch(mesh, chunk)` is called once per chunk
-    /// before it is first modified by this call.
+    /// Feed a pointer sample. `touch(mesh, chunk)` is called before changing
+    /// a chunk. With a live budget, later batches finish any remaining dabs.
     pub fn add_sample(&mut self, mesh: &mut Mesh, sample: StrokeSample, touch: &mut dyn FnMut(&Mesh, u32)) {
-        self.add_sample_planned(mesh, sample, None, touch);
+        if self.budget.is_some() && !self.settings.kind.is_grab_like() {
+            self.pending_samples.push_back((sample, self.modulation));
+            self.flush_pending_dabs(mesh, touch);
+        } else {
+            self.add_sample_planned(mesh, sample, None, touch);
+        }
     }
 
-    /// [`Stroke::add_sample`], with the dab plan a recorded stroke used
-    /// for this sample (`spacing` scale, `strength` scale, most dabs)
-    /// instead of one worked out from how long dabs take now.
+    /// Whether a later frame still needs to process some of this stroke.
+    pub fn has_pending_dabs(&self) -> bool {
+        self.pending_segment.is_some() || !self.pending_samples.is_empty()
+    }
+
+    /// Run one budgeted batch. Returns true when it placed at least one dab.
+    pub fn flush_pending_dabs(&mut self, mesh: &mut Mesh, touch: &mut dyn FnMut(&Mesh, u32)) -> bool {
+        let Some(budget) = &self.budget else { return false };
+        let (cap, _) = plan_dabs(0.0, budget.dab_ms(), budget.ms, budget.max_dabs);
+        self.drain_samples(mesh, cap, touch)
+    }
+
+    /// Drop dabs that haven't been applied. Keep the applied portion of the
+    /// segment in the recipe, including any directional initial dab.
+    pub fn discard_pending_dabs(&mut self) {
+        self.pending_samples.clear();
+        if let Some(segment) = self.pending_segment.take() {
+            let placed = segment.placed;
+            self.complete_segment(segment, placed);
+        }
+    }
+
+    fn drain_samples(&mut self, mesh: &mut Mesh, cap: u32, touch: &mut dyn FnMut(&Mesh, u32)) -> bool {
+        let before = self.dab_count;
+        let requested_modulation = self.modulation;
+        while self.dab_count - before < cap {
+            if let Some(mut segment) = self.pending_segment.take() {
+                self.apply_segment(mesh, &mut segment, cap - (self.dab_count - before), touch);
+                if segment.has_dabs() {
+                    self.pending_segment = Some(segment);
+                    break;
+                }
+                let recorded_cap = segment.plan.2.max(segment.placed);
+                self.complete_segment(segment, recorded_cap);
+            } else if let Some((sample, modulation)) = self.pending_samples.pop_front() {
+                self.modulation = modulation;
+                if self.modulation != self.recorded_modulation {
+                    self.record_modulation();
+                }
+                if let Some(previous) = self.prepare_segment(mesh, sample, touch) {
+                    self.pending_segment = Some(self.segment(previous, sample, None));
+                }
+            } else {
+                break;
+            }
+        }
+        self.modulation = requested_modulation;
+        self.dab_count != before
+    }
+
+    /// Apply a full unbudgeted sample, or replay the exact cap saved in a
+    /// recipe (including older strokes that skipped the tail of a segment).
     pub(crate) fn add_sample_planned(
         &mut self,
         mesh: &mut Mesh,
@@ -1351,6 +1457,19 @@ impl Stroke {
         plan: Option<(f32, f32, u32)>,
         touch: &mut dyn FnMut(&Mesh, u32),
     ) {
+        let Some(previous) = self.prepare_segment(mesh, sample, touch) else { return };
+        let mut segment = self.segment(previous, sample, plan);
+        let cap = segment.plan.2;
+        self.apply_segment(mesh, &mut segment, cap, touch);
+        self.complete_segment(segment, cap);
+    }
+
+    fn prepare_segment(
+        &mut self,
+        mesh: &mut Mesh,
+        sample: StrokeSample,
+        touch: &mut dyn FnMut(&Mesh, u32),
+    ) -> Option<StrokeSample> {
         if (self.settings.kind.is_grab_like() || self.last.is_none())
             && let Some(log) = &mut self.log
         {
@@ -1358,7 +1477,7 @@ impl Stroke {
         }
         if self.settings.kind.is_grab_like() {
             self.grab_sample(mesh, sample, touch);
-            return;
+            return None;
         }
         let Some(last) = self.last else {
             self.last = Some(sample);
@@ -1368,7 +1487,7 @@ impl Stroke {
             } else {
                 self.apply_dab(mesh, sample, touch);
             }
-            return;
+            return None;
         };
         if let Some((first, _)) = self.start_sample {
             let motion = sample.position - first.position;
@@ -1376,52 +1495,74 @@ impl Stroke {
             if direction.length_squared() <= 1e-16 {
                 // Keep the press location and pressure through duplicate
                 // samples until a tangent direction is available.
-                return;
+                return None;
             }
             self.start_direction = direction.normalize();
-            self.finish(mesh, touch);
+            self.finish_start_dab(mesh, touch);
             self.start_direction = Vec3::ZERO;
         }
-        let nominal = (self.settings.radius * self.settings.spacing).max(1e-6);
-        let seg = sample.position - last.position;
-        let len = seg.length();
-        let (k, strength, max_dabs) = match (plan, &mut self.budget) {
-            (Some(plan), _) => plan,
-            (None, Some(b)) => {
-                let wanted = (len + self.carry) / nominal;
-                let (n_max, raw_k) = plan_dabs(wanted, b.dab_ms(), b.ms, b.max_dabs);
-                let k = raw_k.min(b.max_spacing_scale);
-                b.spacing_scale = k;
-                (k, k.min(b.max_strength_scale), n_max)
-            }
-            (None, None) => (1.0, self.strength_scale, u32::MAX),
-        };
-        self.spacing_k = k;
-        self.strength_scale = strength;
-        if let Some(log) = &mut self.log {
-            log.push(RecipeEvent::Sample { sample, spacing: k, strength, max_dabs });
-        }
-        let step = nominal * k;
-        let mut d = (step - self.carry).max(0.0);
-        let mut placed = 0;
-        while d <= len && placed < max_dabs {
-            let t = if len > 0.0 { d / len } else { 0.0 };
-            let s = StrokeSample {
-                position: last.position + seg * t,
-                normal: last.normal.lerp(sample.normal, t).normalize_or(sample.normal),
-                pressure: last.pressure + (sample.pressure - last.pressure) * t,
-            };
-            self.apply_dab(mesh, s, touch);
-            placed += 1;
-            d += step;
-        }
-        self.carry = len - (d - step);
-        self.last = Some(sample);
+        Some(last)
     }
 
-    /// Finish any pending dab. A click with a directional alpha still
-    /// stamps once, using the camera orientation when there was no motion.
+    fn segment(&mut self, from: StrokeSample, to: StrokeSample, plan: Option<(f32, f32, u32)>) -> DabSegment {
+        let delta = to.position - from.position;
+        let length = delta.length();
+        let nominal = (self.settings.radius * self.settings.spacing).max(1e-6);
+        let plan = plan.unwrap_or_else(|| {
+            let Some(budget) = self.budget.as_mut() else { return (1.0, self.strength_scale, u32::MAX) };
+            let (n, k) = plan_dabs((length + self.carry) / nominal, budget.dab_ms(), budget.ms, budget.max_dabs);
+            let spacing = k.min(budget.max_spacing_scale);
+            budget.spacing_scale = spacing;
+            (spacing, spacing.min(budget.max_strength_scale), n)
+        });
+        let step = nominal * plan.0;
+        DabSegment {
+            from,
+            to,
+            delta,
+            length,
+            next: (step - self.carry).max(0.0),
+            step,
+            modulation: self.modulation,
+            plan,
+            placed: 0,
+        }
+    }
+
+    fn apply_segment(
+        &mut self,
+        mesh: &mut Mesh,
+        segment: &mut DabSegment,
+        cap: u32,
+        touch: &mut dyn FnMut(&Mesh, u32),
+    ) {
+        self.spacing_k = segment.plan.0;
+        self.strength_scale = segment.plan.1;
+        self.modulation = segment.modulation;
+        let before = segment.placed;
+        while segment.has_dabs() && segment.placed - before < cap {
+            self.apply_dab(mesh, segment.next_sample(), touch);
+        }
+    }
+
+    fn complete_segment(&mut self, segment: DabSegment, max_dabs: u32) {
+        self.carry = if segment.next.is_finite() { segment.length - (segment.next - segment.step) } else { 0.0 };
+        self.last = Some(segment.to);
+        if let Some(log) = &mut self.log {
+            log.push(segment.recipe_event(max_dabs));
+        }
+    }
+
+    /// Finish all pending dabs before the caller closes the history step.
+    /// A click with a directional alpha still stamps once.
     pub fn finish(&mut self, mesh: &mut Mesh, touch: &mut dyn FnMut(&Mesh, u32)) {
+        if self.has_pending_dabs() {
+            self.drain_samples(mesh, u32::MAX, touch);
+        }
+        self.finish_start_dab(mesh, touch);
+    }
+
+    fn finish_start_dab(&mut self, mesh: &mut Mesh, touch: &mut dyn FnMut(&Mesh, u32)) {
         if let Some((sample, modulation)) = self.start_sample.take() {
             let after = std::mem::replace(&mut self.modulation, modulation);
             self.apply_dab(mesh, sample, touch);
@@ -1436,6 +1577,12 @@ impl Stroke {
     pub fn stamp(&mut self, mesh: &mut Mesh, sample: StrokeSample, repeats: u32, touch: &mut dyn FnMut(&Mesh, u32)) {
         if self.settings.kind.is_grab_like() {
             return;
+        }
+        if self.has_pending_dabs() {
+            self.drain_samples(mesh, u32::MAX, touch);
+        }
+        if self.budget.is_some() && self.modulation != self.recorded_modulation {
+            self.record_modulation();
         }
         if let Some(log) = &mut self.log {
             log.push(RecipeEvent::Stamp { sample, repeats });

@@ -701,6 +701,7 @@ fn help_menu(ed: &Editor) -> Vec<Node> {
 /// check again.
 pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAction> {
     use crate::support::REPO_URL;
+    ed.finish_released_stroke();
     let open = |url: String| ctx.open_url(egui::OpenUrl::new_tab(url));
     match id {
         MenuId::Cmd(c) => return crate::palette::run_cmd(ed, c).flatten(),

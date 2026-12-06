@@ -1549,6 +1549,7 @@ impl App {
             .map(|v| v.repaint_delay)
             .into_iter()
             .chain(scatter_pending.then_some(Duration::from_millis(30)))
+            .chain(ed.has_pending_stroke_dabs().then_some(Duration::ZERO))
             .min();
         if repaint_delay == Some(Duration::ZERO) || self.auto.screenshot.is_some() {
             g.window.request_redraw();
@@ -2644,6 +2645,19 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if self.gfx.is_none() {
             return;
+        }
+        // Panel clicks can select another piece before the next redraw.
+        // Finish a released stroke before the new input can change its target.
+        let new_input = match &event {
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } => true,
+            WindowEvent::Touch(touch) => touch.phase == TouchPhase::Started,
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                key.state == ElementState::Pressed && key.logical_key != Key::Named(NamedKey::Escape)
+            }
+            _ => false,
+        };
+        if new_input {
+            self.editor.finish_released_stroke();
         }
         // Held keys first: the Tab branch below returns early, and the
         // retopology tool's Tab+drag needs to know Tab is down.
