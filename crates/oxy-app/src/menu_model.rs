@@ -273,7 +273,7 @@ pub const MIRROR_DUPLICATE_LINKED_AXES: [(&str, Cmd); 3] =
     [("X", Cmd::MirrorDuplicateLinked), ("Y", Cmd::MirrorDuplicateLinkedY), ("Z", Cmd::MirrorDuplicateLinkedZ)];
 
 fn pieces_menu(ed: &Editor, busy: bool) -> Vec<Node> {
-    let mut v = vec![
+    vec![
         sub(
             "Add",
             vec![
@@ -306,17 +306,32 @@ fn pieces_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         cmd_on(Cmd::DeletePiece, "Delete", ed.scene.pieces.len() > 1),
         cmd(Cmd::Solo, "Solo / show all"),
         Node::Separator,
-        cmd(Cmd::SplitGroups, "Split by face groups"),
-        cmd(Cmd::SplitLoose, "Split into loose parts"),
+        split_menu(),
+        join_menu(ed, busy),
         cmd_on(Cmd::Lod, "Make LOD chain", !busy),
-        Node::Separator,
-    ];
+    ]
+}
+
+pub(crate) fn split_menu() -> Node {
+    sub(
+        "Split",
+        vec![
+            cmd(Cmd::SplitGroups, "By face groups"),
+            cmd(Cmd::SplitLoose, "Into loose parts"),
+            cmd(Cmd::SplitHidden, "Hidden geometry"),
+            cmd(Cmd::SplitMasked, "Masked geometry"),
+        ],
+    )
+}
+
+pub(crate) fn join_menu(ed: &Editor, busy: bool) -> Node {
+    let mut items = Vec::new();
     if ed.gizmo_pieces().len() > 1 {
-        v.push(cmd_on(Cmd::JoinPicked, "Join picked", !busy));
+        items.push(cmd_on(Cmd::JoinPicked, "Join picked", !busy));
     }
-    v.push(cmd_on(Cmd::Join, "Join visible", !busy));
-    v.push(cmd_on(Cmd::Merge, "Merge and remesh visible", !busy));
-    v
+    items.push(cmd_on(Cmd::Join, "Join visible", !busy));
+    items.push(cmd_on(Cmd::Merge, "Merge and remesh visible", !busy));
+    sub("Join and merge", items)
 }
 
 fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
@@ -326,6 +341,8 @@ fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         cmd(Cmd::AddLevel, "Add level"),
         cmd_on(Cmd::LevelUp, "Level up", levels.is_some_and(|(a, c)| a + 1 < c)),
         cmd_on(Cmd::LevelDown, "Level down", levels.is_some_and(|(a, _)| a > 0)),
+    ];
+    let mut subdivision = vec![
         cmd_on(Cmd::DeleteHigher, "Delete higher levels", levels.is_some_and(|(a, c)| a + 1 < c)),
         cmd_on(Cmd::DeleteLower, "Delete lower levels", levels.is_some_and(|(a, _)| a > 0)),
         cmd_on(Cmd::KeepLevel, "Keep this level only", levels.is_some()),
@@ -337,13 +354,16 @@ fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
     // The kind of new levels; a piece with levels keeps the kind it has.
     let fixed = levels.is_some();
     let scheme = if fixed { ed.level_scheme() } else { ed.subdivision_scheme };
-    v.push(with(check(MenuId::SubdivisionQuads, "Makes quads", scheme == Scheme::CatmullClark), |i| {
+    subdivision.push(with(check(MenuId::SubdivisionQuads, "Makes quads", scheme == Scheme::CatmullClark), |i| {
         i.enabled = !fixed
     }));
-    v.push(with(check(MenuId::SubdivisionTriangles, "Makes triangles", scheme == Scheme::Loop), |i| {
+    subdivision.push(with(check(MenuId::SubdivisionTriangles, "Makes triangles", scheme == Scheme::Loop), |i| {
         i.enabled = !fixed
     }));
-    v.push(check(MenuId::SubdivisionSmooth, "Smooth", ed.subdivision_smooth));
+    subdivision.push(check(MenuId::SubdivisionSmooth, "Smooth", ed.subdivision_smooth));
+    v.push(sub("Subdivision", subdivision));
+    v.push(Node::Separator);
+    v.extend(modeling_items());
     v.extend([
         Node::Separator,
         cmd_on(Cmd::Remesh, "Voxel remesh", !busy),
@@ -385,16 +405,37 @@ fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         })
         .collect();
     v.push(Node::Sub { label: "Boolean".into(), enabled: active.is_some() && !others.is_empty(), items: others });
-    v.extend([
-        cmd(Cmd::PrintTools, "3D print…"),
-        cmd(Cmd::Diagnostics, "Topology diagnostics…"),
-        Node::Separator,
-        cmd(Cmd::DeleteHidden, "Delete hidden"),
-        cmd(Cmd::CloseHoles, "Close holes"),
-        cmd(Cmd::SplitHidden, "Split hidden"),
-        cmd(Cmd::SplitMasked, "Split masked"),
-    ]);
+    v.extend([repair_menu(), cmd(Cmd::PrintTools, "3D print…")]);
     v
+}
+
+pub(crate) fn modeling_items() -> [Node; 2] {
+    [cmd(Cmd::PolyEdit, "Poly Edit (model polygons)…"), cmd(Cmd::Retopology, "Retopology (draw quads)…")]
+}
+
+pub(crate) fn repair_menu() -> Node {
+    sub(
+        "Repair",
+        vec![
+            cmd(Cmd::Diagnostics, "Topology diagnostics…"),
+            cmd(Cmd::DeleteHidden, "Delete hidden"),
+            cmd(Cmd::CloseHoles, "Close holes"),
+        ],
+    )
+}
+
+pub(crate) fn surface_detail_menu() -> Node {
+    sub(
+        "Surface detail",
+        vec![cmd(Cmd::SurfaceNoiseWindow, "Surface Noise…"), cmd(Cmd::ScaleCoverWindow, "Scale cover…")],
+    )
+}
+
+pub(crate) fn sculpt_versions_menu() -> Node {
+    sub(
+        "Sculpt versions",
+        vec![cmd(Cmd::OxyMorph, "OxyMorph (Beta)…"), item(MenuId::SculptPatchesWindow, "Sculpt patches (Beta)…")],
+    )
 }
 
 fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
@@ -426,20 +467,17 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         }
     }
     vec![
-        item(MenuId::SculptPatchesWindow, "Sculpt patches (Beta)…"),
-        cmd(Cmd::PoseRig, "OxyPose (Beta)…"),
         cmd(Cmd::DeformWindow, "Deform…"),
         cmd(Cmd::ClothFilter, "Cloth Filter…"),
         cmd_check(Cmd::ClothBrush, "Cloth Brush", ed.cloth_brush),
         cmd_check(Cmd::DenseCloth, "Allow dense cloth meshes", ed.cloth_dense),
-        cmd(Cmd::SurfaceNoiseWindow, "Surface Noise…"),
-        cmd(Cmd::OxyMorph, "OxyMorph (Beta)…"),
-        cmd(Cmd::ScaleCoverWindow, "Scale cover…"),
+        surface_detail_menu(),
+        Node::Separator,
+        cmd(Cmd::PoseRig, "OxyPose (Beta)…"),
+        sculpt_versions_menu(),
+        Node::Separator,
         sub("Transform", gizmo),
         sub("Symmetrize", symmetrize),
-        Node::Separator,
-        cmd(Cmd::Retopology, "Retopology (draw quads)…"),
-        cmd(Cmd::PolyEdit, "Poly Edit (model polygons)…"),
         Node::Separator,
         sub(
             "Vertex color",
@@ -810,6 +848,34 @@ mod tests {
             }
             assert_eq!(ed.scene.pieces.len(), 4);
         }
+    }
+
+    #[test]
+    fn modeling_and_split_commands_live_with_their_targets() {
+        let ed = Editor::default();
+        let menus = menus(&ed);
+        let top = |title| &menus.iter().find(|menu| menu.title == title).unwrap().items;
+        let group = |title, label| {
+            top(title)
+                .iter()
+                .find_map(|node| match node {
+                    Node::Sub { label: name, items, .. } if name == label => Some(items),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let commands = |nodes: &[Node]| {
+            let mut items = Vec::new();
+            all_items(nodes, &mut items);
+            items.into_iter().map(|item| item.id).collect::<Vec<_>>()
+        };
+        assert!(commands(top("Mesh")).contains(&MenuId::Cmd(Cmd::PolyEdit)));
+        assert!(commands(top("Mesh")).contains(&MenuId::Cmd(Cmd::Retopology)));
+        assert!(commands(group("Pieces", "Split")).contains(&MenuId::Cmd(Cmd::SplitMasked)));
+        assert!(commands(group("Pieces", "Split")).contains(&MenuId::Cmd(Cmd::SplitHidden)));
+        assert!(commands(group("Mesh", "Repair")).contains(&MenuId::Cmd(Cmd::CloseHoles)));
+        assert!(commands(group("Tools", "Surface detail")).contains(&MenuId::Cmd(Cmd::SurfaceNoiseWindow)));
+        assert!(commands(group("Tools", "Sculpt versions")).contains(&MenuId::SculptPatchesWindow));
     }
 
     #[test]
