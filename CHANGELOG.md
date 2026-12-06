@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Dense mesh construction.** Free source arrays as they are reordered and allocate the initial normals once, lowering peak RAM when building an editable mesh. Editable duplicates now share read-only topology tables, saving RAM per copy.
+
 ## [6.0.0-beta.4.1] - 2026-12-06
 
 ### Changed
