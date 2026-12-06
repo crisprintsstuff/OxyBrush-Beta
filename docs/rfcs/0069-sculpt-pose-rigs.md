@@ -165,7 +165,10 @@ The Vulkan regression test checks both copies' vertex bytes after an edit.
 On its 1,310,720-triangle sphere, the duplicate shared 23,593,032 bytes of
 vertex buffers and 15,728,640 bytes of index buffers. This measures buffer
 allocations on software Vulkan. The total viewport memory and maximum scene
-size still need the original hardware test.
+size still need the original hardware test. The
+[dense mesh lifecycle profiler](../TESTING_GUIDE.md#profiling-dense-mesh-open-duplication-and-editing)
+separates project decode, mesh build, viewport upload, duplication, and the
+first edit, with process memory and deduplicated viewport buffer totals.
 
 ### Dense wireframe builds
 

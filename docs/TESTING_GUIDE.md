@@ -359,6 +359,43 @@ indices and exact face colors per draw partition and shares one GPU color
 entry for pieces with a single face group. A piece's vertex buffer still
 has to fit the adapter's maximum buffer size.
 
+### Profiling dense mesh open, duplication and editing
+
+Start with the small case, then use the original project or work up to the
+25-million-quad synthetic sphere on the machine you are measuring.
+
+```sh
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle smoke
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle "Dense sphere.oxb"
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 25m-quads
+```
+
+Use `1m` or `10m` for intermediate triangle counts. The project path is
+read-only. It measures file read and decode, building the editable project,
+the first offscreen frame for the active visible piece, the editable mesh
+clone, the first frame with both copies, and a Draw stroke with Undo capture
+on the copy. Other scene pieces contribute to project load but are outside
+the viewport measurement. This measures the active mesh operations used by
+the desktop app. Desktop UI, other subdivision levels, and editable layer
+and attachment copying are outside the timed clone and stroke.
+
+- **Process RAM** reports resident memory after each stage. Linux reports the
+  stage peak when the kernel accepts the reset, and the process peak
+  otherwise. Windows reports working set, process peak and private commit
+  through PowerShell. macOS reports resident memory through `ps`.
+- **Viewport mesh buffers** counts each live wgpu buffer once. The duplicate
+  initially shares geometry, then allocates its own vertex buffer on edit.
+  The largest buffer can be compared to the device limit printed at startup.
+- **GPU allocator** reports the device's allocated and reserved memory when
+  wgpu exposes it. These are allocator totals at stage boundaries. For actual
+  GPU residency or peaks, track dedicated and shared GPU memory separately
+  on the test machine. Software Vulkan uses system memory.
+
+For a packaged beta comparison, open the same saved project, duplicate the
+active piece and make the first stroke in each build. Record elapsed time,
+peak RAM or commit and dedicated or shared GPU memory if available. Include
+the driver, mesh count and the last completed stage if either run stops.
+
 ### Experimental Draw compute
 
 Run the fixed-topology Draw comparison on the adapter you want to measure.
