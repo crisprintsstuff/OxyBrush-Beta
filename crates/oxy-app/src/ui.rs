@@ -2854,12 +2854,10 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
     let reveal_active = compact
         && ui.data_mut(|data| {
             let key = ui.scope_id().with("active_project_tab");
-            let current = ed.documents[ed.active_document].id;
-            if data.get_temp::<u64>(key) == Some(current) {
-                return false;
-            }
+            let current = (ed.documents[ed.active_document].id, scroll_max_w.round());
+            let previous = data.get_temp::<(u64, f32)>(key);
             data.insert_temp(key, current);
-            true
+            previous.is_none_or(|(id, width)| id != current.0 || width > current.1)
         });
     let mut switch_to = None;
     let mut close_tab = None;
@@ -3013,7 +3011,7 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
                             let stroke = EStroke::new(2.0, ui.visuals().selection.stroke.color);
                             ui.painter().vline(tab_rect.left() + 1.0, tab_rect.shrink(3.0).y_range(), stroke);
                             if reveal_active {
-                                tab_interact.scroll_to_me(None);
+                                frame_resp.response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
                             }
                         }
                     }
@@ -3061,24 +3059,33 @@ fn tab_strip(ui: &mut Ui, ed: &mut Editor, scroll_max_w: f32, compact: bool) {
     // Tab overflow menu when multiple tabs exist, pinned to the right of the scroll area
     if doc_count > 1 {
         ui.menu_button(if compact { "Projects" } else { "»" }, |ui| {
-            for (idx, title) in titles.iter().enumerate() {
-                let is_active = idx == ed.active_document;
-                let is_dirty = ed.documents[idx].is_dirty();
-                let dot = if is_dirty { "• " } else { "" };
-                let text = format!("{dot}{title}");
-                let label = if is_active { RichText::new(text).strong() } else { RichText::new(text) };
-                if ui.selectable_label(is_active, label).clicked() {
-                    switch_to = Some(idx);
-                    ui.close();
+            egui::ScrollArea::vertical().max_height(ui.ctx().viewport_rect().height() * 0.5).show(ui, |ui| {
+                for (idx, title) in titles.iter().enumerate() {
+                    let doc = &ed.documents[idx];
+                    let is_active = idx == ed.active_document;
+                    let dot = if doc.is_dirty() { "• " } else { "" };
+                    let text = format!("{dot}{title}");
+                    let label = if is_active { RichText::new(text).strong() } else { RichText::new(text) };
+                    let label = egui::Button::selectable(is_active, label).truncate();
+                    let response = ui.add(label);
+                    let response = match &doc.path {
+                        Some(path) => response.on_hover_text_at_pointer(path.display().to_string()),
+                        None => response.on_hover_text_at_pointer(title),
+                    };
+                    if response.clicked() {
+                        switch_to = Some(idx);
+                        ui.close();
+                    }
                 }
-            }
+            });
         })
         .response
         .on_hover_text("Open projects list");
     }
 
     // "+" New Tab button, pinned outside the scroll area
-    let add_btn = ui.button("+").on_hover_text("New project (Ctrl+T)");
+    let add_btn = tips::hover(ui.button("+"), Cmd::NewTab.tip_in(&ed.keymap));
+    add_btn.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New project"));
     if add_btn.clicked() {
         ed.request_new_tab();
     }
@@ -11082,7 +11089,7 @@ mod tests {
         assert_eq!(file.len(), 1, "{file:?}");
         let empty = egui::pos2(1000.0, file[0].center().y);
         // The tabs stay in their own row under the bar.
-        let plus = widgets_labelled(&mut ed, &ctx, "+");
+        let plus = widgets_labelled(&mut ed, &ctx, "New project");
         assert!(
             plus.iter().any(|r| r.top() >= file[0].bottom() && r.top() < file[0].bottom() + 40.0),
             "the tab row is right under the bar: {plus:?} vs {file:?}"
@@ -11152,10 +11159,12 @@ mod tests {
         let ctx = egui::Context::default();
         test_apply_theme(&ctx, false, 1.0, ed.layout);
         assert_eq!(widgets_labelled(&mut ed, &ctx, "File").len(), 1);
-        let plus_below = widgets_labelled(&mut ed, &ctx, "+").into_iter().map(|r| r.top()).fold(f32::MAX, f32::min);
+        let plus_below =
+            widgets_labelled(&mut ed, &ctx, "New project").into_iter().map(|r| r.top()).fold(f32::MAX, f32::min);
         ed.native_menu_bar = true;
         assert!(widgets_labelled(&mut ed, &ctx, "File").is_empty(), "no menu row in the window");
-        let plus_top = widgets_labelled(&mut ed, &ctx, "+").into_iter().map(|r| r.top()).fold(f32::MAX, f32::min);
+        let plus_top =
+            widgets_labelled(&mut ed, &ctx, "New project").into_iter().map(|r| r.top()).fold(f32::MAX, f32::min);
         assert!(plus_top < plus_below - 10.0, "the tab row moves up: {plus_top} vs {plus_below}");
     }
 
@@ -12619,6 +12628,30 @@ mod tests {
         drag(&mut ed, &ctx, first[0].0.center(), egui::pos2(second.right() - 4.0, second.center().y));
         assert_eq!(ed.active_document, 1, "first {:?}, second {:?}", first[0], first[1]);
         assert_eq!(ed.documents[1].id, active);
+    }
+
+    #[test]
+    fn shrinking_the_project_row_keeps_the_active_tab_visible() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        for n in 0..5 {
+            ed.add_tab("sphere");
+            ed.documents[ed.active_document].path = Some(format!("Sculpt project {n} with a long filename.oxb").into());
+        }
+        ed.switch_tab(3);
+        let active_close = |ed: &mut Editor, screen_width| {
+            let menu =
+                widgets_in_screen(ed, &ctx, egui::vec2(screen_width, 900.0), |node| node.label() == Some("Projects"))
+                    [0];
+            let id = egui::Id::unique("tab_bar_test_tabs");
+            let active_close = ctx.data(|data| data.get_temp::<Vec<(egui::Rect, egui::Rect)>>(id)).unwrap()[3].1;
+            assert!(active_close.right() <= menu.left(), "active {active_close:?}, menu {menu:?}");
+        };
+        active_close(&mut ed, 1440.0);
+        active_close(&mut ed, 800.0);
+        assert_eq!(ed.active_document, 3);
     }
 
     #[test]

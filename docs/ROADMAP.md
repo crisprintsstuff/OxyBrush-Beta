@@ -30,7 +30,7 @@
 | **Next** | Phase 3 leftovers — stencils (3.3), SIMD kernels and culling for 10M triangles (3.6), iPad (3.8–3.10). Phase 4 — incremental dynamic detail, materials per region, and more projection options |
 | **Open from earlier phases** | Pen pressure verification on Windows Ink and Linux tablets |
 | **Viewport screenshots** | [RFC 0060](rfcs/0060-screenshot-export.md) adds viewport and full-window capture in PNG, JPEG, and WebP. |
-| **Desktop workspaces (Beta)** | [RFC 0062](rfcs/0062-desktop-workspaces.md) covers icon-led workflow tabs, visible mirror and level controls, a viewport-height brush picker, a compact workspace switcher, a narrow viewport toolbar, movable inspector tabs, a shared project and workflow row, command search, and panel access from Layout. |
+| **Desktop workspaces (Beta)** | [RFC 0062](rfcs/0062-desktop-workspaces.md) covers icon-led workflow tabs, visible mirror and level controls, a viewport-height brush picker, a compact workspace switcher, a narrow viewport toolbar, movable inspector tabs, a shared project and workflow row, command search, and panel access from Layout. The active project stays visible when the row narrows. The Projects menu scrolls and shows full paths on hover. |
 | **Add-on workspaces (Beta)** | [RFC 0063](rfcs/0063-addon-workspaces.md) adds installable workspace tabs you can open from the Plugins menu in any layout. The OxyCharacter starter previews body morphs. Apply creates a sculptable body, and Continue in OxyCharacter saves an editable standalone draft. |
 | **Selection and cutting** | A persistent shelf picker exposes masking, visibility, and cutter shapes. Shaped Line Split strokes reveal their new face group. [#654](https://github.com/crisprintsstuff/OxyBrush/issues/654) Line and Curve cutters support **Limit to Segment**. [RFC 0073](rfcs/0073-cutter-segment-limits.md) |
 | **Windows packaging** | Setup offers a folder picker. Stable and Beta have separate installer identities. |
@@ -188,6 +188,7 @@ Hardware timing and a GPU-resident preview remain open.
 - Interactive path tracer viewport renderer & turntable rendering
 - Multi-light studio setups, environment lighting & atmospheric depth fog
 - Hair/fiber and mesh instancing
+- ✅ Pack small runs of changed vertices directly into viewport upload memory. [RFC 0069](rfcs/0069-sculpt-pose-rigs.md#direct-staging-for-viewport-uploads)
 - Exploratory: [GPU sculpt stroke profiling and prototype](rfcs/0069-sculpt-pose-rigs.md#klay-references), OpenXR, opt-in AI plugins
 
 ## Not planned
