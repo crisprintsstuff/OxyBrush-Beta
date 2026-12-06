@@ -278,6 +278,8 @@ pub struct Mesh {
     stamp: u32,
     /// Counts in-place edits (anything that marks a chunk for re-upload).
     edits: u64,
+    /// Assigned when making an editable duplicate and cleared before changing its vertices.
+    viewport_share: Option<u64>,
     #[cfg(feature = "profile-moves")]
     move_profile: MoveProfile,
     quad_cache: std::sync::OnceLock<(usize, std::sync::Arc<std::collections::HashSet<[u32; 2]>>)>,
@@ -446,6 +448,7 @@ impl Mesh {
             vert_stamp: Stamps::new(vcount),
             stamp: 0,
             edits: 0,
+            viewport_share: None,
             #[cfg(feature = "profile-moves")]
             move_profile: MoveProfile::default(),
             quad_cache: std::sync::OnceLock::new(),
@@ -469,6 +472,19 @@ impl Mesh {
     pub fn with_mask(positions: Vec<Vec3>, triangles: Vec<[u32; 3]>, mask: Vec<f32>) -> Self {
         assert_eq!(positions.len(), mask.len());
         Self::from_data(MeshData { positions, triangles, mask, ..Default::default() })
+    }
+
+    /// Make an independent CPU copy whose identical geometry can share a
+    /// viewport allocation. Every dirty edit clears the sharing token.
+    pub fn clone_for_viewport(&mut self) -> Self {
+        self.viewport_share.get_or_insert_with(|| NEXT_TOPOLOGY_VERSION.fetch_add(1, Ordering::Relaxed));
+        self.clone()
+    }
+
+    /// Identity of a shared vertex snapshot. The renderer also checks
+    /// topology and face versions before reusing draw buffers.
+    pub fn viewport_share(&self) -> Option<u64> {
+        self.viewport_share
     }
 
     /// Copy out plain data (in this mesh's vertex/triangle order).
@@ -2057,6 +2073,7 @@ impl Mesh {
     /// Mark a chunk as needing GPU re-upload.
     pub fn mark_dirty(&mut self, chunk: u32) {
         self.edits += 1;
+        self.viewport_share = None;
         self.dirty[chunk as usize] = true;
     }
 
@@ -2064,6 +2081,7 @@ impl Mesh {
     pub fn update_chunk_bounds(&mut self, chunk: u32, aabb: Aabb) {
         let c = chunk as usize;
         self.edits += 1;
+        self.viewport_share = None;
         self.chunks[c].aabb = aabb;
         self.dirty[c] = true;
         self.loose_bounds[c] = true;
@@ -2073,6 +2091,7 @@ impl Mesh {
     pub fn restore_chunk_bounds(&mut self, chunk: u32, aabb: Aabb) {
         let c = chunk as usize;
         self.edits += 1;
+        self.viewport_share = None;
         self.chunks[c].aabb = aabb;
         self.dirty[c] = true;
         self.loose_bounds[c] = false;
@@ -2080,6 +2099,7 @@ impl Mesh {
 
     pub fn mark_all_dirty(&mut self) {
         self.edits += 1;
+        self.viewport_share = None;
         self.dirty.iter_mut().for_each(|d| *d = true);
     }
 
@@ -2111,6 +2131,7 @@ impl Mesh {
         #[cfg(feature = "profile-moves")]
         let started = std::time::Instant::now();
         self.edits += 1;
+        self.viewport_share = None;
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
             self.vert_stamp.reset();
@@ -2223,6 +2244,7 @@ impl Mesh {
     /// Refresh normals and exact bounds after editing the whole position buffer.
     pub fn refresh_positions(&mut self) {
         self.edits += 1;
+        self.viewport_share = None;
         let pos = &self.positions;
         let face: Vec<Vec3> = self
             .triangles
@@ -2346,6 +2368,7 @@ impl Mesh {
     }
 
     pub fn recompute_all_normals(&mut self) {
+        self.viewport_share = None;
         let normals: Vec<Vec3> =
             (0..self.positions.len() as u32).into_par_iter().map(|v| self.compute_vertex_normal(v)).collect();
         self.normals = normals;

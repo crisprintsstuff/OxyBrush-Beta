@@ -107,6 +107,12 @@ the read-only source and chunk index tables. One copy of the same attributed
 grid added 188 MiB of CPU RSS, down from 296 MiB. The full cost of subdivision
 and GPU residency depends on the sculpt and system.
 
+Editable duplicates share their resident viewport buffers. The first vertex
+edit copies that buffer on the GPU, and the draw indices remain shared
+through sculpting and painting.
+[Duplicate buffer verification](rfcs/0069-sculpt-pose-rigs.md#viewport-buffers-for-editable-duplicates)
+measures the saved allocations and checks that the source remains intact.
+
 **Exit criteria:** sculpt at 60 fps on a 10M-triangle multires mesh on reference hardware; OxyBrush runs on an iPad with Apple Pencil pressure (distributed via TestFlight once 3.10 is unblocked); every item has tests; README and user docs updated.
 
 ### iPad notes
