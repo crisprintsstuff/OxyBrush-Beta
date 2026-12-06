@@ -1,8 +1,7 @@
 <p align="center">
-  <img src="packaging/icons/oxybrush-256.png" alt="OxyBrush Beta split O logo" width="112" height="112">
+  <img src="docs/images/beta-banner.jpg" alt="OxyBrush — Open-Source 3D Digital Sculpting App" width="100%">
 </p>
 <h1 align="center">OxyBrush Beta</h1>
-<p align="center">Open-Source 3D Digital Sculpting App</p>
 
 
 <p align="center">
