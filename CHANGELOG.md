@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.4] - 2026-12-06
+
 ### Changed
 
 - **Sculpt header.** Fit levels, Scene, Brushes, and Layout beside the brush controls when there is room. Preserve the full Size, Strength, and Focal Shift tracks as the window narrows.
