@@ -42,8 +42,23 @@ new workspace layouts.
 
 Choose **Draw quads** in Retopology to start. Contour, New strip, Mirror, and
 Done are available in the strip. The Retopology panel includes Relax, pins,
-and Subdivide and Project. Materials shortcuts open the matching inspector
-tab. Presentation provides shortcuts to References and screenshot export.
+and Subdivide and Project. The same workspace offers **Poly Edit** for
+editing an existing mesh and **Done modeling** to return to the drawing
+tools. In Paint, **Color Filter…** is available beside vertex paint controls.
+Materials shortcuts open the matching inspector tab. Presentation provides
+shortcuts to References and screenshot export.
+
+## Tool locations
+
+**Pieces > Split** holds all four split operations, and **Pieces > Join and
+merge** holds the commands that combine pieces. **Mesh** holds Poly Edit
+and Retopology beside remeshing. The **Subdivision** group holds level
+management and subdivision settings, and **Repair** holds diagnostics,
+Delete hidden, and Close holes. The commonly used level buttons stay visible
+in the header. Tools keeps Deform, Cloth Filter, Cloth Brush, and OxyPose
+within immediate reach. **Tools > Surface detail** holds Surface Noise and
+Scale cover, and **Tools > Sculpt versions** holds OxyMorph and Sculpt
+patches. The same command groups appear in native and docked menus.
 
 ## Inspector tabs
 

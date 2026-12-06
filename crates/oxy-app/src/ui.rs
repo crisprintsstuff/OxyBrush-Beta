@@ -4292,6 +4292,37 @@ fn dock_header(ui: &mut Ui, ed: &mut Editor, menu: DockMenu) {
     ui.separator();
 }
 
+/// Render the shared task groups in an in-window or docked menu.
+fn draw_task_menu(ui: &mut Ui, ed: &mut Editor, node: crate::menu_model::Node) {
+    use crate::menu_model::Node;
+    match node {
+        Node::Sub { label, enabled, items } => {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.menu_button(label, |ui| {
+                    for item in items {
+                        draw_task_menu(ui, ed, item);
+                    }
+                });
+            });
+        }
+        Node::Item(item) => {
+            let response = if let Some(command) = item.shortcut {
+                tips::button_on_km(ui, &ed.keymap, item.enabled, &item.label, command)
+            } else {
+                ui.add_enabled(item.enabled, egui::Button::new(&item.label))
+            };
+            if response.clicked() {
+                let action = crate::menu_model::activate(ed, ui.ctx(), item.id);
+                debug_assert!(action.is_none(), "task menus contain editor commands");
+                ui.close();
+            }
+        }
+        Node::Separator => {
+            ui.separator();
+        }
+    }
+}
+
 fn dock_menu_contents(ui: &mut Ui, ed: &mut Editor, menu: DockMenu, busy: bool) {
     match menu {
         DockMenu::Materials => materials_contents(ui, ed, busy || modeling_mode(ed), None),
@@ -6004,24 +6035,11 @@ fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         ed.solo_active();
     }
     ui.separator();
-    if tips::button(ui, "Split by face groups", Cmd::SplitGroups).clicked() {
-        ed.split_active(false);
-    }
-    if tips::button(ui, "Split into loose parts", Cmd::SplitLoose).clicked() {
-        ed.split_active(true);
-    }
+    draw_task_menu(ui, ed, crate::menu_model::split_menu());
+    let join = crate::menu_model::join_menu(ed, busy);
+    draw_task_menu(ui, ed, join);
     if tips::button_on(ui, !busy, "Make LOD chain", Cmd::Lod).clicked() {
         ed.make_lod_chain(3);
-    }
-    ui.separator();
-    if ed.gizmo_pieces().len() > 1 && tips::button_on(ui, !busy, "Join picked", Cmd::JoinPicked).clicked() {
-        ed.join_picked();
-    }
-    if tips::button_on(ui, !busy, "Join visible", Cmd::Join).clicked() {
-        ed.join_visible();
-    }
-    if tips::button_on(ui, !busy, "Merge and remesh visible", Cmd::Merge).clicked() {
-        ed.merge_visible();
     }
 }
 
@@ -6037,28 +6055,35 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if tips::button_on_km(ui, &ed.keymap, levels.is_some_and(|(a, _)| a > 0), "Level down", Cmd::LevelDown).clicked() {
         ed.step_level(-1);
     }
-    if tips::button_on(ui, levels.is_some_and(|(a, c)| a + 1 < c), "Delete higher levels", Cmd::DeleteHigher).clicked()
-    {
-        ed.delete_higher_levels();
-    }
-    if tips::button_on(ui, levels.is_some_and(|(a, _)| a > 0), "Delete lower levels", Cmd::DeleteLower).clicked() {
-        ed.delete_lower_levels();
-    }
-    if tips::button_on(ui, levels.is_some(), "Keep this level only", Cmd::KeepLevel).clicked() {
-        ed.keep_level_only();
-    }
-    if tips::button_on(ui, ed.can_rebuild_lower_level(), "Rebuild lower level", Cmd::RebuildLowerLevel).clicked() {
-        ed.rebuild_lower_level();
-    }
+    ui.menu_button("Subdivision", |ui| {
+        if tips::button_on(ui, levels.is_some_and(|(a, c)| a + 1 < c), "Delete higher levels", Cmd::DeleteHigher)
+            .clicked()
+        {
+            ed.delete_higher_levels();
+        }
+        if tips::button_on(ui, levels.is_some_and(|(a, _)| a > 0), "Delete lower levels", Cmd::DeleteLower).clicked() {
+            ed.delete_lower_levels();
+        }
+        if tips::button_on(ui, levels.is_some(), "Keep this level only", Cmd::KeepLevel).clicked() {
+            ed.keep_level_only();
+        }
+        if tips::button_on(ui, ed.can_rebuild_lower_level(), "Rebuild lower level", Cmd::RebuildLowerLevel).clicked() {
+            ed.rebuild_lower_level();
+        }
+        ui.separator();
+        if tips::button(ui, "Subdivide masked", Cmd::SubdivideMasked).clicked() {
+            ed.subdivide_masked();
+        }
+        edge_loop_menu(ui, ed);
+        if tips::button(ui, "Subdivide (single mesh)", Cmd::SubdivideOnce).clicked() {
+            ed.subdivide(ed.subdivision_smooth);
+        }
+        subdivision_kind(ui, ed);
+    });
     ui.separator();
-    if tips::button(ui, "Subdivide masked", Cmd::SubdivideMasked).clicked() {
-        ed.subdivide_masked();
+    for tool in crate::menu_model::modeling_items() {
+        draw_task_menu(ui, ed, tool);
     }
-    edge_loop_menu(ui, ed);
-    if tips::button(ui, "Subdivide (single mesh)", Cmd::SubdivideOnce).clicked() {
-        ed.subdivide(ed.subdivision_smooth);
-    }
-    subdivision_kind(ui, ed);
     ui.separator();
     if tips::button_on_km(ui, &ed.keymap, !busy, "Voxel remesh", Cmd::Remesh).clicked() {
         ed.remesh_active();
@@ -6130,38 +6155,16 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             }
         }
     });
+    draw_task_menu(ui, ed, crate::menu_model::repair_menu());
     if tips::button(ui, "3D print…", Cmd::PrintTools).clicked() {
         ed.show_print_dialog = true;
         ed.update_print_dimensions();
-    }
-    if tips::button(ui, "Topology diagnostics…", Cmd::Diagnostics).clicked() {
-        ed.show_diagnostics = true;
-    }
-    ui.separator();
-    if tips::button(ui, "Delete hidden", Cmd::DeleteHidden).clicked() {
-        ed.delete_hidden();
-    }
-    if tips::button(ui, "Close holes", Cmd::CloseHoles).clicked() {
-        ed.close_holes();
-    }
-    if tips::button(ui, "Split hidden", Cmd::SplitHidden).clicked() {
-        ed.split_hidden();
-    }
-    if tips::button(ui, "Split masked", Cmd::SplitMasked).clicked() {
-        ed.split_masked();
     }
 }
 
 /// The Tools menu: the tools that shape a piece, or a part of it, as a
 /// whole (the Mesh menu has resolution, topology and repair).
 fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
-    if ui.button("Sculpt patches (Beta)…").clicked() {
-        ed.patches.open = true;
-        ui.close();
-    }
-    if tips::button(ui, "OxyPose (Beta)…", Cmd::PoseRig).clicked() {
-        ed.open_pose_rig();
-    }
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {
         ed.show_deform = true;
     }
@@ -6176,15 +6179,13 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     {
         ed.cloth_toggle_dense();
     }
-    if tips::button(ui, "Surface Noise…", Cmd::SurfaceNoiseWindow).clicked() {
-        ed.surface_noise_open();
+    draw_task_menu(ui, ed, crate::menu_model::surface_detail_menu());
+    ui.separator();
+    if tips::button(ui, "OxyPose (Beta)…", Cmd::PoseRig).clicked() {
+        ed.open_pose_rig();
     }
-    if tips::button(ui, "OxyMorph (Beta)…", Cmd::OxyMorph).clicked() {
-        ed.oxymorph_open();
-    }
-    if tips::button(ui, "Scale cover…", Cmd::ScaleCoverWindow).clicked() {
-        ed.scale_cover_open();
-    }
+    draw_task_menu(ui, ed, crate::menu_model::sculpt_versions_menu());
+    ui.separator();
     tips::menu(ui, "Transform", plain::TRANSFORM_MENU, |ui| {
         for m in GizmoMode::ALL {
             let cmd = match m {
@@ -6221,13 +6222,6 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             }
         }
     });
-    ui.separator();
-    if tips::button(ui, "Retopology (draw quads)…", Cmd::Retopology).clicked() {
-        ed.start_retopo();
-    }
-    if tips::button(ui, "Poly Edit (model polygons)…", Cmd::PolyEdit).clicked() {
-        ed.start_poly_edit();
-    }
     ui.separator();
     tips::menu(ui, "Vertex color", plain::VERTEX_COLOR, |ui| {
         if tips::button(ui, "Paint brush", Cmd::PaintBrush).clicked() {
@@ -11737,6 +11731,32 @@ mod tests {
             .expect("Done action in the tool strip");
         click_at(&mut ed, &ctx, done.center());
         assert!(ed.retopo.is_none());
+    }
+
+    #[test]
+    fn workspace_strips_surface_modeling_and_vertex_color_tools() {
+        use crate::workspace::Workspace;
+
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.scene.active_mut().mesh = oxy_mesh::primitives::cube(2, 1.0);
+        let ctx = egui::Context::default();
+
+        ed.workspace.selected = Workspace::Retopology;
+        let poly_edit = widgets_labelled(&mut ed, &ctx, "Poly Edit…")[0].center();
+        click_at(&mut ed, &ctx, poly_edit);
+        assert!(ed.poly_edit.is_some());
+        let done = widgets_labelled(&mut ed, &ctx, "Done modeling")[0].center();
+        click_at(&mut ed, &ctx, done);
+        assert!(ed.poly_edit.is_none());
+        assert!(!widgets_labelled(&mut ed, &ctx, "Draw quads").is_empty());
+
+        ed.workspace.selected = Workspace::Paint;
+        ed.texture_paint = false;
+        let filter = widgets_labelled(&mut ed, &ctx, "Color Filter…")[0].center();
+        click_at(&mut ed, &ctx, filter);
+        assert!(ed.show_color_filter);
     }
 
     #[test]

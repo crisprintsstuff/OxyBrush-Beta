@@ -136,7 +136,8 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
 
 fn inline_tool_row_width(ui: &Ui, ed: &Editor) -> f32 {
     if ed.workspace.selected != Workspace::Sculpt || ed.workspace.addon().is_some() {
-        return 1520.0 + 30.0 * ed.favorite_brushes.len() as f32;
+        let paint_actions = if ed.workspace.selected == Workspace::Paint && !ed.texture_paint { 96.0 } else { 0.0 };
+        return 1520.0 + paint_actions + 30.0 * ed.favorite_brushes.len() as f32;
     }
 
     let painter = ui.painter();
@@ -759,6 +760,9 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
             ui.toggle_value(&mut ed.uv_view.open, "UV view");
             crate::texture_paint::controls(ui, ed);
             if !ed.texture_paint {
+                if tips::button(ui, "Color Filter…", Cmd::ColorFilterWindow).clicked() {
+                    ed.show_color_filter = true;
+                }
                 brush_controls(ui, ed, compact);
             }
             return;
@@ -773,10 +777,19 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
                 if let Some(retopo) = ed.retopo.as_mut() {
                     crate::retopo_ui::mirror_control(ui, retopo);
                 }
-            } else if tips::button_on(ui, !busy, "Draw quads", Cmd::Retopology).clicked() {
-                ed.show_inspector = true;
-                ed.workspace.set_open(Panel::Retopology, true);
-                ed.start_retopo();
+            } else if ed.poly_edit.is_some() {
+                if ui.button("Done modeling").clicked() {
+                    ed.finish_poly_edit();
+                }
+            } else {
+                if tips::button_on(ui, !busy, "Draw quads", Cmd::Retopology).clicked() {
+                    ed.show_inspector = true;
+                    ed.workspace.set_open(Panel::Retopology, true);
+                    ed.start_retopo();
+                }
+                if tips::button_on(ui, !busy, "Poly Edit…", Cmd::PolyEdit).clicked() {
+                    ed.start_poly_edit();
+                }
             }
         }
         Workspace::Materials => {
