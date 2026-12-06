@@ -567,11 +567,9 @@ struct GpuPartition {
 struct GpuMesh {
     vertices: wgpu::Buffer,
     partitions: Vec<GpuPartition>,
-    total_index_count: u32,
     line_indices: Option<(wgpu::Buffer, u32)>,
     piece_uniforms: wgpu::Buffer,
     uploaded_piece_uniforms: Option<PieceUniforms>,
-    wire_bind_group: wgpu::BindGroup,
     topology_version: u64,
     face_version: u64,
     group_lut: Vec<u32>,
@@ -609,6 +607,7 @@ pub struct ViewportRenderer {
     instance_sets: HashMap<u64, InstanceSet>,
     depth: Option<(wgpu::TextureView, u32, u32)>,
     exact_face_colors: bool,
+    default_face_colors: wgpu::Buffer,
     color_format: wgpu::TextureFormat,
     post_uniforms: wgpu::Buffer,
     post_layout: wgpu::BindGroupLayout,
@@ -1325,6 +1324,11 @@ impl ViewportRenderer {
         let shadow_pipeline = make_shadow_pipeline("vs_shadow", false);
         let shadow_pipeline_instanced = make_shadow_pipeline("vs_shadow_instanced", true);
 
+        let default_face_colors = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("oxy default face color"),
+            contents: bytemuck::bytes_of(&group_color(0)),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let mut r = Self {
             splats: splats::SplatPass::new(device, &layout, color_format),
             viewport_layout: layout,
@@ -1367,6 +1371,7 @@ impl ViewportRenderer {
             instance_sets: HashMap::new(),
             depth: None,
             exact_face_colors,
+            default_face_colors,
         };
         r.set_matcap(queue, MatcapPreset::Terracotta);
         r
@@ -1521,150 +1526,27 @@ impl ViewportRenderer {
         if rebuild {
             let max_group = mesh.groups().iter().copied().max().unwrap_or(0) as usize;
             let lut: Vec<u32> = (0..=max_group).map(|g| group_color(g as u32)).collect();
-            let max_storage_size = device.limits().max_storage_buffer_binding_size as usize;
-            let max_faces = max_storage_size / std::mem::size_of::<u32>();
-            let vertex_lut: &[u32] =
-                if self.exact_face_colors && mesh.triangle_count() <= max_faces { &[] } else { &lut };
-            let m: &Mesh = mesh;
-            let hard = hard_edges::HardEdges::find(m, split_angle_deg);
-            let verts = gpu_vertices(m, vertex_lut, &hard);
-            let max_buf_size = device.limits().max_buffer_size;
-            let verts_bytes = (verts.len() * std::mem::size_of::<GpuVertex>()) as u64;
-            if verts_bytes > max_buf_size {
-                eprintln!(
-                    "oxy-render: Mesh vertices size ({} MB) exceeds GPU limit ({} MB). Rebuild skipped.",
-                    verts_bytes / (1024 * 1024),
-                    max_buf_size / (1024 * 1024)
-                );
+            let vertex_lut: &[u32] = if self.exact_face_colors { &[] } else { &lut };
+            let hard = hard_edges::HardEdges::find(mesh, split_angle_deg);
+            let Some(vertices) = upload_initial_vertices(device, mesh, vertex_lut, &hard) else {
                 return 0;
-            }
-            let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("oxy vertices"),
-                contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            });
-            // Visible triangles only; face colors in the same order.
-            let any_hidden = mesh.any_hidden();
-            let (indices, index_count): (Option<Vec<[u32; 3]>>, u32) = if !any_hidden && hard.is_empty() {
-                (None, mesh.triangles.len() as u32 * 3)
-            } else {
-                let mut vis = Vec::with_capacity(mesh.triangle_count());
-                for (t, tri) in mesh.triangles.iter().enumerate() {
-                    if !any_hidden || !mesh.hidden()[t] {
-                        vis.push(hard.remap(t as u32, *tri));
-                    }
-                }
-                let count = vis.len() as u32 * 3;
-                (Some(vis), count)
             };
-
-            let face_colors: Vec<u32> = if !any_hidden {
-                mesh.groups()
-                    .par_iter()
-                    .map(|&g| {
-                        let g = g as usize;
-                        if g < lut.len() { lut[g] } else { group_color(g as u32) }
-                    })
-                    .collect()
-            } else {
-                let mut fc = Vec::with_capacity(mesh.triangle_count());
-                for (t, &h) in mesh.hidden().iter().enumerate() {
-                    if !h {
-                        let g = mesh.groups()[t] as usize;
-                        fc.push(if g < lut.len() { lut[g] } else { group_color(mesh.groups()[t]) });
-                    }
-                }
-                fc
-            };
-            let face_colors_slice = if face_colors.is_empty() {
-                &[0u32]
-            } else if face_colors.len() > max_faces {
-                &face_colors[..max_faces]
-            } else {
-                face_colors.as_slice()
-            };
-
-            let faces = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("oxy face colors"),
-                contents: bytemuck::cast_slice(face_colors_slice),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
             let piece_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("oxy piece uniforms"),
                 size: std::mem::size_of::<PieceUniforms>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-
-            let triangles_slice: &[[u32; 3]] = match &indices {
-                Some(vis) => vis.as_slice(),
-                None => mesh.triangles.as_slice(),
-            };
-
-            let partitions: Vec<GpuPartition> = if triangles_slice.is_empty() {
-                let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxy indices empty"),
-                    contents: &[0u8; 12],
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("oxy piece bind group empty"),
-                    layout: &self.piece_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: piece_uniforms.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: faces.as_entire_binding() },
-                    ],
-                });
-                vec![GpuPartition { indices: index_buffer, index_count: 0, bind_group }]
-            } else {
-                triangles_slice
-                    .chunks(PARTITION_TRIANGLES)
-                    .enumerate()
-                    .map(|(chunk_idx, tri_chunk)| {
-                        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(&format!("oxy indices part {chunk_idx}")),
-                            contents: bytemuck::cast_slice(tri_chunk),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                        let part_tri_count = tri_chunk.len();
-                        let part_index_count = (part_tri_count * 3) as u32;
-
-                        let t_start = chunk_idx * PARTITION_TRIANGLES;
-                        let face_offset = (t_start * 4) as u64;
-                        let face_size = (part_tri_count * 4) as u64;
-
-                        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some(&format!("oxy piece bind group part {chunk_idx}")),
-                            layout: &self.piece_layout,
-                            entries: &[
-                                wgpu::BindGroupEntry { binding: 0, resource: piece_uniforms.as_entire_binding() },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                        buffer: &faces,
-                                        offset: face_offset,
-                                        size: wgpu::BufferSize::new(face_size),
-                                    }),
-                                },
-                            ],
-                        });
-                        GpuPartition { indices: index_buffer, index_count: part_index_count, bind_group }
-                    })
-                    .collect()
-            };
-
-            let wire_bind_group = partitions[0].bind_group.clone();
+            let partitions = self.upload_partitions(device, mesh, &hard, &lut, &piece_uniforms);
 
             self.meshes.insert(
                 id,
                 GpuMesh {
                     vertices,
                     partitions,
-                    total_index_count: index_count,
                     line_indices: want_wireframe.then(|| upload_wire_lines(device, mesh)).flatten(),
                     piece_uniforms,
                     uploaded_piece_uniforms: None,
-                    wire_bind_group,
                     topology_version: mesh.topology_version(),
                     face_version: mesh.face_version(),
                     group_lut: if self.exact_face_colors { Vec::new() } else { lut },
@@ -1739,6 +1621,104 @@ impl ViewportRenderer {
         dirty.len()
     }
 
+    fn upload_partitions(
+        &self,
+        device: &wgpu::Device,
+        mesh: &Mesh,
+        hard: &hard_edges::HardEdges,
+        lut: &[u32],
+        piece_uniforms: &wgpu::Buffer,
+    ) -> Vec<GpuPartition> {
+        let limits = device.limits();
+        let index_capacity = limits.max_buffer_size / size_of::<[u32; 3]>() as u64;
+        let triangle_limit = PARTITION_TRIANGLES.min(index_capacity as usize);
+        let uniform_group = if self.exact_face_colors {
+            mesh.groups().first().copied().filter(|&g| mesh.groups().iter().all(|&id| id == g))
+        } else {
+            None
+        };
+        let per_face_colors = self.exact_face_colors && uniform_group.is_none();
+        // A single group across the mesh needs one color, even on the exact shader path.
+        let uniform_color = uniform_group.filter(|&g| g != 0).map(|g| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("oxy uniform face color"),
+                contents: bytemuck::bytes_of(&group_color(g)),
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        });
+        let triangle_limit = if per_face_colors {
+            let face_capacity =
+                limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) / size_of::<u32>() as u64;
+            triangle_limit.min(face_capacity as usize)
+        } else {
+            triangle_limit
+        };
+        let any_hidden = mesh.any_hidden();
+        let remap_indices = any_hidden || !hard.is_empty();
+        let mut remapped = Vec::new();
+        let mut colors = Vec::new();
+        let mut partitions = Vec::new();
+        // Visit source faces in order so draw indices, corner UVs, and primitive colors stay aligned.
+        for (part, triangles) in mesh.triangles.chunks(triangle_limit).enumerate() {
+            let start = part * triangle_limit;
+            let visible = (start..start + triangles.len()).filter(|&t| !any_hidden || !mesh.hidden()[t]);
+            let indices = if remap_indices {
+                remapped.clear();
+                remapped.extend(visible.clone().map(|t| hard.remap(t as u32, mesh.triangles[t])));
+                remapped.as_slice()
+            } else {
+                triangles
+            };
+            if indices.is_empty() {
+                continue;
+            }
+            let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("oxy partition indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            let faces = per_face_colors.then(|| {
+                let color = |t: usize| {
+                    let g = mesh.groups()[t];
+                    lut.get(g as usize).copied().unwrap_or_else(|| group_color(g))
+                };
+                if any_hidden {
+                    colors.clear();
+                    colors.extend(visible.map(color));
+                } else {
+                    (start..start + triangles.len()).into_par_iter().map(color).collect_into_vec(&mut colors);
+                }
+                debug_assert_eq!(colors.len(), indices.len());
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("oxy partition face colors"),
+                    contents: bytemuck::cast_slice(&colors),
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("oxy piece partition"),
+                layout: &self.piece_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: piece_uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: faces
+                            .as_ref()
+                            .or(uniform_color.as_ref())
+                            .unwrap_or(&self.default_face_colors)
+                            .as_entire_binding(),
+                    },
+                ],
+            });
+            partitions.push(GpuPartition {
+                indices: index_buffer,
+                index_count: (indices.len() * 3) as u32,
+                bind_group,
+            });
+        }
+        partitions
+    }
+
     pub fn clear_base_color_preview(&mut self) {
         self.uv_preview.mesh = None;
     }
@@ -1766,7 +1746,7 @@ impl ViewportRenderer {
             self.uv_preview.mesh = None;
             return;
         };
-        if gpu.total_index_count == 0
+        if gpu.partitions.is_empty()
             || gpu.topology_version != mesh.topology_version()
             || gpu.face_version != mesh.face_version()
         {
@@ -2007,7 +1987,7 @@ impl ViewportRenderer {
         let mut instanced = None;
         for item in items {
             let Some(gpu) = self.meshes.get(&item.id) else { continue };
-            if gpu.total_index_count == 0 {
+            if gpu.partitions.is_empty() {
                 continue;
             }
             if let Some(pipeline) = uv_pipeline
@@ -2053,7 +2033,9 @@ impl ViewportRenderer {
         let mut instanced = None;
         for item in items.filter(|i| all_wires || i.wireframe) {
             let Some(gpu) = self.meshes.get(&item.id) else { continue };
-            let Some((lines, count_indices)) = &gpu.line_indices else { continue };
+            let (Some((lines, count_indices)), Some(part)) = (&gpu.line_indices, gpu.partitions.first()) else {
+                continue;
+            };
             let Some(count) = self.bind_instances(
                 pass,
                 item,
@@ -2062,7 +2044,7 @@ impl ViewportRenderer {
             ) else {
                 continue;
             };
-            pass.set_bind_group(1, &gpu.wire_bind_group, &[]);
+            pass.set_bind_group(1, &part.bind_group, &[]);
             pass.set_vertex_buffer(0, gpu.vertices.slice(..));
             pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count_indices, 0, 0..count);
@@ -2293,7 +2275,7 @@ impl ViewportRenderer {
             let mut instanced = None;
             for item in opaque() {
                 let Some(gpu) = self.meshes.get(&item.id) else { continue };
-                if gpu.total_index_count == 0 || item.preview {
+                if gpu.partitions.is_empty() || item.preview {
                     continue;
                 }
                 let Some(count) = self.bind_instances(
@@ -2735,6 +2717,56 @@ fn uv_vertices(
     })
 }
 
+fn upload_initial_vertices(
+    device: &wgpu::Device,
+    mesh: &Mesh,
+    lut: &[u32],
+    hard: &hard_edges::HardEdges,
+) -> Option<wgpu::Buffer> {
+    // The final split fan is the last appended copy, if the mesh has hard edges.
+    let count = hard.fans.last().map_or(mesh.vertex_count(), |fan| fan.gpu as usize + 1);
+    let bytes = (count * size_of::<GpuVertex>()) as u64;
+    let max_buffer_size = device.limits().max_buffer_size;
+    if bytes > max_buffer_size {
+        eprintln!(
+            "oxy-render: Mesh vertices size ({} MB) exceeds GPU limit ({} MB). Rebuild skipped.",
+            bytes / (1024 * 1024),
+            max_buffer_size / (1024 * 1024)
+        );
+        return None;
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("oxy vertices"),
+        size: bytes,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: bytes != 0,
+    });
+    if bytes != 0 {
+        {
+            let mut mapped = buffer.slice(..).get_mapped_range_mut().expect("mapped vertex buffer");
+            pack_initial_vertices(mesh, lut, hard, mapped.slice(..));
+        }
+        buffer.unmap();
+    }
+    Some(buffer)
+}
+
+fn pack_initial_vertices(
+    mesh: &Mesh,
+    lut: &[u32],
+    hard: &hard_edges::HardEdges,
+    mut staging: wgpu::WriteOnly<'_, [u8]>,
+) {
+    const STRIDE: usize = size_of::<GpuVertex>();
+    pack_vertex_run(mesh, 0, lut, staging.slice(..mesh.vertex_count() * STRIDE));
+    for (i, fan) in hard.fans.iter().enumerate() {
+        let mut packed = vertex(mesh, fan.vertex as usize, lut);
+        packed.normal = hard.normal(mesh, i).to_array();
+        let start = fan.gpu as usize * STRIDE;
+        staging.slice(start..start + STRIDE).copy_from_slice(bytemuck::bytes_of(&packed));
+    }
+}
+
 fn gpu_vertices(mesh: &Mesh, lut: &[u32], hard: &hard_edges::HardEdges) -> Vec<GpuVertex> {
     let mut vertices: Vec<_> = (0..mesh.vertex_count()).into_par_iter().map(|i| vertex(mesh, i, lut)).collect();
     for (i, fan) in hard.fans.iter().enumerate() {
@@ -2751,7 +2783,20 @@ fn gpu_vertices(mesh: &Mesh, lut: &[u32], hard: &hard_edges::HardEdges) -> Vec<G
 }
 
 fn pack_vertex_run(mesh: &Mesh, start: usize, lut: &[u32], staging: wgpu::WriteOnly<'_, [u8]>) {
-    const STRIDE: usize = std::mem::size_of::<GpuVertex>();
+    const STRIDE: usize = size_of::<GpuVertex>();
+    const VERTICES_PER_BATCH: usize = 16 * 1024;
+    // Fixed-size write-only slots can be sent to Rayon workers. Only their handles
+    // are collected here; the vertices go straight into the mapped upload.
+    if staging.len() > 4 * VERTICES_PER_BATCH * STRIDE {
+        let (batches, tail) = staging.into_chunks::<{ VERTICES_PER_BATCH * STRIDE }>();
+        let batches: Vec<_> = batches.into_iter().collect();
+        let tail_start = start + batches.len() * VERTICES_PER_BATCH;
+        batches.into_par_iter().enumerate().for_each(|(i, batch)| {
+            pack_vertex_run(mesh, start + i * VERTICES_PER_BATCH, lut, batch.into());
+        });
+        pack_vertex_run(mesh, tail_start, lut, tail);
+        return;
+    }
     let (slots, remainder) = staging.into_chunks::<STRIDE>();
     debug_assert!(remainder.is_empty());
     for (offset, slot) in slots.into_iter().enumerate() {
@@ -2788,6 +2833,67 @@ fn pack_color(c: glam::Vec3) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_vertex_staging_matches_regular_and_split_vertices() {
+        let lut = [group_color(0), group_color(1)];
+        for (mut mesh, split) in
+            [(oxy_mesh::primitives::quad_sphere(110, 1.0), false), (oxy_mesh::primitives::cube(2, 1.0), true)]
+        {
+            mesh.mask[2] = 0.3;
+            mesh.color[2] = glam::Vec3::new(0.2, 0.4, 0.8);
+            let mut groups = vec![0; mesh.triangle_count()];
+            groups[0] = 1;
+            mesh.set_groups(groups);
+            let hard = hard_edges::HardEdges::find(&mesh, hard_edges::DEFAULT_SPLIT_ANGLE_DEG);
+            assert_eq!(!hard.is_empty(), split);
+            let expected = gpu_vertices(&mesh, &lut, &hard);
+            let mut staged = vec![0; expected.len() * size_of::<GpuVertex>()];
+            pack_initial_vertices(&mesh, &lut, &hard, wgpu::WriteOnly::from_mut(&mut staged));
+            assert_eq!(staged, bytemuck::cast_slice(&expected));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter with primitive index support"]
+    fn exact_face_colors_fit_device_limits_across_multiple_partitions() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        if !adapter.features().contains(wgpu::Features::PRIMITIVE_INDEX) {
+            eprintln!("Skipping exact face colors on an adapter without primitive index support");
+            return;
+        }
+        const FACES: usize = 8192;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::PRIMITIVE_INDEX,
+            required_limits: wgpu::Limits {
+                max_storage_buffer_binding_size: (FACES * size_of::<u32>()) as u64,
+                ..adapter.limits()
+            },
+            ..Default::default()
+        }))
+        .unwrap();
+        let mut renderer = ViewportRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut mesh = oxy_mesh::primitives::plane(105, 2.0);
+        let tri_count = mesh.triangle_count();
+        assert!((2 * FACES..3 * FACES).contains(&tri_count));
+        mesh.set_groups((0..tri_count).map(|t| (t % 2 + t / FACES) as u32).collect());
+        renderer.sync(&device, &queue, 1, &mut mesh, 180.0, false);
+        let partition_sizes = |renderer: &ViewportRenderer| {
+            renderer.meshes[&1].partitions.iter().map(|p| p.index_count as usize / 3).collect::<Vec<_>>()
+        };
+        assert_eq!(partition_sizes(&renderer), [FACES, FACES, tri_count - 2 * FACES]);
+        mesh.set_hidden((0..tri_count).map(|t| (FACES..2 * FACES).contains(&t)).collect());
+        renderer.sync(&device, &queue, 1, &mut mesh, 180.0, false);
+        assert_eq!(partition_sizes(&renderer), [FACES, tri_count - 2 * FACES]);
+        mesh.set_groups(vec![12; tri_count]);
+        renderer.sync(&device, &queue, 1, &mut mesh, 180.0, false);
+        assert_eq!(partition_sizes(&renderer), [tri_count - FACES], "a uniform color needs one storage entry");
+        mesh.set_hidden(vec![true; tri_count]);
+        renderer.sync(&device, &queue, 1, &mut mesh, 180.0, true);
+        assert!(partition_sizes(&renderer).is_empty());
+        assert!(renderer.meshes[&1].line_indices.is_none());
+    }
 
     #[test]
     fn dirty_vertex_staging_matches_regular_vertex_bytes() {
@@ -2963,20 +3069,16 @@ mod tests {
     }
 
     #[test]
-    fn partition_triangles_bounds_and_alignment() {
+    fn partition_triangles_bounds() {
         assert_eq!(PARTITION_TRIANGLES, 1_048_576);
         // Each partition's index buffer size:
         let part_index_bytes = PARTITION_TRIANGLES as u64 * 3 * 4;
         assert_eq!(part_index_bytes, 12_582_912); // ~12 MB
         assert!(part_index_bytes < 32 * 1024 * 1024);
 
-        // Face colors byte offset per partition:
+        // Face colors use their own bounded buffer in each partition.
         let part_face_bytes = PARTITION_TRIANGLES as u64 * 4;
         assert_eq!(part_face_bytes, 4_194_304); // 4 MB
         assert!(part_face_bytes < 128 * 1024 * 1024); // well within 128 MB max_storage_buffer_binding_size
-
-        // Storage buffer offset alignment in WebGPU is at most 256 bytes:
-        assert_eq!(part_face_bytes % 256, 0);
-        assert_eq!(part_face_bytes % 512, 0);
     }
 }

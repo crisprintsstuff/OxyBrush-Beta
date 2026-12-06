@@ -125,6 +125,34 @@ The 10M case spent about 0.48 ms less per sample on staging at the median.
 Viewport rasterization on the software adapter dominated the full frame time.
 Physical GPU and display measurements remain open.
 
+### Initial viewport uploads
+
+The first upload of a dense piece writes packed vertices directly into
+mapped upload memory. When face visibility or hard edges require remapping,
+only one partition's indices are held in temporary CPU storage. Exact face
+colors use one bounded buffer per partition. Pieces with one face group
+share a single color entry across all draws. The viewport vertex buffer
+still uses one allocation per piece.
+
+The [upload benchmark](../TESTING_GUIDE.md#profiling-initial-viewport-uploads)
+measures this path separately from mesh construction and subsequent dabs.
+
+Linux software Vulkan (Mesa llvmpipe 25.0.7) used two Rayon threads and
+optimized development builds. Medians are from three paired runs on each
+of two single-group quad spheres. The memory columns show the rise from
+resident memory immediately before upload to the peak during upload.
+
+| Triangles | Group colors | Memory rise before → after | Upload before → after |
+| --- | --- | --- | --- |
+| 10,002,828 | Exact | 652.9 → 572.8 MiB | 1506 → 733 ms |
+| 20,000,172 | Exact | 1301.1 → 1144.9 MiB | 1553 → 1851 ms |
+| 10,002,828 | Per vertex | 572.8 → 572.8 MiB | 834 → 678 ms |
+| 20,000,172 | Per vertex | 1144.9 → 1144.9 MiB | 1593 → 1360 ms |
+
+The exact path reduced upload memory at both sizes. Upload time varied on
+the software adapter. Testing the maximum scene size on a physical GPU
+remains open.
+
 ### Dense wireframe builds
 
 Fully visible meshes with at least 32,768 triangles build their line indices in

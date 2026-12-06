@@ -75,6 +75,22 @@ fn xray_and_glass_respect_opaque_depth() {
     pane.replace_positions(pane.positions.iter().map(|p| tilt * (*p * Vec3::new(1.2, 1.1, 0.02))).collect());
     viewport.sync(&device, &queue, 5, &mut pane, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
     viewport.set_instances(&device, &queue, 1, &[Mat4::IDENTITY]);
+    let exact_face_colors = viewport.exact_face_colors();
+    if exact_face_colors {
+        let mut uniform_group = front.clone();
+        let n = uniform_group.triangle_count();
+        uniform_group.set_groups(vec![17; n]);
+        let mut hidden = vec![false; n];
+        hidden[0] = true;
+        uniform_group.set_hidden(hidden);
+        let mut varying_groups = uniform_group.clone();
+        let mut groups = vec![17; n];
+        groups[0] = 9;
+        varying_groups.set_groups(groups);
+        for (id, mesh) in [(8, &mut uniform_group), (9, &mut varying_groups)] {
+            viewport.sync(&device, &queue, id, mesh, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
+        }
+    }
     let jade = oxy_render::matcap::generate(oxy_render::MatcapPreset::Jade, oxy_render::MATCAP_SIZE);
     viewport.set_material_slot(&queue, 1, &jade);
     let camera = Camera::default();
@@ -139,6 +155,14 @@ fn xray_and_glass_respect_opaque_depth() {
     }
     let bg = render(&settings, &[], None);
     let solid = render(&settings, &[item], None);
+    if exact_face_colors {
+        let face_groups = ViewSettings { show_groups: true, ..settings };
+        assert_eq!(
+            render(&face_groups, &[DrawItem { id: 8, ..item }], None),
+            render(&face_groups, &[DrawItem { id: 9, ..item }], None),
+            "the shared uniform face color matches individually uploaded colors"
+        );
+    }
     let orbit = Camera { yaw: 0.35, pitch: 0.22, ..camera };
     next_view.set(Some((target, orbit)));
     let after_orbit = render(&settings, &[item], None);

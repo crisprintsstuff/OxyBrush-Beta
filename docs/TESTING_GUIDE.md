@@ -322,6 +322,25 @@ Compare runs with the same adapter, driver, thread count, brush, mesh size,
 and build profile. Include those details and the whole timing table when
 sharing results. Software adapters are useful for checking the benchmark runs.
 
+### Profiling initial viewport uploads
+
+```sh
+cargo run -p oxy-render --features stroke-profile --example stroke_timing -- 10m upload
+cargo run -p oxy-render --features stroke-profile --example stroke_timing -- 20m upload
+```
+
+This mode measures the first upload through GPU queue completion after
+building a single-group quad sphere. On Linux it also measures how much
+the process's resident memory rises during the upload when the kernel
+allows resetting the peak counter. Use `upload-vertex-groups` to time an
+adapter's per-vertex group-color path. Compare on the same adapter and
+build profile.
+
+The uploader writes the first vertex copy into mapped upload memory. It builds
+indices and exact face colors per draw partition and shares one GPU color
+entry for pieces with a single face group. A piece's vertex buffer still
+has to fit the adapter's maximum buffer size.
+
 ### Experimental Draw compute
 
 Run the fixed-topology Draw comparison on the adapter you want to measure.
