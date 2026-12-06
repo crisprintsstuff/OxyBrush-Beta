@@ -31,6 +31,8 @@ use oxy_mesh::Mesh;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+pub mod diagnostics;
 use wgpu::util::DeviceExt;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -584,7 +586,6 @@ struct GpuMesh {
 }
 
 /// Unique live mesh buffers requested from wgpu by the viewport.
-#[cfg(feature = "stroke-profile")]
 pub struct MeshBufferProfile {
     pub meshes: usize,
     pub bytes: u64,
@@ -1511,7 +1512,6 @@ impl ViewportRenderer {
 
     /// Count each wgpu mesh buffer once, even when two pieces share its handle.
     /// Textures, staging, and driver allocations are outside this total.
-    #[cfg(feature = "stroke-profile")]
     pub fn mesh_buffer_profile(&self) -> MeshBufferProfile {
         let mut buffers = Vec::new();
         for mesh in self.meshes.values() {

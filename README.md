@@ -125,7 +125,7 @@ OxyBrush remembers your window, layout, arrangement, brush order, theme, materia
 Testers are the most useful contribution right now, especially with **pen tablets**, **varied GPUs** and **3D printing workflows**.
 
 1. Follow the [testing guide](docs/TESTING_GUIDE.md) (about 20 minutes).
-2. Report Beta-specific problems in [OxyBrush-Beta issues](https://github.com/crisprintsstuff/OxyBrush-Beta/issues). Include **Help > Copy system info** and attach the log from **Help > Open log folder**. The in-app **Help > Report a bug…** opens a prefilled form in the shared OxyBrush tracker.
+2. Report Beta-specific problems in [OxyBrush-Beta issues](https://github.com/crisprintsstuff/OxyBrush-Beta/issues). Include **Help > Copy system info** and attach the log from **Help > Open log folder**. For a slow or dense sculpt, use **Help > Copy performance report** after reproducing the operation. The in-app **Help > Report a bug…** opens a prefilled form in the shared OxyBrush tracker.
 3. See what's coming in [Coming next](docs/PLANNED_FEATURES.md) and tell us what you'd want first.
 4. Share impressions with **Help > Send feedback…**, or chat with other testers on [Discord](https://discord.gg/Vfm7Km7xvG): what felt good, what was frustrating, what you missed.
 

@@ -5932,6 +5932,9 @@ fn help_menu(ui: &mut Ui, ed: &mut Editor) {
         ui.ctx().copy_text(ed.system_info.text());
         ed.status = "System info copied to the clipboard".into();
     }
+    if tips::button(ui, "Copy performance report", Cmd::CopyPerformanceReport).clicked() {
+        ed.copy_performance_report = true;
+    }
     let log_dir = ed.system_info.log_path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
     if tips::hover(ui.add_enabled(log_dir.is_some(), egui::Button::new("Open log folder")), plain::OPEN_LOG).clicked()
         && let Some(dir) = log_dir

@@ -38,6 +38,7 @@ mod oxyspheres_ui;
 mod palette;
 mod parts;
 mod parts_ui;
+mod performance_report;
 mod pieces_ops;
 mod plugins;
 mod polyedit;

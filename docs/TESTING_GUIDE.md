@@ -361,6 +361,22 @@ indices and exact face colors per draw partition and shares one GPU color
 entry for pieces with a single face group. A piece's vertex buffer still
 has to fit the adapter's maximum buffer size.
 
+### Copying a performance report from the app
+
+Choose **Help > Copy performance report** after opening a dense sculpt, orbiting,
+making a stroke, duplicating the piece, or undoing. Paste the report into your
+tester message. It includes the current scene and active mesh counts, the last
+tracked action in this tab, the time to open or duplicate before viewport upload,
+process RAM counters available on the platform, and cached viewport mesh buffer
+sizes and the device buffer limit. The brush information reflects current
+settings. Viewport buffer sizes count shared allocations once. Actual dedicated
+and shared GPU memory can be recorded separately in the system monitor.
+
+For the 325-million-quad capacity test, copy a report after open, orbit, the
+first stroke, and Undo. Use the 25-million-quad project for the duplicate and
+first edit on its copy. Note the last completed action if the app closes before
+you can copy the next report. The report leaves out project, piece, and log paths.
+
 ### Profiling dense mesh open, duplication and editing
 
 Start with the small case, then use the original project or work up to the

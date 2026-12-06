@@ -685,6 +685,7 @@ fn help_menu(ed: &Editor) -> Vec<Node> {
         item(MenuId::ReportBug, "Report a bug…"),
         item(MenuId::Feedback, "Send feedback…"),
         item(MenuId::CopySystemInfo, "Copy system info"),
+        cmd(Cmd::CopyPerformanceReport, "Copy performance report"),
         with(item(MenuId::OpenLogFolder, "Open log folder"), |i| i.enabled = has_log),
         Node::Separator,
         cmd(Cmd::CheckUpdates, "Check for updates…"),
