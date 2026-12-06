@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.3.1](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.3.1).
+Download [OxyBrush Beta 6.0.0-beta.4](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.3.1](https://github.com/crisprintsstuff/OxyBr
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.3.1-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.4-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -46,6 +46,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 Start Retopology over a sphere. Choose **Draw strip** and drag a curved stroke along its visible side. Release to preview a row of quads. Enter a narrower **Width** and a different **Segments** count. Check that the preview updates and **Apply strip** adds the requested quads to the cage. Undo once, then Redo. Draw another strip and cancel it. Draw toward the edge of the source and check that a preview that leaves the surface cannot be applied.
 
 Enable **Mirror across X** and draw a strip with one rail close to the centerline. Check that both rows preview and apply together, with shared vertices at the seam. Switch to **Strokes** and draw three successive boundaries from the centerline to the same side. Undo and Redo the last bridge and check that both sides extend from the previous boundary.
+
+## 6.0.0-beta.4 smoke test
+
+1. In Sculpt, open several projects and add a brush favorite. Narrow the window, then widen it again. The active tab should stay visible, and the Size, Strength, and Focal Shift sliders should retain their full tracks as the scene controls wrap. Open **Projects** and hover over a saved project's name to see its full path.
+2. Right-click **Wireframe** in the viewport tools. Set the color and opacity without reopening the popup. Try it on a dense mesh and confirm the overlay follows face visibility.
+3. Orbit, pan, and zoom a scene with many pieces. Switch selected pieces, change a material, and adjust wireframe opacity to check that the viewport updates promptly. Make a Draw stroke on a dense piece and check Undo.
 
 ## 6.0.0-beta.3.1 smoke test
 
