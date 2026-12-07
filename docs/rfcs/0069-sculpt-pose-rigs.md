@@ -10,7 +10,7 @@ OxyBrush already saves [character rigs](0063-addon-workspaces.md#persistent-body
 
 Binding runs in a worker and snapshots the chosen layout. The mesh remains in place and receives automatic skin weights from the nearest joint links. The armature stores its rest skeleton and pose in an optional `RIGA` section. Single-level skins use the existing `RIGG` section. The mesh uses the normal scene parent link. Older files with a rig on the mesh can still be posed. The armature and mesh can be selected separately, and dragging a joint rotates it about its pivot. Edit joint positions and links in the OxySpheres guide before binding. Sphere radii still set the guide's volume when generating a mesh. Moving the armature as a piece moves its visible descendants with it.
 
-Bind an editable mesh with up to 100,000 base vertices and 2 to 256 joints. With subdivision levels, bind from any active level. The rig stores weights on the base and interpolates them throughout the stack. The saved `RIGM` section identifies the subdivision base. Posing updates every level and keeps its detail. The active level, paint, and visibility stay as they were.
+Bind an editable mesh with up to 100,000 base vertices and 2 to 256 joints. With subdivision levels, bind from any active level. The rig stores weights on the base. The saved `RIGM` section identifies the subdivision base. Posing skins the base cage first, subdivides that shape, and rotates stored fine detail with the local surface. This smooths the transition between joint influences and carries fine sculpt features along with the bend. The active level, paint, and visibility stay as they were.
 
 Artists can sculpt in a T- or A-pose before binding. Living Strokes stay editable for layer strength, visibility, and deletion through a pose change. The pose transports each stroke at the level it was made and updates its contribution across the stack. Brush paths from the previous pose retain their changes as deltas. Undo restores the earlier pose and brush paths.
 
@@ -19,8 +19,8 @@ The binder finds the nearest bone segment and blends its endpoint joints near th
 ## Subdivision pose caching
 
 While dragging a joint, the viewport previews the skeleton. On release the
-pose worker currently deforms every subdivision level and transports the
-editable stroke deltas. Even with the base level visible, the release waits
+pose worker rebuilds every subdivision level from the posed base and
+transports the editable stroke deltas. Even with the base level visible, the release waits
 for the fine levels. The visible mesh refresh uses a whole-mesh normal and
 bounds pass so it can avoid the work of visiting every vertex as a local edit.
 In a Linux run with two Rayon threads and the optimized development profile,

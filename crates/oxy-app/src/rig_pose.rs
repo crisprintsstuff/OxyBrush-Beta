@@ -89,14 +89,16 @@ impl PosePart {
         let rig = self.rig.as_ref().expect("skin rig");
         let masked = use_mask && self.mesh.mask.iter().any(|&amount| amount > 0.0);
         if let Some(stack) = &mut self.stack {
-            let frames = rig
-                .level_pose_transforms(&next, stack)
-                .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
+            let frames = if self.strokes.is_empty() {
+                rig.fits_surface(&self.mesh, Some(stack))
+                    .then(|| rig.pose_transforms(&next).map(|base| vec![base]))
+                    .flatten()
+            } else {
+                rig.level_pose_transforms(&next, stack)
+            }
+            .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
             let masks = if masked {
-                Some(
-                    subdivision_pose_masks(stack, &self.mesh, &frames)
-                        .ok_or("Couldn't carry the pose mask across levels")?,
-                )
+                Some(subdivision_pose_masks(stack, &self.mesh).ok_or("Couldn't carry the pose mask across levels")?)
             } else {
                 None
             };
@@ -162,18 +164,18 @@ impl PosePart {
 // Mask values at the displayed level are authoritative for this pose.
 // Coarse levels inherit the shared vertex prefix. Finer levels interpolate
 // new values with the same linear weights used to carry painted attributes.
-fn subdivision_pose_masks(stack: &Multires, mesh: &Mesh, frames: &[Vec<Mat4>]) -> Option<Vec<Vec<f32>>> {
+fn subdivision_pose_masks(stack: &Multires, mesh: &Mesh) -> Option<Vec<Vec<f32>>> {
     let active = stack.active();
     let mut values = vec![Vec3::ZERO; mesh.vertex_count()];
     for (v, source) in stack.level_indices(mesh).into_iter().enumerate() {
         values[source as usize].x = mesh.mask[v].clamp(0.0, 1.0);
     }
-    let mut masks = Vec::with_capacity(frames.len());
-    for (level, frames) in frames.iter().enumerate() {
+    let mut masks = Vec::with_capacity(stack.level_count());
+    for (level, points) in stack.parts().1.iter().enumerate() {
         if level > active {
             values = stack.transfer_color_deltas(level - 1, level, values)?;
         }
-        masks.push(values.get(..frames.len())?.iter().map(|value| value.x).collect());
+        masks.push(values.get(..points.len())?.iter().map(|value| value.x).collect());
     }
     Some(masks)
 }
