@@ -1529,10 +1529,21 @@ impl Stroke {
         let nominal = (self.settings.radius * self.settings.spacing).max(1e-6);
         let plan = plan.unwrap_or_else(|| {
             let Some(budget) = self.budget.as_mut() else { return (1.0, self.strength_scale, u32::MAX) };
-            let (n, k) = plan_dabs((length + self.carry) / nominal, budget.dab_ms(), budget.ms, budget.max_dabs);
-            let spacing = k.min(budget.max_spacing_scale);
+            let wanted = (length + self.carry) / nominal;
+            let (cap, spread) = plan_dabs(wanted, budget.dab_ms(), budget.ms, budget.max_dabs);
+            let normal_spacing = spread.min(budget.max_spacing_scale);
+            let step = nominal * normal_spacing;
+            let first = (step - self.carry).max(0.0);
+            let spacing = if !self.queue_dabs && spread.is_finite() && first + cap as f32 * step <= length {
+                // The usual cap would skip the end of this segment. Use the
+                // same number of dabs across its length, reaching the newest
+                // sample. Allow for rounding at the inclusive endpoint.
+                spread * (1.0 - 8.0 * f32::EPSILON)
+            } else {
+                normal_spacing
+            };
             budget.spacing_scale = spacing;
-            (spacing, spacing.min(budget.max_strength_scale), n)
+            (spacing, normal_spacing.min(budget.max_strength_scale), cap)
         });
         let step = nominal * plan.0;
         DabSegment {

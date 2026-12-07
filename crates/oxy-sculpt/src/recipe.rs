@@ -1074,23 +1074,37 @@ mod tests {
     }
 
     #[test]
-    fn capped_live_samples_replay_with_modulation_and_no_backlog() {
+    fn capped_freehand_reaches_the_latest_sample_and_replays_with_modulation() {
         let base = primitives::plane(60, 2.0);
         let settings = BrushSettings { radius: 0.12, spacing: 0.1, ..Default::default() };
-        let mut live = base.clone();
-        let mut stroke =
-            Stroke::new(settings, Symmetry::default(), false).with_budget(1.0).without_dab_backlog().with_recording();
-        let sample = |x| StrokeSample { position: Vec3::X * x, normal: Vec3::Y, pressure: 0.65 };
-        stroke.add_sample(&mut live, sample(-0.6), &mut |_, _| {});
-        stroke.assume_dab_ms(50.0);
-        stroke.set_modulation(0.75, 0.65);
-        stroke.add_sample(&mut live, sample(0.4), &mut |_, _| {});
-        assert_eq!(stroke.dab_count(), 2);
-        assert!(!stroke.has_pending_dabs());
-        stroke.finish(&mut live, &mut |_, _| {});
-        let mut replay = base;
-        stroke.take_recipe().unwrap().replay(&mut replay, &mut |_, _| {});
-        assert_eq!(replay.positions, live.positions);
+        let start = StrokeSample { position: Vec3::X * -0.6, normal: Vec3::Y, pressure: 0.25 };
+        let end = StrokeSample { position: Vec3::X * 0.4, normal: Vec3::Y, pressure: 0.85 };
+        for (estimated_ms, cap) in [(50.0, 1), (0.31, 3), (0.1, 8)] {
+            let mut live = base.clone();
+            let mut stroke = Stroke::new(settings, Symmetry::default(), false)
+                .with_budget(1.0)
+                .without_dab_backlog()
+                .with_recording();
+            stroke.add_sample(&mut live, start, &mut |_, _| {});
+            stroke.assume_dab_ms(estimated_ms);
+            stroke.set_modulation(0.75, 0.65);
+            stroke.add_sample(&mut live, end, &mut |_, _| {});
+            assert_eq!(stroke.dab_count(), 1 + cap);
+            assert!(stroke.last_position().unwrap().distance(end.position) < 1e-5);
+            assert!(!stroke.has_pending_dabs());
+            stroke.finish(&mut live, &mut |_, _| {});
+            assert_eq!(stroke.dab_count(), 1 + cap);
+            let recipe = stroke.take_recipe().unwrap();
+            assert!(matches!(
+                recipe.events.last(),
+                Some(RecipeEvent::Sample { sample, strength: 1.5, max_dabs, .. })
+                    if sample.pressure == end.pressure && *max_dabs == cap
+            ));
+            let decoded = StrokeRecipe::from_bytes(&recipe.to_bytes(), &|_| None).unwrap();
+            let mut replay = base.clone();
+            decoded.replay(&mut replay, &mut |_, _| {});
+            assert_eq!(replay.positions, live.positions);
+        }
     }
 
     #[test]

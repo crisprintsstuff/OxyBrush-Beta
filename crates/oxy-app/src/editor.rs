@@ -18999,6 +18999,10 @@ mod tests {
         assert!(!e.is_stroking());
         assert!(e.history.can_undo());
         assert_ne!(e.scene.active().mesh.positions, before);
+        let recipe = e.last_stroke.as_ref().and_then(|last| last.recipe.as_ref()).expect("recorded Freehand stroke");
+        assert!(
+            matches!(recipe.events.last(), Some(oxy_sculpt::RecipeEvent::Sample { spacing, .. }) if *spacing > 1.5)
+        );
         e.undo();
         assert_eq!(e.scene.active().mesh.positions, before);
     }
