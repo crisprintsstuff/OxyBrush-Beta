@@ -86,6 +86,8 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+const STAMP_CLICK_DISTANCE_PT: f32 = 4.0;
+
 /// Dabs a stamp (Stamp stroke mode) stacks in place: as much as a
 /// freehand stroke one brush-width long over the same spot (Draw at full
 /// strength raises about half the radius either way; one dab, as stamps
@@ -935,6 +937,7 @@ pub enum Drag {
         kind: BrushKind,
         invert: bool,
         start: Vec2,
+        peak_pressure: Option<f32>,
         scene_targets: Option<Arc<oxy_sculpt::SceneProjectTargets>>,
         scene_stamp: Option<Box<SceneStamp>>,
     },
@@ -1400,10 +1403,10 @@ pub struct Editor {
     pub pressure_min: f32,
     /// A pen (or other pressure source) has reported pressure this session.
     pub pen_seen: bool,
-    /// A stamp drag moved since the last frame; `flush_stamp` redraws it once.
     pub(crate) viewport_image: Option<crate::viewport_image::ViewportImage>,
     pub(crate) shot_preview: crate::shot_preview::Preview,
     pub(crate) patches: crate::living::patches::PatchPanel,
+    /// Stamp position or pressure changed since the last preview.
     stamp_queued: bool,
     finishing_stamp: Option<scene_stamp::FinishingPreview>,
     /// Pen pressure that already counts as full (0.3..1).
@@ -1606,6 +1609,7 @@ pub struct Editor {
     pub request_import_keymap: bool,
     pub request_export_keymap: bool,
     pub pressure: f32,
+    pointer_pressure_reported: bool,
     pub drag: Drag,
     pub(crate) texture_paint: bool,
     pub(crate) material_brush: crate::texture_paint::MaterialBrush,
@@ -1994,6 +1998,7 @@ impl Default for Editor {
             request_import_keymap: false,
             request_export_keymap: false,
             pressure: 1.0,
+            pointer_pressure_reported: false,
             drag: Drag::None,
             texture_paint: false,
             material_brush: crate::texture_paint::MaterialBrush::default(),
@@ -3530,7 +3535,8 @@ impl Editor {
                 (!targets.is_empty() && dense)
                     .then(|| Box::new(SceneStamp::new(piece.id, &piece.mesh, self.history.revision())))
             });
-            self.drag = Drag::Deferred { mode, kind, invert, start: p, scene_targets, scene_stamp };
+            let peak_pressure = self.pointer_pressure_reported.then_some(self.pressure);
+            self.drag = Drag::Deferred { mode, kind, invert, start: p, peak_pressure, scene_targets, scene_stamp };
             return;
         }
         let radius = self.world_radius(hit.point, self.brush_radius_pt);
@@ -3767,6 +3773,20 @@ impl Editor {
         });
     }
 
+    /// Keep fallback mouse/touch input separate from measured pen force. A
+    /// stamp grows as the pen presses in and retains that force as it lifts.
+    pub(crate) fn set_pointer_pressure(&mut self, pressure: Option<f32>) {
+        self.pressure = pressure.unwrap_or(1.0);
+        self.pointer_pressure_reported = pressure.is_some();
+        if let Some(pressure) = pressure
+            && let Drag::Deferred { mode: StrokeMode::Stamp, peak_pressure, .. } = &mut self.drag
+            && peak_pressure.is_none_or(|peak| pressure > peak)
+        {
+            *peak_pressure = Some(pressure);
+            self.stamp_queued = true;
+        }
+    }
+
     /// A pen is drawing right now, so its pressure is live.
     pub fn pen_active(&self) -> bool {
         self.pen_seen && self.is_stroking()
@@ -3787,13 +3807,11 @@ impl Editor {
     /// lightest touch, full press) but not yet shaped. Each dab shapes it
     /// with the strength and size curves the stroke carries (#305).
     pub fn stroke_pressure(&self) -> f32 {
-        map_pressure_shaped(
-            self.pressure,
-            self.pressure_gamma,
-            LINEAR_PRESSURE_SHAPE,
-            self.pressure_min,
-            self.pressure_full,
-        )
+        self.calibrated_pressure(self.pressure)
+    }
+
+    fn calibrated_pressure(&self, pressure: f32) -> f32 {
+        map_pressure_shaped(pressure, self.pressure_gamma, LINEAR_PRESSURE_SHAPE, self.pressure_min, self.pressure_full)
     }
 
     pub fn global_pressure_curves(&self) -> [[f32; 4]; 2] {
@@ -4940,11 +4958,11 @@ impl Editor {
                 return changed;
             }
             self.stamp_queued = false;
-            let Drag::Deferred { kind, invert, start, scene_targets, .. } = &self.drag else {
+            let Drag::Deferred { kind, invert, start, peak_pressure, scene_targets, .. } = &self.drag else {
                 unreachable!();
             };
             let Some(end) = self.pointer else { return changed };
-            let input = self.stamp_input(*kind, *invert, *start, end, false, scene_targets.clone());
+            let input = self.stamp_input(*kind, *invert, *start, (end, *peak_pressure), false, scene_targets.clone());
             let Drag::Deferred { scene_stamp: Some(stamp), .. } = &mut self.drag else {
                 unreachable!();
             };
@@ -4959,10 +4977,11 @@ impl Editor {
         if !std::mem::take(&mut self.stamp_queued) {
             return false;
         }
-        if let Drag::Deferred { mode: StrokeMode::Stamp, kind, invert, start, ref scene_targets, .. } = self.drag
+        if let Drag::Deferred { mode: StrokeMode::Stamp, kind, invert, start, peak_pressure, ref scene_targets, .. } =
+            self.drag
             && let Some(pos) = self.pointer
         {
-            self.apply_stamp(kind, invert, start, pos, false, scene_targets.clone());
+            self.apply_stamp(kind, invert, start, (pos, peak_pressure), false, scene_targets.clone());
             return true;
         }
         false
@@ -5138,13 +5157,13 @@ impl Editor {
                 self.gizmo_pivot = None;
                 self.status = "Gizmo pivot snapped to surface point".into();
             }
-            Drag::Deferred { mode, kind, invert, start, scene_targets, scene_stamp } => {
+            Drag::Deferred { mode, kind, invert, start, peak_pressure, scene_targets, scene_stamp } => {
                 if let Some(end) = self.pointer {
                     if let Some(mut stamp) = scene_stamp {
                         if self.scene.active().id == stamp.piece
                             && stamp.matches(&self.scene.active().mesh, self.history.revision())
                             && let Some((stroke, sample)) =
-                                self.stamp_input(kind, invert, start, end, true, scene_targets)
+                                self.stamp_input(kind, invert, start, (end, peak_pressure), true, scene_targets)
                         {
                             if !background || self.documents.iter().any(|d| d.job.is_some()) {
                                 // Commands need a finished stroke; another project can also hold the worker slot.
@@ -5162,7 +5181,7 @@ impl Editor {
                             }
                         }
                     } else if mode == StrokeMode::Stamp {
-                        self.apply_stamp(kind, invert, start, end, true, scene_targets);
+                        self.apply_stamp(kind, invert, start, (end, peak_pressure), true, scene_targets);
                     } else {
                         self.finish_line(kind, invert, start, end);
                     }
@@ -5691,7 +5710,7 @@ impl Editor {
         kind: BrushKind,
         invert: bool,
         start: Vec2,
-        end: Vec2,
+        end: (Vec2, Option<f32>),
         commit: bool,
         scene_targets: Option<Arc<oxy_sculpt::SceneProjectTargets>>,
     ) {
@@ -5715,16 +5734,33 @@ impl Editor {
         }
     }
 
+    fn stamp_radius_pt(&self, distance_pt: f32) -> f32 {
+        if distance_pt < STAMP_CLICK_DISTANCE_PT { self.brush_radius_pt } else { distance_pt }
+    }
+
+    pub(crate) fn stamp_cursor_radius(&self, kind: BrushKind, distance_pt: f32, peak_pressure: Option<f32>) -> f32 {
+        let radius = self.stamp_radius_pt(distance_pt);
+        if self.pressure_radius {
+            let pressure = self.calibrated_pressure(peak_pressure.unwrap_or(self.pressure));
+            radius * oxy_sculpt::pressure_radius_scale(pressure, self.pressure_curves(kind)[1])
+        } else {
+            radius
+        }
+    }
+
     fn stamp_input(
         &self,
         kind: BrushKind,
         invert: bool,
         start: Vec2,
-        end: Vec2,
+        end: (Vec2, Option<f32>),
         commit: bool,
         scene_targets: Option<Arc<oxy_sculpt::SceneProjectTargets>>,
     ) -> Option<(Stroke, StrokeSample)> {
-        let click = end.distance(start) < 4.0 * self.pixels_per_point.max(0.1);
+        let (end, peak_pressure) = end;
+        let drag = end - start;
+        let distance_pt = drag.length() / self.pixels_per_point.max(0.1);
+        let click = distance_pt < STAMP_CLICK_DISTANCE_PT;
         if click && !commit {
             return None;
         }
@@ -5732,16 +5768,11 @@ impl Editor {
         let origin = Vec2::new(self.canvas[0], self.canvas[1]);
         let (o, d) = self.camera.ray(start - origin, size);
         let hit = self.scene.active().mesh.raycast(o, d)?;
-        let drag = end - start;
-        let (radius_pt, angle) = if click {
-            (self.brush_radius_pt, 0.0)
-        } else {
-            ((drag.length() / self.pixels_per_point).max(4.0), -drag.y.atan2(drag.x))
-        };
-        let radius = self.world_radius(hit.point, radius_pt);
+        let angle = if click { 0.0 } else { -drag.y.atan2(drag.x) };
+        let radius = self.world_radius(hit.point, self.stamp_radius_pt(distance_pt));
         let stroke = self.new_stroke_seeded(kind, invert, radius, angle, None, scene_targets);
-        let sample =
-            StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure: self.stroke_pressure() };
+        let pressure = self.calibrated_pressure(peak_pressure.unwrap_or(self.pressure));
+        let sample = StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure };
         Some((stroke, sample))
     }
 
@@ -19904,6 +19935,7 @@ mod tests {
         e.living.enabled = true;
         let before = e.scene.active().mesh.positions.clone();
         center(&mut e);
+        e.set_pointer_pressure(Some(0.65));
         e.pointer_down(PointerButton::Primary);
         e.pointer_moved(Vec2::new(460.0, 300.0));
         assert!(e.flush_drag());
@@ -19920,6 +19952,7 @@ mod tests {
         assert_eq!(e.scene.active().mesh.positions, before);
         let revision = e.history.revision();
 
+        e.set_pointer_pressure(Some(0.0));
         e.pointer_released();
         assert!(e.job.is_some());
         assert_eq!(e.preview_mesh_mut().unwrap().positions, preview);
@@ -24672,6 +24705,48 @@ Connections: {
         e.scene.active_mut().mesh.set_hidden(vec![true; tris]);
         let mut mesh = e.scene.active().mesh.clone();
         assert!(!mesh.paint_group(Vec3::ZERO, 10.0, None, 5));
+    }
+
+    #[test]
+    fn stamp_pen_up_keeps_the_preview_and_records_the_applied_pressure() {
+        let mut e = with_living();
+        e.stroke_mode = StrokeMode::Stamp;
+        e.symmetry = Symmetry::default();
+        e.pressure_strength = true;
+        e.pressure_radius = true;
+        let base = e.scene.active().mesh.clone();
+
+        center(&mut e);
+        // Some tablets send the first force reading after contact begins.
+        e.set_pointer_pressure(None);
+        e.pointer_down(PointerButton::Primary);
+        e.set_pointer_pressure(Some(0.16));
+        e.pointer_moved(Vec2::new(465.0, 300.0));
+        assert!(e.flush_drag());
+        let light = e.scene.active().mesh.positions.clone();
+
+        e.set_pointer_pressure(Some(0.65));
+        assert!(e.flush_drag(), "raising pressure updates the preview without moving the pen");
+        let preview = e.scene.active().mesh.positions.clone();
+        let touched = |positions: &[Vec3]| positions.iter().zip(&base.positions).filter(|(a, b)| a != b).count();
+        assert!(touched(&light) > 0);
+        assert!(touched(&preview) > touched(&light), "the stamp grows with measured pressure");
+        let radius = e.stamp_cursor_radius(BrushKind::Draw, 65.0, Some(0.65));
+        assert!((radius - 46.8).abs() < 0.01, "the ring tracks the pressure-scaled radius");
+
+        // A pen can ease off before reaching the zero-pressure release.
+        e.set_pointer_pressure(Some(0.08));
+        e.set_pointer_pressure(Some(0.0));
+        e.pointer_released();
+        assert_eq!(e.scene.active().mesh.positions, preview);
+        assert_eq!(e.history.undo_labels().count(), 1);
+        let recipe = e.living.strokes.last().unwrap().recipe.as_ref().unwrap();
+        assert!(recipe.events.iter().any(|event| {
+            matches!(event, oxy_sculpt::RecipeEvent::Stamp { sample, .. } if (sample.pressure - 0.65).abs() < 0.001)
+        }));
+        replay_matches(&e, &base);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.positions, base.positions);
     }
 
     #[test]

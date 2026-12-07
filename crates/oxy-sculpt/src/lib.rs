@@ -478,6 +478,11 @@ pub fn shape_pressure(x: f32, shape: [f32; 4]) -> f32 {
     cubic(0.5 * (lo + hi), y1, y2).clamp(0.0, 1.0)
 }
 
+/// Scale a brush radius by calibrated pen pressure, keeping a 20% minimum.
+pub fn pressure_radius_scale(pressure: f32, size_curve: [f32; 4]) -> f32 {
+    0.2 + 0.8 * shape_pressure(pressure, size_curve)
+}
+
 impl Default for BrushSettings {
     fn default() -> Self {
         Self {
@@ -1598,7 +1603,7 @@ impl Stroke {
         let p = s.pressure.clamp(0.0, 1.0);
         let [strength_curve, size_curve] = self.settings.pressure_curves;
         let radius = if self.settings.pressure_radius {
-            self.settings.radius * (0.2 + 0.8 * shape_pressure(p, size_curve))
+            self.settings.radius * pressure_radius_scale(p, size_curve)
         } else {
             self.settings.radius
         };

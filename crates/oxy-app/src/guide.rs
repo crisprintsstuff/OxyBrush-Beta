@@ -94,7 +94,7 @@ Everything in the palette is also in the menus; the palette just saves you looki
         body: "Stroke mode (in the Stroke section) sets how a drag turns into dabs:\n\n\
 - Freehand follows the pointer.\n\
 - Line draws a straight line from where you press to where you release.\n\
-- Stamp places a single dab: drag out from where you press to size it (good with alphas).\n\
+- Stamp places a single dab. Drag out from where you press to size it (good with alphas). With pen pressure enabled, the stamp keeps its strongest measured pressure through pen-up.\n\
 - Curve draws a stroke that stays editable: drag its points to reshape it, click the curve to add a point, Alt+click a point to remove it. Drag the window by its title bar to move it. Size, strength and the Fade in / Fade out sliders update it live. Accept (Enter) applies it as one undo step, as does starting the next stroke; Cancel (Esc) discards it. You can orbit around it while it is open.\n\
 - In Freehand mode, hold the pen or mouse still for about half a second while drawing: a ring fills up at the cursor and the stroke becomes a curve; keep moving to extend it. Turn this off with Hold to adjust in the Stroke section, or tick Ask first to be asked each time.\n\
 - Edit > Last stroke can Replay the Freehand stroke you just made (stamp it again without undoing), or reopen it: Edit as curve (same brush, editable, Enter applies it), Use as Curve Move curve, or Use as tube path. Replay stays available until remesh or a new freehand stroke; Edit as curve works right after the stroke, even if you've turned the view since.\n\
