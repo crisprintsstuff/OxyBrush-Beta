@@ -33,6 +33,7 @@ pub enum UiAction {
         material: bool,
     },
     LoadStencil,
+    LoadSvg,
     SaveShot(crate::shot_preview::RenderOutput),
     LoadRenderTexture(crate::shot_preview::TextureRequest),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
@@ -1112,6 +1113,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     crate::polyedit_ui::window(ui.ctx(), ed);
     crate::primitive_ui::window(ui.ctx(), ed);
+    crate::svg_ui::window(ui.ctx(), ed);
     settings_window(ui.ctx(), ed);
     print_tools_dialog(ui.ctx(), ed);
     mesh_diagnostics_dialog(ui.ctx(), ed);
@@ -5991,6 +5993,9 @@ fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         if tips::button(ui, "OxySpheres…", Cmd::AddSpheres).clicked() {
             ed.start_spheres();
         }
+        if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
+            ed.request_import_svg = true;
+        }
         ui.separator();
         for (label, which, cmd) in
             [("Human (female)", "human_female", Cmd::AddHumanFemale), ("Human (male)", "human_male", Cmd::AddHumanMale)]
@@ -7659,6 +7664,9 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             }
             if tips::button(ui, "OxySpheres…", Cmd::AddSpheres).clicked() {
                 ed.start_spheres();
+            }
+            if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
+                ed.request_import_svg = true;
             }
         });
         if tips::button_on(ui, ed.can_edit_tube(), "Edit tube…", Cmd::EditTube).clicked() {
