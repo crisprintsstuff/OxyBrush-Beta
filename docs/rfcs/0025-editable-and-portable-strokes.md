@@ -83,8 +83,9 @@ StrokeRecipe {
 ```
 
 - **Spacing under load:** the live dab budget can widen spacing slightly.
-  Freehand uses the budgeted dabs for each update and advances to the next
-  sample. In Space, the subsequent redraws can finish the same segment
+  If the cap would leave a long Freehand segment unfinished, the stroke
+  spreads the available dabs through the newest sample and advances without
+  queueing more work. In Space, the subsequent redraws can finish the same segment
   with its original pressure and normal. The undo step is committed when
   the pending dabs are complete. Each recipe records the spacing, strength,
   and dab cap actually used so older recipes replay with their saved caps.
