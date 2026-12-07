@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.5"><b>Download</b></a> ·
+  <a href="https://crisprintsstuff.github.io/OxyBrush-Beta/web-preview-1/"><b>Try in browser</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
@@ -55,6 +56,14 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 - **Vertex color and posing:** paint with masks and symmetry; pose with a mask and the transform gizmo or the Curve Move brush.
 - **Your way of working:** six layouts, themes, a full keymap editor, tablet and touch support, and plugins in WebAssembly or Python.
 - **Open files:** projects in `.oxb`; import glTF/GLB, OBJ, STL, PLY, FBX and ZBrush `.ztl`/`.zpr` (OBJ, PLY and glTF/GLB with their vertex colors, shown in the viewport over the material; **Show vertex color** in **View > Shading…** hides them); export glTF/GLB (optionally compressed, quantized or meshopt, down to about a quarter of the size: File > glTF compression), FBX, OBJ, STL, PLY and 3MF (separate pieces in millimetres for slicers). UVs from OBJ and glTF/GLB are kept through subdivision levels and exported with the active level.
+
+## Try in browser
+
+The [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/web-preview-1/)
+runs on your device in a browser with WebGL 2. Try Draw, Clay, Inflate, and
+Smooth, then download an `.oxb` for desktop Beta. The first preview edits
+ordinary mesh pieces and opens projects up to 250,000 triangles.
+[Build and test](docs/rfcs/0077-browser-sculpt-preview.md)
 
 ## Download and install
 

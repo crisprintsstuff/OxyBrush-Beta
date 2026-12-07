@@ -1,0 +1,36 @@
+name: Browser preview build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/web-preview.yml
+      - scripts/build_web_preview.sh
+      - Cargo.lock
+      - Cargo.toml
+      - 'crates/oxy-web/**'
+      - 'crates/oxy-doc/**'
+      - 'crates/oxy-history/**'
+      - 'crates/oxy-mesh/**'
+      - 'crates/oxy-sculpt/**'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install matching wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Build static preview
+        run: scripts/build_web_preview.sh web-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxybrush-browser-preview
+          path: web-preview/
