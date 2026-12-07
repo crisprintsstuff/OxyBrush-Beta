@@ -1,9 +1,8 @@
 # RFC 0077 · Browser sculpting preview
 
 A tester should be able to try OxyBrush by opening a link, then take an edited
-project back to desktop Beta. Publish the preview as static files on GitHub
-Pages. The browser runs the sculpt engine and handles file selection and
-download locally.
+project back to desktop Beta. The preview is served as static files. The browser runs the sculpt engine
+and handles file selection and download locally.
 
 ## First preview
 
@@ -44,3 +43,8 @@ project survives.
 The Browser preview build workflow packages static files as an artifact.
 Each tester version can live at its own Pages path and can be published
 independently of desktop tags and installers.
+
+The [first public preview](https://oxybrush-web-preview.boldechidna3.chatgpt.site/) runs on Codex Sites.
+The Beta repository also has a `gh-pages` branch with the static package.
+A repository administrator can enable it in **Settings > Pages** by choosing
+**Deploy from a branch**, then `gh-pages` and `/ (root)`.
