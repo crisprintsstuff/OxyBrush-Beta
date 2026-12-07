@@ -40,7 +40,7 @@ pub(crate) mod rebuild;
 
 use crate::retopo::Cage;
 use crate::{Mesh, MeshData};
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -193,6 +193,65 @@ impl Polys {
             }
         }
     }
+}
+
+/// Projected editable stroke contributions on one subdivision level.
+pub struct PoseLayerOffsets {
+    pub before: Vec<Vec3>,
+    pub after: Vec<Vec3>,
+}
+
+fn pose_detail_offsets(points: &[Vec3], prediction: &[Vec3]) -> Arc<Vec<Vec3>> {
+    if points == prediction {
+        Arc::default()
+    } else {
+        points.iter().zip(prediction).map(|(&p, &s)| p - s).collect::<Vec<_>>().into()
+    }
+}
+
+fn mask_pose_positions(moved: &mut [Vec3], before: &[Vec3], mask: &[f32]) {
+    for ((point, &before), &mask) in moved.iter_mut().zip(before).zip(mask) {
+        *point = match mask {
+            0.0 => *point,
+            1.0 => before,
+            amount => before.lerp(*point, 1.0 - amount),
+        };
+    }
+}
+
+fn carry_pose_detail(triangles: &[[u32; 3]], points: &[Vec3], before: &[Vec3], after: &[Vec3]) -> Vec<Vec3> {
+    if points == before {
+        return after.to_vec();
+    }
+    if before == after {
+        return points.to_vec();
+    }
+    let basis = |[a, b, c]: [Vec3; 3]| -> Option<Mat3> {
+        let tangent = (b - a).try_normalize()?;
+        let normal = tangent.cross(c - a).try_normalize()?;
+        Some(Mat3::from_cols(tangent, normal.cross(tangent), normal))
+    };
+    let mut deltas: Vec<_> = points.iter().zip(before).map(|(&point, &surface)| point - surface).collect();
+    let mut pending: Vec<_> = deltas.iter().map(|&delta| delta != Vec3::ZERO).collect();
+    // Use the same first usable incident triangle in the two predictions.
+    // A collapsed triangle can use another incident face. Isolated points
+    // keep their original offset if no local frame can be formed.
+    for triangle in triangles {
+        let indices = triangle.map(|index| index as usize);
+        if !indices.iter().any(|&index| pending[index]) {
+            continue;
+        }
+        let Some(old) = basis(indices.map(|index| before[index])) else { continue };
+        let Some(new) = basis(indices.map(|index| after[index])) else { continue };
+        let rotation = new * old.transpose();
+        for index in indices {
+            if pending[index] {
+                deltas[index] = rotation * deltas[index];
+                pending[index] = false;
+            }
+        }
+    }
+    after.iter().zip(deltas).map(|(&surface, detail)| surface + detail).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -660,34 +719,76 @@ impl Multires {
         )
     }
 
-    /// Replace the positions across all levels and derive the new detail
-    /// against the posed level below. The caller owns the worker snapshot.
+    /// Pose the base cage and rebuild each finer level from the posed level
+    /// below, rotating its sculpt detail with the local surface.
     pub fn repose_levels(
         &mut self,
         mesh: &mut Mesh,
-        frames: &[Vec<Mat4>],
-        mut positions: impl FnMut(usize, &mut [Vec3], &[Mat4]) -> Option<()>,
+        base_frames: &[Mat4],
+        masks: Option<&[Vec<f32>]>,
+        layers: &[PoseLayerOffsets],
     ) -> Option<()> {
         if !self.is_bound_to(mesh)
-            || self.levels.len() != frames.len()
-            || self.levels.iter().zip(frames).any(|(level, frames)| level.positions.len() != frames.len())
+            || self.base_positions().len() != base_frames.len()
+            || masks.is_some_and(|masks| masks.len() != self.level_count())
+            || (!layers.is_empty() && layers.len() != self.level_count())
         {
             return None;
         }
         self.sync_from(mesh);
-        for (k, frames) in frames.iter().enumerate() {
-            positions(k, Arc::make_mut(&mut self.levels[k].positions).as_mut_slice(), frames)?;
-            if self.levels[k].positions.iter().any(|point| !point.is_finite()) {
+        let mut old_parent: Arc<Vec<Vec3>> = Arc::default();
+        let mut posed_parent: Arc<Vec<Vec3>> = Arc::default();
+        for k in 0..self.levels.len() {
+            let level = &self.levels[k];
+            let layer = layers.get(k);
+            let mask = masks.map(|masks| masks[k].as_slice());
+            let points = &level.positions;
+            if mask.is_some_and(|mask| mask.len() != points.len())
+                || layer
+                    .is_some_and(|offsets| offsets.before.len() != points.len() || offsets.after.len() != points.len())
+            {
                 return None;
             }
-            if k > 0 {
-                let smooth = self.smooth_from(k);
-                let level = &mut self.levels[k];
-                level.details = level.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect::<Vec<_>>().into();
-                if level.details.iter().all(|&delta| delta == Vec3::ZERO) {
-                    level.details = Arc::default();
+
+            let old = layer.map_or_else(
+                || Arc::clone(points),
+                |offsets| points.iter().zip(&offsets.before).map(|(&p, &d)| p - d).collect::<Vec<_>>().into(),
+            );
+            let prediction = (k > 0).then(|| self.refine_positions(k, &posed_parent));
+            let mut clean = if let Some(prediction) = &prediction {
+                let before = self.refine_positions(k, &old_parent);
+                carry_pose_detail(&level.triangles, &old, &before, prediction)
+            } else {
+                old.iter().zip(base_frames).map(|(&p, frame)| frame.transform_point3(p)).collect()
+            };
+            // Masking the layer-free surface keeps the next level's
+            // prediction in step with the masked pose of the lower level.
+            let moved = if let Some(offsets) = layer {
+                let mut moved: Vec<_> = clean.iter().zip(&offsets.after).map(|(&p, &d)| p + d).collect();
+                if let Some(mask) = mask {
+                    mask_pose_positions(&mut moved, points, mask);
                 }
+                Some(Arc::new(moved))
+            } else {
+                None
+            };
+            if let Some(mask) = mask {
+                mask_pose_positions(&mut clean, &old, mask);
             }
+            old_parent = old;
+            posed_parent = Arc::new(clean);
+            let moved = moved.unwrap_or_else(|| Arc::clone(&posed_parent));
+            if moved.iter().any(|point| !point.is_finite()) {
+                return None;
+            }
+            let details = if let Some(prediction) = prediction {
+                let predicted = if layer.is_some() { self.smooth_from(k) } else { prediction };
+                pose_detail_offsets(&moved, &predicted)
+            } else {
+                Arc::default()
+            };
+            self.levels[k].positions = moved;
+            self.levels[k].details = details;
         }
         for (index, source) in self.level_indices(mesh).into_iter().enumerate() {
             mesh.positions[index] = self.levels[self.active].positions[source as usize];
@@ -2407,16 +2508,8 @@ mod tests {
             }
 
             let shift = Vec3::new(0.5, -0.25, 0.125);
-            let frames: Vec<_> =
-                stack.levels.iter().map(|level| vec![Mat4::from_translation(shift); level.positions.len()]).collect();
-            posed
-                .repose_levels(&mut base, &frames, |_, points, frames| {
-                    for (point, frame) in points.iter_mut().zip(frames) {
-                        *point = frame.transform_point3(*point);
-                    }
-                    Some(())
-                })
-                .unwrap();
+            let frames = vec![Mat4::from_translation(shift); stack.base_positions().len()];
+            posed.repose_levels(&mut base, &frames, None, &[]).unwrap();
 
             for (source, snapshot) in stack.levels.iter().zip(&posed.levels) {
                 assert!(!Arc::ptr_eq(&source.positions, &snapshot.positions));
@@ -2426,13 +2519,64 @@ mod tests {
                 if let (Some(a), Some(b)) = (&source.refinement, &snapshot.refinement) {
                     assert!(Arc::ptr_eq(a, b));
                 }
-                assert!(source.positions.iter().zip(snapshot.positions.iter()).all(|(&a, &b)| b == a + shift));
+                assert!(
+                    source
+                        .positions
+                        .iter()
+                        .zip(snapshot.positions.iter())
+                        .all(|(&a, &b)| b.abs_diff_eq(a + shift, 1e-6))
+                );
             }
             assert!(Arc::ptr_eq(&unposed_fine, &stack.levels[1].positions));
             let seen_fine = posed.set_level(&base, 1);
             assert!(
-                seen_fine.positions.iter().zip(unposed_fine.iter()).all(|(&after, &before)| after == before + shift)
+                seen_fine
+                    .positions
+                    .iter()
+                    .zip(unposed_fine.iter())
+                    .all(|(&after, &before)| after.abs_diff_eq(before + shift, 1e-6))
             );
+        }
+    }
+
+    #[test]
+    fn pose_subdivides_the_bent_base_and_carries_fine_detail() {
+        for scheme in [Scheme::Loop, Scheme::CatmullClark] {
+            let base = primitives::plane(4, 2.0);
+            let mut stack = Multires::new_with(&base, scheme, None);
+            let middle_data = stack.add_level(&base);
+            let middle = rebuild(&mut stack, middle_data);
+            let fine_data = stack.add_level(&middle);
+            let mut fine = rebuild(&mut stack, fine_data);
+            let indices = stack.level_indices(&fine);
+            let (vertex, &point) = fine
+                .positions
+                .iter()
+                .enumerate()
+                .filter(|(vertex, _)| indices[*vertex] as usize >= middle.vertex_count())
+                .max_by(|(_, a), (_, b)| a.x.total_cmp(&b.x))
+                .unwrap();
+            let detail = Vec3::Y * 0.125;
+            fine.positions[vertex] = point + detail;
+            stack.set_active_positions(&fine);
+            let original = fine.positions.clone();
+            let frames: Vec<_> =
+                stack.base_positions().iter().map(|point| Mat4::from_rotation_z(point.x.max(0.0) * 0.8)).collect();
+            stack.repose_levels(&mut fine, &frames, None, &[]).unwrap();
+            assert_eq!(stack.levels[1].positions.as_slice(), stack.smooth_from(1));
+            let prediction = stack.smooth_from(2);
+            let index = indices[vertex] as usize;
+            let carried = fine.positions[vertex] - prediction[index];
+            assert!((carried.length() - detail.length()).abs() < 1e-6);
+            assert!(!carried.abs_diff_eq(detail, 0.01));
+            for (other, &source) in indices.iter().enumerate() {
+                if other != vertex {
+                    assert!(fine.positions[other].abs_diff_eq(prediction[source as usize], 1e-6));
+                }
+            }
+            let inverse: Vec<_> = frames.iter().map(|frame| frame.inverse()).collect();
+            stack.repose_levels(&mut fine, &inverse, None, &[]).unwrap();
+            assert!(fine.positions.iter().zip(original).all(|(after, before)| after.abs_diff_eq(before, 1e-6)));
         }
     }
 

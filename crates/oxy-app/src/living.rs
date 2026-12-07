@@ -48,7 +48,7 @@ use glam::{Mat4, Vec3};
 use oxy_doc::{Piece, SavedStroke, SavedStrokeGroup, SavedStrokes};
 use oxy_mesh::{
     Mesh,
-    multires::{LevelDisplacements, Multires},
+    multires::{LevelDisplacements, Multires, PoseLayerOffsets},
 };
 use oxy_sculpt::recipe::AlphaLookup;
 use oxy_sculpt::{AlphaStamp, BrushKind, Falloff, StrokeRecipe, SurfaceChange, replay_estimate_ms, resculpt};
@@ -364,10 +364,8 @@ impl StrokeProjection {
     }
 }
 
-/// Pose the part of each level independent of editable layers. At a
-/// subdivision boundary skinning and subdivision don't commute. Remove the
-/// old propagated layers, pose the remaining surface, then add the layers
-/// transported at their native level and propagated again.
+/// Move each editable stroke at its native level. Pass its projected
+/// contributions separately so subdivision can pose the layer-free surface.
 pub(crate) fn repose_stack(
     stack: &mut Multires,
     mesh: &mut Mesh,
@@ -427,9 +425,13 @@ pub(crate) fn repose_stack(
     let corrections = if layers.is_empty() {
         Vec::new()
     } else {
-        (0..stack.level_count())
-            .map(|level| {
-                let mut before_sum = vec![Vec3::ZERO; frames[level].len()];
+        stack
+            .parts()
+            .1
+            .iter()
+            .enumerate()
+            .map(|(level, points)| {
+                let mut before_sum = vec![Vec3::ZERO; points.len()];
                 let mut after_sum = before_sum.clone();
                 for (&native, (before, after)) in &layers {
                     let before = stack.transfer_displacements(native, level, before.clone())?;
@@ -441,22 +443,11 @@ pub(crate) fn repose_stack(
                         *sum += offset;
                     }
                 }
-                Some((before_sum, after_sum))
+                Some(PoseLayerOffsets { before: before_sum, after: after_sum })
             })
             .collect::<Option<Vec<_>>>()?
     };
-    stack.repose_levels(mesh, frames, |level, points, frames| {
-        if let Some((before, after)) = corrections.get(level) {
-            for (i, (point, frame)) in points.iter_mut().zip(frames).enumerate() {
-                *point = blend(level, i, *point, frame.transform_point3(*point - before[i]) + after[i]);
-            }
-        } else {
-            for (i, (point, frame)) in points.iter_mut().zip(frames).enumerate() {
-                *point = blend(level, i, *point, frame.transform_point3(*point));
-            }
-        }
-        Some(())
-    })?;
+    stack.repose_levels(mesh, frames.first()?, masks, &corrections)?;
     for (_, stroke) in records {
         let native = stroke.native.as_ref()?;
         let positions = stack.project_displacements(mesh, &native.positions)?;
