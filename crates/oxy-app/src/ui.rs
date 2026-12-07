@@ -10624,13 +10624,18 @@ mod tests {
         assert_eq!(ed.plugin_params["figure-workshop/tee"], vec![1.0], "the page still takes input during the job");
         assert_eq!(ed.scene.pieces.len(), pieces);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while ed.job.is_some() && std::time::Instant::now() < deadline {
-            ed.poll_job();
+        // Both add-on runs do real Wasm work on a background thread.
+        // Give each run its own timeout so a slow runner can finish both.
+        for phase in ["initial character preview", "queued wardrobe update"] {
+            assert!(ed.job.is_some(), "{phase} did not start: {}", ed.status);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !ed.poll_job() {
+                assert!(std::time::Instant::now() < deadline, "{phase} timed out: {}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             ed.update_plugin_previews();
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(ed.job.is_none());
+        assert!(ed.job.is_none(), "preview should be current: {}", ed.status);
         assert_eq!(ed.plugin_draft().len(), 2, "the queued shirt is rendered on the next update");
         assert_eq!(ed.scene.pieces.len(), pieces);
         click_at(&mut ed, &ctx, sculpt.center());
