@@ -83,11 +83,11 @@ StrokeRecipe {
 ```
 
 - **Spacing under load:** the live dab budget can widen spacing slightly.
-  If a pointer update is longer than the batch can cover, the next redraws
-  continue from the same segment and interpolate its original pressure and
-  normal. Pen-up completes pending work before committing the undo step.
-  The recipe records each segment's spacing, strength, and dab cap. Older
-  recipes replay with their recorded caps.
+  Freehand uses the budgeted dabs for each update and advances to the next
+  sample. In Space, the subsequent redraws can finish the same segment
+  with its original pressure and normal. The undo step is committed when
+  the pending dabs are complete. Each recipe records the spacing, strength,
+  and dab cap actually used so older recipes replay with their saved caps.
 - **Size:** a few hundred samples of 28 bytes, small next to the stroke's
   stored changes. It's kept on the stroke's record and saved in a new
   skippable `.oxb` section, `STRI`, after `STRK`. Older versions skip it

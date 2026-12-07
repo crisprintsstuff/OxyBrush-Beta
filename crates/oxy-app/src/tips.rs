@@ -599,7 +599,8 @@ pub fn falloff_tip(f: Falloff) -> &'static str {
 pub fn stroke_tip(mode: crate::editor::StrokeMode) -> &'static str {
     use crate::editor::StrokeMode;
     match mode {
-        StrokeMode::Freehand => "Dabs follow the pointer.",
+        StrokeMode::Freehand => "Follow the pointer with a limited number of dabs per update.",
+        StrokeMode::Space => "Preserve dab spacing along the full path. Fast strokes can finish after release.",
         StrokeMode::Line => "Drag a straight line. The stroke is applied when you release.",
         StrokeMode::Stamp => {
             "Drag out one stamp, shown as you drag: distance sets the size, direction the rotation. A click stamps at the brush size. As strong as a short stroke."
