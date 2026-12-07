@@ -1,13 +1,13 @@
-//! Turn a local SVG's filled regions into an ordinary, closed mesh.
+//! Turn a local SVG's fills and strokes into an ordinary, closed mesh.
 use crate::Error;
-use glam::{DVec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use i_overlay::core::{fill_rule::FillRule, overlay::Overlay, overlay_rule::OverlayRule};
 use i_overlay::i_float::int::point::IntPoint;
 use oxy_mesh::{Mesh, MeshData};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
-use usvg::tiny_skia_path::{PathSegment, Point};
+use usvg::tiny_skia_path::{Path as VectorPath, PathBuilder, PathSegment, PathStroker, Point, Transform};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_POINTS: usize = 8192;
@@ -18,16 +18,107 @@ const GRID: f64 = 10_000_000.0;
 
 type Outline = Vec<IntPoint<i32>>;
 
-/// Load a single local SVG. The mesh fits in one unit across its largest
-/// planar dimension, with its center at the origin and depth from -0.5 to 0.5.
-/// Face groups 1, 2, and 3 identify the front cap, back cap, and walls.
+/// Alignment of a stroke on a closed path. Open paths remain centered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeAlignment {
+    #[default]
+    Centered,
+    Inside,
+    Outside,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeSettings {
+    pub alignment: StrokeAlignment,
+    pub width_scale: f32,
+}
+
+impl Default for StrokeSettings {
+    fn default() -> Self {
+        Self { alignment: StrokeAlignment::Centered, width_scale: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StrokeControls {
+    pub has_strokes: bool,
+    pub has_closed_paths: bool,
+}
+
+/// A local SVG and the fixed mesh frame established by its original fills
+/// and strokes. Changes to stroke width and alignment use the same frame.
+#[derive(Debug)]
+pub struct Drawing {
+    tree: usvg::Tree,
+    center: DVec2,
+    scale: f64,
+    mesh_center: Vec2,
+    mesh_span: f32,
+    controls: StrokeControls,
+}
+
+impl Drawing {
+    pub fn read(path: &Path) -> Result<(Self, Mesh), Error> {
+        let mut source = String::new();
+        std::fs::File::open(path)?.take(MAX_BYTES + 1).read_to_string(&mut source)?;
+        Self::parse(&source)
+    }
+
+    /// Return the drawing and its initial closed extrusion. Face groups 1,
+    /// 2, and 3 identify the front cap, back cap, and walls.
+    pub fn parse(source: &str) -> Result<(Self, Mesh), Error> {
+        let tree = parse_tree(source)?;
+        let bounds = tree.root().abs_stroke_bounding_box().ok_or_else(no_outline)?;
+        let min = DVec2::new(f64::from(bounds.x()), f64::from(bounds.y()));
+        let size = DVec2::new(f64::from(bounds.width()), f64::from(bounds.height()));
+        let center = min + size * 0.5;
+        let scale = size.max_element().recip();
+        if !scale.is_finite() {
+            return Err(no_outline());
+        }
+        let (data, controls) = build_data(tree.root(), center, scale, StrokeSettings::default())?;
+        let min = data.positions.iter().map(|p| p.truncate()).reduce(Vec2::min).ok_or_else(no_outline)?;
+        let max = data.positions.iter().map(|p| p.truncate()).reduce(Vec2::max).ok_or_else(no_outline)?;
+        let mesh_center = (min + max) * 0.5;
+        let mesh_span = (max - min).max_element();
+        let drawing = Self { tree, center, scale, mesh_center, mesh_span, controls };
+        let mesh = drawing.finish(data)?;
+        Ok((drawing, mesh))
+    }
+
+    pub fn stroke_controls(&self) -> StrokeControls {
+        self.controls
+    }
+
+    pub fn mesh(&self, settings: StrokeSettings) -> Result<Mesh, Error> {
+        if !(0.1..=4.0).contains(&settings.width_scale) {
+            return Err(Error::Format("SVG stroke width must be between 0.1× and 4×".into()));
+        }
+        let (data, _) = build_data(self.tree.root(), self.center, self.scale, settings)?;
+        self.finish(data)
+    }
+
+    fn finish(&self, mut data: MeshData) -> Result<Mesh, Error> {
+        for p in &mut data.positions {
+            *p = ((p.truncate() - self.mesh_center) / self.mesh_span).extend(p.z);
+        }
+        let mesh = Mesh::from_data(data);
+        if oxy_mesh::topo::inspect_import(&mesh).has_findings() {
+            return Err(Error::Format("SVG outlines did not produce a closed, consistently wound mesh".into()));
+        }
+        Ok(mesh)
+    }
+}
+
 pub fn read(path: &Path) -> Result<Mesh, Error> {
-    let mut source = String::new();
-    std::fs::File::open(path)?.take(MAX_BYTES + 1).read_to_string(&mut source)?;
-    parse(&source)
+    Drawing::read(path).map(|(_, mesh)| mesh)
 }
 
 pub fn parse(source: &str) -> Result<Mesh, Error> {
+    Drawing::parse(source).map(|(_, mesh)| mesh)
+}
+
+fn parse_tree(source: &str) -> Result<usvg::Tree, Error> {
     if source.len() as u64 > MAX_BYTES {
         return Err(Error::Format("SVG exceeds the 2 MiB import limit".into()));
     }
@@ -44,7 +135,7 @@ pub fn parse(source: &str) -> Result<Mesh, Error> {
         match tag.name() {
             "svg" | "g" | "path" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "line" | "defs"
             | "style" | "linearGradient" | "radialGradient" | "stop" | "title" | "desc" | "metadata" => {}
-            other => return Err(Error::Unsupported(format!("SVG element <{other}>, use filled vector paths"))),
+            other => return Err(Error::Unsupported(format!("SVG element <{other}>, use vector paths or shapes"))),
         }
         if node.attributes().any(|attr| attr.name() == "href" && !attr.value().starts_with('#')) {
             return Err(Error::Unsupported("SVG external references".into()));
@@ -59,23 +150,29 @@ pub fn parse(source: &str) -> Result<Mesh, Error> {
         },
         ..Default::default()
     };
-    let tree = usvg::Tree::from_xmltree(&xml, &options).map_err(|e| Error::Format(e.to_string()))?;
-    let root = tree.root();
-    let bounds = root.abs_bounding_box().ok_or_else(no_fill)?;
-    let min = DVec2::new(f64::from(bounds.x()), f64::from(bounds.y()));
-    let size = DVec2::new(f64::from(bounds.width()), f64::from(bounds.height()));
-    let scale = size.max_element().recip();
-    if !scale.is_finite() {
-        return Err(no_fill());
-    }
+    usvg::Tree::from_xmltree(&xml, &options).map_err(|e| Error::Format(e.to_string()))
+}
 
-    let mut collector = Outlines { center: min + size * 0.5, scale, remaining: MAX_POINTS, resolved: Vec::new() };
+fn build_data(
+    root: &usvg::Group,
+    center: DVec2,
+    scale: f64,
+    settings: StrokeSettings,
+) -> Result<(MeshData, StrokeControls), Error> {
+    let mut collector = Outlines {
+        center,
+        scale,
+        settings,
+        controls: StrokeControls::default(),
+        remaining: MAX_POINTS,
+        resolved: Vec::new(),
+    };
     collector.group(root)?;
-    // Each SVG element has its own fill rule. Its resolved contours now
-    // share a common winding, so a single nonzero pass unions the elements.
+    // Resolve each source fill or stroke independently before unioning the
+    // outlines so overlaps never introduce internal walls.
     let shapes = Overlay::from_subj(&collector.resolved).overlay(OverlayRule::Subject, FillRule::NonZero);
     if shapes.is_empty() {
-        return Err(no_fill());
+        return Err(no_outline());
     }
     if shapes.iter().flatten().map(Vec::len).sum::<usize>() > MAX_BOUNDARY {
         return Err(complexity());
@@ -86,25 +183,11 @@ pub fn parse(source: &str) -> Result<Mesh, Error> {
     for shape in shapes {
         extrude(&shape, &mut triangulator, &mut data)?;
     }
-    // Root bounds can include stroke-only or hidden paths. Center and scale
-    // using the actual extruded fill so the draft's size is predictable.
-    let min = data.positions.iter().copied().reduce(Vec3::min).ok_or_else(no_fill)?;
-    let max = data.positions.iter().copied().reduce(Vec3::max).ok_or_else(no_fill)?;
-    let span = (max - min).truncate().max_element();
-    let center = (min + max) * 0.5;
-    for p in &mut data.positions {
-        p.x = (p.x - center.x) / span;
-        p.y = (p.y - center.y) / span;
-    }
-    let mesh = Mesh::from_data(data);
-    if oxy_mesh::topo::inspect_import(&mesh).has_findings() {
-        return Err(Error::Format("SVG outlines did not produce a closed, consistently wound mesh".into()));
-    }
-    Ok(mesh)
+    Ok((data, collector.controls))
 }
 
-fn no_fill() -> Error {
-    Error::Format("SVG has no filled outlines. Convert strokes or text to filled paths first.".into())
+fn no_outline() -> Error {
+    Error::Format("SVG has no visible filled shapes or strokes. Convert text to vector paths first.".into())
 }
 
 fn complexity() -> Error {
@@ -114,6 +197,8 @@ fn complexity() -> Error {
 struct Outlines {
     center: DVec2,
     scale: f64,
+    settings: StrokeSettings,
+    controls: StrokeControls,
     remaining: usize,
     resolved: Vec<Outline>,
 }
@@ -131,15 +216,90 @@ impl Outlines {
                 usvg::Node::Group(group) => self.group(group)?,
                 usvg::Node::Path(path) if path.is_visible() => self.path(path)?,
                 usvg::Node::Path(_) => {}
-                _ => return Err(Error::Unsupported("SVG content other than filled vector shapes".into())),
+                _ => return Err(Error::Unsupported("SVG content other than vector paths and shapes".into())),
             }
         }
         Ok(())
     }
 
     fn path(&mut self, path: &usvg::Path) -> Result<(), Error> {
-        let Some(fill) = path.fill().filter(|fill| fill.opacity().get() > 0.0) else { return Ok(()) };
-        let Some(data) = path.data().clone().transform(path.abs_transform()) else { return Ok(()) };
+        let data = path.data();
+        let transform = path.abs_transform();
+        let fill = path.fill();
+        if let Some(fill) = fill.filter(|fill| fill.opacity().get() > 0.0) {
+            let contours = self.contours(data, transform)?;
+            self.add_contours(contours, fill_rule(fill.rule()))?;
+        }
+
+        let Some(stroke) = path.stroke().filter(|stroke| stroke.opacity().get() > 0.0) else { return Ok(()) };
+        self.controls.has_strokes = true;
+        let closed = data.segments().any(|segment| matches!(segment, PathSegment::Close));
+        self.controls.has_closed_paths |= closed;
+        let style = stroke.to_tiny_skia();
+        if !closed || self.settings.alignment == StrokeAlignment::Centered {
+            let contours = self.stroke_contours(data, transform, &style, self.settings.width_scale)?;
+            return self.add_contours(contours, FillRule::NonZero);
+        }
+
+        let (open, closed) = split_paths(data);
+        if let Some(open) = open {
+            let contours = self.stroke_contours(&open, transform, &style, self.settings.width_scale)?;
+            self.add_contours(contours, FillRule::NonZero)?;
+        }
+        if let Some(closed) = closed {
+            let band = self.stroke_contours(&closed, transform, &style, self.settings.width_scale * 2.0)?;
+            if band.is_empty() {
+                return Ok(());
+            }
+            let boundary = self.contours(&closed, transform)?;
+            // Unfilled compound strokes use nesting to identify their inside.
+            let rule = fill.map_or(FillRule::EvenOdd, |fill| fill_rule(fill.rule()));
+            let interior = Overlay::from_subj(&boundary).overlay(OverlayRule::Subject, rule);
+            let operation = if self.settings.alignment == StrokeAlignment::Inside {
+                OverlayRule::Intersect
+            } else {
+                OverlayRule::Difference
+            };
+            let clipped = Overlay::from_subj_and_clip(&band, &interior).overlay(operation, FillRule::NonZero);
+            self.add_resolved(clipped.into_iter().flatten())?;
+        }
+        Ok(())
+    }
+
+    fn stroke_contours(
+        &mut self,
+        data: &VectorPath,
+        transform: Transform,
+        style: &usvg::tiny_skia_path::Stroke,
+        width_scale: f32,
+    ) -> Result<Vec<Outline>, Error> {
+        if data.len() > self.remaining {
+            return Err(complexity());
+        }
+        let mut style = style.clone();
+        style.width *= width_scale;
+        let resolution =
+            (PathStroker::compute_resolution_scale(&transform) * self.scale as f32 * 2048.0).clamp(0.0001, 10_000.0);
+        let dashed;
+        let data = if let Some(dash) = style.dash.take() {
+            let Some(path) = data.dash(&dash, resolution) else { return Ok(Vec::new()) };
+            if path.len() > self.remaining {
+                return Err(complexity());
+            }
+            dashed = path;
+            &dashed
+        } else {
+            data
+        };
+        let Some(outline) = data.stroke(&style, resolution) else { return Ok(Vec::new()) };
+        self.contours(&outline, transform)
+    }
+
+    fn contours(&mut self, data: &VectorPath, transform: Transform) -> Result<Vec<Outline>, Error> {
+        if data.len() > self.remaining {
+            return Err(complexity());
+        }
+        let Some(data) = data.clone().transform(transform) else { return Ok(Vec::new()) };
         let center = self.center;
         let scale = self.scale;
         let point = |p: Point| (DVec2::new(f64::from(p.x), f64::from(p.y)) - center) * DVec2::new(scale, -scale);
@@ -175,23 +335,62 @@ impl Outlines {
         }
         // SVG fills implicitly close open subpaths.
         finish_ring(&mut outlines, &mut ring);
-        if !outlines.is_empty() {
-            let rule = match fill.rule() {
-                usvg::FillRule::EvenOdd => FillRule::EvenOdd,
-                usvg::FillRule::NonZero => FillRule::NonZero,
-            };
-            let shapes = Overlay::from_subj(&outlines).overlay(OverlayRule::Subject, rule);
-            self.resolved.extend(shapes.into_iter().flatten());
-            if self.resolved.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY {
-                return Err(complexity());
-            }
+        Ok(outlines)
+    }
+
+    fn add_contours(&mut self, outlines: Vec<Outline>, rule: FillRule) -> Result<(), Error> {
+        if outlines.is_empty() {
+            return Ok(());
+        }
+        let shapes = Overlay::from_subj(&outlines).overlay(OverlayRule::Subject, rule);
+        self.add_resolved(shapes.into_iter().flatten())
+    }
+
+    fn add_resolved(&mut self, outlines: impl IntoIterator<Item = Outline>) -> Result<(), Error> {
+        self.resolved.extend(outlines);
+        if self.resolved.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY {
+            return Err(complexity());
         }
         Ok(())
     }
 }
 
+fn fill_rule(rule: usvg::FillRule) -> FillRule {
+    match rule {
+        usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+        usvg::FillRule::NonZero => FillRule::NonZero,
+    }
+}
+
+fn split_paths(path: &VectorPath) -> (Option<VectorPath>, Option<VectorPath>) {
+    let mut open = PathBuilder::new();
+    let mut closed = PathBuilder::new();
+    let mut subpath = Vec::new();
+    let mut append = |segments: &[PathSegment]| {
+        let builder = if matches!(segments.last(), Some(PathSegment::Close)) { &mut closed } else { &mut open };
+        for segment in segments {
+            match *segment {
+                PathSegment::MoveTo(p) => builder.move_to(p.x, p.y),
+                PathSegment::LineTo(p) => builder.line_to(p.x, p.y),
+                PathSegment::QuadTo(a, p) => builder.quad_to(a.x, a.y, p.x, p.y),
+                PathSegment::CubicTo(a, b, p) => builder.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y),
+                PathSegment::Close => builder.close(),
+            }
+        }
+    };
+    for segment in path.segments() {
+        if matches!(segment, PathSegment::MoveTo(_)) {
+            append(&subpath);
+            subpath.clear();
+        }
+        subpath.push(segment);
+    }
+    append(&subpath);
+    (open.finish(), closed.finish())
+}
+
 fn push_point(ring: &mut Outline, p: DVec2, remaining: &mut usize) -> Result<(), Error> {
-    if !p.is_finite() || p.abs().max_element() > 2.0 {
+    if !p.is_finite() || p.abs().max_element() > 32.0 {
         return Err(Error::Format("SVG contains coordinates outside the supported bounds".into()));
     }
     *remaining = remaining.checked_sub(1).ok_or_else(complexity)?;
@@ -361,9 +560,90 @@ mod tests {
         assert_eq!(extent.truncate().max_element(), 1.0);
     }
 
+    fn assert_closed(mesh: &Mesh) {
+        let report = oxy_mesh::topo::inspect_import(mesh);
+        assert!(!report.has_findings(), "{report:?}");
+    }
+
+    fn hit(mesh: &Mesh, x: f32, y: f32) -> bool {
+        mesh.raycast(Vec3::new(x, y, 2.0), -Vec3::Z).is_some()
+    }
+
+    #[test]
+    fn svg_open_stroke_extrudes_round_caps_and_stays_centered() {
+        let (drawing, centered) = Drawing::parse(&svg(
+            r#"<path d="M 10 50 H 90" fill="none" stroke="black" stroke-width="10" stroke-linecap="round"/>"#,
+        ))
+        .unwrap();
+        assert!(drawing.stroke_controls().has_strokes);
+        assert!(!drawing.stroke_controls().has_closed_paths);
+        assert_closed(&centered);
+        let extent = centered.bounds().extent();
+        assert!((extent.y - 10.0 / 90.0).abs() < 1e-4, "{extent}");
+        assert!(hit(&centered, 0.49, 0.005));
+        assert!(!hit(&centered, 0.49, 0.049), "the cap is rounded");
+        let inside = drawing.mesh(StrokeSettings { alignment: StrokeAlignment::Inside, width_scale: 1.0 }).unwrap();
+        assert_eq!(inside.to_data(), centered.to_data());
+        let wider = drawing.mesh(StrokeSettings { alignment: StrokeAlignment::Outside, width_scale: 2.0 }).unwrap();
+        assert_closed(&wider);
+        assert!((wider.bounds().extent().y - extent.y * 2.0).abs() < 1e-4);
+        assert!(wider.bounds().extent().x > 1.0, "the original mesh frame is kept");
+    }
+
+    #[test]
+    fn svg_closed_stroke_uses_inside_outside_and_centered_alignment() {
+        let (drawing, centered) = Drawing::parse(&svg(
+            r#"<rect x="10" y="10" width="80" height="80" fill="none" stroke="black" stroke-width="10"/>"#,
+        ))
+        .unwrap();
+        assert!(drawing.stroke_controls().has_closed_paths);
+        let inside = drawing.mesh(StrokeSettings { alignment: StrokeAlignment::Inside, width_scale: 1.0 }).unwrap();
+        let outside = drawing.mesh(StrokeSettings { alignment: StrokeAlignment::Outside, width_scale: 1.0 }).unwrap();
+        for mesh in [&centered, &inside, &outside] {
+            assert_closed(mesh);
+            assert!(!hit(mesh, 0.0, 0.0), "the stroke keeps the center open");
+        }
+        assert!(hit(&centered, 0.44, 0.0));
+        assert!(!hit(&centered, 0.52, 0.0));
+        assert!(hit(&inside, 0.37, 0.0));
+        assert!(!hit(&inside, 0.53, 0.0));
+        assert!(!hit(&outside, 0.37, 0.0));
+        assert!(hit(&outside, 0.53, 0.0));
+    }
+
+    #[test]
+    fn svg_stroke_distinguishes_dashes_and_unions_filled_borders() {
+        let dashed =
+            mesh(r#"<line x1="0" y1="50" x2="100" y2="50" stroke="black" stroke-width="8" stroke-dasharray="10 10"/>"#);
+        assert!(hit(&dashed, -0.44, 0.0));
+        assert!(!hit(&dashed, -0.33, 0.0));
+        assert!(hit(&dashed, -0.22, 0.0));
+
+        let (drawing, _) = Drawing::parse(&svg(
+            r#"<rect x="10" y="10" width="80" height="80" fill="black" stroke="black" stroke-width="10"/>"#,
+        ))
+        .unwrap();
+        let outside = drawing.mesh(StrokeSettings { alignment: StrokeAlignment::Outside, width_scale: 1.0 }).unwrap();
+        assert_closed(&outside);
+        assert_eq!(outside.triangle_count(), 12, "the shared stroke edge creates no internal walls");
+        assert!(hit(&outside, 0.53, 0.0));
+    }
+
+    #[test]
+    fn svg_mixed_subpaths_align_only_the_closed_contour() {
+        let (drawing, centered) = Drawing::parse(&svg(
+            r#"<path d="M 10 15 H 90 M 25 40 H 75 V 90 H 25 Z" fill="none" stroke="black" stroke-width="10"/>"#,
+        ))
+        .unwrap();
+        let outside = drawing.mesh(StrokeSettings { alignment: StrokeAlignment::Outside, width_scale: 1.0 }).unwrap();
+        assert_closed(&outside);
+        assert_eq!(outside.bounds().max.y, centered.bounds().max.y, "the open stroke stays centered");
+        assert!(outside.bounds().min.y < centered.bounds().min.y, "the closed stroke moves outward");
+    }
+
     #[test]
     fn svg_reports_unavailable_features_and_bounds_input() {
-        assert!(parse(&svg(r#"<path fill="none" stroke="black" d="M 0 0 L 60 60"/>"#)).is_err());
+        assert!(parse(&svg(r#"<path fill="none" stroke="none" d="M 0 0 L 60 60"/>"#)).is_err());
         assert!(parse(&svg(r#"<image href="photo.png" width="50" height="50"/>"#)).is_err());
         assert!(parse(r#"<!DOCTYPE svg [<!ENTITY name SYSTEM "local.svg">]><svg>&name;</svg>"#).is_err());
         assert!(parse(&svg("<path")).is_err());

@@ -3,8 +3,11 @@ use crate::editor::Editor;
 use egui::{Button, DragValue};
 use glam::{EulerRot, Quat, Vec3};
 use oxy_doc::Piece;
+use oxy_io::svg::{Drawing, StrokeAlignment, StrokeSettings};
 use oxy_mesh::Mesh;
 use std::path::Path;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) struct Draft {
@@ -16,16 +19,24 @@ pub(crate) struct Draft {
     center: Vec3,
     offset: Vec3,
     rotation: Vec3,
+    stroke: Option<StrokePreview>,
 }
 
 impl Draft {
     pub(crate) fn read(path: &Path) -> Result<Box<Self>, String> {
-        let mesh = oxy_io::svg::read(path).map_err(|e| format!("Could not import SVG: {e}"))?;
+        let drawing = Drawing::read(path).map_err(|e| format!("Could not import SVG: {e}"))?;
         let name = path.file_stem().map_or_else(|| "SVG".into(), |s| s.to_string_lossy().into_owned());
-        Ok(Box::new(Self::new(name, mesh)))
+        Ok(Box::new(Self::new(name, drawing)))
     }
 
-    fn new(name: String, mesh: Mesh) -> Self {
+    fn new(name: String, (drawing, mesh): (Drawing, Mesh)) -> Self {
+        let stroke = drawing.stroke_controls().has_strokes.then(|| StrokePreview {
+            drawing: Arc::new(drawing),
+            settings: StrokeSettings::default(),
+            shown: StrokeSettings::default(),
+            job: None,
+            error: None,
+        });
         Self {
             name,
             original: mesh.positions.clone(),
@@ -35,7 +46,20 @@ impl Draft {
             center: Vec3::ZERO,
             offset: Vec3::ZERO,
             rotation: Vec3::ZERO,
+            stroke,
         }
+    }
+
+    fn can_apply(&self) -> bool {
+        self.stroke.as_ref().is_none_or(|stroke| stroke.settings == stroke.shown)
+    }
+
+    fn poll_stroke(&mut self) -> bool {
+        let Some(mesh) = self.stroke.as_mut().and_then(StrokePreview::poll) else { return false };
+        self.original = mesh.positions.clone();
+        self.mesh = mesh;
+        self.rebuild();
+        true
     }
 
     fn rebuild(&mut self) {
@@ -45,6 +69,103 @@ impl Draft {
         let center = self.center + self.offset;
         let positions = self.original.iter().map(|&p| center + rotation * (p * scale)).collect();
         self.mesh.replace_positions(positions);
+    }
+}
+
+#[derive(Debug)]
+struct StrokePreview {
+    drawing: Arc<Drawing>,
+    settings: StrokeSettings,
+    shown: StrokeSettings,
+    job: Option<StrokeJob>,
+    error: Option<String>,
+}
+
+#[derive(Debug)]
+struct StrokeJob {
+    settings: StrokeSettings,
+    result: mpsc::Receiver<Result<Mesh, String>>,
+}
+
+impl StrokePreview {
+    fn schedule(&mut self) {
+        if self.job.is_some() || self.settings == self.shown {
+            return;
+        }
+        let settings = self.settings;
+        let drawing = Arc::clone(&self.drawing);
+        let (send, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(drawing.mesh(settings).map_err(|err| err.to_string()));
+        });
+        self.job = Some(StrokeJob { settings, result });
+    }
+
+    fn poll(&mut self) -> Option<Mesh> {
+        let job = self.job.as_ref()?;
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("SVG stroke preview interrupted".into()),
+        };
+        let settings = job.settings;
+        self.job = None;
+        // The preview may have been changed again while the worker was busy.
+        if settings != self.settings {
+            self.schedule();
+            return None;
+        }
+        match result {
+            Ok(mesh) => {
+                self.shown = settings;
+                Some(mesh)
+            }
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        let before = self.settings;
+        ui.horizontal(|ui| {
+            ui.label("Stroke width");
+            ui.add(DragValue::new(&mut self.settings.width_scale).range(0.1..=4.0).speed(0.02).suffix("×"))
+                .on_hover_text("Scale each stroke's width from the SVG file.");
+        });
+        if self.drawing.stroke_controls().has_closed_paths {
+            ui.horizontal(|ui| {
+                ui.label("Closed paths");
+                for alignment in [StrokeAlignment::Centered, StrokeAlignment::Inside, StrokeAlignment::Outside] {
+                    ui.selectable_value(&mut self.settings.alignment, alignment, alignment_label(alignment));
+                }
+            });
+        }
+        if before != self.settings {
+            self.error = None;
+            self.schedule();
+        }
+        if let Some(error) = &self.error {
+            ui.label(error);
+            if ui.button("Keep last preview").clicked() {
+                self.settings = self.shown;
+                self.error = None;
+            }
+        } else if self.settings != self.shown {
+            ui.label("Updating stroke preview…");
+        }
+        if self.job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(40));
+        }
+    }
+}
+
+fn alignment_label(alignment: StrokeAlignment) -> &'static str {
+    match alignment {
+        StrokeAlignment::Centered => "Centered",
+        StrokeAlignment::Inside => "Inside",
+        StrokeAlignment::Outside => "Outside",
     }
 }
 
@@ -69,7 +190,7 @@ pub(crate) fn imported(ed: &mut Editor, doc_id: u64, result: Result<Box<Draft>, 
 }
 
 fn apply(ed: &mut Editor) {
-    if ed.job_blocks_active() {
+    if ed.job_blocks_active() || ed.svg_draft.as_ref().is_none_or(|draft| !draft.can_apply()) {
         return;
     }
     let Some(draft) = ed.svg_draft.take() else { return };
@@ -88,6 +209,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut cancelled = false;
     egui::Window::new("Extrude SVG").open(&mut open).resizable(false).show(ctx, |ui| {
         let draft = ed.svg_draft.as_mut().unwrap();
+        if draft.poll_stroke() {
+            ctx.request_repaint();
+        }
         ui.label(&draft.name);
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -113,8 +237,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             draft.rebuild();
             ctx.request_repaint();
         }
+        if let Some(stroke) = &mut draft.stroke {
+            stroke.controls(ui);
+        }
         ui.horizontal(|ui| {
-            accepted = ui.add_enabled(can_apply, Button::new("Apply")).clicked();
+            accepted = ui.add_enabled(can_apply && draft.can_apply(), Button::new("Apply")).clicked();
             cancelled = ui.button("Cancel").clicked();
         });
     });
@@ -139,11 +266,11 @@ mod tests {
     use super::*;
 
     fn ready_draft() -> Box<Draft> {
-        let mesh = oxy_io::svg::parse(
+        let drawing = Drawing::parse(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="8"/></svg>"#,
         )
         .unwrap();
-        Box::new(Draft::new("Vector plaque".into(), mesh))
+        Box::new(Draft::new("Vector plaque".into(), drawing))
     }
 
     #[test]
@@ -196,6 +323,47 @@ mod tests {
         let piece = &saved.pieces[saved.active];
         assert_eq!(piece.name, "Vector plaque");
         assert_eq!(piece.mesh, ed.scene.active().mesh.to_data());
+    }
+
+    #[test]
+    fn svg_stroke_preview_applies_only_the_latest_settings() {
+        let mut ed = Editor::default();
+        let doc = ed.id;
+        let drawing = Drawing::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+                <rect x="10" y="10" width="80" height="80" fill="none" stroke="black" stroke-width="10"/>
+               </svg>"#,
+        )
+        .unwrap();
+        imported(&mut ed, doc, Ok(Box::new(Draft::new("Stroke".into(), drawing))));
+        let desired = StrokeSettings { alignment: StrokeAlignment::Outside, width_scale: 1.5 };
+        let draft = ed.svg_draft.as_mut().unwrap();
+        draft.depth = 0.35;
+        draft.offset.x = 0.4;
+        let stroke = draft.stroke.as_mut().unwrap();
+        stroke.settings.alignment = StrokeAlignment::Inside;
+        stroke.schedule();
+        stroke.settings = desired;
+        stroke.schedule();
+        let pieces = ed.scene.pieces.len();
+        apply(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), pieces, "Apply waits for the requested preview");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let draft = ed.svg_draft.as_mut().unwrap();
+        while !draft.can_apply() && std::time::Instant::now() < deadline {
+            draft.poll_stroke();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stroke = draft.stroke.as_ref().unwrap();
+        assert_eq!(stroke.shown, desired, "{:?}", stroke.error);
+        assert!((draft.mesh.bounds().extent().z - 0.35).abs() < 1e-5);
+        assert!((draft.mesh.bounds().center().x - draft.center.x - 0.4).abs() < 1e-5);
+        let preview = draft.mesh.to_data();
+        apply(&mut ed);
+        assert_eq!(ed.scene.active().mesh.to_data(), preview);
+        ed.undo();
+        assert_eq!(ed.scene.pieces.len(), pieces);
     }
 
     #[test]

@@ -63,6 +63,13 @@ the caps and walls. Undo and redo once each, then save and reopen the
 project. Try **Cancel** on a second draft, and load a malformed SVG while
 a valid draft is open to check that the earlier preview is kept.
 
+Repeat with a stroke-only SVG containing an open line and a closed
+outline. Check that round caps and dash gaps carry through to the mesh.
+Adjust **Stroke width** and switch between **Centered**, **Inside**, and
+**Outside**. The open line stays centered. The closed stroke stays hollow,
+and its thickness moves to the selected side. Apply the latest preview
+and use one Undo step to remove the piece.
+
 ## Fast freehand stroke smoke test
 
 Use **Draw**, **Freehand**, **No alpha**, and **Spacing 0.15**. Compare a slow
