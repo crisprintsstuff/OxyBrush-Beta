@@ -46,6 +46,8 @@ pub(crate) struct Geometry {
     pub name: String,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
+    /// Original point numbers when a format has parallel per-vertex data.
+    pub source: Option<Vec<u32>>,
     pub triangles: Vec<[u32; 3]>,
     /// Vertex color (sRGB 0..=1), when the piece is painted.
     pub colors: Option<Vec<Vec3>>,
@@ -61,10 +63,14 @@ pub(crate) struct Geometry {
 }
 
 pub(crate) fn visible_geometry(piece: &ExportPiece) -> Geometry {
-    visible_geometry_with_normals(piece, None)
+    visible_geometry_with_normals(piece, None, false)
 }
 
-fn visible_geometry_with_normals(piece: &ExportPiece, end_normals: Option<&[Vec3]>) -> Geometry {
+pub(crate) fn visible_fbx_geometry(name: &str, mesh: &Mesh, skinned: bool) -> Geometry {
+    visible_geometry_with_normals(&ExportPiece::new(name, mesh), None, skinned)
+}
+
+fn visible_geometry_with_normals(piece: &ExportPiece, end_normals: Option<&[Vec3]>, keep_source: bool) -> Geometry {
     let m = piece.mesh;
     let painted = m.is_painted();
     let mut remap = vec![u32::MAX; m.positions.len()];
@@ -72,6 +78,7 @@ fn visible_geometry_with_normals(piece: &ExportPiece, end_normals: Option<&[Vec3
         name: piece.name.to_owned(),
         positions: Vec::new(),
         normals: Vec::new(),
+        source: keep_source.then(Vec::new),
         triangles: Vec::new(),
         colors: painted.then(Vec::new),
         diagonals: Default::default(),
@@ -92,6 +99,9 @@ fn visible_geometry_with_normals(piece: &ExportPiece, end_normals: Option<&[Vec3
                 *r = g.positions.len() as u32;
                 g.positions.push(m.positions[v as usize]);
                 g.normals.push(m.normals[v as usize]);
+                if let Some(source) = &mut g.source {
+                    source.push(v);
+                }
                 if let Some((normals, end)) = g.animated_normals.as_mut().zip(end_normals) {
                     normals.push(end[v as usize] - m.normals[v as usize]);
                 }
@@ -177,7 +187,7 @@ pub fn export_animated_mix(
     if crate::extension(path) != "glb" || piece.shapes.len() != 1 || end_normals.len() != piece.mesh.vertex_count() {
         return Err(Error::Format("an animated mix needs a GLB path and one matching shape target".into()));
     }
-    let geometry = visible_geometry_with_normals(piece, Some(end_normals));
+    let geometry = visible_geometry_with_normals(piece, Some(end_normals), false);
     if geometry.triangles.is_empty() || geometry.shapes.is_empty() {
         return Err(Error::Format("the visible mesh does not change across the mix".into()));
     }

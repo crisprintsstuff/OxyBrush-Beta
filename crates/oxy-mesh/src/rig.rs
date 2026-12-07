@@ -33,6 +33,14 @@ struct Bone {
     base: Quat,
 }
 
+/// One joint of a rest skeleton in the same world space as its skin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BindJoint {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub frame: Mat4,
+}
+
 type Weights = Vec<Vec<(u16, f32)>>;
 
 struct SkinLink {
@@ -86,6 +94,86 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// Install an authored bind skeleton, in parent-first order.
+    pub fn from_bind_joints(joints: &[BindJoint]) -> Option<Self> {
+        if !(1..=MAX_BONES).contains(&joints.len())
+            || joints.iter().enumerate().any(|(i, j)| {
+                j.name.trim().is_empty()
+                    || j.name.len() > MAX_JOINT_NAME_BYTES
+                    || j.parent.is_some_and(|p| p >= i)
+                    || !affine(j.frame)
+            })
+        {
+            return None;
+        }
+        let bones = joints.iter().map(|j| Bone { parent: j.parent, bind: j.frame, base: Quat::IDENTITY }).collect();
+        Some(Self {
+            skeleton: Arc::new(Skeleton { bones, weights: Vec::new() }),
+            names: joints.iter().map(|j| j.name.clone()).collect(),
+            pose: RigPose::rest(joints.len()),
+            saved_poses: Arc::default(),
+            world_from_bind: Mat4::IDENTITY,
+            topology: 0,
+            level_base: None,
+        })
+    }
+
+    /// Attach file-ordered weights and match the mesh's reordered vertices.
+    pub fn with_source_weights(&self, weights: &[Vec<(u16, f32)>], mesh: &Mesh) -> Option<Self> {
+        if !(1..=MAX_VERTICES).contains(&mesh.vertex_count()) {
+            return None;
+        }
+        let weights =
+            mesh.source_vertices().iter().map(|&v| weights.get(v as usize).cloned()).collect::<Option<Weights>>()?;
+        if self.header_bytes() + weights.iter().map(|row| 1 + row.len() * 6).sum::<usize>() > MAX_BYTES
+            || weights.iter().any(|row| {
+                row.len() > u8::MAX as usize
+                    || row
+                        .iter()
+                        .any(|&(j, w)| usize::from(j) >= self.skeleton.bones.len() || !(0.0..=1.0).contains(&w))
+                    || (!row.is_empty() && (row.iter().map(|&(_, w)| w).sum::<f32>() - 1.0).abs() > 1e-4)
+            })
+        {
+            return None;
+        }
+        let mut rig = self.unweighted();
+        Arc::make_mut(&mut rig.skeleton).weights = weights;
+        rig.topology = mesh.topology_version();
+        Some(rig)
+    }
+
+    /// Joint transforms and recovered vertices for exchanging an editable skin.
+    pub fn bind_geometry(&self, mesh: &Mesh) -> Option<(Vec<BindJoint>, Vec<Vec3>)> {
+        if !self.fits(mesh) {
+            return None;
+        }
+        let mut rest = self.clone();
+        rest.pose = RigPose::rest(self.skeleton.bones.len());
+        let joints = rest
+            .posed_frames()
+            .into_iter()
+            .zip(self.skeleton.bones.iter())
+            .zip(self.names())
+            .map(|((frame, bone), name)| BindJoint {
+                name: name.to_owned(),
+                parent: bone.parent,
+                frame: rest.world_from_bind * frame,
+            })
+            .collect();
+        Some((joints, self.reposed(&rest, &mesh.positions)?))
+    }
+
+    /// Bring base-level weights into a separately built base mesh for exchange.
+    pub fn exchange_base(&self, stack: &Multires, base: &Mesh) -> Option<Self> {
+        (stack.active() == 0 && self.fits_surface(base, Some(stack))).then_some(())?;
+        self.with_source_weights(&self.skeleton.weights, base)
+    }
+
+    /// The weight table in the live mesh order (single-resolution skins).
+    pub fn mesh_weights(&self, mesh: &Mesh) -> Option<&[Vec<(u16, f32)>]> {
+        self.fits(mesh).then_some(&self.skeleton.weights)
+    }
+
     /// Bind the current surface to the joints of an OxySpheres armature.
     /// The mesh positions and the generated weights already use chunk order.
     pub fn from_armature(armature: &Armature, mesh: &Mesh) -> Option<Self> {

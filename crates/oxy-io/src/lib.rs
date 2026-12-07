@@ -18,6 +18,7 @@ use std::path::Path;
 pub mod bridge;
 pub mod extrusion;
 mod extrusion_profile;
+mod fbx_export;
 mod fbx_import;
 mod gltf;
 mod gltf_import;
@@ -28,6 +29,8 @@ pub mod svg;
 pub mod text;
 mod threemf;
 
+pub use fbx_export::{FbxExportPiece, export_fbx};
+pub use fbx_import::{FbxImport, FbxImportedPiece, import_fbx_rigs};
 pub use gltf::GltfCompression;
 pub use ply::{export_splat_ply, read_ply, read_splat_ply, write_ply, write_splat_ply};
 pub use scene::{
@@ -363,6 +366,18 @@ pub(crate) fn finish_with(
     groups: Vec<u32>,
     faces: Vec<u32>,
 ) -> Result<Mesh> {
+    finish_with_weld(positions, tris, colors, uvs, groups, faces, true)
+}
+
+pub(crate) fn finish_with_weld(
+    positions: Vec<Vec3>,
+    tris: Vec<[u32; 3]>,
+    colors: Vec<Option<Vec3>>,
+    uvs: Vec<[Vec2; 3]>,
+    groups: Vec<u32>,
+    faces: Vec<u32>,
+    weld: bool,
+) -> Result<Mesh> {
     if tris.is_empty() {
         return Err(Error::Format("no triangles".into()));
     }
@@ -379,9 +394,13 @@ pub(crate) fn finish_with(
             return Err(Error::Format(format!("vertex {vi} contains non-finite coordinate: {p}")));
         }
     }
-    let bounds = oxy_mesh::Aabb::from_points(positions.iter().copied());
-    let eps = bounds.extent().max_element().max(1e-6) * 1e-6;
-    let (positions, tris, map) = weld_with_map(positions, tris, eps);
+    let (positions, tris, map) = if weld {
+        let bounds = oxy_mesh::Aabb::from_points(positions.iter().copied());
+        let eps = bounds.extent().max_element().max(1e-6) * 1e-6;
+        weld_with_map(positions, tris, eps)
+    } else {
+        (positions, tris, (0..n_verts).collect())
+    };
     let color = if colors.len() == map.len() && colors.iter().any(|c| c.is_some()) {
         let mut out = vec![Vec3::ONE; positions.len()];
         let mut set = vec![false; positions.len()];
