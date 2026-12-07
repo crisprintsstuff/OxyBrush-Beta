@@ -61,6 +61,7 @@ mod splat_ui;
 mod split_view;
 mod support;
 mod surface_noise_ui;
+mod svg_ui;
 mod texture_bake;
 mod texture_paint;
 mod texture_raster;

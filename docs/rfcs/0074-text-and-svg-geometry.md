@@ -1,6 +1,6 @@
 # RFC 0074 · Text and SVG geometry
 
-**Status** · Proposed for Beta. [Request #154](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/154)
+**Status** · Filled SVG extrusion is in Beta. Text and the follow-up slices are proposed. [Request #154](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/154)
 
 ## Workflow
 
@@ -18,6 +18,20 @@ glyph advances. Prefer a bundled font with outline data and a license that
 permits redistribution. Local font selection can reference additional font
 files. Supply feedback for missing glyphs, unsupported SVG features, and
 empty outlines.
+
+## SVG extrusion in Beta
+
+Choose **Pieces > Add > SVG…** or search for **Extrude SVG** in Find
+command. The viewport draft has **Size** for the longest side, **Depth**
+for the extrusion distance, and **Offset** and **Rotation** for placement.
+After applying, the piece can also use the normal gizmo. Each tab owns
+its draft, and a failed load leaves the last preview available.
+
+The importer unions filled paths and shapes, respects nonzero and even-odd
+fill, and reads group transforms and viewBox. It accepts local SVG files
+up to 2 MiB and caps flattened outline complexity. Convert stroked paths
+and text to filled paths in the authoring app. Raster images, clip paths,
+masks, and filters require a filled vector export.
 
 ## Shared geometry
 

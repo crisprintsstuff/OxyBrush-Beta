@@ -53,6 +53,16 @@ Enable **Mirror across X** and draw a strip with one rail close to the centerlin
 2. Sculpt or paint the copy and verify the original stays unchanged. Repeat with a piece that has subdivision levels and editable sculpt layers. Compare memory before and after the first edit.
 3. Follow the tool locations checks below on the layout you use. On macOS, compare the native menu paths with the docked menus.
 
+## SVG extrusion smoke test
+
+Open **Pieces > Add > SVG…** and choose a file containing a filled shape
+with an inner cutout and overlapping transformed shapes. Change **Size**,
+**Depth**, **Offset**, and **Rotation**. Orbit the preview to inspect the
+cutout and side walls, then click **Apply**. Show face groups to check
+the caps and walls. Undo and redo once each, then save and reopen the
+project. Try **Cancel** on a second draft, and load a malformed SVG while
+a valid draft is open to check that the earlier preview is kept.
+
 ## Fast freehand stroke smoke test
 
 Use **Draw**, **Freehand**, **No alpha**, and **Spacing 0.15**. Compare a slow

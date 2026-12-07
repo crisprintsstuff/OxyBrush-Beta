@@ -1544,6 +1544,7 @@ pub struct Editor {
     pub request_export_preset: Option<oxy_sculpt::BrushPreset>,
     /// Set by the UI: import a preset file.
     pub request_import_preset: bool,
+    pub(crate) request_import_svg: bool,
     /// The user's Recipe Box library (RFC 0026).
     pub parts_library: crate::parts::PartsLibrary,
     /// Where parts are saved; None in automated runs and tests.
@@ -1959,6 +1960,7 @@ impl Default for Editor {
             alpha_library: Vec::new(),
             request_export_preset: None,
             request_import_preset: false,
+            request_import_svg: false,
             parts_library: crate::parts::PartsLibrary::default(),
             parts_dir: None,
             show_parts_bin: false, // remembered in settings as `recipe_box`; open from View > Recipe Box
@@ -6298,6 +6300,7 @@ impl Editor {
             && doc.retopo.is_none()
             && doc.curve.is_none()
             && doc.primitive_edit.is_none()
+            && doc.svg_draft.is_none()
             && doc.extract_preview.is_none()
             && doc.insert_preview.is_none()
             && doc.deform_drag.is_none()
@@ -8689,6 +8692,9 @@ impl Editor {
         }
         let active = self.active_document;
         let doc = &self.documents[active];
+        if doc.svg_draft.is_some() {
+            return self.documents[active].svg_draft.as_mut().map(|draft| &mut draft.mesh);
+        }
         let others = self.tube.is_some()
             || doc.spheres.is_some()
             || doc.primitive_edit.is_some()
@@ -8751,7 +8757,7 @@ impl Editor {
         if let Some(piece) = self.finishing_stamp_piece().or_else(|| self.scene_stamp_preview_piece()) {
             return Some(piece);
         }
-        if self.tube.is_some() || self.spheres.is_some() || self.primitive_edit.is_some() {
+        if self.tube.is_some() || self.spheres.is_some() || self.primitive_edit.is_some() || self.svg_draft.is_some() {
             return None;
         }
         if let Some(c) = &self.curve

@@ -22,6 +22,7 @@ mod gltf_import;
 mod meshopt;
 mod ply;
 mod scene;
+pub mod svg;
 mod threemf;
 
 pub use gltf::GltfCompression;

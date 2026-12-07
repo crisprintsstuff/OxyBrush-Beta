@@ -144,6 +144,10 @@ enum DialogReply {
         imported: Option<Result<oxy_doc::splats::SplatReference, String>>,
     },
     ExportSplatReference(Option<Result<PathBuf, String>>),
+    LoadSvg {
+        doc_id: u64,
+        imported: Option<Result<Box<crate::svg_ui::Draft>, String>>,
+    },
     LoadStencil {
         doc_id: u64,
         imported: Option<Result<oxy_doc::ReferenceImage, String>>,
@@ -920,6 +924,7 @@ impl App {
             || ed.tube.is_some()
             || ed.spheres.is_some()
             || ed.primitive_edit.is_some()
+            || ed.svg_draft.is_some()
             || ed.preview_in_place().is_some();
         // A curve stroke's preview is the whole piece with the stroke
         // applied: draw it in the piece's place, looking like the piece.
@@ -1567,6 +1572,9 @@ impl App {
         if let Some(a) = action.or(menu_action) {
             self.run_action(a);
         }
+        if std::mem::take(&mut self.editor.request_import_svg) {
+            self.run_action(UiAction::LoadSvg);
+        }
         if let Some(p) = self.editor.request_run_plugin.take() {
             self.run_python_script(&p);
         }
@@ -1982,6 +1990,20 @@ impl App {
                     path,
                 });
             }
+            UiAction::LoadSvg => {
+                if self.dialog_active {
+                    return;
+                }
+                let doc_id = ed.id;
+                let mut dialog = rfd::AsyncFileDialog::new().set_title("Extrude SVG").add_filter("SVG", &["svg"]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadSvg {
+                    doc_id,
+                    imported: path.map(|path| crate::svg_ui::Draft::read(&path)),
+                });
+            }
             UiAction::LoadStencil => {
                 if self.dialog_active {
                     return;
@@ -2162,6 +2184,9 @@ impl App {
                     }
                 }
                 DialogReply::ExportAlpha(Some(p)) => self.editor.export_alpha(&p),
+                DialogReply::LoadSvg { doc_id, imported: Some(result) } => {
+                    crate::svg_ui::imported(&mut self.editor, doc_id, result);
+                }
                 DialogReply::LoadStencil { doc_id, imported: Some(result) } if self.editor.id == doc_id => match result
                 {
                     Ok(image) => self.editor.texture_stencil.load(doc_id, image),

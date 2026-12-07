@@ -307,6 +307,7 @@ fn pieces_menu(ed: &Editor, busy: bool) -> Vec<Node> {
                 cmd(Cmd::AddDisc, "Disc"),
                 cmd(Cmd::AddTube, "Tube (draw)…"),
                 cmd(Cmd::AddSpheres, "OxySpheres…"),
+                cmd(Cmd::AddSvg, "SVG…"),
                 Node::Separator,
                 cmd(Cmd::AddHumanFemale, "Human (female)"),
                 cmd(Cmd::AddHumanMale, "Human (male)"),
