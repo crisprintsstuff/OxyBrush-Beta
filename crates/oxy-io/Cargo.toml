@@ -13,7 +13,7 @@ oxy-ztl.workspace = true
 glam.workspace = true
 tobj.workspace = true
 serde_json.workspace = true
-fbx-reader.workspace = true
+fbx-reader = { workspace = true, features = ["write"] }
 fbx-rs.workspace = true
 crc32fast.workspace = true
 harfrust = "0.12.0"

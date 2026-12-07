@@ -34,6 +34,7 @@ pub enum ExportFormat {
     #[default]
     Glb,
     Gltf,
+    Fbx,
     Obj,
     Stl,
     Ply,
@@ -42,12 +43,14 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 6] = [Self::Glb, Self::Gltf, Self::Obj, Self::Stl, Self::Ply, Self::Threemf];
+    pub const ALL: [ExportFormat; 7] =
+        [Self::Glb, Self::Gltf, Self::Fbx, Self::Obj, Self::Stl, Self::Ply, Self::Threemf];
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Glb => "glb",
             Self::Gltf => "gltf",
+            Self::Fbx => "fbx",
             Self::Obj => "obj",
             Self::Stl => "stl",
             Self::Ply => "ply",
@@ -59,6 +62,7 @@ impl ExportFormat {
         match self {
             Self::Glb => "glTF binary (games, engines, Blender)",
             Self::Gltf => "glTF (single text file)",
+            Self::Fbx => "FBX (editable bind pose)",
             Self::Obj => "Wavefront OBJ",
             Self::Stl => "STL (3D printing)",
             Self::Ply => "PLY",
@@ -94,6 +98,7 @@ const STAMP_CLICK_DISTANCE_PT: f32 = 4.0;
 /// used to be, raised a tenth).
 pub const STAMP_REPEATS: u32 = 6;
 
+mod fbx;
 mod scene_stamp;
 use scene_stamp::SceneStamp;
 
@@ -1150,11 +1155,14 @@ pub struct Job {
 struct LoadedImport {
     path: PathBuf,
     parts: Vec<ImportedPart>,
+    armature: Option<(String, oxy_mesh::rig::Rig)>,
+    warnings: Vec<String>,
 }
 
 struct ImportedPart {
     name: String,
     mesh: Mesh,
+    rig: Option<oxy_mesh::rig::Rig>,
     inspection: oxy_mesh::topo::ImportTopologyReport,
 }
 
@@ -1207,6 +1215,7 @@ pub enum JobResult {
         mesh: Mesh,
     },
     MorphExported(PathBuf),
+    FbxExported(PathBuf, oxy_io::ExportStats, bool),
     /// Surface instances made real (RFC 0022): the new piece's name, its
     /// mesh and how many copies it holds.
     MadeReal(String, Mesh, usize),
@@ -7143,24 +7152,43 @@ impl Editor {
         let first = self.scene.pieces.len();
         let mut steps = Vec::new();
         let mut findings = Vec::new();
-        for LoadedImport { path, parts } in loaded {
+        let mut armature_count = 0;
+        let mut import_warnings = Vec::new();
+        for LoadedImport { path, parts, armature, warnings } in loaded {
+            import_warnings.extend(warnings);
             if file_count == 1 {
                 only_path = Some(path.clone());
             }
             self.protect_path(&path);
             self.remember_recent(&path);
-            for ImportedPart { name, mesh, inspection } in parts {
+            let armature = armature.map(|(name, rig)| {
+                let name = self.scene.unique_name(&name);
+                let mut piece = Piece::new(name, Mesh::from_data(MeshData::default()));
+                piece.rig = rig.bind(&piece.mesh);
+                piece
+            });
+            for ImportedPart { name, mesh, rig, inspection } in parts {
                 tris += mesh.triangle_count();
                 piece_count += 1;
                 let index = self.scene.pieces.len();
                 let name = self.scene.unique_name(&name);
                 let mut piece = Piece::new(name, mesh);
+                if rig.is_some() {
+                    piece.parent = armature.as_ref().map(|p| p.id);
+                    piece.rig = rig;
+                }
                 ensure_symmetry_center(&mut piece);
                 if inspection.has_findings() {
                     findings.push((index, piece.id, inspection));
                 }
                 self.scene.pieces.push(piece);
                 steps.push(Step::Inserted { index });
+            }
+            if let Some(mut piece) = armature {
+                piece.name = self.scene.unique_name(&piece.name);
+                steps.push(Step::Inserted { index: self.scene.pieces.len() });
+                self.scene.pieces.push(piece);
+                armature_count += 1;
             }
         }
         if steps.is_empty() {
@@ -7180,10 +7208,12 @@ impl Editor {
         // leave a small part from the same drop at full size, so the two
         // would no longer fit together. A factor already chosen for this
         // project still wins, so a later import matches the first.
-        let factor = self.import_scale.or_else(|| import_unit_scale(aabb_span(imported), scene_size));
+        let factor = self
+            .import_scale
+            .or_else(|| import_unit_scale(aabb_span(imported), scene_size))
+            .filter(|&factor| self.scale_pieces(first, factor));
         if let Some(factor) = factor {
             self.import_scale = Some(factor);
-            self.scale_pieces(first, factor);
         }
         self.import_findings = findings
             .into_iter()
@@ -7201,6 +7231,12 @@ impl Editor {
         if findings > 0 {
             let pieces = if findings == 1 { "piece has" } else { "pieces have" };
             self.status.push_str(&format!(". {findings} {pieces} topology warnings. See Inspect import."));
+        }
+        if armature_count > 0 {
+            self.status.push_str(&format!(" · {armature_count} FBX armature(s). Pose the imported rig in OxyPose."));
+        }
+        if let Some(warning) = import_warnings.first() {
+            self.status.push_str(&format!(" · FBX: {warning}"));
         }
         (self.history.revision().wrapping_sub(before)) as usize
     }
@@ -7257,8 +7293,13 @@ impl Editor {
     /// Scale pieces `first..` about the origin by `factor`, as one undo step
     /// ("Fit import to scene"): each piece is replaced by a scaled copy, so
     /// Undo brings back the original, symmetry centre included.
-    fn scale_pieces(&mut self, first: usize, factor: f32) {
+    fn scale_pieces(&mut self, first: usize, factor: f32) -> bool {
         let mut steps = Vec::new();
+        let mut scaled_ids = std::collections::HashMap::new();
+        let transform = glam::Mat4::from_scale(Vec3::splat(factor));
+        if self.scene.pieces[first..].iter().filter_map(|p| p.rig.clone()).any(|mut rig| !rig.transform(transform)) {
+            return false;
+        }
         for index in first..self.scene.pieces.len() {
             let original = &self.scene.pieces[index];
             let mut mesh = original.mesh.clone();
@@ -7266,12 +7307,27 @@ impl Editor {
             let all: Vec<u32> = (0..mesh.positions.len() as u32).collect();
             mesh.update_after_move(&all);
             let symmetry_center = original.symmetry_center.map(|c| c * factor);
-            let scaled = Piece { symmetry_center, ..Piece::new(original.name.clone(), mesh) };
+            let mut scaled = Piece {
+                symmetry_center,
+                parent: original.parent,
+                rig: original.rig.clone(),
+                ..Piece::new(original.name.clone(), mesh)
+            };
+            if let Some(rig) = &mut scaled.rig {
+                rig.transform(transform);
+            }
+            scaled_ids.insert(original.id, scaled.id);
             let original = std::mem::replace(&mut self.scene.pieces[index], scaled);
             steps.push(Step::Removed { index, piece: Box::new(original) });
             steps.push(Step::Inserted { index });
         }
+        for piece in &mut self.scene.pieces[first..] {
+            if let Some(parent) = piece.parent.and_then(|id| scaled_ids.get(&id)) {
+                piece.parent = Some(*parent);
+            }
+        }
         self.history.record_compound("Fit import to scene", steps);
+        true
     }
 
     /// Add a custom matcap to the list and use it.
@@ -7576,6 +7632,10 @@ impl Editor {
         self.restore_light_pieces(None);
         if !self.scene.pieces.iter().any(|p| p.visible && !p.is_armature()) {
             self.status = "Nothing to export: the scene has no visible mesh pieces.".into();
+            return;
+        }
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fbx")) {
+            self.export_fbx(path);
             return;
         }
         self.living_sync();
@@ -10390,6 +10450,10 @@ impl Editor {
             }
             Ok(JobResult::MorphBind(binding)) => self.install_morph_binding(doc_idx, binding),
             Ok(JobResult::MorphExported(path)) => format!("Exported animated OxyMorph mix to {}", path.display()),
+            Ok(JobResult::FbxExported(path, stats, used_base)) => {
+                let levels = if used_base { " · subdivided skins exported at base level" } else { "" };
+                format!("Exported {} ({} pieces, {} triangles){levels}", path.display(), stats.pieces, stats.triangles)
+            }
             Ok(JobResult::ViewportImage(image)) => {
                 if is_active && crate::viewport_image::matches(self, &image) {
                     self.viewport_image = Some(*image);
@@ -12142,16 +12206,34 @@ fn read_imports(paths: &[PathBuf]) -> ImportRead {
     let mut loaded = Vec::new();
     let mut failed = Vec::new();
     for path in paths {
-        match oxy_io::import_pieces(path) {
-            Ok(parts) if !parts.is_empty() => {
-                let parts = parts
+        let result = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fbx")) {
+            oxy_io::import_fbx_rigs(path)
+        } else {
+            oxy_io::import_pieces(path).map(|pieces| oxy_io::FbxImport {
+                pieces: pieces
                     .into_iter()
-                    .map(|(name, mesh)| {
-                        let inspection = oxy_mesh::topo::inspect_import(&mesh);
-                        ImportedPart { name, mesh, inspection }
+                    .map(|(name, mesh)| oxy_io::FbxImportedPiece { name, mesh, rig: None })
+                    .collect(),
+                armature: None,
+                warnings: Vec::new(),
+            })
+        };
+        match result {
+            Ok(import) if !import.pieces.is_empty() => {
+                let parts = import
+                    .pieces
+                    .into_iter()
+                    .map(|p| {
+                        let inspection = oxy_mesh::topo::inspect_import(&p.mesh);
+                        ImportedPart { name: p.name, mesh: p.mesh, rig: p.rig, inspection }
                     })
                     .collect();
-                loaded.push(LoadedImport { path: path.clone(), parts });
+                loaded.push(LoadedImport {
+                    path: path.clone(),
+                    parts,
+                    armature: import.armature,
+                    warnings: import.warnings,
+                });
             }
             Ok(_) => failed.push((path.clone(), "contains no pieces".into())),
             Err(e) => failed.push((path.clone(), e.to_string())),
@@ -23017,6 +23099,105 @@ mod tests {
         let names: Vec<&str> = e.scene.pieces.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Sphere", "Aye", "Mid", "Zed"]);
         assert_eq!(e.history.undo_labels().collect::<Vec<_>>(), ["Import"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn fbx_rig_import_scales_and_poses_the_character_and_exports_an_editable_bind() {
+        let dir = import_dir("rigged-fbx");
+        let path = dir.join("character.fbx");
+        let output = dir.join("posed.fbx");
+        let mut e = editor();
+        e.import_scale = Some(0.1);
+        let joints = [
+            oxy_mesh::rig::BindJoint { name: "Root".into(), parent: None, frame: glam::Mat4::IDENTITY },
+            oxy_mesh::rig::BindJoint {
+                name: "Elbow".into(),
+                parent: Some(0),
+                frame: glam::Mat4::from_translation(Vec3::Y),
+            },
+        ];
+        let mesh = Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y * 2.0, Vec3::ONE], vec![[0, 1, 2], [1, 3, 2]]);
+        let rig = oxy_mesh::rig::Rig::from_bind_joints(&joints)
+            .unwrap()
+            .with_source_weights(&[vec![(0, 1.0)], vec![(0, 1.0)], vec![(1, 1.0)], vec![(0, 0.25), (1, 0.75)]], &mesh)
+            .unwrap();
+        oxy_io::export_fbx(
+            &path,
+            &[oxy_io::FbxExportPiece { name: "Skin", mesh: &mesh, rig: Some(&rig) }],
+            "Character",
+        )
+        .unwrap();
+        e.open(&path);
+        let check = |e: &Editor, height: f32| {
+            let skin = e.scene.pieces.iter().find(|p| p.name == "Skin").unwrap();
+            let armature = e.scene.get(skin.parent.unwrap()).unwrap();
+            assert!(armature.is_armature());
+            let guide = armature.rig.as_ref().unwrap();
+            assert_eq!(guide.names().collect::<Vec<_>>(), ["Root", "Elbow"]);
+            assert!((guide.joints()[1].0.y - height).abs() < 1e-5);
+            assert!(guide.shares_skeleton(skin.rig.as_ref().unwrap()));
+            assert!(skin.rig.as_ref().unwrap().fits(&skin.mesh));
+        };
+        assert_eq!(e.scene.active().name, "Skin");
+        check(&e, 0.1);
+        e.undo();
+        check(&e, 1.0);
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.redo();
+        e.redo();
+        check(&e, 0.1);
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&e.scene.to_data())).unwrap();
+        e.scene = Scene::from_data(saved).unwrap();
+        check(&e, 0.1);
+        let skin = e.scene.pieces.iter().position(|p| p.name == "Skin").unwrap();
+        e.scene.set_active(skin);
+        let before = e.scene.active().mesh.positions.clone();
+        e.pose_rig(vec![Vec3::ZERO, Vec3::Z * 35.0]);
+        wait_job(&mut e);
+        let posed = e.scene.active().mesh.positions.clone();
+        assert_ne!(posed, before, "{}", e.status);
+        e.export(&output);
+        wait_job(&mut e);
+        assert!(e.status.starts_with("Exported"), "{}", e.status);
+        assert_eq!(e.scene.active().mesh.positions, posed);
+        let exported = oxy_io::import_fbx_rigs(&output).unwrap();
+        let body = exported.pieces.iter().find(|p| p.name == "Skin").unwrap();
+        assert!(body.rig.as_ref().unwrap().fits(&body.mesh));
+        assert!(body.mesh.positions.iter().all(|p| before.iter().any(|q| p.abs_diff_eq(*q, 1e-5))));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn fbx_export_uses_the_subdivision_base_with_its_weights() {
+        use oxy_mesh::{armature::Armature, rig::Rig};
+
+        let dir = import_dir("fbx-base");
+        let path = dir.join("subdivided.fbx");
+        let mut e = editor();
+        let base_count = e.scene.active().mesh.vertex_count();
+        let base_faces = e.scene.active().mesh.triangle_count();
+        e.add_level();
+        wait_job(&mut e);
+        let mut guide = Armature::new(Vec3::ZERO, 0.25, None);
+        guide.add_child(0, Vec3::Y, 0.25);
+        let skin = e.scene.active_mut();
+        skin.rig = Rig::from_level_armature(&guide, skin.multires.as_ref().unwrap());
+        assert!(skin.rig.is_some());
+        e.pose_rig(vec![Vec3::ZERO, Vec3::Z * 35.0]);
+        wait_job(&mut e);
+        let posed = e.scene.active().mesh.positions.clone();
+        assert!(posed.len() > base_count);
+        e.export(&path);
+        wait_job(&mut e);
+        assert!(e.status.contains("base level"), "{}", e.status);
+        assert_eq!(e.scene.active().mesh.positions, posed);
+        let imported = oxy_io::import_fbx_rigs(&path).unwrap();
+        let skin = &imported.pieces[0];
+        assert_eq!(skin.mesh.vertex_count(), base_count);
+        assert_eq!(skin.mesh.triangle_count(), base_faces);
+        assert!(skin.rig.as_ref().unwrap().fits(&skin.mesh));
         std::fs::remove_dir_all(dir).ok();
     }
 

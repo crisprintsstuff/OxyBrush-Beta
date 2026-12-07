@@ -11,8 +11,10 @@
 
 use crate::{Error, Result};
 use glam::{Vec2, Vec3};
-use oxy_mesh::Mesh;
-use std::collections::HashSet;
+use oxy_mesh::{Mesh, rig::Rig};
+use std::{collections::HashSet, path::Path};
+
+mod rig;
 
 fn err(msg: impl Into<String>) -> Error {
     Error::Format(msg.into())
@@ -41,8 +43,29 @@ fn unique_name(name: &str, seen: &mut HashSet<String>) -> String {
     }
 }
 
-/// Import the pieces of an FBX file from raw bytes.
+pub struct FbxImport {
+    pub pieces: Vec<FbxImportedPiece>,
+    pub armature: Option<(String, Rig)>,
+    pub warnings: Vec<String>,
+}
+
+pub struct FbxImportedPiece {
+    pub name: String,
+    pub mesh: Mesh,
+    pub rig: Option<Rig>,
+}
+
+pub fn import_fbx_rigs(path: &Path) -> Result<FbxImport> {
+    let stem = path.file_stem().map_or("Imported".into(), |s| s.to_string_lossy());
+    import_parts(&std::fs::read(path)?, &stem, true)
+}
+
+/// Geometry-only entry point for callers that consume meshes.
 pub fn import_pieces(bytes: &[u8], stem: &str) -> Result<Vec<(String, Mesh)>> {
+    Ok(import_parts(bytes, stem, false)?.pieces.into_iter().map(|p| (p.name, p.mesh)).collect())
+}
+
+fn import_parts(bytes: &[u8], stem: &str, import_rigs: bool) -> Result<FbxImport> {
     // 1. Try modern FBX 7.x (binary and ASCII) via `fbx-reader`
     let limits = fbx_reader::Limits::default();
     if let Ok(scene) = fbx_reader::Scene::parse(bytes, &limits) {
@@ -51,10 +74,46 @@ pub fn import_pieces(bytes: &[u8], stem: &str) -> Result<Vec<(String, Mesh)>> {
             let worlds = scene.hierarchy.evaluate_static();
             let axis_conv = scene.axes.as_ref().map(|a| a.conversion_to(&fbx_reader::scene::Axes::Y_UP));
 
+            let mut warnings = Vec::new();
+            let skins: Vec<_> = instances
+                .iter()
+                .map(|instance| {
+                    if !import_rigs {
+                        return None;
+                    }
+                    match scene.skin(instance.geometry_id, &limits) {
+                        Ok(Some(skin)) if !skin.dual_quaternion && !skin.clusters.is_empty() => Some(skin),
+                        Ok(Some(_)) => {
+                            warnings.push(format!("{} has an unsupported FBX skin", instance.name));
+                            None
+                        }
+                        Ok(None) => None,
+                        Err(error) => {
+                            warnings.push(format!("{} skin: {error}", instance.name));
+                            None
+                        }
+                    }
+                })
+                .collect();
+            // An editable character uses the FBX file's length unit. Apply
+            // that conversion to every part of the character and its joints.
+            let mut rig_space = axis_conv.unwrap_or(fbx_reader::transform::IDENTITY);
+            for value in rig_space.iter_mut().take(3).flatten() {
+                *value *= scene.unit_meters;
+            }
+            let binding = match rig::Binding::new(&scene, &skins, &rig_space) {
+                Ok(binding) => binding,
+                Err(error) => {
+                    warnings.push(format!("FBX skeleton: {error}"));
+                    None
+                }
+            };
+
+            let axis_conv = if binding.is_some() { Some(rig_space) } else { axis_conv };
             let mut pieces = Vec::new();
             let mut seen_names = HashSet::new();
 
-            for inst in instances {
+            for (inst, skin) in instances.into_iter().zip(skins) {
                 let node_name = scene
                     .hierarchy
                     .nodes
@@ -65,7 +124,33 @@ pub fn import_pieces(bytes: &[u8], stem: &str) -> Result<Vec<(String, Mesh)>> {
 
                 let geom = scene.geometry(inst.geometry_id, &limits).map_err(|e| err(format!("FBX geometry: {e}")))?;
 
-                let geom_world = worlds.get(inst.node).map(|w| w.geometry);
+                let source_weights = binding.as_ref().zip(skin.as_ref()).and_then(|(binding, skin)| {
+                    if skin.points() > oxy_mesh::rig::MAX_VERTICES {
+                        warnings.push(format!(
+                            "{node_name} exceeds the OxyPose limit of {} skin vertices",
+                            oxy_mesh::rig::MAX_VERTICES
+                        ));
+                        return None;
+                    }
+                    match binding.weights(skin) {
+                        Some(weights) => {
+                            warnings.extend(skin.warnings.iter().cloned());
+                            Some(weights)
+                        }
+                        None => {
+                            warnings.push(format!("{node_name} has incompatible FBX bind frames or weights"));
+                            None
+                        }
+                    }
+                });
+                let geom_world = if source_weights.is_some() {
+                    binding
+                        .as_ref()
+                        .and_then(|b| b.geometry_bind(&scene, inst.node))
+                        .or_else(|| worlds.get(inst.node).map(|w| w.geometry))
+                } else {
+                    worlds.get(inst.node).map(|w| w.geometry)
+                };
                 let final_mat = match (axis_conv, geom_world) {
                     (Some(ac), Some(gw)) => Some(fbx_reader::transform::mul(&ac, &gw)),
                     (Some(ac), None) => Some(ac),
@@ -132,14 +217,29 @@ pub fn import_pieces(bytes: &[u8], stem: &str) -> Result<Vec<(String, Mesh)>> {
                 }
 
                 if !tris.is_empty() {
-                    let mesh = crate::finish_with(positions, tris, Vec::new(), uvs, groups, faces)?;
-                    let piece_name = unique_name(node_name, &mut seen_names);
-                    pieces.push((piece_name, mesh));
+                    let mesh = crate::finish_with_weld(
+                        positions,
+                        tris,
+                        Vec::new(),
+                        uvs,
+                        groups,
+                        faces,
+                        source_weights.is_none(),
+                    )?;
+                    let rig = binding.as_ref().zip(source_weights).and_then(|(binding, weights)| {
+                        let rig = binding.rig.with_source_weights(&weights, &mesh);
+                        if rig.is_none() {
+                            warnings.push(format!("{node_name} has a skin outside OxyPose's weight limits"));
+                        }
+                        rig
+                    });
+                    pieces.push(FbxImportedPiece { name: unique_name(node_name, &mut seen_names), mesh, rig });
                 }
             }
 
             if !pieces.is_empty() {
-                return Ok(pieces);
+                let armature = binding.filter(|_| pieces.iter().any(|p| p.rig.is_some())).map(|b| (b.name, b.rig));
+                return Ok(FbxImport { pieces, armature, warnings });
             }
         }
     }
@@ -222,7 +322,7 @@ pub fn import_pieces(bytes: &[u8], stem: &str) -> Result<Vec<(String, Mesh)>> {
             if !tris.is_empty() {
                 let mesh = crate::finish_with(positions, tris, Vec::new(), uvs, Vec::new(), Vec::new())?;
                 let piece_name = unique_name(raw_name, &mut seen_names);
-                pieces.push((piece_name, mesh));
+                pieces.push(FbxImportedPiece { name: piece_name, mesh, rig: None });
             }
         }
     }
@@ -231,7 +331,7 @@ pub fn import_pieces(bytes: &[u8], stem: &str) -> Result<Vec<(String, Mesh)>> {
         return Err(err("no triangles found in FBX file"));
     }
 
-    Ok(pieces)
+    Ok(FbxImport { pieces, armature: None, warnings: Vec::new() })
 }
 
 #[cfg(test)]
