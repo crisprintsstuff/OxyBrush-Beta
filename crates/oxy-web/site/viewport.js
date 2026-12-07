@@ -4,14 +4,17 @@ const vertex = `#version 300 es
 in vec3 position;
 in vec3 normal;
 in vec3 paint;
+in float mask;
 uniform mat4 project;
 out vec3 p;
 out vec3 n;
 out vec3 color;
+out float protection;
 void main() {
     p = position;
     n = normal;
     color = paint;
+    protection = mask;
     gl_Position = project * vec4(position, 1.0);
 }`;
 
@@ -20,6 +23,7 @@ precision highp float;
 in vec3 p;
 in vec3 n;
 in vec3 color;
+in float protection;
 uniform vec3 eye;
 uniform bool selected;
 out vec4 pixel;
@@ -33,7 +37,7 @@ void main() {
     vec3 clay = selected ? vec3(0.78, 0.46, 0.35) : vec3(0.59, 0.57, 0.56);
     vec3 base = all(greaterThanEqual(color, vec3(0.999))) ? clay : color;
     vec3 lit = base * (0.35 + 0.66 * diffuse) + 0.15 * sheen + 0.085 * lens;
-    pixel = vec4(lit, 1.0);
+    pixel = vec4(mix(lit, lit * vec3(0.37, 0.43, 0.50), clamp(protection, 0.0, 1.0)), 1.0);
 }`;
 
 function compile(gl, type, code) {
@@ -73,7 +77,7 @@ export class Viewport {
         this.project = gl.getUniformLocation(this.program, 'project');
         this.eye = gl.getUniformLocation(this.program, 'eye');
         this.selected = gl.getUniformLocation(this.program, 'selected');
-        this.attributes = ['position', 'normal', 'paint'].map(name => gl.getAttribLocation(this.program, name));
+        this.attributes = ['position', 'normal', 'paint', 'mask'].map(name => gl.getAttribLocation(this.program, name));
         this.geometry = new Map();
         gl.enable(gl.DEPTH_TEST);
         gl.clearColor(0, 0, 0, 0);
@@ -102,7 +106,7 @@ export class Viewport {
             gl.bufferData(gl.ARRAY_BUFFER, sculpt.vertices(i), gl.DYNAMIC_DRAW);
             for (const [offset, location] of this.attributes.entries()) {
                 gl.enableVertexAttribArray(location);
-                gl.vertexAttribPointer(location, 3, gl.FLOAT, false, 36, offset * 12);
+                gl.vertexAttribPointer(location, offset === 3 ? 1 : 3, gl.FLOAT, false, 40, offset * 12);
             }
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, object.indices);
             gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);

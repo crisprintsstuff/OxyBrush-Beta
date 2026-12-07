@@ -58,6 +58,56 @@ impl BrowserSculpt {
         Ok(())
     }
 
+    pub fn import_obj(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err("This preview can open OBJ files up to 32 MiB.".into());
+        }
+        let pieces = oxy_io::import_obj_pieces_bytes(bytes, name, Some((MAX_POINTS, MAX_TRIANGLES)))
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|(name, mesh)| Piece::new(name, mesh).to_data())
+            .collect();
+        *self = Self::from_project(SceneData { pieces, ..SceneData::default() });
+        Ok(())
+    }
+
+    pub fn export_obj(&mut self) -> Result<Vec<u8>, String> {
+        self.end_stroke();
+        let pieces: Vec<_> = self
+            .scene
+            .pieces
+            .iter()
+            .filter(|piece| piece.visible)
+            .map(|piece| oxy_io::ExportPiece::new(&piece.name, &piece.mesh))
+            .collect();
+        oxy_io::export_obj_bytes(&pieces).map_err(|error| error.to_string())
+    }
+
+    pub fn has_mask(&self) -> bool {
+        self.sculptable() && self.scene.active().mesh.mask.iter().any(|&amount| amount > 0.0)
+    }
+
+    pub fn clear_mask(&mut self) -> bool {
+        self.end_stroke();
+        if !self.has_mask() {
+            return false;
+        }
+        let piece = self.scene.active_mut();
+        let mesh = &mut piece.mesh;
+        self.history.begin("Clear mask", piece.id, mesh);
+        for i in 0..mesh.chunks.len() {
+            let range = mesh.chunks[i].vertices.clone();
+            let range = range.start as usize..range.end as usize;
+            if mesh.mask[range.clone()].iter().any(|&amount| amount > 0.0) {
+                self.history.touch(mesh, i as u32);
+                mesh.mask[range].fill(0.0);
+                mesh.mark_dirty(i as u32);
+            }
+        }
+        self.history.commit();
+        true
+    }
+
     pub fn save_project(&mut self) -> Vec<u8> {
         self.end_stroke();
         if let Some(bytes) = &self.original
@@ -69,8 +119,16 @@ impl BrowserSculpt {
             if self.editable[index] {
                 // Keep every on-disk topology index and optional section in
                 // place. The engine reorders the working mesh for chunks.
-                for (&source, &position) in piece.mesh.source_vertices().iter().zip(&piece.mesh.positions) {
-                    data.mesh.positions[source as usize] = position;
+                let mesh = &piece.mesh;
+                if !data.mesh.mask.is_empty() || mesh.mask.iter().any(|&amount| amount != 0.0) {
+                    data.mesh.mask.resize(data.mesh.positions.len(), 0.0);
+                }
+                for (index, (&source, &position)) in mesh.source_vertices().iter().zip(&mesh.positions).enumerate() {
+                    let source = source as usize;
+                    data.mesh.positions[source] = position;
+                    if let Some(mask) = data.mesh.mask.get_mut(source) {
+                        *mask = mesh.mask[index];
+                    }
                 }
             }
         }
@@ -110,11 +168,14 @@ impl BrowserSculpt {
     pub fn vertices(&self, index: usize) -> Vec<f32> {
         let Some(piece) = self.scene.pieces.get(index) else { return Vec::new() };
         let mesh = &piece.mesh;
-        let mut vertices = Vec::with_capacity(mesh.vertex_count() * 9);
-        for ((position, normal), color) in mesh.positions.iter().zip(&mesh.normals).zip(&mesh.color) {
+        let mut vertices = Vec::with_capacity(mesh.vertex_count() * 10);
+        for (((position, normal), color), &mask) in
+            mesh.positions.iter().zip(&mesh.normals).zip(&mesh.color).zip(&mesh.mask)
+        {
             vertices.extend(position.to_array());
             vertices.extend(normal.to_array());
             vertices.extend(color.to_array());
+            vertices.push(mask);
         }
         vertices
     }
@@ -174,6 +235,7 @@ impl BrowserSculpt {
             "Clay" => BrushKind::Clay,
             "Inflate" => BrushKind::Inflate,
             "Smooth" => BrushKind::Smooth,
+            "Mask" => BrushKind::Mask,
             _ => BrushKind::Draw,
         };
         self.brush.strength = strength.clamp(0.0, 1.0);
@@ -389,6 +451,61 @@ mod tests {
         assert_eq!(web.save_project(), edited);
         web.open_project(edited.clone()).unwrap();
         assert_eq!(web.save_project(), edited);
+    }
+
+    #[test]
+    fn obj_bytes_round_trip_multiple_named_pieces_and_reject_bad_inputs() {
+        let input = b"o First
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+o Second
+v 2 0 0
+v 3 0 0
+v 2 1 0
+f 4 5 6
+";
+        let mut web = BrowserSculpt::new();
+        web.import_obj("scene", input).unwrap();
+        assert_eq!((web.piece_count(), web.triangles()), (2, 2));
+        assert_eq!(web.piece_name(0), "First");
+        assert_eq!(web.piece_name(1), "Second");
+        let saved = web.save_project();
+        web.open_project(saved.clone()).unwrap();
+        let exported = web.export_obj().unwrap();
+        let decoded = oxy_io::import_obj_pieces_bytes(&exported, "round trip", None).unwrap();
+        assert_eq!(
+            decoded.iter().map(|(name, mesh)| (name.as_str(), mesh.triangle_count())).collect::<Vec<_>>(),
+            [("First", 1), ("Second", 1)]
+        );
+        assert!(oxy_io::import_obj_pieces_bytes(input, "limited", Some((8, 1))).is_err());
+        assert!(web.import_obj("invalid", b"f 900 901 902").is_err());
+        assert_eq!(web.save_project(), saved);
+    }
+
+    #[test]
+    fn browser_masks_survive_project_round_trip_and_history() {
+        let mut web = BrowserSculpt::new();
+        let before = format::decode(&web.save_project()).unwrap();
+        web.configure_brush("Mask", 0.14, 1.0, false);
+        assert!(web.start_stroke(-0.05, 0.0, 1.6, 1.0, false));
+        assert!(web.move_stroke(0.15, 0.0, 1.6, 1.0));
+        assert!(web.end_stroke());
+        assert!(web.has_mask());
+        let mask_bytes = web.save_project();
+        let masked = format::decode(&mask_bytes).unwrap();
+        assert_eq!(before.pieces[0].mesh.positions, masked.pieces[0].mesh.positions);
+        assert!(masked.pieces[0].mesh.mask.iter().any(|&amount| amount > 0.1));
+        web.open_project(mask_bytes.clone()).unwrap();
+        assert!(web.has_mask());
+        assert!(web.clear_mask());
+        assert!(!web.has_mask());
+        assert!(web.undo());
+        assert!(web.has_mask());
+        assert_eq!(format::decode(&web.save_project()).unwrap(), masked);
+        assert!(web.redo());
+        assert!(!web.has_mask());
     }
 
     #[test]

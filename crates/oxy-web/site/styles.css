@@ -54,6 +54,7 @@ button.primary:hover:not(:disabled) { background: #f9a985; }
 }
 .preview { margin-left: 2px; padding-left: 10px; border-left: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .file-actions, .tool-group { gap: 5px; }
+.file-actions { min-width: 0; flex-wrap: wrap; }
 main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .toolbar {
   flex-wrap: wrap;
@@ -103,11 +104,14 @@ output { min-width: 40px; color: var(--muted); font-size: 12px; font-variant-num
   line-height: 1.5;
 }
 .inspector { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); overflow: auto; }
-.project-section, .pieces-section, details, .desktop-link { padding: 13px 14px; border-bottom: 1px solid var(--line); }
+.project-section, .pieces-section, .recovery-section, details, .desktop-link { padding: 13px 14px; border-bottom: 1px solid var(--line); }
 h2, h3, p { margin: 0; }
 h2 { font-size: 15px; overflow-wrap: anywhere; }
 h3, summary { font-size: 13px; font-weight: 650; }
-#scene-stats { margin-top: 3px; font-size: 12px; }
+#scene-stats, #recovery-name { margin-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.recovery-actions { display: flex; gap: 5px; margin-top: 8px; }
+#drop-message { z-index: 1; border-color: var(--accent); pointer-events: none; }
+#stage[data-drop] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .muted { color: var(--muted); }
 #pieces { list-style: none; margin: 9px 0 0; padding: 0; display: grid; gap: 4px; }
 #pieces li button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }

@@ -14,9 +14,10 @@
     <div class="identity"><span class="logo" aria-hidden="true"></span><strong>OxyBrush</strong><span class="preview">Web Preview</span></div>
     <div class="file-actions">
       <button id="new-project" type="button" disabled>New</button>
-      <button id="open-project" type="button" disabled>Open .oxb</button>
+      <button id="open-project" type="button" disabled>Open .oxb or .obj</button>
+      <button id="export-obj" type="button" disabled>Export OBJ</button>
       <button id="save-project" class="primary" type="button" disabled>Download .oxb</button>
-      <input id="file-input" type="file" accept=".oxb" hidden>
+      <input id="file-input" type="file" accept=".oxb,.obj" hidden>
     </div>
   </header>
   <main>
@@ -30,9 +31,11 @@
         <button type="button" data-brush="Clay" aria-pressed="false" disabled>Clay</button>
         <button type="button" data-brush="Inflate" aria-pressed="false" disabled>Inflate</button>
         <button type="button" data-brush="Smooth" aria-pressed="false" disabled>Smooth</button>
+        <button type="button" data-brush="Mask" aria-pressed="false" disabled>Mask</button>
       </div>
       <label class="slider"><span>Size</span><input id="size" type="range" min="10" max="160" value="48" disabled><output id="size-value" for="size">48 px</output></label>
       <label class="slider"><span>Strength</span><input id="strength" type="range" min="1" max="100" value="40" disabled><output id="strength-value" for="strength">0.40</output></label>
+      <button id="clear-mask" type="button" disabled>Clear mask</button>
       <label class="mirror"><input id="mirror" type="checkbox" checked disabled> Mirror X</label>
     </nav>
     <div class="workspace">
@@ -40,6 +43,7 @@
         <canvas id="viewport" aria-label="3D sculpting surface"></canvas>
         <span id="brush-ring" class="brush-ring" hidden></span>
         <button id="frame" class="frame" type="button" title="Frame scene (F)" disabled>Frame view</button>
+        <div id="drop-message" class="viewport-message" hidden>Drop an .oxb or .obj here</div>
         <div id="viewport-message" class="viewport-message" role="status">Loading sculpt engine…</div>
       </section>
       <aside class="inspector">
@@ -51,6 +55,14 @@
           <h3>Pieces</h3>
           <ul id="pieces" aria-label="Pieces"></ul>
         </div>
+        <section id="recovery-controls" class="recovery-section" aria-label="Local recovery" hidden>
+          <h3>Local recovery</h3>
+          <p id="recovery-name" class="muted"></p>
+          <div class="recovery-actions">
+            <button id="recover" type="button">Recover</button>
+            <button id="discard-recovery" type="button">Discard</button>
+          </div>
+        </section>
         <details open>
           <summary>Viewport controls</summary>
           <dl>
@@ -59,7 +71,7 @@
             <dt>Middle drag</dt><dd>Pan</dd>
             <dt>Scroll</dt><dd>Zoom</dd>
             <dt>Shift + drag</dt><dd>Smooth</dd>
-            <dt>Alt + drag</dt><dd>Invert</dd>
+            <dt>Alt + drag</dt><dd>Invert or unmask</dd>
           </dl>
         </details>
         <a class="desktop-link" href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases">Desktop Beta releases ↗</a>

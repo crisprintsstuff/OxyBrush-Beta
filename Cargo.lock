@@ -2887,6 +2887,7 @@ dependencies = [
  "glam",
  "oxy-doc",
  "oxy-history",
+ "oxy-io",
  "oxy-mesh",
  "oxy-sculpt",
  "wasm-bindgen",
