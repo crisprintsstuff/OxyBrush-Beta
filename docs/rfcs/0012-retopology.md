@@ -136,3 +136,26 @@ Drawing and picking use the same current-camera visibility check, including
 during orbit. Back-facing cage faces and points behind a visible scene
 piece are excluded. Loose points are tested against the visible pieces.
 [Beta #102](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/102)
+
+## Follow-up · Cage visibility at silhouettes
+
+[Request #102](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/102)
+reports front-facing cage sections disappearing early while orbiting.
+Beta clips a partly covered edge when one endpoint is visible, and can
+fill a face with one continuous visible run around its boundary. That
+leaves cases where both endpoints are covered but the middle is exposed,
+or the face has several visible regions.
+
+Treat the drawn wires and fill as visible fragments, and use the same
+visibility for picking and editing. Reject back-facing faces and test
+nearer scene geometry at the visible fragment. Keep a cage that follows a
+curved live surface legible at grazing angles, where its straight edges
+can run below the surface between snapped vertices. Visible marks should
+recover as soon as the camera returns to the front.
+
+Acceptance scenes include a strip around a sphere, a narrow object crossing
+the middle of a cage edge with both ends exposed, two foreground objects
+covering the ends of an edge, and a fully occluded patch. Verify face, edge,
+and vertex picking while orbiting. Compare frame time on a modest cage over
+a dense source and keep the visibility results cached while the view and
+geometry stay fixed.
