@@ -10064,7 +10064,7 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
     // `ed.drag` holds a borrow that the surface cursor cannot share.
     enum Mark {
         Select { points: Vec<Vec2>, shape: crate::editor::SelectShape, action: crate::editor::SelectAction },
-        Deferred { mode: StrokeMode, start: Vec2 },
+        Deferred { mode: StrokeMode, kind: BrushKind, start: Vec2, peak_pressure: Option<f32> },
         MaskGesture { start: Vec2 },
         InsertPrimitive { start_pixel: Vec2 },
         CurveCut { kind: BrushKind, start: Vec2, current: Vec2, offset: Vec2 },
@@ -10077,7 +10077,9 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
         Drag::Select { points, shape, action, .. } => {
             Mark::Select { points: points.clone(), shape: *shape, action: *action }
         }
-        Drag::Deferred { mode, start, .. } => Mark::Deferred { mode: *mode, start: *start },
+        Drag::Deferred { mode, kind, start, peak_pressure, .. } => {
+            Mark::Deferred { mode: *mode, kind: *kind, start: *start, peak_pressure: *peak_pressure }
+        }
         Drag::MaskGesture { start } => Mark::MaskGesture { start: *start },
         Drag::InsertPrimitive { start_pixel, .. } => Mark::InsertPrimitive { start_pixel: *start_pixel },
         Drag::CurveCut { kind, start, current, offset, .. } => {
@@ -10203,11 +10205,11 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
                 painter.circle_filled(s0, 5.0, line_color);
             }
         }
-        Mark::Deferred { mode, start } => {
+        Mark::Deferred { mode, kind, start, peak_pressure } => {
             let s = to_pt(start);
             let c = ed.accent_color();
             if mode == StrokeMode::Stamp {
-                let r = s.distance(pos).max(4.0);
+                let r = ed.stamp_cursor_radius(kind, s.distance(pos), peak_pressure);
                 if !try_draw_surface_cursor(&painter, ed, start, r, c, false) {
                     painter.circle_stroke(s, r, EStroke::new(1.5, c));
                 }

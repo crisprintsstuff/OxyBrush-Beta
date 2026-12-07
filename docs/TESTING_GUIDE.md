@@ -63,6 +63,15 @@ Living Strokes, replay the fast stroke and check that it keeps its coverage.
 Repeat on a dense mesh and use **Help > Copy performance report** when
 reporting any gaps or lag.
 
+## Stamp pressure smoke test
+
+Use **Draw > Stamp** with **Pen pressure sets strength** and **Pen pressure
+sets radius** enabled in the brush's Stroke settings. Drag out a stamp,
+press harder while holding still, then ease off and lift the pen. The ring
+and the stamp should grow under pressure and keep the previewed size and
+strength on release. Repeat with a light tap, a firm tap, and a mouse drag.
+One Undo should remove each stamp.
+
 ## Tool locations smoke test
 
 In **Find command**, search for **Pieces > Split > Masked geometry**. Check that **Split masked** shows the same path as the menu. Search for **Mesh Repair** to find the repair tools, and use Enter to open **Sculpt patches** from **Tools Sculpt versions**.
