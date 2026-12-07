@@ -13266,6 +13266,15 @@ mod tests {
 
     #[test]
     fn rig_deferred_levels_survive_save_undo_and_coarse_edits() {
+        check_deferred_pose_save_and_edit(false);
+    }
+
+    #[test]
+    fn masked_rig_deferred_levels_survive_save_undo_and_coarse_edits() {
+        check_deferred_pose_save_and_edit(true);
+    }
+
+    fn check_deferred_pose_save_and_edit(masked: bool) {
         let level_positions = |editor: &Editor| {
             let piece = editor.scene.active();
             let stack = piece.multires.as_ref().unwrap();
@@ -13297,11 +13306,21 @@ mod tests {
         ed.bind_pose_rig(id);
         wait_job(&mut ed);
         let original = level_positions(&ed);
+        if masked {
+            ed.pose_use_mask = true;
+            let piece = ed.scene.active_mut();
+            for (&point, amount) in piece.mesh.positions.iter().zip(&mut piece.mesh.mask) {
+                *amount = if point.x < 0.0 { 1.0 } else { 0.35 };
+            }
+        }
 
         ed.pose_rig(vec![Vec3::ZERO, Vec3::Z * 48.0, Vec3::ZERO]);
         wait_job(&mut ed);
         let posed = level_positions(&ed);
         assert_ne!(original, posed, "{}", ed.status);
+        if masked {
+            assert!(original.iter().zip(&posed).filter(|(p, _)| p.x < 0.0).all(|(p, q)| p == q));
+        }
         assert!(ed.scene.active().multires.as_ref().unwrap().has_deferred_pose());
         let bytes = format::encode(&ed.scene_data());
         ed.undo_scene();

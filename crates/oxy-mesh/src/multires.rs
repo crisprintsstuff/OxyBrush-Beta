@@ -42,6 +42,7 @@ use crate::retopo::Cage;
 use crate::{Mesh, MeshData};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -201,6 +202,33 @@ pub struct PoseLayerOffsets {
     pub after: Vec<Vec3>,
 }
 
+/// Protection captured in subdivision order at the level where the pose was applied.
+#[derive(Debug, Clone)]
+pub struct PoseMask {
+    level: usize,
+    values: Arc<Vec<f32>>,
+}
+
+impl PoseMask {
+    fn fits(&self, stack: &Multires) -> bool {
+        self.level < stack.level_count() && self.values.len() == stack.level_vertex_count(self.level)
+    }
+
+    /// Inherited vertices keep their protection. New vertices interpolate
+    /// the captured mask only when the caller needs their level.
+    pub fn at<'a>(&'a self, stack: &Multires, level: usize) -> Cow<'a, [f32]> {
+        if level <= self.level {
+            Cow::Borrowed(&self.values[..stack.level_vertex_count(level)])
+        } else {
+            let mut values = self.values.as_ref().clone();
+            for k in self.level + 1..=level {
+                values = stack.refine_mask(k, values);
+            }
+            Cow::Owned(values)
+        }
+    }
+}
+
 fn pose_detail_offsets(points: &[Vec3], prediction: &[Vec3]) -> Arc<Vec<Vec3>> {
     if points == prediction {
         Arc::default()
@@ -260,13 +288,43 @@ struct PosedLevel {
     details: Arc<Vec<Vec3>>,
 }
 
-/// Positions and detail stay at their last realized pose until the level is
-/// needed. The original parent is shared, so repeated coarse poses can
-/// replace the cache without retaining a chain of intermediate poses.
+// A masked pose depends on the preceding fine shape. Periodically resolve
+// pending work on the pose worker to bound the reconstruction and memory.
+const MAX_DEFERRED_POSE_STEPS: usize = 4;
+
+#[derive(Debug, Clone)]
+enum DeferredPoseSource {
+    /// A run of unmasked poses can carry detail from the original surface.
+    Parent(Arc<Vec<Vec3>>),
+    /// Preserve the preceding shape for a masked blend, even when the next
+    /// pose clears or changes the mask.
+    Previous(Arc<PreviousPose>),
+}
+
+#[derive(Debug)]
+struct PreviousPose {
+    stack: Multires,
+    mask: Option<PoseMask>,
+    steps: usize,
+}
+
 #[derive(Debug, Clone)]
 struct DeferredPose {
-    source_parent: Arc<Vec<Vec3>>,
+    source: DeferredPoseSource,
     resolved: Arc<OnceLock<PosedLevel>>,
+}
+
+impl DeferredPose {
+    fn previous(&self) -> Option<&PreviousPose> {
+        match &self.source {
+            DeferredPoseSource::Parent(_) => None,
+            DeferredPoseSource::Previous(source) => Some(source),
+        }
+    }
+
+    fn cached_bytes(&self) -> usize {
+        self.resolved.get().map_or(0, |pose| (pose.positions.len() + pose.details.len()) * 12)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -646,13 +704,25 @@ impl Multires {
         let deferred = level.deferred_pose.as_ref()?;
         Some(deferred.resolved.get_or_init(|| {
             let prediction = self.refine_positions(k, self.positions_at(k - 1));
-            if level.details.is_empty() {
-                PosedLevel { positions: prediction.into(), details: Arc::default() }
-            } else {
-                let before = self.refine_positions(k, &deferred.source_parent);
-                let points = carry_pose_detail(&level.triangles, &level.positions, &before, &prediction);
-                PosedLevel { details: pose_detail_offsets(&points, &prediction), positions: points.into() }
-            }
+            let points = match &deferred.source {
+                DeferredPoseSource::Parent(_) if level.details.is_empty() => {
+                    return PosedLevel { positions: prediction.into(), details: Arc::default() };
+                }
+                DeferredPoseSource::Parent(source_parent) => {
+                    let before = self.refine_positions(k, source_parent);
+                    carry_pose_detail(&level.triangles, &level.positions, &before, &prediction)
+                }
+                DeferredPoseSource::Previous(previous) => {
+                    let before = self.refine_positions(k, previous.stack.positions_at(k - 1));
+                    let source = previous.stack.positions_at(k);
+                    let mut points = carry_pose_detail(&level.triangles, source, &before, &prediction);
+                    if let Some(mask) = &previous.mask {
+                        mask_pose_positions(&mut points, source, &mask.at(self, k));
+                    }
+                    points
+                }
+            };
+            PosedLevel { details: pose_detail_offsets(&points, &prediction), positions: points.into() }
         }))
     }
 
@@ -779,32 +849,71 @@ impl Multires {
         )
     }
 
+    /// Capture the displayed mask as it was when the pose was requested.
+    pub fn capture_pose_mask(&self, mesh: &Mesh) -> Option<PoseMask> {
+        if !self.is_bound_to(mesh) || mesh.mask.len() != self.level_vertex_count(self.active) {
+            return None;
+        }
+        let mut values = vec![0.0; mesh.vertex_count()];
+        for (source, &value) in self.level_indices(mesh).into_iter().zip(&mesh.mask) {
+            if value.is_nan() {
+                return None;
+            }
+            values[source as usize] = value.clamp(0.0, 1.0);
+        }
+        Some(PoseMask { level: self.active, values: Arc::new(values) })
+    }
+
+    fn defer_pose(&mut self, mask: Option<&PoseMask>) {
+        if self.active + 1 == self.level_count() {
+            return;
+        }
+        let steps = self
+            .levels
+            .last()
+            .and_then(|l| l.deferred_pose.as_ref())
+            .and_then(DeferredPose::previous)
+            .map_or(0, |pose| pose.steps);
+        let previous = (mask.is_some() || steps > 0).then(|| {
+            let steps = if steps == MAX_DEFERRED_POSE_STEPS {
+                self.materialize_pose_through(self.level_count() - 1);
+                1
+            } else {
+                steps + 1
+            };
+            Arc::new(PreviousPose { stack: self.clone(), mask: mask.cloned(), steps })
+        });
+        for k in self.active + 1..self.level_count() {
+            let source = if let Some(previous) = &previous {
+                DeferredPoseSource::Previous(Arc::clone(previous))
+            } else if let Some(old) = &self.levels[k].deferred_pose {
+                old.source.clone()
+            } else {
+                DeferredPoseSource::Parent(Arc::clone(&self.levels[k - 1].positions))
+            };
+            self.levels[k].deferred_pose = Some(DeferredPose { source, resolved: Arc::default() });
+        }
+    }
+
     /// Pose the base cage and carry sculpt detail with the local surface.
-    /// A pose without masks or applied layer offsets can wait to rebuild
-    /// levels above the displayed mesh.
+    /// Only applied layer offsets require all levels to be rebuilt immediately.
     pub fn repose_levels(
         &mut self,
         mesh: &mut Mesh,
         base_frames: &[Mat4],
-        masks: Option<&[Vec<f32>]>,
+        mask: Option<&PoseMask>,
         layers: &[PoseLayerOffsets],
     ) -> Option<()> {
         if !self.is_bound_to(mesh)
             || self.base_positions().len() != base_frames.len()
-            || masks.is_some_and(|masks| masks.len() != self.level_count())
+            || mask.is_some_and(|mask| !mask.fits(self))
             || (!layers.is_empty() && layers.len() != self.level_count())
         {
             return None;
         }
         self.sync_from(mesh);
-        let last = if masks.is_none() && layers.is_empty() {
-            for k in self.active + 1..self.level_count() {
-                let source_parent = self.levels[k]
-                    .deferred_pose
-                    .as_ref()
-                    .map_or_else(|| Arc::clone(&self.levels[k - 1].positions), |old| Arc::clone(&old.source_parent));
-                self.levels[k].deferred_pose = Some(DeferredPose { source_parent, resolved: Arc::default() });
-            }
+        let last = if layers.is_empty() {
+            self.defer_pose(mask);
             self.active
         } else {
             self.materialize_pose_through(self.level_count() - 1);
@@ -815,11 +924,9 @@ impl Multires {
         for k in 0..=last {
             let level = &self.levels[k];
             let layer = layers.get(k);
-            let mask = masks.map(|masks| masks[k].as_slice());
+            let mask = mask.map(|mask| mask.at(self, k));
             let points = &level.positions;
-            if mask.is_some_and(|mask| mask.len() != points.len())
-                || layer
-                    .is_some_and(|offsets| offsets.before.len() != points.len() || offsets.after.len() != points.len())
+            if layer.is_some_and(|offsets| offsets.before.len() != points.len() || offsets.after.len() != points.len())
             {
                 return None;
             }
@@ -839,14 +946,14 @@ impl Multires {
             // prediction in step with the masked pose of the lower level.
             let moved = if let Some(offsets) = layer {
                 let mut moved: Vec<_> = clean.iter().zip(&offsets.after).map(|(&p, &d)| p + d).collect();
-                if let Some(mask) = mask {
+                if let Some(mask) = mask.as_deref() {
                     mask_pose_positions(&mut moved, points, mask);
                 }
                 Some(Arc::new(moved))
             } else {
                 None
             };
-            if let Some(mask) = mask {
+            if let Some(mask) = mask.as_deref() {
                 mask_pose_positions(&mut clean, &old, mask);
             }
             old_parent = old;
@@ -1521,22 +1628,31 @@ impl Multires {
         }
     }
 
+    fn refine_mask(&self, k: usize, mut mask: Vec<f32>) -> Vec<f32> {
+        match self.levels[k].refinement.as_deref().expect("refined level") {
+            Refinement::Loop(r) => {
+                let edges: Vec<_> = r.edges.iter().map(|e| (mask[e.a as usize] + mask[e.b as usize]) * 0.5).collect();
+                mask.extend(edges);
+                mask
+            }
+            Refinement::Cc(r) => {
+                let polys = self.levels[k - 1].polys.as_deref().expect("quad level");
+                linear_cc_mask(mask, polys, r)
+            }
+        }
+    }
+
     /// Attributes of level `k − 1` carried up to level `k` (interpolated).
     fn attributes_up_carried(&self, k: usize, mut a: Attributes) -> Attributes {
         a.color = self.refine_colors(k, a.color);
-        let r = match self.levels[k].refinement.as_deref().expect("refined level") {
-            Refinement::Loop(r) => r,
-            Refinement::Cc(r) => {
-                return cc_attributes_up(self.levels[k - 1].polys.as_deref().expect("quad level"), r, a);
-            }
-        };
-        let mut mask = a.mask;
-        let edge_mask: Vec<f32> = r.edges.iter().map(|e| (mask[e.a as usize] + mask[e.b as usize]) * 0.5).collect();
-        mask.extend(edge_mask);
+        a.mask = self.refine_mask(k, a.mask);
+        if let Some(polys) = &self.levels[k - 1].polys {
+            return cc_attributes_up(polys, a);
+        }
         // Each coarse triangle becomes four consecutive children.
         let groups = a.groups.iter().flat_map(|&g| [g; 4]).collect();
         let hidden = a.hidden.iter().flat_map(|&h| [h; 4]).collect();
-        Attributes { mask, color: a.color, groups, hidden }
+        Attributes { mask: a.mask, color: a.color, groups, hidden }
     }
 
     /// Attributes of level `k` carried down to level `k − 1`.
@@ -1625,13 +1741,33 @@ impl Multires {
                     + l.uv.len() * 24
                     + l.positions.len() * 16
                     + l.polys.as_deref().map_or(0, Polys::bytes)
-                    + l.deferred_pose
-                        .as_ref()
-                        .and_then(|p| p.resolved.get())
-                        .map_or(0, |pose| (pose.positions.len() + pose.details.len()) * 12)
+                    + l.deferred_pose.as_ref().map_or(0, DeferredPose::cached_bytes)
             })
             .sum();
-        levels + self.unclamped_paint.capacity() * 16
+        levels + self.unclamped_paint.capacity() * 16 + self.previous_pose_bytes()
+    }
+
+    fn previous_pose_bytes(&self) -> usize {
+        let previous =
+            self.levels.last().and_then(|level| level.deferred_pose.as_ref()).and_then(DeferredPose::previous);
+        previous.map_or(0, |pose| {
+            let stack = &pose.stack;
+            let geometry: usize = stack.levels[..=stack.active]
+                .iter()
+                .map(|level| (level.positions.len() + level.details.len()) * 12)
+                .sum();
+            let cached: usize = stack
+                .levels
+                .iter()
+                .filter_map(|level| level.deferred_pose.as_ref())
+                .map(DeferredPose::cached_bytes)
+                .sum();
+            geometry
+                + cached
+                + stack.unclamped_paint.capacity() * 16
+                + pose.mask.as_ref().map_or(0, |mask| mask.values.len() * 4)
+                + stack.previous_pose_bytes()
+        })
     }
 
     // ---- persistence ----
@@ -2332,25 +2468,21 @@ fn linear_cc_points(mut points: Vec<Vec3>, polys: &Polys, r: &CcRefinement) -> V
     points
 }
 
-/// Carry the mask, groups and visibility of a coarse Catmull–Clark level
-/// up one level. The caller already carried the color. New points average
-/// their source masks. Each quad inherits its coarse face's group, and is
-/// hidden when the whole face was.
-fn cc_attributes_up(polys: &Polys, r: &CcRefinement, a: Attributes) -> Attributes {
-    let spread = |vals: Vec<f32>| -> Vec<f32> {
-        let mut out = vals;
-        let edge: Vec<f32> = r.edges.iter().map(|e| (out[e.a as usize] + out[e.b as usize]) * 0.5).collect();
-        let face: Vec<f32> = (0..polys.len())
-            .map(|f| {
-                let k = polys.corners(f);
-                k.iter().map(|&v| out[v as usize]).sum::<f32>() / k.len() as f32
-            })
-            .collect();
-        out.extend(edge);
-        out.extend(face);
-        out
-    };
-    let mask = spread(a.mask);
+fn linear_cc_mask(mut mask: Vec<f32>, polys: &Polys, r: &CcRefinement) -> Vec<f32> {
+    mask.reserve(r.edges.len() + polys.len());
+    for e in &r.edges {
+        mask.push((mask[e.a as usize] + mask[e.b as usize]) * 0.5);
+    }
+    for f in 0..polys.len() {
+        let corners = polys.corners(f);
+        mask.push(corners.iter().map(|&v| mask[v as usize]).sum::<f32>() / corners.len() as f32);
+    }
+    mask
+}
+
+/// Carry groups and visibility up one Catmull–Clark level after the mask
+/// and color have already been interpolated.
+fn cc_attributes_up(polys: &Polys, a: Attributes) -> Attributes {
     let mut groups = Vec::with_capacity(2 * polys.corner_total());
     let mut hidden = Vec::with_capacity(2 * polys.corner_total());
     for f in 0..polys.len() {
@@ -2360,7 +2492,7 @@ fn cc_attributes_up(polys: &Polys, r: &CcRefinement, a: Attributes) -> Attribute
         groups.extend(std::iter::repeat_n(g, n));
         hidden.extend(std::iter::repeat_n(h, n));
     }
-    Attributes { mask, color: a.color, groups, hidden }
+    Attributes { mask: a.mask, color: a.color, groups, hidden }
 }
 
 /// Child triangle ranges in Catmull–Clark face order.
@@ -2668,7 +2800,10 @@ mod tests {
             deferred.repose_levels(&mut base, &frames, None, &[]).unwrap();
             eager.repose_levels(&mut top, &frames, None, &[]).unwrap();
             let pending = deferred.levels[2].deferred_pose.as_ref().unwrap();
-            assert!(Arc::ptr_eq(&pending.source_parent, &source_parent));
+            let DeferredPoseSource::Parent(parent) = &pending.source else {
+                panic!("expected the original pose parent")
+            };
+            assert!(Arc::ptr_eq(parent, &source_parent));
             assert!(Arc::ptr_eq(&deferred.levels[2].positions, &source_fine));
             assert!(pending.resolved.get().is_none());
 
@@ -2686,6 +2821,71 @@ mod tests {
             for (vertex, index) in eager.level_indices(&top).into_iter().enumerate() {
                 assert!(saved[2][index as usize].abs_diff_eq(first_eager[vertex], 2e-6));
             }
+        }
+    }
+
+    #[test]
+    fn deferred_masked_poses_match_each_eager_blend() {
+        for scheme in [Scheme::Loop, Scheme::CatmullClark] {
+            let base = primitives::plane(4, 2.0);
+            let mut deferred = Multires::new_with(&base, scheme, None);
+            let data = deferred.add_level(&base);
+            let mid = rebuild(&mut deferred, data);
+            let data = deferred.add_level(&mid);
+            let mut top = rebuild(&mut deferred, data);
+            let tip = top.positions.len() - 1;
+            top.positions[tip] += Vec3::Y * 0.125;
+            deferred.set_active_positions(&top);
+            let mut eager = deferred.clone();
+            let data = deferred.set_level(&top, 0);
+            let mut base = rebuild(&mut deferred, data);
+            let initial_fine = Arc::clone(&deferred.levels[2].positions);
+
+            for step in 0..=MAX_DEFERRED_POSE_STEPS {
+                for (i, protection) in base.mask.iter_mut().enumerate() {
+                    *protection = match (i + step) % 4 {
+                        0 => 1.0,
+                        1 => 0.35,
+                        _ => 0.0,
+                    };
+                }
+                // A later unmasked pose must still inherit earlier masked shapes.
+                let mask = (step != 1).then(|| deferred.capture_pose_mask(&base).unwrap());
+                let before = eager.positions_at(2).to_vec();
+                let frames: Vec<_> =
+                    deferred.base_positions().iter().map(|p| Mat4::from_rotation_z(0.19 + p.x * 0.17)).collect();
+                deferred.repose_levels(&mut base, &frames, mask.as_ref(), &[]).unwrap();
+                eager.repose_levels(&mut top, &frames, mask.as_ref(), &[]).unwrap();
+                if let Some(mask) = &mask {
+                    let protection = mask.at(&deferred, 2);
+                    assert!(
+                        protection
+                            .iter()
+                            .zip(before.iter().zip(eager.positions_at(2)))
+                            .filter(|(amount, _)| **amount == 1.0)
+                            .all(|(_, (old, new))| old == new)
+                    );
+                }
+
+                let pending = deferred.levels[2].deferred_pose.as_ref().unwrap();
+                assert!(pending.resolved.get().is_none());
+                if step < MAX_DEFERRED_POSE_STEPS {
+                    assert!(Arc::ptr_eq(&deferred.levels[2].positions, &initial_fine));
+                    assert_eq!(pending.previous().unwrap().steps, step + 1);
+                } else {
+                    assert!(!Arc::ptr_eq(&deferred.levels[2].positions, &initial_fine));
+                    assert_eq!(pending.previous().unwrap().steps, 1);
+                }
+            }
+
+            // Editing the live mask does not change a pose already applied.
+            base.mask.fill(0.0);
+            let data = deferred.set_level(&base, 1);
+            let mid = rebuild(&mut deferred, data);
+            assert_eq!(deferred.positions_at(1), eager.positions_at(1));
+            assert!(deferred.levels[2].deferred_pose.as_ref().unwrap().resolved.get().is_none());
+            let data = deferred.set_level(&mid, 2);
+            assert_eq!(data.positions, eager.positions_at(2));
         }
     }
 
