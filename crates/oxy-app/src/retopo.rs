@@ -31,6 +31,7 @@ mod contour;
 mod slide;
 pub(crate) mod strip;
 mod strokes;
+mod visibility;
 pub use strokes::StrokeSample;
 
 /// Screen distance (logical points) within which a press picks a point or edge.
@@ -77,8 +78,7 @@ pub struct Retopo {
     pub screen: Vec<Option<Vec2>>,
     view_key: Option<ViewKey>,
     occluder_indices: Vec<RaycastIndex>,
-    /// Faces whose winding faces the current camera.
-    front_faces: Vec<bool>,
+    pub(crate) visible_faces: Vec<Vec<[Vec2; 3]>>,
     pub(crate) visible_edges: Vec<VisibleEdge>,
     /// Bumped on every change to the cage's points.
     generation: u64,
@@ -93,43 +93,18 @@ pub(crate) struct VisibleEdge {
 
 struct CageView {
     screen: Vec<Option<Vec2>>,
-    front_faces: Vec<bool>,
+    faces: Vec<Vec<[Vec2; 3]>>,
     edges: Vec<VisibleEdge>,
 }
 
 impl Retopo {
-    pub(crate) fn visible_edge(&self, a: u32, b: u32) -> Option<&VisibleEdge> {
+    pub(crate) fn visible_edge_at(&self, a: u32, b: u32, t: f32) -> Option<&VisibleEdge> {
         let key = [a.min(b), a.max(b)];
-        let i = self.visible_edges.binary_search_by_key(&key, |edge| edge.vertices).ok()?;
-        self.visible_edges.get(i)
-    }
-
-    /// Clip a face with a single visible run of corners along its perimeter.
-    pub(crate) fn visible_face(&self, i: usize, corners: &[u32]) -> Option<Vec<Vec2>> {
-        if !self.front_faces.get(i).copied().unwrap_or(false) {
-            return None;
-        }
-        let mut points = Vec::with_capacity(corners.len());
-        let mut cuts = 0;
-        for (&a, &b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
-            let pa = *self.screen.get(a as usize)?;
-            let pb = *self.screen.get(b as usize)?;
-            if let Some(pa) = pa {
-                points.push(pa);
-            }
-            if pa.is_some() != pb.is_some() {
-                cuts += 1;
-                // A straight cut between several disjoint runs could fill
-                // across an occluder. Leave their visible wires independently.
-                if cuts > 2 {
-                    return None;
-                }
-                let edge = self.visible_edge(a, b)?;
-                let hidden = if pa.is_none() { a } else { b };
-                points.push(edge.points[usize::from(hidden == edge.vertices[1])]);
-            }
-        }
-        (points.len() >= 3).then_some(points)
+        let first = self.visible_edges.partition_point(|edge| edge.vertices < key);
+        self.visible_edges[first..]
+            .iter()
+            .take_while(|edge| edge.vertices == key)
+            .find(|edge| (edge.range[0] - 1e-5..=edge.range[1] + 1e-5).contains(&t))
     }
 }
 
@@ -449,7 +424,7 @@ impl Editor {
             screen: Vec::new(),
             view_key: None,
             occluder_indices: Vec::new(),
-            front_faces: Vec::new(),
+            visible_faces: Vec::new(),
             visible_edges: Vec::new(),
             generation: 0,
         });
@@ -630,127 +605,13 @@ impl Editor {
             r.occluder_indices = rebuilt;
         }
         r.screen = view.screen;
-        r.front_faces = view.front_faces;
+        r.visible_faces = view.faces;
         r.visible_edges = view.edges;
         r.view_key = Some(key);
     }
 
     fn retopo_compute_screen(&self, cage: &Cage, occluders: &[&Piece], indices: &[RaycastIndex]) -> CageView {
-        use rayon::prelude::*;
-        let size = self.canvas_size();
-        let origin = Vec2::new(self.canvas[0], self.canvas[1]);
-        let camera = self.camera;
-        let projection = camera.view_projection(size.x / size.y);
-        let inverse = projection.inverse();
-        let eye = camera.eye();
-        let forward = camera.forward();
-        let mut facing = vec![true; cage.positions.len()];
-        for face in &cage.faces {
-            for &v in corners(face) {
-                facing[v as usize] = false;
-            }
-        }
-        let front_faces: Vec<_> = cage
-            .faces
-            .iter()
-            .map(|face| {
-                let vertices = corners(face);
-                let points: Vec<_> = vertices.iter().map(|&v| cage.positions[v as usize]).collect();
-                let toward = if camera.orthographic { -forward } else { eye - points[0] };
-                let front = oxy_mesh::retopo::polygon_normal(&points).dot(toward) >= 0.0;
-                if front {
-                    for &v in vertices {
-                        facing[v as usize] = true;
-                    }
-                }
-                front
-            })
-            .collect();
-        let surface = self.surface_piece();
-        let tolerance = surface.map_or(1e-6, |p| p.mesh.bounds().extent().length() * 2e-3).max(1e-6);
-        let surface_index = surface.and_then(|p| occluders.iter().position(|q| p.id == q.id));
-        let project = |p: Vec3| {
-            let clip = projection * p.extend(1.0);
-            (clip.w > 0.0).then(|| clip.truncate().truncate() / clip.w)
-        };
-        let to_screen = |ndc: Vec2| (ndc * Vec2::new(0.5, -0.5) + Vec2::splat(0.5)) * size;
-        let ray = |p: Vec3, ndc: Vec2| {
-            let origin = inverse.project_point3(ndc.extend(0.0));
-            let end = inverse.project_point3(ndc.extend(1.0));
-            let direction = (end - origin).normalize();
-            let limit = (p - origin).dot(direction) - tolerance;
-            (origin, direction, limit)
-        };
-        let visible_at = |p: Vec3, skip: Option<usize>| {
-            let ndc = project(p)?;
-            let s = to_screen(ndc);
-            if s.x < -50.0 || s.y < -50.0 || s.x > size.x + 50.0 || s.y > size.y + 50.0 {
-                return None;
-            }
-            let (eye, direction, limit) = ray(p, ndc);
-            let hidden = occluders
-                .iter()
-                .zip(indices)
-                .enumerate()
-                .any(|(i, (p, index))| Some(i) != skip && index.blocks_view(&p.mesh, eye, direction, limit));
-            (!hidden).then_some(s + origin)
-        };
-        let screen: Vec<_> = cage
-            .positions
-            .par_iter()
-            .zip(&facing)
-            .map(|(&p, &front)| front.then(|| visible_at(p, None)).flatten())
-            .collect();
-        let mut edges: Vec<_> = cage
-            .edge_faces()
-            .into_par_iter()
-            .filter_map(|(vertices @ [a, b], faces)| {
-                if !faces.iter().any(|&f| front_faces[f]) {
-                    return None;
-                }
-                let ends = [screen[a as usize], screen[b as usize]];
-                match ends {
-                    [Some(a), Some(b)] => Some(VisibleEdge { vertices, points: [a, b], range: [0.0, 1.0] }),
-                    [None, None] => None,
-                    _ => {
-                        // Find the boundary along a partially covered edge.
-                        // Query it once per shared edge and reuse it for picking and painting.
-                        let first = usize::from(ends[0].is_none());
-                        let last = 1 - first;
-                        let mut from = cage.positions[vertices[first] as usize];
-                        let mut to = cage.positions[vertices[last] as usize];
-                        let start = ends[first]?;
-                        let ndc = project(to)?;
-                        let end = to_screen(ndc) + origin;
-                        // A straight cage edge can run under the curved live surface
-                        // between its endpoints. Preserve that overlay when the
-                        // hidden endpoint was covered by a different piece.
-                        let skip_surface = surface_index.filter(|&i| {
-                            let (eye, direction, limit) = ray(to, ndc);
-                            !indices[i].blocks_view(&occluders[i].mesh, eye, direction, limit)
-                        });
-                        let mut cut = start;
-                        for _ in 0..7 {
-                            let middle = from.midpoint(to);
-                            if let Some(s) = visible_at(middle, skip_surface) {
-                                from = middle;
-                                cut = s;
-                            } else {
-                                to = middle;
-                            }
-                        }
-                        let mut points = [start; 2];
-                        points[last] = cut;
-                        let mut range = [first as f32; 2];
-                        let fraction = edge_fraction(start, end, cut);
-                        range[last] = if first == 0 { fraction } else { 1.0 - fraction };
-                        Some(VisibleEdge { vertices, points, range })
-                    }
-                }
-            })
-            .collect();
-        edges.sort_unstable_by_key(|edge| edge.vertices);
-        CageView { screen, front_faces, edges }
+        visibility::compute(self, cage, occluders, indices, self.surface_piece().map(|piece| piece.id))
     }
 
     /// The point, edge or face of the cage under window pixel `p`.
@@ -769,11 +630,7 @@ impl Editor {
         if let Some(edge) = self.retopo_edge_at(p) {
             return Some(edge);
         }
-        cage.faces
-            .iter()
-            .enumerate()
-            .find(|(i, f)| r.visible_face(*i, corners(f)).is_some_and(|pts| inside(&pts, p)))
-            .map(|(i, _)| Hit::Face(i))
+        r.visible_faces.iter().position(|fragments| fragments.iter().any(|triangle| inside(triangle, p))).map(Hit::Face)
     }
 
     /// Pick an edge directly, even when its endpoints are in pick range.
@@ -2216,6 +2073,54 @@ mod tests {
         assert!(matches!(e.retopo_hit(point), Some(Hit::Vertex(0))));
     }
 
+    fn add_screen_occluder(e: &mut Editor, min: Vec2, max: Vec2) {
+        let points = [min, Vec2::new(max.x, min.y), max, Vec2::new(min.x, max.y)];
+        let middle = e.camera.eye().lerp(e.camera.target, 0.5);
+        let forward = e.camera.forward();
+        let positions = points
+            .into_iter()
+            .map(|p| {
+                let (origin, ray) = e.camera.ray(p, e.canvas_size());
+                origin + ray * (middle - origin).dot(forward) / ray.dot(forward)
+            })
+            .collect();
+        e.scene.pieces.push(Piece::new("Occluder", Mesh::new(positions, vec![[0, 1, 2], [0, 2, 3]])));
+    }
+
+    #[test]
+    fn cage_fragments_show_and_pick_the_exposed_middle_between_two_blockers() {
+        let mut e = editor();
+        first_quad(&mut e);
+        add_screen_occluder(&mut e, Vec2::new(345.0, 235.0), Vec2::new(385.0, 365.0));
+        add_screen_occluder(&mut e, Vec2::new(415.0, 235.0), Vec2::new(455.0, 365.0));
+        e.retopo_refresh_view();
+        let view = e.retopo.as_ref().unwrap();
+        assert!(view.screen.iter().all(Option::is_none));
+        assert_eq!(view.visible_edges.len(), 2);
+        assert!(
+            matches!(e.retopo_edge_at(Vec2::new(400.0, 260.0)), Some(Hit::Edge(_, _, t)) if (t - 0.5).abs() < 0.01)
+        );
+        assert!(matches!(e.retopo_hit(Vec2::new(400.0, 300.0)), Some(Hit::Face(0))));
+        assert!(e.retopo_hit(Vec2::new(370.0, 300.0)).is_none());
+    }
+
+    #[test]
+    fn cage_fragments_split_an_edge_and_face_behind_a_foreground_strip() {
+        let mut e = editor();
+        first_quad(&mut e);
+        add_screen_occluder(&mut e, Vec2::new(385.0, 235.0), Vec2::new(415.0, 365.0));
+        e.retopo_refresh_view();
+        let view = e.retopo.as_ref().unwrap();
+        assert_eq!(view.screen.iter().flatten().count(), 4);
+        assert_eq!(view.visible_edges.len(), 6);
+        assert!(e.retopo_hit(Vec2::new(400.0, 260.0)).is_none());
+        assert!(e.retopo_hit(Vec2::new(400.0, 300.0)).is_none());
+        for x in [372.0, 428.0] {
+            assert!(matches!(e.retopo_edge_at(Vec2::new(x, 260.0)), Some(Hit::Edge(..))));
+            assert!(matches!(e.retopo_hit(Vec2::new(x, 300.0)), Some(Hit::Face(0))));
+        }
+    }
+
     #[test]
     fn partly_occluded_cage_keeps_its_visible_face_and_edges() {
         let mut e = editor();
@@ -2226,19 +2131,7 @@ mod tests {
         assert!(matches!(e.retopo_hit(left), Some(Hit::Face(0))));
         assert!(matches!(e.retopo_hit(right), Some(Hit::Face(0))));
 
-        // Put a rectangular surface in front of the right half of the cage.
-        let screen =
-            [Vec2::new(400.0, 240.0), Vec2::new(480.0, 240.0), Vec2::new(480.0, 360.0), Vec2::new(400.0, 360.0)];
-        let middle = e.camera.eye().lerp(e.camera.target, 0.5);
-        let forward = e.camera.forward();
-        let positions = screen
-            .into_iter()
-            .map(|p| {
-                let (origin, ray) = e.camera.ray(p, e.canvas_size());
-                origin + ray * (middle - origin).dot(forward) / ray.dot(forward)
-            })
-            .collect();
-        e.scene.pieces.push(Piece::new("Occluder", Mesh::new(positions, vec![[0, 1, 2], [0, 2, 3]])));
+        add_screen_occluder(&mut e, Vec2::new(400.0, 240.0), Vec2::new(480.0, 360.0));
         e.retopo_refresh_view();
 
         let view = e.retopo.as_ref().unwrap();

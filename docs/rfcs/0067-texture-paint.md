@@ -123,22 +123,16 @@ and their face visibility for occlusion.
 
 ## Image-driven vertex paint
 
-[Request #89](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/89)
-shows an RGB image applied directly to a mesh's vertex colors. In
-**Paint > Vertex color**, load a PNG or JPEG image source for Paint. Keep the source
-separate from the grayscale alpha, which continues to control coverage.
-Start with a single image stamp using the existing Stamp drag to size and
-rotate it. The image follows the stamp in the brush frame, while its alpha,
-brush strength, pressure, and the sculpt mask determine paint coverage.
-Support existing RGB paint and pieces without UVs. Use the current
-front-face and hidden-face rules and apply the effect in one Undo step.
+In **Paint > Vertex color**, choose **Load paint image…** for a PNG or JPEG
+and drag the Stamp gesture to size and rotate it on the mesh. The image
+supplies RGB and opacity in the brush frame. Its opacity combines with the
+brush alpha, falloff, pressure, strength, sculpt mask, and face visibility.
 
-The result saves as ordinary vertex colors and restores with Undo and Redo.
-Painted detail depends on vertex density. Test a transparent colored mark
-on a UV-free sphere, including a masked quadrant and its back side. Check
-the gesture on low- and high-resolution meshes and after saving and reopening.
+Each stamp takes one Undo step and saves its result as ordinary vertex
+colors. Detail depends on vertex density. The loaded image is available
+during the session, and a stroke recipe does not embed its pixels.
 Layered image projection into a UV texture remains available under
-**Texture paint > Stencil**.
+**Texture paint > Stencil**. [Beta #89](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/89)
 
 ## Texture retouching
 

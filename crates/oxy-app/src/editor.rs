@@ -1625,6 +1625,8 @@ pub struct Editor {
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_paint_texture: Option<bool>,
     pub(crate) texture_stencil: crate::texture_stencil::Stencil,
+    pub(crate) vertex_paint_image: Option<oxy_doc::ReferenceImage>,
+    pub(crate) load_vertex_paint_image: bool,
     pub(crate) texture_retouch: crate::texture_retouch::Retouch,
     pub status: String,
     /// A short message shown over the viewport for a few seconds.
@@ -2015,6 +2017,8 @@ impl Default for Editor {
             uv_view: Default::default(),
             export_paint_texture: None,
             texture_stencil: crate::texture_stencil::Stencil::default(),
+            vertex_paint_image: None,
+            load_vertex_paint_image: false,
             texture_retouch: crate::texture_retouch::Retouch::default(),
             status: "Welcome to OxyBrush. Drag on the model to sculpt, drag on empty space to orbit. Press F1 for shortcuts.".into(),
             toast: None,
@@ -5767,7 +5771,8 @@ impl Editor {
         let piece = doc.scene.active_mut();
         doc.history.begin_with(kind.label(), piece.id, &piece.mesh, paints || piece.mesh.is_painted());
         let history = &mut doc.history;
-        stroke.stamp(&mut piece.mesh, sample, STAMP_REPEATS, &mut |m, c| history.touch(m, c));
+        let repeats = if stroke.uses_paint_image() { 1 } else { STAMP_REPEATS };
+        stroke.stamp(&mut piece.mesh, sample, repeats, &mut |m, c| history.touch(m, c));
         if commit {
             let recipe = stroke.take_recipe();
             self.commit_living_stroke(kind, recipe);
@@ -5810,10 +5815,25 @@ impl Editor {
         let hit = self.scene.active().mesh.raycast(o, d)?;
         let angle = if click { 0.0 } else { -drag.y.atan2(drag.x) };
         let radius = self.world_radius(hit.point, self.stamp_radius_pt(distance_pt));
-        let stroke = self.new_stroke_seeded(kind, invert, radius, angle, None, scene_targets);
+        let mut stroke = self.new_stroke_seeded(kind, invert, radius, angle, None, scene_targets);
+        if kind == BrushKind::Paint
+            && !invert
+            && let Some(source) = &self.vertex_paint_image
+            && let Some(image) = oxy_sculpt::PaintImage::new(source.size, source.pixels.clone())
+        {
+            stroke = stroke.with_paint_image(image, self.camera.up(), angle);
+        }
         let pressure = self.calibrated_pressure(peak_pressure.unwrap_or(self.pressure));
         let sample = StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure };
         Some((stroke, sample))
+    }
+
+    pub(crate) fn set_vertex_paint_image(&mut self, image: oxy_doc::ReferenceImage) {
+        self.status = format!("Loaded {} for vertex paint", image.placement.name);
+        self.vertex_paint_image = Some(image);
+        self.brush_kind = BrushKind::Paint;
+        self.stroke_mode = StrokeMode::Stamp;
+        self.texture_paint = false;
     }
 
     fn finish_line(&mut self, kind: BrushKind, invert: bool, start: Vec2, end: Vec2) {
@@ -16228,6 +16248,62 @@ mod tests {
             .collect();
         old.apply_settings(&crate::settings::Settings::from_text(&stripped));
         assert_eq!((old.brush_kind, old.brush_radius_pt), before);
+    }
+
+    #[test]
+    fn vertex_paint_image_stamps_uv_free_mesh_and_round_trips() {
+        let mut e = editor();
+        e.camera.snap(0.0, 0.0);
+        e.symmetry = Symmetry::default();
+        e.front_faces_only = true;
+        e.pressure_strength = true;
+        e.pressure_radius = false;
+        *e.strength_mut(BrushKind::Paint) = 1.0;
+        let image = oxy_doc::ReferenceImage {
+            size: [3, 1],
+            pixels: Arc::from([255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 0]),
+            ..crate::texture_stencil::test_image([0; 4])
+        };
+        e.set_vertex_paint_image(image);
+        let mesh = &mut e.scene.active_mut().mesh;
+        assert!(!mesh.has_uvs());
+        let old_colors = mesh.color.clone();
+        for (mask, p) in mesh.mask.iter_mut().zip(&mesh.positions) {
+            if p.y > 0.06 {
+                *mask = 1.0;
+            }
+        }
+        let start = Vec2::new(400.0, 300.0);
+        e.pointer = Some(start);
+        e.set_pointer_pressure(Some(0.8));
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(start + Vec2::X * 115.0);
+        e.flush_stamp();
+        let preview = e.scene.active().mesh.color.clone();
+        assert_ne!(preview, old_colors, "live Stamp preview");
+        e.set_pointer_pressure(Some(0.02));
+        e.pointer_up();
+
+        let mesh = &e.scene.active().mesh;
+        let colors = mesh.color.clone();
+        assert_eq!(colors, preview, "pen-up retains the pressure used for the preview");
+        assert!(colors.iter().any(|c| c.x > c.y + 0.05));
+        assert!(colors.iter().any(|c| c.z > c.y + 0.05));
+        for (&p, &color) in mesh.positions.iter().zip(&colors) {
+            if p.y > 0.06 || p.z < 0.0 || p.x > 0.63 {
+                assert_eq!(color, Vec3::ONE, "{p:?} should keep its original color");
+            }
+            assert!(color.y <= color.x.max(color.z), "transparent green must not bleed into the image");
+        }
+        assert_eq!(e.history.undo_labels().count(), 1);
+        assert!(!e.can_replay_last_stroke());
+        e.undo();
+        assert_eq!(e.scene.active().mesh.color, old_colors);
+        e.redo();
+        assert_eq!(e.scene.active().mesh.color, colors);
+        let data = oxy_doc::format::decode(&oxy_doc::format::encode(&e.scene.to_data())).unwrap();
+        let reopened = Scene::from_data(data).unwrap();
+        assert_eq!(reopened.active().mesh.color, colors);
     }
 
     #[test]

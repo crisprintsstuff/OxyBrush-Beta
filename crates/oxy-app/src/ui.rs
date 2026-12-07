@@ -33,6 +33,7 @@ pub enum UiAction {
         material: bool,
     },
     LoadStencil,
+    LoadVertexPaintImage,
     LoadSvg,
     LoadTextGeometry(crate::text_geometry_ui::FileKind),
     SaveShot(crate::shot_preview::RenderOutput),
@@ -1212,6 +1213,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         && action.is_none()
     {
         action = Some(UiAction::LoadRenderTexture(request));
+    }
+    if action.is_none() && std::mem::take(&mut ed.load_vertex_paint_image) {
+        action = Some(UiAction::LoadVertexPaintImage);
     }
     if action.is_none() && std::mem::take(&mut ed.texture_stencil.load_requested) {
         action = Some(UiAction::LoadStencil);
@@ -8221,7 +8225,43 @@ const SWATCHES: [[f32; 3]; 8] = [
     [1.0, 1.0, 1.0],
 ];
 
+pub(crate) fn vertex_paint_image_controls(ui: &mut Ui, ed: &mut Editor) {
+    let Some(image) = &ed.vertex_paint_image else {
+        if ui.button("Load paint image…").on_hover_text("Stamp PNG or JPEG colors onto the mesh").clicked() {
+            ed.load_vertex_paint_image = true;
+        }
+        return;
+    };
+    let active = ed.brush_kind == BrushKind::Paint && ed.stroke_mode == StrokeMode::Stamp;
+    let name = image.placement.name.clone();
+    ui.menu_button(if active { "Image stamp ▾" } else { "Paint image ▾" }, |ui| {
+        ui.label(name);
+        if active {
+            ui.weak("Drag to size and rotate the stamp.");
+        } else if ui.button("Use image stamp").clicked() {
+            ed.brush_kind = BrushKind::Paint;
+            ed.stroke_mode = StrokeMode::Stamp;
+            ui.close();
+        }
+        if ui.button("Replace image…").clicked() {
+            ed.load_vertex_paint_image = true;
+            ui.close();
+        }
+        if ui.button("Clear image").clicked() {
+            ed.vertex_paint_image = None;
+            ui.close();
+        }
+    });
+}
+
 fn paint_controls(ui: &mut Ui, ed: &mut Editor) {
+    if ed.brush_kind == BrushKind::Paint && ed.layout != UiLayout::Workspaces {
+        vertex_paint_image_controls(ui, ed);
+    }
+    if ed.brush_kind == BrushKind::Paint && ed.stroke_mode == StrokeMode::Stamp && ed.vertex_paint_image.is_some() {
+        color_actions(ui, ed);
+        return;
+    }
     ui.horizontal(|ui| {
         ui.label("Color");
         let p = ed.paint_color;

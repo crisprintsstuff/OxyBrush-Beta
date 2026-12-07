@@ -974,6 +974,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     ui.separator();
     if !ed.texture_paint {
+        crate::ui::vertex_paint_image_controls(ui, ed);
         return;
     }
     let previous = ed.material_brush.channel;

@@ -83,7 +83,12 @@ impl RaycastIndex {
     /// Whether a visible triangle blocks the forward ray before the limit.
     /// Pass the same unchanged mesh used to build the index.
     pub fn blocks_view(&self, mesh: &Mesh, origin: Vec3, direction: Vec3, limit: f32) -> bool {
-        limit > 0.0 && self.first_on_segment(mesh.into(), origin, direction, limit).is_some()
+        self.first_view_hit(mesh, origin, direction, limit).is_some()
+    }
+
+    /// First visible triangle along a bounded camera ray.
+    pub fn first_view_hit(&self, mesh: &Mesh, origin: Vec3, direction: Vec3, limit: f32) -> Option<RayHit> {
+        (limit > 0.0).then(|| self.first_on_segment(mesh.into(), origin, direction, limit)).flatten()
     }
 
     /// Project onto a nearby, similarly oriented visible triangle. Unlike
