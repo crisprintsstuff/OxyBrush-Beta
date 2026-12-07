@@ -45,6 +45,7 @@ impl Multires {
             return Err(UnsupportedAttributes);
         }
         let attrs = self.prepare(mesh).0;
+        self.materialize_pose_through(self.level_count() - 1);
         let base = &self.levels[0];
         let base_faces = quad_triangles(base)?;
         let (mut rebuilt, mut vertices) = recover_base(&base.positions, &base_faces)?;

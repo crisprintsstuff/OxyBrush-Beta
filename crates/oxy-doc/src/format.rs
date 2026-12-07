@@ -1622,7 +1622,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                 match decode_multires_cc(&raw) {
                     Ok(mr)
                         if mr.active_triangles() == piece.mesh.triangles.as_slice()
-                            && mr.parts().1[mr.active()].len() == piece.mesh.positions.len() =>
+                            && mr.level_vertex_count(mr.active()) == piece.mesh.positions.len() =>
                     {
                         piece.multires = Some(mr)
                     }
@@ -1645,7 +1645,7 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
                 // The stack must describe exactly the saved active mesh; if
                 // not, keep the mesh and drop the levels rather than fail.
                 let tris_match = mr.active_triangles() == piece.mesh.triangles.as_slice();
-                let verts_match = mr.parts().1[mr.active()].len() == piece.mesh.positions.len();
+                let verts_match = mr.level_vertex_count(mr.active()) == piece.mesh.positions.len();
                 if tris_match && verts_match {
                     piece.multires = Some(mr);
                 } else {

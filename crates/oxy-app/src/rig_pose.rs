@@ -171,11 +171,11 @@ fn subdivision_pose_masks(stack: &Multires, mesh: &Mesh) -> Option<Vec<Vec<f32>>
         values[source as usize].x = mesh.mask[v].clamp(0.0, 1.0);
     }
     let mut masks = Vec::with_capacity(stack.level_count());
-    for (level, points) in stack.parts().1.iter().enumerate() {
+    for level in 0..stack.level_count() {
         if level > active {
             values = stack.transfer_color_deltas(level - 1, level, values)?;
         }
-        masks.push(values.get(..points.len())?.iter().map(|value| value.x).collect());
+        masks.push(values.get(..stack.level_vertex_count(level))?.iter().map(|value| value.x).collect());
     }
     Some(masks)
 }

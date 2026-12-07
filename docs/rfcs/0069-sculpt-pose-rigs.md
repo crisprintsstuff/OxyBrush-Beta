@@ -19,9 +19,9 @@ The binder finds the nearest bone segment and blends its endpoint joints near th
 ## Subdivision pose caching
 
 While dragging a joint, the viewport previews the skeleton. On release the
-pose worker rebuilds every subdivision level from the posed base and
-transports the editable stroke deltas. Even with the base level visible, the release waits
-for the fine levels. The visible mesh refresh uses a whole-mesh normal and
+pose worker rebuilds the displayed level from the posed base and carries
+editable stroke deltas. Poses with a mask or applied stroke displacements
+rebuild the full stack. The visible mesh refresh uses a whole-mesh normal and
 bounds pass so it can avoid the work of visiting every vertex as a local edit.
 In a Linux run with two Rayon threads and the optimized development profile,
 the median of seven refreshes dropped from 43 to 12 ms on a 1M-triangle
@@ -44,18 +44,27 @@ covers creating the stack snapshot.
 
 ### Deferred deformation
 
-The next pass should apply the displayed level first and materialize finer
-levels when needed. Keep the original sculpt detail and each editable
-stroke's native-level contribution available. Track the pose and the mesh,
-weight, and stroke revisions that produced each cached level. A level switch,
-sculpt operation, save, or export that needs a stale level must resolve it
-before reading it. Undo and Redo should restore the pose and its detail in
-one step, including when cached levels have since been regenerated.
+An unmasked pose with no applied stroke displacements rebuilds through
+the displayed level. Finer levels keep their last materialized positions
+and the parent surface they were made from. Repeated coarse poses replace
+their pending target without saving a chain of intermediate poses.
 
-Measure worker time and peak memory at the base and high levels on a dense
-sculpt. Compare deferred results against the current eager update after a
-fine-level edit, a pose change, level switches, Undo and Redo, and a project
-round trip.
+Switching up realizes only the levels needed for the new display. Project
+serialization resolves every level before writing the usual positions to
+disk. A coarse geometry edit resolves the pending pose before propagating
+the edit. During a level switch that needs this sync, the existing level
+worker does it off the UI thread. Undo and Redo keep the matching cache
+with each pose snapshot.
+
+The deferred path is tested against eager bending on a two-level detail
+fixture for both subdivision schemes, with a project round trip and an
+edit made below the deferred levels.
+
+In an optimized Linux development build with two Rayon threads, a
+4,800-triangle base with a 1,228,800-triangle finest level took a median
+of 0.03 ms to pose the base and 25.6 ms when the same pose also resolved
+all levels, over seven measured runs. This measures the subdivision
+geometry work. Mesh refresh and viewport timing are measured separately.
 
 ## Klay references
 
