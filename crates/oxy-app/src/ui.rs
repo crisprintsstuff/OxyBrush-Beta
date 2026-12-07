@@ -1090,6 +1090,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
+    crate::decimate_ui::window(ui.ctx(), ed);
     crate::cloth_ui::window(ui.ctx(), ed);
     if crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed) {
         action = Some(UiAction::LoadSurfaceNoiseAlpha);
@@ -6121,16 +6122,9 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if tips::button_on(ui, !busy, "OxyRemesh", Cmd::OxyRemesh).clicked() {
         ed.oxyremesh_active();
     }
-    ui.horizontal(|ui| {
-        ui.label("Keep");
-        tips::hover(
-            ui.add(crate::widgets::Bar(egui::Slider::new(&mut ed.decimate_percent, 1.0..=90.0).suffix(" %"))),
-            plain::KEEP,
-        );
-        if tips::button_on(ui, !busy, "Decimate", Cmd::Decimate).clicked() {
-            ed.decimate_active();
-        }
-    });
+    if tips::button_on(ui, !busy, "Decimate…", Cmd::Decimate).clicked() {
+        crate::decimate_ui::open(ed);
+    }
     if tips::button_on(ui, !busy, "Project detail", Cmd::ProjectDetail).clicked() {
         ed.project_detail();
     }
