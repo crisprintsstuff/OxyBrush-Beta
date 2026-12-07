@@ -70,15 +70,16 @@ Adjust **Stroke width** and switch between **Centered**, **Inside**, and
 and its thickness moves to the selected side. Apply the latest preview
 and use one Undo step to remove the piece.
 
-## Fast freehand stroke smoke test
+## Freehand and Space stroke smoke test
 
-Use **Draw**, **Freehand**, **No alpha**, and **Spacing 0.15**. Compare a slow
-stroke with a quick flick on the same area, varying pen pressure. Check that
-the quick stroke fills its path, including the end after pen-up. Press Undo
-once to remove the whole stroke and Redo once to restore it. If you use
-Living Strokes, replay the fast stroke and check that it keeps its coverage.
-Repeat on a dense mesh and use **Help > Copy performance report** when
-reporting any gaps or lag.
+Use **Draw**, **No alpha**, and **Spacing 0.15** on a dense mesh. In
+**Freehand**, compare a slow stroke and a fast flick. The busy end of the
+stroke should stop sculpting at release. Switch **Stroke > Mode** to
+**Space** and repeat with varying pressure. The fast stroke should fill
+its path, including any dabs that complete after pen-up. Undo once to
+remove the whole stroke and Redo once to restore it. If you use Living
+Strokes, replay each stroke and check that it matches what was applied.
+Use **Help > Copy performance report** when reporting gaps or lag.
 
 ## Stamp pressure smoke test
 

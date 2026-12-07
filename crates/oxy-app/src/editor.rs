@@ -103,6 +103,8 @@ pub enum StrokeMode {
     /// Dabs follow the pointer.
     #[default]
     Freehand,
+    /// Follow the pointer with spaced dabs and finish the full path.
+    Space,
     /// Drag a straight line; the stroke is applied on release.
     Line,
     /// Drag out one dab: distance sets the size, direction sets the alpha rotation.
@@ -114,12 +116,14 @@ pub enum StrokeMode {
 }
 
 impl StrokeMode {
-    pub const ALL: [StrokeMode; 4] = [StrokeMode::Freehand, StrokeMode::Line, StrokeMode::Stamp, StrokeMode::Curve];
+    pub const ALL: [StrokeMode; 5] =
+        [StrokeMode::Freehand, StrokeMode::Space, StrokeMode::Line, StrokeMode::Stamp, StrokeMode::Curve];
 
     /// Key used in brush presets.
     pub fn key(self) -> &'static str {
         match self {
             StrokeMode::Freehand => "freehand",
+            StrokeMode::Space => "space",
             StrokeMode::Line => "line",
             StrokeMode::Stamp => "stamp",
             StrokeMode::Curve => "curve",
@@ -133,6 +137,7 @@ impl StrokeMode {
     pub fn label(self) -> &'static str {
         match self {
             StrokeMode::Freehand => "Freehand",
+            StrokeMode::Space => "Space",
             StrokeMode::Line => "Line",
             StrokeMode::Stamp => "Stamp (drag to size)",
             StrokeMode::Curve => "Curve (adjust, then accept)",
@@ -3522,14 +3527,14 @@ impl Editor {
         let comparison = self.oxymorph_comparison().is_some();
         if mode == StrokeMode::Curve {
             if comparison {
-                self.status = "Choose Freehand, Line or Stamp to sculpt in OxyMorph comparison".into();
+                self.status = "Choose Freehand, Space, Line or Stamp to sculpt in OxyMorph comparison".into();
                 self.drag = Drag::Orbit;
             } else {
                 self.drag = Drag::CurveDraw { kind, invert, points: vec![p] };
             }
             return;
         }
-        if mode != StrokeMode::Freehand {
+        if !matches!(mode, StrokeMode::Freehand | StrokeMode::Space) {
             // The same read-only target geometry serves every preview and the final stamp.
             let scene_targets =
                 (mode == StrokeMode::Stamp && kind == BrushKind::SceneProject).then(|| self.scene_project_targets());
@@ -3548,6 +3553,9 @@ impl Editor {
         }
         let radius = self.world_radius(hit.point, self.brush_radius_pt);
         let mut stroke = self.new_stroke(kind, invert, radius, 0.0);
+        if mode == StrokeMode::Freehand {
+            stroke = stroke.without_dab_backlog();
+        }
         let sample =
             StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure: self.stroke_pressure() };
         let dyn_topo = self.dyntopo_for(kind).then(|| {
@@ -3576,7 +3584,7 @@ impl Editor {
         // Brushes that could be drawn as a curve may turn into one if the
         // pointer is held still. (Not with dynamic detail: the stroke can't
         // be taken back once the mesh has been rebuilt under it.)
-        let curve_capable = self.stroke_mode == StrokeMode::Freehand
+        let curve_capable = matches!(self.stroke_mode, StrokeMode::Freehand | StrokeMode::Space)
             && !comparison
             && !(kind.is_grab_like()
                 || kind == BrushKind::SnakeHook
@@ -18953,8 +18961,32 @@ mod tests {
     }
 
     #[test]
-    fn released_fast_stroke_completes_in_frames_with_the_queued_pressure_and_one_undo() {
+    fn freehand_releases_without_a_dab_queue_under_the_same_budget() {
         let mut e = editor();
+        assert_eq!(e.stroke_mode, StrokeMode::Freehand);
+        assert_eq!(StrokeMode::from_key("space"), Some(StrokeMode::Space));
+        e.coalesce_strokes = true;
+        e.dab_budget_ms = 0.001;
+        e.spacing = 0.04;
+        e.brush_radius_pt = 18.0;
+        let before = e.scene.active().mesh.positions.clone();
+        center(&mut e);
+        let from = e.pointer.unwrap();
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(from + Vec2::new(105.0, 0.0));
+        e.pointer_released();
+        assert!(!e.has_pending_stroke_dabs());
+        assert!(!e.is_stroking());
+        assert!(e.history.can_undo());
+        assert_ne!(e.scene.active().mesh.positions, before);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.positions, before);
+    }
+
+    #[test]
+    fn released_space_stroke_completes_in_frames_with_the_queued_pressure_and_one_undo() {
+        let mut e = editor();
+        e.stroke_mode = StrokeMode::Space;
         e.coalesce_strokes = true;
         e.dab_budget_ms = 0.001;
         e.spacing = 0.04;

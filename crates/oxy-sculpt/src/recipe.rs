@@ -1074,6 +1074,26 @@ mod tests {
     }
 
     #[test]
+    fn capped_live_samples_replay_with_modulation_and_no_backlog() {
+        let base = primitives::plane(60, 2.0);
+        let settings = BrushSettings { radius: 0.12, spacing: 0.1, ..Default::default() };
+        let mut live = base.clone();
+        let mut stroke =
+            Stroke::new(settings, Symmetry::default(), false).with_budget(1.0).without_dab_backlog().with_recording();
+        let sample = |x| StrokeSample { position: Vec3::X * x, normal: Vec3::Y, pressure: 0.65 };
+        stroke.add_sample(&mut live, sample(-0.6), &mut |_, _| {});
+        stroke.assume_dab_ms(50.0);
+        stroke.set_modulation(0.75, 0.65);
+        stroke.add_sample(&mut live, sample(0.4), &mut |_, _| {});
+        assert_eq!(stroke.dab_count(), 2);
+        assert!(!stroke.has_pending_dabs());
+        stroke.finish(&mut live, &mut |_, _| {});
+        let mut replay = base;
+        stroke.take_recipe().unwrap().replay(&mut replay, &mut |_, _| {});
+        assert_eq!(replay.positions, live.positions);
+    }
+
+    #[test]
     fn budgeted_fast_samples_keep_coverage_pressure_and_exact_recipe_geometry() {
         let base = primitives::plane(100, 2.0);
         let settings = BrushSettings { radius: 0.12, strength: 0.4, spacing: 0.15, ..Default::default() };

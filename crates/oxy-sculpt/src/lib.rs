@@ -1100,6 +1100,7 @@ pub struct Stroke {
     /// [`Stroke::set_modulation`]).
     modulation: (f32, f32),
     budget: Option<DabBudget>,
+    queue_dabs: bool,
     pending_samples: VecDeque<(StrokeSample, (f32, f32))>,
     pending_segment: Option<DabSegment>,
     recorded_modulation: (f32, f32),
@@ -1145,6 +1146,7 @@ impl Stroke {
             sym_center: Vec3::ZERO,
             modulation: (1.0, 1.0),
             budget: None,
+            queue_dabs: true,
             pending_samples: VecDeque::new(),
             pending_segment: None,
             recorded_modulation: (1.0, 1.0),
@@ -1181,6 +1183,18 @@ impl Stroke {
             self.budget = Some(DabBudget::new(ms));
         }
         self
+    }
+
+    /// Keep the live budget, but advance to each new sample as soon as
+    /// its budgeted dabs have been applied. Freehand uses this policy to
+    /// avoid finishing old pointer movement under newer samples.
+    pub fn without_dab_backlog(mut self) -> Self {
+        self.queue_dabs = false;
+        self
+    }
+
+    fn queues_samples(&self) -> bool {
+        self.queue_dabs && self.budget.is_some() && !self.settings.kind.is_grab_like()
     }
 
     pub fn dab_ms(&self) -> Option<f32> {
@@ -1324,7 +1338,7 @@ impl Stroke {
     /// options are.
     pub fn set_modulation(&mut self, size: f32, strength: f32) {
         self.modulation = (size.max(0.0), strength.max(0.0));
-        if self.budget.is_none() || self.settings.kind.is_grab_like() {
+        if !self.queues_samples() {
             self.record_modulation();
         }
     }
@@ -1393,9 +1407,9 @@ impl Stroke {
     }
 
     /// Feed a pointer sample. `touch(mesh, chunk)` is called before changing
-    /// a chunk. With a live budget, later batches finish any remaining dabs.
+    /// a chunk. Queued strokes finish any remaining dabs in later batches.
     pub fn add_sample(&mut self, mesh: &mut Mesh, sample: StrokeSample, touch: &mut dyn FnMut(&Mesh, u32)) {
-        if self.budget.is_some() && !self.settings.kind.is_grab_like() {
+        if self.queues_samples() {
             self.pending_samples.push_back((sample, self.modulation));
             self.flush_pending_dabs(mesh, touch);
         } else {
@@ -1453,8 +1467,8 @@ impl Stroke {
         self.dab_count != before
     }
 
-    /// Apply a full unbudgeted sample, or replay the exact cap saved in a
-    /// recipe (including older strokes that skipped the tail of a segment).
+    /// Apply a single sample with the live budget, or replay the exact cap
+    /// saved in a recipe.
     pub(crate) fn add_sample_planned(
         &mut self,
         mesh: &mut Mesh,
