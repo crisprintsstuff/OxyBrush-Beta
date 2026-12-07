@@ -1,6 +1,6 @@
 # RFC 0074 · Text and SVG geometry
 
-**Status** · Filled SVG extrusion is in Beta. Text and the follow-up slices are proposed. [Request #154](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/154)
+**Status** · SVG fill and stroke extrusion are in Beta. Text and the follow-up slices are proposed. [Request #154](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/154)
 
 ## Workflow
 
@@ -22,16 +22,33 @@ empty outlines.
 ## SVG extrusion in Beta
 
 Choose **Pieces > Add > SVG…** or search for **Extrude SVG** in Find
-command. The viewport draft has **Size** for the longest side, **Depth**
+command. The viewport draft has **Size** for the original longest side, **Depth**
 for the extrusion distance, and **Offset** and **Rotation** for placement.
 After applying, the piece can also use the normal gizmo. Each tab owns
 its draft, and a failed load leaves the last preview available.
 
 The importer unions filled paths and shapes, respects nonzero and even-odd
 fill, and reads group transforms and viewBox. It accepts local SVG files
-up to 2 MiB and caps flattened outline complexity. Convert stroked paths
-and text to filled paths in the authoring app. Raster images, clip paths,
+up to 2 MiB and caps flattened outline complexity. Convert embedded text to vector paths in the
+authoring app. Raster images, clip paths,
 masks, and filters require a filled vector export.
+
+### SVG stroke controls
+
+Stroke extrusion uses each path's SVG width, cap, join, miter limit, and
+dash pattern. **Stroke width** scales the widths together from 0.1× to
+4× while keeping the original drawing's mesh frame. Open paths always
+use centered alignment. For closed paths, **Centered** straddles the
+outline, **Inside** extends the full width into the interior, and
+**Outside** extends the full width outward. Stroke-only compound paths
+use even–odd nesting to identify the interior and its holes. When a
+path has a fill rule, that rule defines the interior. Filled and stroked
+regions form one union, so an inside stroke on an already-filled shape
+is covered by that fill.
+
+Width and alignment changes rebuild the extrusion in the background.
+Apply uses the preview for the current settings. If a rebuild fails,
+**Keep last preview** restores the last working settings.
 
 ## Shared geometry
 
@@ -52,9 +69,6 @@ Apply the newest preview for the current document only.
 
 ## Follow-up slices
 
-- **Stroke outlines.** Add centered width for open paths. Add inside,
-  outside, and centered width for closed paths. Build the filled stroke
-  region before extrusion, respecting joins and miter limits.
 - **Circle and curve.** Place glyph outlines along a circle or an editable
   path using arc length. Keep glyph spacing independent of path point
   density. For artwork, provide matching placement and preview controls.
