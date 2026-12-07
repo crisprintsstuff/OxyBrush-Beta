@@ -4,7 +4,6 @@ use crate::editor::{Drag, Editor};
 use crate::retopo::{DrawMode, Hit, RetopoDrag};
 use egui::{Color32, RichText, Stroke};
 use glam::Vec2;
-use oxy_mesh::retopo::corners;
 
 const HELP: &[(&str, &str)] = &[
     ("Click", "place a point on the surface"),
@@ -309,10 +308,16 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
         }
     }
 
-    for (i, face) in cage.faces.iter().enumerate() {
-        if let Some(points) = r.visible_face(i, corners(face)) {
-            painter.add(egui::Shape::convex_polygon(points.into_iter().map(to_ui).collect(), FACE, Stroke::NONE));
+    let mut fill = egui::Mesh::default();
+    for triangle in r.visible_faces.iter().flatten() {
+        let start = fill.vertices.len() as u32;
+        for &point in triangle {
+            fill.colored_vertex(to_ui(point), FACE);
         }
+        fill.add_triangle(start, start + 1, start + 2);
+    }
+    if !fill.is_empty() {
+        painter.add(egui::Shape::mesh(fill));
     }
     for edge in &r.visible_edges {
         painter.line_segment(edge.points.map(to_ui), Stroke::new(1.5, EDGE));
@@ -422,7 +427,7 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
             }
         }
         Some(Hit::Edge(a, b, t)) => {
-            if let Some(edge) = r.visible_edge(a, b) {
+            if let Some(edge) = r.visible_edge_at(a, b, t) {
                 let [pa, pb] = edge.points.map(to_ui);
                 painter.line_segment([pa, pb], Stroke::new(3.0, color));
                 if m.ctrl && !m.shift {
@@ -434,8 +439,16 @@ pub fn overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
             }
         }
         Some(Hit::Face(f)) => {
-            if let Some(points) = r.visible_face(f, corners(&cage.faces[f])) {
-                painter.add(egui::Shape::closed_line(points.into_iter().map(to_ui).collect(), Stroke::new(2.0, color)));
+            if let Some(fragments) = r.visible_faces.get(f) {
+                let mut fill = egui::Mesh::default();
+                for triangle in fragments {
+                    let start = fill.vertices.len() as u32;
+                    for &point in triangle {
+                        fill.colored_vertex(to_ui(point), color.gamma_multiply(0.35));
+                    }
+                    fill.add_triangle(start, start + 1, start + 2);
+                }
+                painter.add(egui::Shape::mesh(fill));
             }
         }
         None => {}

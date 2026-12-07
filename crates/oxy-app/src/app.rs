@@ -153,6 +153,10 @@ enum DialogReply {
         doc_id: u64,
         imported: Option<Result<Box<crate::svg_ui::Draft>, String>>,
     },
+    LoadVertexPaintImage {
+        doc_id: u64,
+        imported: Option<Result<oxy_doc::ReferenceImage, String>>,
+    },
     LoadStencil {
         doc_id: u64,
         imported: Option<Result<oxy_doc::ReferenceImage, String>>,
@@ -2028,20 +2032,25 @@ impl App {
                     imported: path.map(|path| crate::svg_ui::Draft::read(&path)),
                 });
             }
-            UiAction::LoadStencil => {
+            action @ (UiAction::LoadStencil | UiAction::LoadVertexPaintImage) => {
+                let vertex_paint = matches!(action, UiAction::LoadVertexPaintImage);
                 if self.dialog_active {
                     return;
                 }
                 let doc_id = ed.id;
                 let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Load stencil image")
+                    .set_title(if vertex_paint { "Load vertex paint image" } else { "Load stencil image" })
                     .add_filter("Image", &["png", "jpg", "jpeg"]);
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
-                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadStencil {
-                    doc_id,
-                    imported: path.map(|path| crate::references::load(&path)),
+                self.spawn_dialog(dialog.pick_file(), move |path| {
+                    let imported = path.map(|path| crate::references::load(&path));
+                    if vertex_paint {
+                        DialogReply::LoadVertexPaintImage { doc_id, imported }
+                    } else {
+                        DialogReply::LoadStencil { doc_id, imported }
+                    }
                 });
             }
             UiAction::ExportPaintTexture { material } => {
@@ -2213,6 +2222,12 @@ impl App {
                 }
                 DialogReply::LoadSvg { doc_id, imported: Some(result) } => {
                     crate::svg_ui::imported(&mut self.editor, doc_id, result);
+                }
+                DialogReply::LoadVertexPaintImage { doc_id, imported: Some(result) } if self.editor.id == doc_id => {
+                    match result {
+                        Ok(image) => self.editor.set_vertex_paint_image(image),
+                        Err(error) => self.editor.status = error,
+                    }
                 }
                 DialogReply::LoadStencil { doc_id, imported: Some(result) } if self.editor.id == doc_id => match result
                 {
