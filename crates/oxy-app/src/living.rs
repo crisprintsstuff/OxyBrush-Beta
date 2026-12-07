@@ -48,7 +48,7 @@ use glam::{Mat4, Vec3};
 use oxy_doc::{Piece, SavedStroke, SavedStrokeGroup, SavedStrokes};
 use oxy_mesh::{
     Mesh,
-    multires::{LevelDisplacements, Multires, PoseLayerOffsets},
+    multires::{LevelDisplacements, Multires, PoseLayerOffsets, PoseMask},
 };
 use oxy_sculpt::recipe::AlphaLookup;
 use oxy_sculpt::{AlphaStamp, BrushKind, Falloff, StrokeRecipe, SurfaceChange, replay_estimate_ms, resculpt};
@@ -370,14 +370,10 @@ pub(crate) fn repose_stack(
     stack: &mut Multires,
     mesh: &mut Mesh,
     frames: &[Vec<Mat4>],
-    masks: Option<&[Vec<f32>]>,
+    mask: Option<&PoseMask>,
     records: &mut [(u64, StrokeProjection)],
 ) -> Option<()> {
-    let blend = |level: usize, i: usize, before: Vec3, after: Vec3| match masks.map_or(0.0, |masks| masks[level][i]) {
-        0.0 => after,
-        1.0 => before,
-        mask => before.lerp(after, 1.0 - mask),
-    };
+    let mut level_masks = BTreeMap::new();
     let mut layers = BTreeMap::<usize, (Vec<Vec3>, Vec<Vec3>)>::new();
     for (_, stroke) in &mut *records {
         if stroke.native.is_none() {
@@ -401,6 +397,12 @@ pub(crate) fn repose_stack(
         let native = stroke.native.as_mut()?;
         let (level, points, displacements) = native.positions.parts();
         let level_frames = frames.get(level)?;
+        let values = mask.map(|mask| &*level_masks.entry(level).or_insert_with(|| mask.at(stack, level)));
+        let blend = |i: usize, before: Vec3, after: Vec3| match values.map_or(0.0, |values| values[i]) {
+            0.0 => after,
+            1.0 => before,
+            mask => before.lerp(after, 1.0 - mask),
+        };
         let mut moved = Vec::with_capacity(displacements.len());
         if !displacements.is_empty() && stroke.applied != 0.0 {
             let (before, after) =
@@ -412,12 +414,12 @@ pub(crate) fn repose_stack(
                 let transformed = level_frames.get(i)?.transform_vector3(delta);
                 before[i] += delta * stroke.applied;
                 after[i] += transformed * stroke.applied;
-                moved.push((index, blend(level, i, delta, transformed)));
+                moved.push((index, blend(i, delta, transformed)));
             }
         } else {
             for &(index, delta) in displacements {
                 let i = index as usize;
-                moved.push((index, blend(level, i, delta, level_frames.get(i)?.transform_vector3(delta))));
+                moved.push((index, blend(i, delta, level_frames.get(i)?.transform_vector3(delta))));
             }
         }
         native.positions = LevelDisplacements::from_parts(level, points, moved)?;
@@ -443,7 +445,7 @@ pub(crate) fn repose_stack(
             })
             .collect::<Option<Vec<_>>>()?
     };
-    stack.repose_levels(mesh, frames.first()?, masks, &corrections)?;
+    stack.repose_levels(mesh, frames.first()?, mask, &corrections)?;
     for (_, stroke) in records {
         let native = stroke.native.as_ref()?;
         let positions = stack.project_displacements(mesh, &native.positions)?;
