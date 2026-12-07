@@ -13,7 +13,7 @@ parent relationships, bind transforms, and normalized linear skin weights
 come from the file. Import is undoable as a single step, with the usual
 separate fit-to-scene step when needed.
 
-Choose **File > Export** and select **FBX (editable bind pose)**. The
+Choose **File > Export type > FBX (editable bind pose)**, then **Export visible…**. The
 binary FBX contains the visible meshes and their shared armature. Export
 recovers the bind shape from the current pose on a copy, keeping sculpt
 edits and leaving the open document intact. The receiving app opens the
@@ -30,8 +30,7 @@ The first round trip covers one linear armature and its bound meshes.
 Legacy FBX stays available for geometry import. Unsupported or invalid
 skins import as geometry with an explanation. A subdivided skin exports
 its base mesh with the base weights. FBX scene units are expressed in meters.
-Pose libraries, animation curves, and joint attachments are OxyBrush
-project data outside this interchange slice.
+The FBX payload describes the bind-pose skeleton and linear skin weights.
 
 ## Acceptance
 
