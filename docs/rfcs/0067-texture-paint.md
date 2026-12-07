@@ -121,6 +121,25 @@ one viewport, the existing single-tile texture limits, and a one-million
 triangle budget across the visible pieces. Projection uses piece meshes
 and their face visibility for occlusion.
 
+## Image-driven vertex paint
+
+[Request #89](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/89)
+shows an RGB image applied directly to a mesh's vertex colors. In
+**Paint > Vertex color**, load a PNG or JPEG image source for Paint. Keep the source
+separate from the grayscale alpha, which continues to control coverage.
+Start with a single image stamp using the existing Stamp drag to size and
+rotate it. The image follows the stamp in the brush frame, while its alpha,
+brush strength, pressure, and the sculpt mask determine paint coverage.
+Support existing RGB paint and pieces without UVs. Use the current
+front-face and hidden-face rules and apply the effect in one Undo step.
+
+The result saves as ordinary vertex colors and restores with Undo and Redo.
+Painted detail depends on vertex density. Test a transparent colored mark
+on a UV-free sphere, including a masked quadrant and its back side. Check
+the gesture on low- and high-resolution meshes and after saving and reopening.
+Layered image projection into a UV texture remains available under
+**Texture paint > Stencil**.
+
 ## Texture retouching
 
 In **Paint > Texture paint > Texture layers**, select **Eyedropper**
