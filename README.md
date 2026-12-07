@@ -26,6 +26,15 @@
   <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/issues/new?template=bug_report.yml">Report a bug</a>
 </p>
 
+<p align="center">
+  <a href="https://cash.app/$CrisPrintsStuff">
+    <img src="https://img.shields.io/badge/Cash%20App-00C244?style=for-the-badge&logo=cashapp&logoColor=white" alt="Cash App" />
+  </a>
+  <a href="https://venmo.com/CrisPrintsStuff">
+    <img src="https://img.shields.io/badge/Venmo-3D95CE?style=for-the-badge&logo=venmo&logoColor=white" alt="Venmo" />
+  </a>
+</p>
+
 ![OxyBrush Beta with separate project tabs and the Presentation workspace selected](docs/images/beta2-workspaces.png)
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
