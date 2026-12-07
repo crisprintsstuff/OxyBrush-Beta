@@ -1,0 +1,22 @@
+[package]
+name = "oxy-web"
+description = "Client-side OxyBrush sculpting preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+glam.workspace = true
+oxy-doc.workspace = true
+oxy-history.workspace = true
+oxy-mesh.workspace = true
+oxy-sculpt.workspace = true
+wasm-bindgen = "=0.2.130"
+
+[lints]
+workspace = true

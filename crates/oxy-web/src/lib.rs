@@ -1,0 +1,424 @@
+//! Local browser entry points for the shared sculpting and project engine.
+
+use glam::{
+    Mat4, Vec3,
+    camera::rh::{proj::opengl, view::look_at_mat4},
+};
+use oxy_doc::{Piece, PieceData, Scene, SceneData, format};
+use oxy_history::History;
+use oxy_mesh::{Aabb, Mesh, RayHit, primitives};
+use oxy_sculpt::{BrushKind, BrushSettings, Stroke, StrokeSample, Symmetry};
+use wasm_bindgen::prelude::*;
+
+const MAX_FILE_BYTES: usize = 32 << 20;
+const MAX_DECODED_BYTES: u64 = 96 << 20;
+const MAX_TRIANGLES: usize = 250_000;
+const MAX_POINTS: usize = 300_000;
+const FOV_Y: f32 = 0.70;
+
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+#[wasm_bindgen]
+pub struct BrowserSculpt {
+    project: SceneData,
+    original: Option<Vec<u8>>,
+    scene: Scene,
+    history: History,
+    editable: Vec<bool>,
+    stroke: Option<Stroke>,
+    radius: f32,
+    brush: BrushSettings,
+    mirror: bool,
+    view: Camera,
+}
+
+#[wasm_bindgen]
+impl BrowserSculpt {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn open_project(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err("This preview can open .oxb files up to 32 MiB.".into());
+        }
+        let project = format::decode_with_budget(&bytes, MAX_DECODED_BYTES).map_err(|error| error.to_string())?;
+        if project.pieces.iter().map(|piece| piece.mesh.triangles.len()).sum::<usize>() > MAX_TRIANGLES
+            || project.pieces.iter().map(|piece| piece.mesh.positions.len()).sum::<usize>() > MAX_POINTS
+        {
+            return Err("This preview can open projects with up to 250,000 triangles and 300,000 vertices.".into());
+        }
+        let mut next = Self::from_project(project);
+        next.original = Some(bytes);
+        *self = next;
+        Ok(())
+    }
+
+    pub fn save_project(&mut self) -> Vec<u8> {
+        self.end_stroke();
+        if let Some(bytes) = &self.original
+            && self.history.revision() == 0
+        {
+            return bytes.clone();
+        }
+        for (index, (data, piece)) in self.project.pieces.iter_mut().zip(&self.scene.pieces).enumerate() {
+            if self.editable[index] {
+                // Keep every on-disk topology index and optional section in
+                // place. The engine reorders the working mesh for chunks.
+                for (&source, &position) in piece.mesh.source_vertices().iter().zip(&piece.mesh.positions) {
+                    data.mesh.positions[source as usize] = position;
+                }
+            }
+        }
+        self.project.active = self.scene.active_index();
+        format::encode(&self.project)
+    }
+
+    pub fn piece_count(&self) -> usize {
+        self.scene.pieces.len()
+    }
+
+    pub fn selected(&self) -> usize {
+        self.scene.active_index()
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.end_stroke();
+        self.scene.set_active(index);
+    }
+
+    pub fn piece_name(&self, index: usize) -> String {
+        self.scene.pieces.get(index).map_or_else(String::new, |piece| piece.name.clone())
+    }
+
+    pub fn visible(&self, index: usize) -> bool {
+        self.scene.pieces.get(index).is_some_and(|piece| piece.visible)
+    }
+
+    pub fn sculptable(&self) -> bool {
+        self.editable.get(self.selected()).copied().unwrap_or(false) && self.visible(self.selected())
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.scene.pieces.iter().filter(|piece| piece.visible).map(|piece| piece.mesh.triangle_count()).sum()
+    }
+
+    pub fn vertices(&self, index: usize) -> Vec<f32> {
+        let Some(piece) = self.scene.pieces.get(index) else { return Vec::new() };
+        let mesh = &piece.mesh;
+        let mut vertices = Vec::with_capacity(mesh.vertex_count() * 9);
+        for ((position, normal), color) in mesh.positions.iter().zip(&mesh.normals).zip(&mesh.color) {
+            vertices.extend(position.to_array());
+            vertices.extend(normal.to_array());
+            vertices.extend(color.to_array());
+        }
+        vertices
+    }
+
+    pub fn indices(&self, index: usize) -> Vec<u32> {
+        let Some(piece) = self.scene.pieces.get(index) else { return Vec::new() };
+        piece
+            .mesh
+            .triangles
+            .iter()
+            .zip(piece.mesh.hidden())
+            .filter(|(_, hidden)| !*hidden)
+            .flat_map(|(triangle, _)| triangle.iter().copied())
+            .collect()
+    }
+
+    pub fn frame_view(&mut self) {
+        let mut bounds = Aabb::EMPTY;
+        for piece in &self.scene.pieces {
+            if piece.visible && piece.mesh.triangle_count() > 0 {
+                let mesh_bounds = piece.mesh.bounds();
+                bounds.grow(mesh_bounds.min);
+                bounds.grow(mesh_bounds.max);
+            }
+        }
+        self.view.fit(bounds);
+    }
+
+    pub fn orbit(&mut self, x: f32, y: f32) {
+        self.view.yaw -= x;
+        self.view.pitch = (self.view.pitch + y).clamp(-1.51, 1.51);
+    }
+
+    pub fn pan(&mut self, x: f32, y: f32) {
+        let back = self.view.back();
+        let right = Vec3::Y.cross(back).normalize();
+        let up = back.cross(right);
+        let scale = self.view.distance * 2.0 * (FOV_Y * 0.5).tan();
+        self.view.center += (up * y - right * x) * scale;
+    }
+
+    pub fn zoom(&mut self, amount: f32) {
+        let span = self.view.span;
+        self.view.distance = (self.view.distance * amount.exp()).clamp(span * 0.2, span * 50.0);
+    }
+
+    pub fn view_projection(&self, aspect: f32) -> Vec<f32> {
+        self.view.projection(aspect).to_cols_array().to_vec()
+    }
+
+    pub fn camera_position(&self) -> Vec<f32> {
+        self.view.eye().to_array().to_vec()
+    }
+
+    pub fn configure_brush(&mut self, kind: &str, radius: f32, strength: f32, mirror: bool) {
+        self.brush.kind = match kind {
+            "Clay" => BrushKind::Clay,
+            "Inflate" => BrushKind::Inflate,
+            "Smooth" => BrushKind::Smooth,
+            _ => BrushKind::Draw,
+        };
+        self.brush.strength = strength.clamp(0.0, 1.0);
+        self.brush.accumulate = self.brush.kind.default_accumulate();
+        self.radius = radius.clamp(0.002, 0.45);
+        self.mirror = mirror;
+    }
+
+    pub fn start_stroke(&mut self, x: f32, y: f32, aspect: f32, pressure: f32, invert: bool) -> bool {
+        if self.stroke.is_some() || !self.sculptable() {
+            return false;
+        }
+        let Some(hit) = self.hit(x, y, aspect) else { return false };
+        let piece = self.scene.active();
+        let mut brush = self.brush;
+        let depth = (self.view.eye() - hit.point).dot(self.view.back());
+        brush.radius = depth * 2.0 * (FOV_Y * 0.5).tan() * self.radius;
+        self.history.begin(brush.kind.label(), piece.id, &piece.mesh);
+        self.stroke = Some(
+            Stroke::new(brush, Symmetry { x: self.mirror, ..Symmetry::default() }, invert)
+                .with_symmetry_center(self.project.pieces[self.selected()].symmetry_center.unwrap_or(Vec3::ZERO))
+                .with_view(-self.view.back()),
+        );
+        self.sample(hit, pressure)
+    }
+
+    pub fn move_stroke(&mut self, x: f32, y: f32, aspect: f32, pressure: f32) -> bool {
+        if self.stroke.is_none() {
+            return false;
+        }
+        self.hit(x, y, aspect).is_some_and(|hit| self.sample(hit, pressure))
+    }
+
+    pub fn end_stroke(&mut self) -> bool {
+        let Some(mut stroke) = self.stroke.take() else { return false };
+        let mesh = &mut self.scene.active_mut().mesh;
+        let before = self.history.revision();
+        stroke.finish(mesh, &mut |mesh, chunk| self.history.touch(mesh, chunk));
+        self.history.commit();
+        self.history.revision() != before
+    }
+
+    pub fn cancel_stroke(&mut self) {
+        if self.stroke.take().is_some() {
+            self.history.revert_pending(&mut self.scene);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.end_stroke();
+        self.history.undo(&mut self.scene).is_some()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.end_stroke();
+        self.history.redo(&mut self.scene).is_some()
+    }
+}
+
+impl Default for BrowserSculpt {
+    fn default() -> Self {
+        let sphere = Piece::new("Sphere", primitives::quad_sphere(48, 1.0)).to_data();
+        Self::from_project(SceneData { pieces: vec![sphere], ..SceneData::default() })
+    }
+}
+
+impl BrowserSculpt {
+    fn from_project(project: SceneData) -> Self {
+        let editable =
+            project.pieces.iter().enumerate().map(|(index, piece)| plain_mesh(&project, index, piece)).collect();
+        let mut scene = Scene::empty();
+        scene.pieces = project
+            .pieces
+            .iter()
+            .map(|saved| {
+                let mut piece = Piece::new(&saved.name, Mesh::from_data(saved.mesh.clone()));
+                if let Some(polygons) = &saved.polygons {
+                    polygons.apply(&piece.mesh);
+                }
+                piece.visible = saved.visible;
+                piece
+            })
+            .collect();
+        scene.set_active(project.active);
+        let mut result = Self {
+            project,
+            original: None,
+            scene,
+            history: History::new(32 << 20),
+            editable,
+            stroke: None,
+            radius: 0.075,
+            brush: BrushSettings::default(),
+            mirror: true,
+            view: Camera::default(),
+        };
+        result.frame_view();
+        result
+    }
+
+    fn hit(&self, x: f32, y: f32, aspect: f32) -> Option<RayHit> {
+        let origin = self.view.eye();
+        let plane = self.view.projection(aspect).inverse().project_point3(Vec3::new(x, y, -1.0));
+        let ray = (plane - origin).try_normalize()?;
+        self.scene.active().mesh.raycast(origin, ray)
+    }
+
+    fn sample(&mut self, hit: RayHit, pressure: f32) -> bool {
+        let stroke = self.stroke.as_mut().expect("active stroke");
+        let mesh = &mut self.scene.active_mut().mesh;
+        stroke.add_sample(
+            mesh,
+            StrokeSample { position: hit.point, normal: hit.normal, pressure: pressure.clamp(0.0, 1.0) },
+            &mut |mesh, chunk| self.history.touch(mesh, chunk),
+        );
+        true
+    }
+}
+
+fn plain_mesh(project: &SceneData, index: usize, piece: &PieceData) -> bool {
+    !piece.mesh.triangles.is_empty()
+        && project.oxymorph.is_none()
+        && project.splat_reference.as_ref().is_none_or(|scan| scan.binding.is_none())
+        && piece.multires.is_none()
+        && piece.spheres.is_none()
+        && piece.skin_of.is_none()
+        && piece.cage.is_none()
+        && piece.tubes.is_empty()
+        && piece.curve.is_none()
+        && piece.strokes.is_none()
+        && piece.sculpt_checkpoint.is_none()
+        && piece.rig.is_none()
+        && piece.parent_joint.is_none()
+        && piece.link.is_none()
+        && piece.fur.is_none()
+        && piece.instancers.is_empty()
+        && !project.pieces.iter().any(|other| {
+            other.link.is_some_and(|(source, _)| source as usize == index)
+                || other.instancers.iter().any(|instancer| instancer.source as usize == index)
+        })
+}
+
+struct Camera {
+    center: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    span: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self { center: Vec3::ZERO, yaw: 0.30, pitch: 0.14, distance: 5.0, span: 2.0 }
+    }
+}
+
+impl Camera {
+    fn fit(&mut self, bounds: Aabb) {
+        if !bounds.min.is_finite() || !bounds.max.is_finite() {
+            return;
+        }
+        self.center = bounds.center();
+        self.span = bounds.extent().max_element().max(0.0001);
+        self.distance = self.span * 1.85;
+    }
+
+    fn back(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin() * self.pitch.cos(), self.pitch.sin(), self.yaw.cos() * self.pitch.cos())
+    }
+
+    fn eye(&self) -> Vec3 {
+        self.center + self.back() * self.distance
+    }
+
+    fn projection(&self, aspect: f32) -> Mat4 {
+        let near = self.distance * 0.003;
+        let far = self.distance + self.span * 100.0;
+        opengl::perspective(FOV_Y, aspect.max(0.01), near, far) * look_at_mat4(self.eye(), self.center, Vec3::Y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_strokes_round_trip_with_the_same_project_topology() {
+        let mut web = BrowserSculpt::new();
+        let baseline = web.save_project();
+        let before = format::decode(&baseline).unwrap();
+
+        web.configure_brush("Draw", 0.09, 0.55, false);
+        assert!(web.start_stroke(-0.1, 0.0, 1.6, 1.0, false));
+        assert!(web.move_stroke(0.1, 0.1, 1.6, 1.0));
+        assert!(web.end_stroke());
+        let edited = web.save_project();
+        let mut after = format::decode(&edited).unwrap();
+        assert_ne!(after.pieces[0].mesh.positions, before.pieces[0].mesh.positions);
+        after.pieces[0].mesh.positions.clone_from(&before.pieces[0].mesh.positions);
+        assert_eq!(after, before);
+
+        assert!(web.undo());
+        assert_eq!(web.save_project(), baseline);
+        assert!(web.redo());
+        assert_eq!(web.save_project(), edited);
+        web.open_project(edited.clone()).unwrap();
+        assert_eq!(web.save_project(), edited);
+    }
+
+    #[test]
+    fn browser_save_keeps_linked_pieces_intact() {
+        let mut project = BrowserSculpt::new().project;
+        let mut source = Piece::new("Source", primitives::plane(2, 1.0)).to_data();
+        source.visible = false;
+        let mut read_only = source.clone();
+        read_only.name = "Linked copy".into();
+        read_only.visible = true;
+        read_only.link = Some((1, Mat4::from_translation(Vec3::X * 2.0)));
+        for position in &mut read_only.mesh.positions {
+            *position += Vec3::X * 2.0;
+        }
+        project.pieces.extend([source, read_only]);
+        let bytes = format::encode(&project);
+        let mut web = BrowserSculpt::new();
+        web.open_project(bytes.clone()).unwrap();
+        assert!(web.sculptable());
+        web.select(2);
+        assert!(!web.sculptable());
+        assert_eq!(web.save_project(), bytes);
+        assert!(web.open_project(b"broken".to_vec()).is_err());
+        assert_eq!(web.piece_count(), 3);
+
+        web.select(0);
+        let center = web.view.projection(1.6).project_point3(Vec3::ZERO);
+        assert!(web.start_stroke(center.x, center.y, 1.6, 1.0, false));
+        assert!(web.end_stroke());
+        let edited = format::decode(&web.save_project()).unwrap();
+        assert_eq!(edited.pieces[1..], project.pieces[1..]);
+    }
+}

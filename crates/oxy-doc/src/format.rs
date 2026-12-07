@@ -1458,6 +1458,12 @@ fn decode_splat_binding(raw: &[u8], points: usize) -> Option<crate::splats::Spla
 }
 
 pub fn decode(data: &[u8]) -> Result<SceneData> {
+    decode_with_budget(data, u64::MAX)
+}
+
+/// Read a project using a cumulative budget for its decompressed sections.
+/// Smaller clients can bound the allocations made by the project decoder.
+pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> {
     let mut r = Reader { data, pos: 0 };
     if data.len() < 8 || r.take(8)? != MAGIC {
         return Err(Error::NotOxb);
@@ -1593,6 +1599,9 @@ pub fn decode(data: &[u8]) -> Result<SceneData> {
             log::warn!("skipping reference image beyond the project image budget");
             continue;
         }
+        remaining = remaining
+            .checked_sub(raw_len)
+            .ok_or_else(|| Error::Corrupt("project exceeds the decoded size limit".into()))?;
         let raw = match lz4_flex::block::decompress(packed, raw_len as usize) {
             Ok(raw) => raw,
             Err(_) if optional => {
