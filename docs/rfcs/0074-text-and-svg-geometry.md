@@ -1,6 +1,6 @@
 # RFC 0074 · Text and SVG geometry
 
-**Status** · SVG fill and stroke extrusion are in Beta. Text and the follow-up slices are proposed. [Request #154](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/154)
+**Status** · Text, SVG fill and stroke extrusion, path layout, surface placement, and edge finishes are available for Beta testing. [Request #154](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/154)
 
 ## Workflow
 
@@ -12,12 +12,15 @@ creates a mesh piece in a single Undo step. **Cancel** discards the draft.
 Saved projects carry the applied geometry and can reopen it on a machine
 without the source font or SVG.
 
-Start with a straight baseline, planar filled SVG shapes, and hard-edged
-extrusion. Shape text with a local OpenType font, respecting kerning and
-glyph advances. Prefer a bundled font with outline data and a license that
-permits redistribution. Local font selection can reference additional font
-files. Supply feedback for missing glyphs, unsupported SVG features, and
-empty outlines.
+Start with a straight baseline and hard edges. Choose **Fill** for solid
+letters or **Outline** to extrude a band with a width in ems. The band can
+be inside, centered on, or outside the glyph boundary. Text uses bundled Inter
+Regular or SemiBold, or a local TTF/OTF chosen in the font picker.
+It shapes each line with OpenType kerning and glyph advances. Extra
+spacing applies between shaped clusters. Text input is limited to 4 KiB
+of UTF-8, local fonts to 32 MiB, and outlines share the SVG geometry budget.
+A missing glyph, unsupported outline, or empty result keeps the last
+valid preview.
 
 ## SVG extrusion in Beta
 
@@ -67,18 +70,24 @@ unsupported. Bound input and flattened path complexity and build large
 previews off the UI thread.
 Apply the newest preview for the current document only.
 
-## Follow-up slices
+## Placement and edge finishes
 
-- **Circle and curve.** Place glyph outlines along a circle or an editable
-  path using arc length. Keep glyph spacing independent of path point
-  density. For artwork, provide matching placement and preview controls.
-- **Surface placement.** Let the user choose a point and tangent frame on a
-  piece. Start with placement against the surface, then add conformed
-  outlines for curved surfaces. Keep the new piece separate so the user can
-  move it, merge it, or use it in a boolean.
-- **Chamfer and fillet.** Expose separate front and back radii. Limit bevels
-  on narrow stroke regions and around counters, and keep the hard-edge
-  preview available where the requested radius would cross a boundary.
+- **Circle and curve.** Choose an arc sweep, or edit the two handles of
+  a cubic baseline. Text follows the tangent at each shaped cluster.
+  SVG bends across the path with additional surface samples.
+- **Surface placement.** **Pick tangent** aligns the back of the extrusion
+  at the clicked spot. **Pick conformed** projects the outline and caps
+  onto the visible side of one mesh (up to 1 million triangles). Shrink
+  the draft or use tangent placement if the outline extends beyond the
+  surface. Conformed placement uses the numeric controls for alignment.
+- **Chamfer and fillet.** Set independent front and back radii in model units.
+  The two radii together must fit within the depth. A radius that would
+  cross a narrow feature is rejected, and zero restores a hard edge.
+  Finished front and back edges get their own face groups.
+- **Transform gizmo.** Enable the gizmo in either draft to move, rotate,
+  or scale free or tangent-aligned geometry directly in the viewport.
+  Reset gizmo transform clears those adjustments. Per-tab drafts remain
+  independent, and Apply keeps the exact current preview.
 
 ## Acceptance
 

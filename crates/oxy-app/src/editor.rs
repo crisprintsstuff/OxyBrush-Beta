@@ -3097,6 +3097,11 @@ impl Editor {
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
         self.finish_released_stroke();
+        if button == PointerButton::Primary
+            && (crate::svg_ui::pick_surface(self, p) || crate::svg_ui::start_gizmo_drag(self, p))
+        {
+            return;
+        }
         if self.viewing_shot().is_some() {
             if button == PointerButton::Primary && self.shot_focus_pick {
                 self.pick_shot_focus(p);
@@ -4477,6 +4482,9 @@ impl Editor {
     /// Returns true if anything changed that needs a redraw.
     pub fn pointer_moved(&mut self, pos: Vec2) -> bool {
         let prev = self.pointer.replace(pos);
+        if crate::svg_ui::move_gizmo(self, pos) {
+            return true;
+        }
         if self.viewing_shot().is_some() {
             let delta = pos - prev.unwrap_or(pos);
             return self.move_shot_camera(delta);
@@ -5000,6 +5008,9 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if crate::svg_ui::end_gizmo(self, false) {
+            return;
+        }
         if matches!(self.drag, Drag::RigWeight(_)) {
             self.finish_weight_stroke(false);
             return;
@@ -5244,6 +5255,9 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
+        if crate::svg_ui::end_gizmo(self, true) {
+            return;
+        }
         if matches!(self.drag, Drag::RigPoint(_)) {
             self.drag = Drag::None;
             self.status = "Joint pull cancelled".into();
@@ -8724,7 +8738,11 @@ impl Editor {
         let active = self.active_document;
         let doc = &self.documents[active];
         if doc.svg_draft.is_some() {
-            return self.documents[active].svg_draft.as_mut().map(|draft| &mut draft.mesh);
+            return self.documents[active]
+                .svg_draft
+                .as_mut()
+                .filter(|draft| draft.mesh.triangle_count() > 0)
+                .map(|draft| &mut draft.mesh);
         }
         let others = self.tube.is_some()
             || doc.spheres.is_some()
@@ -10921,6 +10939,9 @@ impl Editor {
     /// Where the transform gizmo is drawn (canvas-local physical px), or
     /// None when it is off or there is nothing to move.
     pub fn gizmo_layout(&mut self) -> Option<pose::Layout> {
+        if self.svg_draft.is_some() {
+            return None;
+        }
         if self.rig_joint_name().is_some() {
             return self.rig_gizmo_layout();
         }

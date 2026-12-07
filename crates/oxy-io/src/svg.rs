@@ -77,10 +77,7 @@ impl Drawing {
             return Err(no_outline());
         }
         let (data, controls) = build_data(tree.root(), center, scale, StrokeSettings::default())?;
-        let min = data.positions.iter().map(|p| p.truncate()).reduce(Vec2::min).ok_or_else(no_outline)?;
-        let max = data.positions.iter().map(|p| p.truncate()).reduce(Vec2::max).ok_or_else(no_outline)?;
-        let mesh_center = (min + max) * 0.5;
-        let mesh_span = (max - min).max_element();
+        let (mesh_center, mesh_span) = mesh_frame(&data).ok_or_else(no_outline)?;
         let drawing = Self { tree, center, scale, mesh_center, mesh_span, controls };
         let mesh = drawing.finish(data)?;
         Ok((drawing, mesh))
@@ -99,15 +96,83 @@ impl Drawing {
     }
 
     fn finish(&self, mut data: MeshData) -> Result<Mesh, Error> {
-        for p in &mut data.positions {
-            *p = ((p.truncate() - self.mesh_center) / self.mesh_span).extend(p.z);
-        }
-        let mesh = Mesh::from_data(data);
-        if oxy_mesh::topo::inspect_import(&mesh).has_findings() {
-            return Err(Error::Format("SVG outlines did not produce a closed, consistently wound mesh".into()));
-        }
-        Ok(mesh)
+        finish_mesh(&mut data, self.mesh_center, self.mesh_span)
+            .ok_or_else(|| Error::Format("SVG outlines did not produce a closed, consistently wound mesh".into()))
     }
+}
+
+fn mesh_frame(data: &MeshData) -> Option<(Vec2, f32)> {
+    let min = data.positions.iter().map(|p| p.truncate()).reduce(Vec2::min)?;
+    let max = data.positions.iter().map(|p| p.truncate()).reduce(Vec2::max)?;
+    Some(((min + max) * 0.5, (max - min).max_element()))
+}
+
+fn finish_mesh(data: &mut MeshData, center: Vec2, span: f32) -> Option<Mesh> {
+    for p in &mut data.positions {
+        *p = ((p.truncate() - center) / span).extend(p.z);
+    }
+    let mesh = Mesh::from_data(std::mem::take(data));
+    (!oxy_mesh::topo::inspect_import(&mesh).has_findings()).then_some(mesh)
+}
+
+/// Extrude separate font outlines through the same union and cap pipeline
+/// used by SVG. Font outlines enter in model coordinates with Y up, and
+/// an optional stroke is measured in the same units as those outlines.
+pub(crate) fn font_paths(paths: &[VectorPath], stroke: Option<(f32, StrokeAlignment)>) -> Result<Mesh, Error> {
+    let min = paths.iter().map(|p| Vec2::new(p.bounds().left(), p.bounds().top())).reduce(Vec2::min);
+    let max = paths.iter().map(|p| Vec2::new(p.bounds().right(), p.bounds().bottom())).reduce(Vec2::max);
+    let (Some(min), Some(max)) = (min, max) else {
+        return Err(Error::Format("Enter text containing visible glyphs".into()));
+    };
+    let span = (max - min).max_element();
+    if !span.is_finite() || span <= 0.0 {
+        return Err(Error::Format("Text has no visible outlines".into()));
+    }
+    let mut collector = Outlines {
+        center: (((min + max) * 0.5) * Vec2::new(1.0, -1.0)).as_dvec2(),
+        scale: f64::from(span).recip(),
+        settings: StrokeSettings::default(),
+        controls: StrokeControls::default(),
+        remaining: MAX_POINTS,
+        resolved: Vec::new(),
+    };
+    for path in paths {
+        let contours = collector.contours(path, Transform::from_scale(1.0, -1.0))?;
+        collector.add_contours(contours, FillRule::NonZero)?;
+    }
+    let mut data = cap_outlines(&collector.resolved)?;
+    let (center, frame_span) = mesh_frame(&data).ok_or_else(|| Error::Format("Text has no visible outlines".into()))?;
+    if let Some((width, alignment)) = stroke {
+        let interior = Overlay::from_subj(&collector.resolved).overlay(OverlayRule::Subject, FillRule::NonZero);
+        let mut path = PathBuilder::new();
+        for ring in interior.iter().flatten() {
+            let point = |p: &IntPoint<i32>| (p.x as f32 / GRID as f32, -p.y as f32 / GRID as f32);
+            let Some((first, rest)) = ring.split_first() else { continue };
+            let (x, y) = point(first);
+            path.move_to(x, y);
+            for p in rest {
+                let (x, y) = point(p);
+                path.line_to(x, y);
+            }
+            path.close();
+        }
+        let path = path.finish().ok_or_else(|| Error::Format("Text has no visible outline to stroke".into()))?;
+        collector.center = DVec2::ZERO;
+        collector.scale = 1.0;
+        collector.remaining = MAX_POINTS;
+        collector.resolved.clear();
+        let style = usvg::tiny_skia_path::Stroke {
+            width: width / span,
+            line_join: usvg::tiny_skia_path::LineJoin::Round,
+            ..Default::default()
+        };
+        let factor = if alignment == StrokeAlignment::Centered { 1.0 } else { 2.0 };
+        let band = collector.stroke_contours(&path, Transform::identity(), &style, factor)?;
+        let contours = clip_stroke(&band, &interior, alignment);
+        data = cap_outlines(&contours)?;
+    }
+    finish_mesh(&mut data, center, frame_span)
+        .ok_or_else(|| Error::Format("Text outlines did not produce a closed, consistently wound mesh".into()))
 }
 
 pub fn read(path: &Path) -> Result<Mesh, Error> {
@@ -170,7 +235,11 @@ fn build_data(
     collector.group(root)?;
     // Resolve each source fill or stroke independently before unioning the
     // outlines so overlaps never introduce internal walls.
-    let shapes = Overlay::from_subj(&collector.resolved).overlay(OverlayRule::Subject, FillRule::NonZero);
+    Ok((cap_outlines(&collector.resolved)?, collector.controls))
+}
+
+fn cap_outlines(outlines: &[Outline]) -> Result<MeshData, Error> {
+    let shapes = Overlay::from_subj(outlines).overlay(OverlayRule::Subject, FillRule::NonZero);
     if shapes.is_empty() {
         return Err(no_outline());
     }
@@ -183,7 +252,7 @@ fn build_data(
     for shape in shapes {
         extrude(&shape, &mut triangulator, &mut data)?;
     }
-    Ok((data, collector.controls))
+    Ok(data)
 }
 
 fn no_outline() -> Error {
@@ -255,13 +324,7 @@ impl Outlines {
             // Unfilled compound strokes use nesting to identify their inside.
             let rule = fill.map_or(FillRule::EvenOdd, |fill| fill_rule(fill.rule()));
             let interior = Overlay::from_subj(&boundary).overlay(OverlayRule::Subject, rule);
-            let operation = if self.settings.alignment == StrokeAlignment::Inside {
-                OverlayRule::Intersect
-            } else {
-                OverlayRule::Difference
-            };
-            let clipped = Overlay::from_subj_and_clip(&band, &interior).overlay(operation, FillRule::NonZero);
-            self.add_resolved(clipped.into_iter().flatten())?;
+            self.add_resolved(clip_stroke(&band, &interior, self.settings.alignment))?;
         }
         Ok(())
     }
@@ -353,6 +416,15 @@ impl Outlines {
         }
         Ok(())
     }
+}
+
+fn clip_stroke(band: &[Outline], interior: &[Vec<Outline>], alignment: StrokeAlignment) -> Vec<Outline> {
+    let operation = match alignment {
+        StrokeAlignment::Centered => return band.to_vec(),
+        StrokeAlignment::Inside => OverlayRule::Intersect,
+        StrokeAlignment::Outside => OverlayRule::Difference,
+    };
+    Overlay::from_subj_and_clip(band, interior).overlay(operation, FillRule::NonZero).into_iter().flatten().collect()
 }
 
 fn fill_rule(rule: usvg::FillRule) -> FillRule {
