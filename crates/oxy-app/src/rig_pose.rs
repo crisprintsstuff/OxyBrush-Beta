@@ -1,5 +1,6 @@
 //! Bind and re-pose sculpt rigs while preserving sculpt edits.
 
+mod hierarchy;
 pub(crate) mod library;
 pub(crate) mod weights;
 
@@ -721,14 +722,9 @@ fn attachment_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) -> bool {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Joint");
-                ComboBox::from_id_salt("attach_joint")
-                    .selected_text(rig.names().nth(draft.1 as usize).unwrap_or_default())
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for (index, name) in rig.names().enumerate() {
-                            ui.selectable_value(&mut draft.1, index as u32, name);
-                        }
-                    });
+                if let Some(index) = hierarchy::joint_picker(ui, ("attach_joint", draft.0), rig, draft.1 as usize) {
+                    draft.1 = index as u32;
+                }
             });
             if ui
                 .add_enabled(applied != Some(draft), egui::Button::new("Attach to joint"))
@@ -804,17 +800,11 @@ pub(crate) fn controls(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Joint");
-                ComboBox::from_id_salt("rig_bone")
-                    .selected_text(rig.names().nth(draft.bone).unwrap_or_default())
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for (index, name) in rig.names().enumerate() {
-                            if ui.selectable_value(&mut draft.bone, index, name).clicked() {
-                                selected = Some(index);
-                                rotate_bone = false;
-                            }
-                        }
-                    });
+                if let Some(index) = hierarchy::joint_picker(ui, ("rig_bone", piece.id), rig, draft.bone) {
+                    draft.bone = index;
+                    selected = Some(index);
+                    rotate_bone = false;
+                }
                 if ui.button("Rename…").on_hover_text("Rename the selected joint").clicked() {
                     draft.rename = Some(JointNameDraft {
                         joint: draft.bone,

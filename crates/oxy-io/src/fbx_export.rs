@@ -3,7 +3,7 @@ use crate::scene::{Geometry, visible_fbx_geometry};
 use crate::{Error, ExportStats, Result, write_atomic};
 use fbx_reader::write::{connection, leaf, object, prop, prop3};
 use fbx_reader::{Array, Node, Value};
-use glam::{EulerRot, Mat4};
+use glam::{EulerRot, Mat4, Vec3};
 use oxy_mesh::{
     Mesh,
     rig::{BindJoint, Rig},
@@ -29,9 +29,12 @@ pub fn export_fbx(path: &Path, pieces: &[FbxExportPiece<'_>], armature_name: &st
             return Err(Error::Format("FBX piece has too many control points".into()));
         }
         let weights = if let Some(rig) = piece.rig {
-            let (joints, positions) = rig.bind_geometry(piece.mesh).ok_or_else(|| {
+            let (mut joints, positions) = rig.bind_geometry(piece.mesh).ok_or_else(|| {
                 Error::Format(format!("{} needs a valid single-resolution skin to export an FBX bind pose", piece.name))
             })?;
+            if rig.has_translation_only_bind_frames() {
+                align_guide_bone_axes(&mut joints);
+            }
             let rows = rig.mesh_weights(piece.mesh).expect("validated rig and mesh");
             let order = geometry.source.take().expect("skinned geometry keeps its point order");
             for (output, &vertex) in geometry.positions.iter_mut().zip(&order) {
@@ -60,6 +63,38 @@ pub fn export_fbx(path: &Path, pieces: &[FbxExportPiece<'_>], armature_name: &st
     }
     write_atomic(path, &fbx_reader::write::to_bytes(7400, &file.finish(), true))?;
     Ok(stats)
+}
+
+/// OxySpheres bind frames supply positions. Give the exchange joints a
+/// local Y axis along their longest outgoing segment. A leaf follows its
+/// incoming segment. Joint locations and skin weights stay in mesh space.
+fn align_guide_bone_axes(joints: &mut [BindJoint]) {
+    let mut outgoing = vec![Vec3::ZERO; joints.len()];
+    for joint in joints.iter() {
+        if let Some(parent) = joint.parent {
+            let direction = (joint.frame.w_axis - joints[parent].frame.w_axis).truncate();
+            if direction.length_squared() > outgoing[parent].length_squared() {
+                outgoing[parent] = direction;
+            }
+        }
+    }
+    for index in 0..joints.len() {
+        let joint = &joints[index];
+        let direction = outgoing[index].try_normalize().or_else(|| {
+            let parent = joint.parent?;
+            (joint.frame.w_axis - joints[parent].frame.w_axis).truncate().try_normalize()
+        });
+        let Some(y) = direction else { continue };
+        let z = joint
+            .frame
+            .x_axis
+            .truncate()
+            .cross(y)
+            .try_normalize()
+            .or_else(|| joint.frame.z_axis.truncate().cross(y).try_normalize());
+        let Some(z) = z else { continue };
+        joints[index].frame = Mat4::from_cols(y.cross(z).extend(0.0), y.extend(0.0), z.extend(0.0), joint.frame.w_axis);
+    }
 }
 
 struct Armature {
@@ -302,6 +337,57 @@ mod tests {
     use super::*;
     use glam::{Quat, Vec2, Vec3};
     use oxy_mesh::MeshData;
+
+    #[test]
+    fn fbx_orients_oxyspheres_bones_along_their_links() {
+        let dir = std::env::temp_dir().join(format!("oxy-fbx-oriented-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("guide.fbx");
+
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::ZERO, 0.3, None);
+        let elbow = guide.add_child(0, Vec3::X, 0.3);
+        guide.add_child(elbow, Vec3::X + Vec3::Y * 0.6, 0.2);
+        guide.add_child(0, Vec3::Z * 0.25, 0.2);
+        let mesh = oxy_mesh::primitives::quad_sphere(4, 1.0);
+        let rig = Rig::from_armature(&guide, &mesh).unwrap();
+        let parts = [FbxExportPiece { name: "Body", mesh: &mesh, rig: Some(&rig) }];
+        export_fbx(&path, &parts, "Guide").unwrap();
+        let import = crate::import_fbx_rigs(&path).unwrap();
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        let (_, imported) = import.armature.unwrap();
+        let original_joints = rig.joints();
+        let imported_joints = imported.joints();
+        let original_names: Vec<_> = rig.names().collect();
+        let imported_names: Vec<_> = imported.names().collect();
+        assert_eq!(original_names.len(), imported_names.len());
+        for (index, (origin, parent)) in original_joints.iter().enumerate() {
+            let imported_index = imported_names.iter().position(|&name| name == original_names[index]).unwrap();
+            let (position, actual_parent) = imported_joints[imported_index];
+            assert!(origin.abs_diff_eq(position, 1e-5));
+            assert_eq!(parent.map(|p| original_names[p]), actual_parent.map(|p| imported_names[p]));
+        }
+        for (name, direction) in [("Root", Vec3::X), ("Joint 1", Vec3::Y), ("Joint 2", Vec3::Y), ("Joint 3", Vec3::Z)] {
+            let index = imported.names().position(|label| label == name).unwrap();
+            assert!(imported.joint_frame(index).unwrap().y_axis.truncate().abs_diff_eq(direction, 1e-5));
+        }
+        let piece = &import.pieces[0];
+        let imported_skin = piece.rig.as_ref().unwrap();
+        let before = rig.mesh_weights(&mesh).unwrap();
+        let after = imported_skin.mesh_weights(&piece.mesh).unwrap();
+        for (&point, row) in piece.mesh.positions.iter().zip(after) {
+            assert!(mesh.positions.iter().zip(before).any(|(p, weights)| {
+                p.abs_diff_eq(point, 1e-5)
+                    && weights.len() == row.len()
+                    && row.iter().all(|&(joint, weight)| {
+                        let name = imported_names[joint as usize];
+                        weights.iter().any(|&(original, amount)| {
+                            original_names[original as usize] == name && (weight - amount).abs() < 1e-6
+                        })
+                    })
+            }));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn binary_fbx_restores_the_skin_after_a_pose_and_keeps_coincident_weights_separate() {
