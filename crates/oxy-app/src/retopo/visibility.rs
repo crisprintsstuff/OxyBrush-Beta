@@ -82,7 +82,7 @@ impl View<'_> {
                 && fit.is_some_and(|fit| {
                     let distance = depth - hit.t;
                     distance <= fit.span * 0.65
-                        && distance * direction.dot(fit.normal).abs() <= fit.span * 0.14
+                        && distance * direction.dot(fit.normal).abs() <= fit.span * 0.22
                         && hit.normal.dot(fit.normal) >= 0.6
                 })
         })

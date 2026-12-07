@@ -1709,8 +1709,14 @@ mod tests {
 
     /// Four points around the middle of the view, then Shift+click between them.
     fn first_quad(e: &mut Editor) {
+        first_quad_with_radius(e, 40.0);
+    }
+
+    fn first_quad_with_radius(e: &mut Editor, radius: f32) {
         let c = Vec2::new(400.0, 300.0);
-        for d in [Vec2::new(-40.0, -40.0), Vec2::new(40.0, -40.0), Vec2::new(40.0, 40.0), Vec2::new(-40.0, 40.0)] {
+        for d in
+            [Vec2::new(-radius, -radius), Vec2::new(radius, -radius), Vec2::splat(radius), Vec2::new(-radius, radius)]
+        {
             click(e, c + d);
         }
         with_keys(e, true, false, |e| click(e, c));
@@ -2085,6 +2091,20 @@ mod tests {
             })
             .collect();
         e.scene.pieces.push(Piece::new("Occluder", Mesh::new(positions, vec![[0, 1, 2], [0, 2, 3]])));
+    }
+
+    #[test]
+    fn a_curved_sculpt_keeps_the_center_of_a_snapped_quad_visible() {
+        let mut e = editor();
+        first_quad_with_radius(&mut e, 58.0);
+        for yaw in [0.0, -0.3, 0.3] {
+            e.camera.yaw = yaw;
+            e.retopo_refresh_view();
+            let cage = cage(&e);
+            let center = cage.positions.iter().copied().sum::<Vec3>() / 4.0;
+            let pixel = e.retopo_project(center).unwrap();
+            assert!(matches!(e.retopo_hit(pixel), Some(Hit::Face(0))), "quad center at yaw {yaw}");
+        }
     }
 
     #[test]
