@@ -134,6 +134,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         cmd(ed, Cmd::PastePiece, "pieces edit clipboard paste", |e| {
             e.paste_pieces();
         }),
+        cmd(ed, Cmd::AddText, "pieces add text font lettering extrusion", crate::svg_ui::start_text),
         cmd(ed, Cmd::AddSvg, "pieces add svg vector paths extrusion", |e| e.request_import_svg = true),
         cmd(ed, Cmd::AddSphere, "pieces primitive", |e| e.open_primitive("sphere")),
         cmd(ed, Cmd::AddCube, "pieces primitive", |e| e.open_primitive("cube")),

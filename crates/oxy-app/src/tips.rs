@@ -79,6 +79,7 @@ commands! {
     LastStrokeAsTube => "Use last stroke as tube path", "", "Take back the stroke you just made and draw a tube along its path, added to the same piece. Shape it, then Enter adds it.";
     UndoPiece => "Undo on this piece", "Ctrl+Alt+Z", "Undo the last change to the active piece only, even if you changed other pieces since.";
     RedoPiece => "Redo on this piece", "Ctrl+Alt+Shift+Z", "Put back the last change to the active piece that you undid, leaving other pieces as they are.";
+    AddText => "Extrude Text", "", "Turn typed text into a solid mesh piece.";
     AddSvg => "Extrude SVG", "", "Load filled vector outlines as a new extruded mesh piece.";
     AddSphere => "Add sphere piece", "", "Add a sphere as a new piece.";
     AddCube => "Add cube piece", "", "Add a cube as a new piece.";

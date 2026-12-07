@@ -34,6 +34,7 @@ pub enum UiAction {
     },
     LoadStencil,
     LoadSvg,
+    LoadTextGeometry(crate::text_geometry_ui::FileKind),
     SaveShot(crate::shot_preview::RenderOutput),
     LoadRenderTexture(crate::shot_preview::TextureRequest),
     /// Save, then perform the pending action (from the unsaved-changes prompt).
@@ -1113,7 +1114,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     crate::polyedit_ui::window(ui.ctx(), ed);
     crate::primitive_ui::window(ui.ctx(), ed);
-    crate::svg_ui::window(ui.ctx(), ed);
+    if let Some(file) = crate::svg_ui::window(ui.ctx(), ed) {
+        action = Some(UiAction::LoadTextGeometry(file));
+    }
     settings_window(ui.ctx(), ed);
     print_tools_dialog(ui.ctx(), ed);
     mesh_diagnostics_dialog(ui.ctx(), ed);
@@ -5131,6 +5134,12 @@ const AXIS_COLORS: [Color32; 3] =
 
 /// Transform gizmo over the model, plus its mode bar at the bottom of the viewport.
 fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
+    if ed.svg_draft.is_some() {
+        if let Some(layout) = crate::svg_ui::gizmo_layout(ed) {
+            paint_transform_gizmo(ctx, ed, canvas, GizmoMode::Combined, layout);
+        }
+        return;
+    }
     if ed.scene.pieces.is_empty() {
         return;
     }
@@ -5246,6 +5255,16 @@ fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
                 });
         });
     let Some(layout) = ed.gizmo_layout() else { return };
+    paint_transform_gizmo(ctx, ed, canvas, mode, layout);
+}
+
+fn paint_transform_gizmo(
+    ctx: &egui::Context,
+    ed: &Editor,
+    canvas: egui::Rect,
+    mode: GizmoMode,
+    layout: crate::pose::Layout,
+) {
     let ppp = ed.pixels_per_point;
     let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
     let to_pt = |v: Vec2| egui::pos2((v.x + origin.x) / ppp, (v.y + origin.y) / ppp);
@@ -5992,6 +6011,9 @@ fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         }
         if tips::button(ui, "OxySpheres…", Cmd::AddSpheres).clicked() {
             ed.start_spheres();
+        }
+        if tips::button(ui, "Text…", Cmd::AddText).clicked() {
+            crate::svg_ui::start_text(ed);
         }
         if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
             ed.request_import_svg = true;
@@ -7665,6 +7687,9 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             if tips::button(ui, "OxySpheres…", Cmd::AddSpheres).clicked() {
                 ed.start_spheres();
             }
+            if tips::button(ui, "Text…", Cmd::AddText).clicked() {
+                crate::svg_ui::start_text(ed);
+            }
             if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
                 ed.request_import_svg = true;
             }
@@ -8958,7 +8983,7 @@ fn dialogs(ui: &mut Ui, ed: &mut Editor, action: &mut Option<UiAction>) {
         hold_offer_window(&ctx, ed);
     }
     toast(&ctx, ed);
-    if ed.show_welcome && ed.pending.is_none() && ed.recoverable.is_empty() {
+    if ed.show_welcome && ed.pending.is_none() && ed.recoverable.is_empty() && ed.svg_draft.is_none() {
         welcome(&ctx, ed, action);
     }
 

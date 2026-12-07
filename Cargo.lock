@@ -2775,11 +2775,13 @@ dependencies = [
  "fbx-reader",
  "fbx-rs",
  "glam",
+ "harfrust",
  "i_overlay",
  "oxy-mesh",
  "oxy-ztl",
  "serde_json",
  "tobj",
+ "ttf-parser",
  "usvg",
 ]
 

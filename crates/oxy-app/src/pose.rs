@@ -281,6 +281,7 @@ pub fn pivot(mesh: &Mesh, weights: &[f32]) -> Option<Vec3> {
 /// `screen_axis` is the handle's on-screen direction scaled to its length
 /// in px; `right`/`up`/`forward` are the camera's world vectors;
 /// `world_per_px` converts pixels to world units at the pivot.
+#[derive(Debug)]
 pub struct DragInput {
     pub mode: GizmoMode,
     pub handle: Handle,
