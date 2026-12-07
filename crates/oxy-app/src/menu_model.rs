@@ -601,20 +601,7 @@ fn view_menu(ed: &Editor) -> Vec<Node> {
             nodes
         }),
         item(MenuId::ReferencesWindow, "References…"),
-        sub(
-            "Shading",
-            vec![
-                item(MenuId::ShadingWindow, "Ambient occlusion, cavity and hard edges…"),
-                cmd_check(Cmd::FlatShading, "Flat shading", ed.view.flat_shading),
-                cmd_check(Cmd::ShowVertexColor, "Show vertex color", ed.view.show_vertex_color),
-                cmd_check(Cmd::LightViewport, "Light the viewport", ed.view.lighting.enabled),
-                cmd(Cmd::LightsWindow, "Lights…"),
-                cmd_check(Cmd::FloorGrid, "Floor grid", ed.floor_grid),
-                cmd_check(Cmd::Wireframe, "Wireframe", ed.view.wireframe),
-                cmd(Cmd::WireframeWindow, "Wireframe settings…"),
-                cmd_check(Cmd::GroupColors, "Face group colors", ed.view.show_groups),
-            ],
-        ),
+        item(MenuId::ShadingWindow, "Shading…"),
         sub("Inactive pieces", inactive),
         sub(
             "Brush cursor",
@@ -941,11 +928,12 @@ mod tests {
         let find = |ed: &Editor, label: &str| items(ed).into_iter().find(|i| i.label == label).unwrap();
 
         // A toggle shows its state and flips it.
-        let wire = find(&ed, "Wireframe");
-        assert_eq!(wire.checked, Some(false));
-        assert_eq!(activate(&mut ed, &ctx, wire.id), None);
-        assert!(ed.view.wireframe);
-        assert_eq!(find(&ed, "Wireframe").checked, Some(true));
+        let recipe_box = find(&ed, "Recipe Box");
+        let was_open = ed.show_parts_bin;
+        assert_eq!(recipe_box.checked, Some(was_open));
+        assert_eq!(activate(&mut ed, &ctx, recipe_box.id), None);
+        assert_eq!(ed.show_parts_bin, !was_open);
+        assert_eq!(find(&ed, "Recipe Box").checked, Some(!was_open));
 
         let xray = find(&ed, "Enable X-ray");
         assert_eq!(xray.checked, Some(false));
@@ -972,9 +960,10 @@ mod tests {
         assert_eq!(ed.export_format, ExportFormat::Obj);
         assert_eq!(find(&ed, ExportFormat::Obj.label()).checked, Some(true));
 
-        // A window for the sliders a native menu can't hold.
+        // Shading opens directly from View.
+        assert!(view_menu(&ed).iter().any(|node| matches!(node, Node::Item(item) if item.id == MenuId::ShadingWindow)));
         {
-            let id = find(&ed, "Ambient occlusion, cavity and hard edges…").id;
+            let id = find(&ed, "Shading…").id;
             activate(&mut ed, &ctx, id)
         };
         assert!(ed.show_shading);

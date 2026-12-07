@@ -4262,14 +4262,10 @@ fn view_actions(ui: &mut Ui, ed: &mut Editor) {
         ed.show_references = true;
         ui.close();
     }
-    tips::menu(
-        ui,
-        "Shading",
-        "Ambient occlusion, cavity, flat shading, hard edges, vertex color, lights, wireframe and face group colors",
-        |ui| {
-            shading_controls(ui, ed);
-        },
-    );
+    if ui.button("Shading…").on_hover_text("Open viewport shading settings").clicked() {
+        ed.show_shading = true;
+        ui.close();
+    }
     tips::menu(ui, "Inactive pieces", plain::INACTIVE_PIECES, |ui| inactive_pieces_menu(ui, ed));
     tips::menu(ui, "Brush cursor", "How the brush circle is drawn over the model", |ui| {
         surface_cursor_checkbox(ui, ed);
@@ -4942,7 +4938,6 @@ pub(crate) fn xray_controls(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn shading_controls(ui: &mut Ui, ed: &mut Editor) {
-    xray_controls(ui, ed);
     tips::hover(
         ui.checkbox(&mut ed.view.anti_aliasing, "Anti-aliasing"),
         "Smooth jagged edges on the model and wireframe. Adds one viewport pass.",
@@ -4976,25 +4971,24 @@ fn shading_controls(ui: &mut Ui, ed: &mut Editor) {
     tips::check_km(ui, &ed.keymap, &mut ed.view.show_groups, "Face group colors", Cmd::GroupColors);
 }
 
-/// The Shading window: View > Shading and the inactive pieces look, for the
-/// macOS menu bar, where a menu can't hold sliders (RFC 0028).
+const SHADING_WINDOW_ID: &str = "viewport-shading";
+
+/// The shared viewport shading panel, opened from either View menu.
 fn shading_window(ctx: &egui::Context, ed: &mut Editor) {
     if !ed.show_shading {
         return;
     }
     let mut open = true;
+    let screen = ctx.content_rect();
     egui::Window::new("Shading")
+        .id(egui::Id::unique(SHADING_WINDOW_ID))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(300.0)
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-64.0, 48.0))
-        .show(ctx, |ui| {
-            shading_controls(ui, ed);
-            ui.separator();
-            ui.label(RichText::new("Inactive pieces").strong());
-            inactive_pieces_menu(ui, ed);
-        });
+        .pivot(egui::Align2::RIGHT_TOP)
+        .default_pos(screen.right_top() + egui::vec2(-64.0, 48.0))
+        .show(ctx, |ui| shading_controls(ui, ed));
     ed.show_shading = open;
 }
 
@@ -11475,6 +11469,34 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn view_opens_a_draggable_shading_panel_with_backface_culling() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Standard;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let view = widgets_labelled(&mut ed, &ctx, "View");
+        assert_eq!(view.len(), 1);
+        click_at(&mut ed, &ctx, view[0].center());
+        let shading = widgets_labelled(&mut ed, &ctx, "Shading…");
+        assert_eq!(shading.len(), 1);
+        click_at(&mut ed, &ctx, shading[0].center());
+        assert!(ed.show_shading);
+
+        let culling = widgets_labelled(&mut ed, &ctx, "Backface culling");
+        assert_eq!(culling.len(), 1);
+        click_at(&mut ed, &ctx, culling[0].center());
+        assert!(ed.view.backface_culling);
+
+        let panel_corner = || egui::AreaState::load(&ctx, egui::Id::unique(SHADING_WINDOW_ID)).unwrap().left_top_pos();
+        let before = panel_corner();
+        let handle = before + egui::vec2(85.0, 12.0);
+        let delta = egui::vec2(-170.0, 76.0);
+        drag(&mut ed, &ctx, handle, handle + delta);
+        let movement = panel_corner() - before;
+        assert!(movement.x < -120.0 && movement.y > 50.0, "the Shading panel moved by {movement:?}");
     }
 
     #[test]

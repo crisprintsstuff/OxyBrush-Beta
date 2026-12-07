@@ -126,9 +126,9 @@ The window library (winit 0.30) has what's needed:
     14 µs for its 170 items, release build) and right after a choice;
     check marks and enabled states are updated in place, and the menus are
     built again only when items come or go.
-  - **Sliders and colours** can't go in a native menu. View > Shading's
-    sliders and the inactive pieces look are in a **Shading** window,
-    opened from View > Shading; Focal length opens its window.
+  - **Sliders and colours** use windows. **View > Shading…** opens the
+    same movable viewport panel on every platform. **Focal length…**
+    opens its own window.
   - **Shortcuts:** a keymap shortcut with ⌘ is shown on its item and
     handled by the menu, and the keyboard path skips it so it runs once.
     Text editing shortcuts (⌘A, ⌘C, ⌘V, ⌘X, ⌘Z, ⌘⇧Z) stay with the

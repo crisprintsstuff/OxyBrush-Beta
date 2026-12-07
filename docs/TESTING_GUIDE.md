@@ -178,7 +178,7 @@ In **Find command**, search for **Pieces > Split > Masked geometry**. Check that
 
 1. **Texture paint and UVs.** Import an OBJ or glTF with multiple UV islands in one tile. Open **Paint > UV view** and turn on Checker. Pick one island in the pane, then enable Pick islands and select another on the model. Check that both views highlight the same island. Turn off Pick islands and Checker, paint with **Base color texture**, save and reopen, then export and inspect the PNG.
 2. **Fur.** Grow a coat in **Materials > Fur**. Try Grab, Smooth, and Pinch with **Sculpt fur**, then shorten a patch with Scissors, shave it with Razor, and regrow it with Extend. Check Undo and save/reopen. Where the surface supports Print bake, verify that shaved patches contribute no tufts.
-3. **Retopology and normals.** Draw a strip across a curved surface, adjust Width and Segments, then apply it and Undo. On a flat mesh, pick a polygon in Poly Edit and use **Flip Normals**. Enable **View > Shading > Backface culling** and check that the picked surface disappears from the original side. Undo to restore it.
+3. **Retopology and normals.** Draw a strip across a curved surface, adjust Width and Segments, then apply it and Undo. On a flat mesh, pick a polygon in Poly Edit and use **Flip Normals**. Open **View > Shading…**, drag the panel by its title bar, then enable **Backface culling** and check that the picked surface disappears from the original side. Undo to restore it.
 4. **Character starter.** Install the OxyCharacter add-on, start a draft, and adjust the body sliders. Use **Continue in OxyCharacter…** and check that the saved `.oxyc` opens with the chosen body values. Return to OxyBrush and Apply the draft to make a sculptable piece.
 5. **Cloth.** Open Cloth Filter and Cloth Brush from Tools. On an eligible cloth mesh above 24,000 triangles, check the selected-mesh warning, then enable **Allow dense cloth meshes** and verify the filter can start.
 
@@ -187,7 +187,7 @@ In **Find command**, search for **Pieces > Split > Masked geometry**. Check that
 1. **Camera PNG.** Set a portrait output such as 900 × 1200 in Presentation. Turn Camera view off, change the sculpt view, and click **Export viewport PNG…**. Open the PNG and check that it has the saved camera’s frame, dimensions, and viewport materials.
 2. **Path tracing.** Run the [Presentation render smoke test](#presentation-render-smoke-test) for lights, UV maps, glass, CPU and GPU previews, PNG, and HDR.
 3. **OxyCharacter.** Install 0.5.1 from the release notes, start a character with an outfit, and switch workspaces. Try **Stay**, then **Apply**. Sculpt a mark on a shoulder and follow the [persistent rig smoke test](#persistent-character-rig-smoke-test).
-4. **Stable fixes.** Check Scale Cover size and Scatter spacing along an axis, Undo and Redo in Retopology, and **View > Shading > Anti-aliasing**.
+4. **Stable fixes.** Check Scale Cover size and Scatter spacing along an axis, Undo and Redo in Retopology, and **Anti-aliasing** in **View > Shading…**.
 
 ## 5.0.0-beta.4 smoke test
 

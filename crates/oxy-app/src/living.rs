@@ -425,13 +425,9 @@ pub(crate) fn repose_stack(
     let corrections = if layers.is_empty() {
         Vec::new()
     } else {
-        stack
-            .parts()
-            .1
-            .iter()
-            .enumerate()
-            .map(|(level, points)| {
-                let mut before_sum = vec![Vec3::ZERO; points.len()];
+        (0..stack.level_count())
+            .map(|level| {
+                let mut before_sum = vec![Vec3::ZERO; stack.level_vertex_count(level)];
                 let mut after_sum = before_sum.clone();
                 for (&native, (before, after)) in &layers {
                     let before = stack.transfer_displacements(native, level, before.clone())?;

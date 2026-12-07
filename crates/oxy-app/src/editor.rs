@@ -9188,8 +9188,10 @@ impl Editor {
             (_, Some(f)) => f,
             (None, None) => unreachable!("a stack exists or a fresh one was made"),
         };
-        // Cheap and needs the mesh: done here. The rest runs without it.
-        let prepared = mr.prepare(&piece.mesh);
+        let sync_on_worker = mr.needs_deferred_pose_sync(&piece.mesh);
+        let background =
+            background || sync_on_worker || (mr.has_deferred_pose() && matches!(change, LevelChange::DeleteLower));
+        let prepared = (!sync_on_worker).then(|| mr.prepare(&piece.mesh));
         let apply = move |mr: &mut Multires, prepared| -> Option<oxy_mesh::MeshData> {
             match change {
                 LevelChange::Add { smooth } => {
@@ -9227,8 +9229,9 @@ impl Editor {
             // `holds_levels`) until the result is applied in `poll_job`.
             let snapshot_needed =
                 matches!(change, LevelChange::DeleteHigher | LevelChange::DeleteLower | LevelChange::KeepOnly);
-            let current = snapshot_needed.then(|| piece.mesh.clone());
+            let current = (snapshot_needed || sync_on_worker).then(|| piece.mesh.clone());
             self.start_job(label.to_string(), Vec::new(), move || {
+                let prepared = prepared.unwrap_or_else(|| mr.prepare(current.as_ref().expect("mesh for pose sync")));
                 let previous = had_levels.then(|| mr.clone());
                 let mesh = match apply(&mut mr, prepared) {
                     Some(data) => Mesh::from_data(data),
@@ -9244,7 +9247,7 @@ impl Editor {
             return;
         }
         let prev_levels = had_levels.then(|| mr.clone());
-        let prev_mesh = match apply(&mut mr, prepared) {
+        let prev_mesh = match apply(&mut mr, prepared.expect("prepared on the UI thread")) {
             Some(data) => {
                 let mesh = Mesh::from_data(data);
                 mr.bind(&mesh);
@@ -13259,6 +13262,78 @@ mod tests {
         for (restored, posed) in restored.iter().zip(coat_after.iter()) {
             assert!(restored.w_axis.abs_diff_eq(posed.w_axis, 1e-4));
         }
+    }
+
+    #[test]
+    fn rig_deferred_levels_survive_save_undo_and_coarse_edits() {
+        let level_positions = |editor: &Editor| {
+            let piece = editor.scene.active();
+            let stack = piece.multires.as_ref().unwrap();
+            let mut positions = vec![Vec3::ZERO; piece.mesh.vertex_count()];
+            for (index, &point) in stack.level_indices(&piece.mesh).into_iter().zip(&piece.mesh.positions) {
+                positions[index as usize] = point;
+            }
+            positions
+        };
+        let mut ed = editor();
+        ed.add_level();
+        wait_job(&mut ed);
+        ed.add_level();
+        wait_job(&mut ed);
+        let piece = ed.scene.active_mut();
+        let tip = piece.mesh.vertex_count() - 1;
+        piece.mesh.positions[tip] += Vec3::Y * 0.1;
+        piece.mesh.update_after_move(&[tip as u32]);
+        ed.step_level(-2);
+        wait_job(&mut ed);
+        assert_eq!(ed.multires_level(), Some((0, 3)));
+
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.6, 0.45, None);
+        let joint = guide.add_child(0, Vec3::ZERO, 0.45);
+        guide.add_child(joint, Vec3::Y * 0.6, 0.45);
+        let guide = Piece::spheres_piece("Pose guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(id);
+        wait_job(&mut ed);
+        let original = level_positions(&ed);
+
+        ed.pose_rig(vec![Vec3::ZERO, Vec3::Z * 48.0, Vec3::ZERO]);
+        wait_job(&mut ed);
+        let posed = level_positions(&ed);
+        assert_ne!(original, posed, "{}", ed.status);
+        assert!(ed.scene.active().multires.as_ref().unwrap().has_deferred_pose());
+        let bytes = format::encode(&ed.scene_data());
+        ed.undo_scene();
+        assert_eq!(level_positions(&ed), original);
+        ed.redo_scene();
+        assert_eq!(level_positions(&ed), posed);
+        assert!(ed.scene.active().multires.as_ref().unwrap().has_deferred_pose());
+
+        let mut reopened = editor();
+        reopened.scene = Scene::from_data(format::decode(&bytes).unwrap()).unwrap();
+        assert_eq!(level_positions(&reopened), posed);
+        for editor in [&mut ed, &mut reopened] {
+            let piece = editor.scene.active_mut();
+            let index = piece
+                .multires
+                .as_ref()
+                .unwrap()
+                .level_indices(&piece.mesh)
+                .iter()
+                .position(|&level| level == 0)
+                .unwrap();
+            piece.mesh.positions[index] += Vec3::X * 0.15;
+            piece.mesh.update_after_move(&[index as u32]);
+        }
+        ed.level_job_triangles = usize::MAX;
+        ed.step_level(2);
+        assert!(ed.job.is_some(), "syncing the edited coarse pose should run on the worker");
+        wait_job(&mut ed);
+        reopened.step_level(2);
+        wait_job(&mut reopened);
+        assert_eq!(ed.multires_level(), Some((2, 3)));
+        assert_eq!(level_positions(&ed), level_positions(&reopened));
     }
 
     #[test]

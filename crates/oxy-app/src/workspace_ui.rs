@@ -904,6 +904,7 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
             crate::shot_camera::controls(ui, ed);
             ui.separator();
             ui.horizontal_wrapped(|ui| presentation_actions(ui, ed));
+            xray_controls(ui, ed);
             shading_controls(ui, ed);
         }
     }

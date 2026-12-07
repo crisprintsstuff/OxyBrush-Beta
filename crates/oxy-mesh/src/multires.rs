@@ -43,7 +43,7 @@ use crate::{Mesh, MeshData};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const NONE: u32 = u32::MAX;
 /// Sharpness of a border, or of a crease of weight 1: never runs out.
@@ -255,6 +255,21 @@ fn carry_pose_detail(triangles: &[[u32; 3]], points: &[Vec3], before: &[Vec3], a
 }
 
 #[derive(Debug, Clone)]
+struct PosedLevel {
+    positions: Arc<Vec<Vec3>>,
+    details: Arc<Vec<Vec3>>,
+}
+
+/// Positions and detail stay at their last realized pose until the level is
+/// needed. The original parent is shared, so repeated coarse poses can
+/// replace the cache without retaining a chain of intermediate poses.
+#[derive(Debug, Clone)]
+struct DeferredPose {
+    source_parent: Arc<Vec<Vec3>>,
+    resolved: Arc<OnceLock<PosedLevel>>,
+}
+
+#[derive(Debug, Clone)]
 struct Level {
     // Workers, Undo and saves snapshot the stack. Share the cached buffers
     // until a caller changes a particular field of a level.
@@ -263,6 +278,7 @@ struct Level {
     positions: Arc<Vec<Vec3>>,
     /// Empty for level 0 or when all displacements are zero.
     details: Arc<Vec<Vec3>>,
+    deferred_pose: Option<DeferredPose>,
     /// Vertex color this level has beyond what carrying the level below's
     /// colors up gives (per point, added on the way up), so painted detail
     /// finer than the level below survives stepping down and back up
@@ -348,28 +364,11 @@ fn polygon_uvs(boundary: &[u32], face_tris: &[u32], tris: &[[u32; 3]], uvs: &[[V
     corners.into_iter().collect()
 }
 
-impl PartialEq for Level {
-    fn eq(&self, other: &Self) -> bool {
-        let details_eq = match (self.details.is_empty(), other.details.is_empty()) {
-            (true, true) => true,
-            (false, false) => self.details == other.details,
-            (true, false) => other.details.iter().all(|d| *d == Vec3::ZERO),
-            (false, true) => self.details.iter().all(|d| *d == Vec3::ZERO),
-        };
-        let paint_eq = match (self.paint.is_empty(), other.paint.is_empty()) {
-            (true, true) => true,
-            (false, false) => self.paint == other.paint,
-            (true, false) => other.paint.iter().all(|d| *d == Vec3::ZERO),
-            (false, true) => self.paint.iter().all(|d| *d == Vec3::ZERO),
-        };
-        details_eq
-            && paint_eq
-            && self.uv == other.uv
-            && self.triangles == other.triangles
-            && self.positions == other.positions
-            && self.refinement == other.refinement
-            && self.polys == other.polys
-            && self.smooth == other.smooth
+fn same_offsets(a: &[Vec3], b: &[Vec3]) -> bool {
+    match (a.is_empty(), b.is_empty()) {
+        (true, false) => b.iter().all(|&d| d == Vec3::ZERO),
+        (false, true) => a.iter().all(|&d| d == Vec3::ZERO),
+        _ => a == b,
     }
 }
 
@@ -458,8 +457,18 @@ impl PartialEq for Multires {
         self.scheme == other.scheme
             && self.active == other.active
             && self.unclamped_paint == other.unclamped_paint
-            && self.levels == other.levels
             && self.creases == other.creases
+            && self.levels.len() == other.levels.len()
+            && self.levels.iter().zip(&other.levels).enumerate().all(|(k, (a, b))| {
+                a.uv == b.uv
+                    && a.triangles == b.triangles
+                    && a.refinement == b.refinement
+                    && a.polys == b.polys
+                    && a.smooth == b.smooth
+                    && same_offsets(&a.paint, &b.paint)
+                    && self.positions_at(k) == other.positions_at(k)
+                    && same_offsets(self.details_at(k), other.details_at(k))
+            })
     }
 }
 
@@ -479,6 +488,7 @@ impl Multires {
                 triangles: d.triangles.into(),
                 positions: d.positions.into(),
                 details: Arc::default(),
+                deferred_pose: None,
                 paint: Arc::default(),
                 refinement: None,
                 polys: None,
@@ -611,6 +621,60 @@ impl Multires {
         mesh.topology_version() == self.bound_topology
     }
 
+    fn active_positions_changed(&self, mesh: &Mesh) -> bool {
+        let positions = &self.levels[self.active].positions;
+        if self.identity {
+            positions.as_slice() != mesh.positions
+        } else {
+            mesh.source_vertices().iter().enumerate().any(|(v, &src)| positions[src as usize] != mesh.positions[v])
+        }
+    }
+
+    /// Whether finer levels are stored at an earlier pose and may need
+    /// rebuilding before an edit incorporates them.
+    pub fn has_deferred_pose(&self) -> bool {
+        self.levels.last().is_some_and(|level| level.deferred_pose.is_some())
+    }
+
+    /// Preparing an edited active mesh can have to resolve all finer geometry.
+    pub fn needs_deferred_pose_sync(&self, mesh: &Mesh) -> bool {
+        self.has_deferred_pose() && self.active_positions_changed(mesh)
+    }
+
+    fn resolved_pose(&self, k: usize) -> Option<&PosedLevel> {
+        let level = &self.levels[k];
+        let deferred = level.deferred_pose.as_ref()?;
+        Some(deferred.resolved.get_or_init(|| {
+            let prediction = self.refine_positions(k, self.positions_at(k - 1));
+            if level.details.is_empty() {
+                PosedLevel { positions: prediction.into(), details: Arc::default() }
+            } else {
+                let before = self.refine_positions(k, &deferred.source_parent);
+                let points = carry_pose_detail(&level.triangles, &level.positions, &before, &prediction);
+                PosedLevel { details: pose_detail_offsets(&points, &prediction), positions: points.into() }
+            }
+        }))
+    }
+
+    fn positions_at(&self, k: usize) -> &[Vec3] {
+        self.resolved_pose(k).map_or(&self.levels[k].positions, |pose| &pose.positions)
+    }
+
+    fn details_at(&self, k: usize) -> &[Vec3] {
+        self.resolved_pose(k).map_or(&self.levels[k].details, |pose| &pose.details)
+    }
+
+    fn materialize_pose_through(&mut self, target: usize) {
+        for k in self.active + 1..=target {
+            if let Some(pose) = self.resolved_pose(k).cloned() {
+                let level = &mut self.levels[k];
+                level.positions = pose.positions;
+                level.details = pose.details;
+                level.deferred_pose = None;
+            }
+        }
+    }
+
     /// Copy the active level's positions back from `mesh` and rebuild the
     /// levels above it (keeping their detail).
     ///
@@ -618,17 +682,12 @@ impl Multires {
     pub fn sync_from(&mut self, mesh: &Mesh) {
         assert!(self.is_bound_to(mesh), "multires stack is not bound to this mesh");
         let k = self.active;
-        let positions = &self.levels[k].positions;
-        let changed = if self.identity {
-            positions.as_slice() != mesh.positions
-        } else {
-            mesh.source_vertices().iter().enumerate().any(|(v, &src)| positions[src as usize] != mesh.positions[v])
-        };
         // Spreading again would nudge the lower levels on every level
         // switch and copy a buffer still shared with the pose/Undo snapshot.
-        if !changed {
+        if !self.active_positions_changed(mesh) {
             return;
         }
+        self.materialize_pose_through(self.level_count() - 1);
         self.copy_active_positions(mesh);
         // Propagate deformations downward to coarse levels so lower levels
         // reflect sculpting done at higher subdivision levels.
@@ -670,6 +729,7 @@ impl Multires {
     pub fn set_active_positions(&mut self, mesh: &Mesh) {
         assert!(self.is_bound_to(mesh), "multires stack is not bound to this mesh");
         let k = self.active;
+        self.materialize_pose_through(self.level_count() - 1);
         self.copy_active_positions(mesh);
         if k > 0 {
             let smooth = self.smooth_from(k);
@@ -719,8 +779,9 @@ impl Multires {
         )
     }
 
-    /// Pose the base cage and rebuild each finer level from the posed level
-    /// below, rotating its sculpt detail with the local surface.
+    /// Pose the base cage and carry sculpt detail with the local surface.
+    /// A pose without masks or applied layer offsets can wait to rebuild
+    /// levels above the displayed mesh.
     pub fn repose_levels(
         &mut self,
         mesh: &mut Mesh,
@@ -736,9 +797,22 @@ impl Multires {
             return None;
         }
         self.sync_from(mesh);
+        let last = if masks.is_none() && layers.is_empty() {
+            for k in self.active + 1..self.level_count() {
+                let source_parent = self.levels[k]
+                    .deferred_pose
+                    .as_ref()
+                    .map_or_else(|| Arc::clone(&self.levels[k - 1].positions), |old| Arc::clone(&old.source_parent));
+                self.levels[k].deferred_pose = Some(DeferredPose { source_parent, resolved: Arc::default() });
+            }
+            self.active
+        } else {
+            self.materialize_pose_through(self.level_count() - 1);
+            self.level_count() - 1
+        };
         let mut old_parent: Arc<Vec<Vec3>> = Arc::default();
         let mut posed_parent: Arc<Vec<Vec3>> = Arc::default();
-        for k in 0..self.levels.len() {
+        for k in 0..=last {
             let level = &self.levels[k];
             let layer = layers.get(k);
             let mask = masks.map(|masks| masks[k].as_slice());
@@ -803,6 +877,7 @@ impl Multires {
             return None;
         }
         self.sync_from(mesh);
+        self.materialize_pose_through(self.level_count() - 1);
         for level in &mut self.levels {
             for point in Arc::make_mut(&mut level.positions) {
                 *point = transform.transform_point3(*point);
@@ -1013,6 +1088,7 @@ impl Multires {
         let order = self.level_indices(mesh);
         let mut deltas = record.dense(strength_delta);
         self.sync_from(mesh);
+        self.materialize_pose_through(self.level_count() - 1);
         for level in 0..self.levels.len() {
             if level > record.level {
                 deltas = self.refine_positions(level, &deltas);
@@ -1122,6 +1198,7 @@ impl Multires {
         if smooth.len() != self.levels.len() {
             return false;
         }
+        self.materialize_pose_through(self.level_count() - 1);
         for (k, &flag) in smooth.iter().enumerate().skip(1) {
             self.levels[k].smooth = flag;
             let base = self.smooth_from(k);
@@ -1159,6 +1236,7 @@ impl Multires {
                     triangles: triangles.into(),
                     positions: Arc::default(),
                     details: Arc::default(),
+                    deferred_pose: None,
                     paint: Arc::default(),
                     refinement: Some(Refinement::Loop(refinement).into()),
                     polys: None,
@@ -1175,6 +1253,7 @@ impl Multires {
                     triangles: triangles.into(),
                     positions: Arc::default(),
                     details: Arc::default(),
+                    deferred_pose: None,
                     paint: Arc::default(),
                     refinement: Some(Refinement::Cc(refinement).into()),
                     polys: Some(Polys::Quads(quads).into()),
@@ -1257,6 +1336,7 @@ impl Multires {
     /// `set_level` from a `prepare`d state.
     pub fn set_level_prepared(&mut self, prepared: Prepared, target: usize) -> MeshData {
         let target = target.min(self.levels.len() - 1);
+        self.materialize_pose_through(target);
         let mut attrs = prepared.0;
         while self.active < target {
             attrs = self.attributes_up(self.active + 1, attrs);
@@ -1291,6 +1371,7 @@ impl Multires {
 
     /// `delete_lower` after `prepare` (the mesh is already synced).
     pub fn delete_lower_prepared(&mut self) {
+        self.materialize_pose_through(self.level_count() - 1);
         if self.active > 0 && self.scheme == Scheme::CatmullClark {
             // The new base keeps the creases its edges have at this level.
             let sharp = self.sharpness_of(self.active);
@@ -1526,6 +1607,11 @@ impl Multires {
         if self.identity { (0..mesh.triangle_count() as u32).collect() } else { mesh.source_triangles().to_vec() }
     }
 
+    /// Point count without loading the level's positions.
+    pub fn level_vertex_count(&self, level: usize) -> usize {
+        self.levels.get(level).map_or(0, |level| level.positions.len())
+    }
+
     /// Approximate memory use in bytes (for the undo budget).
     pub fn approx_bytes(&self) -> usize {
         let levels: usize = self
@@ -1539,6 +1625,10 @@ impl Multires {
                     + l.uv.len() * 24
                     + l.positions.len() * 16
                     + l.polys.as_deref().map_or(0, Polys::bytes)
+                    + l.deferred_pose
+                        .as_ref()
+                        .and_then(|p| p.resolved.get())
+                        .map_or(0, |pose| (pose.positions.len() + pose.details.len()) * 12)
             })
             .sum();
         levels + self.unclamped_paint.capacity() * 16
@@ -1549,7 +1639,11 @@ impl Multires {
     /// What's needed to save the stack: base triangles, every level's
     /// positions (level order), and the active level. Details are derived.
     pub fn parts(&self) -> (&[[u32; 3]], Vec<&[Vec3]>, usize) {
-        (&self.levels[0].triangles, self.levels.iter().map(|l| l.positions.as_slice()).collect(), self.active)
+        (
+            &self.levels[0].triangles,
+            (0..self.level_count()).map(|level| self.positions_at(level)).collect(),
+            self.active,
+        )
     }
 
     /// UVs of the base, in the order returned by `parts`.
@@ -1574,6 +1668,7 @@ impl Multires {
     /// PRECONDITION: `active` is the active level's data in level order.
     /// `scale` is −1 along the reflected axis and 1 along the other axes.
     pub fn mirror(&mut self, active: &mut MeshData, scale: Vec3) {
+        self.materialize_pose_through(self.level_count() - 1);
         let flip = |p: &mut Vec3| *p *= scale;
         for (k, lvl) in self.levels.iter_mut().enumerate() {
             Arc::make_mut(&mut lvl.positions).iter_mut().for_each(flip);
@@ -1688,6 +1783,7 @@ impl Multires {
             triangles: base_triangles.into(),
             positions: base_pos.into(),
             details: Arc::default(),
+            deferred_pose: None,
             paint: Arc::default(),
             refinement: None,
             polys: None,
@@ -1707,6 +1803,7 @@ impl Multires {
                 triangles: triangles.into(),
                 positions: pos.into(),
                 details: details.into(),
+                deferred_pose: None,
                 paint: Arc::default(),
                 refinement: Some(Refinement::Loop(refinement).into()),
                 polys: None,
@@ -1795,6 +1892,7 @@ impl Multires {
                 triangles: base_triangles.into(),
                 positions: base_pos.into(),
                 details: Arc::default(),
+                deferred_pose: None,
                 paint: Arc::default(),
                 refinement: None,
                 polys: Some(Polys::Mixed { offsets, corners, tri_offsets, tris }.into()),
@@ -1843,6 +1941,7 @@ impl Multires {
     /// smooth (or linear) positions that Catmull–Clark produced. Used when
     /// rebuilding a lower level under an imported dense mesh (RFC 0036).
     pub fn install_active_positions(&mut self, positions: Vec<Vec3>) {
+        self.materialize_pose_through(self.level_count() - 1);
         let lvl = &mut self.levels[self.active];
         assert_eq!(positions.len(), lvl.positions.len());
         let details: Vec<_> = positions.iter().zip(lvl.positions.iter()).map(|(p, s)| *p - *s).collect();
@@ -2510,6 +2609,9 @@ mod tests {
             let shift = Vec3::new(0.5, -0.25, 0.125);
             let frames = vec![Mat4::from_translation(shift); stack.base_positions().len()];
             posed.repose_levels(&mut base, &frames, None, &[]).unwrap();
+            assert!(Arc::ptr_eq(&posed.levels[1].positions, &unposed_fine));
+            assert!(posed.levels[1].deferred_pose.as_ref().unwrap().resolved.get().is_none());
+            posed.materialize_pose_through(1);
 
             for (source, snapshot) in stack.levels.iter().zip(&posed.levels) {
                 assert!(!Arc::ptr_eq(&source.positions, &snapshot.positions));
@@ -2536,6 +2638,54 @@ mod tests {
                     .zip(unposed_fine.iter())
                     .all(|(&after, &before)| after.abs_diff_eq(before + shift, 1e-6))
             );
+        }
+    }
+
+    #[test]
+    fn repeated_coarse_poses_defer_fine_detail_and_match_eager_poses() {
+        for scheme in [Scheme::Loop, Scheme::CatmullClark] {
+            let base = primitives::plane(4, 2.0);
+            let mut deferred = Multires::new_with(&base, scheme, None);
+            let data = deferred.add_level(&base);
+            let mid = rebuild(&mut deferred, data);
+            let data = deferred.add_level(&mid);
+            let mut top = rebuild(&mut deferred, data);
+            let tip = top.positions.len() - 1;
+            top.positions[tip] += Vec3::Y * 0.125;
+            deferred.set_active_positions(&top);
+            let source_parent = Arc::clone(&deferred.levels[1].positions);
+            let source_fine = Arc::clone(&deferred.levels[2].positions);
+            let mut eager = deferred.clone();
+            let data = deferred.set_level(&top, 0);
+            let mut base = rebuild(&mut deferred, data);
+            let frames: Vec<_> =
+                deferred.base_positions().iter().map(|point| Mat4::from_rotation_z(point.x.max(0.0) * 0.37)).collect();
+
+            deferred.repose_levels(&mut base, &frames, None, &[]).unwrap();
+            eager.repose_levels(&mut top, &frames, None, &[]).unwrap();
+            let first_pose = deferred.clone();
+            let first_eager = top.positions.clone();
+            deferred.repose_levels(&mut base, &frames, None, &[]).unwrap();
+            eager.repose_levels(&mut top, &frames, None, &[]).unwrap();
+            let pending = deferred.levels[2].deferred_pose.as_ref().unwrap();
+            assert!(Arc::ptr_eq(&pending.source_parent, &source_parent));
+            assert!(Arc::ptr_eq(&deferred.levels[2].positions, &source_fine));
+            assert!(pending.resolved.get().is_none());
+
+            // Opening an intermediate level resolves only what it needs.
+            let data = deferred.set_level(&base, 1);
+            let mid = rebuild(&mut deferred, data);
+            assert!(deferred.levels[1].deferred_pose.is_none());
+            assert!(deferred.levels[2].deferred_pose.as_ref().unwrap().resolved.get().is_none());
+            let data = deferred.set_level(&mid, 2);
+            rebuild(&mut deferred, data);
+            assert!(deferred.positions_at(2).iter().zip(eager.positions_at(2)).all(|(a, b)| a.abs_diff_eq(*b, 2e-6)));
+
+            // Resolving the earlier snapshot must use its own posed parent.
+            let saved = first_pose.parts().1;
+            for (vertex, index) in eager.level_indices(&top).into_iter().enumerate() {
+                assert!(saved[2][index as usize].abs_diff_eq(first_eager[vertex], 2e-6));
+            }
         }
     }
 
