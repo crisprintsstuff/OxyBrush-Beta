@@ -1225,6 +1225,7 @@ pub enum JobResult {
         coat: Arc<oxy_mesh::fur::Coat>,
         source: [u64; 3],
     },
+    DecimationPreview(Box<crate::decimate_ui::Preview>),
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
     Remeshed {
@@ -3102,6 +3103,11 @@ impl Editor {
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
         self.finish_released_stroke();
+        if button == PointerButton::Primary
+            && (crate::svg_ui::pick_surface(self, p) || crate::svg_ui::start_gizmo_drag(self, p))
+        {
+            return;
+        }
         if self.viewing_shot().is_some() {
             if button == PointerButton::Primary && self.shot_focus_pick {
                 self.pick_shot_focus(p);
@@ -3153,6 +3159,21 @@ impl Editor {
                 return;
             }
             self.activate_pane_at(p);
+        }
+        if let Some(piece) = crate::decimate_ui::preview_piece(&self.documents[self.active_document])
+            && self.preview_in_place() == Some(piece)
+        {
+            // The reduced surface is for review. Drag to inspect it without
+            // sculpting the original mesh behind the preview.
+            let nav_button = match button {
+                PointerButton::Primary => NavButton::Left,
+                PointerButton::Secondary => NavButton::Right,
+                PointerButton::Middle => NavButton::Middle,
+            };
+            let nav = self.keymap.nav_action(nav_button, self.active_modifiers());
+            self.drag =
+                self.drag_for_nav(nav.or((button == PointerButton::Primary).then_some(NavAction::Orbit)), button);
+            return;
         }
         self.reference_pick_pressed = button == PointerButton::Primary && crate::references::pick_alignment(self, p);
         if self.reference_pick_pressed {
@@ -4485,6 +4506,9 @@ impl Editor {
     /// Returns true if anything changed that needs a redraw.
     pub fn pointer_moved(&mut self, pos: Vec2) -> bool {
         let prev = self.pointer.replace(pos);
+        if crate::svg_ui::move_gizmo(self, pos) {
+            return true;
+        }
         if self.viewing_shot().is_some() {
             let delta = pos - prev.unwrap_or(pos);
             return self.move_shot_camera(delta);
@@ -5008,6 +5032,9 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
+        if crate::svg_ui::end_gizmo(self, false) {
+            return;
+        }
         if matches!(self.drag, Drag::RigWeight(_)) {
             self.finish_weight_stroke(false);
             return;
@@ -5252,6 +5279,9 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
+        if crate::svg_ui::end_gizmo(self, true) {
+            return;
+        }
         if matches!(self.drag, Drag::RigPoint(_)) {
             self.drag = Drag::None;
             self.status = "Joint pull cancelled".into();
@@ -8732,7 +8762,11 @@ impl Editor {
         let active = self.active_document;
         let doc = &self.documents[active];
         if doc.svg_draft.is_some() {
-            return self.documents[active].svg_draft.as_mut().map(|draft| &mut draft.mesh);
+            return self.documents[active]
+                .svg_draft
+                .as_mut()
+                .filter(|draft| draft.mesh.triangle_count() > 0)
+                .map(|draft| &mut draft.mesh);
         }
         let others = self.tube.is_some()
             || doc.spheres.is_some()
@@ -8741,6 +8775,9 @@ impl Editor {
             || doc.extract_preview.is_some()
             || doc.curve.as_ref().is_some_and(|c| c.living_stroke.is_none());
         if !others {
+            if crate::decimate_ui::preview_piece(doc).is_some() {
+                return crate::decimate_ui::preview_mesh(&mut self.documents[active]);
+            }
             if self.poly_smooth_piece().is_some() {
                 return self.poly_smooth_mesh_mut();
             }
@@ -8806,6 +8843,9 @@ impl Editor {
         }
         if self.insert_preview.is_some() || self.extract_preview.is_some() {
             return None;
+        }
+        if let Some(id) = crate::decimate_ui::preview_piece(&self.documents[self.active_document]) {
+            return Some(id);
         }
         if let Some(id) = self.poly_smooth_piece() {
             return Some(id);
@@ -9912,15 +9952,6 @@ impl Editor {
         });
     }
 
-    pub fn decimate_active(&mut self) {
-        if !self.need_piece() {
-            return;
-        }
-        let count = self.scene.active().mesh.triangle_count();
-        let target = ((count as f32 * self.decimate_percent / 100.0) as usize).max(4);
-        self.decimate_to(target);
-    }
-
     /// Make the active piece symmetric across `axis` (0 = X, 1 = Y, 2 = Z)
     /// through its symmetry centre: keep the half on the `keep_positive`
     /// side, replace the other half with its mirror image and weld the two
@@ -9956,7 +9987,11 @@ impl Editor {
             return;
         }
         let mesh = self.scene.active().mesh.clone();
-        let count = mesh.triangle_count().max(1);
+        let count = mesh.triangle_count();
+        if count <= 4 {
+            self.status = "Select a piece with more than four triangles to decimate".into();
+            return;
+        }
         let target = target.clamp(4, count);
         self.decimate_percent = (target as f32 / count as f32 * 100.0).clamp(1.0, 90.0);
         self.start_job(format!("Decimate to {target} triangles"), Vec::new(), move || {
@@ -10283,6 +10318,9 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::DecimationPreview(preview)) => {
+                crate::decimate_ui::finish(&mut self.documents[doc_idx], *preview)
+            }
             Ok(JobResult::PatchReplay(result)) => {
                 if !is_active {
                     return "Reopen the sculpt patch on this piece to preview it again".into();
@@ -10929,6 +10967,9 @@ impl Editor {
     /// Where the transform gizmo is drawn (canvas-local physical px), or
     /// None when it is off or there is nothing to move.
     pub fn gizmo_layout(&mut self) -> Option<pose::Layout> {
+        if self.svg_draft.is_some() {
+            return None;
+        }
         if self.rig_joint_name().is_some() {
             return self.rig_gizmo_layout();
         }
@@ -21620,8 +21661,7 @@ mod tests {
     fn decimate_job() {
         let mut e = editor();
         let n = e.scene.active().mesh.triangle_count();
-        e.decimate_percent = 25.0;
-        e.decimate_active();
+        e.decimate_to(n / 4);
         wait_job(&mut e);
         assert!(e.scene.active().mesh.triangle_count() < n / 2);
     }
@@ -25498,7 +25538,9 @@ Connections: {
         e.add_level();
         e.invert_mask();
         e.subdivide(true);
-        e.decimate_active();
+        crate::decimate_ui::open(&mut e);
+        assert!(e.decimate_draft.is_none());
+        e.decimate_to(100);
         e.merge_visible();
         e.export(std::path::Path::new("/tmp/oxy-empty-export-should-not-exist.obj"));
         assert!(e.poly_edit.is_none());

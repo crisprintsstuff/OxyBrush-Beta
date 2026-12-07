@@ -307,6 +307,7 @@ fn pieces_menu(ed: &Editor, busy: bool) -> Vec<Node> {
                 cmd(Cmd::AddDisc, "Disc"),
                 cmd(Cmd::AddTube, "Tube (draw)…"),
                 cmd(Cmd::AddSpheres, "OxySpheres…"),
+                cmd(Cmd::AddText, "Text…"),
                 cmd(Cmd::AddSvg, "SVG…"),
                 Node::Separator,
                 cmd(Cmd::AddHumanFemale, "Human (female)"),
@@ -390,7 +391,7 @@ fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         Node::Separator,
         cmd_on(Cmd::Remesh, "Voxel remesh", !busy),
         cmd_on(Cmd::OxyRemesh, "OxyRemesh", !busy),
-        cmd_on(Cmd::Decimate, "Decimate", !busy),
+        cmd_on(Cmd::Decimate, "Decimate…", !busy),
         cmd_on(Cmd::ProjectDetail, "Project detail", !busy),
     ]);
     let active = ed.scene.try_active().map(|p| p.id);

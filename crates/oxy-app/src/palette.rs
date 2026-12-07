@@ -134,6 +134,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         cmd(ed, Cmd::PastePiece, "pieces edit clipboard paste", |e| {
             e.paste_pieces();
         }),
+        cmd(ed, Cmd::AddText, "pieces add text font lettering extrusion", crate::svg_ui::start_text),
         cmd(ed, Cmd::AddSvg, "pieces add svg vector paths extrusion", |e| e.request_import_svg = true),
         cmd(ed, Cmd::AddSphere, "pieces primitive", |e| e.open_primitive("sphere")),
         cmd(ed, Cmd::AddCube, "pieces primitive", |e| e.open_primitive("cube")),
@@ -267,7 +268,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             |e| e.show_color_filter = true,
         ),
         cmd(ed, Cmd::DeformFit, "unify normalize size centre center scale", Editor::deform_fit_standard_size),
-        cmd(ed, Cmd::Decimate, "topology reduce polygons triangles", Editor::decimate_active),
+        cmd(ed, Cmd::Decimate, "topology reduce polygons triangles simplify", crate::decimate_ui::open),
         cmd(ed, Cmd::DeleteHidden, "topology visibility", Editor::delete_hidden),
         cmd(ed, Cmd::CaptureAlpha, "alpha stamp screen grab depth height map snapshot", Editor::capture_alpha),
         cmd(ed, Cmd::ExportAlpha, "alpha save png image height map 2d edit", |e| e.request_export_alpha = true),

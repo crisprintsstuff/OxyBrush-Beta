@@ -79,6 +79,7 @@ commands! {
     LastStrokeAsTube => "Use last stroke as tube path", "", "Take back the stroke you just made and draw a tube along its path, added to the same piece. Shape it, then Enter adds it.";
     UndoPiece => "Undo on this piece", "Ctrl+Alt+Z", "Undo the last change to the active piece only, even if you changed other pieces since.";
     RedoPiece => "Redo on this piece", "Ctrl+Alt+Shift+Z", "Put back the last change to the active piece that you undid, leaving other pieces as they are.";
+    AddText => "Extrude Text", "", "Turn typed text into a solid mesh piece.";
     AddSvg => "Extrude SVG", "", "Load filled vector outlines as a new extruded mesh piece.";
     AddSphere => "Add sphere piece", "", "Add a sphere as a new piece.";
     AddCube => "Add cube piece", "", "Add a cube as a new piece.";
@@ -140,7 +141,7 @@ commands! {
     Remesh => "Voxel remesh", "Ctrl+R", "Rebuild the active piece with clean, even triangles. Removes subdivision levels.";
     OxyRemesh => "OxyRemesh", "", "Rebuild the active piece as a lighter pure-quad mesh aligned to its shape (field-aligned remesh). Keeps paint, mask and face groups. Adaptivity, anisotropy, last-stroke guide and mask pole attractor are under Topology > OxyRemesh options. Removes subdivision levels. Runs in the background.";
     ProjectDetail => "Project detail", "", "Project the active piece onto the other visible pieces. Masked areas stay put and a soft mask reduces movement. Enable Mesh > Transfer vertex color to carry paint. Topology stays the same and subdivision levels are removed. Runs in the background with one undo step. For one source, use Mesh > Project onto…";
-    Decimate => "Decimate", "", "Reduce the triangle count while keeping the shape.";
+    Decimate => "Decimate", "", "Preview a lower triangle count and compare against the original shape.";
     DeleteHidden => "Delete hidden faces", "", "Remove hidden faces from the mesh.";
     CaptureAlpha => "Capture alpha from view", "", "Make an alpha from what the viewport shows: the depth of the model in the middle of the view, nearest parts white, at the size chosen next to it (up to 4096 px). It is added to the alphas and selected; use it with Stamp strokes to copy that shape onto a surface.";
     ExportAlpha => "Export alpha…", "", "Save the selected alpha as a 16-bit grayscale PNG to edit in a 2D app. Load it back with Load image….";
@@ -946,7 +947,6 @@ pub mod plain {
     pub const SYM_RECENTER: &str = "Put this piece's mirror planes through the middle of its shape. Use it after moving the whole piece, or if mirroring lands in the wrong place.";
     pub const SYM_WORLD: &str = "Put this piece's mirror planes back through the world origin (0, 0, 0).";
     pub const REMESH_RES: &str = "Voxel grid size for remeshing. Higher keeps more detail.";
-    pub const KEEP: &str = "Share of triangles to keep when decimating.";
     pub const SELECTION_RECT: &str =
         "The selection is a rectangle. With Plane Clip, Line Split or Cut Away, drag this shape as a cutter.";
     pub const SELECTION_LASSO: &str = "The selection is a lasso: draw round what you want. With Plane Clip, Line Split or Cut Away, drag this shape as a cutter.";
@@ -1151,7 +1151,6 @@ pub mod plain {
         SYM_RECENTER,
         SYM_WORLD,
         REMESH_RES,
-        KEEP,
         SELECTION_RECT,
         SELECTION_LASSO,
         SELECTION_CIRCLE,

@@ -54,7 +54,7 @@
   <releases>
     <release version="6.0.0~beta.4.4" date="2026-12-07" type="development">
       <description>
-        <p>Restore responsive Freehand strokes, add Space for full stroke coverage, retain Stamp pressure, and extrude SVG fills and strokes.</p>
+        <p>Restore responsive Freehand, add Space for full stroke coverage, retain Stamp pressure, and preview Text, SVG, and Decimate geometry.</p>
       </description>
       <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.4</url>
     </release>

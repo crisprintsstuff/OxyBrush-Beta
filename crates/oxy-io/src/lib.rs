@@ -16,6 +16,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 pub mod bridge;
+pub mod extrusion;
+mod extrusion_profile;
 mod fbx_import;
 mod gltf;
 mod gltf_import;
@@ -23,6 +25,7 @@ mod meshopt;
 mod ply;
 mod scene;
 pub mod svg;
+pub mod text;
 mod threemf;
 
 pub use gltf::GltfCompression;
