@@ -34,8 +34,8 @@ pub use fbx_import::{FbxImport, FbxImportedPiece, import_fbx_rigs};
 pub use gltf::GltfCompression;
 pub use ply::{export_splat_ply, read_ply, read_splat_ply, write_ply, write_splat_ply};
 pub use scene::{
-    ExportOptions, ExportPiece, ExportShape, ExportStats, export_animated_mix, export_pieces, export_pieces_with,
-    write_atomic,
+    ExportOptions, ExportPiece, ExportShape, ExportStats, export_animated_mix, export_obj_bytes, export_pieces,
+    export_pieces_with, write_atomic,
 };
 
 #[derive(Debug)]
@@ -95,7 +95,7 @@ pub fn import(path: &Path) -> Result<Mesh> {
 pub fn import_pieces(path: &Path) -> Result<Vec<(String, Mesh)>> {
     let stem = path.file_stem().map_or("Imported".into(), |s| s.to_string_lossy().into_owned());
     match extension(path).as_str() {
-        "obj" => import_obj_pieces(path, &stem),
+        "obj" => import_obj_pieces_bytes(&std::fs::read(path)?, &stem, None),
         "stl" => Ok(vec![(stem, import_stl(&std::fs::read(path)?)?)]),
         "ply" => Ok(vec![(stem, import_ply(&std::fs::read(path)?)?)]),
         "ztl" | "zpr" => oxy_ztl::import_pieces(&std::fs::read(path)?).map_err(Error::Format),
@@ -113,9 +113,8 @@ pub fn import_pieces(path: &Path) -> Result<Vec<(String, Mesh)>> {
 /// write, fails the whole load with "material parse error") import anyway.
 /// Text that isn't valid UTF-8 (a name in another encoding) is read lossily
 /// for the same reason.
-fn load_obj_geometry(path: &Path) -> Result<Vec<tobj::Model>> {
-    let bytes = std::fs::read(path)?;
-    let text = String::from_utf8_lossy(&bytes);
+fn load_obj_geometry(bytes: &[u8]) -> Result<Vec<tobj::Model>> {
+    let text = String::from_utf8_lossy(bytes);
     let is_material = |line: &str| {
         let mut words = line.split_whitespace();
         matches!(words.next(), Some("usemtl" | "mtllib"))
@@ -255,8 +254,33 @@ impl Gathered {
     }
 }
 
-fn import_obj_pieces(path: &Path, stem: &str) -> Result<Vec<(String, Mesh)>> {
-    let models = load_obj_geometry(path)?;
+/// Read named OBJ meshes from memory. Optional limits bound the input
+/// vertex count and triangulated face count before constructing mesh chunks.
+pub fn import_obj_pieces_bytes(
+    bytes: &[u8],
+    stem: &str,
+    limits: Option<(usize, usize)>,
+) -> Result<Vec<(String, Mesh)>> {
+    let models = load_obj_geometry(bytes)?;
+    if let Some((max_vertices, max_triangles)) = limits {
+        let vertices = models.iter().map(|model| model.mesh.positions.len() / 3).sum::<usize>();
+        let triangles = models
+            .iter()
+            .map(|model| {
+                let mesh = &model.mesh;
+                if mesh.face_arities.is_empty() {
+                    mesh.indices.len() / 3
+                } else {
+                    mesh.face_arities.iter().map(|&n| n.saturating_sub(2) as usize).sum()
+                }
+            })
+            .sum::<usize>();
+        if vertices > max_vertices || triangles > max_triangles {
+            return Err(Error::Format(format!(
+                "geometry exceeds {max_vertices} vertices or {max_triangles} triangles"
+            )));
+        }
+    }
     // Objects in file order, merged by name.
     let mut parts: Vec<(String, Gathered)> = Vec::new();
     for m in models {
@@ -323,7 +347,7 @@ fn extension(path: &Path) -> String {
 
 pub fn import_obj(path: &Path) -> Result<Mesh> {
     let mut all = Gathered::default();
-    for m in load_obj_geometry(path)? {
+    for m in load_obj_geometry(&std::fs::read(path)?)? {
         all.add(&m);
     }
     all.finish()

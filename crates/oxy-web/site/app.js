@@ -1,4 +1,5 @@
 import { Viewport } from './viewport.js';
+import { openRecovery } from './recovery.js';
 
 const byId = id => document.getElementById(id);
 const canvas = byId('viewport');
@@ -22,6 +23,62 @@ let drag = null;
 let frame = 0;
 let loading = false;
 const vertexUpdates = new Set();
+const fileLimit = 32 * 1024 * 1024;
+
+let recovery;
+let draft;
+let revision = 0;
+let savedRevision = -1;
+let savingRevision = -1;
+let discardedRevision = -1;
+let recoveryTimer = 0;
+
+function showDraft(snapshot) {
+    draft = snapshot;
+    byId('recovery-controls').hidden = !snapshot;
+    byId('recovery-name').textContent = snapshot?.name || '';
+}
+
+function scheduleRecovery() {
+    clearTimeout(recoveryTimer);
+    if (recovery && dirty && savedRevision !== revision && savingRevision !== revision && discardedRevision !== revision) {
+        recoveryTimer = setTimeout(saveRecovery, 700);
+    }
+}
+
+async function saveRecovery() {
+    clearTimeout(recoveryTimer);
+    if (!recovery || !dirty || loading || drag || savedRevision === revision || savingRevision === revision || discardedRevision === revision) return;
+    const captured = revision;
+    savingRevision = captured;
+    try {
+        const bytes = sculpt.save_project();
+        if (bytes.length > fileLimit) throw new Error('The project exceeds the recovery size limit.');
+        const snapshot = {
+            id: crypto.randomUUID(),
+            name: projectName,
+            bytes,
+            time: Date.now(),
+        };
+        const stored = await recovery.save(snapshot);
+        showDraft(stored);
+        if (captured === revision && stored.id === snapshot.id) {
+            savedRevision = captured;
+            announce('Recovery saved in this browser.');
+        }
+    } catch (error) {
+        if (revision === captured) announce(`Could not save recovery. ${error.message || error}`, true);
+    } finally {
+        if (savingRevision === captured) savingRevision = -1;
+    }
+}
+
+function projectEdited(message) {
+    revision++;
+    dirty = true;
+    announce(message);
+    scheduleRecovery();
+}
 
 function announce(message, error = false) {
     status.textContent = message;
@@ -47,6 +104,10 @@ function refreshButtons() {
     byId('undo').disabled = !sculpt.can_undo();
     byId('redo').disabled = !sculpt.can_redo();
     byId('save-project').disabled = loading;
+    byId('export-obj').disabled = loading || sculpt.triangles() === 0;
+    byId('clear-mask').disabled = loading || !sculpt.has_mask();
+    byId('recover').disabled = loading;
+    byId('discard-recovery').disabled = loading;
     byId('open-project').disabled = loading;
     byId('new-project').disabled = loading;
     for (const control of [...brushes, size, strength, mirror]) control.disabled = !sculpt.sculptable();
@@ -68,6 +129,9 @@ function selectPiece(index) {
 }
 
 function installProject(name) {
+    clearTimeout(recoveryTimer);
+    revision++;
+    savedRevision = -1;
     projectName = name;
     dirty = false;
     byId('project-name').textContent = projectName;
@@ -155,21 +219,20 @@ function stopDrag(pointerId, cancel) {
         if (cancel) {
             sculpt.cancel_stroke();
         } else if (sculpt.end_stroke()) {
-            dirty = true;
-            announce(`${projectName} · Unsaved changes`);
+            projectEdited(`${projectName} · Unsaved changes`);
         }
         changed(sculpt.selected());
     }
     drag = null;
+    scheduleRecovery();
     refreshButtons();
 }
 
 function historyMove(redo) {
     stopDrag(drag?.id, false);
     if (redo ? sculpt.redo() : sculpt.undo()) {
-        dirty = true;
         for (const index of viewport.geometry.keys()) changed(index);
-        announce(redo ? 'Redid stroke.' : 'Undid stroke.');
+        projectEdited(redo ? 'Redid edit.' : 'Undid edit.');
     }
     refreshButtons();
 }
@@ -179,44 +242,98 @@ function confirmReplacement() {
 }
 
 async function openFile(file) {
-    if (!file || !confirmReplacement()) return;
-    if (file.size > 32 * 1024 * 1024) {
-        announce('This preview can open .oxb files up to 32 MiB.', true);
+    if (!file || loading) return;
+    const extension = file.name.split('.').at(-1).toLowerCase();
+    if (!['oxb', 'obj'].includes(extension)) {
+        announce('Choose an .oxb project or .obj mesh.', true);
+        return;
+    }
+    if (file.size > fileLimit) {
+        announce('Choose a file up to 32 MiB.', true);
         return;
     }
     stopDrag(drag?.id, false);
+    if (!confirmReplacement()) return;
     loading = true;
     refreshButtons();
     announce(`Opening ${file.name}…`);
     try {
-        sculpt.open_project(new Uint8Array(await file.arrayBuffer()));
-        installProject(file.name.replace(/\.oxb$/i, ''));
-        if (sculpt.sculptable()) announce(`Opened ${file.name}.`);
+        const name = file.name.slice(0, -(extension.length + 1));
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (extension === 'obj') sculpt.import_obj(name, bytes);
+        else sculpt.open_project(bytes);
+        installProject(name);
+        if (extension === 'obj') projectEdited(`Imported ${file.name}.`);
+        else if (sculpt.sculptable()) announce(`Opened ${file.name}.`);
         else announce('Opened project. The selected piece is view-only in this preview.');
     } catch (error) {
-        announce(`Could not open project. ${String(error)}`, true);
+        announce(`Could not open file. ${String(error)}`, true);
     } finally {
         loading = false;
+        scheduleRecovery();
         refreshButtons();
     }
 }
 
-function save() {
+async function recoverDraft() {
+    if (!recovery || !draft || loading) return;
+    stopDrag(drag?.id, false);
+    if (!confirmReplacement()) return;
+    loading = true;
+    refreshButtons();
+    try {
+        const snapshot = await recovery.read();
+        showDraft(snapshot);
+        if (snapshot) {
+            sculpt.open_project(snapshot.bytes);
+            installProject(snapshot.name);
+            dirty = true;
+            savedRevision = revision;
+            announce(`Recovered ${snapshot.name} from this browser.`);
+        } else {
+            announce('The recovery draft is no longer available.', true);
+        }
+    } catch (error) {
+        announce(`Could not recover the draft. ${String(error)}`, true);
+    } finally {
+        loading = false;
+        scheduleRecovery();
+        refreshButtons();
+    }
+}
+
+async function discardDraft() {
+    if (!recovery || !draft || !confirm(`Discard the recovery copy of “${draft.name}”?`)) return;
+    try {
+        showDraft(await recovery.discard(draft.id));
+        if (!draft) {
+            clearTimeout(recoveryTimer);
+            discardedRevision = revision;
+            savedRevision = -1;
+            announce('Discarded the recovery copy.');
+        }
+    } catch (error) {
+        announce(`Could not discard the draft. ${String(error)}`, true);
+    }
+}
+
+function download(extension) {
     stopDrag(drag?.id, false);
     try {
-        const bytes = sculpt.save_project();
+        const project = extension === 'oxb';
+        const bytes = project ? sculpt.save_project() : sculpt.export_obj();
         const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
         const link = document.createElement('a');
         link.href = url;
-        link.download = `${projectName}.oxb`;
+        link.download = `${projectName}.${extension}`;
         document.body.append(link);
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5_000);
-        dirty = false;
+        if (project) dirty = false;
         announce(`Downloaded ${link.download}.`);
     } catch (error) {
-        announce(`Could not save project. ${String(error)}`, true);
+        announce(`Could not save file. ${String(error)}`, true);
     }
 }
 
@@ -251,10 +368,48 @@ function wireControls() {
         fileInput.value = '';
         openFile(file);
     });
-    byId('save-project').addEventListener('click', save);
+    byId('save-project').addEventListener('click', () => download('oxb'));
+    byId('export-obj').addEventListener('click', () => download('obj'));
+    byId('clear-mask').addEventListener('click', () => {
+        stopDrag(drag?.id, false);
+        if (sculpt.clear_mask()) {
+            projectEdited('Cleared the mask.');
+            changed(sculpt.selected());
+        }
+        refreshButtons();
+    });
+    byId('recover').addEventListener('click', recoverDraft);
+    byId('discard-recovery').addEventListener('click', discardDraft);
+    const stage = byId('stage');
+    const dropMessage = byId('drop-message');
+    const hideDrop = () => {
+        stage.removeAttribute('data-drop');
+        dropMessage.hidden = true;
+    };
+    window.addEventListener('dragover', event => {
+        if (!event.dataTransfer?.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = loading ? 'none' : 'copy';
+        stage.toggleAttribute('data-drop', !loading);
+        dropMessage.hidden = loading;
+    });
+    window.addEventListener('dragleave', event => {
+        if (!event.relatedTarget) hideDrop();
+    });
+    window.addEventListener('drop', event => {
+        if (!event.dataTransfer?.types.includes('Files')) return;
+        event.preventDefault();
+        hideDrop();
+        const files = event.dataTransfer.files;
+        if (files.length === 1) openFile(files[0]);
+        else if (files.length > 1) announce('Drop one project or mesh at a time.', true);
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') saveRecovery();
+    });
     byId('new-project').addEventListener('click', () => {
+        stopDrag(drag?.id, false);
         if (!confirmReplacement()) return;
-        stopDrag(drag?.id, true);
         sculpt.free();
         sculpt = new BrowserSculpt();
         installProject('Untitled');
@@ -286,7 +441,7 @@ function wireControls() {
         }
     });
     window.addEventListener('beforeunload', event => {
-        if (dirty) event.preventDefault();
+        if (dirty && revision !== savedRevision) event.preventDefault();
     });
     new ResizeObserver(requestDraw).observe(canvas);
 }
@@ -301,7 +456,14 @@ async function launch() {
         installProject('Untitled');
         wireControls();
         byId('frame').disabled = false;
-        byId('version').textContent = `Web Preview · ${wasm.version()}`;
+        byId('version').textContent = `Web Preview 2 · ${wasm.version()}`;
+        try {
+            recovery = await openRecovery();
+            showDraft(await recovery.read());
+            scheduleRecovery();
+        } catch (error) {
+            announce(`Local recovery is unavailable. ${error.message || error}`, true);
+        }
     } catch (error) {
         stageMessage.hidden = false;
         stageMessage.textContent = 'The browser preview could not start.';

@@ -16,6 +16,6 @@ target_dir="${CARGO_TARGET_DIR:-target}"
 # Keep the target_features section for wasm-bindgen.
 CARGO_PROFILE_DIST_STRIP=none cargo build --locked --profile dist --target wasm32-unknown-unknown -p oxy-web
 mkdir -p "$1/pkg"
-cp crates/oxy-web/site/{index.html,styles.css,app.js,viewport.js} LICENSE-APACHE LICENSE-MIT "$1/"
+cp crates/oxy-web/site/{index.html,styles.css,app.js,viewport.js,recovery.js} LICENSE-APACHE LICENSE-MIT "$1/"
 wasm-bindgen --target web --no-typescript --out-dir "$1/pkg" \
     "$target_dir/wasm32-unknown-unknown/dist/oxy_web.wasm"

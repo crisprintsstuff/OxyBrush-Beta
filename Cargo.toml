@@ -29,7 +29,7 @@ glam = { version = "0.34", features = ["bytemuck"] }
 rayon = "1.12"
 rustc-hash = "2.1"
 bytemuck = { version = "1.25", features = ["derive"] }
-tobj = "4"
+tobj = { version = "4", default-features = false }
 wgpu = "30"
 winit = "0.30"
 egui = { version = "0.37", features = ["default_fonts"] }
