@@ -163,6 +163,16 @@ impl Rig {
         Some((joints, self.reposed(&rest, &mesh.positions)?))
     }
 
+    /// Translation-only bind frames have joint locations but no authored axes.
+    pub fn has_translation_only_bind_frames(&self) -> bool {
+        self.skeleton.bones.iter().all(|joint| {
+            joint.bind.x_axis == Vec4::X
+                && joint.bind.y_axis == Vec4::Y
+                && joint.bind.z_axis == Vec4::Z
+                && joint.base == Quat::IDENTITY
+        })
+    }
+
     /// Bring base-level weights into a separately built base mesh for exchange.
     pub fn exchange_base(&self, stack: &Multires, base: &Mesh) -> Option<Self> {
         (stack.active() == 0 && self.fits_surface(base, Some(stack))).then_some(())?;
@@ -646,6 +656,11 @@ impl Rig {
                 transform.is_finite().then_some(transform)
             })
             .collect()
+    }
+
+    /// Parent indices in the same order as the joint names.
+    pub fn joint_parents(&self) -> impl Iterator<Item = Option<usize>> + '_ {
+        self.skeleton.bones.iter().map(|bone| bone.parent)
     }
 
     /// World-space positions and parent indices for the currently applied pose.

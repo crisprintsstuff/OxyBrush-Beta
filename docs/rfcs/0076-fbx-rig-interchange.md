@@ -32,6 +32,12 @@ skins import as geometry with an explanation. A subdivided skin exports
 its base mesh with the base weights. FBX scene units are expressed in meters.
 The FBX payload describes the bind-pose skeleton and linear skin weights.
 
+When a bind skeleton supplies translation-only frames, the FBX exporter
+aligns each bone's local Y axis to its longest outgoing link. A leaf
+follows its incoming link. The exported bind matrices use those same
+frames, with the original joint locations and skin weights. Rigs with
+authored bind orientations retain those orientations.
+
 ## Acceptance
 
 Import a Blender-authored character with a rotated joint, blended weights,
