@@ -13266,15 +13266,20 @@ mod tests {
 
     #[test]
     fn rig_deferred_levels_survive_save_undo_and_coarse_edits() {
-        check_deferred_pose_save_and_edit(false);
+        check_deferred_pose_save_and_edit(false, false);
     }
 
     #[test]
     fn masked_rig_deferred_levels_survive_save_undo_and_coarse_edits() {
-        check_deferred_pose_save_and_edit(true);
+        check_deferred_pose_save_and_edit(true, false);
     }
 
-    fn check_deferred_pose_save_and_edit(masked: bool) {
+    #[test]
+    fn layered_pose_saves_and_reopens_with_fine_levels_still_pending() {
+        check_deferred_pose_save_and_edit(true, true);
+    }
+
+    fn check_deferred_pose_save_and_edit(masked: bool, layered: bool) {
         let level_positions = |editor: &Editor| {
             let piece = editor.scene.active();
             let stack = piece.multires.as_ref().unwrap();
@@ -13293,6 +13298,18 @@ mod tests {
         let tip = piece.mesh.vertex_count() - 1;
         piece.mesh.positions[tip] += Vec3::Y * 0.1;
         piece.mesh.update_after_move(&[tip as u32]);
+        let group = layered.then(|| {
+            ed.living.enabled = true;
+            ed.living.save = true;
+            ed.symmetry.x = false;
+            ed.pointer = Some(Vec2::new(370.0, 293.0));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(425.0, 306.0));
+            ed.pointer_up();
+            let stroke = ed.living.strokes.last().unwrap().id;
+            ed.living.selected.insert(stroke);
+            ed.living_group_selected().unwrap()
+        });
         ed.step_level(-2);
         wait_job(&mut ed);
         assert_eq!(ed.multires_level(), Some((0, 3)));
@@ -13332,6 +13349,15 @@ mod tests {
         let mut reopened = editor();
         reopened.scene = Scene::from_data(format::decode(&bytes).unwrap()).unwrap();
         assert_eq!(level_positions(&reopened), posed);
+        if let Some(group) = group {
+            reopened.living.enabled = true;
+            reopened.living.save = true;
+            reopened.living_adopt_loaded();
+            assert!(reopened.living.strokes[0].has_native_level());
+            ed.living_set_group_strength(group, 0.5);
+            reopened.living_set_group_strength(group, 0.5);
+            assert_eq!(level_positions(&ed), level_positions(&reopened));
+        }
         for editor in [&mut ed, &mut reopened] {
             let piece = editor.scene.active_mut();
             let index = piece
@@ -13347,7 +13373,9 @@ mod tests {
         }
         ed.level_job_triangles = usize::MAX;
         ed.step_level(2);
-        assert!(ed.job.is_some(), "syncing the edited coarse pose should run on the worker");
+        if !layered {
+            assert!(ed.job.is_some(), "syncing the edited coarse pose should run on the worker");
+        }
         wait_job(&mut ed);
         reopened.step_level(2);
         wait_job(&mut reopened);

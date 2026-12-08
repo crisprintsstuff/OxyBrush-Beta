@@ -431,8 +431,7 @@ pub(crate) fn repose_stack(
         }
         native.positions = LevelDisplacements::from_parts(level, points, moved)?;
     }
-    let corrections = pose_layer_offsets(stack, layers)?;
-    stack.repose_levels(mesh, frames.first()?, mask, &corrections)?;
+    stack.repose_levels(mesh, frames.first()?, mask, layers)?;
     for (_, stroke) in records {
         let native = stroke.native.as_ref()?;
         let positions = stack.project_displacements(mesh, &native.positions)?;
@@ -444,38 +443,6 @@ pub(crate) fn repose_stack(
         };
     }
     Some(())
-}
-
-/// Process one native level's contributions at a time. Restrict to the
-/// inherited prefix below that level and refine each transition only once.
-fn pose_layer_offsets(stack: &Multires, layers: BTreeMap<usize, PoseLayerOffsets>) -> Option<Vec<PoseLayerOffsets>> {
-    if layers.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut totals: Vec<_> = (0..stack.level_count())
-        .map(|level| {
-            let points = stack.level_vertex_count(level);
-            PoseLayerOffsets { before: vec![Vec3::ZERO; points], after: vec![Vec3::ZERO; points] }
-        })
-        .collect();
-    for (native, PoseLayerOffsets { mut before, mut after }) in layers {
-        if native >= totals.len() || before.len() != totals[native].before.len() || after.len() != before.len() {
-            return None;
-        }
-        for (level, total) in totals.iter_mut().enumerate() {
-            if level > native {
-                before = stack.transfer_displacements(level - 1, level, before)?;
-                after = stack.transfer_displacements(level - 1, level, after)?;
-            }
-            for (sum, &offset) in total.before.iter_mut().zip(&before) {
-                *sum += offset;
-            }
-            for (sum, &offset) in total.after.iter_mut().zip(&after) {
-                *sum += offset;
-            }
-        }
-    }
-    Some(totals)
 }
 
 /// Align independently projected position and paint rows by mesh vertex.
@@ -3235,54 +3202,6 @@ mod tests {
 
     fn close(a: &[Vec3], b: &[Vec3]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (*x - *y).length() < 1e-5)
-    }
-
-    #[test]
-    fn stroke_pose_offsets_match_independent_transfers_across_levels() {
-        for scheme in [oxy_mesh::multires::Scheme::Loop, oxy_mesh::multires::Scheme::CatmullClark] {
-            let mut mesh = oxy_mesh::primitives::cube(2, 1.0);
-            let mut stack = Multires::new_with(&mesh, scheme, None);
-            for _ in 0..3 {
-                mesh = Mesh::from_data(stack.add_level(&mesh));
-                stack.bind(&mesh);
-            }
-            let layers: BTreeMap<_, _> = [0, 2]
-                .into_iter()
-                .map(|level| {
-                    let mut before = vec![Vec3::ZERO; stack.level_vertex_count(level)];
-                    let mut after = before.clone();
-                    before[0] = Vec3::X * (level + 1) as f32;
-                    after[0] = Vec3::Y * 0.25;
-                    let last = before.len() - 1;
-                    before[last] = Vec3::Z;
-                    after[last] = -Vec3::Z;
-                    (level, PoseLayerOffsets { before, after })
-                })
-                .collect();
-            let mut expected = Vec::new();
-            for target in 0..stack.level_count() {
-                let mut sum = PoseLayerOffsets {
-                    before: vec![Vec3::ZERO; stack.level_vertex_count(target)],
-                    after: vec![Vec3::ZERO; stack.level_vertex_count(target)],
-                };
-                for (&native, offsets) in &layers {
-                    let before = stack.transfer_displacements(native, target, offsets.before.clone()).unwrap();
-                    let after = stack.transfer_displacements(native, target, offsets.after.clone()).unwrap();
-                    for (sum, offset) in sum.before.iter_mut().zip(before) {
-                        *sum += offset;
-                    }
-                    for (sum, offset) in sum.after.iter_mut().zip(after) {
-                        *sum += offset;
-                    }
-                }
-                expected.push(sum);
-            }
-            let actual = pose_layer_offsets(&stack, layers).unwrap();
-            for (actual, expected) in actual.iter().zip(&expected) {
-                assert_eq!(actual.before, expected.before);
-                assert_eq!(actual.after, expected.after);
-            }
-        }
     }
 
     #[test]
