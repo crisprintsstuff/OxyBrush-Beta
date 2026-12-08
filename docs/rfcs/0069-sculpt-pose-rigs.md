@@ -20,8 +20,8 @@ The binder finds the nearest bone segment and blends its endpoint joints near th
 
 While dragging a joint, the viewport previews the skeleton. On release the
 pose worker rebuilds the displayed level from the posed base and carries
-editable stroke deltas. Poses with a mask or applied stroke displacements
-rebuild the full stack. The visible mesh refresh uses a whole-mesh normal and
+editable stroke deltas. Poses with applied stroke displacements rebuild
+the full stack. The visible mesh refresh uses a whole-mesh normal and
 bounds pass so it can avoid the work of visiting every vertex as a local edit.
 In a Linux run with two Rayon threads and the optimized development profile,
 the median of seven refreshes dropped from 43 to 12 ms on a 1M-triangle
@@ -44,10 +44,15 @@ covers creating the stack snapshot.
 
 ### Deferred deformation
 
-An unmasked pose with no applied stroke displacements rebuilds through
-the displayed level. Finer levels keep their last materialized positions
-and the parent surface they were made from. Repeated coarse poses replace
-their pending target without saving a chain of intermediate poses.
+A pose with no applied stroke displacements rebuilds through the displayed
+level. Finer levels keep their last materialized positions. A run of
+unmasked poses carries detail from the original parent surface. With
+**Use mask**, the displayed mask is captured at the time of each pose and
+interpolated to finer levels when needed. Each deferred blend uses the
+preceding shape, preserving full protection and partial movement even when
+the mask later changes or is cleared. Up to four blends can be pending at
+once. If another pose would exceed that limit, the worker resolves the
+pending levels before staging the next pose.
 
 Switching up realizes only the levels needed for the new display. Project
 serialization resolves every level before writing the usual positions to
@@ -58,13 +63,20 @@ with each pose snapshot.
 
 The deferred path is tested against eager bending on a two-level detail
 fixture for both subdivision schemes, with a project round trip and an
-edit made below the deferred levels.
+edit made below the deferred levels. Masked-pose tests compare successive
+soft and full masks, including a later unmasked pose, with the eager result.
 
 In an optimized Linux development build with two Rayon threads, a
 4,800-triangle base with a 1,228,800-triangle finest level took a median
 of 0.03 ms to pose the base and 25.6 ms when the same pose also resolved
 all levels, over seven measured runs. This measures the subdivision
 geometry work. Mesh refresh and viewport timing are measured separately.
+
+On the same size synthetic stack, a later Linux run with two Rayon threads
+measured a median of 0.043 ms to capture the mask and pose the base, then
+31.7 ms to resolve all fine levels. Four successive masked poses took
+0.115 ms total to stage and 144 ms to resolve. These are medians of seven
+runs and cover geometry only.
 
 ## Klay references
 

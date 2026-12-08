@@ -98,12 +98,12 @@ impl PosePart {
                 rig.level_pose_transforms(&next, stack)
             }
             .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
-            let masks = if masked {
-                Some(subdivision_pose_masks(stack, &self.mesh).ok_or("Couldn't carry the pose mask across levels")?)
+            let mask = if masked {
+                Some(stack.capture_pose_mask(&self.mesh).ok_or("Couldn't capture the subdivision pose mask")?)
             } else {
                 None
             };
-            crate::living::repose_stack(stack, &mut self.mesh, &frames, masks.as_deref(), &mut self.strokes)
+            crate::living::repose_stack(stack, &mut self.mesh, &frames, mask.as_ref(), &mut self.strokes)
                 .ok_or("Couldn't pose the subdivision mesh and its layers")?;
         } else {
             let mut frames =
@@ -160,25 +160,6 @@ impl PosePart {
         }
         Ok(())
     }
-}
-
-// Mask values at the displayed level are authoritative for this pose.
-// Coarse levels inherit the shared vertex prefix. Finer levels interpolate
-// new values with the same linear weights used to carry painted attributes.
-fn subdivision_pose_masks(stack: &Multires, mesh: &Mesh) -> Option<Vec<Vec<f32>>> {
-    let active = stack.active();
-    let mut values = vec![Vec3::ZERO; mesh.vertex_count()];
-    for (v, source) in stack.level_indices(mesh).into_iter().enumerate() {
-        values[source as usize].x = mesh.mask[v].clamp(0.0, 1.0);
-    }
-    let mut masks = Vec::with_capacity(stack.level_count());
-    for level in 0..stack.level_count() {
-        if level > active {
-            values = stack.transfer_color_deltas(level - 1, level, values)?;
-        }
-        masks.push(values.get(..stack.level_vertex_count(level))?.iter().map(|value| value.x).collect());
-    }
-    Some(masks)
 }
 
 pub(crate) struct RigBinding {

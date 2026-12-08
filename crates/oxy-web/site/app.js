@@ -9,6 +9,8 @@ const ring = byId('brush-ring');
 const size = byId('size');
 const strength = byId('strength');
 const mirror = byId('mirror');
+const hardEdgeAngle = byId('hard-edge-angle');
+const hardEdgeKey = 'oxybrush-hard-edge-angle';
 const brushes = [...byId('brushes').querySelectorAll('button')];
 const fileInput = byId('file-input');
 const pieces = byId('pieces');
@@ -83,6 +85,11 @@ function projectEdited(message) {
 function announce(message, error = false) {
     status.textContent = message;
     status.toggleAttribute('data-error', error);
+}
+
+function showHardEdgeAngle() {
+    const angle = hardEdgeAngle.valueAsNumber;
+    byId('hard-edge-value').textContent = angle === 180 ? '180° (Off)' : `${angle}°`;
 }
 
 function requestDraw() {
@@ -412,6 +419,7 @@ function wireControls() {
         if (!confirmReplacement()) return;
         sculpt.free();
         sculpt = new BrowserSculpt();
+        sculpt.set_hard_edge_angle(hardEdgeAngle.valueAsNumber);
         installProject('Untitled');
         announce('New project.');
     });
@@ -420,6 +428,20 @@ function wireControls() {
     byId('frame').addEventListener('click', () => {
         sculpt.frame_view();
         requestDraw();
+    });
+    hardEdgeAngle.addEventListener('input', showHardEdgeAngle);
+    hardEdgeAngle.addEventListener('change', () => {
+        const angle = hardEdgeAngle.valueAsNumber;
+        if (sculpt.set_hard_edge_angle(angle)) {
+            vertexUpdates.clear();
+            viewport.replace(sculpt);
+            requestDraw();
+        }
+        try {
+            localStorage.setItem(hardEdgeKey, String(angle));
+        } catch {
+            // Shading is still available when browser storage is blocked.
+        }
     });
     size.addEventListener('input', () => { byId('size-value').textContent = `${size.value} px`; });
     strength.addEventListener('input', () => { byId('strength-value').textContent = (strength.valueAsNumber / 100).toFixed(2); });
@@ -453,6 +475,17 @@ async function launch() {
         BrowserSculpt = wasm.BrowserSculpt;
         viewport = new Viewport(canvas);
         sculpt = new BrowserSculpt();
+        try {
+            const savedAngle = localStorage.getItem(hardEdgeKey);
+            if (savedAngle !== null && Number.isFinite(Number(savedAngle))) {
+                sculpt.set_hard_edge_angle(Number(savedAngle));
+            }
+        } catch {
+            // Use the default shading when browser storage is blocked.
+        }
+        hardEdgeAngle.value = sculpt.hard_edge_angle();
+        hardEdgeAngle.disabled = false;
+        showHardEdgeAngle();
         installProject('Untitled');
         wireControls();
         byId('frame').disabled = false;

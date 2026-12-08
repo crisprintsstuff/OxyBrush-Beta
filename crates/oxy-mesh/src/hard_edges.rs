@@ -21,8 +21,8 @@
 //! This only changes how the viewport draws the mesh: the mesh, exports
 //! and brushes keep the one normal per vertex.
 
+use crate::Mesh;
 use glam::Vec3;
-use oxy_mesh::Mesh;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ pub const DEFAULT_SPLIT_ANGLE_DEG: f32 = 40.0;
 
 /// Clamp a hard-edge angle to `0..=180`. Anything that isn't a finite angle
 /// turns hard edges off (180°): smooth every edge.
-pub(crate) fn clamp_split_angle(degrees: f32) -> f32 {
+pub fn clamp_split_angle(degrees: f32) -> f32 {
     if degrees.is_finite() { degrees.clamp(0.0, 180.0) } else { 180.0 }
 }
 
@@ -120,6 +120,11 @@ impl HardEdges {
         self.fans.is_empty()
     }
 
+    /// Total vertices in the drawing buffer, including copies.
+    pub fn vertex_count(&self) -> usize {
+        self.fans.last().map_or(self.base as usize, |fan| fan.gpu as usize + 1)
+    }
+
     /// How many copies come after the mesh's vertices.
     #[cfg(test)]
     pub fn copies(&self) -> u32 {
@@ -199,7 +204,7 @@ fn fans_around(mesh: &Mesh, v: u32, split_cos: f32) -> Vec<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxy_mesh::primitives;
+    use crate::primitives;
 
     #[test]
     fn a_box_gets_one_normal_per_face_at_its_corners() {

@@ -71,4 +71,8 @@ input pauses. On reload use **Recover**. Use **Discard** to remove the
 stored copy. Browser recovery stores project geometry and settings from
 the `.oxb`; it begins a new Undo session.
 
+**Shading > Hard edge angle** uses the same 40° default and split-normal
+calculation as desktop. The view updates when you release the slider, and
+180° turns splitting off. The browser remembers the setting locally.
+
 [Web Preview 2](https://crisprintsstuff.github.io/OxyBrush-Beta/web-preview-2/)
