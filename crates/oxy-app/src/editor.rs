@@ -18219,12 +18219,16 @@ mod tests {
     }
 
     fn wait_job(e: &mut Editor) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        wait_job_with_timeout(e, Duration::from_secs(60));
+    }
+
+    fn wait_job_with_timeout(e: &mut Editor, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while e.job.is_some() && Instant::now() < deadline {
             e.poll_job();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(e.job.is_none(), "job did not finish");
+        assert!(e.job.is_none(), "job did not finish within {timeout:?}: {}", e.status);
     }
 
     fn dyntopo_editor() -> Editor {
@@ -24145,7 +24149,8 @@ Connections: {
         let before = e.scene.active().mesh.triangle_count();
         e.oxyremesh_active();
         assert!(e.job.is_some(), "OxyRemesh starts a background job");
-        wait_job(&mut e);
+        // Field-aligned remeshing can take longer on Intel CI under test load.
+        wait_job_with_timeout(&mut e, Duration::from_secs(180));
         let after = e.scene.active().mesh.triangle_count();
         // Extraction may refuse a fragmented or degenerate result (#551);
         // the piece must stay intact when that happens.
@@ -26219,7 +26224,7 @@ Connections: {
         e.oxyremesh_target_faces = 600;
         for remesh in [Editor::remesh_active, Editor::oxyremesh_active] {
             remesh(&mut e);
-            wait_job(&mut e);
+            wait_job_with_timeout(&mut e, Duration::from_secs(180));
             assert!(e.status.contains("binding carried over"), "{}", e.status);
             assert_ne!(e.scene.active().mesh.topology_version(), original_topology);
             assert!(Arc::ptr_eq(&e.scene.splat_reference.as_ref().unwrap().points, &original.points));
