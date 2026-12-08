@@ -78,6 +78,22 @@ measured a median of 0.043 ms to capture the mask and pose the base, then
 0.115 ms total to stage and 144 ms to resolve. These are medians of seven
 runs and cover geometry only.
 
+### Editable stroke transfer
+
+The pose worker builds skin transforms through the finest level used by an
+editable stroke. A stroke from an older file without a stored level uses the
+displayed level. Each level's stroke offsets are carried upward one level at
+a time and added in native-level order. Applied stroke displacements still
+require rebuilding the full subdivision geometry.
+
+A Linux optimized development build with two Rayon threads measured the
+skin transform calculation on a 4,800-triangle base with a 1,228,800-triangle
+finest level. The median of seven runs was 187.3 ms through the finest level,
+0.16 ms through the base, and 1.00 ms through the first subdivision. This
+measures the transform calculation alone. The frame test compares the
+retained frames with the matching prefix of the full stack. The offset
+tests cover both Loop and Catmull–Clark subdivision.
+
 ## Klay references
 
 Klay's public notes show a distinct approach to building and posing armatures. They also report faster brush stroke deposition on dense polygon models. Its brush manual describes the performance cost of denser sampling and elastic warp updates, and its clay guide explains that a stroke rebuilds the SDF surface where it edits the field. The release notes do not specify the implementation behind the speedup. [Armature and stroke release notes](https://klaysculpt.com/releases/0.0.52) · [Brush panel](https://klaysculpt.com/wiki/brush-panel) · [Clay and Poly](https://klaysculpt.com/wiki/clay-and-poly)
