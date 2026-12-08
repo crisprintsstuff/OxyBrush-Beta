@@ -118,6 +118,10 @@ the read-only source and chunk index tables. One copy of the same attributed
 grid added 188 MiB of CPU RSS, down from 296 MiB. The full cost of subdivision
 and GPU residency depends on the sculpt and system.
 
+Dense meshes store nearby face references as 16-bit offsets. Quad spheres
+build directly from two rows per face with seam-only welding and have
+exact quad counts from their topology ([RFC 0079](rfcs/0079-compact-face-adjacency.md)).
+
 A piece that exceeds the GPU's per-buffer size now uses draw-local vertex
 pages ([RFC 0078](rfcs/0078-paged-viewport-vertices.md)). Editable duplicates
 share the vertex buffers until the first edit. On paged meshes, only the

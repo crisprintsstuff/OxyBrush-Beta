@@ -180,7 +180,7 @@ mod tests {
         let target = 2;
         mesh.mask[masked as usize] = 1.0;
         let mut visibility = vec![false; mesh.triangle_count()];
-        for &face in mesh.vertex_triangles(hidden) {
+        for face in mesh.vertex_triangles(hidden) {
             visibility[face as usize] = true;
         }
         mesh.set_hidden(visibility);

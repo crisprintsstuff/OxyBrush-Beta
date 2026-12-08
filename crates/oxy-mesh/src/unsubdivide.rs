@@ -91,7 +91,7 @@ pub(crate) fn mesh_quads(mesh: &Mesh) -> Result<Vec<QuadTriangles>, RebuildError
             if !diags.contains(&k) {
                 continue;
             }
-            for &tj in mesh.vertex_triangles(a) {
+            for tj in mesh.vertex_triangles(a) {
                 let tj = tj as usize;
                 if tj == ti || used[tj] {
                     continue;

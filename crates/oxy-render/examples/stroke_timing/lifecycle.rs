@@ -15,6 +15,7 @@ const COPY: u64 = 2;
 
 pub enum Input {
     Sphere(u32),
+    CapacitySphere(u32),
     Project(PathBuf),
 }
 
@@ -26,6 +27,10 @@ impl Input {
             Some("1m") => Self::Sphere(289),
             Some("10m") => Self::Sphere(913),
             Some("25m-quads") => Self::Sphere(2041), // 24,994,086 quads
+            Some("capacity-smoke") => Self::CapacitySphere(8),
+            Some("650m") => Self::CapacitySphere(7360),
+            Some("900m") => Self::CapacitySphere(8661),
+            Some("1b") => Self::CapacitySphere(9129), // 1,000,063,692 triangles
             _ if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("oxb")) => Self::Project(path),
             _ => return Err(super::USAGE.into()),
         })
@@ -40,7 +45,11 @@ pub fn run(
     target: RenderTarget<'_>,
     settings: ViewSettings,
 ) -> Result<()> {
+    let capacity = matches!(input, Input::CapacitySphere(_));
     let mut viewport = Viewport { device, queue, renderer, target, settings };
+    if capacity {
+        viewport.settings.hard_edge_angle = 180.0;
+    }
     println!(
         "Dense mesh lifecycle | {} Rayon threads | max GPU buffer {:.2} MiB",
         rayon::current_num_threads(),
@@ -49,7 +58,7 @@ pub fn run(
     println!("Baseline, before loading geometry");
     viewport.report(Duration::ZERO, false);
     let mut scene = match input {
-        Input::Sphere(divisions) => viewport.measure("Build quad sphere", |_| {
+        Input::Sphere(divisions) | Input::CapacitySphere(divisions) => viewport.measure("Build quad sphere", |_| {
             Ok(Scene::new(Piece::new("Sphere", primitives::quad_sphere(divisions, 1.0))))
         })?,
         Input::Project(path) => {
@@ -83,6 +92,9 @@ pub fn run(
         }
         v.frame(&camera, &[original])
     })?;
+    if capacity {
+        return run_capacity(&mut viewport, &mut scene, camera);
+    }
     let mut copy = viewport.measure("Clone editable mesh on CPU", |_| Ok(source.clone_for_viewport()))?;
     viewport.measure("First frame with duplicate", |v| {
         v.sync(SOURCE, source);
@@ -115,6 +127,40 @@ pub fn run(
         }
         v.frame(&camera, &copies)
     })?;
+    Ok(())
+}
+
+fn run_capacity(viewport: &mut Viewport<'_>, scene: &mut Scene, mut camera: Camera) -> Result<()> {
+    let item = draw_item(SOURCE, true);
+    camera.yaw += 0.65;
+    viewport.measure("Orbit and draw the same piece", |v| v.frame(&camera, &[item]))?;
+    let piece = scene.active_mut();
+    let piece_id = piece.id;
+    let mesh = &mut piece.mesh;
+    let sample = front_sample(mesh).ok_or("no visible surface hit for the Draw stroke")?;
+    let radius = mesh.bounds().extent().length() * 0.0075;
+    let settings = BrushSettings { kind: BrushKind::Draw, radius, strength: 0.4, ..Default::default() };
+    let mut history = History::default();
+    viewport.measure("Draw on the same piece", |v| {
+        let mut stroke = Stroke::new(settings, Symmetry::default(), false);
+        history.begin("Capacity test stroke", piece_id, mesh);
+        {
+            let mut touch = |mesh: &Mesh, chunk| history.touch(mesh, chunk);
+            stroke.add_sample(mesh, sample, &mut touch);
+            stroke.finish(mesh, &mut touch);
+        }
+        history.commit();
+        if v.sync(SOURCE, mesh) == 0 {
+            return Err("the stroke did not upload changed geometry".into());
+        }
+        v.frame(&camera, &[item])
+    })?;
+    viewport.measure("Undo and draw the same piece", |v| {
+        history.undo(scene).ok_or("the stroke left no Undo step")?;
+        v.sync(SOURCE, &mut scene.active_mut().mesh);
+        v.frame(&camera, &[item])
+    })?;
+    println!("Single-piece capacity test passed");
     Ok(())
 }
 

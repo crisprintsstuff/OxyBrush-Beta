@@ -458,6 +458,26 @@ active piece and make the first stroke in each build. Record elapsed time,
 peak RAM or commit and dedicated or shared GPU memory if available. Include
 the driver, mesh count and the last completed stage if either run stops.
 
+### Checking the single-piece triangle ceiling
+
+The capacity presets build a smooth quad sphere, draw it, orbit, make a
+Draw stroke, then undo it. They exercise the same mesh throughout and
+do not create a duplicate or write a project file.
+
+```sh
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle capacity-smoke
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 650m
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 900m
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 1b
+```
+
+Use the original test machine. Start at `650m` before trying the larger
+presets. `1b` requests 1,000,063,692 triangles. These presets draw the whole
+piece and require substantial system and GPU memory. Record the last stage
+printed, system RAM and GPU memory, and whether the run finished through
+Undo. The presets test a live piece. The current file reader limits each
+uncompressed project section to 4 GiB.
+
 ### Experimental Draw compute
 
 Run the fixed-topology Draw comparison on the adapter you want to measure.

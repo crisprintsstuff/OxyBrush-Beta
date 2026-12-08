@@ -3088,7 +3088,7 @@ fn vertex(mesh: &Mesh, i: usize, lut: &[u32]) -> GpuVertex {
     let group_color = if lut.is_empty() {
         0
     } else {
-        mesh.vertex_triangles(i as u32).first().map_or(0, |&t| {
+        mesh.vertex_triangles(i as u32).first().map_or(0, |t| {
             let g = mesh.groups()[t as usize] as usize;
             if g < lut.len() { lut[g] } else { group_color(mesh.groups()[t as usize]) }
         })

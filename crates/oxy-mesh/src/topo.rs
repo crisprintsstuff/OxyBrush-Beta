@@ -683,7 +683,7 @@ fn inspect_surface(mesh: &Mesh, inspect_faces: bool) -> ImportTopologyReport {
     for vertex in 0..mesh.positions.len() as u32 {
         edges.clear();
         faces.clear();
-        for &index in mesh.vertex_triangles(vertex) {
+        for index in mesh.vertex_triangles(vertex) {
             let triangle = mesh.triangles[index as usize];
             let corner = triangle.iter().position(|&v| v == vertex).expect("incident triangle");
             let next = triangle[(corner + 1) % 3];

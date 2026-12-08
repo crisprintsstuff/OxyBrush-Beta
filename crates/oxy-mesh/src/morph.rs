@@ -188,7 +188,7 @@ pub fn surface_dab(mesh: &Mesh, hit: RayHit, radius: f32, mut visit: impl FnMut(
         let t = ((1.0 - distance / radius) / 0.75).min(1.0);
         visit(vertex, t * t * (3.0 - 2.0 * t));
         let point = mesh.positions[vertex as usize];
-        for &triangle in mesh.vertex_triangles(vertex) {
+        for triangle in mesh.vertex_triangles(vertex) {
             if mesh.hidden()[triangle as usize] {
                 continue;
             }

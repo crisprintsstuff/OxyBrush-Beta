@@ -78,33 +78,62 @@ fn cube_faces(h: f32) -> [(Vec3, Vec3, Vec3); 6] {
 /// icosphere, every point has four neighbours except the eight corners,
 /// which have three, and there are no poles as on a UV sphere.
 pub fn quad_sphere(divisions: u32, radius: f32) -> Mesh {
+    let n = divisions.max(1) as usize;
     let quarter = std::f32::consts::FRAC_PI_4;
     let onto_sphere =
         |p: Vec3| Vec3::new((p.x * quarter).tan(), (p.y * quarter).tan(), (p.z * quarter).tan()).normalize();
-    let mut positions = Vec::new();
-    let mut tris = Vec::new();
+    let mut positions = Vec::with_capacity(6 * n * n + 2);
+    let mut tris = Vec::with_capacity(12 * n * n);
+    let mut seams = HashMap::with_capacity(12 * (n - 1) + 8);
+    let mut previous = Vec::with_capacity(n + 1);
+    let mut row = Vec::with_capacity(n + 1);
     for (o, u, v) in cube_faces(1.0) {
-        let (p, t) = grid(divisions, |a, b| onto_sphere(o + u * (a * 2.0) + v * (b * 2.0)));
-        let base = positions.len() as u32;
-        // `grid` gives each quad as the pair [a, b, c], [a, c, d]. Split it
-        // along the diagonal between its two narrower corners instead: next
-        // to the cube's corners a quad has an angle of up to 120°, and a
-        // diagonal ending there makes a pair that quad detection
-        // (`topo::find_quad_diagonals`) reads as two triangles.
-        for pair in t.as_chunks::<2>().0 {
-            let ([a, b, c], d) = (pair[0], pair[1][2]);
-            let at = |i: u32| p[i as usize];
-            // Cosine of the quad's angle at `v`, between its neighbours.
-            let cos = |prev: u32, v: u32, next: u32| (at(prev) - at(v)).normalize().dot((at(next) - at(v)).normalize());
-            let widest_on_bd = cos(a, b, c).min(cos(c, d, a));
-            let widest_on_ac = cos(d, a, b).min(cos(b, c, d));
-            let split = if widest_on_ac < widest_on_bd { [[a, b, d], [b, c, d]] } else { [[a, b, c], [a, c, d]] };
-            tris.extend(split.map(|t| t.map(|i| i + base)));
+        let origin = (o + Vec3::ONE).as_ivec3() * n as i32 / 2;
+        let u_axis = u.as_ivec3();
+        let v_axis = v.as_ivec3();
+        previous.clear();
+        for j in 0..=n {
+            row.clear();
+            for i in 0..=n {
+                let a = i as f32 / n as f32;
+                let b = j as f32 / n as f32;
+                let p = onto_sphere(o + u * (a * 2.0) + v * (b * 2.0));
+                let mut push = || {
+                    let id = positions.len() as u32;
+                    positions.push(p * radius);
+                    id
+                };
+                let id = if i == 0 || i == n || j == 0 || j == n {
+                    // Only face boundaries can share a point. Integer cube
+                    // coordinates identify it without hashing interior vertices.
+                    let key = origin + u_axis * i as i32 + v_axis * j as i32;
+                    *seams.entry(key).or_insert_with(push)
+                } else {
+                    push()
+                };
+                row.push((p, id));
+            }
+            for (top, bottom) in previous.windows(2).zip(row.windows(2)) {
+                let [(pa, a), (pb, b)] = [top[0], top[1]];
+                let [(pd, d), (pc, c)] = [bottom[0], bottom[1]];
+                // Pair across the narrower corners so the triangles still
+                // form one quad around the cube corners.
+                let cos =
+                    |prev: Vec3, point: Vec3, next: Vec3| (prev - point).normalize().dot((next - point).normalize());
+                let widest_on_bd = cos(pa, pb, pc).min(cos(pc, pd, pa));
+                let widest_on_ac = cos(pd, pa, pb).min(cos(pb, pc, pd));
+                let pair = if widest_on_ac < widest_on_bd { [[a, b, d], [b, c, d]] } else { [[a, b, c], [a, c, d]] };
+                tris.extend(pair);
+            }
+            std::mem::swap(&mut previous, &mut row);
         }
-        positions.extend(p);
     }
-    let (positions, tris) = weld(positions, tris, 1e-5);
-    Mesh::new(positions.into_iter().map(|p| p * radius).collect(), tris)
+    drop(previous);
+    drop(row);
+    drop(seams);
+    let mut mesh = Mesh::new(positions, tris);
+    mesh.quads_in_source_pairs = true;
+    mesh
 }
 
 /// UV sphere: `segments` around the Y axis and `rings` from pole to pole,
@@ -530,6 +559,22 @@ mod tests {
         }
         let volume = super::tube_tests::signed_volume(&quad_sphere(32, 1.0));
         assert!((volume - 4.0 / 3.0 * std::f32::consts::PI).abs() < 0.02, "{volume}");
+    }
+
+    #[test]
+    fn quad_sphere_counts_without_allocating_an_edge_index() {
+        let mesh = quad_sphere(129, 1.0);
+        assert_eq!(mesh.vertex_count(), 6 * 129 * 129 + 2);
+        assert_eq!(mesh.quad_and_triangle_counts(), (6 * 129 * 129, 0));
+        assert!(mesh.quad_cache.get().is_none());
+        let mesh = quad_sphere(8, 1.0);
+        assert_eq!(mesh.quad_diagonals_ref().len(), 6 * 8 * 8);
+        for &[a, b] in mesh.quad_diagonals_ref() {
+            assert_eq!(
+                mesh.vertex_triangles(a).into_iter().filter(|&t| mesh.triangles[t as usize].contains(&b)).count(),
+                2
+            );
+        }
     }
 
     #[test]

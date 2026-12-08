@@ -87,7 +87,7 @@ impl Mesh {
             ColorFilter::Smooth => self.filter_smooth(amount, use_mask),
             other => {
                 for v in 0..self.positions.len() {
-                    if self.vertex_hidden[v] {
+                    if self.is_vertex_hidden(v as u32) {
                         continue;
                     }
                     let w = if use_mask { (1.0 - self.mask[v]).clamp(0.0, 1.0) } else { 1.0 };
@@ -108,7 +108,7 @@ impl Mesh {
         let n = self.positions.len();
         let blur_strength = amount.abs().clamp(0.0, 1.0);
         for v in 0..n {
-            if self.vertex_hidden[v] {
+            if self.is_vertex_hidden(v as u32) {
                 continue;
             }
             let w = if use_mask { (1.0 - self.mask[v]).clamp(0.0, 1.0) } else { 1.0 };
@@ -120,7 +120,7 @@ impl Mesh {
             let mut count = 0u32;
             for &n in &neighbors {
                 let ni = n as usize;
-                if !self.vertex_hidden[ni] {
+                if !self.is_vertex_hidden(ni as u32) {
                     sum += prev[ni];
                     count += 1;
                 }

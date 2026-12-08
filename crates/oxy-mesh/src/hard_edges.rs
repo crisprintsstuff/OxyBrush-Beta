@@ -164,7 +164,7 @@ fn face_normal(mesh: &Mesh, t: &[u32; 3]) -> Vec3 {
 fn fans_around(mesh: &Mesh, v: u32, split_cos: f32) -> Vec<Vec<u32>> {
     let tris = mesh.vertex_triangles(v);
     let normals: Vec<Vec3> =
-        tris.iter().map(|&t| face_normal(mesh, &mesh.triangles[t as usize]).normalize_or_zero()).collect();
+        tris.iter().map(|t| face_normal(mesh, &mesh.triangles[t as usize]).normalize_or_zero()).collect();
     let mut parent: Vec<usize> = (0..tris.len()).collect();
     fn root(p: &mut [usize], mut i: usize) -> usize {
         while p[i] != i {
@@ -174,9 +174,9 @@ fn fans_around(mesh: &Mesh, v: u32, split_cos: f32) -> Vec<Vec<u32>> {
         i
     }
     for i in 0..tris.len() {
-        let ti = mesh.triangles[tris[i] as usize];
+        let ti = mesh.triangles[tris.get(i).unwrap() as usize];
         for j in i + 1..tris.len() {
-            let tj = mesh.triangles[tris[j] as usize];
+            let tj = mesh.triangles[tris.get(j).unwrap() as usize];
             // Another corner in common besides `v`: they share an edge through it.
             let shares = ti.iter().any(|&a| a != v && tj.contains(&a));
             // A regular polygon's corner comes out a fraction of a degree
@@ -191,7 +191,7 @@ fn fans_around(mesh: &Mesh, v: u32, split_cos: f32) -> Vec<Vec<u32>> {
         }
     }
     let mut groups: Vec<(usize, Vec<u32>)> = Vec::new();
-    for (i, &t) in tris.iter().enumerate() {
+    for (i, t) in tris.iter().enumerate() {
         let r = root(&mut parent, i);
         match groups.iter_mut().find(|(g, _)| *g == r) {
             Some((_, list)) => list.push(t),

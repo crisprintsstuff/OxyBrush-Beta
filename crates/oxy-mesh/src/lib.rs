@@ -8,7 +8,7 @@
 
 mod aabb;
 mod adjacency;
-pub use adjacency::Neighbors;
+pub use adjacency::{Neighbors, VertexFaces};
 pub mod armature;
 pub mod catmull_clark;
 pub mod cloth;
@@ -40,7 +40,7 @@ pub mod topo;
 pub use aabb::Aabb;
 pub use glam::{Vec2, Vec3};
 
-use adjacency::Csr;
+use adjacency::{Csr, TriangleAdjacency};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -259,7 +259,8 @@ pub struct Mesh {
     uv_version: u64,
     uv_seams: Vec<[u32; 2]>,
     uv_seam_version: u64,
-    /// A vertex is hidden when all of its triangles are hidden.
+    /// A vertex is hidden when all of its triangles are hidden. Empty
+    /// when no faces are hidden, so an unmasked sculpt pays no per-vertex cost.
     vertex_hidden: Vec<bool>,
     face_version: u64,
     /// Index of each vertex / triangle in the `MeshData` it was built from
@@ -268,7 +269,7 @@ pub struct Mesh {
     source_triangle: Arc<Vec<u32>>,
     // These topology tables are rebuilt with the mesh. Editable duplicates
     // share them while keeping their positions, attributes and bounds independent.
-    vertex_triangles: Arc<Csr>,
+    vertex_triangles: Arc<TriangleAdjacency>,
     vertex_chunk: Arc<Vec<u32>>,
     dirty: Vec<bool>,
     /// Chunks whose bounds were only grown during a stroke (still correct,
@@ -283,6 +284,8 @@ pub struct Mesh {
     viewport_share: Option<u64>,
     #[cfg(feature = "profile-moves")]
     move_profile: MoveProfile,
+    /// This primitive was constructed with two consecutive source faces per quad.
+    quads_in_source_pairs: bool,
     quad_cache: std::sync::OnceLock<(usize, std::sync::Arc<std::collections::HashSet<[u32; 2]>>)>,
     /// Edges inside polygons of more than four corners (between the
     /// triangles an n-gon was split into), when the mesh was built from
@@ -315,7 +318,7 @@ impl Mesh {
     pub fn from_data_in_order(data: MeshData, order: Option<&[u32]>) -> Self {
         let MeshData {
             positions,
-            triangles: input_triangles,
+            triangles: mut input_triangles,
             mask,
             groups: input_groups,
             hidden: input_hidden,
@@ -359,15 +362,29 @@ impl Mesh {
             }
             _ => spatial,
         };
-        let mut triangles: Vec<[u32; 3]> = source_triangle.par_iter().map(|&i| input_triangles[i as usize]).collect();
-        // Release each input as soon as its reordered copy is ready. Keeping
-        // both through adjacency and normal construction costs several full arrays.
-        drop(input_triangles);
-        let groups: Vec<u32> =
-            source_triangle.par_iter().map(|&i| input_groups.get(i as usize).copied().unwrap_or(0)).collect();
+        // Keep the allocation on very large valid meshes. A visited bit
+        // per face costs much less than a second full triangle array.
+        const IN_PLACE_ABOVE: usize = 64 * 1024 * 1024;
+        let mut triangles = if input_triangles.len() >= IN_PLACE_ABOVE && source_triangle.len() == input_triangles.len()
+        {
+            reorder_triangles_in_place(&mut input_triangles, &source_triangle);
+            input_triangles
+        } else {
+            let reordered = source_triangle.par_iter().map(|&i| input_triangles[i as usize]).collect();
+            drop(input_triangles);
+            reordered
+        };
+        let groups: Vec<u32> = if input_groups.is_empty() {
+            vec![0; triangles.len()]
+        } else {
+            source_triangle.par_iter().map(|&i| input_groups.get(i as usize).copied().unwrap_or(0)).collect()
+        };
         drop(input_groups);
-        let hidden: Vec<bool> =
-            source_triangle.par_iter().map(|&i| input_hidden.get(i as usize).copied().unwrap_or(false)).collect();
+        let hidden: Vec<bool> = if input_hidden.is_empty() {
+            vec![false; triangles.len()]
+        } else {
+            source_triangle.par_iter().map(|&i| input_hidden.get(i as usize).copied().unwrap_or(false)).collect()
+        };
         drop(input_hidden);
         let uv: Vec<[Vec2; 3]> =
             uv.map_or(Vec::new(), |uv| source_triangle.par_iter().map(|&i| uv[i as usize]).collect());
@@ -376,7 +393,7 @@ impl Mesh {
         let chunk_count = triangles.len().div_ceil(CHUNK_TRIANGLES).max(1);
         let mut remap = vec![u32::MAX; positions.len()];
         let mut new_positions = Vec::with_capacity(positions.len());
-        let mut new_mask = Vec::with_capacity(positions.len());
+        let mut new_mask = if mask.is_some() { Vec::with_capacity(positions.len()) } else { Vec::new() };
         let mut new_color = Vec::with_capacity(positions.len());
         let mut source_vertex = Vec::with_capacity(positions.len());
         let mut chunks = Vec::with_capacity(chunk_count);
@@ -390,7 +407,9 @@ impl Mesh {
                     if remap[old] == u32::MAX {
                         remap[old] = new_positions.len() as u32;
                         new_positions.push(positions[old]);
-                        new_mask.push(mask.as_ref().map_or(0.0, |m| m[old]));
+                        if let Some(mask) = &mask {
+                            new_mask.push(mask[old]);
+                        }
                         new_color.push(color.get(old).copied().unwrap_or(WHITE));
                         source_vertex.push(old as u32);
                     }
@@ -405,6 +424,7 @@ impl Mesh {
         }
 
         drop(positions);
+        let zero_mask = mask.is_none();
         drop(mask);
         drop(color);
         uv_seams.retain_mut(|[a, b]| {
@@ -417,12 +437,15 @@ impl Mesh {
         drop(remap);
 
         let vcount = new_positions.len();
+        if zero_mask {
+            new_mask = vec![0.0; vcount];
+        }
         let mut vertex_chunk = vec![0u32; vcount];
         for (ci, c) in chunks.iter().enumerate() {
             vertex_chunk[c.vertices.start as usize..c.vertices.end as usize].fill(ci as u32);
         }
 
-        let vertex_triangles = Csr::vertex_triangles(vcount, &triangles);
+        let vertex_triangles = TriangleAdjacency::new(vcount, &triangles);
 
         let mut mesh = Mesh {
             normals: Vec::new(),
@@ -452,6 +475,7 @@ impl Mesh {
             viewport_share: None,
             #[cfg(feature = "profile-moves")]
             move_profile: MoveProfile::default(),
+            quads_in_source_pairs: false,
             quad_cache: std::sync::OnceLock::new(),
             ngon_edges: std::sync::OnceLock::new(),
             polygon_inner_neighbors: std::sync::OnceLock::new(),
@@ -569,8 +593,7 @@ impl Mesh {
         a != b
             && (a as usize) < self.vertex_count()
             && (b as usize) < self.vertex_count()
-            && self.vertex_triangles(a).iter().filter(|&&t| self.triangles[t as usize].contains(&b)).take(3).count()
-                == 2
+            && self.vertex_triangles(a).iter().filter(|&t| self.triangles[t as usize].contains(&b)).take(3).count() == 2
     }
 
     /// Set a seam mark. Return true only when the mark changed.
@@ -599,7 +622,7 @@ impl Mesh {
     pub fn fill_color(&mut self, color: Vec3, strength: f32) {
         let s = strength.clamp(0.0, 1.0);
         for v in 0..self.color.len() {
-            if !self.vertex_hidden[v] {
+            if !self.is_vertex_hidden(v as u32) {
                 let w = s * (1.0 - self.mask[v]);
                 self.color[v] = self.color[v].lerp(color, w);
             }
@@ -615,7 +638,7 @@ impl Mesh {
         let s = strength.clamp(0.0, 1.0);
         let curv = self.curvature(cavities);
         for (v, c) in curv.into_iter().enumerate() {
-            if !self.vertex_hidden[v] {
+            if !self.is_vertex_hidden(v as u32) {
                 let w = s * c * (1.0 - self.mask[v]);
                 self.color[v] = self.color[v].lerp(color, w);
             }
@@ -635,7 +658,7 @@ impl Mesh {
         for _ in 0..passes {
             let prev = self.mask.clone();
             for v in 0..self.positions.len() {
-                if self.vertex_hidden[v] {
+                if self.is_vertex_hidden(v as u32) {
                     continue;
                 }
                 let n = self.neighbors(v as u32);
@@ -649,8 +672,9 @@ impl Mesh {
 
     /// Push mask values toward 0 or 1 (inverse of blur).
     pub fn sharpen_mask(&mut self) {
-        for (m, &h) in self.mask.iter_mut().zip(&self.vertex_hidden) {
-            if !h {
+        let hidden = &self.vertex_hidden;
+        for (v, m) in self.mask.iter_mut().enumerate() {
+            if hidden.is_empty() || !hidden[v] {
                 *m = ((*m - 0.5) * 2.0 + 0.5).clamp(0.0, 1.0);
             }
         }
@@ -660,7 +684,7 @@ impl Mesh {
     pub fn grow_mask(&mut self, grow: bool) {
         let prev = self.mask.clone();
         for v in 0..self.positions.len() {
-            if self.vertex_hidden[v] {
+            if self.is_vertex_hidden(v as u32) {
                 continue;
             }
             let n = self.neighbors(v as u32);
@@ -687,7 +711,7 @@ impl Mesh {
         let mut stack: Vec<u32> =
             reached.iter().enumerate().filter_map(|(v, &seed)| seed.then_some(v as u32)).collect();
         while let Some(v) = stack.pop() {
-            for neighbor in self.vertex_triangles.get(v as usize).iter().flat_map(|&face| self.triangles[face as usize])
+            for neighbor in self.vertex_triangles.get(v as usize).iter().flat_map(|face| self.triangles[face as usize])
             {
                 let seen = &mut reached[neighbor as usize];
                 if !*seen {
@@ -704,7 +728,7 @@ impl Mesh {
     /// the strongest 5% of the mesh reaches a full mask.
     pub fn mask_by_curvature(&mut self, cavities: bool) {
         for (v, c) in self.curvature(cavities).into_iter().enumerate() {
-            if !self.vertex_hidden[v] {
+            if !self.is_vertex_hidden(v as u32) {
                 self.mask[v] = c;
             }
         }
@@ -776,7 +800,7 @@ impl Mesh {
     fn set_visible_mask(&mut self, on: &[bool]) -> usize {
         let mut count = 0;
         for (v, &b) in on.iter().enumerate() {
-            if !self.vertex_hidden[v] {
+            if !self.is_vertex_hidden(v as u32) {
                 self.mask[v] = if b { 1.0 } else { 0.0 };
                 count += usize::from(b);
             }
@@ -820,7 +844,7 @@ impl Mesh {
             }
         }
         for (v, &g) in in_group.iter().enumerate() {
-            if !self.vertex_hidden[v] {
+            if !self.is_vertex_hidden(v as u32) {
                 self.mask[v] = if g { 1.0 } else { 0.0 };
             }
         }
@@ -892,12 +916,17 @@ impl Mesh {
     }
 
     fn faces_changed(&mut self) {
-        self.vertex_hidden = (0..self.positions.len())
-            .map(|v| {
-                let ts = self.vertex_triangles.get(v);
-                !ts.is_empty() && ts.iter().all(|&t| self.hidden[t as usize])
-            })
-            .collect();
+        self.vertex_hidden = if self.hidden.iter().any(|&h| h) {
+            (0..self.positions.len())
+                .into_par_iter()
+                .map(|v| {
+                    let ts = self.vertex_triangles.get(v);
+                    !ts.is_empty() && ts.iter().all(|t| self.hidden[t as usize])
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.face_version = NEXT_TOPOLOGY_VERSION.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -910,17 +939,17 @@ impl Mesh {
     }
 
     pub fn is_vertex_hidden(&self, v: u32) -> bool {
-        self.vertex_hidden[v as usize]
+        !self.vertex_hidden.is_empty() && self.vertex_hidden[v as usize]
     }
 
     pub fn any_hidden(&self) -> bool {
-        self.hidden.iter().any(|&h| h)
+        !self.vertex_hidden.is_empty()
     }
 
     pub fn set_groups(&mut self, groups: Vec<u32>) {
         assert_eq!(groups.len(), self.triangles.len());
         self.groups = groups;
-        self.faces_changed();
+        self.face_version = NEXT_TOPOLOGY_VERSION.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Paint face group `group` onto the visible triangles whose centre is
@@ -1005,10 +1034,10 @@ impl Mesh {
                 for i in 0..3 {
                     let (x, y) = (tri[i], tri[(i + 1) % 3]);
                     let ty = self.vertex_triangles(y);
-                    if let Some(&n) = self
+                    if let Some(n) = self
                         .vertex_triangles(x)
                         .iter()
-                        .find(|&&n| n as usize != t && ty.contains(&n) && !self.hidden[n as usize])
+                        .find(|&n| n as usize != t && ty.contains(&n) && !self.hidden[n as usize])
                     {
                         around[i] = self.groups[n as usize];
                     }
@@ -1082,8 +1111,8 @@ impl Mesh {
             let mut gs = m
                 .vertex_triangles(a)
                 .iter()
-                .filter(|t| tb.contains(t) && visible(m, **t))
-                .map(|&t| m.groups[t as usize]);
+                .filter(|&t| tb.contains(&t) && visible(m, t))
+                .map(|t| m.groups[t as usize]);
             match (gs.next(), gs.next()) {
                 (Some(x), Some(y)) => x != y,
                 _ => false,
@@ -1091,7 +1120,7 @@ impl Mesh {
         };
         let mut moves: Vec<(u32, Vec3)> = Vec::new();
         for &v in &under {
-            let ts: Vec<u32> = self.vertex_triangles(v).iter().copied().filter(|&t| visible(self, t)).collect();
+            let ts: Vec<u32> = self.vertex_triangles(v).iter().filter(|&t| visible(self, t)).collect();
             if ts.is_empty() {
                 continue;
             }
@@ -1812,7 +1841,7 @@ impl Mesh {
             stack.push(seed as u32);
             while let Some(t) = stack.pop() {
                 for &v in &self.triangles[t as usize] {
-                    for &n in self.vertex_triangles.get(v as usize) {
+                    for n in self.vertex_triangles.get(v as usize) {
                         if !seen[n as usize] {
                             seen[n as usize] = true;
                             group[n as usize] = next;
@@ -1840,7 +1869,7 @@ impl Mesh {
             stack.push(seed as u32);
             while let Some(t) = stack.pop() {
                 for &v in &self.triangles[t as usize] {
-                    for &n in self.vertex_triangles.get(v as usize) {
+                    for n in self.vertex_triangles.get(v as usize) {
                         if group[n as usize] == u32::MAX {
                             group[n as usize] = next;
                             stack.push(n);
@@ -1955,7 +1984,30 @@ impl Mesh {
 
     fn get_quad_cache(&self) -> &(usize, std::sync::Arc<std::collections::HashSet<[u32; 2]>>) {
         self.quad_cache.get_or_init(|| {
-            let diagonals = crate::topo::find_quad_diagonals(&self.positions, &self.triangles);
+            let diagonals = if self.quads_in_source_pairs {
+                // Morton ordering splits neighboring source faces up.
+                // Recover the intended pairs only when an operation needs
+                // their edges, avoiding this index for status-bar counts.
+                let mut order = vec![0u32; self.triangles.len()];
+                for (current, &source) in self.source_triangle.iter().enumerate() {
+                    order[source as usize] = current as u32;
+                }
+                order
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[a, b]| {
+                        let a = self.triangles[a as usize];
+                        let b = self.triangles[b as usize];
+                        let mut shared = a.into_iter().filter(|v| b.contains(v));
+                        let x = shared.next().expect("first shared corner");
+                        let y = shared.next().expect("second shared corner");
+                        [x.min(y), x.max(y)]
+                    })
+                    .collect()
+            } else {
+                crate::topo::find_quad_diagonals(&self.positions, &self.triangles)
+            };
             let count = diagonals.len();
             (count, std::sync::Arc::new(diagonals))
         })
@@ -1964,15 +2016,21 @@ impl Mesh {
     /// Number of paired quads and remaining standalone triangles in the mesh (cached, O(1)).
     #[inline]
     pub fn quad_and_triangle_counts(&self) -> (usize, usize) {
-        let (quads, _) = self.get_quad_cache();
-        let tris = self.triangles.len().saturating_sub(*quads * 2);
-        (*quads, tris)
+        let quads = self.quad_count();
+        let tris = self.triangles.len().saturating_sub(quads * 2);
+        (quads, tris)
     }
 
     /// Number of paired quads in the mesh (cached, O(1)).
     #[inline]
     pub fn quad_count(&self) -> usize {
-        self.get_quad_cache().0
+        if let Some((count, _)) = self.quad_cache.get() {
+            *count
+        } else if self.quads_in_source_pairs {
+            self.triangle_count() / 2
+        } else {
+            self.get_quad_cache().0
+        }
     }
 
     /// Set of internal diagonal edges `[min(u, v), max(u, v)]` for all paired quads (cached).
@@ -2046,7 +2104,7 @@ impl Mesh {
         })
     }
 
-    pub fn vertex_triangles(&self, v: u32) -> &[u32] {
+    pub fn vertex_triangles(&self, v: u32) -> VertexFaces<'_> {
         self.vertex_triangles.get(v as usize)
     }
 
@@ -2144,7 +2202,7 @@ impl Mesh {
         // 1. moved vertices + their neighbours, de-duplicated (parallel when large).
         let verts = collect_unique(
             moved,
-            |&v| self.vertex_triangles.get(v as usize).iter().flat_map(|&t| self.triangles[t as usize]),
+            |&v| self.vertex_triangles.get(v as usize).iter().flat_map(|t| self.triangles[t as usize]),
             |&v| v,
             &self.vert_stamp,
             stamp,
@@ -2187,7 +2245,7 @@ impl Mesh {
             for &v in part {
                 let p = self.positions[v as usize];
                 let mut previous_chunk = u32::MAX;
-                for &t in self.vertex_triangles.get(v as usize) {
+                for t in self.vertex_triangles.get(v as usize) {
                     let c = self.triangle_chunk(t);
                     // A moved vertex only expands each incident chunk once.
                     if c == previous_chunk {
@@ -2257,7 +2315,7 @@ impl Mesh {
             .collect();
         let vt = &self.vertex_triangles;
         self.normals.par_iter_mut().enumerate().for_each(|(v, n)| {
-            let sum: Vec3 = vt.get(v).iter().map(|&t| face[t as usize]).sum();
+            let sum: Vec3 = vt.get(v).iter().map(|t| face[t as usize]).sum();
             *n = sum.try_normalize().unwrap_or(Vec3::Z);
         });
         drop(face);
@@ -2277,6 +2335,28 @@ impl Mesh {
         for (c, b) in loose.into_iter().zip(boxes) {
             self.chunks[c].aabb = b;
             self.loose_bounds[c] = false;
+        }
+    }
+}
+
+/// Apply a full permutation from destination index to source index.
+fn reorder_triangles_in_place(triangles: &mut [[u32; 3]], sources: &[u32]) {
+    let mut visited = vec![0u64; triangles.len().div_ceil(64)];
+    for start in 0..triangles.len() {
+        if visited[start / 64] & (1 << (start % 64)) != 0 || sources[start] as usize == start {
+            continue;
+        }
+        let first = triangles[start];
+        let mut dst = start;
+        loop {
+            let source = sources[dst] as usize;
+            visited[dst / 64] |= 1 << (dst % 64);
+            if source == start {
+                triangles[dst] = first;
+                break;
+            }
+            triangles[dst] = triangles[source];
+            dst = source;
         }
     }
 }
@@ -2380,12 +2460,9 @@ impl Mesh {
     }
 
     fn compute_vertex_normal_with(&self, v: u32, mut face: impl FnMut(u32) -> Vec3) -> Vec3 {
-        let mut n = Vec3::ZERO;
-        for &t in self.vertex_triangles.get(v as usize) {
-            // Unnormalized cross product = area-weighted face normal.
-            n += face(t);
-        }
-        n.try_normalize().unwrap_or(Vec3::Z)
+        // Unnormalized cross product = area-weighted face normal.
+        let sum = self.vertex_triangles.get(v as usize).iter().fold(Vec3::ZERO, |n, t| n + face(t));
+        sum.try_normalize().unwrap_or(Vec3::Z)
     }
 
     pub fn face_normal_unnormalized(&self, t: u32) -> Vec3 {
@@ -2494,7 +2571,7 @@ impl Mesh {
         let mut counted = 0usize;
         while let Some(v) = queue.pop_front() {
             let vi = v as usize;
-            if vi >= self.positions.len() || self.vertex_hidden[vi] {
+            if vi >= self.positions.len() || self.is_vertex_hidden(v) {
                 continue;
             }
             let dist_sq = self.positions[vi].distance_squared(point);
@@ -2694,6 +2771,34 @@ fn triangulate_cap(poly: &[u32], positions: &[Vec3], normal: Vec3, triangles: &m
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn large_mesh_permutation_matches_indexed_gather() {
+        let mut triangles: Vec<_> = (0..141).map(|i| [i, i + 1, i + 2]).collect();
+        let permutation: Vec<_> = (0..141).map(|i| (i * 17 + 64) % 141).collect();
+        let expected: Vec<_> = permutation.iter().map(|&i| triangles[i as usize]).collect();
+        reorder_triangles_in_place(&mut triangles, &permutation);
+        assert_eq!(triangles, expected);
+    }
+
+    #[test]
+    fn fully_visible_mesh_needs_no_per_vertex_visibility_array() {
+        let mut mesh = crate::primitives::cube(2, 1.0);
+        assert!(mesh.vertex_hidden.is_empty());
+        assert!(!mesh.any_hidden());
+        mesh.mask.fill(0.3);
+        mesh.sharpen_mask();
+        assert!(mesh.mask.iter().all(|&value| (value - 0.1).abs() < 1e-6));
+        mesh.set_hidden(vec![true; mesh.triangle_count()]);
+        assert!(mesh.any_hidden());
+        mesh.sharpen_mask();
+        assert!(mesh.mask.iter().all(|&value| (value - 0.1).abs() < 1e-6));
+        mesh.set_hidden(vec![false; mesh.triangle_count()]);
+        assert!(mesh.vertex_hidden.is_empty());
+        assert!(!mesh.any_hidden());
+        mesh.sharpen_mask();
+        assert!(mesh.mask.iter().all(|&value| value == 0.0));
+    }
+
     #[cfg(feature = "profile-moves")]
     #[test]
     fn move_profile_counts_work_since_the_last_read() {
@@ -2771,7 +2876,7 @@ mod tests {
                     let ts = m.vertex_triangles(v);
                     p.x.abs() < 0.7
                         && p.z.abs() < 0.7
-                        && ts.iter().any(|&t| m.groups()[t as usize] != m.groups()[ts[0] as usize])
+                        && ts.iter().any(|t| m.groups()[t as usize] != m.groups()[ts.first().unwrap() as usize])
                 })
                 .collect();
             border.iter().map(|&v| (m.positions[v as usize].x - m.positions[v as usize].z - 0.05).abs()).sum::<f32>()
@@ -3103,7 +3208,7 @@ mod tests {
         assert_ne!(original.positions[0], copy.positions[0]);
         assert_eq!(original.mask[0], 0.0);
         assert_eq!(original.color[0], WHITE);
-        assert_eq!(original.vertex_triangles(0), copy.vertex_triangles(0));
+        assert!(original.vertex_triangles(0).iter().eq(copy.vertex_triangles(0)));
 
         let rebuilt = Mesh::from_data(copy.to_data());
         assert!(!Arc::ptr_eq(&copy.vertex_triangles, &rebuilt.vertex_triangles));
@@ -3215,7 +3320,7 @@ mod tests {
         let n = m.mask_border();
         assert!(n > 0);
         for v in 0..m.vertex_count() {
-            if m.vertex_hidden[v] {
+            if m.is_vertex_hidden(v as u32) {
                 continue;
             }
             let on_ring = m.positions[v].y.abs() < 0.3;
@@ -3465,7 +3570,7 @@ mod tests {
             ref_mesh.recompute_all_normals();
             for &v in &moved {
                 assert!(dirty.contains(&m.vertex_chunk(v)));
-                for &t in m.vertex_triangles(v) {
+                for t in m.vertex_triangles(v) {
                     for &neighbor in &m.triangles[t as usize] {
                         assert!(dirty.contains(&m.vertex_chunk(neighbor)));
                     }
