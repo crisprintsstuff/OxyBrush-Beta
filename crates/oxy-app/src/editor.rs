@@ -13432,12 +13432,15 @@ mod tests {
         ed.living.enabled = true;
         ed.living.save = true;
         ed.symmetry.x = false;
-        ed.pointer = Some(Vec2::new(370.0, 293.0));
-        ed.pointer_down(PointerButton::Primary);
-        ed.pointer_moved(Vec2::new(425.0, 306.0));
-        ed.pointer_up();
-        let id = ed.living.strokes.last().unwrap().id;
-        ed.living.selected.insert(id);
+        for y in [288.0, 293.0, 299.0] {
+            ed.pointer = Some(Vec2::new(370.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(425.0, y + 13.0));
+            ed.pointer_up();
+            let id = ed.living.strokes.last().unwrap().id;
+            ed.living.selected.insert(id);
+        }
+        assert_eq!(ed.living.strokes.len(), 3);
         let group = ed.living_group_selected().unwrap();
 
         let positions = |ed: &Editor| {
@@ -13518,6 +13521,14 @@ mod tests {
         assert!(reopened.living.strokes[0].has_native_level());
         reopened.undo_scene();
         assert_eq!(reopened.scene.active().mesh.positions, before);
+
+        reopened.living_preview_group_strength(group, 0.0);
+        let hidden = reopened.scene.active().mesh.positions.clone();
+        assert_ne!(hidden, before);
+        reopened.living_toggle_group(group);
+        assert!(reopened.scene.active().mesh.positions.iter().zip(hidden).all(|(a, b)| a.abs_diff_eq(b, 2e-5)));
+        reopened.undo_scene();
+        assert!(reopened.scene.active().mesh.positions.iter().zip(before).all(|(a, b)| a.abs_diff_eq(b, 2e-5)));
     }
 
     #[test]

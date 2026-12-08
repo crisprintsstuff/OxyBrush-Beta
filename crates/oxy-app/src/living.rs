@@ -298,13 +298,31 @@ impl NativeStroke {
     fn bytes(&self) -> usize {
         (self.positions.parts().2.len() + self.colors.as_ref().map_or(0, |c| c.parts().2.len())) * 16
     }
+}
 
-    fn apply(&self, stack: &mut Multires, mesh: &mut Mesh, change: f32) {
-        stack.apply_level_displacements(mesh, &self.positions, change).expect("stroke belongs to the bound stack");
-        if let Some(colors) = &self.colors {
-            stack.apply_level_color_deltas(mesh, colors, change).expect("paint belongs to the bound stack");
-        }
+fn apply_native_stroke_changes(piece: &mut Piece, strokes: &[LivingStroke], pending: &mut Vec<(usize, f32)>) -> bool {
+    if pending.is_empty() {
+        return false;
     }
+    let stack = piece.multires.as_mut().expect("native changes need a subdivision stack");
+    let mut edits = pending.iter().map(|&(index, change)| {
+        (strokes[index].native.as_ref().expect("native stroke needed for a native change"), change)
+    });
+    stack
+        .apply_level_displacement_batch(
+            &mut piece.mesh,
+            edits.clone().map(|(stroke, change)| (&stroke.positions, change)),
+        )
+        .expect("strokes belong to the bound stack");
+    stack
+        .apply_level_color_delta_batch(
+            &mut piece.mesh,
+            edits.clone().filter_map(|(stroke, change)| stroke.colors.as_ref().map(|colors| (colors, change))),
+        )
+        .expect("paint belongs to the bound stack");
+    let moved = edits.any(|(stroke, _)| !stroke.positions.parts().2.is_empty());
+    pending.clear();
+    moved
 }
 
 struct StrokeProjectionEdit {
@@ -1358,20 +1376,23 @@ impl Editor {
         }
         let doc = &mut self.documents[self.active_document];
         let piece = &mut doc.scene.pieces[i];
-        let mesh = &mut piece.mesh;
         let mut moved: Vec<u32> = Vec::new();
         let mut colors = false;
+        let mut pending = Vec::new();
         for (k, t) in targets {
-            let s = &mut doc.living.strokes[k];
-            if let (Some(stack), Some(native)) = (&mut piece.multires, &s.native) {
-                native.apply(stack, mesh, t - s.applied);
+            let s = &doc.living.strokes[k];
+            if piece.multires.is_some() && s.native.is_some() {
+                pending.push((k, t - s.applied));
             } else {
-                add_change(mesh, &s.vertices, &s.deltas, &s.colors, t - s.applied);
+                apply_native_stroke_changes(piece, &doc.living.strokes, &mut pending);
+                add_change(&mut piece.mesh, &s.vertices, &s.deltas, &s.colors, t - s.applied);
                 moved.extend_from_slice(&s.vertices);
                 colors |= !s.colors.is_empty();
             }
-            s.applied = t;
+            doc.living.strokes[k].applied = t;
         }
+        apply_native_stroke_changes(piece, &doc.living.strokes, &mut pending);
+        let mesh = &mut piece.mesh;
         moved.sort_unstable();
         moved.dedup();
         mesh.update_after_move(&moved);
@@ -1440,59 +1461,65 @@ impl Editor {
                 before.applied != after.applied && doc.living.strokes.iter().any(|s| s.id == *id && s.native.is_some())
             })
             .then(|| (mesh.clone(), piece.multires.clone()));
-        let mut chunks: BTreeSet<u32> = BTreeSet::new();
-        let mut painted = false;
-        let mut any_chunk = None;
-        for (id, b, a) in &changed {
-            let Some(s) = doc.living.strokes.iter().find(|s| s.id == *id) else { continue };
-            painted |= !s.colors.is_empty();
-            if any_chunk.is_none() {
-                any_chunk = s.vertices.first().and_then(|&v| mesh.vertex_chunk_of(v).copied());
-            }
-            if a.applied != b.applied || data.iter().any(|d| d.0 == *id) {
-                chunks.extend(s.vertices.iter().filter_map(|&v| mesh.vertex_chunk_of(v).copied()));
-            }
-        }
-        if chunks.is_empty() {
-            chunks.insert(any_chunk.unwrap_or(0));
-        }
         if level_snapshot.is_none() {
+            let mut chunks: BTreeSet<u32> = BTreeSet::new();
+            let mut painted = false;
+            let mut any_chunk = None;
+            for (id, b, a) in &changed {
+                let Some(s) = doc.living.strokes.iter().find(|s| s.id == *id) else { continue };
+                painted |= !s.colors.is_empty();
+                if any_chunk.is_none() {
+                    any_chunk = s.vertices.first().and_then(|&v| mesh.vertex_chunk_of(v).copied());
+                }
+                if a.applied != b.applied || data.iter().any(|d| d.0 == *id) {
+                    chunks.extend(s.vertices.iter().filter_map(|&v| mesh.vertex_chunk_of(v).copied()));
+                }
+            }
+            if chunks.is_empty() {
+                chunks.insert(any_chunk.unwrap_or(0));
+            }
             doc.history.begin_with(label, pid, mesh, painted);
             for &c in &chunks {
                 doc.history.touch(mesh, c);
             }
         }
-        let mesh = &mut piece.mesh;
         let mut moved: Vec<u32> = Vec::new();
         let mut colors = false;
         let mut native_moved = false;
+        let mut pending = Vec::new();
         let mut data_log: Vec<(u64, Data, Data)> = Vec::new();
         for &(id, b, a) in &changed {
-            let Some(s) = doc.living.strokes.iter_mut().find(|s| s.id == id) else { continue };
+            let Some(index) = doc.living.strokes.iter().position(|s| s.id == id) else { continue };
             if let Some(k) = data.iter().position(|d| d.0 == id) {
+                native_moved |= apply_native_stroke_changes(piece, &doc.living.strokes, &mut pending);
+                let s = &mut doc.living.strokes[index];
                 let (_, nd, nc) = data.swap_remove(k);
                 // Take the old change off at its share, put the new one on.
-                add_change(mesh, &s.vertices, &s.deltas, &s.colors, -b.applied);
-                add_change(mesh, &s.vertices, &nd, &nc, a.applied);
+                add_change(&mut piece.mesh, &s.vertices, &s.deltas, &s.colors, -b.applied);
+                add_change(&mut piece.mesh, &s.vertices, &nd, &nc, a.applied);
                 let old = (std::mem::replace(&mut s.deltas, nd), std::mem::replace(&mut s.colors, nc));
                 data_log.push((id, old, (s.deltas.clone(), s.colors.clone())));
             } else if a.applied != b.applied {
-                if let (Some(stack), Some(native)) = (&mut piece.multires, &s.native) {
-                    native.apply(stack, mesh, a.applied - b.applied);
-                    native_moved |= !native.positions.parts().2.is_empty();
-                    s.applied = a.applied;
+                let s = &doc.living.strokes[index];
+                if piece.multires.is_some() && s.native.is_some() {
+                    pending.push((index, a.applied - b.applied));
+                    doc.living.strokes[index].applied = a.applied;
                     continue;
-                } else {
-                    add_change(mesh, &s.vertices, &s.deltas, &s.colors, a.applied - b.applied);
                 }
+                // Keep direct mesh edits in order with respect to native edits.
+                native_moved |= apply_native_stroke_changes(piece, &doc.living.strokes, &mut pending);
+                add_change(&mut piece.mesh, &s.vertices, &s.deltas, &s.colors, a.applied - b.applied);
             } else {
-                s.applied = a.applied;
+                doc.living.strokes[index].applied = a.applied;
                 continue;
             }
+            let s = &mut doc.living.strokes[index];
             s.applied = a.applied;
             moved.extend_from_slice(&s.vertices);
             colors |= !s.colors.is_empty();
         }
+        native_moved |= apply_native_stroke_changes(piece, &doc.living.strokes, &mut pending);
+        let mesh = &mut piece.mesh;
         moved.sort_unstable();
         moved.dedup();
         if !moved.is_empty() {
