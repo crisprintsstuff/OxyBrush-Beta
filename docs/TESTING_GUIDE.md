@@ -396,8 +396,9 @@ build profile.
 The uploader writes the first vertex copy into mapped upload memory. It builds
 indices and exact face colors per draw partition and shares one GPU color
 entry for pieces with a single face group. Pieces beyond the adapter's
-per-buffer limit use draw-local vertex pages. The pages and indices together
-still need to fit available GPU memory.
+per-buffer limit use draw-local vertex pages. The desktop viewport can
+release off-screen vertex and index pages when the cache fills. All pages
+needed for the current view still need to fit available GPU memory.
 
 ### Copying a performance report from the app
 
@@ -407,11 +408,15 @@ tester message. It includes the current scene and active mesh counts, the last
 tracked action in this tab, the time to open or duplicate before viewport upload,
 process RAM counters available on the platform, and cached viewport mesh buffer
 sizes and the device buffer limit. The brush information reflects current
-settings. Viewport buffer sizes count shared allocations once. Actual dedicated
+settings. Viewport buffer sizes count shared allocations once. The page cache line
+shows how many tracked pages are currently resident. Actual dedicated
 and shared GPU memory can be recorded separately in the system monitor.
 
 For the 325-million-quad capacity test, copy a report after open, orbit, the
-first stroke, and Undo. Use the 25-million-quad project for the duplicate and
+first stroke, and Undo. Zoom in, orbit to a distant part, and return to the
+original area. Record resident page counts and any pause when it reappears.
+Visible pages take priority over the cache target, so repeat the test with
+both the whole sculpt and only a small region in view. Use the 25-million-quad project for the duplicate and
 first edit on its copy. Note the last completed action if the app closes before
 you can copy the next report. The report leaves out project, piece, and log paths.
 

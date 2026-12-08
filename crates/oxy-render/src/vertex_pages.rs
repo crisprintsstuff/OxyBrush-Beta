@@ -64,7 +64,13 @@ impl PageVertices<'_> {
         VertexPage { buffer: Arc::new(buffer), layout: Some(Arc::new(layout)) }
     }
 
-    pub fn update(&self, device: &wgpu::Device, queue: &wgpu::Queue, pages: &mut [VertexPage], runs: &[Range<usize>]) {
+    pub fn update<'p>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pages: impl IntoIterator<Item = &'p mut VertexPage>,
+        runs: &[Range<usize>],
+    ) {
         let copies = runs.iter().filter_map(|run| {
             let fans = self.hard.fans_in(run.start as u32..run.end as u32);
             // The first fan in a run always uses its mesh vertex ID.
@@ -74,10 +80,11 @@ impl PageVertices<'_> {
             // The last vertex in this slice is split, so its last fan is a copy.
             Some(first.gpu..last.gpu + 1)
         });
-        for ids in runs.iter().map(|r| r.start as u32..r.end as u32).chain(copies) {
-            for page in pages.iter_mut() {
-                let layout = page.layout.as_ref().expect("paged layout");
-                let local = layout.local_range(ids.clone());
+        let ids = runs.iter().map(|r| r.start as u32..r.end as u32).chain(copies);
+        for page in pages {
+            let layout = page.layout.as_ref().expect("paged layout");
+            for ids in ids.clone() {
+                let local = layout.local_range(ids);
                 if local.is_empty() {
                     continue;
                 }
