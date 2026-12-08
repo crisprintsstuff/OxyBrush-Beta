@@ -67,6 +67,7 @@ jobs:
           cargo test -p oxy-render --lib gpu_preview_matches -- --ignored
           cargo test -p oxy-render --lib exact_face_colors_fit_device_limits -- --ignored
           cargo test -p oxy-render --lib paged_vertices_match_rendering -- --ignored
+          cargo test -p oxy-render --lib resident_pages_reload_edits -- --ignored
           cargo test -p oxy-app --bin oxybrush viewport_camera_export -- --ignored
           cargo test -p oxy-mesh --features profile-moves move_profile_counts_work_since_the_last_read
           cargo run -p oxy-render --features stroke-profile --example stroke_timing -- smoke draw

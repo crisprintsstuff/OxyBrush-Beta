@@ -11,6 +11,9 @@ use oxy_mesh::hard_edges;
 pub mod lighting;
 mod modeling;
 mod reference;
+mod residency;
+pub use residency::MeshView;
+use residency::{PageCache, ResidentSync};
 mod splats;
 mod vertex_pages;
 #[cfg(test)]
@@ -566,10 +569,33 @@ impl InstanceSet {
 /// One bounded draw call partition of an index buffer and its face colors bind group.
 struct GpuPartition {
     page: usize,
+    draw: bool,
     indices: wgpu::Buffer,
     index_count: u32,
     face_colors: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+}
+
+#[derive(Clone)]
+struct PartitionPlan {
+    triangle_limit: usize,
+    per_face_colors: bool,
+    any_hidden: bool,
+    uniform_color: Option<wgpu::Buffer>,
+}
+
+impl PartitionPlan {
+    fn ranges(&self, count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let limit = self.triangle_limit;
+        (0..count).step_by(limit).map(move |start| start..(start + limit).min(count))
+    }
+}
+
+struct PartitionMesh<'a> {
+    mesh: &'a Mesh,
+    hard: &'a hard_edges::HardEdges,
+    lut: &'a [u32],
+    uniforms: &'a wgpu::Buffer,
 }
 
 struct GpuMesh {
@@ -577,6 +603,7 @@ struct GpuMesh {
     partitions: Vec<GpuPartition>,
     line_indices: Vec<Option<(wgpu::Buffer, u32)>>,
     copy_fans: Option<Arc<[u32]>>,
+    residency: Option<PageCache>,
     piece_uniforms: wgpu::Buffer,
     uploaded_piece_uniforms: Option<PieceUniforms>,
     topology_version: u64,
@@ -594,7 +621,7 @@ struct GpuMesh {
 impl GpuMesh {
     fn draw_partitions(&self, pass: &mut wgpu::RenderPass<'_>, count: u32, bind_piece: bool) {
         let mut bound_page = None;
-        for part in &self.partitions {
+        for part in self.partitions.iter().filter(|part| part.draw) {
             if bound_page != Some(part.page) {
                 pass.set_vertex_buffer(0, self.vertices[part.page].buffer.slice(..));
                 bound_page = Some(part.page);
@@ -613,6 +640,8 @@ pub struct MeshBufferProfile {
     pub meshes: usize,
     pub bytes: u64,
     pub largest: u64,
+    pub resident_pages: usize,
+    pub tracked_pages: usize,
 }
 
 pub struct ViewportRenderer {
@@ -1551,7 +1580,12 @@ impl ViewportRenderer {
             .into_iter()
             .map(wgpu::Buffer::size)
             .fold((0, 0), |(total, largest), size| (total + size, largest.max(size)));
-        MeshBufferProfile { meshes: self.meshes.len(), bytes, largest }
+        let (resident_pages, tracked_pages) = self
+            .meshes
+            .values()
+            .filter_map(|mesh| Some((mesh.vertices.len(), mesh.residency.as_ref()?.page_count())))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        MeshBufferProfile { meshes: self.meshes.len(), bytes, largest, resident_pages, tracked_pages }
     }
 
     /// Upload changes for one piece: full rebuild on a topology, face or
@@ -1571,6 +1605,32 @@ impl ViewportRenderer {
         split_angle_deg: f32,
         wireframe: bool,
     ) -> usize {
+        self.sync_view(device, queue, id, mesh, MeshView { split_angle_deg, wireframe, frustums: &[] })
+    }
+
+    /// Sync an ordinary world-space piece for the supplied cameras. An empty
+    /// view list requests full geometry (e.g. for transformed instances).
+    pub fn sync_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &mut Mesh,
+        view: MeshView<'_>,
+    ) -> usize {
+        self.sync_with_budget(device, queue, id, mesh, view, residency::PAGE_CACHE_BYTES)
+    }
+
+    fn sync_with_budget(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &mut Mesh,
+        view: MeshView<'_>,
+        budget: u64,
+    ) -> usize {
+        let MeshView { split_angle_deg, wireframe, frustums } = view;
         let split_angle_deg = hard_edges::clamp_split_angle(split_angle_deg);
         let want_wireframe = wireframe && mesh.triangle_count() <= MAX_WIREFRAME_TRIANGLES;
         let topology = mesh.topology_version();
@@ -1580,14 +1640,22 @@ impl ViewportRenderer {
         let layout_matches = |g: &GpuMesh| {
             g.topology_version == topology && g.face_version == faces && (g.split_angle - split_angle_deg).abs() <= 1e-3
         };
-        let rebuild = cached.is_none_or(|g| !layout_matches(g));
+        let stream = (!frustums.is_empty() || cached.is_some_and(|g| g.residency.is_some()))
+            && residency::should_page(mesh, device.limits().max_buffer_size, budget);
+        let rebuild = cached.is_none_or(|g| !layout_matches(g) || g.residency.is_some() != stream);
         let reusable =
             share.filter(|_| rebuild || cached.is_some_and(|g| g.viewport_share != share)).and_then(|share| {
                 self.meshes.iter().find_map(|(&other, g)| {
-                    (other != id && g.viewport_share == Some(share) && layout_matches(g)).then_some(g)
+                    (other != id
+                        && g.viewport_share == Some(share)
+                        && layout_matches(g)
+                        && g.residency.is_some() == stream)
+                        .then_some(g)
                 })
             });
-        if rebuild || reusable.is_some() {
+        let reused = reusable.is_some();
+        if rebuild || reused {
+            let mut residency = None;
             let piece_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("oxy piece uniforms"),
                 size: std::mem::size_of::<PieceUniforms>() as u64,
@@ -1595,18 +1663,21 @@ impl ViewportRenderer {
                 mapped_at_creation: false,
             });
             let (vertices, partitions, group_lut, hard, copy_fans) = if let Some(source) = reusable {
+                residency = source.residency.clone();
                 let partitions = source
                     .partitions
                     .iter()
                     .map(|part| {
-                        self.bind_partition(
+                        let mut shared = self.bind_partition(
                             device,
                             &piece_uniforms,
                             part.indices.clone(),
                             part.index_count,
                             part.face_colors.clone(),
                             part.page,
-                        )
+                        );
+                        shared.draw = part.draw;
+                        shared
                     })
                     .collect();
                 (
@@ -1621,22 +1692,28 @@ impl ViewportRenderer {
                 let mut lut: Vec<u32> = (0..=max_group).map(|g| group_color(g as u32)).collect();
                 let vertex_lut: &[u32] = if self.exact_face_colors { &[] } else { &lut };
                 let hard = Arc::new(hard_edges::HardEdges::find(mesh, split_angle_deg));
-                let paged =
-                    hard.vertex_count() as u64 * size_of::<GpuVertex>() as u64 > device.limits().max_buffer_size;
+                let paged = stream
+                    || hard.vertex_count() as u64 * size_of::<GpuVertex>() as u64 > device.limits().max_buffer_size;
                 let copy_fans = paged.then(|| vertex_pages::copy_fans(&hard));
-                let single = (!paged).then(|| upload_initial_vertices(device, mesh, vertex_lut, &hard));
-                let (partitions, mut vertices) = self.upload_partitions(
-                    device,
-                    mesh,
-                    &hard,
-                    &lut,
-                    &piece_uniforms,
-                    copy_fans.as_deref().map(|fans| (fans, queue)),
-                );
-                if let Some(buffer) = single {
-                    vertices.push(VertexPage { buffer: Arc::new(buffer), layout: None });
-                }
-                if self.exact_face_colors {
+                let plan = self.partition_plan(device, mesh, paged);
+                let (partitions, vertices) = if stream {
+                    residency = Some(PageCache::new(mesh, plan));
+                    (Vec::new(), Vec::new())
+                } else {
+                    let single = (!paged).then(|| upload_initial_vertices(device, mesh, vertex_lut, &hard));
+                    let (partitions, mut vertices) = self.upload_partitions(
+                        device,
+                        PartitionMesh { mesh, hard: &hard, lut: &lut, uniforms: &piece_uniforms },
+                        &plan,
+                        copy_fans.as_deref().map(|fans| (fans, queue)),
+                        plan.ranges(mesh.triangle_count()),
+                    );
+                    if let Some(buffer) = single {
+                        vertices.push(VertexPage { buffer: Arc::new(buffer), layout: None });
+                    }
+                    (partitions, vertices)
+                };
+                if self.exact_face_colors && !stream {
                     lut = Vec::new();
                 }
                 (vertices, partitions, lut, hard, copy_fans)
@@ -1648,7 +1725,6 @@ impl ViewportRenderer {
             } else {
                 Vec::new()
             };
-            let reused = reusable.is_some();
             self.meshes.insert(
                 id,
                 GpuMesh {
@@ -1656,6 +1732,7 @@ impl ViewportRenderer {
                     partitions,
                     line_indices,
                     copy_fans,
+                    residency,
                     piece_uniforms,
                     uploaded_piece_uniforms: None,
                     topology_version: topology,
@@ -1667,8 +1744,19 @@ impl ViewportRenderer {
                     wireframe: want_wireframe,
                 },
             );
-            let chunks = mesh.take_dirty().len();
-            return if reused { 0 } else { chunks };
+            if !stream {
+                let chunks = mesh.take_dirty().len();
+                return if reused { 0 } else { chunks };
+            }
+        }
+        if stream {
+            return self.sync_resident_pages(
+                device,
+                queue,
+                id,
+                mesh,
+                ResidentSync { views: frustums, wireframe: want_wireframe, budget, reused },
+            );
         }
         let gpu = self.meshes.get_mut(&id).expect("cached mesh");
         if gpu.wireframe != want_wireframe {
@@ -1678,18 +1766,7 @@ impl ViewportRenderer {
         }
         gpu.viewport_share = share;
         let dirty = mesh.take_dirty();
-        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        for &c in &dirty {
-            let r = mesh.chunks[c as usize].vertices.clone();
-            if r.is_empty() {
-                continue;
-            }
-            let (start, end) = (r.start as usize, r.end as usize);
-            match runs.last_mut() {
-                Some(last) if last.end == start => last.end = end,
-                _ => runs.push(start..end),
-            }
-        }
+        let runs = dirty_vertex_runs(mesh, &dirty);
         if runs.is_empty() {
             return dirty.len();
         }
@@ -1749,15 +1826,7 @@ impl ViewportRenderer {
         dirty.len()
     }
 
-    fn upload_partitions(
-        &self,
-        device: &wgpu::Device,
-        mesh: &Mesh,
-        hard: &hard_edges::HardEdges,
-        lut: &[u32],
-        piece_uniforms: &wgpu::Buffer,
-        paging: Option<(&[u32], &wgpu::Queue)>,
-    ) -> (Vec<GpuPartition>, Vec<VertexPage>) {
+    fn partition_plan(&self, device: &wgpu::Device, mesh: &Mesh, paged: bool) -> PartitionPlan {
         let limits = device.limits();
         let index_capacity = limits.max_buffer_size / size_of::<[u32; 3]>() as u64;
         let triangle_limit = PARTITION_TRIANGLES.min(index_capacity as usize);
@@ -1784,12 +1853,25 @@ impl ViewportRenderer {
         };
         // A triangle can contribute three distinct vertices, even on a
         // disconnected mesh. Reserve enough room for that worst case.
-        let triangle_limit = if paging.is_some() {
+        let triangle_limit = if paged {
             triangle_limit.min((limits.max_buffer_size / (3 * size_of::<GpuVertex>()) as u64) as usize)
         } else {
             triangle_limit
         };
-        let any_hidden = mesh.any_hidden();
+        PartitionPlan { triangle_limit, per_face_colors, uniform_color, any_hidden: mesh.any_hidden() }
+    }
+
+    fn upload_partitions(
+        &self,
+        device: &wgpu::Device,
+        source: PartitionMesh<'_>,
+        plan: &PartitionPlan,
+        paging: Option<(&[u32], &wgpu::Queue)>,
+        ranges: impl IntoIterator<Item = std::ops::Range<usize>>,
+    ) -> (Vec<GpuPartition>, Vec<VertexPage>) {
+        let PartitionMesh { mesh, hard, lut, uniforms: piece_uniforms } = source;
+        let PartitionPlan { per_face_colors, uniform_color, any_hidden, .. } = plan;
+        let any_hidden = *any_hidden;
         let remap_indices = any_hidden || !hard.is_empty() || paging.is_some();
         let mut remapped = Vec::new();
         let mut colors = Vec::new();
@@ -1797,15 +1879,15 @@ impl ViewportRenderer {
         let mut pages = Vec::new();
         let mut previous_upload = None;
         // Visit source faces in order so draw indices, corner UVs, and primitive colors stay aligned.
-        for (part, triangles) in mesh.triangles.chunks(triangle_limit).enumerate() {
-            let start = part * triangle_limit;
-            let visible = (start..start + triangles.len()).filter(|&t| !any_hidden || !mesh.hidden()[t]);
+        for range in ranges {
+            let triangles = &mesh.triangles[range.clone()];
+            let visible = range.clone().filter(|&t| !any_hidden || !mesh.hidden()[t]);
             let page = pages.len();
             let indices = if remap_indices {
                 remapped.clear();
                 remapped.extend(visible.clone().map(|t| hard.remap(t as u32, mesh.triangles[t])));
                 if let Some((copy_fans, _)) = paging.filter(|_| !remapped.is_empty()) {
-                    let layout = PageLayout::remap(&mut remapped, start..start + triangles.len());
+                    let layout = PageLayout::remap(&mut remapped, range.clone());
                     let lut = if self.exact_face_colors { &[] } else { lut };
                     pages.push(PageVertices { mesh, lut, hard, copy_fans }.upload(device, layout));
                 }
@@ -1830,7 +1912,7 @@ impl ViewportRenderer {
                     colors.clear();
                     colors.extend(visible.map(color));
                 } else {
-                    (start..start + triangles.len()).into_par_iter().map(color).collect_into_vec(&mut colors);
+                    range.into_par_iter().map(color).collect_into_vec(&mut colors);
                 }
                 debug_assert_eq!(colors.len(), indices.len());
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1879,7 +1961,7 @@ impl ViewportRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: face_colors.as_entire_binding() },
             ],
         });
-        GpuPartition { page, indices, index_count, face_colors, bind_group }
+        GpuPartition { page, draw: true, indices, index_count, face_colors, bind_group }
     }
 
     pub fn clear_base_color_preview(&mut self) {
@@ -2167,11 +2249,11 @@ impl ViewportRenderer {
                 pass.set_vertex_buffer(0, uv.vertices.slice(..));
                 let mut first = 0;
                 for part in &gpu.partitions {
-                    if part.index_count > 0 {
+                    if part.draw {
                         pass.set_bind_group(1, &part.bind_group, &[]);
                         pass.draw(first..first + part.index_count, 0..1);
-                        first += part.index_count;
                     }
+                    first += part.index_count;
                 }
                 instanced = None;
                 continue;
@@ -2204,8 +2286,10 @@ impl ViewportRenderer {
                 continue;
             };
             pass.set_bind_group(1, &part.bind_group, &[]);
-            for (page, lines) in gpu.vertices.iter().zip(&gpu.line_indices) {
-                if let Some((lines, count_indices)) = lines {
+            for (index, (page, lines)) in gpu.vertices.iter().zip(&gpu.line_indices).enumerate() {
+                if let Some((lines, count_indices)) = lines
+                    && (gpu.residency.is_none() || gpu.partitions[index].draw)
+                {
                     pass.set_vertex_buffer(0, page.buffer.slice(..));
                     pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count_indices, 0, 0..count);
@@ -2907,6 +2991,22 @@ fn new_vertex_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: count != 0,
     })
+}
+
+fn dirty_vertex_runs(mesh: &Mesh, dirty: &[u32]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for &c in dirty {
+        let r = mesh.chunks[c as usize].vertices.clone();
+        if r.is_empty() {
+            continue;
+        }
+        let (start, end) = (r.start as usize, r.end as usize);
+        match runs.last_mut() {
+            Some(last) if last.end == start => last.end = end,
+            _ => runs.push(start..end),
+        }
+    }
+    runs
 }
 
 fn detach_vertices(device: &wgpu::Device, queue: &wgpu::Queue, current: &mut Arc<wgpu::Buffer>) {

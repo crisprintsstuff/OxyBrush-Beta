@@ -28,8 +28,23 @@ open, orbit, take a stroke, and undo. Record peak RAM, GPU memory, and
 first-stroke latency against the same scene and hardware on the previous
 beta. Check duplicate and first-edit times on the 25-million-quad sphere.
 
+## Viewport residency
+
+For desktop pieces whose buffers would exceed the 512 MiB per-piece cache target,
+select pages using conservative bounds from the mesh chunks and the union
+of the live view frustums. Upload newly visible pages before drawing.
+Retain recently visible pages while they fit and evict the oldest off-screen
+pages first. Visible geometry can exceed the cache target. Dropping a page
+releases its vertex, triangle, and per-face color buffers when their last
+GPU user is done. Rebuild it from the current mesh on return.
+
+Synchronize page selection with geometry edits and Undo. A saved camera
+export includes its camera in the selection. Shadow maps and transformed
+instances use the full geometry because the live camera bounds alone cannot
+select all their contributors. Benchmark orbiting, revisiting an evicted
+area, and editing a duplicate on the same dense scene.
+
 ## Follow-up work
 
-Pages are initially resident together. Viewport residency and eviction,
-CPU mesh storage, and streaming project files are follow-up work. Total
+CPU mesh storage and streaming project files remain follow-up work. Total
 memory and CPU mesh limits still determine how large a sculpt can get.

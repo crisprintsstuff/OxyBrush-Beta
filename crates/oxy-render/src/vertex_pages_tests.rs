@@ -172,3 +172,135 @@ fn draw_frame(
     recv.recv().unwrap().unwrap();
     slice.get_mapped_range().unwrap().to_vec()
 }
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn resident_pages_reload_edits_and_keep_both_panes_complete() {
+    use glam::Vec3;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    const CAP: u64 = 512 * 1024;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_buffer_size: CAP,
+            max_storage_buffer_binding_size: CAP,
+            ..adapter.limits()
+        },
+        required_features: adapter.features() & optional_features(),
+        ..Default::default()
+    }))
+    .unwrap();
+    let cubes = [-6.0, 6.0].map(|x| {
+        let mut data = oxy_mesh::primitives::cube(42, 1.0).to_data();
+        data.positions.iter_mut().for_each(|p| p.x += x);
+        data
+    });
+    let data = oxy_mesh::MeshData::join(&cubes);
+    let order: Vec<_> = (0..data.triangles.len() as u32).collect();
+    let mesh = Mesh::from_data_in_order(data, Some(&order));
+    let full_count = mesh.triangle_count();
+    let mut scene = Scene::new(Piece::new("Distant surfaces", mesh));
+    let id = scene.pieces[0].id;
+    let [left, right] = [-6.0, 6.0].map(|x| Camera {
+        target: Vec3::new(x, 0.0, 0.0),
+        orthographic: true,
+        distance: 2.8,
+        ..Default::default()
+    });
+    let view_left = left.view_projection(1.0);
+    let view_right = right.view_projection(1.0);
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut eager = ViewportRenderer::new(&device, &queue, format);
+    let mut paged = ViewportRenderer::new(&device, &queue, format);
+    let settings = ViewSettings { wireframe: true, show_groups: true, ..Default::default() };
+    let angle = settings.hard_edge_angle;
+    let sync = |viewport: &mut ViewportRenderer, id, mesh: &mut Mesh, views: &[glam::Mat4]| {
+        // Force eviction on every move between the two surfaces.
+        viewport.sync_with_budget(
+            &device,
+            &queue,
+            id,
+            mesh,
+            MeshView { split_angle_deg: angle, wireframe: true, frustums: views },
+            1,
+        )
+    };
+    let draw = |viewport: &mut ViewportRenderer, id, camera: &Camera| {
+        draw_frame(viewport, &device, &queue, id, camera, &settings)
+    };
+    let mesh = &mut scene.pieces[0].mesh;
+    eager.sync(&device, &queue, id, &mut mesh.clone(), angle, true);
+    let full_bytes = eager.mesh_buffer_profile().bytes;
+    let before = draw(&mut eager, id, &right);
+    sync(&mut paged, id, mesh, &[view_left]);
+    assert!(paged.mesh_buffer_profile().bytes < full_bytes);
+    assert!(paged.meshes[&id].partitions.iter().map(|p| p.index_count as usize / 3).sum::<usize>() < full_count);
+
+    // The first upload of a duplicate shares page allocations, and so does
+    // a later upload of a page both copies evicted.
+    let copy_id = id + 1;
+    let mut copy = mesh.clone_for_viewport();
+    for (camera, view) in [(&left, view_left), (&right, view_right), (&left, view_left)] {
+        sync(&mut paged, id, mesh, &[view]);
+        sync(&mut paged, copy_id, &mut copy, &[view]);
+        let source = &paged.meshes[&id];
+        let duplicate = &paged.meshes[&copy_id];
+        assert_eq!(source.vertices.len(), duplicate.vertices.len());
+        assert!(source.vertices.iter().zip(&duplicate.vertices).all(|(a, b)| Arc::ptr_eq(&a.buffer, &b.buffer)));
+        assert!(draw(&mut paged, id, camera) == draw(&mut eager, id, camera));
+    }
+    paged.retain(|piece| piece != copy_id);
+
+    let mut history = History::default();
+    history.begin("Draw off-screen", id, mesh);
+    let mut stroke = Stroke::new(
+        BrushSettings { kind: BrushKind::Draw, radius: 0.25, strength: 0.8, ..Default::default() },
+        Symmetry::default(),
+        false,
+    );
+    let hit = mesh.raycast(Vec3::new(6.0, 0.0, 3.0), Vec3::NEG_Z).unwrap();
+    assert!(
+        paged.meshes[&id]
+            .vertices
+            .iter()
+            .all(|page| { !page.layout.as_ref().unwrap().faces.contains(&(hit.triangle as usize)) })
+    );
+    stroke.add_sample(mesh, StrokeSample { position: hit.point, normal: hit.normal, pressure: 1.0 }, &mut |m, c| {
+        history.touch(m, c);
+    });
+    stroke.finish(mesh, &mut |m, c| history.touch(m, c));
+    history.commit();
+    eager.sync(&device, &queue, id, &mut mesh.clone(), angle, true);
+    sync(&mut paged, id, mesh, &[view_left]);
+    sync(&mut paged, id, mesh, &[view_left, view_right]);
+    let edited = draw(&mut paged, id, &right);
+    assert!(edited != before);
+    assert!(edited == draw(&mut eager, id, &right));
+    assert!(draw(&mut paged, id, &left) == draw(&mut eager, id, &left));
+
+    sync(&mut paged, id, mesh, &[view_left]);
+    assert!(paged.mesh_buffer_profile().bytes < full_bytes);
+    assert_eq!(history.undo(&mut scene).as_deref(), Some("Draw off-screen"));
+    let mesh = &mut scene.pieces[0].mesh;
+    sync(&mut paged, id, mesh, &[view_left]);
+    sync(&mut paged, id, mesh, &[view_right]);
+    assert!(before == draw(&mut paged, id, &right));
+    // Moving vertices across the boundary must invalidate off-screen bounds.
+    let vertex = mesh.triangles[hit.triangle as usize][0];
+    mesh.positions[vertex as usize].x -= 12.0;
+    mesh.update_after_move(&[vertex]);
+    eager.sync(&device, &queue, id, &mut mesh.clone(), angle, true);
+    sync(&mut paged, id, mesh, &[view_left]);
+    assert!(
+        paged.meshes[&id]
+            .vertices
+            .iter()
+            .any(|page| { page.layout.as_ref().unwrap().faces.contains(&(hit.triangle as usize)) })
+    );
+    assert!(draw(&mut paged, id, &left) == draw(&mut eager, id, &left));
+
+    // Shadow maps and transformed instances request full geometry.
+    paged.sync(&device, &queue, id, mesh, angle, true);
+    assert_eq!(paged.meshes[&id].partitions.iter().map(|p| p.index_count as usize / 3).sum::<usize>(), full_count);
+}

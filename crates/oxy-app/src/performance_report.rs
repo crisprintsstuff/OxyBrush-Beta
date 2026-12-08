@@ -118,6 +118,13 @@ fn snapshot(ed: &Editor, buffers: MeshBufferProfile, buffer_limit: u64) -> Strin
         mib(buffers.largest),
         mib(buffer_limit),
     );
+    if buffers.tracked_pages > 0 {
+        let _ = writeln!(
+            report,
+            "Viewport page cache: {} resident of {} tracked",
+            buffers.resident_pages, buffers.tracked_pages,
+        );
+    }
     let _ = writeln!(
         report,
         "Current brush: {}, {}; spacing {:.3}; accumulate {}; pen pressure strength {}; pen pressure radius {}",
@@ -163,7 +170,17 @@ mod tests {
         );
         ed.duplicate_active(None);
         let render = |ed: &Editor| {
-            snapshot(ed, MeshBufferProfile { bytes: 1024 * 1024, meshes: 2, largest: 512 * 1024 }, 1 << 30)
+            snapshot(
+                ed,
+                MeshBufferProfile {
+                    bytes: 1024 * 1024,
+                    meshes: 2,
+                    largest: 512 * 1024,
+                    resident_pages: 3,
+                    tracked_pages: 8,
+                },
+                1 << 30,
+            )
         };
         let report = render(&ed);
         assert!(report.contains("Active mesh: 8 vertices, 12 triangles"));
@@ -171,6 +188,7 @@ mod tests {
         assert!(report.contains("Last tracked operation in this tab: Duplicate Object"));
         assert!(report.contains("Viewport mesh buffers: 1.00 MiB across 2 cached meshes"));
         assert!(report.contains("device buffer limit 1024.00 MiB"));
+        assert!(report.contains("Viewport page cache: 3 resident of 8 tracked"));
         assert!(!report.contains("private"));
         ed.undo_scene();
         assert!(render(&ed).contains("Last tracked operation in this tab: Undo"));
