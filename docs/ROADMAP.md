@@ -6,6 +6,8 @@
 > Effort is part-time weeks for one experienced contributor and is an
 > estimate, not a promise.
 >
+> [6.0.0-beta.4.6](releases/v6.0.0-beta.4.6.md) Pose subdivided sculpts with masks and Living Strokes, show the OxyPose joint hierarchy, align exported FBX bones, and package the Web Preview.
+>
 > [6.0.0-beta.4.5](releases/v6.0.0-beta.4.5.md) Exchange editable FBX rigs, stamp RGB images onto vertex colors, pick exposed retopology fragments, and improve fast Freehand coverage.
 >
 > [6.0.0-beta.4.4](releases/v6.0.0-beta.4.4.md) Restore responsive Freehand, add Space for full stroke coverage, retain Stamp pressure, extrude Text and SVG, and preview Decimate.
@@ -33,8 +35,8 @@
 | | |
 |---|---|
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
-| **Latest Beta release** | v6.0.0-beta.4.5 (2026-12-07). Exchange FBX rigs, stamp images into vertex colors, pick exposed retopology wires and faces, and keep fast Freehand strokes closer to the pointer. [Release notes](releases/v6.0.0-beta.4.5.md). |
-| **Browser preview** | The static [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/web-preview-2/) runs the shared sculpt engine locally with masking, drag-and-drop OBJ and OxyBrush projects, OBJ export, and local recovery. Published Beta releases build a matching WebAssembly package. [RFC 0077](rfcs/0077-browser-sculpt-preview.md) |
+| **Latest Beta release** | v6.0.0-beta.4.6 (2026-12-08). Pose subdivided sculpts with masks and Living Strokes, align FBX bones, and package the Web Preview. [Release notes](releases/v6.0.0-beta.4.6.md). |
+| **Browser preview** | The static [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/) runs the shared sculpt engine locally with masking, drag-and-drop OBJ and OxyBrush projects, OBJ export, and local recovery. Published Beta releases build a matching WebAssembly package. [RFC 0077](rfcs/0077-browser-sculpt-preview.md) |
 | **Viewport materials** | [RFC 0058](rfcs/0058-transmissive-materials.md) adds per-piece Clear Glass and procedural Frosted Glass with optional thickness-based tint and exit refraction. [Glass materials guide](guides/viewport-glass.md) |
 | **Cloth sculpting (Beta)** | [RFC 0065](rfcs/0065-cloth-sculpting.md) adds pinned draping, a local Cloth Brush, multiple mesh colliders with edge and face sampling, optional base subdivision geometry, and a warning at 100,000 combined collision triangles, an adjustable ground plane, and optional area and volume retention. Both tools are in **Tools**, with an optional 250,000-triangle limit for the session. Gravity, Inflate, Expand, Scale, and Pinch keep their own settings and combine in one preview and Undo step. |
 | **Sculpt patches (Beta)** | [RFC 0070](rfcs/0070-sculpt-patches.md) supports checkpoint-based offline export and review as a Living Strokes group. Compare both sides and paint the resolution on matching checkpoints. Replay supported strokes after remeshing a shared checkpoint copy and inspect projected coverage before applying. The CLI exports and merges matching checkpoint copies. The desktop local agent can propose editable patches. |

@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.4.6" date="2026-12-08" type="development">
+      <description>
+        <p>Pose subdivided sculpts with masks and editable strokes, browse the joint hierarchy, export aligned FBX bones, and open a movable Shading panel.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.6</url>
+    </release>
     <release version="6.0.0~beta.4.5" date="2026-12-07" type="development">
       <description>
         <p>Exchange editable FBX rigs, stamp images into vertex colors, improve retopology visibility, and improve fast Freehand coverage.</p>
