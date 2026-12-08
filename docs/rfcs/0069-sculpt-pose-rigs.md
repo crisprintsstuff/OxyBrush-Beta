@@ -20,9 +20,8 @@ The binder finds the nearest bone segment and blends its endpoint joints near th
 
 While dragging a joint, the viewport previews the skeleton. On release the
 pose worker rebuilds the displayed level from the posed base and carries
-editable stroke deltas. Poses with applied stroke displacements rebuild
-the full stack. The visible mesh refresh uses a whole-mesh normal and
-bounds pass so it can avoid the work of visiting every vertex as a local edit.
+editable stroke deltas. The visible mesh refresh uses a whole-mesh normal
+and bounds pass so it can avoid visiting every vertex as a local edit.
 In a Linux run with two Rayon threads and the optimized development profile,
 the median of seven refreshes dropped from 43 to 12 ms on a 1M-triangle
 sphere, and from 446 to 148 ms on a 10M-triangle sphere. This measured normals
@@ -44,21 +43,23 @@ covers creating the stack snapshot.
 
 ### Deferred deformation
 
-A pose with no applied stroke displacements rebuilds through the displayed
-level. Finer levels keep their last materialized positions. A run of
-unmasked poses carries detail from the original parent surface. With
-**Use mask**, the displayed mask is captured at the time of each pose and
-interpolated to finer levels when needed. Each deferred blend uses the
-preceding shape, preserving full protection and partial movement even when
-the mask later changes or is cleared. Up to four blends can be pending at
-once. If another pose would exceed that limit, the worker resolves the
-pending levels before staging the next pose.
+A pose rebuilds through the displayed level. Finer levels keep their last
+materialized positions. A run of unmasked poses without applied strokes
+carries detail from the original parent surface. With **Use mask**, the
+displayed mask is captured at the time of the pose and interpolated to
+finer levels when needed. Each deferred blend uses the preceding shape,
+preserving full protection and partial movement even when the mask later
+changes or is cleared. Applied Living Strokes keep their native-level
+offsets with the pose snapshot and carry them to finer levels on demand.
+Up to four dependent poses can be pending at once. If another pose would
+exceed that limit, the worker resolves the pending levels before staging
+the next pose.
 
 Switching up realizes only the levels needed for the new display. Project
 serialization resolves every level before writing the usual positions to
-disk. A coarse geometry edit resolves the pending pose before propagating
-the edit. During a level switch that needs this sync, the existing level
-worker does it off the UI thread. Undo and Redo keep the matching cache
+disk. A coarse geometry edit or a change to layer strength resolves the
+pending pose before propagating the edit. A level switch that needs this
+sync runs it on the level worker. Undo and Redo keep the matching cache
 with each pose snapshot.
 
 The deferred path is tested against eager bending on a two-level detail
@@ -82,9 +83,11 @@ runs and cover geometry only.
 
 The pose worker builds skin transforms through the finest level used by an
 editable stroke. A stroke from an older file without a stored level uses the
-displayed level. Each level's stroke offsets are carried upward one level at
-a time and added in native-level order. Applied stroke displacements still
-require rebuilding the full subdivision geometry.
+displayed level. The worker carries stroke offsets through the displayed
+level in native level order. Each finer level projects those offsets when
+it is rebuilt.
+The same mask applies to both the layer-free surface and the final posed
+mesh, so finer levels carry detail from the right shape.
 
 A Linux optimized development build with two Rayon threads measured the
 skin transform calculation on a 4,800-triangle base with a 1,228,800-triangle
@@ -93,6 +96,16 @@ finest level. The median of seven runs was 187.3 ms through the finest level,
 measures the transform calculation alone. The frame test compares the
 retained frames with the matching prefix of the full stack. The offset
 tests cover both Loop and Catmull–Clark subdivision.
+
+A masked pose with applied strokes on the same synthetic stack took
+94.1 ms to rebuild all geometry and refresh the displayed base. With
+deferral, the pose and base refresh took 0.35 ms. Switching from the base
+to the finest level, including mesh construction, took 160.3 ms after
+the full rebuild and 256.5 ms with deferred reconstruction. These are
+medians of seven runs on Linux with two Rayon threads in the optimized
+development profile. The regression tests compare the resulting levels
+with a full rebuild and cover undo, save and reopen, and edits to a
+fine stroke's strength from a lower level.
 
 ## Klay references
 
