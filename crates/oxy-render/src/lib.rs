@@ -7,7 +7,7 @@
 
 mod camera;
 mod glass;
-mod hard_edges;
+use oxy_mesh::hard_edges;
 pub mod lighting;
 mod modeling;
 mod reference;
@@ -2822,7 +2822,7 @@ fn upload_initial_vertices(
     hard: &hard_edges::HardEdges,
 ) -> Option<wgpu::Buffer> {
     // The final split fan is the last appended copy, if the mesh has hard edges.
-    let count = hard.fans.last().map_or(mesh.vertex_count(), |fan| fan.gpu as usize + 1);
+    let count = hard.vertex_count();
     let bytes = (count * size_of::<GpuVertex>()) as u64;
     let max_buffer_size = device.limits().max_buffer_size;
     if bytes > max_buffer_size {

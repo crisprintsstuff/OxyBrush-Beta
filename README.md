@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.5"><b>Download</b></a> ·
-  <a href="https://oxybrush-web-preview.boldechidna3.chatgpt.site/"><b>Try in browser</b></a> ·
+  <a href="https://crisprintsstuff.github.io/OxyBrush-Beta/"><b>Try in browser</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
@@ -59,10 +59,12 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 
 ## Try in browser
 
-The [Web Preview](https://oxybrush-web-preview.boldechidna3.chatgpt.site/)
-runs on your device in a browser with WebGL 2. Try Draw, Clay, Inflate, and
-Smooth, then download an `.oxb` for desktop Beta. The first preview edits
-ordinary mesh pieces and opens projects up to 250,000 triangles.
+The [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/)
+runs on your device in a browser with WebGL 2. Drop in an OBJ or OxyBrush
+project, sculpt and paint masks, then export OBJ or download an `.oxb` for
+desktop Beta. The browser keeps a local recovery draft after edits and uses
+the desktop default of 40° for the adjustable hard-edge angle. The
+preview edits ordinary mesh pieces in projects up to 250,000 triangles.
 [Build and test](docs/rfcs/0077-browser-sculpt-preview.md)
 
 ## Download and install

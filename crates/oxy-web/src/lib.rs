@@ -6,7 +6,11 @@ use glam::{
 };
 use oxy_doc::{Piece, PieceData, Scene, SceneData, format};
 use oxy_history::History;
-use oxy_mesh::{Aabb, Mesh, RayHit, primitives};
+use oxy_mesh::{
+    Aabb, Mesh, RayHit,
+    hard_edges::{DEFAULT_SPLIT_ANGLE_DEG, HardEdges, clamp_split_angle},
+    primitives,
+};
 use oxy_sculpt::{BrushKind, BrushSettings, Stroke, StrokeSample, Symmetry};
 use wasm_bindgen::prelude::*;
 
@@ -33,6 +37,8 @@ pub struct BrowserSculpt {
     brush: BrushSettings,
     mirror: bool,
     view: Camera,
+    hard_edge_angle: f32,
+    hard_edges: Vec<HardEdges>,
 }
 
 #[wasm_bindgen]
@@ -52,10 +58,60 @@ impl BrowserSculpt {
         {
             return Err("This preview can open projects with up to 250,000 triangles and 300,000 vertices.".into());
         }
-        let mut next = Self::from_project(project);
+        let mut next = Self::from_project(project, self.hard_edge_angle);
         next.original = Some(bytes);
         *self = next;
         Ok(())
+    }
+
+    pub fn import_obj(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err("This preview can open OBJ files up to 32 MiB.".into());
+        }
+        let pieces = oxy_io::import_obj_pieces_bytes(bytes, name, Some((MAX_POINTS, MAX_TRIANGLES)))
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|(name, mesh)| Piece::new(name, mesh).to_data())
+            .collect();
+        *self = Self::from_project(SceneData { pieces, ..SceneData::default() }, self.hard_edge_angle);
+        Ok(())
+    }
+
+    pub fn export_obj(&mut self) -> Result<Vec<u8>, String> {
+        self.end_stroke();
+        let pieces: Vec<_> = self
+            .scene
+            .pieces
+            .iter()
+            .filter(|piece| piece.visible)
+            .map(|piece| oxy_io::ExportPiece::new(&piece.name, &piece.mesh))
+            .collect();
+        oxy_io::export_obj_bytes(&pieces).map_err(|error| error.to_string())
+    }
+
+    pub fn has_mask(&self) -> bool {
+        self.sculptable() && self.scene.active().mesh.mask.iter().any(|&amount| amount > 0.0)
+    }
+
+    pub fn clear_mask(&mut self) -> bool {
+        self.end_stroke();
+        if !self.has_mask() {
+            return false;
+        }
+        let piece = self.scene.active_mut();
+        let mesh = &mut piece.mesh;
+        self.history.begin("Clear mask", piece.id, mesh);
+        for i in 0..mesh.chunks.len() {
+            let range = mesh.chunks[i].vertices.clone();
+            let range = range.start as usize..range.end as usize;
+            if mesh.mask[range.clone()].iter().any(|&amount| amount > 0.0) {
+                self.history.touch(mesh, i as u32);
+                mesh.mask[range].fill(0.0);
+                mesh.mark_dirty(i as u32);
+            }
+        }
+        self.history.commit();
+        true
     }
 
     pub fn save_project(&mut self) -> Vec<u8> {
@@ -69,8 +125,16 @@ impl BrowserSculpt {
             if self.editable[index] {
                 // Keep every on-disk topology index and optional section in
                 // place. The engine reorders the working mesh for chunks.
-                for (&source, &position) in piece.mesh.source_vertices().iter().zip(&piece.mesh.positions) {
-                    data.mesh.positions[source as usize] = position;
+                let mesh = &piece.mesh;
+                if !data.mesh.mask.is_empty() || mesh.mask.iter().any(|&amount| amount != 0.0) {
+                    data.mesh.mask.resize(data.mesh.positions.len(), 0.0);
+                }
+                for (index, (&source, &position)) in mesh.source_vertices().iter().zip(&mesh.positions).enumerate() {
+                    let source = source as usize;
+                    data.mesh.positions[source] = position;
+                    if let Some(mask) = data.mesh.mask.get_mut(source) {
+                        *mask = mesh.mask[index];
+                    }
                 }
             }
         }
@@ -107,14 +171,48 @@ impl BrowserSculpt {
         self.scene.pieces.iter().filter(|piece| piece.visible).map(|piece| piece.mesh.triangle_count()).sum()
     }
 
+    pub fn hard_edge_angle(&self) -> f32 {
+        self.hard_edge_angle
+    }
+
+    pub fn set_hard_edge_angle(&mut self, angle: f32) -> bool {
+        let angle = clamp_split_angle(angle);
+        if angle == self.hard_edge_angle {
+            return false;
+        }
+        self.hard_edges = self.scene.pieces.iter().map(|piece| HardEdges::find(&piece.mesh, angle)).collect();
+        self.hard_edge_angle = angle;
+        true
+    }
+
     pub fn vertices(&self, index: usize) -> Vec<f32> {
         let Some(piece) = self.scene.pieces.get(index) else { return Vec::new() };
         let mesh = &piece.mesh;
-        let mut vertices = Vec::with_capacity(mesh.vertex_count() * 9);
-        for ((position, normal), color) in mesh.positions.iter().zip(&mesh.normals).zip(&mesh.color) {
+        let hard = &self.hard_edges[index];
+        const STRIDE: usize = 10;
+        let mut vertices = Vec::with_capacity(hard.vertex_count() * STRIDE);
+        for (((position, normal), color), &mask) in
+            mesh.positions.iter().zip(&mesh.normals).zip(&mesh.color).zip(&mesh.mask)
+        {
             vertices.extend(position.to_array());
             vertices.extend(normal.to_array());
             vertices.extend(color.to_array());
+            vertices.push(mask);
+        }
+        // Split drawing vertices copy color and mask from the sculpt vertex.
+        // Only their normal differs. A stroke updates those normals without
+        // rebuilding the fans or changing the drawing indices.
+        for (index, fan) in hard.fans.iter().enumerate() {
+            let source = fan.vertex as usize * STRIDE;
+            let normal = hard.normal(mesh, index).to_array();
+            if fan.vertex == fan.gpu {
+                vertices[source + 3..source + 6].copy_from_slice(&normal);
+            } else {
+                debug_assert_eq!(vertices.len(), fan.gpu as usize * STRIDE);
+                vertices.extend_from_within(source..source + 3);
+                vertices.extend(normal);
+                vertices.extend_from_within(source + 6..source + STRIDE);
+            }
         }
         vertices
     }
@@ -126,8 +224,9 @@ impl BrowserSculpt {
             .triangles
             .iter()
             .zip(piece.mesh.hidden())
-            .filter(|(_, hidden)| !*hidden)
-            .flat_map(|(triangle, _)| triangle.iter().copied())
+            .enumerate()
+            .filter(|(_, (_, hidden))| !*hidden)
+            .flat_map(|(index_in_mesh, (triangle, _))| self.hard_edges[index].remap(index_in_mesh as u32, *triangle))
             .collect()
     }
 
@@ -174,6 +273,7 @@ impl BrowserSculpt {
             "Clay" => BrushKind::Clay,
             "Inflate" => BrushKind::Inflate,
             "Smooth" => BrushKind::Smooth,
+            "Mask" => BrushKind::Mask,
             _ => BrushKind::Draw,
         };
         self.brush.strength = strength.clamp(0.0, 1.0);
@@ -244,12 +344,12 @@ impl BrowserSculpt {
 impl Default for BrowserSculpt {
     fn default() -> Self {
         let sphere = Piece::new("Sphere", primitives::quad_sphere(48, 1.0)).to_data();
-        Self::from_project(SceneData { pieces: vec![sphere], ..SceneData::default() })
+        Self::from_project(SceneData { pieces: vec![sphere], ..SceneData::default() }, DEFAULT_SPLIT_ANGLE_DEG)
     }
 }
 
 impl BrowserSculpt {
-    fn from_project(project: SceneData) -> Self {
+    fn from_project(project: SceneData, hard_edge_angle: f32) -> Self {
         let editable =
             project.pieces.iter().enumerate().map(|(index, piece)| plain_mesh(&project, index, piece)).collect();
         let mut scene = Scene::empty();
@@ -266,6 +366,7 @@ impl BrowserSculpt {
             })
             .collect();
         scene.set_active(project.active);
+        let hard_edges = scene.pieces.iter().map(|piece| HardEdges::find(&piece.mesh, hard_edge_angle)).collect();
         let mut result = Self {
             project,
             original: None,
@@ -277,6 +378,8 @@ impl BrowserSculpt {
             brush: BrushSettings::default(),
             mirror: true,
             view: Camera::default(),
+            hard_edge_angle,
+            hard_edges,
         };
         result.frame_view();
         result
@@ -389,6 +492,90 @@ mod tests {
         assert_eq!(web.save_project(), edited);
         web.open_project(edited.clone()).unwrap();
         assert_eq!(web.save_project(), edited);
+    }
+
+    #[test]
+    fn obj_bytes_round_trip_multiple_named_pieces_and_reject_bad_inputs() {
+        let input = b"o First
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+o Second
+v 2 0 0
+v 3 0 0
+v 2 1 0
+f 4 5 6
+";
+        let mut web = BrowserSculpt::new();
+        web.import_obj("scene", input).unwrap();
+        assert_eq!((web.piece_count(), web.triangles()), (2, 2));
+        assert_eq!(web.piece_name(0), "First");
+        assert_eq!(web.piece_name(1), "Second");
+        let saved = web.save_project();
+        web.open_project(saved.clone()).unwrap();
+        let exported = web.export_obj().unwrap();
+        let decoded = oxy_io::import_obj_pieces_bytes(&exported, "round trip", None).unwrap();
+        assert_eq!(
+            decoded.iter().map(|(name, mesh)| (name.as_str(), mesh.triangle_count())).collect::<Vec<_>>(),
+            [("First", 1), ("Second", 1)]
+        );
+        assert!(oxy_io::import_obj_pieces_bytes(input, "limited", Some((8, 1))).is_err());
+        assert!(web.import_obj("invalid", b"f 900 901 902").is_err());
+        assert_eq!(web.save_project(), saved);
+    }
+
+    #[test]
+    fn hard_edges_use_desktop_defaults_without_changing_the_project() {
+        let cube = Piece::new("Cube", primitives::cube(1, 1.0)).to_data();
+        let project = format::encode(&SceneData { pieces: vec![cube], ..SceneData::default() });
+        let mut web = BrowserSculpt::new();
+        assert_eq!(web.hard_edge_angle(), 40.0);
+        web.open_project(project.clone()).unwrap();
+
+        let hard = web.vertices(0);
+        let hard_indices = web.indices(0);
+        assert_eq!(hard.len(), 24 * 10);
+        assert_eq!(hard_indices.len(), 12 * 3);
+        for vertex in hard.as_chunks::<10>().0 {
+            assert_eq!(Vec3::from_slice(&vertex[3..6]).abs().max_element(), 1.0);
+        }
+
+        assert!(web.set_hard_edge_angle(90.0));
+        assert_eq!(web.vertices(0).len(), 8 * 10);
+        assert!(web.indices(0).iter().all(|&index| index < 8));
+        web.open_project(project.clone()).unwrap();
+        assert_eq!(web.hard_edge_angle(), 90.0);
+        assert_eq!(web.vertices(0).len(), 8 * 10);
+
+        assert!(web.set_hard_edge_angle(40.0));
+        assert_eq!(web.indices(0), hard_indices);
+        assert_eq!(web.save_project(), project);
+        assert!(!web.can_undo());
+    }
+
+    #[test]
+    fn browser_masks_survive_project_round_trip_and_history() {
+        let mut web = BrowserSculpt::new();
+        let before = format::decode(&web.save_project()).unwrap();
+        web.configure_brush("Mask", 0.14, 1.0, false);
+        assert!(web.start_stroke(-0.05, 0.0, 1.6, 1.0, false));
+        assert!(web.move_stroke(0.15, 0.0, 1.6, 1.0));
+        assert!(web.end_stroke());
+        assert!(web.has_mask());
+        let mask_bytes = web.save_project();
+        let masked = format::decode(&mask_bytes).unwrap();
+        assert_eq!(before.pieces[0].mesh.positions, masked.pieces[0].mesh.positions);
+        assert!(masked.pieces[0].mesh.mask.iter().any(|&amount| amount > 0.1));
+        web.open_project(mask_bytes.clone()).unwrap();
+        assert!(web.has_mask());
+        assert!(web.clear_mask());
+        assert!(!web.has_mask());
+        assert!(web.undo());
+        assert!(web.has_mask());
+        assert_eq!(format::decode(&web.save_project()).unwrap(), masked);
+        assert!(web.redo());
+        assert!(!web.has_mask());
     }
 
     #[test]

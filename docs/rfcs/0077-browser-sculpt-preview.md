@@ -40,11 +40,39 @@ the preview and confirm names, visibility, and geometry with simple pieces.
 Try an invalid or oversized file with a project open and verify the open
 project survives.
 
-The Browser preview build workflow packages static files as an artifact.
-Each tester version can live at its own Pages path and can be published
-independently of desktop tags and installers.
+The Browser preview build workflow packages static files as a CI artifact.
+Publishing a Beta release also checks that the tag matches the workspace
+version, builds its WebAssembly package, and attaches
+`OxyBrush-<version>-web-wasm.zip` to the release. Serve the unpacked
+package from a static HTTP host to run that release in a browser.
 
-The [first public preview](https://oxybrush-web-preview.boldechidna3.chatgpt.site/) runs on Codex Sites.
-The Beta repository also has a `gh-pages` branch with the static package.
-A repository administrator can enable it in **Settings > Pages** by choosing
-**Deploy from a branch**, then `gh-pages` and `/ (root)`.
+GitHub Pages can also deploy the same package at the site root when a Beta
+release is published. Enable **GitHub Actions** as the source under **Settings
+> Pages**. If the `github-pages` environment uses selected branches and tags,
+allow the default branch and Beta release tags (for example, `v*`). The
+workflow also has a **Publish this main branch build to GitHub Pages** option
+for testing or updating the site between releases. The deployment keeps the
+versioned preview routes from `gh-pages`.
+
+## Preview 2
+
+Drop an `.oxb` or `.obj` onto the viewport or use **Open .oxb or .obj**.
+OBJ import keeps named objects as pieces and reads geometry, vertex colors
+and UVs. **Export OBJ** writes visible geometry. **Download .oxb** keeps the
+project and its mask values.
+
+Select **Mask** and paint on an editable piece. Darker areas show stronger
+protection. Alt-drag removes mask, and **Clear mask** clears the active
+piece. Both mask painting and clearing participate in Undo and Redo.
+
+Each browser keeps one local recovery draft for the site in IndexedDB.
+After a completed edit or OBJ import, the preview saves a snapshot when
+input pauses. On reload use **Recover**. Use **Discard** to remove the
+stored copy. Browser recovery stores project geometry and settings from
+the `.oxb`; it begins a new Undo session.
+
+**Shading > Hard edge angle** uses the same 40° default and split-normal
+calculation as desktop. The view updates when you release the slider, and
+180° turns splitting off. The browser remembers the setting locally.
+
+[Web Preview 2](https://crisprintsstuff.github.io/OxyBrush-Beta/web-preview-2/)

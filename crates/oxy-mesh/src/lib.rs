@@ -17,6 +17,7 @@ pub mod contour;
 pub mod deform;
 pub mod dyntopo;
 pub mod fur;
+pub mod hard_edges;
 pub mod instances;
 pub mod knife;
 pub mod morph;

@@ -2,6 +2,13 @@ name: Browser preview build
 
 on:
   workflow_dispatch:
+    inputs:
+      deploy_pages:
+        description: Publish this main branch build to GitHub Pages
+        type: boolean
+        default: false
+  release:
+    types: [published]
   pull_request:
     paths:
       - .github/workflows/web-preview.yml
@@ -11,6 +18,7 @@ on:
       - 'crates/oxy-web/**'
       - 'crates/oxy-doc/**'
       - 'crates/oxy-history/**'
+      - 'crates/oxy-io/**'
       - 'crates/oxy-mesh/**'
       - 'crates/oxy-sculpt/**'
 
@@ -25,6 +33,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: wasm32-unknown-unknown
+      - name: Check release tag against the workspace version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - <<'PY_VERSION'
+          import os
+          import tomllib
+
+          with open("Cargo.toml", "rb") as cargo_file:
+              version = tomllib.load(cargo_file)["workspace"]["package"]["version"]
+          tag = os.environ["RELEASE_TAG"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Release {tag} must match Cargo version v{version}.")
+          PY_VERSION
       - uses: Swatinem/rust-cache@v2
       - name: Install matching wasm-bindgen CLI
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -34,3 +57,83 @@ jobs:
         with:
           name: oxybrush-browser-preview
           path: web-preview/
+
+  attach-release:
+    if: github.event_name == 'release'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: oxybrush-browser-preview
+          path: web-preview
+      - name: Attach the browser package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          package="OxyBrush-${RELEASE_TAG#v}-web-wasm.zip"
+          (cd web-preview && zip -qr "../$package" .)
+          gh release upload "$RELEASE_TAG" "$package" --clobber
+
+  prepare-pages:
+    if: >-
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_pages &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      ready: ${{ steps.source.outputs.ready }}
+    steps:
+      - name: Check the Pages publishing source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          build_type="$(gh api "repos/$GH_REPO/pages" --jq .build_type)"
+          if [[ "$build_type" == workflow ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::Set Settings > Pages > Source to GitHub Actions to enable automatic web deployment.'
+          fi
+      - uses: actions/checkout@v5
+        if: steps.source.outputs.ready == 'true'
+        with:
+          ref: gh-pages
+          path: site
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.ready == 'true'
+        with:
+          name: oxybrush-browser-preview
+          path: site
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.source.outputs.ready == 'true'
+        with:
+          path: site
+
+  deploy-pages:
+    if: needs.prepare-pages.outputs.ready == 'true'
+    needs: prepare-pages
+    runs-on: ubuntu-latest
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the browser app
+        id: deployment
+        uses: actions/deploy-pages@v4

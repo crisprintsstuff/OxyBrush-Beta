@@ -197,16 +197,27 @@ pub fn export_animated_mix(
 
 /// [`export_pieces`] with options (glTF compression, 3MF millimetre scale).
 pub fn export_pieces_with(pieces: &[ExportPiece], path: &Path, options: ExportOptions) -> Result<ExportStats> {
+    let (bytes, stats) = encode_pieces(pieces, &crate::extension(path), options)?;
+    write_atomic(path, &bytes)?;
+    Ok(stats)
+}
+
+/// Encode visible named pieces to an OBJ for download or other in-memory
+/// use. Vertex colors, normals, and UVs are written like file exports.
+pub fn export_obj_bytes(pieces: &[ExportPiece]) -> Result<Vec<u8>> {
+    encode_pieces(pieces, "obj", ExportOptions::default()).map(|(bytes, _)| bytes)
+}
+
+fn encode_pieces(pieces: &[ExportPiece], ext: &str, options: ExportOptions) -> Result<(Vec<u8>, ExportStats)> {
     let mut geoms: Vec<Geometry> = pieces.iter().map(visible_geometry).filter(|g| !g.triangles.is_empty()).collect();
-    let ext = crate::extension(path);
-    if !matches!(ext.as_str(), "glb" | "gltf") {
+    if !matches!(ext, "glb" | "gltf") {
         geoms.iter_mut().for_each(Geometry::bake_shapes);
     }
     let stats = ExportStats { pieces: geoms.len(), triangles: geoms.iter().map(|g| g.triangles.len()).sum() };
     if geoms.is_empty() {
         return Err(Error::Format("nothing to export (no visible faces)".into()));
     }
-    let bytes: Vec<u8> = match ext.as_str() {
+    let bytes: Vec<u8> = match ext {
         "glb" => crate::gltf::write_glb(&geoms, options.gltf),
         "gltf" => crate::gltf::write_gltf_embedded(&geoms, options.gltf).into_bytes(),
         "obj" => {
@@ -227,8 +238,7 @@ pub fn export_pieces_with(pieces: &[ExportPiece], path: &Path, options: ExportOp
         }
         other => return Err(Error::Unsupported(other.to_string())),
     };
-    write_atomic(path, &bytes)?;
-    Ok(stats)
+    Ok((bytes, stats))
 }
 
 fn merge(geoms: &[Geometry]) -> Mesh {
