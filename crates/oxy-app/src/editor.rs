@@ -9189,8 +9189,13 @@ impl Editor {
             (None, None) => unreachable!("a stack exists or a fresh one was made"),
         };
         let sync_on_worker = mr.needs_deferred_pose_sync(&piece.mesh);
-        let background =
-            background || sync_on_worker || (mr.has_deferred_pose() && matches!(change, LevelChange::DeleteLower));
+        let rebuilds_pose = match change {
+            LevelChange::Set(target) => mr.needs_deferred_pose_at(target),
+            LevelChange::Add { .. } => mr.needs_deferred_pose_at(mr.level_count() - 1),
+            LevelChange::DeleteLower => mr.has_deferred_pose(),
+            _ => false,
+        };
+        let background = background || sync_on_worker || rebuilds_pose;
         let prepared = (!sync_on_worker).then(|| mr.prepare(&piece.mesh));
         let apply = move |mr: &mut Multires, prepared| -> Option<oxy_mesh::MeshData> {
             match change {
@@ -13266,20 +13271,28 @@ mod tests {
 
     #[test]
     fn rig_deferred_levels_survive_save_undo_and_coarse_edits() {
-        check_deferred_pose_save_and_edit(false, false);
+        check_deferred_pose_save_and_edit(editor(), false, None);
     }
 
     #[test]
     fn masked_rig_deferred_levels_survive_save_undo_and_coarse_edits() {
-        check_deferred_pose_save_and_edit(true, false);
+        check_deferred_pose_save_and_edit(editor(), true, None);
     }
 
     #[test]
     fn layered_pose_saves_and_reopens_with_fine_levels_still_pending() {
-        check_deferred_pose_save_and_edit(true, true);
+        check_deferred_pose_save_and_edit(editor(), true, Some(1));
     }
 
-    fn check_deferred_pose_save_and_edit(masked: bool, layered: bool) {
+    #[test]
+    #[ignore = "dense release smoke test"]
+    fn dense_masked_layered_pose_release_smoke() {
+        let mut ed = editor();
+        ed.scene = Scene::new(Piece::new("Dense pose fixture", primitives::icosphere(6, 1.0)));
+        check_deferred_pose_save_and_edit(ed, true, Some(2));
+    }
+
+    fn check_deferred_pose_save_and_edit(mut ed: Editor, masked: bool, layered_switch: Option<i32>) {
         let level_positions = |editor: &Editor| {
             let piece = editor.scene.active();
             let stack = piece.multires.as_ref().unwrap();
@@ -13289,7 +13302,6 @@ mod tests {
             }
             positions
         };
-        let mut ed = editor();
         ed.add_level();
         wait_job(&mut ed);
         ed.add_level();
@@ -13298,7 +13310,7 @@ mod tests {
         let tip = piece.mesh.vertex_count() - 1;
         piece.mesh.positions[tip] += Vec3::Y * 0.1;
         piece.mesh.update_after_move(&[tip as u32]);
-        let group = layered.then(|| {
+        let group = layered_switch.map(|_| {
             ed.living.enabled = true;
             ed.living.save = true;
             ed.symmetry.x = false;
@@ -13339,6 +13351,29 @@ mod tests {
             assert!(original.iter().zip(&posed).filter(|(p, _)| p.x < 0.0).all(|(p, q)| p == q));
         }
         assert!(ed.scene.active().multires.as_ref().unwrap().has_deferred_pose());
+        let switched = layered_switch.map(|delta| {
+            let limit = ed.level_job_triangles;
+            ed.level_job_triangles = usize::MAX;
+            assert!(ed.scene.active().multires.as_ref().unwrap().needs_deferred_pose_at(delta as usize));
+            ed.step_level(delta);
+            assert!(ed.job.as_ref().is_some_and(|job| job.holds_levels));
+            assert_eq!(ed.scene.active().mesh.vertex_count(), posed.len());
+            wait_job(&mut ed);
+            assert_eq!(ed.multires_level(), Some((delta as usize, 3)));
+            let positions = level_positions(&ed);
+
+            ed.undo_scene();
+            assert_eq!(level_positions(&ed), posed);
+            ed.redo_scene();
+            assert_eq!(level_positions(&ed), positions);
+            ed.undo_scene();
+            ed.step_level(delta);
+            assert!(ed.job.is_none(), "cached poses follow the usual triangle threshold");
+            assert_eq!(level_positions(&ed), positions);
+            ed.undo_scene();
+            ed.level_job_triangles = limit;
+            (delta, positions)
+        });
         let bytes = format::encode(&ed.scene_data());
         ed.undo_scene();
         assert_eq!(level_positions(&ed), original);
@@ -13354,6 +13389,11 @@ mod tests {
             reopened.living.save = true;
             reopened.living_adopt_loaded();
             assert!(reopened.living.strokes[0].has_native_level());
+            let (delta, expected) = switched.unwrap();
+            reopened.step_level(delta);
+            wait_job(&mut reopened);
+            assert_eq!(level_positions(&reopened), expected);
+            reopened.undo_scene();
             ed.living_set_group_strength(group, 0.5);
             reopened.living_set_group_strength(group, 0.5);
             assert_eq!(level_positions(&ed), level_positions(&reopened));
@@ -13373,7 +13413,7 @@ mod tests {
         }
         ed.level_job_triangles = usize::MAX;
         ed.step_level(2);
-        if !layered {
+        if layered_switch.is_none() {
             assert!(ed.job.is_some(), "syncing the edited coarse pose should run on the worker");
         }
         wait_job(&mut ed);

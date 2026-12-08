@@ -55,12 +55,14 @@ Up to four dependent poses can be pending at once. If another pose would
 exceed that limit, the worker resolves the pending levels before staging
 the next pose.
 
-Switching up realizes only the levels needed for the new display. Project
-serialization resolves every level before writing the usual positions to
-disk. A coarse geometry edit or a change to layer strength resolves the
-pending pose before propagating the edit. A level switch that needs this
-sync runs it on the level worker. Undo and Redo keep the matching cache
-with each pose snapshot.
+Switching up realizes only the levels needed for the new display. A level
+with uncached pose work uses the level worker even below the usual
+triangle threshold. Already resolved levels follow the usual threshold.
+Project serialization resolves every level before writing the usual
+positions to disk. A coarse geometry edit or a change to layer strength
+resolves the pending pose before propagating the edit. A level switch
+that needs this sync runs it on the level worker. Undo and Redo keep the
+matching cache with each pose snapshot.
 
 The deferred path is tested against eager bending on a two-level detail
 fixture for both subdivision schemes, with a project round trip and an
@@ -106,6 +108,15 @@ medians of seven runs on Linux with two Rayon threads in the optimized
 development profile. The regression tests compare the resulting levels
 with a full rebuild and cover undo, save and reopen, and edits to a
 fine stroke's strength from a lower level.
+
+The dense release smoke test poses a 1,484,160-triangle mesh with a mask
+and applied Living Strokes. It starts at the base, switches to the finest
+level, exercises Undo and Redo, and compares the geometry after saving
+and reopening.
+
+```sh
+cargo test -p oxy-app --bin oxybrush dense_masked_layered_pose_release_smoke -- --ignored
+```
 
 ## Klay references
 
