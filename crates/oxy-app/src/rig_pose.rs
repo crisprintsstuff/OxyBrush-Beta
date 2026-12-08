@@ -95,7 +95,13 @@ impl PosePart {
                     .then(|| rig.pose_transforms(&next).map(|base| vec![base]))
                     .flatten()
             } else {
-                rig.level_pose_transforms(&next, stack)
+                let through = self
+                    .strokes
+                    .iter()
+                    .map(|(_, stroke)| stroke.pose_level(stack.active()))
+                    .max()
+                    .unwrap_or(stack.active());
+                rig.level_pose_transforms_through(&next, stack, through)
             }
             .ok_or("This pose collapses part of the subdivision skin. Try a smaller rotation.")?;
             let mask = if masked {

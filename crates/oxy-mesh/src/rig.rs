@@ -596,13 +596,26 @@ impl Rig {
     }
 
     pub fn level_pose_transforms(&self, next: &Self, stack: &Multires) -> Option<Vec<Vec<Mat4>>> {
-        if self.level_base != Some(stack.rig_base_signature()) || !self.same_skin_order(next) {
+        self.level_pose_transforms_through(next, stack, stack.level_count().checked_sub(1)?)
+    }
+
+    /// Refine skin frames only through the finest level with a stored stroke.
+    pub fn level_pose_transforms_through(
+        &self,
+        next: &Self,
+        stack: &Multires,
+        through: usize,
+    ) -> Option<Vec<Vec<Mat4>>> {
+        if through >= stack.level_count()
+            || self.level_base != Some(stack.rig_base_signature())
+            || !self.same_skin_order(next)
+        {
             return None;
         }
         let mut old = self.skin_frames();
         let mut new = next.skin_frames();
-        let mut transforms = Vec::with_capacity(stack.level_count());
-        for level in 0..stack.level_count() {
+        let mut transforms = Vec::with_capacity(through + 1);
+        for level in 0..=through {
             if level > 0 {
                 old = stack.refine_skin_frames(level, &old)?;
                 new = stack.refine_skin_frames(level, &new)?;
@@ -741,6 +754,29 @@ fn extend_floats(out: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stroke_pose_frames_can_stop_before_the_finest_level() {
+        let mut mesh = crate::primitives::quad_sphere(4, 1.0);
+        let mut stack = Multires::new_catmull_clark(&mesh, None);
+        for _ in 0..3 {
+            mesh = Mesh::from_data(stack.add_level(&mesh));
+            stack.bind(&mesh);
+        }
+        let mut guide = Armature::new(Vec3::NEG_Y * 0.5, 0.2, None);
+        let joint = guide.add_child(0, Vec3::ZERO, 0.2);
+        guide.add_child(joint, Vec3::Y * 0.5, 0.2);
+        let rig = Rig::from_level_armature(&guide, &stack).unwrap();
+        let mut pose = rig.clone();
+        assert!(pose.set_angles(vec![Vec3::ZERO, Vec3::Z * 30.0, Vec3::ZERO]));
+        let full = rig.level_pose_transforms(&pose, &stack).unwrap();
+        for through in [0, 1] {
+            let frames = rig.level_pose_transforms_through(&pose, &stack, through).unwrap();
+            assert_eq!(frames, full[..=through]);
+            assert_eq!(frames[through].len(), stack.level_vertex_count(through));
+        }
+        assert!(rig.level_pose_transforms_through(&pose, &stack, stack.level_count()).is_none());
+    }
 
     #[test]
     fn armpit_boundary_borrows_torso_support_along_the_skin() {
