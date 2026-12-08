@@ -13439,12 +13439,15 @@ mod tests {
         ed.living.enabled = true;
         ed.living.save = true;
         ed.symmetry.x = false;
-        ed.pointer = Some(Vec2::new(370.0, 293.0));
-        ed.pointer_down(PointerButton::Primary);
-        ed.pointer_moved(Vec2::new(425.0, 306.0));
-        ed.pointer_up();
-        let id = ed.living.strokes.last().unwrap().id;
-        ed.living.selected.insert(id);
+        for y in [288.0, 293.0, 299.0] {
+            ed.pointer = Some(Vec2::new(370.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(425.0, y + 13.0));
+            ed.pointer_up();
+            let id = ed.living.strokes.last().unwrap().id;
+            ed.living.selected.insert(id);
+        }
+        assert_eq!(ed.living.strokes.len(), 3);
         let group = ed.living_group_selected().unwrap();
 
         let positions = |ed: &Editor| {
@@ -13525,6 +13528,14 @@ mod tests {
         assert!(reopened.living.strokes[0].has_native_level());
         reopened.undo_scene();
         assert_eq!(reopened.scene.active().mesh.positions, before);
+
+        reopened.living_preview_group_strength(group, 0.0);
+        let hidden = reopened.scene.active().mesh.positions.clone();
+        assert_ne!(hidden, before);
+        reopened.living_toggle_group(group);
+        assert!(reopened.scene.active().mesh.positions.iter().zip(hidden).all(|(a, b)| a.abs_diff_eq(b, 2e-5)));
+        reopened.undo_scene();
+        assert!(reopened.scene.active().mesh.positions.iter().zip(before).all(|(a, b)| a.abs_diff_eq(b, 2e-5)));
     }
 
     #[test]
@@ -18282,12 +18293,16 @@ mod tests {
     }
 
     fn wait_job(e: &mut Editor) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        wait_job_with_timeout(e, Duration::from_secs(60));
+    }
+
+    fn wait_job_with_timeout(e: &mut Editor, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while e.job.is_some() && Instant::now() < deadline {
             e.poll_job();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(e.job.is_none(), "job did not finish");
+        assert!(e.job.is_none(), "job did not finish within {timeout:?}: {}", e.status);
     }
 
     fn dyntopo_editor() -> Editor {
@@ -24208,7 +24223,8 @@ Connections: {
         let before = e.scene.active().mesh.triangle_count();
         e.oxyremesh_active();
         assert!(e.job.is_some(), "OxyRemesh starts a background job");
-        wait_job(&mut e);
+        // Field-aligned remeshing can take longer on Intel CI under test load.
+        wait_job_with_timeout(&mut e, Duration::from_secs(180));
         let after = e.scene.active().mesh.triangle_count();
         // Extraction may refuse a fragmented or degenerate result (#551);
         // the piece must stay intact when that happens.
@@ -26282,7 +26298,7 @@ Connections: {
         e.oxyremesh_target_faces = 600;
         for remesh in [Editor::remesh_active, Editor::oxyremesh_active] {
             remesh(&mut e);
-            wait_job(&mut e);
+            wait_job_with_timeout(&mut e, Duration::from_secs(180));
             assert!(e.status.contains("binding carried over"), "{}", e.status);
             assert_ne!(e.scene.active().mesh.topology_version(), original_topology);
             assert!(Arc::ptr_eq(&e.scene.splat_reference.as_ref().unwrap().points, &original.points));

@@ -1298,34 +1298,39 @@ impl Multires {
         record: &LevelDisplacements,
         strength_delta: f32,
     ) -> Option<()> {
-        if !self.is_bound_to(mesh)
-            || self.levels.get(record.level)?.positions.len() != record.points
-            || !strength_delta.is_finite()
-        {
-            return None;
-        }
-        if strength_delta == 0.0 || record.deltas.is_empty() {
+        self.apply_level_displacement_batch(mesh, [(record, strength_delta)])
+    }
+
+    /// Apply all native position edits with one rebuild of the displayed mesh.
+    pub fn apply_level_displacement_batch<'a>(
+        &mut self,
+        mesh: &mut Mesh,
+        edits: impl IntoIterator<Item = (&'a LevelDisplacements, f32)>,
+    ) -> Option<()> {
+        let by_level = self.collect_level_edits(mesh, edits)?;
+        if by_level.is_empty() {
             return Some(());
         }
 
         let order = self.level_indices(mesh);
-        let mut deltas = record.dense(strength_delta);
         self.sync_from(mesh);
         self.materialize_pose_through(self.level_count() - 1);
-        for level in 0..self.levels.len() {
-            if level > record.level {
-                deltas = self.refine_positions(level, &deltas);
-            }
-            for (position, delta) in Arc::make_mut(&mut self.levels[level].positions).iter_mut().zip(&deltas) {
-                *position += *delta;
-            }
-            if level > 0 {
-                let smooth = self.smooth_from(level);
-                let current = &mut self.levels[level];
-                current.details = current.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect::<Vec<_>>().into();
-                if current.details.iter().all(|&delta| delta == Vec3::ZERO) {
-                    current.details = Arc::default();
+        for (source, mut deltas) in by_level {
+            for level in 0..self.levels.len() {
+                if level > source {
+                    deltas = self.refine_positions(level, &deltas);
                 }
+                for (position, delta) in Arc::make_mut(&mut self.levels[level].positions).iter_mut().zip(&deltas) {
+                    *position += *delta;
+                }
+            }
+        }
+        for level in 1..self.levels.len() {
+            let smooth = self.smooth_from(level);
+            let current = &mut self.levels[level];
+            current.details = current.positions.iter().zip(smooth).map(|(&p, s)| p - s).collect::<Vec<_>>().into();
+            if current.details.iter().all(|&delta| delta == Vec3::ZERO) {
+                current.details = Arc::default();
             }
         }
 
@@ -1353,20 +1358,50 @@ impl Multires {
         record: &LevelDisplacements,
         strength_delta: f32,
     ) -> Option<()> {
-        if !self.is_bound_to(mesh)
-            || self.levels.get(record.level)?.positions.len() != record.points
-            || !strength_delta.is_finite()
-        {
+        self.apply_level_color_delta_batch(mesh, [(record, strength_delta)])
+    }
+
+    /// Combine signed paint changes before rebuilding the active and hidden paint.
+    pub fn apply_level_color_delta_batch<'a>(
+        &mut self,
+        mesh: &mut Mesh,
+        edits: impl IntoIterator<Item = (&'a LevelDisplacements, f32)>,
+    ) -> Option<()> {
+        for (level, deltas) in self.collect_level_edits(mesh, edits)? {
+            self.apply_dense_level_color_delta(mesh, level, deltas)?;
+        }
+        Some(())
+    }
+
+    fn collect_level_edits<'a>(
+        &self,
+        mesh: &Mesh,
+        edits: impl IntoIterator<Item = (&'a LevelDisplacements, f32)>,
+    ) -> Option<BTreeMap<usize, Vec<Vec3>>> {
+        if !self.is_bound_to(mesh) {
             return None;
         }
-        if strength_delta == 0.0 || record.deltas.is_empty() {
-            return Some(());
+        let mut by_level = BTreeMap::new();
+        for (record, strength) in edits {
+            if self.levels.get(record.level)?.positions.len() != record.points || !strength.is_finite() {
+                return None;
+            }
+            if strength == 0.0 || record.deltas.is_empty() {
+                continue;
+            }
+            let dense = by_level.entry(record.level).or_insert_with(|| vec![Vec3::ZERO; record.points]);
+            for &(vertex, delta) in &record.deltas {
+                dense[vertex as usize] += delta * strength;
+            }
         }
-        let native = record.dense(strength_delta);
-        if native.iter().any(|delta| !delta.is_finite()) {
+        if by_level.values().flatten().any(|delta| !delta.is_finite()) {
             return None;
         }
-        for k in self.active + 1..=record.level {
+        Some(by_level)
+    }
+
+    fn apply_dense_level_color_delta(&mut self, mesh: &mut Mesh, level: usize, native: Vec<Vec3>) -> Option<()> {
+        for k in self.active + 1..=level {
             let coarse = self.levels[k - 1].positions.len();
             let inherited = self.refine_colors(k, native[..coarse].to_vec());
             let detail = Arc::make_mut(&mut self.levels[k].paint);
@@ -1378,7 +1413,7 @@ impl Multires {
             }
         }
 
-        let deltas = self.transfer_color_deltas(record.level, self.active, native)?;
+        let deltas = self.transfer_color_deltas(level, self.active, native)?;
         if deltas.iter().all(|&delta| delta == Vec3::ZERO) {
             return Some(());
         }
@@ -3293,6 +3328,47 @@ mod tests {
             let data = stack.set_level(&coarse, 2);
             assert_eq!(data.color, expected, "{scheme:?}");
         }
+    }
+
+    #[test]
+    fn batch_layer_edits_match_sequential_geometry_and_clipped_paint() {
+        let base = primitives::icosphere(3, 1.0);
+        let mut stack = Multires::new(&base);
+        let coarse = stack.capture_displacements(&base, &[(0, Vec3::splat(-0.125))]).unwrap();
+        let data = stack.add_level(&base);
+        let middle = rebuild(&mut stack, data);
+        let data = stack.add_level(&middle);
+        let fine = rebuild(&mut stack, data);
+        let order = stack.level_indices(&fine);
+        let inherited = order.iter().position(|&v| v == 0).unwrap() as u32;
+        let high = order.iter().position(|&v| v as usize >= middle.vertex_count()).unwrap() as u32;
+        let detail = stack.capture_displacements(&fine, &[(inherited, Vec3::splat(-0.125)), (high, Vec3::X)]).unwrap();
+        let data = stack.set_level(&fine, 1);
+        let mut active = rebuild(&mut stack, data);
+        let mut reference = stack.clone();
+        let mut reference_mesh = active.clone();
+        let edits = (0..120).map(|i| if i % 3 == 0 { (&coarse, 0.25) } else { (&detail, 0.5) });
+        let start = std::time::Instant::now();
+        for (record, strength) in edits.clone() {
+            reference.apply_level_displacements(&mut reference_mesh, record, strength).unwrap();
+            reference.apply_level_color_deltas(&mut reference_mesh, record, strength).unwrap();
+        }
+        let sequential_time = start.elapsed();
+        let start = std::time::Instant::now();
+        stack.apply_level_displacement_batch(&mut active, edits.clone()).unwrap();
+        stack.apply_level_color_delta_batch(&mut active, edits).unwrap();
+        eprintln!("120 native edits: sequential {sequential_time:?}, batched {:?}", start.elapsed());
+        let near = |a: &[Vec3], b: &[Vec3]| {
+            assert_eq!(a.len(), b.len());
+            assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff_eq(*b, 2e-4)));
+        };
+        near(&active.positions, &reference_mesh.positions);
+        near(&active.color, &reference_mesh.color);
+        assert!(!stack.unclamped_paint().is_empty());
+        let expected = reference.set_level(&reference_mesh, 2);
+        let actual = stack.set_level(&active, 2);
+        near(&actual.positions, &expected.positions);
+        near(&actual.color, &expected.color);
     }
 
     #[test]
