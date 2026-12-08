@@ -710,6 +710,15 @@ impl Multires {
         self.levels.last().is_some_and(|level| level.deferred_pose.is_some())
     }
 
+    /// Whether viewing this level will have to compute a pending pose.
+    /// A cached result can be shared with an undo or save snapshot.
+    pub fn needs_deferred_pose_at(&self, target: usize) -> bool {
+        self.levels
+            .get(target)
+            .and_then(|level| level.deferred_pose.as_ref())
+            .is_some_and(|pose| pose.resolved.get().is_none())
+    }
+
     /// Preparing an edited active mesh can have to resolve all finer geometry.
     pub fn needs_deferred_pose_sync(&self, mesh: &Mesh) -> bool {
         self.has_deferred_pose() && self.active_positions_changed(mesh)
