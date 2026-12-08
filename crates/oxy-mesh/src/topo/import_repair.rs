@@ -49,7 +49,7 @@ fn repair_faces(mesh: &Mesh, before: &ImportTopologyReport) -> Result<(Option<Me
             degenerate += 1;
         } else if before.duplicate_triangles != 0 {
             let anchor = *tri.iter().min().unwrap();
-            if mesh.vertex_triangles(anchor).iter().any(|&other| {
+            if mesh.vertex_triangles(anchor).iter().any(|other| {
                 let other = other as usize;
                 other < i && keep[other] && tri.iter().all(|v| mesh.triangles[other].contains(v))
             }) {
@@ -109,7 +109,7 @@ fn orient_faces(mesh: &Mesh, keep: &[bool]) -> Vec<usize> {
                 let mut incident = mesh
                     .vertex_triangles(a)
                     .iter()
-                    .map(|&j| j as usize)
+                    .map(|j| j as usize)
                     .filter(|&j| j != i && keep[j] && mesh.triangles[j].contains(&b));
                 let Some(j) = incident.next() else { continue };
                 if incident.next().is_some() {
@@ -191,7 +191,7 @@ fn has_planar_boundary(mesh: &Mesh, loops: &[Vec<u32>]) -> bool {
         if std::mem::replace(&mut visited[start as usize], true) {
             continue;
         }
-        let face = mesh.vertex_triangles(start)[0] as usize;
+        let face = mesh.vertex_triangles(start).first().expect("referenced vertex") as usize;
         let [a, b, c] = mesh.triangles[face].map(|v| mesh.positions[v as usize].as_dvec3());
         let normal = (b - a).cross(c - a).normalize();
         let mut planar = true;
@@ -203,7 +203,7 @@ fn has_planar_boundary(mesh: &Mesh, loops: &[Vec<u32>]) -> bool {
             i += 1;
             let delta = mesh.positions[vertex as usize].as_dvec3() - a;
             planar &= delta.dot(normal).abs() <= delta.length() * 1e-6;
-            for &face in mesh.vertex_triangles(vertex) {
+            for face in mesh.vertex_triangles(vertex) {
                 for neighbor in mesh.triangles[face as usize] {
                     if !std::mem::replace(&mut visited[neighbor as usize], true) {
                         component.push(neighbor);
@@ -233,7 +233,7 @@ fn preserve_polygon_edges(source: &Mesh, target: &Mesh) {
                 let a = remap[a as usize]?;
                 let b = remap[b as usize]?;
                 let count =
-                    target.vertex_triangles(a).iter().filter(|&&i| target.triangles[i as usize].contains(&b)).count();
+                    target.vertex_triangles(a).iter().filter(|&i| target.triangles[i as usize].contains(&b)).count();
                 (count == 2).then_some([a.min(b), a.max(b)])
             })
             .collect()

@@ -93,7 +93,7 @@ fn triangle_along(mesh: &Mesh, corners: &[u32], a: u32, b: u32) -> Option<u32> {
     if a as usize >= mesh.vertex_count() {
         return None;
     }
-    mesh.vertex_triangles(a).iter().copied().find(|&t| {
+    mesh.vertex_triangles(a).iter().find(|&t| {
         let tri = mesh.triangles[t as usize];
         (0..3).any(|i| tri[i] == a && tri[(i + 1) % 3] == b && corners.contains(&tri[(i + 2) % 3]))
     })

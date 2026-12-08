@@ -197,7 +197,7 @@ impl<'a> Grid<'a> {
         let m = self.sources[mi];
         m.vertex_triangles(v)
             .iter()
-            .map(|&t| {
+            .map(|t| {
                 let [a, b, c] = m.triangles[t as usize].map(|i| m.positions[i as usize]);
                 let (q, bary) = closest_point_and_barycentric(p, a, b, c);
                 (q.distance_squared(p), t as usize, bary)

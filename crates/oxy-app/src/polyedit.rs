@@ -3126,7 +3126,7 @@ impl Editor {
                 .filter(|&([a, b], _)| {
                     mesh.vertex_triangles(a)
                         .iter()
-                        .any(|&t| !mesh.hidden()[t as usize] && mesh.triangles[t as usize].contains(&b))
+                        .any(|t| !mesh.hidden()[t as usize] && mesh.triangles[t as usize].contains(&b))
                 })
                 .map(|(vertices, crease)| oxy_render::ModelingEdge {
                     ends: vertices.map(|v| mesh.positions[v as usize]),

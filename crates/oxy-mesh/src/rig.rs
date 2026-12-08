@@ -12,7 +12,7 @@ pub use library::{MAX_POSE_LIBRARY_BYTES, MAX_POSE_NAME_BYTES, MAX_SAVED_POSES, 
 
 use crate::{
     Mesh,
-    adjacency::{Csr, Neighbors},
+    adjacency::{Neighbors, TriangleAdjacency},
     armature::Armature,
     multires::Multires,
 };
@@ -283,7 +283,7 @@ impl Rig {
             .collect::<Option<Vec<_>>>()?
             .into_iter()
             .unzip();
-        let adjacency = Csr::vertex_triangles(positions.len(), triangles);
+        let adjacency = TriangleAdjacency::new(positions.len(), triangles);
         // A nearest-link boundary can cross the surface under an arm and
         // give neighboring vertices very different skin weights. Soften that
         // boundary along mesh edges. Disconnected fingers and limbs cannot

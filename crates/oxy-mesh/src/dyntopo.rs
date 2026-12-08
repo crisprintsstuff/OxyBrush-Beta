@@ -199,7 +199,7 @@ impl Work {
         let data = mesh.to_data();
         let mut region_set = HashSet::new();
         for &v in &in_list {
-            region_set.extend(mesh.vertex_triangles(v).iter().copied());
+            region_set.extend(mesh.vertex_triangles(v));
         }
         let mut region: Vec<u32> = region_set.into_iter().collect();
         region.sort_unstable();

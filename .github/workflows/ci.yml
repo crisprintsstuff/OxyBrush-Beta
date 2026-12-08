@@ -70,6 +70,7 @@ jobs:
           cargo test -p oxy-app --bin oxybrush viewport_camera_export -- --ignored
           cargo test -p oxy-mesh --features profile-moves move_profile_counts_work_since_the_last_read
           cargo run -p oxy-render --features stroke-profile --example stroke_timing -- smoke draw
+          cargo run -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle capacity-smoke
           cargo run -p oxy-render --features stroke-profile --example gpu_draw_timing -- smoke
       - run: cargo build -p oxy-app
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" env XDG_RUNTIME_DIR=/tmp ./target/debug/oxybrush --demo --screenshot screenshot.png
