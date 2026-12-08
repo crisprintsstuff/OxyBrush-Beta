@@ -2,8 +2,8 @@
 //! shift, spacing, stroke mode, stabilizer, spray, auto smooth, pressure
 //! switches, alpha and the rest, as a [`BrushPreset`] (strength and
 //! gravity were per brush already). Switching brush puts away the old
-//! brush's settings and brings back the new one's; a brush not used yet
-//! starts with the settings in effect. Size stays shared unless **Size per
+//! brush's settings and brings back the new one's. A brush without saved
+//! settings starts with its defaults. Size stays shared unless **Size per
 //! brush** is on, since most sculptors keep one size across brushes. The
 //! pen's calibration (Pen & tablet) is the same for every brush.
 //!
@@ -26,13 +26,25 @@ impl Editor {
             self.look_kind = Some(now);
             return;
         }
-        if let Some(old) = self.look_kind {
+        let previous = self.look_kind;
+        if let Some(old) = previous {
             self.put_away_look(old);
         }
-        if let Some(look) = self.brush_looks.get(&now).cloned() {
+        let look = self.brush_looks.get(&now).cloned().or_else(|| {
+            // The initial brush already has live settings from the document.
+            previous.map(|_| self.default_brush_look(now))
+        });
+        if let Some(look) = look {
             self.apply_look(&look);
         }
         self.look_kind = Some(now);
+    }
+
+    fn default_brush_look(&self, kind: BrushKind) -> BrushPreset {
+        let mut look = BrushPreset::new(kind.label(), kind);
+        look.strength = self.strength(kind);
+        look.gravity = self.gravity(kind);
+        look
     }
 
     /// Keep the settings in effect as brush `kind`'s.
@@ -40,6 +52,8 @@ impl Editor {
         if self.settings_per_brush {
             let mut look = self.capture_preset(kind.label());
             look.kind = kind;
+            look.strength = self.strength(kind);
+            look.gravity = self.gravity(kind);
             look.accumulate = self.brush_accumulates(kind);
             look.kelvin_grab_mode = self.kelvin_grab_mode(kind);
             look.smooth_mode = self.smooth_mode(kind);
@@ -133,8 +147,10 @@ impl Editor {
     }
 
     pub(crate) fn set_paint_jitter(&mut self, jitter: PaintJitter) {
-        let current = self.capture_preset(BrushKind::Paint.label());
-        self.brush_looks.entry(BrushKind::Paint).or_insert(current).paint_jitter = jitter;
+        let kind = BrushKind::Paint;
+        let look =
+            if self.brush_kind == kind { self.capture_preset(kind.label()) } else { self.default_brush_look(kind) };
+        self.brush_looks.entry(kind).or_insert(look).paint_jitter = jitter;
     }
 
     pub(crate) fn brush_pressure_overrides(&self, kind: BrushKind) -> [Option<[f32; 4]>; 2] {
@@ -321,10 +337,10 @@ also_paint = true",
         let clay_alpha = e.alpha;
         e.brush_radius_pt = 30.0;
 
-        // A brush used for the first time starts with what's in effect.
         e.brush_kind = BrushKind::Draw;
         e.sync_brush_look();
-        assert_eq!(e.falloff, Falloff::Sharp);
+        assert_eq!(e.falloff, Falloff::Smooth);
+        assert_eq!(e.alpha, None);
         e.falloff = Falloff::Linear;
         e.spacing = 0.3;
         e.stroke_mode = StrokeMode::Freehand;

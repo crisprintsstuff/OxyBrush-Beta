@@ -2918,6 +2918,8 @@ impl Editor {
         self.new_tab_material = s.new_tab_material;
         self.new_tab_matcap = s.new_tab_matcap;
         self.new_tab_custom_matcap = s.new_tab_custom_matcap.clone();
+        self.settings_per_brush = s.settings_per_brush;
+        self.size_per_brush = s.size_per_brush;
         if !s.remember_brushes {
             return;
         }
@@ -2943,9 +2945,7 @@ impl Editor {
         for &(k, v) in &s.brush_gravity {
             *self.gravity_mut(k) = v;
         }
-        self.settings_per_brush = s.settings_per_brush;
         self.lighter_inactive = s.lighter_inactive;
-        self.size_per_brush = s.size_per_brush;
         self.brush_looks =
             s.brush_looks.iter().filter(|l| l.kind != self.brush_kind).map(|l| (l.kind, l.clone())).collect();
         if let Some(brush) = &s.brush {
@@ -5840,9 +5840,14 @@ impl Editor {
     pub(crate) fn set_vertex_paint_image(&mut self, image: oxy_doc::ReferenceImage) {
         self.status = format!("Loaded {} for vertex paint", image.placement.name);
         self.vertex_paint_image = Some(image);
-        self.brush_kind = BrushKind::Paint;
-        self.stroke_mode = StrokeMode::Stamp;
+        self.use_vertex_paint_stamp();
         self.texture_paint = false;
+    }
+
+    pub(crate) fn use_vertex_paint_stamp(&mut self) {
+        self.brush_kind = BrushKind::Paint;
+        self.sync_brush_look();
+        self.stroke_mode = StrokeMode::Stamp;
     }
 
     fn finish_line(&mut self, kind: BrushKind, invert: bool, start: Vec2, end: Vec2) {
@@ -6867,6 +6872,7 @@ impl Editor {
         self.curve = None;
         self.scene.set_active(i);
         self.brush_kind = BrushKind::CurveMove;
+        self.sync_brush_look();
         self.brush_radius_pt = c.radius_pt;
         *self.strength_mut(BrushKind::CurveMove) = c.strength;
         self.falloff = Falloff::ALL.get(c.falloff as usize).copied().unwrap_or_default();
@@ -8088,6 +8094,7 @@ impl Editor {
                 };
                 if what == LastStrokeAs::CurveMove {
                     self.brush_kind = BrushKind::CurveMove;
+                    self.sync_brush_look();
                 }
                 let invert = what == LastStrokeAs::Curve && last.invert;
                 self.begin_curve_points(kind, invert, points, Some(last.paint_seed));
@@ -16495,11 +16502,64 @@ mod tests {
     }
 
     #[test]
+    fn custom_preset_does_not_change_unvisited_brushes() {
+        let mut e = Editor::default();
+        e.remember_brushes = true;
+        e.sync_brush_look();
+        let mut preset = oxy_sculpt::BrushPreset::new("Square clay", BrushKind::Clay);
+        preset.falloff = Falloff::Constant;
+        preset.alpha = Some("Square".into());
+        preset.spacing = 0.4;
+        preset.stroke_mode = StrokeMode::Stamp.key().into();
+        e.apply_preset(&preset);
+        let square = e.alpha.expect("the built-in Square alpha was loaded");
+        assert_eq!((e.falloff, e.alpha), (Falloff::Constant, Some(square)));
+
+        // Also paint can set color jitter before the Paint brush has been used.
+        let jitter = oxy_sculpt::PaintJitter { hue: 15.0, ..Default::default() };
+        e.set_brush_also_paint(true);
+        e.set_paint_jitter(jitter);
+        *e.gravity_mut(BrushKind::Grab) = 0.3;
+        for kind in [BrushKind::Grab, BrushKind::Paint, BrushKind::Inflate, BrushKind::Draw] {
+            e.pick_brush_from_key(kind);
+            e.sync_brush_look();
+            assert_eq!((e.falloff, e.alpha), (Falloff::Smooth, None), "{kind:?}");
+            assert_eq!((e.spacing, e.stroke_mode), (0.15, StrokeMode::Freehand));
+        }
+        e.pick_brush_from_key(BrushKind::Clay);
+        e.sync_brush_look();
+        assert_eq!((e.falloff, e.alpha), (Falloff::Constant, Some(square)));
+        assert_eq!((e.spacing, e.stroke_mode), (0.4, StrokeMode::Stamp));
+        assert_eq!(e.paint_jitter(BrushKind::Paint), jitter);
+
+        let prefs = crate::settings::Settings::from_text(&e.settings().to_text());
+        let mut reopened = Editor::default();
+        reopened.apply_settings(&prefs);
+        for kind in [BrushKind::Smooth, BrushKind::Grab] {
+            reopened.pick_brush_from_key(kind);
+            reopened.sync_brush_look();
+            assert_eq!((reopened.falloff, reopened.alpha), (Falloff::Smooth, None), "{kind:?}");
+        }
+        assert_eq!(reopened.gravity(BrushKind::Grab), 0.3);
+    }
+
+    #[test]
+    fn shared_brush_settings_work_without_remembering_looks() {
+        let mut e = Editor::default();
+        let prefs = crate::settings::Settings { settings_per_brush: false, ..Default::default() };
+        e.apply_settings(&prefs);
+        e.sync_brush_look();
+        e.falloff = Falloff::Constant;
+        e.pick_brush_from_key(BrushKind::Grab);
+        e.sync_brush_look();
+        assert_eq!(e.falloff, Falloff::Constant);
+    }
+
+    #[test]
     fn vertex_paint_image_stamps_uv_free_mesh_and_round_trips() {
         let mut e = editor();
         e.camera.snap(0.0, 0.0);
         e.symmetry = Symmetry::default();
-        e.front_faces_only = true;
         e.pressure_strength = true;
         e.pressure_radius = false;
         *e.strength_mut(BrushKind::Paint) = 1.0;
@@ -16508,7 +16568,10 @@ mod tests {
             pixels: Arc::from([255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 0]),
             ..crate::texture_stencil::test_image([0; 4])
         };
+        e.sync_brush_look();
         e.set_vertex_paint_image(image);
+        assert_eq!(e.stroke_mode, StrokeMode::Stamp);
+        e.front_faces_only = true;
         let mesh = &mut e.scene.active_mut().mesh;
         assert!(!mesh.has_uvs());
         let old_colors = mesh.color.clone();

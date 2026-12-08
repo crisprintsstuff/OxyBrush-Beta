@@ -8233,8 +8233,7 @@ pub(crate) fn vertex_paint_image_controls(ui: &mut Ui, ed: &mut Editor) {
         if active {
             ui.weak("Drag to size and rotate the stamp.");
         } else if ui.button("Use image stamp").clicked() {
-            ed.brush_kind = BrushKind::Paint;
-            ed.stroke_mode = StrokeMode::Stamp;
+            ed.use_vertex_paint_stamp();
             ui.close();
         }
         if ui.button("Replace image…").clicked() {
