@@ -395,8 +395,9 @@ build profile.
 
 The uploader writes the first vertex copy into mapped upload memory. It builds
 indices and exact face colors per draw partition and shares one GPU color
-entry for pieces with a single face group. A piece's vertex buffer still
-has to fit the adapter's maximum buffer size.
+entry for pieces with a single face group. Pieces beyond the adapter's
+per-buffer limit use draw-local vertex pages. The pages and indices together
+still need to fit available GPU memory.
 
 ### Copying a performance report from the app
 
@@ -439,7 +440,8 @@ and attachment copying are outside the timed clone and stroke.
   otherwise. Windows reports working set, process peak and private commit
   through PowerShell. macOS reports resident memory through `ps`.
 - **Viewport mesh buffers** counts each live wgpu buffer once. The duplicate
-  initially shares geometry, then allocates its own vertex buffer on edit.
+  initially shares geometry, then allocates its own vertex buffer or touched
+  vertex pages on edit.
   The largest buffer can be compared to the device limit printed at startup.
 - **GPU allocator** reports the device's allocated and reserved memory when
   wgpu exposes it. These are allocator totals at stage boundaries. For actual
