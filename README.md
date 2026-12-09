@@ -34,6 +34,9 @@
   <a href="https://venmo.com/CrisPrintsStuff">
     <img src="https://img.shields.io/badge/Venmo-3D95CE?style=for-the-badge&logo=venmo&logoColor=white" alt="Venmo" />
   </a>
+  <a href="https://paypal.me/CrisPrintsStuff">
+    <img src="https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="PayPal" />
+  </a>
 </p>
 
 ![OxyBrush Beta with separate project tabs and the Presentation workspace selected](docs/images/beta2-workspaces.png)
