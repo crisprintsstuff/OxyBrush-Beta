@@ -522,6 +522,15 @@ pull request branch ending in `-preview-level7` to run the prototype there.
 That branch compares both modes in the candidate binary, using one Level 7
 mesh build.
 
+In the desktop app, enable **Progressive preview for dense sculpts** in
+**Preferences > General**. On the Level 7 male base, zoom in, then zoom out
+and orbit. The coarse surface should cover the whole piece. Stop moving so
+detail can return, then change direction during another reload and check
+that the new view gets its detail. Start a stroke or take a screenshot
+during reload to check that the detailed view is restored. Repeat after an
+edit, Undo, and a project-tab switch to check for stale previews. Turn on
+face groups or shadows to exercise the detailed path.
+
 Use the original test machine for comparisons. Framing the entire piece may
 require GPU buffers for every page. Keep the console log and the last stage
 it printed, and record the GPU model, VRAM, and installed RAM. The 1B preset

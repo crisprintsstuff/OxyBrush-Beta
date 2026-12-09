@@ -53,17 +53,28 @@ boundaries. Submit about 32 MiB of uploads at a time and wait for the
 previous batch before packing another. This bounds staging memory without
 waiting on every page when a zoom or orbit needs dozens of uploads.
 
-## Follow-up work
+## Progressive preview
 
 Prototype progressive uploads in the capacity probe. Before returning from
 a close-up, prepare a Level 3 preview of the same human base. Draw the whole
 preview while the stationary target view uploads its Level 7 pages in
 bounded batches, then switch to the complete detailed surface. Compare
-the first preview frame and the worst typical preview frame time with
-the eager orbit, and record total time to full detail. A desktop version
-would also need to invalidate previews after edits, handle changes to the
-requested camera during streaming, and keep the detailed path for editing,
-wireframe, shadows, and exports.
+time to the first preview, preview frame times, and time to full detail
+with the eager orbit.
+
+The desktop preference is off by default. For the active subdivided piece
+in a single viewport, use the highest coarse level within 350,000 triangles
+and vertices. Map its inherited vertex IDs on a worker and sample the
+current positions, mask and paint so the preview includes edits. Keep the
+mapping while topology stays the same and reject worker results for older
+mesh revisions. While the camera moves, draw the cached coarse surface and
+pause high-detail uploads. After the camera settles, reevaluate the current
+frustum and load up to eight pages per frame. Resume full detail when all
+visible pages are ready. Editing, screenshots, shaded comparisons, hidden
+faces, wireframe, shadows, and views with special piece rendering use the
+detailed path.
+
+## Follow-up work
 
 CPU mesh storage and streaming project files remain follow-up work. Total
 memory and CPU mesh limits still determine how large a sculpt can get.

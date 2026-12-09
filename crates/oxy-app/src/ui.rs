@@ -1820,6 +1820,12 @@ fn settings_general_tab(ui: &mut Ui, ed: &mut Editor) {
     );
     tips::check_plain(
         ui,
+        &mut ed.progressive_viewport,
+        "Progressive preview for dense sculpts",
+        "Show a coarse preview of the active piece with subdivision levels while moving the camera and loading detail. The viewport returns to full detail for editing and capture.",
+    );
+    tips::check_plain(
+        ui,
         &mut ed.undo_per_piece,
         "Undo works on the active piece",
         "On: Undo and Redo (Ctrl+Z) take back changes to the active piece only, even if you changed other pieces since; Edit > Undo in whole scene does the usual undo. Off: Undo takes back the last change anywhere, and Ctrl+Alt+Z undoes on the active piece.",

@@ -1647,9 +1647,8 @@ impl ViewportRenderer {
         )
     }
 
-    /// Prototype for a caller that displays its own complete preview while
+    /// For a caller that displays its own complete preview while
     /// the full mesh has visible pages pending. Returns the pending count.
-    #[cfg(feature = "stroke-profile")]
     pub fn sync_view_step(
         &mut self,
         device: &wgpu::Device,
@@ -1673,6 +1672,11 @@ impl ViewportRenderer {
             },
         );
         pending
+    }
+
+    /// Whether an ordinary world-space view would page this mesh.
+    pub fn needs_viewport_pages(device: &wgpu::Device, mesh: &Mesh) -> bool {
+        residency::should_page(mesh, device.limits().max_buffer_size, residency::PAGE_CACHE_BYTES)
     }
 
     /// Time spent submitting uploads and waiting for earlier batches since

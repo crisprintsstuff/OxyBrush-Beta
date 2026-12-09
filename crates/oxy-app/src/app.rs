@@ -1,7 +1,8 @@
 //! Window, GPU and event-loop glue.
 
-use crate::editor::{Editor, ExportFormat, Modifiers, PointerButton};
+use crate::editor::{Editor, ExportFormat, Modifiers, NavigationInput, PointerButton};
 use crate::keymap::{self, Chord, CommandEffect, CommandId, KeyId};
+use crate::navigation_preview::{self, Frame as NavigationFrame};
 use crate::ui::{self, UiAction};
 use glam::Vec2;
 use oxy_render::{MatcapPreset, ViewportRenderer};
@@ -23,6 +24,7 @@ struct Gfx {
     config: wgpu::SurfaceConfiguration,
     view_format: wgpu::TextureFormat,
     viewport: ViewportRenderer,
+    navigation_preview: navigation_preview::Preview,
     egui_renderer: egui_wgpu::Renderer,
     egui_state: egui_winit::State,
 }
@@ -705,8 +707,18 @@ impl App {
             Some(device.limits().max_texture_dimension_2d as usize),
         );
         self.editor.shot_preview.gpu = Some(oxy_render::path_trace::GpuPreview::new(&device, &queue));
-        self.gfx =
-            Some(Gfx { window, surface, device, queue, config, view_format, viewport, egui_renderer, egui_state });
+        self.gfx = Some(Gfx {
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            view_format,
+            viewport,
+            navigation_preview: navigation_preview::Preview::default(),
+            egui_renderer,
+            egui_state,
+        });
         Ok(())
     }
 
@@ -963,6 +975,7 @@ impl App {
             None
         };
         let kept_proxies: Vec<u64> = ed.documents[ed.active_document].proxies.keys().map(|&id| proxy_id(id)).collect();
+        let keep_navigation_preview = ed.progressive_viewport && g.navigation_preview.mesh().is_some();
         g.viewport.retain(|id| {
             ids.contains(&id)
                 || draft_ids.contains(&id)
@@ -972,6 +985,7 @@ impl App {
                 || (comparing && ed.scene.get(id).is_some())
                 || (patch_compare && PATCH_SIDES.contains(&id))
                 || (weight_skin.is_some() && id == RIG_WEIGHT_ID)
+                || (keep_navigation_preview && id == navigation_preview::DRAW_ID)
                 || kept_proxies.contains(&id)
                 || crate::fur::strand_host(id).is_some_and(|host| ed.scene.get(host).is_some_and(|p| p.fur.is_some()))
         });
@@ -1101,6 +1115,54 @@ impl App {
                 frustums.push(crate::shot_camera::raster_camera(shot).view_projection(aspect));
             }
         }
+        let navigation_piece = if ed.progressive_viewport
+            && !comparing
+            && !previewing
+            && morph_pair.is_none()
+            && weight_skin.is_none()
+            && shot.is_none()
+            && pane_rects.len() == 1
+            && !needs_shadow_casters
+            && !ed.view.xray
+            && !ed.view.show_groups
+            && !all_wires
+            && uv_piece.is_none()
+            && retopo_piece.is_none()
+        {
+            ed.scene.try_active().filter(|p| {
+                p.visible
+                    && p.multires.as_ref().is_some_and(|stack| stack.is_bound_to(&p.mesh))
+                    && p.fur.is_none()
+                    && p.instancers.is_empty()
+                    && !p.mesh.any_hidden()
+                    && Some(p.id) != tool_wire
+                    && !glass.contains_key(&p.id)
+                    && !sources.contains(&p.id)
+                    && ViewportRenderer::needs_viewport_pages(&g.device, &p.mesh)
+            })
+        } else {
+            None
+        };
+        let navigation_input =
+            if navigation_piece.is_some() && self.screenshot_request.is_none() && self.auto.screenshot.is_none() {
+                ed.navigation_preview_input()
+            } else {
+                NavigationInput::Interrupted
+            };
+        let navigation_id = navigation_piece.map(|p| p.id);
+        g.navigation_preview.update(
+            &self.egui_ctx,
+            ed.id,
+            navigation_piece,
+            navigation_input == NavigationInput::Idle && ed.job.is_none(),
+        );
+        let (navigation_frame, mut navigation_repaint) =
+            g.navigation_preview.frame(pane_cams[0], ed.canvas, navigation_input, now);
+        if navigation_input != NavigationInput::Interrupted
+            && let Some(mesh) = g.navigation_preview.mesh()
+        {
+            g.viewport.sync(&g.device, &g.queue, navigation_preview::DRAW_ID, mesh, hard_edge_angle, false);
+        }
         for p in &mut ed.documents[ed.active_document].scene.pieces {
             if !shown(p) && !sources.contains(&p.id) {
                 continue;
@@ -1115,13 +1177,32 @@ impl App {
             } else {
                 frustums.as_slice()
             };
-            g.viewport.sync_view(
-                &g.device,
-                &g.queue,
-                p.id,
-                &mut p.mesh,
-                oxy_render::MeshView { split_angle_deg: hard_edge_angle, wireframe: piece_wire, frustums: mesh_views },
-            );
+            let view =
+                oxy_render::MeshView { split_angle_deg: hard_edge_angle, wireframe: piece_wire, frustums: mesh_views };
+            let frame = if Some(p.id) == navigation_id { navigation_frame } else { NavigationFrame::Full };
+            let show_navigation_preview = match frame {
+                NavigationFrame::Full => {
+                    g.viewport.sync_view(&g.device, &g.queue, p.id, &mut p.mesh, view);
+                    false
+                }
+                NavigationFrame::Preview => true,
+                NavigationFrame::LoadPages => {
+                    let pending = g.viewport.sync_view_step(
+                        &g.device,
+                        &g.queue,
+                        p.id,
+                        &mut p.mesh,
+                        view,
+                        navigation_preview::PAGES_PER_FRAME,
+                    );
+                    if pending == 0 {
+                        g.navigation_preview.finish();
+                    } else {
+                        navigation_repaint = Some(Duration::ZERO);
+                    }
+                    pending != 0
+                }
+            };
             if uv_piece == Some(p.id) {
                 let preview = paint_piece.filter(|&id| id == p.id).and_then(|_| {
                     texture_stroke.or_else(|| {
@@ -1182,7 +1263,13 @@ impl App {
                     continue;
                 }
                 let material = slot_of(p.id);
-                let shown = if proxied.contains(&p.id) { proxy_id(p.id) } else { p.id };
+                let shown = if show_navigation_preview {
+                    navigation_preview::DRAW_ID
+                } else if proxied.contains(&p.id) {
+                    proxy_id(p.id)
+                } else {
+                    p.id
+                };
                 items.push(oxy_render::DrawItem {
                     id: shown,
                     active: p.id == active,
@@ -1601,6 +1688,7 @@ impl App {
             .map(|v| v.repaint_delay)
             .into_iter()
             .chain(scatter_pending.then_some(Duration::from_millis(30)))
+            .chain(navigation_repaint.map(|delay| delay.saturating_sub(now.elapsed())))
             .chain(ed.has_pending_stroke_dabs().then_some(Duration::ZERO))
             .min();
         if repaint_delay == Some(Duration::ZERO) || self.auto.screenshot.is_some() {
