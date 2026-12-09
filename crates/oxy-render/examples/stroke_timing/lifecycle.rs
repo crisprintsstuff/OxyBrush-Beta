@@ -1,8 +1,8 @@
 use glam::Vec3;
 use oxy_doc::{Piece, Scene, format};
 use oxy_history::History;
-use oxy_mesh::{Mesh, primitives};
-use oxy_render::{Camera, DrawItem, RenderTarget, ViewSettings, ViewportRenderer};
+use oxy_mesh::{Mesh, multires::Multires, primitives};
+use oxy_render::{Camera, DrawItem, MeshView, RenderTarget, ViewSettings, ViewportRenderer};
 use oxy_sculpt::{BrushKind, BrushSettings, Stroke, StrokeSample, Symmetry};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -16,6 +16,7 @@ const COPY: u64 = 2;
 pub enum Input {
     Sphere(u32),
     CapacitySphere(u32),
+    HumanLevels(usize),
     Project(PathBuf),
 }
 
@@ -28,11 +29,17 @@ impl Input {
             Some("10m") => Self::Sphere(913),
             Some("25m-quads") => Self::Sphere(2041), // 24,994,086 quads
             Some("capacity-smoke") => Self::CapacitySphere(8),
+            Some("capacity-20m") => Self::CapacitySphere(1291),
+            Some("325m") => Self::CapacitySphere(5204),
             Some("650m") => Self::CapacitySphere(7360),
             Some("900m") => Self::CapacitySphere(8661),
             Some("1b") => Self::CapacitySphere(9129), // 1,000,063,692 triangles
             _ if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("oxb")) => Self::Project(path),
-            _ => return Err(super::USAGE.into()),
+            Some(name) => {
+                let level = name.strip_prefix("human-l").and_then(|level| level.parse().ok());
+                Self::HumanLevels(level.filter(|level| (1..=8).contains(level)).ok_or(super::USAGE)?)
+            }
+            None => return Err(super::USAGE.into()),
         })
     }
 }
@@ -45,7 +52,7 @@ pub fn run(
     target: RenderTarget<'_>,
     settings: ViewSettings,
 ) -> Result<()> {
-    let capacity = matches!(input, Input::CapacitySphere(_));
+    let capacity = matches!(input, Input::CapacitySphere(_) | Input::HumanLevels(_));
     let mut viewport = Viewport { device, queue, renderer, target, settings };
     if capacity {
         viewport.settings.hard_edge_angle = 180.0;
@@ -57,10 +64,12 @@ pub fn run(
     );
     println!("Baseline, before loading geometry");
     viewport.report(Duration::ZERO, false);
+    let mut history = History::default();
     let mut scene = match input {
         Input::Sphere(divisions) | Input::CapacitySphere(divisions) => viewport.measure("Build quad sphere", |_| {
             Ok(Scene::new(Piece::new("Sphere", primitives::quad_sphere(divisions, 1.0))))
         })?,
+        Input::HumanLevels(level) => build_human_levels(&mut viewport, &mut history, level)?,
         Input::Project(path) => {
             let data = viewport.measure("Read and decode project", |_| Ok(format::load(&path)?))?;
             viewport.measure("Build editable project", |_| Scene::from_data(data).ok_or("unreadable scene".into()))?
@@ -85,7 +94,8 @@ pub fn run(
     let copies = [draw_item(SOURCE, false), draw_item(COPY, true)];
 
     viewport.measure("First viewport frame", |v| {
-        if v.sync(SOURCE, source) != source.chunks.len() {
+        let uploaded = if capacity { v.sync_in_view(SOURCE, source, &camera) } else { v.sync(SOURCE, source) };
+        if uploaded != source.chunks.len() || v.renderer.mesh_buffer_profile().bytes == 0 {
             return Err(
                 "initial mesh upload did not complete. Check the adapter's buffer limit and available memory".into()
             );
@@ -93,7 +103,7 @@ pub fn run(
         v.frame(&camera, &[original])
     })?;
     if capacity {
-        return run_capacity(&mut viewport, &mut scene, camera);
+        return run_capacity(&mut viewport, &mut scene, camera, history);
     }
     let mut copy = viewport.measure("Clone editable mesh on CPU", |_| Ok(source.clone_for_viewport()))?;
     viewport.measure("First frame with duplicate", |v| {
@@ -110,7 +120,6 @@ pub fn run(
     let sample = front_sample(&copy).ok_or("no visible surface hit for the Draw stroke")?;
     let radius = copy.bounds().extent().length() * 0.075;
     let settings = BrushSettings { kind: BrushKind::Draw, radius, strength: 0.4, ..Default::default() };
-    let mut history = History::default();
     viewport.measure("First Draw stroke and viewport frame", |v| {
         let mut stroke = Stroke::new(settings, Symmetry::default(), false);
         history.begin("Benchmark stroke", COPY, &copy);
@@ -130,18 +139,65 @@ pub fn run(
     Ok(())
 }
 
-fn run_capacity(viewport: &mut Viewport<'_>, scene: &mut Scene, mut camera: Camera) -> Result<()> {
+fn build_human_levels(viewport: &mut Viewport<'_>, history: &mut History, target: usize) -> Result<Scene> {
+    // The same CC0 base mesh and default Catmull–Clark scheme as the desktop app.
+    let mut scene = viewport.measure("Load the male human base", |_| {
+        let asset = include_bytes!("../../../oxy-app/assets/base_meshes/human_male.oxb");
+        let data = format::decode(asset)?;
+        let base = data.pieces.into_iter().next().ok_or("the bundled human has no mesh")?.into_piece();
+        Ok(Scene::new(Piece::new("Human (male)", base.mesh)))
+    })?;
+    let piece = scene.active_mut();
+    let (quads, _) = piece.mesh.quad_and_triangle_counts();
+    println!("  Level 1: {quads} quads / {} rendered triangles", piece.mesh.triangle_count());
+    for level in 2..=target {
+        let mut stack = piece.multires.take().unwrap_or_else(|| Multires::new_catmull_clark(&piece.mesh, None));
+        let prepared = viewport
+            .measure(&format!("Prepare human subdivision level {level}"), |_| Ok(stack.prepare(&piece.mesh)))?;
+        let label = format!("Build human subdivision level {level}");
+        viewport.measure(&label, |_| {
+            let previous = (stack.level_count() > 1).then(|| stack.clone());
+            let mesh = Mesh::from_data(stack.add_level_prepared(prepared));
+            stack.bind(&mesh);
+            let before = piece.replace_mesh(mesh);
+            piece.multires = Some(stack);
+            history.record_topology(&label, piece.id, before, previous);
+            Ok(())
+        })?;
+        let (quads, _) = piece.mesh.quad_and_triangle_counts();
+        println!("  Level {level}: {quads} quads / {} rendered triangles", piece.mesh.triangle_count());
+    }
+    Ok(scene)
+}
+
+fn run_capacity(
+    viewport: &mut Viewport<'_>,
+    scene: &mut Scene,
+    mut camera: Camera,
+    mut history: History,
+) -> Result<()> {
     let item = draw_item(SOURCE, true);
+    viewport.measure("Redraw the unchanged viewport", |v| v.frame(&camera, &[item]))?;
+    viewport.measure("Zoom to a surface region", |v| {
+        let mut close = camera;
+        close.fov_y *= 0.25;
+        v.sync_in_view(SOURCE, &mut scene.active_mut().mesh, &close);
+        v.frame(&close, &[item])
+    })?;
     camera.yaw += 0.65;
-    viewport.measure("Orbit and draw the same piece", |v| v.frame(&camera, &[item]))?;
+    viewport.measure("Orbit and draw the same piece", |v| {
+        v.sync_in_view(SOURCE, &mut scene.active_mut().mesh, &camera);
+        v.frame(&camera, &[item])
+    })?;
     let piece = scene.active_mut();
     let piece_id = piece.id;
     let mesh = &mut piece.mesh;
-    let sample = front_sample(mesh).ok_or("no visible surface hit for the Draw stroke")?;
+    let sample = viewport.measure("Pick a point on the surface", |_| {
+        front_sample(mesh).ok_or_else(|| "no visible surface hit for the Draw stroke".into())
+    })?;
     let radius = mesh.bounds().extent().length() * 0.0075;
     let settings = BrushSettings { kind: BrushKind::Draw, radius, strength: 0.4, ..Default::default() };
-    let mut history = History::default();
-    viewport.measure("Draw on the same piece", |v| {
+    viewport.measure("Apply a Draw dab and record Undo", |_| {
         let mut stroke = Stroke::new(settings, Symmetry::default(), false);
         history.begin("Capacity test stroke", piece_id, mesh);
         {
@@ -150,14 +206,17 @@ fn run_capacity(viewport: &mut Viewport<'_>, scene: &mut Scene, mut camera: Came
             stroke.finish(mesh, &mut touch);
         }
         history.commit();
-        if v.sync(SOURCE, mesh) == 0 {
+        Ok(())
+    })?;
+    viewport.measure("Upload the Draw change and redraw", |v| {
+        if v.sync_in_view(SOURCE, mesh, &camera) == 0 {
             return Err("the stroke did not upload changed geometry".into());
         }
         v.frame(&camera, &[item])
     })?;
     viewport.measure("Undo and draw the same piece", |v| {
         history.undo(scene).ok_or("the stroke left no Undo step")?;
-        v.sync(SOURCE, &mut scene.active_mut().mesh);
+        v.sync_in_view(SOURCE, &mut scene.active_mut().mesh, &camera);
         v.frame(&camera, &[item])
     })?;
     println!("Single-piece capacity test passed");
@@ -239,6 +298,18 @@ impl Viewport<'_> {
         self.renderer.sync(self.device, self.queue, id, mesh, self.settings.hard_edge_angle, false)
     }
 
+    fn sync_in_view(&mut self, id: u64, mesh: &mut Mesh, camera: &Camera) -> usize {
+        let [_, _, width, height] = self.target.viewport;
+        let frustum = camera.view_projection(width / height);
+        self.renderer.sync_view(
+            self.device,
+            self.queue,
+            id,
+            mesh,
+            MeshView { split_angle_deg: self.settings.hard_edge_angle, wireframe: false, frustums: &[frustum] },
+        )
+    }
+
     fn frame(&mut self, camera: &Camera, items: &[DrawItem]) -> Result<()> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer.render(self.device, self.queue, &mut encoder, &self.target, camera, &self.settings, items);
@@ -262,12 +333,19 @@ impl Viewport<'_> {
         } else {
             println!("  Process RAM: unavailable");
         }
+        #[cfg(target_os = "windows")]
+        if let Some((committed, limit)) = windows_commit() {
+            println!("  Windows system commit (MiB): {:.2} / {:.2}", mib(committed), mib(limit));
+        }
         println!(
             "  Viewport mesh buffers: {} pieces, {:.2} MiB unique, {:.2} MiB largest buffer",
             buffers.meshes,
             mib(buffers.bytes),
             mib(buffers.largest),
         );
+        if buffers.tracked_pages > 0 {
+            println!("  Viewport pages: {} resident / {} tracked", buffers.resident_pages, buffers.tracked_pages);
+        }
         if let Some(allocator) = self.device.generate_allocator_report() {
             println!(
                 "  GPU allocator (MiB): {:.2} allocated | {:.2} reserved",
@@ -286,4 +364,30 @@ fn mib(bytes: u64) -> f64 {
 
 fn memory_field(bytes: Option<u64>) -> String {
     bytes.map_or_else(|| "unavailable".into(), |value| format!("{:.2}", mib(value)))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_commit() -> Option<(u64, u64)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Memory commit includes both RAM and paging-file backing. A free-RAM
+    // reading alone does not show whether Windows will accept more allocations.
+    let output = std::process::Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            concat!(
+                "$m = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory; ",
+                "'{0} {1}' -f $m.CommittedBytes,$m.CommitLimit"
+            ),
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut values = std::str::from_utf8(&output.stdout).ok()?.split_whitespace();
+    Some((values.next()?.parse().ok()?, values.next()?.parse().ok()?))
 }

@@ -460,23 +460,52 @@ the driver, mesh count and the last completed stage if either run stops.
 
 ### Checking the single-piece triangle ceiling
 
-The capacity presets build a smooth quad sphere, draw it, orbit, make a
-Draw stroke, then undo it. They exercise the same mesh throughout and
-do not create a duplicate or write a project file.
+The capacity presets build a smooth quad sphere, draw it, zoom into a surface
+region, orbit, make a Draw stroke, then undo it. Mesh paging uses the same
+camera-dependent residency path as the desktop viewport. The report shows
+memory usage and how many pages stay resident as the view changes.
 
-```sh
-cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle capacity-smoke
-cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 650m
-cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 900m
-cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle 1b
+On Windows, extract the `OxyBrush-capacity-probe-windows-x64` artifact from
+**Build Windows capacity probe** in GitHub Actions. Run the probe from
+PowerShell in the extracted folder.
+
+```powershell
+.\stroke_timing.exe lifecycle capacity-20m *>&1 | Tee-Object capacity-20m.txt
 ```
 
-Use the original test machine. Start at `650m` before trying the larger
-presets. `1b` requests 1,000,063,692 triangles. These presets draw the whole
-piece and require substantial system and GPU memory. Record the last stage
-printed, system RAM and GPU memory, and whether the run finished through
-Undo. The presets test a live piece. The current file reader limits each
-uncompressed project section to 4 GiB.
+This uses a 20-million-triangle sphere. Once a preset completes through Undo
+with memory headroom, repeat with the next preset. The probe reports Windows
+system commit and its limit as well as the application's memory use.
+
+| Preset | Approximate triangles |
+| --- | ---: |
+| `capacity-20m` | 20 million |
+| `325m` | 325 million |
+| `650m` | 650 million |
+| `900m` | 900 million |
+| `1b` | 1 billion |
+
+The same presets can also run from a source checkout.
+
+```sh
+cargo run --release -p oxy-render --features stroke-profile --example stroke_timing -- lifecycle capacity-20m
+```
+
+To reproduce the male base mesh with subdivision levels, run
+`.\stroke_timing.exe lifecycle human-l5` on Windows, or use the same
+`human-l5` argument with the source command. The probe keeps the lower
+levels and subdivision Undo history. It reports the quad and triangle
+counts after each build. The number is the displayed OxyBrush level,
+with the base at Level 1. The 173.42-million-quad case takes seven
+subdivisions from the base (`human-l8`). Increase the level only after the
+previous run completes. If the displayed level differs from the original
+scene, compare the reported counts.
+
+Use the original test machine for comparisons. Framing the entire piece may
+require GPU buffers for every page. Keep the console log and the last stage
+it printed, and record the GPU model, VRAM, and installed RAM. The 1B preset
+requests 1,000,063,692 triangles. The probe tests live editing. The current
+file reader limits each uncompressed project section to 4 GiB.
 
 ### Experimental Draw compute
 
