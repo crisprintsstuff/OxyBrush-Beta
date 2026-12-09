@@ -16,7 +16,7 @@ const SAMPLES: usize = 48;
 const WARMUP: usize = 5;
 const MESH_ID: u64 = 1;
 const USAGE: &str = "stroke_timing [smoke|1m|10m|20m] [draw|smooth|upload|upload-vertex-groups] (default: 1m draw)\n\
-stroke_timing lifecycle [smoke|1m|10m|25m-quads|capacity-smoke|capacity-20m|325m|650m|900m|1b|human-lN|project.oxb] (default: smoke)";
+stroke_timing lifecycle [smoke|1m|10m|25m-quads|capacity-smoke|capacity-20m|325m|650m|900m|1b|human-lN[-preview]|project.oxb] (default: smoke)";
 
 struct Frame {
     pick: Duration,

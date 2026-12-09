@@ -10,6 +10,10 @@ on:
       baseline_ref:
         description: Optional baseline ref for the Level 7 comparison
         type: string
+      progressive:
+        description: Also run the experimental progressive preview
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/capacity-probe.yml
@@ -36,11 +40,12 @@ jobs:
           if-no-files-found: error
 
   level7:
-    if: inputs.level7 || (github.event_name == 'pull_request' && endsWith(github.head_ref, '-level7'))
+    if: inputs.level7 || inputs.progressive || (github.event_name == 'pull_request' && endsWith(github.head_ref, '-level7'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      BASELINE_REF: ${{ github.event.pull_request.base.sha || inputs.baseline_ref }}
+      BASELINE_REF: ${{ (!endsWith(github.head_ref, '-preview-level7') && github.event.pull_request.base.sha) || inputs.baseline_ref }}
+      CANDIDATE_PRESET: ${{ (inputs.progressive || endsWith(github.head_ref, '-preview-level7')) && 'human-l7-preview' || 'human-l7' }}
       WGPU_BACKEND: vulkan
       RAYON_NUM_THREADS: 4
       LP_NUM_THREADS: 4
@@ -66,15 +71,15 @@ jobs:
             CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p oxy-render --features stroke-profile --example stroke_timing \
               --manifest-path "$1/Cargo.toml" || return
             sha256sum < "$probe" > "level7-results/$2-binary.sha256" || return
-            "$probe" lifecycle human-l7 | tee "level7-results/$2.txt"
+            "$probe" lifecycle "$3" | tee "level7-results/$2.txt"
           }
           baseline_status=0
           if [[ -n "$BASELINE_REF" ]]; then
             git fetch --depth=1 -- origin "$BASELINE_REF"
             git worktree add --detach "$RUNNER_TEMP/level7-baseline" FETCH_HEAD
-            run_probe "$RUNNER_TEMP/level7-baseline" baseline || baseline_status=$?
+            run_probe "$RUNNER_TEMP/level7-baseline" baseline human-l7 || baseline_status=$?
           fi
-          run_probe "$GITHUB_WORKSPACE" candidate
+          run_probe "$GITHUB_WORKSPACE" candidate "$CANDIDATE_PRESET"
           test "$baseline_status" -eq 0
       - uses: actions/upload-artifact@v4
         if: always()
