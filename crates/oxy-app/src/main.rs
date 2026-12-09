@@ -34,6 +34,7 @@ mod menu_dock;
 mod menu_model;
 #[cfg(target_os = "macos")]
 mod native_menu;
+mod navigation_preview;
 mod oxymorph;
 mod oxyspheres;
 mod oxyspheres_ui;

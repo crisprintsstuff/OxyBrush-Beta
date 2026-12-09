@@ -524,6 +524,15 @@ pub struct Multires {
     identity: bool,
 }
 
+/// Read-only topology for a coarse viewport mesh. Each level preserves the
+/// lower level's vertex IDs as a prefix, even after smoothing or editing.
+pub struct ViewportPreviewTopology {
+    pub triangles: Arc<Vec<[u32; 3]>>,
+    pub vertex_count: usize,
+    /// Mesh-order to level-order lookup, absent when both orders match.
+    pub source_vertices: Option<Arc<Vec<u32>>>,
+}
+
 /// Equal when the levels and active level match; which mesh the stack is
 /// bound to is session state and not compared.
 impl PartialEq for Multires {
@@ -619,6 +628,25 @@ impl Multires {
 
     pub fn level_count(&self) -> usize {
         self.levels.len()
+    }
+
+    /// Choose the highest lower level within the preview triangle budget.
+    /// Share only topology so a worker can map its vertices without a copy
+    /// of the dense mesh or a change to the subdivision stack.
+    pub fn viewport_preview_topology(&self, mesh: &Mesh, max_triangles: usize) -> Option<ViewportPreviewTopology> {
+        if !self.is_bound_to(mesh) {
+            return None;
+        }
+        let level = self.levels[..self.active].iter().rev().find(|level| {
+            !level.triangles.is_empty()
+                && level.triangles.len() <= max_triangles
+                && level.positions.len() <= max_triangles
+        })?;
+        Some(ViewportPreviewTopology {
+            triangles: Arc::clone(&level.triangles),
+            vertex_count: level.positions.len(),
+            source_vertices: (!self.identity).then(|| Arc::clone(&mesh.source_vertex)),
+        })
     }
 
     pub fn active(&self) -> usize {

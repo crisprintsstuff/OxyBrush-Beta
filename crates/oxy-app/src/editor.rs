@@ -846,6 +846,13 @@ pub enum SelectAction {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NavigationInput {
+    Idle,
+    Dragging,
+    Interrupted,
+}
+
 pub enum Drag {
     None,
     RigJoint(Box<crate::rig_pose::RigJointDrag>),
@@ -1455,6 +1462,7 @@ pub struct Editor {
     /// Show inactive pieces with levels lighter (opt in), under this many
     /// triangles each.
     pub lighter_inactive: bool,
+    pub progressive_viewport: bool,
     /// ...including its size (off: one size for every brush).
     pub size_per_brush: bool,
     /// Stored brush looks, including any pressure overrides for the active brush.
@@ -1925,6 +1933,7 @@ impl Default for Editor {
             remember_brushes: false,
             settings_per_brush: true,
             lighter_inactive: false,
+            progressive_viewport: false,
             size_per_brush: false,
             brush_looks: Default::default(),
             look_kind: None,
@@ -2435,6 +2444,14 @@ impl Editor {
         egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
     }
 
+    pub(crate) fn navigation_preview_input(&self) -> NavigationInput {
+        match self.drag {
+            Drag::None => NavigationInput::Idle,
+            Drag::Orbit | Drag::Pan | Drag::Zoom => NavigationInput::Dragging,
+            _ => NavigationInput::Interrupted,
+        }
+    }
+
     /// Current preferences, for saving.
     pub fn settings(&self) -> crate::settings::Settings {
         let (session_files, session_active) = if self.restore_session {
@@ -2546,6 +2563,7 @@ impl Editor {
             remember_brushes: self.remember_brushes,
             settings_per_brush: self.settings_per_brush,
             lighter_inactive: self.lighter_inactive,
+            progressive_viewport: self.progressive_viewport,
             size_per_brush: self.size_per_brush,
             brush_looks: if self.remember_brushes { self.brush_looks_to_save() } else { Vec::new() },
             undo_per_piece: self.undo_per_piece,
@@ -2920,6 +2938,7 @@ impl Editor {
         self.new_tab_custom_matcap = s.new_tab_custom_matcap.clone();
         self.settings_per_brush = s.settings_per_brush;
         self.size_per_brush = s.size_per_brush;
+        self.progressive_viewport = s.progressive_viewport;
         if !s.remember_brushes {
             return;
         }
@@ -22508,6 +22527,21 @@ mod tests {
         assert!(!e.view.show_vertex_color);
         assert_eq!(e.view.inactive_look, oxy_render::InactiveLook::Tint);
         assert_eq!((e.view.inactive_strength, e.view.inactive_color), (0.3, [0.8, 0.1, 0.1]));
+    }
+
+    #[test]
+    fn navigation_preview_uses_the_full_mesh_for_an_editing_drag() {
+        use crate::settings::Settings;
+
+        let mut editor = Editor::default();
+        assert!(!editor.settings().progressive_viewport);
+        editor.apply_settings(&Settings::from_text("progressive_viewport = true\nremember_brushes = false\n"));
+        assert!(editor.settings().progressive_viewport);
+        assert!(matches!(editor.navigation_preview_input(), NavigationInput::Idle));
+        editor.drag = Drag::Orbit;
+        assert!(matches!(editor.navigation_preview_input(), NavigationInput::Dragging));
+        editor.drag = Drag::PatchPaint;
+        assert!(matches!(editor.navigation_preview_input(), NavigationInput::Interrupted));
     }
 
     #[test]

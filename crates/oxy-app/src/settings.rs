@@ -517,6 +517,7 @@ pub struct Settings {
     pub size_per_brush: bool,
     /// Show inactive pieces with levels at their lowest level.
     pub lighter_inactive: bool,
+    pub progressive_viewport: bool,
     /// Each brush's settings (with `remember_brushes`): `brush_look` lines.
     pub brush_looks: Vec<oxy_sculpt::BrushPreset>,
     pub undo_per_piece: bool,
@@ -1263,6 +1264,7 @@ impl Default for Settings {
             size_per_brush: false,
             brush_looks: Vec::new(),
             lighter_inactive: false,
+            progressive_viewport: false,
             undo_per_piece: false,
             gizmo_done_reverts: false,
             gizmo_pivot_follows: true,
@@ -1462,6 +1464,7 @@ impl Settings {
                 .collect::<String>()
             + &format!("settings_per_brush = {}\nsize_per_brush = {}\n", self.settings_per_brush, self.size_per_brush)
             + &format!("lighter_inactive = {}\n", self.lighter_inactive)
+            + &format!("progressive_viewport = {}\n", self.progressive_viewport)
             + &self.brush_looks.iter().map(|l| format!("brush_look = {}\n", l.to_code())).collect::<String>()
             + &format!("undo_per_piece = {}\n", self.undo_per_piece)
             + &format!("gizmo_done_reverts = {}\n", self.gizmo_done_reverts)
@@ -1866,6 +1869,7 @@ impl Settings {
                 "settings_per_brush" => s.settings_per_brush = v.parse().unwrap_or(s.settings_per_brush),
                 "size_per_brush" => s.size_per_brush = v.parse().unwrap_or(s.size_per_brush),
                 "lighter_inactive" => s.lighter_inactive = v.parse().unwrap_or(s.lighter_inactive),
+                "progressive_viewport" => s.progressive_viewport = v.parse().unwrap_or(s.progressive_viewport),
                 // A triangle budget for lighter pieces (4.0.0-beta.23.2 and
                 // .3); they now go to their lowest level (#451).
                 "lighter_budget" => {}
@@ -2253,6 +2257,7 @@ mod tests {
             brush_gravity: vec![(BrushKind::Clay, 0.5)],
             remember_brushes: false,
             lighter_inactive: true,
+            progressive_viewport: true,
             settings_per_brush: false,
             size_per_brush: true,
             brush_looks: vec![oxy_sculpt::BrushPreset::new("Clay", BrushKind::Clay)],
