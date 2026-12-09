@@ -52,17 +52,21 @@ jobs:
       - name: Compare Level 7 on the same runner
         shell: bash
         run: |
-          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -n "$VK_DRIVER_FILES"
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           mkdir -p level7-results
           free -h | tee level7-results/runner-memory.txt
           run_probe() {
+            # Cargo can reuse a workspace binary across worktrees when both
+            # builds share a target directory, so isolate their outputs.
+            local target_dir="$RUNNER_TEMP/level7-$2-target"
+            local probe="$target_dir/release/examples/stroke_timing"
             git -C "$1" rev-parse HEAD > "level7-results/$2-revision.txt" || return
-            cargo build --locked --release -p oxy-render --features stroke-profile --example stroke_timing \
+            CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p oxy-render --features stroke-profile --example stroke_timing \
               --manifest-path "$1/Cargo.toml" || return
-            "$CARGO_TARGET_DIR/release/examples/stroke_timing" lifecycle human-l7 | tee "level7-results/$2.txt"
+            sha256sum < "$probe" > "level7-results/$2-binary.sha256" || return
+            "$probe" lifecycle human-l7 | tee "level7-results/$2.txt"
           }
           baseline_status=0
           if [[ -n "$BASELINE_REF" ]]; then
