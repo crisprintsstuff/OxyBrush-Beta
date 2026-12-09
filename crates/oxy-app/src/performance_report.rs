@@ -1,6 +1,8 @@
 //! A local snapshot for comparing dense-mesh behavior between builds.
 
 use crate::editor::Editor;
+use crate::navigation_preview::Revision;
+use crate::navigation_timing::Profiler;
 use oxy_render::diagnostics::{ProcessMemory, process_memory};
 use oxy_render::{MeshBufferProfile, ViewportRenderer};
 use std::fmt::Write;
@@ -43,6 +45,7 @@ pub(crate) fn update_copy(
     ed: &mut Editor,
     renderer: &ViewportRenderer,
     device: &wgpu::Device,
+    navigation_timing: Option<&Profiler>,
     pending: &mut Option<Receiver<String>>,
     output: &mut egui::PlatformOutput,
 ) {
@@ -61,6 +64,19 @@ pub(crate) fn update_copy(
     }
 
     let mut report = snapshot(ed, renderer.mesh_buffer_profile(), device.limits().max_buffer_size);
+    if let Some(timing) = navigation_timing {
+        if let Some(piece) = ed.scene.try_active() {
+            timing.write_report(&mut report, Revision::of(ed.id, piece));
+        }
+        if let Some(allocator) = device.generate_allocator_report() {
+            let _ = writeln!(
+                report,
+                "GPU allocator snapshot: {:.2} MiB allocated, {:.2} MiB reserved",
+                mib(allocator.total_allocated_bytes),
+                mib(allocator.total_reserved_bytes),
+            );
+        }
+    }
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     // PowerShell and ps can take time to start. Keep the app responsive while

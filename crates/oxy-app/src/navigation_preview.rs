@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 pub(super) const DRAW_ID: u64 = u64::MAX - 5;
 pub(super) const PAGES_PER_FRAME: std::num::NonZeroUsize = std::num::NonZeroUsize::new(8).unwrap();
 const PREVIEW_TRIANGLES: usize = 350_000;
-const SETTLE: Duration = Duration::from_millis(120);
+pub(super) const SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TopologyKey {
@@ -19,14 +19,14 @@ struct TopologyKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Revision {
+pub(crate) struct Revision {
     topology: TopologyKey,
     edits: u64,
     faces: u64,
 }
 
 impl Revision {
-    fn of(document: u64, piece: &Piece) -> Self {
+    pub(crate) fn of(document: u64, piece: &Piece) -> Self {
         Self {
             topology: TopologyKey { document, piece: piece.id, version: piece.mesh.topology_version() },
             edits: piece.mesh.edit_version(),

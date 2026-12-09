@@ -74,6 +74,15 @@ visible pages are ready. Editing, screenshots, shaded comparisons, hidden
 faces, wireframe, shadows, and views with special piece rendering use the
 detailed path.
 
+### Desktop timing
+
+Launch with `--profile-navigation` and use **Help > Copy performance report**
+to compare the latest completed navigation with the preview on and off.
+Measure time to the first coarse frame and to full detail, frame cadence,
+active mesh synchronization, page upload submissions and waits, and peak
+resident pages. Use the same Level 7 scene and the same hardware for both
+runs. See the [desktop test procedure](../TESTING_GUIDE.md#timing-the-return-to-full-detail-in-the-desktop-app).
+
 ## Follow-up work
 
 CPU mesh storage and streaming project files remain follow-up work. Total

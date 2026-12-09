@@ -531,6 +531,40 @@ during reload to check that the detailed view is restored. Repeat after an
 edit, Undo, and a project-tab switch to check for stale previews. Turn on
 face groups or shadows to exercise the detailed path.
 
+### Timing the return to full detail in the desktop app
+
+On Windows, extract **OxyBrush-desktop-timing-windows-x64** from the
+**Build capacity probe** workflow. Choose the desktop option for a manual
+workflow run. Start from PowerShell in the extracted folder.
+
+```powershell
+.\oxybrush.exe --profile-navigation --set progressive_viewport=false "Human Level 7.oxb"
+```
+
+Use the same saved scene, viewport size, shading, and camera movement for both
+runs. Use one viewport with normal shading. For the bundled male base,
+Level 7 is **86,712,320 triangles** after subdividing six times. Wait for
+the initial view to finish, zoom into a small region, and pause. Zoom
+back out and orbit, then let the view settle. Copy the result with
+**Help > Copy performance report**. Quit, open the same project again with
+`progressive_viewport=true`, and repeat. A fresh process per run keeps the
+process peak RAM readings separate. If you also run both settings in the
+same session, the report keeps the latest completed navigation for each
+setting on the current mesh revision.
+
+The report measures from the redraw that saw the camera change until the
+desktop submits and presents the frame. It gives the first coarse and final
+full-detail latencies, frame time and present intervals, and the peak resident
+detail page count. The report also breaks out time spent in active mesh
+synchronization and its page upload submissions and waits after the final
+camera change. Present intervals include gaps
+between inputs and redraws. These are CPU-side timings and do not measure
+GPU execution time or when the monitor displays a frame. The report includes
+process memory and, where supported, a GPU allocator snapshot when copied.
+For peak dedicated or shared GPU memory, use Windows Task Manager alongside
+the test. Copy the report before navigating again to keep the intended
+measurement.
+
 Use the original test machine for comparisons. Framing the entire piece may
 require GPU buffers for every page. Keep the console log and the last stage
 it printed, and record the GPU model, VRAM, and installed RAM. The 1B preset

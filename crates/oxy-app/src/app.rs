@@ -3,6 +3,7 @@
 use crate::editor::{Editor, ExportFormat, Modifiers, NavigationInput, PointerButton};
 use crate::keymap::{self, Chord, CommandEffect, CommandId, KeyId};
 use crate::navigation_preview::{self, Frame as NavigationFrame};
+use crate::navigation_timing;
 use crate::ui::{self, UiAction};
 use glam::Vec2;
 use oxy_render::{MatcapPreset, ViewportRenderer};
@@ -42,6 +43,8 @@ pub struct AutoRun {
     pub overrides: Vec<String>,
     /// Open the keymap editor on startup. `Some` selects that navigation preset.
     pub open_keymap: Option<crate::keymap::Preset>,
+    /// Capture desktop navigation timings for the local performance report.
+    pub profile_navigation: bool,
 }
 
 type AppliedThemeKey = (
@@ -112,6 +115,7 @@ pub struct App {
     screenshot_request: Option<crate::snapshot::Request>,
     screenshot_result: Option<std::sync::mpsc::Receiver<String>>,
     performance_report: Option<std::sync::mpsc::Receiver<String>>,
+    navigation_timing: Option<navigation_timing::Profiler>,
     /// Running Python plugin process.
     plugin_process: Option<crate::plugins::PluginProcess>,
     /// The running Python plugin's own MCP listener (not the agent's).
@@ -357,6 +361,8 @@ impl App {
             last_frame: Instant::now(),
             initial_files,
             pending_session,
+            navigation_timing: (auto.profile_navigation && auto.screenshot.is_none())
+                .then(navigation_timing::Profiler::default),
             auto,
             frames: 0,
             saved_settings: settings,
@@ -689,7 +695,8 @@ impl App {
         };
         surface.configure(&device, &config);
 
-        let viewport = ViewportRenderer::new(&device, &queue, view_format);
+        let mut viewport = ViewportRenderer::new(&device, &queue, view_format);
+        viewport.set_page_upload_profiling(self.navigation_timing.is_some());
         log::info!("exact face-group colors: {}", viewport.exact_face_colors());
         self.editor.system_info.exact_face_colors = Some(viewport.exact_face_colors());
         // egui does its own gamma handling and prefers a non-sRGB target.
@@ -868,6 +875,7 @@ impl App {
             ed,
             &g.viewport,
             &g.device,
+            self.navigation_timing.as_ref(),
             &mut self.performance_report,
             &mut out.platform_output,
         );
@@ -1115,7 +1123,7 @@ impl App {
                 frustums.push(crate::shot_camera::raster_camera(shot).view_projection(aspect));
             }
         }
-        let navigation_piece = if ed.progressive_viewport
+        let eligible_navigation_piece = if (ed.progressive_viewport || self.navigation_timing.is_some())
             && !comparing
             && !previewing
             && morph_pair.is_none()
@@ -1143,22 +1151,38 @@ impl App {
         } else {
             None
         };
-        let navigation_input =
-            if navigation_piece.is_some() && self.screenshot_request.is_none() && self.auto.screenshot.is_none() {
-                ed.navigation_preview_input()
-            } else {
-                NavigationInput::Interrupted
-            };
+        let navigation_input = if eligible_navigation_piece.is_some()
+            && self.screenshot_request.is_none()
+            && self.auto.screenshot.is_none()
+        {
+            ed.navigation_preview_input()
+        } else {
+            NavigationInput::Interrupted
+        };
+        let recording_navigation = self.navigation_timing.as_mut().is_some_and(|timing| {
+            let view = eligible_navigation_piece
+                .filter(|_| navigation_input != NavigationInput::Interrupted && ed.job.is_none())
+                .map(|piece| navigation_timing::View {
+                    mesh: navigation_preview::Revision::of(ed.id, piece),
+                    camera: pane_cams[0],
+                    rect: ed.canvas,
+                    preview_enabled: ed.progressive_viewport,
+                });
+            timing.observe(view, now)
+        });
+        let mut navigation_stages = navigation_timing::Stages::default();
+        let navigation_piece = eligible_navigation_piece.filter(|_| ed.progressive_viewport);
         let navigation_id = navigation_piece.map(|p| p.id);
+        let preview_input = if navigation_piece.is_some() { navigation_input } else { NavigationInput::Interrupted };
         g.navigation_preview.update(
             &self.egui_ctx,
             ed.id,
             navigation_piece,
-            navigation_input == NavigationInput::Idle && ed.job.is_none(),
+            preview_input == NavigationInput::Idle && ed.job.is_none(),
         );
         let (navigation_frame, mut navigation_repaint) =
-            g.navigation_preview.frame(pane_cams[0], ed.canvas, navigation_input, now);
-        if navigation_input != NavigationInput::Interrupted
+            g.navigation_preview.frame(pane_cams[0], ed.canvas, preview_input, now);
+        if preview_input != NavigationInput::Interrupted
             && let Some(mesh) = g.navigation_preview.mesh()
         {
             g.viewport.sync(&g.device, &g.queue, navigation_preview::DRAW_ID, mesh, hard_edge_angle, false);
@@ -1179,6 +1203,10 @@ impl App {
             };
             let view =
                 oxy_render::MeshView { split_angle_deg: hard_edge_angle, wireframe: piece_wire, frustums: mesh_views };
+            let sync_started = (recording_navigation && p.id == active).then(|| {
+                g.viewport.take_page_upload_wait();
+                Instant::now()
+            });
             let frame = if Some(p.id) == navigation_id { navigation_frame } else { NavigationFrame::Full };
             let show_navigation_preview = match frame {
                 NavigationFrame::Full => {
@@ -1203,6 +1231,12 @@ impl App {
                     pending != 0
                 }
             };
+            if let Some(started) = sync_started {
+                navigation_stages.mesh_sync = started.elapsed();
+                navigation_stages.upload_wait = g.viewport.take_page_upload_wait();
+                navigation_stages.pages = g.viewport.resident_page_counts(p.id);
+                navigation_stages.coarse = show_navigation_preview;
+            }
             if uv_piece == Some(p.id) {
                 let preview = paint_piece.filter(|&id| id == p.id).and_then(|_| {
                     texture_stroke.or_else(|| {
@@ -1438,6 +1472,7 @@ impl App {
             ed.sync_poly_overlay(&mut g.viewport, &g.device, poly_preview_draw);
         }
 
+        let acquire_started = recording_navigation.then(Instant::now);
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -1452,6 +1487,9 @@ impl App {
                 return;
             }
         };
+        if let Some(started) = acquire_started {
+            navigation_stages.acquire = started.elapsed();
+        }
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor { format: Some(g.view_format), ..Default::default() });
@@ -1602,7 +1640,9 @@ impl App {
         if export_area == Some(Area::Window) {
             export_pixels = snapshot::copy_to_buffer(&g.device, &mut encoder, &frame.texture, None);
         }
-        g.queue.submit(extra.into_iter().chain([encoder.finish()]));
+        let command_buffer = encoder.finish();
+        let submit_started = recording_navigation.then(Instant::now);
+        g.queue.submit(extra.into_iter().chain([command_buffer]));
         if let (Some(shot), Some(path)) = (shot.flatten(), &self.auto.screenshot) {
             match shot.save(&g.device, path, Format::Png) {
                 Ok(()) => log::info!("wrote screenshot {}", path.display()),
@@ -1615,6 +1655,11 @@ impl App {
         }
         g.window.pre_present_notify();
         g.queue.present(frame);
+        let timing_repaint = self.navigation_timing.as_mut().and_then(|timing| {
+            let presented = Instant::now();
+            navigation_stages.submit_present = submit_started.map_or(Duration::ZERO, |start| presented - start);
+            timing.presented(now, presented, navigation_input == NavigationInput::Idle, navigation_stages)
+        });
         let export = export.and_then(|request| {
             if scatter_pending
                 && matches!(&request.source, Source::Camera { document, .. } if *document == ed.id)
@@ -1689,6 +1734,7 @@ impl App {
             .into_iter()
             .chain(scatter_pending.then_some(Duration::from_millis(30)))
             .chain(navigation_repaint.map(|delay| delay.saturating_sub(now.elapsed())))
+            .chain(timing_repaint)
             .chain(ed.has_pending_stroke_dabs().then_some(Duration::ZERO))
             .min();
         if repaint_delay == Some(Duration::ZERO) || self.auto.screenshot.is_some() {
