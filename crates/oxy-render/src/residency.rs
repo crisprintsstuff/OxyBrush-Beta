@@ -164,9 +164,15 @@ fn page_bounds(mesh: &Mesh, faces: &Range<usize>) -> Aabb {
     mesh.chunks[first..=last].iter().fold(Aabb::EMPTY, |bounds, chunk| bounds.union(&chunk.aabb))
 }
 
+pub(super) struct PageUploadBudget<'a> {
+    pub cache_bytes: u64,
+    pub max_new_pages: usize,
+    pub pending: Option<&'a mut usize>,
+}
+
 pub(super) struct ResidentSync<'a> {
     pub views: &'a [Mat4],
-    pub budget: u64,
+    pub upload: PageUploadBudget<'a>,
     pub wireframe: bool,
     pub reused: bool,
 }
@@ -191,7 +197,7 @@ impl ViewportRenderer {
         let wanted = cache.select(
             mesh,
             options.views,
-            options.budget,
+            options.upload.cache_bytes,
             gpu.vertices.iter().map(|page| page.layout.as_ref().expect("paged layout").faces.start / limit),
         );
         let mut load: Vec<_> = wanted
@@ -279,6 +285,10 @@ impl ViewportRenderer {
                 false
             });
         }
+        if let Some(pending) = options.upload.pending {
+            *pending = load.len().saturating_sub(options.upload.max_new_pages);
+        }
+        load.truncate(options.upload.max_new_pages);
         if !load.is_empty() {
             let (parts, pages) = self.upload_partitions(
                 device,

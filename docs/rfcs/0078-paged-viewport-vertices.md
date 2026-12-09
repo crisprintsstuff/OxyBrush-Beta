@@ -55,5 +55,15 @@ waiting on every page when a zoom or orbit needs dozens of uploads.
 
 ## Follow-up work
 
+Prototype progressive uploads in the capacity probe. Before returning from
+a close-up, prepare a Level 3 preview of the same human base. Draw the whole
+preview while the stationary target view uploads its Level 7 pages in
+bounded batches, then switch to the complete detailed surface. Compare
+the first preview frame and the worst typical preview frame time with
+the eager orbit, and record total time to full detail. A desktop version
+would also need to invalidate previews after edits, handle changes to the
+requested camera during streaming, and keep the detailed path for editing,
+wireframe, shadows, and exports.
+
 CPU mesh storage and streaming project files remain follow-up work. Total
 memory and CPU mesh limits still determine how large a sculpt can get.

@@ -288,6 +288,35 @@ fn resident_pages_reload_edits_and_keep_both_panes_complete() {
     sync(&mut paged, id, mesh, &[view_left]);
     sync(&mut paged, id, mesh, &[view_right]);
     assert!(before == draw(&mut paged, id, &right));
+
+    // A caller can display a preview while each call uploads one page.
+    // Check that the finished view matches the eager view after Undo.
+    let step_to_right = |paged: &mut ViewportRenderer, mesh: &mut Mesh| {
+        sync(paged, id, mesh, &[view_left]);
+        let mut pending = usize::MAX;
+        let mut steps = 0;
+        while pending > 0 {
+            let mut next_pending = 0;
+            paged.sync_with_upload_limit(
+                &device,
+                &queue,
+                id,
+                mesh,
+                MeshView { split_angle_deg: angle, wireframe: true, frustums: &[view_right] },
+                PageUploadBudget { cache_bytes: 1, max_new_pages: 1, pending: Some(&mut next_pending) },
+            );
+            assert!(next_pending < pending);
+            if steps > 0 {
+                assert_eq!(next_pending, pending - 1);
+            }
+            pending = next_pending;
+            steps += 1;
+        }
+        assert!(steps > 1);
+    };
+    step_to_right(&mut paged, mesh);
+    assert!(before == draw(&mut paged, id, &right));
+
     // Moving vertices across the boundary must invalidate off-screen bounds.
     let vertex = mesh.triangles[hit.triangle as usize][0];
     mesh.positions[vertex as usize].x -= 12.0;
@@ -301,6 +330,10 @@ fn resident_pages_reload_edits_and_keep_both_panes_complete() {
             .any(|page| { page.layout.as_ref().unwrap().faces.contains(&(hit.triangle as usize)) })
     );
     assert!(draw(&mut paged, id, &left) == draw(&mut eager, id, &left));
+    sync(&mut paged, id, mesh, &[view_right]);
+    let right_after_move = draw(&mut paged, id, &right);
+    step_to_right(&mut paged, mesh);
+    assert!(right_after_move == draw(&mut paged, id, &right));
 
     // Shadow maps and transformed instances request full geometry.
     paged.sync(&device, &queue, id, mesh, angle, true);

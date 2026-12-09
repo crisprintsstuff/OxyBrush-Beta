@@ -6,17 +6,20 @@ use oxy_render::{Camera, DrawItem, MeshView, RenderTarget, ViewSettings, Viewpor
 use oxy_sculpt::{BrushKind, BrushSettings, Stroke, StrokeSample, Symmetry};
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SOURCE: u64 = 1;
 const COPY: u64 = 2;
+const PREVIEW: u64 = 3;
+const PAGES_PER_PREVIEW_FRAME: NonZeroUsize = NonZeroUsize::new(8).unwrap();
 
 pub enum Input {
     Sphere(u32),
     CapacitySphere(u32),
-    HumanLevels(usize),
+    HumanLevels { level: usize, progressive: bool },
     Project(PathBuf),
 }
 
@@ -36,8 +39,13 @@ impl Input {
             Some("1b") => Self::CapacitySphere(9129), // 1,000,063,692 triangles
             _ if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("oxb")) => Self::Project(path),
             Some(name) => {
+                let (name, progressive) = name.strip_suffix("-preview").map_or((name, false), |stem| (stem, true));
                 let level = name.strip_prefix("human-l").and_then(|level| level.parse().ok());
-                Self::HumanLevels(level.filter(|level| (1..=8).contains(level)).ok_or(super::USAGE)?)
+                let minimum = if progressive { 4 } else { 1 };
+                Self::HumanLevels {
+                    level: level.filter(|level| (minimum..=8).contains(level)).ok_or(super::USAGE)?,
+                    progressive,
+                }
             }
             None => return Err(super::USAGE.into()),
         })
@@ -52,7 +60,7 @@ pub fn run(
     target: RenderTarget<'_>,
     settings: ViewSettings,
 ) -> Result<()> {
-    let capacity = matches!(input, Input::CapacitySphere(_) | Input::HumanLevels(_));
+    let capacity = matches!(input, Input::CapacitySphere(_) | Input::HumanLevels { .. });
     let mut viewport = Viewport { device, queue, renderer, target, settings };
     if capacity {
         viewport.settings.hard_edge_angle = 180.0;
@@ -65,11 +73,16 @@ pub fn run(
     println!("Baseline, before loading geometry");
     viewport.report(Duration::ZERO, false);
     let mut history = History::default();
+    let mut preview = None;
     let mut scene = match input {
         Input::Sphere(divisions) | Input::CapacitySphere(divisions) => viewport.measure("Build quad sphere", |_| {
             Ok(Scene::new(Piece::new("Sphere", primitives::quad_sphere(divisions, 1.0))))
         })?,
-        Input::HumanLevels(level) => build_human_levels(&mut viewport, &mut history, level)?,
+        Input::HumanLevels { level, progressive } => {
+            let (scene, coarse) = build_human_levels(&mut viewport, &mut history, level, progressive)?;
+            preview = coarse;
+            scene
+        }
         Input::Project(path) => {
             let data = viewport.measure("Read and decode project", |_| Ok(format::load(&path)?))?;
             viewport.measure("Build editable project", |_| Scene::from_data(data).ok_or("unreadable scene".into()))?
@@ -103,7 +116,7 @@ pub fn run(
         v.frame(&camera, &[original])
     })?;
     if capacity {
-        return run_capacity(&mut viewport, &mut scene, camera, history);
+        return run_capacity(&mut viewport, &mut scene, camera, history, preview);
     }
     let mut copy = viewport.measure("Clone editable mesh on CPU", |_| Ok(source.clone_for_viewport()))?;
     viewport.measure("First frame with duplicate", |v| {
@@ -139,7 +152,12 @@ pub fn run(
     Ok(())
 }
 
-fn build_human_levels(viewport: &mut Viewport<'_>, history: &mut History, target: usize) -> Result<Scene> {
+fn build_human_levels(
+    viewport: &mut Viewport<'_>,
+    history: &mut History,
+    target: usize,
+    progressive: bool,
+) -> Result<(Scene, Option<Mesh>)> {
     // The same CC0 base mesh and default Catmull–Clark scheme as the desktop app.
     let mut scene = viewport.measure("Load the male human base", |_| {
         let asset = include_bytes!("../../../oxy-app/assets/base_meshes/human_male.oxb");
@@ -150,6 +168,7 @@ fn build_human_levels(viewport: &mut Viewport<'_>, history: &mut History, target
     let piece = scene.active_mut();
     let (quads, _) = piece.mesh.quad_and_triangle_counts();
     println!("  Level 1: {quads} quads / {} rendered triangles", piece.mesh.triangle_count());
+    let mut preview = None;
     for level in 2..=target {
         let mut stack = piece.multires.take().unwrap_or_else(|| Multires::new_catmull_clark(&piece.mesh, None));
         let prepared = viewport
@@ -166,8 +185,11 @@ fn build_human_levels(viewport: &mut Viewport<'_>, history: &mut History, target
         })?;
         let (quads, _) = piece.mesh.quad_and_triangle_counts();
         println!("  Level {level}: {quads} quads / {} rendered triangles", piece.mesh.triangle_count());
+        if progressive && level == 3 {
+            preview = Some(piece.mesh.clone_for_viewport());
+        }
     }
-    Ok(scene)
+    Ok((scene, preview))
 }
 
 fn run_capacity(
@@ -175,20 +197,36 @@ fn run_capacity(
     scene: &mut Scene,
     mut camera: Camera,
     mut history: History,
+    preview: Option<Mesh>,
 ) -> Result<()> {
     let item = draw_item(SOURCE, true);
     viewport.measure("Redraw the unchanged viewport", |v| v.frame(&camera, &[item]))?;
+    let mut close = camera;
+    close.fov_y *= 0.25;
     viewport.measure("Zoom to a surface region", |v| {
-        let mut close = camera;
-        close.fov_y *= 0.25;
         v.sync_in_view(SOURCE, &mut scene.active_mut().mesh, &close);
         v.frame(&close, &[item])
     })?;
     camera.yaw += 0.65;
-    viewport.measure("Orbit and draw the same piece", |v| {
+    let (prepare, upload, redraw) = viewport.measure("Orbit and draw the same piece", |v| {
+        v.renderer.take_page_upload_wait();
+        let start = Instant::now();
         v.sync_in_view(SOURCE, &mut scene.active_mut().mesh, &camera);
-        v.frame(&camera, &[item])
+        let elapsed = start.elapsed();
+        let batched = v.renderer.take_page_upload_wait();
+        let start = Instant::now();
+        v.wait_for_uploads()?;
+        let upload = batched + start.elapsed();
+        let start = Instant::now();
+        v.frame(&camera, &[item])?;
+        Ok((elapsed.saturating_sub(batched), upload, start.elapsed()))
     })?;
+    println!("  Page selection and staging (ms): {:.3}", prepare.as_secs_f64() * 1000.0);
+    println!("  Upload submission and queue waits (ms): {:.3}", upload.as_secs_f64() * 1000.0);
+    println!("  Redraw after uploads finish (ms): {:.3}", redraw.as_secs_f64() * 1000.0);
+    if let Some(mut preview) = preview {
+        run_progressive_orbit(viewport, &mut scene.active_mut().mesh, &mut preview, &close, &camera)?;
+    }
     let piece = scene.active_mut();
     let piece_id = piece.id;
     let mesh = &mut piece.mesh;
@@ -220,6 +258,67 @@ fn run_capacity(
         v.frame(&camera, &[item])
     })?;
     println!("Single-piece capacity test passed");
+    Ok(())
+}
+
+fn run_progressive_orbit(
+    viewport: &mut Viewport<'_>,
+    mesh: &mut Mesh,
+    preview: &mut Mesh,
+    close: &Camera,
+    orbit: &Camera,
+) -> Result<()> {
+    println!(
+        "Progressive preview: {} triangles, {} new pages per frame",
+        preview.triangle_count(),
+        PAGES_PER_PREVIEW_FRAME
+    );
+    viewport.measure("Warm the Level 3 preview", |v| {
+        v.sync(PREVIEW, preview);
+        v.wait_for_uploads()
+    })?;
+    viewport.measure("Zoom to the same region before progressive orbit", |v| {
+        v.sync_in_view(SOURCE, mesh, close);
+        v.frame(close, &[draw_item(SOURCE, true)])
+    })?;
+    let (mut frames, full_redraw) = viewport.measure("Progressive return and orbit", |v| {
+        let mut frames = Vec::new();
+        let mut previous_pending = usize::MAX;
+        loop {
+            let start = Instant::now();
+            let [_, _, width, height] = v.target.viewport;
+            let frustum = orbit.view_projection(width / height);
+            let pending = v.renderer.sync_view_step(
+                v.device,
+                v.queue,
+                SOURCE,
+                mesh,
+                MeshView { split_angle_deg: v.settings.hard_edge_angle, wireframe: false, frustums: &[frustum] },
+                PAGES_PER_PREVIEW_FRAME,
+            );
+            if pending >= previous_pending {
+                return Err("progressive upload stopped making progress".into());
+            }
+            previous_pending = pending;
+            let item = if pending == 0 { SOURCE } else { PREVIEW };
+            v.frame(orbit, &[draw_item(item, true)])?;
+            let elapsed = start.elapsed();
+            if pending == 0 {
+                return Ok((frames, elapsed));
+            }
+            frames.push(elapsed);
+        }
+    })?;
+    if let Some(first) = frames.first().copied() {
+        frames.sort_unstable();
+        let p95 = frames[(frames.len() * 95).div_ceil(100) - 1];
+        println!("  First preview frame (ms): {:.3}", first.as_secs_f64() * 1000.0);
+        println!("  Preview frames: {} (p95 {:.3} ms)", frames.len(), p95.as_secs_f64() * 1000.0);
+    } else {
+        println!("  Preview frames: 0 (the run needed at most one batch)");
+    }
+    println!("  Full-resolution frame including final batch (ms): {:.3}", full_redraw.as_secs_f64() * 1000.0);
+    viewport.renderer.retain(|id| id != PREVIEW);
     Ok(())
 }
 
@@ -314,6 +413,12 @@ impl Viewport<'_> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer.render(self.device, self.queue, &mut encoder, &self.target, camera, &self.settings, items);
         let submission = self.queue.submit([encoder.finish()]);
+        self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })?;
+        Ok(())
+    }
+
+    fn wait_for_uploads(&self) -> Result<()> {
+        let submission = self.queue.submit([]);
         self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })?;
         Ok(())
     }

@@ -13,7 +13,7 @@ mod modeling;
 mod reference;
 mod residency;
 pub use residency::MeshView;
-use residency::{PageCache, ResidentSync};
+use residency::{PageCache, PageUploadBudget, ResidentSync};
 mod splats;
 mod vertex_pages;
 #[cfg(test)]
@@ -38,6 +38,8 @@ use oxy_mesh::Mesh;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(feature = "stroke-profile")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod diagnostics;
 use wgpu::util::DeviceExt;
@@ -646,6 +648,8 @@ pub struct MeshBufferProfile {
 }
 
 pub struct ViewportRenderer {
+    #[cfg(feature = "stroke-profile")]
+    page_upload_wait_ns: AtomicU64,
     pipeline: wgpu::RenderPipeline,
     pipeline_culled: wgpu::RenderPipeline,
     wireframe_pipeline: wgpu::RenderPipeline,
@@ -1394,6 +1398,8 @@ impl ViewportRenderer {
             usage: wgpu::BufferUsages::STORAGE,
         });
         let mut r = Self {
+            #[cfg(feature = "stroke-profile")]
+            page_upload_wait_ns: AtomicU64::default(),
             splats: splats::SplatPass::new(device, &layout, color_format),
             viewport_layout: layout,
             matcap_view,
@@ -1631,6 +1637,60 @@ impl ViewportRenderer {
         view: MeshView<'_>,
         budget: u64,
     ) -> usize {
+        self.sync_with_upload_limit(
+            device,
+            queue,
+            id,
+            mesh,
+            view,
+            PageUploadBudget { cache_bytes: budget, max_new_pages: usize::MAX, pending: None },
+        )
+    }
+
+    /// Prototype for a caller that displays its own complete preview while
+    /// the full mesh has visible pages pending. Returns the pending count.
+    #[cfg(feature = "stroke-profile")]
+    pub fn sync_view_step(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &mut Mesh,
+        view: MeshView<'_>,
+        max_new_pages: std::num::NonZeroUsize,
+    ) -> usize {
+        let mut pending = 0;
+        self.sync_with_upload_limit(
+            device,
+            queue,
+            id,
+            mesh,
+            view,
+            PageUploadBudget {
+                cache_bytes: residency::PAGE_CACHE_BYTES,
+                max_new_pages: max_new_pages.get(),
+                pending: Some(&mut pending),
+            },
+        );
+        pending
+    }
+
+    /// Time spent submitting uploads and waiting for earlier batches since
+    /// the last read. Copies can overlap staging on the CPU.
+    #[cfg(feature = "stroke-profile")]
+    pub fn take_page_upload_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.page_upload_wait_ns.swap(0, Ordering::Relaxed))
+    }
+
+    fn sync_with_upload_limit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &mut Mesh,
+        view: MeshView<'_>,
+        upload: PageUploadBudget<'_>,
+    ) -> usize {
         let MeshView { split_angle_deg, wireframe, frustums } = view;
         let split_angle_deg = hard_edges::clamp_split_angle(split_angle_deg);
         let want_wireframe = wireframe && mesh.triangle_count() <= MAX_WIREFRAME_TRIANGLES;
@@ -1642,7 +1702,7 @@ impl ViewportRenderer {
             g.topology_version == topology && g.face_version == faces && (g.split_angle - split_angle_deg).abs() <= 1e-3
         };
         let stream = (!frustums.is_empty() || cached.is_some_and(|g| g.residency.is_some()))
-            && residency::should_page(mesh, device.limits().max_buffer_size, budget);
+            && residency::should_page(mesh, device.limits().max_buffer_size, upload.cache_bytes);
         let rebuild = cached.is_none_or(|g| !layout_matches(g) || g.residency.is_some() != stream);
         let reusable =
             share.filter(|_| rebuild || cached.is_some_and(|g| g.viewport_share != share)).and_then(|share| {
@@ -1756,7 +1816,7 @@ impl ViewportRenderer {
                 queue,
                 id,
                 mesh,
-                ResidentSync { views: frustums, wireframe: want_wireframe, budget, reused },
+                ResidentSync { views: frustums, wireframe: want_wireframe, upload, reused },
             );
         }
         let gpu = self.meshes.get_mut(&id).expect("cached mesh");
@@ -1965,10 +2025,14 @@ impl ViewportRenderer {
             {
                 // Keep mapped staging bounded while overlapping the transfer
                 // of the previous batch with CPU packing of the next one.
+                #[cfg(feature = "stroke-profile")]
+                let start = std::time::Instant::now();
                 let submitted = queue.submit([]);
                 if let Some(previous) = previous_upload.replace(submitted) {
                     let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(previous), timeout: None });
                 }
+                #[cfg(feature = "stroke-profile")]
+                self.page_upload_wait_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 pending_bytes = 0;
             }
         }
@@ -1976,7 +2040,11 @@ impl ViewportRenderer {
             && pending_bytes > 0
         {
             // Later draws submit on this queue and wait for these copies in order.
+            #[cfg(feature = "stroke-profile")]
+            let start = std::time::Instant::now();
             queue.submit([]);
+            #[cfg(feature = "stroke-profile")]
+            self.page_upload_wait_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
         (partitions, pages)
     }
