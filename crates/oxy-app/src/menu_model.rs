@@ -816,6 +816,7 @@ mod tests {
             egui::OutputCommand::OpenUrl(url)
                 if url.url == "https://github.com/crisprintsstuff/OxyConvert/releases/latest"
         )));
+        output.drop_without_applying_deltas();
     }
 
     #[test]
