@@ -466,7 +466,7 @@ camera-dependent residency path as the desktop viewport. The report shows
 memory usage and how many pages stay resident as the view changes.
 
 On Windows, extract the `OxyBrush-capacity-probe-windows-x64` artifact from
-**Build Windows capacity probe** in GitHub Actions. Run the probe from
+**Build capacity probe** in GitHub Actions. Run the probe from
 PowerShell in the extracted folder.
 
 ```powershell
@@ -500,6 +500,14 @@ with the base at Level 1. The 173.42-million-quad case takes seven
 subdivisions from the base (`human-l8`). Increase the level only after the
 previous run completes. If the displayed level differs from the original
 scene, compare the reported counts.
+
+For a renderer comparison, run `human-l7` on the same GPU, driver and
+backend before and after the change. Compare **Redraw the unchanged
+viewport**, **Orbit and draw the same piece**, and the buffer memory at
+full view. A pull request with a branch ending in `-level7` also runs
+the base and candidate through Level 7 on the same software Vulkan
+runner. The workflow can run this comparison manually using the Level 7
+option and an optional baseline ref.
 
 Use the original test machine for comparisons. Framing the entire piece may
 require GPU buffers for every page. Keep the console log and the last stage

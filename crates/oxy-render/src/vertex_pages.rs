@@ -15,7 +15,22 @@ pub(super) struct PageLayout {
 }
 
 impl PageLayout {
-    pub fn remap(indices: &mut [[u32; 3]], faces: Range<usize>) -> Self {
+    pub fn remap(indices: &mut [[u32; 3]], faces: Range<usize>, owned: Option<Range<u32>>) -> Self {
+        if let Some(owned) = owned {
+            // Full, unfiltered chunks reference all of their own vertices.
+            // Only vertices shared across page boundaries need a sort.
+            let mut ids: Vec<_> = indices.as_flattened().iter().copied().filter(|v| !owned.contains(v)).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let prefix = ids.partition_point(|&v| v < owned.start);
+            drop(ids.splice(prefix..prefix, owned.clone()));
+            let layout = Self { ids, faces };
+            indices.par_iter_mut().for_each(|triangle| {
+                *triangle = triangle
+                    .map(|v| if owned.contains(&v) { v - owned.start + prefix as u32 } else { layout.local(v) });
+            });
+            return layout;
+        }
         let mut ids = indices.as_flattened().to_vec();
         ids.par_sort_unstable();
         ids.dedup();
@@ -31,6 +46,22 @@ impl PageLayout {
 
     fn local_range(&self, ids: Range<u32>) -> Range<usize> {
         self.ids.partition_point(|&v| v < ids.start)..self.ids.partition_point(|&v| v < ids.end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_vertex_remap_matches_sorting_including_shared_vertices() {
+        let faces = [[6, 7, 2], [7, 8, 12], [2, 8, 6]];
+        let mut sorted = faces;
+        let mut by_owner = faces;
+        let expected = PageLayout::remap(&mut sorted, 0..3, None);
+        let actual = PageLayout::remap(&mut by_owner, 0..3, Some(6..9));
+        assert_eq!(actual.ids, expected.ids);
+        assert_eq!(by_owner, sorted);
     }
 }
 

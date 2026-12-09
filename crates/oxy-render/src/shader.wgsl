@@ -124,8 +124,7 @@ fn mesh_vertex(v: VsIn) -> VsOut {
     let vp = (u.view * vec4<f32>(v.position, 1.0)).xyz;
     o.view_depth = -vp.z;
     o.view_pos = vp;
-    // Paint is stored as the sRGB color the user picked; shade in linear.
-    o.paint = pow(unpack(v.paint), vec3<f32>(2.2));
+    o.paint = linear_vertex_paint(v.paint);
     o.world_pos = v.position;
     o.world_normal = v.normal;
     return o;
@@ -159,12 +158,11 @@ fn vs_main_instanced(v: VsIn, inst: InstIn) -> VsOut {
     let vp = (u.view * vec4<f32>(wp, 1.0)).xyz;
     o.view_depth = -vp.z;
     o.view_pos = vp;
-    // Paint is stored as the sRGB color the user picked; shade in linear.
     if (piece.fur_root.w > 0.5) {
         // Interpolate strand position so the gradient works between ribbon vertices.
         o.paint = vec3<f32>(v.position.y, 0.0, 0.0);
     } else {
-        o.paint = pow(unpack(v.paint), vec3<f32>(2.2));
+        o.paint = linear_vertex_paint(v.paint);
     }
     o.world_pos = wp;
     o.world_normal = wn;
@@ -488,6 +486,14 @@ fn lit_color(n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn_in: vec3<f32>, front
 
 fn unpack(c: u32) -> vec3<f32> {
     return vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
+}
+
+fn linear_vertex_paint(c: u32) -> vec3<f32> {
+    // Unpainted vertices store white, which is already linear white.
+    if ((c & 0x00ffffffu) == 0x00ffffffu) {
+        return vec3<f32>(1.0);
+    }
+    return pow(unpack(c), vec3<f32>(2.2));
 }
 
 @fragment

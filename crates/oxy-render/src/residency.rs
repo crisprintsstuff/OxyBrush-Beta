@@ -21,7 +21,9 @@ pub struct MeshView<'a> {
 /// Keep off-screen geometry within a per-piece budget. Visible geometry
 /// has priority even when the whole piece fills the frame.
 pub(super) const PAGE_CACHE_BYTES: u64 = 512 * 1024 * 1024;
-const PAGE_TRIANGLES: usize = 512 * 1024;
+// A dense surface generally needs one vertex per two triangles. Leave
+// room for boundary vertices so most pages can use 16-bit indices.
+const PAGE_TRIANGLES: usize = 96 * 1024;
 
 pub(super) fn should_page(mesh: &Mesh, max_buffer_size: u64, budget: u64) -> bool {
     let bytes = mesh.vertex_count() as u64 * size_of::<GpuVertex>() as u64;
@@ -269,7 +271,7 @@ impl ViewportRenderer {
                     device,
                     &gpu.piece_uniforms,
                     source.indices.clone(),
-                    source.index_count,
+                    (source.index_count, source.index_format),
                     source.face_colors.clone(),
                     0,
                 );

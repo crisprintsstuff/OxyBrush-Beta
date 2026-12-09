@@ -51,6 +51,8 @@ fn paged_vertices_match_rendering_through_stroke_and_undo() {
     let paged_upload = start.elapsed();
     let buffers = &paged.meshes[&id];
     assert!(buffers.vertices.len() > 2);
+    assert!(buffers.partitions.iter().all(|partition| partition.index_format == wgpu::IndexFormat::Uint16));
+    assert_eq!(reference.meshes[&id].partitions[0].index_format, wgpu::IndexFormat::Uint32);
     assert_eq!(reference.meshes[&id].vertices.len(), 1);
     assert!(paged.mesh_buffer_profile().largest <= CAP);
     assert!(!buffers.hard.is_empty());
