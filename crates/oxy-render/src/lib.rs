@@ -572,6 +572,7 @@ struct GpuPartition {
     draw: bool,
     indices: wgpu::Buffer,
     index_count: u32,
+    index_format: wgpu::IndexFormat,
     face_colors: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
@@ -629,7 +630,7 @@ impl GpuMesh {
             if bind_piece {
                 pass.set_bind_group(1, &part.bind_group, &[]);
             }
-            pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(part.indices.slice(..), part.index_format);
             pass.draw_indexed(0..part.index_count, 0, 0..count);
         }
     }
@@ -1672,7 +1673,7 @@ impl ViewportRenderer {
                             device,
                             &piece_uniforms,
                             part.indices.clone(),
-                            part.index_count,
+                            (part.index_count, part.index_format),
                             part.face_colors.clone(),
                             part.page,
                         );
@@ -1874,10 +1875,13 @@ impl ViewportRenderer {
         let any_hidden = *any_hidden;
         let remap_indices = any_hidden || !hard.is_empty() || paging.is_some();
         let mut remapped = Vec::new();
+        let mut compact_indices = Vec::new();
         let mut colors = Vec::new();
         let mut partitions = Vec::new();
         let mut pages = Vec::new();
         let mut previous_upload = None;
+        let mut pending_bytes = 0;
+        const UPLOAD_BATCH_BYTES: u64 = 32 * 1024 * 1024;
         // Visit source faces in order so draw indices, corner UVs, and primitive colors stay aligned.
         for range in ranges {
             let triangles = &mesh.triangles[range.clone()];
@@ -1885,9 +1889,22 @@ impl ViewportRenderer {
             let page = pages.len();
             let indices = if remap_indices {
                 remapped.clear();
-                remapped.extend(visible.clone().map(|t| hard.remap(t as u32, mesh.triangles[t])));
+                if !any_hidden && hard.is_empty() {
+                    remapped.extend_from_slice(triangles);
+                } else {
+                    remapped.extend(visible.clone().map(|t| hard.remap(t as u32, mesh.triangles[t])));
+                }
                 if let Some((copy_fans, _)) = paging.filter(|_| !remapped.is_empty()) {
-                    let layout = PageLayout::remap(&mut remapped, range.clone());
+                    let owned = (!any_hidden
+                        && hard.is_empty()
+                        && range.start.is_multiple_of(oxy_mesh::CHUNK_TRIANGLES)
+                        && (range.end == mesh.triangle_count() || range.end.is_multiple_of(oxy_mesh::CHUNK_TRIANGLES)))
+                    .then(|| {
+                        let first = mesh.triangle_chunk(range.start as u32) as usize;
+                        let last = mesh.triangle_chunk((range.end - 1) as u32) as usize;
+                        mesh.chunks[first].vertices.start..mesh.chunks[last].vertices.end
+                    });
+                    let layout = PageLayout::remap(&mut remapped, range.clone(), owned);
                     let lut = if self.exact_face_colors { &[] } else { lut };
                     pages.push(PageVertices { mesh, lut, hard, copy_fans }.upload(device, layout));
                 }
@@ -1898,9 +1915,18 @@ impl ViewportRenderer {
             if indices.is_empty() {
                 continue;
             }
+            let (index_format, index_bytes) = if paging.is_some()
+                && pages[page].layout.as_ref().expect("paged layout").ids.len() <= usize::from(u16::MAX) + 1
+            {
+                compact_indices.clear();
+                compact_indices.extend(indices.as_flattened().iter().map(|&v| v as u16));
+                (wgpu::IndexFormat::Uint16, bytemuck::cast_slice(compact_indices.as_slice()))
+            } else {
+                (wgpu::IndexFormat::Uint32, bytemuck::cast_slice(indices))
+            };
             let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("oxy partition indices"),
-                contents: bytemuck::cast_slice(indices),
+                contents: index_bytes,
                 usage: wgpu::BufferUsages::INDEX,
             });
             let faces = per_face_colors.then(|| {
@@ -1923,23 +1949,34 @@ impl ViewportRenderer {
             });
             let face_colors =
                 faces.or_else(|| uniform_color.clone()).unwrap_or_else(|| self.default_face_colors.clone());
+            if paging.is_some() {
+                pending_bytes += pages[page].buffer.size() + index_buffer.size() + face_colors.size();
+            }
             partitions.push(self.bind_partition(
                 device,
                 piece_uniforms,
                 index_buffer,
-                (indices.len() * 3) as u32,
+                ((indices.len() * 3) as u32, index_format),
                 face_colors,
                 page,
             ));
-            if let Some((_, queue)) = paging {
-                // On native wgpu, mapped buffers use temporary staging.
-                // Submit pages as they are built so those allocations do
-                // not pile up until the first frame of an oversized mesh.
+            if let Some((_, queue)) = paging
+                && pending_bytes >= UPLOAD_BATCH_BYTES
+            {
+                // Keep mapped staging bounded while overlapping the transfer
+                // of the previous batch with CPU packing of the next one.
                 let submitted = queue.submit([]);
                 if let Some(previous) = previous_upload.replace(submitted) {
                     let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(previous), timeout: None });
                 }
+                pending_bytes = 0;
             }
+        }
+        if let Some((_, queue)) = paging
+            && pending_bytes > 0
+        {
+            // Later draws submit on this queue and wait for these copies in order.
+            queue.submit([]);
         }
         (partitions, pages)
     }
@@ -1949,7 +1986,7 @@ impl ViewportRenderer {
         device: &wgpu::Device,
         piece_uniforms: &wgpu::Buffer,
         indices: wgpu::Buffer,
-        index_count: u32,
+        (index_count, index_format): (u32, wgpu::IndexFormat),
         face_colors: wgpu::Buffer,
         page: usize,
     ) -> GpuPartition {
@@ -1961,7 +1998,7 @@ impl ViewportRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: face_colors.as_entire_binding() },
             ],
         });
-        GpuPartition { page, draw: true, indices, index_count, face_colors, bind_group }
+        GpuPartition { page, draw: true, indices, index_count, index_format, face_colors, bind_group }
     }
 
     pub fn clear_base_color_preview(&mut self) {

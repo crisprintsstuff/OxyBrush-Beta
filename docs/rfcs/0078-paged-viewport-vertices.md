@@ -44,6 +44,15 @@ instances use the full geometry because the live camera bounds alone cannot
 select all their contributors. Benchmark orbiting, revisiting an evicted
 area, and editing a duplicate on the same dense scene.
 
+Use smaller resident pages so a page with at most 65,536 drawing vertices
+can draw with 16-bit indices. Pages with more vertices use 32-bit indices.
+Keep primitive order and apply the same bounds rules to both formats. For
+whole chunks without hidden faces or split normals, remap their contiguous
+owned vertex IDs directly and sort only the vertices shared across page
+boundaries. Submit about 32 MiB of uploads at a time and wait for the
+previous batch before packing another. This bounds staging memory without
+waiting on every page when a zoom or orbit needs dozens of uploads.
+
 ## Follow-up work
 
 CPU mesh storage and streaming project files remain follow-up work. Total
