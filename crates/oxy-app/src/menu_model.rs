@@ -20,6 +20,8 @@ use crate::ui::UiAction;
 use oxy_render::{InactiveLook, MatcapPreset};
 use std::collections::HashMap;
 
+pub(crate) const DOWNLOAD_OXYCONVERT: &str = "Download OxyConvert…";
+
 /// What an item does when chosen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MenuId {
@@ -68,6 +70,7 @@ pub enum MenuId {
     PluginWorkspace(usize),
     PythonPlugin(usize),
     InstallAddon,
+    DownloadOxyConvert,
     OpenPluginsFolder,
     ReloadPlugins,
     ManagePlugins,
@@ -656,6 +659,7 @@ fn plugins_menu(ed: &Editor, busy: bool) -> Vec<Node> {
     }
     v.extend([
         item(MenuId::InstallAddon, "Install add-on…"),
+        item(MenuId::DownloadOxyConvert, DOWNLOAD_OXYCONVERT),
         cmd(Cmd::RunScript, "Run Python script…"),
         item(MenuId::OpenPluginsFolder, "Open plugins folder"),
         item(MenuId::ReloadPlugins, "Reload plugins"),
@@ -749,6 +753,7 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
         MenuId::PluginWorkspace(i) => ed.open_addon_workspace(i),
         MenuId::PythonPlugin(i) => ed.request_run_plugin = ed.plugins.get(i).map(|p| p.path.clone()),
         MenuId::InstallAddon => ed.request_install_addon = true,
+        MenuId::DownloadOxyConvert => open("https://github.com/crisprintsstuff/OxyConvert/releases/latest".into()),
         MenuId::OpenPluginsFolder => ed.request_open_plugins_dir = true,
         MenuId::ReloadPlugins => ed.request_reload_plugins = true,
         MenuId::ManagePlugins => ed.open_settings(crate::editor::SettingsTab::Plugins),
@@ -790,6 +795,28 @@ mod tests {
             all_items(&m.items, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn plugins_menu_opens_oxyconvert_release_in_browser() {
+        let mut ed = Editor::default();
+        let menu = plugins_menu(&ed, false);
+        let mut tools = Vec::new();
+        all_items(&menu, &mut tools);
+        let download = tools.iter().find(|item| item.id == MenuId::DownloadOxyConvert).unwrap();
+        assert!(download.enabled);
+        assert_eq!(download.label, "Download OxyConvert…");
+
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(activate(&mut ed, ui.ctx(), download.id).is_none());
+        });
+        assert!(output.platform_output.commands.iter().any(|command| matches!(
+            command,
+            egui::OutputCommand::OpenUrl(url)
+                if url.url == "https://github.com/crisprintsstuff/OxyConvert/releases/latest"
+        )));
+        output.drop_without_applying_deltas();
     }
 
     #[test]

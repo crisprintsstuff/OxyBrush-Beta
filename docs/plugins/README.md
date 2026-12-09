@@ -42,6 +42,9 @@ grouped Undo, and temporary desktop render previews. [Python SDK guide](../../py
 - **Install add-on…** installs an `.oxyaddon` file: a plugin packed into
   one file. **Open plugins folder** shows where plugins live, and **Reload
   plugins** picks up changes.
+- **Download OxyConvert…** opens the official download page in your browser.
+  Use the standalone converter to turn supported scripts and add-ons into
+  `.oxyaddon` packages. [OxyConvert downloads](https://github.com/crisprintsstuff/OxyConvert/releases/latest)
 - **The command palette** lists every plugin command as
   `Plugin: <name> — <command>`.
 - **Workspaces** in OxyBrush Beta shows a dedicated tab for in-app plugins

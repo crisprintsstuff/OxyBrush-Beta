@@ -1294,6 +1294,14 @@ pub fn plugins_menu(ui: &mut Ui, ed: &mut Editor) {
         ed.request_install_addon = true;
         ui.close();
     }
+    if ui
+        .button(crate::menu_model::DOWNLOAD_OXYCONVERT)
+        .on_hover_text("Open the OxyConvert downloads in your browser")
+        .clicked()
+    {
+        let _ = crate::menu_model::activate(ed, ui.ctx(), crate::menu_model::MenuId::DownloadOxyConvert);
+        ui.close();
+    }
     if ui.button("Run Python script…").clicked() {
         ed.request_run_script = true;
         ui.close();
