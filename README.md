@@ -230,6 +230,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 - **Wireframe and floor grid.** Toggle polygon edges with Shift+W. Right-click the viewport's Wireframe icon to set line opacity or color. The floor grid follows the model's size and position.
 - **Inactive pieces** (View > Inactive pieces): greyed out, darkened, tinted with a color you choose, or shown in their true materials.
 - **Camera:** a focal length from 15 to 200 mm (35 mm equivalent), orthographic view, numpad side views, and an axis gizmo you click to snap to a side or drag to orbit.
+- **Viewport Measure:** open **Tools > Measure…** to pick two surface points for distance or three for an angle. Snap to vertices, read X/Y/Z offsets, and copy results in millimeters or inches using the scene scale. Points stay in the open project tab until you clear them or close the tool. [RFC 0080](docs/rfcs/0080-viewport-measure.md)
 
 ### 3D printing
 

@@ -48,8 +48,8 @@ impl OrbitAround {
     }
 }
 
-/// How lengths are shown to the user (Preferences > Units): the Measure
-/// plugin and any plugin that asks (`units()` in the plugin API).
+/// How lengths are shown to the user (Preferences > Units): Measure and any
+/// plugin that asks (`units()` in the plugin API).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Units {
     /// Millimetres (volumes in cubic centimetres).

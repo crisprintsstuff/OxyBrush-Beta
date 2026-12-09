@@ -3173,6 +3173,10 @@ impl Editor {
             }
             self.activate_pane_at(p);
         }
+        if crate::measure_ui::pointer_down(self, p, button) {
+            self.orbit_picked = false;
+            return;
+        }
         if let Some(piece) = crate::decimate_ui::preview_piece(&self.documents[self.active_document])
             && self.preview_in_place() == Some(piece)
         {
@@ -4543,10 +4547,11 @@ impl Editor {
                 return true;
             }
         }
-        if self.spheres_pointer_moved(pos)
-            || self.tube_pointer_moved(pos)
-            || self.retopo_pointer_moved(pos)
-            || self.poly_pointer_moved(pos)
+        if !crate::measure_ui::active(self)
+            && (self.spheres_pointer_moved(pos)
+                || self.tube_pointer_moved(pos)
+                || self.retopo_pointer_moved(pos)
+                || self.poly_pointer_moved(pos))
         {
             return true;
         }
@@ -6351,6 +6356,7 @@ impl Editor {
         self.pointer_up();
         self.job = None;
         self.oxymorph = None;
+        self.measure = None;
         self.scene = scene;
         self.performance_operation = None;
         if comparison {
@@ -11705,7 +11711,11 @@ impl Editor {
                 E::None
             }
             C::Cancel => {
-                self.cancel_drag();
+                if matches!(self.drag, Drag::None) && crate::measure_ui::active(self) {
+                    self.measure = None;
+                } else {
+                    self.cancel_drag();
+                }
                 E::None
             }
             C::Brush1
@@ -15758,6 +15768,66 @@ mod tests {
         assert!(e.wasm_plugin_errors.is_empty(), "{:?}", e.wasm_plugin_errors);
         let slot = e.wasm_plugins.iter().position(|p| p.name == name).expect("bundled plugin");
         (e, slot, dir)
+    }
+
+    #[test]
+    fn measure_picks_visible_surface_points_without_editing_the_mesh() {
+        let mut ed = editor();
+        ed.show_welcome = false;
+        ed.canvas_full = ed.canvas;
+        center(&mut ed);
+        let original = ed.scene.active().mesh.positions.clone();
+        let revision = ed.history.revision();
+        let hit = ed.surface_hit_at(ed.pointer.unwrap()).unwrap();
+        crate::measure_ui::open(&mut ed);
+        assert!(crate::ui::context_hint(&ed).starts_with("Measure"));
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_up();
+        assert_eq!(ed.measure.as_ref().unwrap().points, [hit.point]);
+
+        ed.measure.as_mut().unwrap().snap_vertex = true;
+        let triangle = ed.scene.active().mesh.triangles[hit.triangle as usize];
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_up();
+        let snapped = ed.measure.as_ref().unwrap().points[1];
+        assert!(triangle.iter().any(|&v| original[v as usize] == snapped));
+
+        ed.scene.active_mut().visible = false;
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::Orbit));
+        ed.pointer_up();
+        assert_eq!(ed.measure.as_ref().unwrap().points.len(), 2);
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        assert_eq!(ed.history.revision(), revision);
+        ed.perform_command(CommandId::Cancel);
+        assert!(ed.measure.is_none());
+    }
+
+    #[test]
+    fn measure_uses_the_clicked_split_pane_and_stays_with_its_project() {
+        let mut ed = editor();
+        ed.show_welcome = false;
+        ed.canvas_full = ed.canvas;
+        ed.set_split(crate::split_view::SplitLayout::LeftRight);
+        let panes = crate::split_view::pane_rects(ed.split, ed.canvas_full, ed.split_ratio);
+        let [x, y, width, height] = panes[1];
+        let local = Vec2::new(width, height) * 0.5;
+        let (origin, ray) = ed.pane_cameras()[1].ray(local, Vec2::new(width, height));
+        let hit = ed.scene.active().mesh.raycast(origin, ray).unwrap();
+        ed.pointer = Some(Vec2::new(x, y) + local);
+        crate::measure_ui::open(&mut ed);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_up();
+        assert_eq!(ed.active_pane, 1);
+        assert_eq!(ed.measure.as_ref().unwrap().points, [hit.point]);
+
+        let original = ed.active_document;
+        ed.add_tab("sphere");
+        assert!(ed.measure.is_none());
+        ed.switch_tab(original);
+        assert_eq!(ed.measure.as_ref().unwrap().points, [hit.point]);
+        ed.replace_document(Scene::empty(), None);
+        assert!(ed.measure.is_none());
     }
 
     #[test]

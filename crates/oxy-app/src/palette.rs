@@ -240,6 +240,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             |e| e.show_deform = true,
         ),
         cmd(ed, Cmd::PoseRig, "rig bind pose bones joint skeleton oxyspheres", Editor::open_pose_rig),
+        cmd(ed, Cmd::Measure, "measure ruler caliper distance angle length units dimension", crate::measure_ui::open),
         cmd(ed, Cmd::ClothFilter, "cloth simulation fabric drape gravity collision garment", Editor::cloth_open),
         cmd(ed, Cmd::ClothBrush, "cloth fabric pull folds wrinkles", Editor::cloth_toggle_brush),
         cmd(ed, Cmd::DenseCloth, "cloth mesh limit dense 24000 250000 triangles", Editor::cloth_toggle_dense),
@@ -1083,6 +1084,8 @@ mod tests {
         for (query, id, path) in [
             ("pieces > split > masked geometry", Cmd::SplitMasked, "Pieces › Split › Masked geometry"),
             ("mesh repair close holes", Cmd::CloseHoles, "Mesh › Repair › Close holes"),
+            ("tools measure", Cmd::Measure, "Tools › Measure…"),
+            ("measure distance", Cmd::Measure, "Tools › Measure…"),
             (
                 "tools sculpt versions sculpt patches",
                 Cmd::SculptPatches,
