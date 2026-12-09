@@ -509,6 +509,19 @@ the base and candidate through Level 7 on the same software Vulkan
 runner. The workflow can run this comparison manually using the Level 7
 option and an optional baseline ref.
 
+`human-l7-preview` also tries an incremental return from the same close-up.
+It preloads the Level 3 surface, then draws that complete preview while it
+uploads at most eight detailed pages per frame. Compare time to the first
+preview, the 95th-percentile preview frame time, and total time until the
+full-resolution frame with the eager **Orbit and draw the same piece**
+stage. The eager stage reports CPU selection and staging, time spent in
+upload submissions and queue waits, and the redraw after the uploads.
+GPU copies can overlap CPU staging, so the upload number is elapsed time
+spent submitting and waiting. Use the workflow's progressive option or a
+pull request branch ending in `-preview-level7` to run the prototype there.
+That branch compares both modes in the candidate binary, using one Level 7
+mesh build.
+
 Use the original test machine for comparisons. Framing the entire piece may
 require GPU buffers for every page. Keep the console log and the last stage
 it printed, and record the GPU model, VRAM, and installed RAM. The 1B preset
