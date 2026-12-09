@@ -38,8 +38,8 @@ use oxy_mesh::Mesh;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(feature = "stroke-profile")]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub mod diagnostics;
 use wgpu::util::DeviceExt;
@@ -648,8 +648,7 @@ pub struct MeshBufferProfile {
 }
 
 pub struct ViewportRenderer {
-    #[cfg(feature = "stroke-profile")]
-    page_upload_wait_ns: AtomicU64,
+    page_upload_wait_ns: Option<AtomicU64>,
     pipeline: wgpu::RenderPipeline,
     pipeline_culled: wgpu::RenderPipeline,
     wireframe_pipeline: wgpu::RenderPipeline,
@@ -1398,8 +1397,7 @@ impl ViewportRenderer {
             usage: wgpu::BufferUsages::STORAGE,
         });
         let mut r = Self {
-            #[cfg(feature = "stroke-profile")]
-            page_upload_wait_ns: AtomicU64::default(),
+            page_upload_wait_ns: cfg!(feature = "stroke-profile").then(AtomicU64::default),
             splats: splats::SplatPass::new(device, &layout, color_format),
             viewport_layout: layout,
             matcap_view,
@@ -1679,11 +1677,24 @@ impl ViewportRenderer {
         residency::should_page(mesh, device.limits().max_buffer_size, residency::PAGE_CACHE_BYTES)
     }
 
+    /// Enable timing for uploads on this renderer. Disabled by default unless
+    /// built with the stroke profiler.
+    pub fn set_page_upload_profiling(&mut self, enabled: bool) {
+        self.page_upload_wait_ns = enabled.then(AtomicU64::default);
+    }
+
     /// Time spent submitting uploads and waiting for earlier batches since
     /// the last read. Copies can overlap staging on the CPU.
-    #[cfg(feature = "stroke-profile")]
-    pub fn take_page_upload_wait(&self) -> std::time::Duration {
-        std::time::Duration::from_nanos(self.page_upload_wait_ns.swap(0, Ordering::Relaxed))
+    pub fn take_page_upload_wait(&self) -> Duration {
+        self.page_upload_wait_ns
+            .as_ref()
+            .map_or(Duration::ZERO, |ns| Duration::from_nanos(ns.swap(0, Ordering::Relaxed)))
+    }
+
+    /// Resident and known detail pages for one mesh.
+    pub fn resident_page_counts(&self, id: u64) -> Option<(usize, usize)> {
+        let mesh = self.meshes.get(&id)?;
+        Some((mesh.vertices.len(), mesh.residency.as_ref()?.page_count()))
     }
 
     fn sync_with_upload_limit(
@@ -2029,14 +2040,14 @@ impl ViewportRenderer {
             {
                 // Keep mapped staging bounded while overlapping the transfer
                 // of the previous batch with CPU packing of the next one.
-                #[cfg(feature = "stroke-profile")]
-                let start = std::time::Instant::now();
+                let measurement = self.page_upload_wait_ns.as_ref().map(|ns| (ns, Instant::now()));
                 let submitted = queue.submit([]);
                 if let Some(previous) = previous_upload.replace(submitted) {
                     let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(previous), timeout: None });
                 }
-                #[cfg(feature = "stroke-profile")]
-                self.page_upload_wait_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                if let Some((ns, start)) = measurement {
+                    ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
                 pending_bytes = 0;
             }
         }
@@ -2044,11 +2055,11 @@ impl ViewportRenderer {
             && pending_bytes > 0
         {
             // Later draws submit on this queue and wait for these copies in order.
-            #[cfg(feature = "stroke-profile")]
-            let start = std::time::Instant::now();
+            let measurement = self.page_upload_wait_ns.as_ref().map(|ns| (ns, Instant::now()));
             queue.submit([]);
-            #[cfg(feature = "stroke-profile")]
-            self.page_upload_wait_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if let Some((ns, start)) = measurement {
+                ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
         }
         (partitions, pages)
     }

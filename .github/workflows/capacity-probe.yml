@@ -14,12 +14,17 @@ on:
         description: Also run the experimental progressive preview
         type: boolean
         default: false
+      desktop:
+        description: Build the Windows app for in-viewport timing
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/capacity-probe.yml
       - crates/oxy-render/examples/stroke_timing.rs
       - crates/oxy-render/examples/stroke_timing/lifecycle.rs
       - crates/oxy-render/src/**
+      - crates/oxy-app/src/navigation_timing.rs
 
 permissions:
   contents: read
@@ -37,6 +42,20 @@ jobs:
         with:
           name: OxyBrush-capacity-probe-windows-x64
           path: target/release/examples/stroke_timing.exe
+          if-no-files-found: error
+
+  desktop-timing:
+    if: inputs.desktop || (github.event_name == 'pull_request' && endsWith(github.head_ref, '-viewport-timing'))
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --profile dist -p oxy-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OxyBrush-desktop-timing-windows-x64
+          path: target/dist/oxybrush.exe
           if-no-files-found: error
 
   level7:
