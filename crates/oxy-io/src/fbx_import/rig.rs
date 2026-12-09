@@ -31,7 +31,7 @@ impl Binding {
                 if !marked.insert(index) {
                     break;
                 }
-                if marked.len() > MAX_BONES {
+                if marked.len() > MAX_BONES * 2 {
                     return Err("too many joints for OxyPose");
                 }
                 current = nodes[index].parent.filter(|&parent| limb(parent));
@@ -56,6 +56,33 @@ impl Binding {
                 marked.insert(j);
             }
         }
+        // OxyBrush emits sibling bones for individual links at a guide fork.
+        // Recover the same source joints and parent relationships on reimport.
+        let guide_source = |index: usize| {
+            scene
+                .document
+                .node(scene.document.object(nodes[index].id)?)?
+                .child("OxyBrushGuideSource")?
+                .value(0)?
+                .as_i64()
+                .and_then(|id| scene.hierarchy.index_of(id))
+        };
+        let guide_links: BTreeMap<_, _> = marked
+            .iter()
+            .filter_map(|&index| {
+                let source = guide_source(index)?;
+                (source < index
+                    && marked.contains(&source)
+                    && guide_source(source).is_none()
+                    && nodes[source].parent == nodes[index].parent
+                    && !links.contains_key(&index)
+                    && to_glam(&scene.worlds[source].world)
+                        .w_axis
+                        .abs_diff_eq(to_glam(&scene.worlds[index].world).w_axis, 1e-4))
+                .then_some((index, source))
+            })
+            .collect();
+        marked.retain(|index| !guide_links.contains_key(index));
         if marked.len() > MAX_BONES {
             return Err("too many joints for OxyPose");
         }
@@ -74,6 +101,10 @@ impl Binding {
                     .unwrap_or_else(|| to_glam(&scene.worlds[j].world));
                 let mut parent = node.parent;
                 while let Some(p) = parent {
+                    if let Some(&source) = guide_links.get(&p) {
+                        parent = Some(source);
+                        break;
+                    }
                     if joint_indices.contains_key(&p) {
                         break;
                     }

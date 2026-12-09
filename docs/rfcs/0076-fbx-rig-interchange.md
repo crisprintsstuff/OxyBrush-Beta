@@ -32,11 +32,23 @@ skins import as geometry with an explanation. A subdivided skin exports
 its base mesh with the base weights. FBX scene units are expressed in meters.
 The FBX payload describes the bind-pose skeleton and linear skin weights.
 
-When a bind skeleton supplies translation-only frames, the FBX exporter
-aligns each bone's local Y axis to its longest outgoing link. A leaf
-follows its incoming link. The exported bind matrices use those same
-frames, with the original joint locations and skin weights. Rigs with
-authored bind orientations retain those orientations.
+For OxySpheres-style bind skeletons with translation-only frames, each
+distinct guide link has a bone aimed along it. At a fork, the original
+joint supplies the longest outgoing link, and the remaining links get
+named bones at the same pivot. The outgoing bones share their incoming
+bone as parent. This preserves each span when an FBX reader infers lengths
+from children, and lets the branches rotate independently. Source joints
+keep their names, locations, and skin weights. OxyBrush recognizes its
+exported branch links when reimporting and restores the source joint
+hierarchy. Rigs with authored bind orientations keep their hierarchy and
+axes.
+
+In Blender's FBX importer, enable **Armature > Ignore Leaf Bones** for
+OxySpheres exports. Blender uses the last sphere as the tail of the
+preceding bone and combines the endpoint's skin weights with that bone.
+This keeps the top of the head, fingertips, and toes at their guide
+endpoints. Leave that option off when you need every joint of an authored
+FBX rig.
 
 ## Acceptance
 

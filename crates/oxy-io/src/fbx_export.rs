@@ -6,8 +6,9 @@ use fbx_reader::{Array, Node, Value};
 use glam::{EulerRot, Mat4, Vec3};
 use oxy_mesh::{
     Mesh,
-    rig::{BindJoint, Rig},
+    rig::{BindJoint, MAX_JOINT_NAME_BYTES, Rig},
 };
+use std::collections::HashSet;
 use std::path::Path;
 
 pub struct FbxExportPiece<'a> {
@@ -29,23 +30,26 @@ pub fn export_fbx(path: &Path, pieces: &[FbxExportPiece<'_>], armature_name: &st
             return Err(Error::Format("FBX piece has too many control points".into()));
         }
         let weights = if let Some(rig) = piece.rig {
-            let (mut joints, positions) = rig.bind_geometry(piece.mesh).ok_or_else(|| {
+            let (joints, positions) = rig.bind_geometry(piece.mesh).ok_or_else(|| {
                 Error::Format(format!("{} needs a valid single-resolution skin to export an FBX bind pose", piece.name))
             })?;
-            if rig.has_translation_only_bind_frames() {
-                align_guide_bone_axes(&mut joints);
-            }
+            let (joints, source_joints, guide_sources) = if rig.has_translation_only_bind_frames() {
+                guide_bone_links(&joints)
+            } else {
+                let source_joints = (0..joints.len()).collect();
+                (joints, source_joints, Vec::new())
+            };
             let rows = rig.mesh_weights(piece.mesh).expect("validated rig and mesh");
             let order = geometry.source.take().expect("skinned geometry keeps its point order");
             for (output, &vertex) in geometry.positions.iter_mut().zip(&order) {
                 *output = positions[vertex as usize];
             }
             if let Some(armature) = &shared {
-                if !armature.matches(&joints) {
+                if !armature.matches(&joints, &source_joints) {
                     return Err(Error::Format("FBX can export one armature and its bound meshes at a time".into()));
                 }
             } else {
-                shared = Some(file.armature(armature_name, joints)?);
+                shared = Some(file.armature(armature_name, joints, source_joints, &guide_sources)?);
             }
             Some((order, rows))
         } else {
@@ -65,47 +69,92 @@ pub fn export_fbx(path: &Path, pieces: &[FbxExportPiece<'_>], armature_name: &st
     Ok(stats)
 }
 
-/// OxySpheres bind frames supply positions. Give the exchange joints a
-/// local Y axis along their longest outgoing segment. A leaf follows its
-/// incoming segment. Joint locations and skin weights stay in mesh space.
-fn align_guide_bone_axes(joints: &mut [BindJoint]) {
-    let mut outgoing = vec![Vec3::ZERO; joints.len()];
-    for joint in joints.iter() {
+/// Lay out a bone along each distinct guide link. At a fork, the outgoing
+/// bones share the incoming bone as parent. This lets FBX readers measure
+/// each bone from its own child rather than averaging all the fork's ends.
+/// Leaf joints mark the ends of the incoming bones.
+fn guide_bone_links(joints: &[BindJoint]) -> (Vec<BindJoint>, Vec<usize>, Vec<Option<usize>>) {
+    let mut primary = vec![None; joints.len()];
+    for (index, joint) in joints.iter().enumerate() {
         if let Some(parent) = joint.parent {
-            let direction = (joint.frame.w_axis - joints[parent].frame.w_axis).truncate();
-            if direction.length_squared() > outgoing[parent].length_squared() {
-                outgoing[parent] = direction;
+            let length = |child: usize| (joints[child].frame.w_axis - joints[parent].frame.w_axis).length_squared();
+            if primary[parent].is_none_or(|child| length(index) > length(child)) {
+                primary[parent] = Some(index);
             }
         }
     }
-    for index in 0..joints.len() {
-        let joint = &joints[index];
-        let direction = outgoing[index].try_normalize().or_else(|| {
-            let parent = joint.parent?;
-            (joint.frame.w_axis - joints[parent].frame.w_axis).truncate().try_normalize()
+    let mut output: Vec<BindJoint> = Vec::with_capacity(joints.len());
+    let mut source_joints: Vec<usize> = Vec::with_capacity(joints.len());
+    let mut guide_sources = Vec::new();
+    let mut names: HashSet<_> = joints.iter().map(|joint| joint.name.clone()).collect();
+    for (index, joint) in joints.iter().enumerate() {
+        let parent = joint.parent.map(|source| {
+            let source_bone = source_joints[source];
+            let frame = joints[source].frame;
+            let direction = (joint.frame.w_axis - frame.w_axis).truncate();
+            // Several joints can share exactly the same start or end,
+            // especially when a linked FBX is imported and exported again.
+            let primary_at_end =
+                primary[source].is_some_and(|child| joints[child].frame.w_axis.abs_diff_eq(joint.frame.w_axis, 1e-6));
+            if primary_at_end || direction.length_squared() <= f32::EPSILON * f32::EPSILON {
+                return source_bone;
+            }
+            let link = output.len();
+            guide_sources.push(Some(source_bone));
+            output.push(BindJoint {
+                name: link_name(&joint.name, index, &mut names),
+                parent: output[source_bone].parent,
+                frame: align_bone_axis(frame, direction),
+            });
+            link
         });
-        let Some(y) = direction else { continue };
-        let z = joint
-            .frame
-            .x_axis
-            .truncate()
-            .cross(y)
-            .try_normalize()
-            .or_else(|| joint.frame.z_axis.truncate().cross(y).try_normalize());
-        let Some(z) = z else { continue };
-        joints[index].frame = Mat4::from_cols(y.cross(z).extend(0.0), y.extend(0.0), z.extend(0.0), joint.frame.w_axis);
+        let direction = if let Some(child) = primary[index] {
+            (joints[child].frame.w_axis - joint.frame.w_axis).truncate()
+        } else if let Some(parent) = joint.parent {
+            (joint.frame.w_axis - joints[parent].frame.w_axis).truncate()
+        } else {
+            Vec3::ZERO
+        };
+        source_joints.push(output.len());
+        guide_sources.push(None);
+        output.push(BindJoint { name: joint.name.clone(), parent, frame: align_bone_axis(joint.frame, direction) });
     }
+    (output, source_joints, guide_sources)
+}
+
+fn align_bone_axis(frame: Mat4, direction: Vec3) -> Mat4 {
+    let Some(y) = direction.try_normalize() else { return frame };
+    let z =
+        frame.x_axis.truncate().cross(y).try_normalize().or_else(|| frame.z_axis.truncate().cross(y).try_normalize());
+    let Some(z) = z else { return frame };
+    Mat4::from_cols(y.cross(z).extend(0.0), y.extend(0.0), z.extend(0.0), frame.w_axis)
+}
+
+fn link_name(target: &str, index: usize, used: &mut HashSet<String>) -> String {
+    let preferred = format!("Link to {target}");
+    if preferred.len() <= MAX_JOINT_NAME_BYTES && used.insert(preferred.clone()) {
+        return preferred;
+    }
+    for number in 1.. {
+        let name = format!("Guide link {}.{number}", index + 1);
+        if used.insert(name.clone()) {
+            return name;
+        }
+    }
+    unreachable!()
 }
 
 struct Armature {
     node: i64,
     joints: Vec<BindJoint>,
     ids: Vec<i64>,
+    source_joints: Vec<usize>,
 }
 
 impl Armature {
-    fn matches(&self, joints: &[BindJoint]) -> bool {
-        joints.len() == self.joints.len()
+    fn matches(&self, joints: &[BindJoint], source_joints: &[usize]) -> bool {
+        self.source_joints == source_joints
+            && joints.len() == self.joints.len()
             && joints
                 .iter()
                 .zip(&self.joints)
@@ -131,12 +180,18 @@ impl Fbx {
         self.connections.push(connection("OO", child, parent, None));
     }
 
-    fn armature(&mut self, name: &str, joints: Vec<BindJoint>) -> Result<Armature> {
+    fn armature(
+        &mut self,
+        name: &str,
+        joints: Vec<BindJoint>,
+        source_joints: Vec<usize>,
+        guide_sources: &[Option<usize>],
+    ) -> Result<Armature> {
         let node = self.add("Model", name, "Null", Vec::new(), Vec::new());
         self.link(node, 0);
         self.bind_pose.push(pose_node(node, Mat4::IDENTITY));
         let mut ids = Vec::with_capacity(joints.len());
-        for joint in &joints {
+        for (index, joint) in joints.iter().enumerate() {
             let local = joint.parent.map_or(joint.frame, |parent| joints[parent].frame.inverse() * joint.frame);
             let (scale, rotation, translation) = local.to_scale_rotation_translation();
             if !scale.is_finite()
@@ -153,7 +208,14 @@ impl Fbx {
                 prop3("Lcl Scaling", "Lcl Scaling", scale.to_array().map(f64::from)),
                 prop("InheritType", "enum", vec![Value::I32(1)]),
             ];
-            let joint_id = self.add("Model", &joint.name, "LimbNode", properties, Vec::new());
+            // FBX clients see a regular bone. OxyBrush can use the source
+            // pivot to reconstruct its original guide hierarchy on reimport.
+            let guide_source = guide_sources
+                .get(index)
+                .copied()
+                .flatten()
+                .map(|source| leaf("OxyBrushGuideSource", Value::I64(ids[source])));
+            let joint_id = self.add("Model", &joint.name, "LimbNode", properties, guide_source.into_iter().collect());
             let attribute = self.add(
                 "NodeAttribute",
                 &joint.name,
@@ -166,7 +228,7 @@ impl Fbx {
             self.bind_pose.push(pose_node(joint_id, joint.frame));
             ids.push(joint_id);
         }
-        Ok(Armature { node, joints, ids })
+        Ok(Armature { node, joints, ids, source_joints })
     }
 
     fn geometry(&mut self, g: Geometry, parent: i64) -> i64 {
@@ -227,12 +289,17 @@ impl Fbx {
         let mut clusters = vec![(Vec::new(), Vec::new()); armature.joints.len()];
         for (out, &source) in order.iter().enumerate() {
             for &(joint, weight) in &rows[source as usize] {
-                let (indices, weights) = &mut clusters[joint as usize];
+                let (indices, weights) = &mut clusters[armature.source_joints[joint as usize]];
                 indices.push(out as i32);
                 weights.push(f64::from(weight));
             }
         }
-        for ((joint, &id), (indices, weights)) in armature.joints.iter().zip(&armature.ids).zip(clusters) {
+        for (index, ((joint, &id), (indices, weights))) in
+            armature.joints.iter().zip(&armature.ids).zip(clusters).enumerate()
+        {
+            if indices.is_empty() && armature.source_joints.binary_search(&index).is_err() {
+                continue;
+            }
             let cluster = self.add(
                 "Deformer",
                 &joint.name,
@@ -339,7 +406,7 @@ mod tests {
     use oxy_mesh::MeshData;
 
     #[test]
-    fn fbx_orients_oxyspheres_bones_along_their_links() {
+    fn fbx_exports_each_oxyspheres_link_and_preserves_its_skin() {
         let dir = std::env::temp_dir().join(format!("oxy-fbx-oriented-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("guide.fbx");
@@ -352,6 +419,18 @@ mod tests {
         let rig = Rig::from_armature(&guide, &mesh).unwrap();
         let parts = [FbxExportPiece { name: "Body", mesh: &mesh, rig: Some(&rig) }];
         export_fbx(&path, &parts, "Guide").unwrap();
+        let scene = fbx_reader::Scene::parse(&std::fs::read(&path).unwrap(), &fbx_reader::Limits::default()).unwrap();
+        let nodes = &scene.hierarchy.nodes;
+        let root = nodes.iter().position(|node| node.name == "Root").unwrap();
+        let branch = nodes.iter().position(|node| node.name == "Link to Joint 3").unwrap();
+        let end = nodes.iter().position(|node| node.name == "Joint 3").unwrap();
+        assert_eq!(nodes[branch].parent, nodes[root].parent);
+        assert_eq!(nodes[end].parent, Some(branch));
+        let model = scene.document.object(nodes[branch].id).unwrap();
+        assert_eq!(
+            scene.document.node(model).unwrap().child("OxyBrushGuideSource").unwrap().value(0).unwrap().as_i64(),
+            Some(nodes[root].id)
+        );
         let import = crate::import_fbx_rigs(&path).unwrap();
         assert!(import.warnings.is_empty(), "{:?}", import.warnings);
         let (_, imported) = import.armature.unwrap();
