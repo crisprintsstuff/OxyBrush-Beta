@@ -141,6 +141,7 @@ commands! {
     Remesh => "Voxel remesh", "Ctrl+R", "Rebuild the active piece with clean, even triangles. Removes subdivision levels.";
     OxyRemesh => "OxyRemesh", "", "Rebuild the active piece as a lighter pure-quad mesh aligned to its shape (field-aligned remesh). Keeps paint, mask and face groups. Adaptivity, anisotropy, last-stroke guide and mask pole attractor are under Topology > OxyRemesh options. Removes subdivision levels. Runs in the background.";
     ProjectDetail => "Project detail", "", "Project the active piece onto the other visible pieces. Masked areas stay put and a soft mask reduces movement. Enable Mesh > Transfer vertex color to carry paint. Topology stays the same and subdivision levels are removed. Runs in the background with one undo step. For one source, use Mesh > Project onto…";
+    Measure => "Measure…", "", "Measure the distance or angle between points on visible meshes in scene units.";
     Decimate => "Decimate", "", "Preview a lower triangle count and compare against the original shape.";
     DeleteHidden => "Delete hidden faces", "", "Remove hidden faces from the mesh.";
     CaptureAlpha => "Capture alpha from view", "", "Make an alpha from what the viewport shows: the depth of the model in the middle of the view, nearest parts white, at the size chosen next to it (up to 4096 px). It is added to the alphas and selected; use it with Stamp strokes to copy that shape onto a surface.";
@@ -982,7 +983,7 @@ pub mod plain {
     pub const EDGE_LOOP_BOTH: &str = "On: a loop on each side of the mask border (the crispest edge after subdividing). Off: one loop, inside the masked part.";
     pub const EDGE_LOOP_WIDTH: &str = "How far each loop sits from the mask border, as a share of the faces next to it: small for a tight, sharp edge, larger for a softer one.";
     pub const EDGE_LOOP_GROUP: &str = "On: the triangles inside the mask get a face group of their own, as well as the loop, so that area can be isolated. The outside keeps its groups, and hidden faces are left out. Off: only the new loop gets a face group.";
-    pub const UNITS: &str = "How lengths are shown: millimetres (volumes in cubic centimetres) or inches (cubic inches). Used by the Measure plugin and by plugins that ask.";
+    pub const UNITS: &str = "How lengths are shown: millimetres (volumes in cubic centimetres) or inches (cubic inches). Used by Measure and by plugins that ask.";
     pub const SCENE_UNIT: &str = "How big one scene unit is, in millimetres (25.4 for inches). The same scale as the 3D print window. The starting sphere is 2 units across.";
     pub const SECTION_LAYERS: &str = "Sculpt layers of the active piece (with Living strokes on): pick the layer new strokes go into, fade, hide or delete a whole layer, and open the full stroke list.";
     pub const SECTION_BRUSH: &str = "Size, strength and the options for the current brush.";

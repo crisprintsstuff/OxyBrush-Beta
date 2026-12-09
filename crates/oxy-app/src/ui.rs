@@ -1092,6 +1092,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
     crate::decimate_ui::window(ui.ctx(), ed);
+    crate::measure_ui::window(ui.ctx(), ed);
     crate::cloth_ui::window(ui.ctx(), ed);
     if crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed) {
         action = Some(UiAction::LoadSurfaceNoiseAlpha);
@@ -1167,7 +1168,8 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     quick_menu(ui.ctx(), ed);
     brush_key_prompt(ui.ctx(), ed, canvas);
     pointer_slider(ui.ctx(), ed);
-    if !ed.show_welcome && !viewing_shot && ed.current_patch_preview().is_none() {
+    let measuring = crate::measure_ui::active(ed);
+    if !ed.show_welcome && !viewing_shot && ed.current_patch_preview().is_none() && !measuring {
         transform_gizmo(ui.ctx(), ed, canvas);
     }
     crate::references::alignment_overlay(ui, ed, canvas);
@@ -1178,7 +1180,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         crate::shot_camera::overlay(ui, ed, canvas);
     } else {
         draw_symmetry_planes(ui, ed, canvas);
-        draw_brush_cursor(ui, ed, canvas);
+        if !measuring {
+            draw_brush_cursor(ui, ed, canvas);
+        }
     }
     draw_select_curve(ui, ed, canvas);
     crate::lights_ui::markers(ui, ed, canvas);
@@ -1196,6 +1200,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     crate::polyedit_ui::overlay(ui, ed, canvas);
     draw_poly_area_outline(ui, ed, canvas);
+    crate::measure_ui::overlay(ui, ed, canvas);
     remesh_density_overlay(ui, ed, canvas);
     tips::show_pinned(ui.ctx());
     if let Some(options) = screenshot_dialog(ui.ctx(), ed) {
@@ -5710,6 +5715,9 @@ fn orientation_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
 
 /// What the modifier keys currently do, shown at the right of the status bar.
 pub fn context_hint(ed: &Editor) -> String {
+    if crate::measure_ui::active(ed) {
+        return "Measure · click the surface to pick a point · drag empty space to orbit · Esc to close".into();
+    }
     if ed.patch_comparing() {
         return "Brush overlap in Merged · drag the side panes to orbit".into();
     }
@@ -6187,6 +6195,9 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
 /// The Tools menu: the tools that shape a piece, or a part of it, as a
 /// whole (the Mesh menu has resolution, topology and repair).
 fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
+    if tips::button(ui, "Measure…", Cmd::Measure).clicked() {
+        crate::measure_ui::open(ed);
+    }
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {
         ed.show_deform = true;
     }

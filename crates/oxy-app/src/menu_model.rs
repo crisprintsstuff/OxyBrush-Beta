@@ -490,6 +490,7 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         }
     }
     vec![
+        cmd(Cmd::Measure, "Measure…"),
         cmd(Cmd::DeformWindow, "Deform…"),
         cmd(Cmd::ClothFilter, "Cloth Filter…"),
         cmd_check(Cmd::ClothBrush, "Cloth Brush", ed.cloth_brush),
