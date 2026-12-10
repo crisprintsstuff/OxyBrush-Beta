@@ -1420,6 +1420,7 @@ pub struct Editor {
     pub(crate) shared_undo_cap_bytes: usize,
     /// Pieces copied onto the cross-tab piece clipboard (RFC 0027).
     pub piece_clipboard: Vec<crate::pieces_ops::CopiedPiece>,
+    pub(crate) weight_clipboard: Option<oxy_mesh::rig::CopiedWeights>,
 
     /// Pressure response: effective = pressure ^ gamma (1 = linear, <1 soft, >1 firm).
     pub pressure_gamma: f32,
@@ -1912,6 +1913,7 @@ impl Default for Editor {
             tab_use_clock: 1,
             shared_undo_cap_bytes: 4usize << 30,
             piece_clipboard: Vec::new(),
+            weight_clipboard: None,
             pressure_gamma: 1.0,
             pressure_min: 0.0,
             pen_seen: false,
@@ -14059,6 +14061,59 @@ mod tests {
         assert_eq!(points(&reopened), after);
         reopened.redo_scene();
         check_shape(&points(&reopened), &before);
+    }
+
+    #[test]
+    fn rig_can_bind_empty_and_paste_weights_onto_a_subdivided_copy() {
+        let mut ed = editor();
+        let mut guide = oxy_mesh::armature::Armature::new(Vec3::NEG_Y, 0.3, None);
+        guide.add_child(0, Vec3::Y, 0.3);
+        let layout = Piece::spheres_piece("Guide", oxy_doc::ArmatureRecipe::spheres(guide, 160, 0.3));
+        let layout_id = layout.id;
+        ed.scene.pieces.push(layout);
+        ed.bind_pose_rig(layout_id);
+        wait_job(&mut ed);
+        ed.pose_rig(vec![Vec3::ZERO, Vec3::Z * 25.0]);
+        wait_job(&mut ed);
+        let source = ed.scene.active();
+        let parent = source.parent.unwrap();
+        let source_weights = source.rig.as_ref().unwrap().encode();
+        let target = Piece::new("Copy", source.mesh.clone());
+        let target_index = ed.scene.pieces.len();
+        ed.scene.pieces.push(target);
+        ed.scene.set_active(target_index);
+        ed.add_level();
+        wait_job(&mut ed);
+        ed.bind_empty_pose_weights(Some(parent));
+        let target = ed.scene.active();
+        assert_eq!(target.parent, Some(parent));
+        assert!(target.rig.as_ref().unwrap().fits_surface(&target.mesh, target.multires.as_ref()));
+        let original = target.mesh.to_data();
+        let empty_weights = target.rig.as_ref().unwrap().encode();
+        let target_id = target.id;
+        ed.undo();
+        assert!(ed.scene.get(target_id).unwrap().rig.is_none());
+        assert!(ed.scene.get(target_id).unwrap().parent.is_none());
+        ed.redo();
+        ed.scene.set_active(0);
+        ed.copy_pose_weights();
+        let target_index = ed.scene.index_of(target_id).unwrap();
+        ed.scene.set_active(target_index);
+        ed.paste_pose_weights();
+        assert_eq!(ed.scene.active().rig.as_ref().unwrap().encode(), source_weights);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.undo();
+        assert_eq!(ed.scene.active().rig.as_ref().unwrap().encode(), empty_weights);
+        ed.redo();
+        ed.bind_empty_pose_weights(None);
+        assert_eq!(ed.scene.active().rig.as_ref().unwrap().encode(), empty_weights);
+        ed.undo();
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        let scene = Scene::from_data(saved).unwrap();
+        let target = scene.pieces.iter().find(|piece| piece.name == "Copy").unwrap();
+        let rig = target.rig.as_ref().unwrap();
+        assert!(rig.fits_surface(&target.mesh, target.multires.as_ref()));
+        assert_eq!(rig.encode(), source_weights);
     }
 
     #[test]

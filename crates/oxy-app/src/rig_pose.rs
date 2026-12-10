@@ -429,6 +429,83 @@ impl Editor {
         });
     }
 
+    pub(crate) fn copy_pose_weights(&mut self) {
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active() else { return };
+        let Some(weights) = piece.rig.as_ref().and_then(|rig| rig.copy_weights(&piece.mesh, piece.multires.as_ref()))
+        else {
+            self.status = "Select a bound mesh with matching skin weights.".into();
+            return;
+        };
+        self.status = format!("Copied skin weights from {}", piece.name);
+        self.weight_clipboard = Some(weights);
+    }
+
+    pub(crate) fn paste_pose_weights(&mut self) {
+        if self.documents.iter().any(|doc| doc.job.is_some()) {
+            return;
+        }
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active().filter(|piece| piece.link.is_none()) else { return };
+        let Some(copied) = self.weight_clipboard.as_ref() else { return };
+        let source_rig = piece.rig.as_ref().or_else(|| armature_for_rebind(&self.scene, piece));
+        let Some(rig) =
+            source_rig.and_then(|rig| rig.with_copied_weights(&piece.mesh, piece.multires.as_ref(), copied))
+        else {
+            self.status = "Paste needs the same ordered base topology and a matching armature.".into();
+            return;
+        };
+        self.install_skin_weights("Paste skin weights", rig, None);
+    }
+
+    pub(crate) fn bind_empty_pose_weights(&mut self, parent: Option<u64>) {
+        if self.documents.iter().any(|doc| doc.job.is_some()) {
+            return;
+        }
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active().filter(|piece| piece.link.is_none() && !piece.is_armature()) else {
+            return;
+        };
+        let source_rig = if let Some(parent) = parent {
+            if !piece.can_attach_to_joint() || !self.scene.can_parent(piece.id, parent) {
+                return;
+            }
+            self.scene.get(parent).filter(|p| p.is_armature()).and_then(|p| p.rig.as_ref())
+        } else {
+            armature_for_rebind(&self.scene, piece)
+        };
+        let Some(rig) = source_rig.and_then(|rig| rig.with_empty_weights(&piece.mesh, piece.multires.as_ref())) else {
+            self.status = "Choose an armature and an editable mesh with at most 100,000 base vertices.".into();
+            return;
+        };
+        let label = if parent.is_some() { "Bind with empty weights" } else { "Clear skin weights" };
+        self.install_skin_weights(label, rig, parent);
+    }
+
+    fn install_skin_weights(&mut self, label: &str, rig: Rig, parent: Option<u64>) {
+        let piece = self.scene.active_mut();
+        let id = piece.id;
+        let mut steps = Vec::new();
+        if let Some(parent) = parent {
+            steps.push(Step::parent(piece));
+            piece.parent = Some(parent);
+            piece.parent_joint = None;
+        }
+        let weight_bytes = rig.weight_memory_bytes();
+        let previous = piece.rig.replace(rig);
+        steps.push(match previous {
+            Some(previous) => Step::SkinWeights {
+                piece: id,
+                weight_bytes: weight_bytes.max(previous.weight_memory_bytes()),
+                previous,
+            },
+            None => Step::Rig { piece: id, previous: None },
+        });
+        self.history.record_compound(label, steps);
+        self.rig_weights = None;
+        self.status = format!("{label}: {}", self.scene.active().name);
+    }
+
     pub(crate) fn inspect_rig_weights(&mut self) {
         self.request_weight_preview(false);
     }
@@ -723,6 +800,7 @@ fn attachment_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) -> bool {
     }
     let applied = ed.scene.joint_parent_of(id).map(|(parent, joint)| (parent.id, joint as u32));
     let mut attach = None;
+    let mut bind_empty = None;
     let mut detach = false;
     ui.add_enabled_ui(!busy, |ui| {
         ui.strong("Joint attachment");
@@ -772,6 +850,13 @@ fn attachment_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) -> bool {
             {
                 attach = Some(draft);
             }
+            if ui
+                .button("Bind with empty weights")
+                .on_hover_text("Skin this mesh so you can paint or paste weights")
+                .clicked()
+            {
+                bind_empty = Some(draft.0);
+            }
             ui.data_mut(|data| data.insert_temp(key, draft));
         }
         if piece.parent_joint.is_some() {
@@ -781,6 +866,8 @@ fn attachment_controls(ui: &mut Ui, ed: &mut Editor, busy: bool) -> bool {
     ui.separator();
     if let Some((parent, joint)) = attach {
         ed.attach_piece_to_joint(id, parent, joint);
+    } else if let Some(parent) = bind_empty {
+        ed.bind_empty_pose_weights(Some(parent));
     } else if detach {
         ed.unparent_pieces(&[id]);
     }
@@ -977,6 +1064,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if piece.rig.is_some() || piece.follows_parent_pose || armature_for_rebind(&ed.scene, piece).is_some() {
                 let can_rebind = !piece.is_armature() && armature_for_rebind(&ed.scene, piece).is_some();
                 let can_inspect = piece.rig.is_some() && !piece.follows_parent_pose;
+                let can_copy = can_rebind
+                    && piece.rig.as_ref().is_some_and(|rig| rig.fits_surface(&piece.mesh, piece.multires.as_ref()));
                 let can_remove = can_inspect && !piece.is_armature() && followers(&ed.scene, piece.id).next().is_none();
                 if !piece.follows_parent_pose {
                     if can_inspect {
@@ -1011,6 +1100,28 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         .clicked()
                     {
                         ed.rebind_pose_rig();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(can_copy && !busy, egui::Button::new("Copy weights")).clicked() {
+                        ed.copy_pose_weights();
+                    }
+                    if ui
+                        .add_enabled(
+                            can_rebind && !busy && ed.weight_clipboard.is_some(),
+                            egui::Button::new("Paste weights"),
+                        )
+                        .on_hover_text("Paste onto the same ordered base topology and armature")
+                        .clicked()
+                    {
+                        ed.paste_pose_weights();
+                    }
+                    if ui
+                        .add_enabled(can_rebind && !busy, egui::Button::new("Clear weights"))
+                        .on_hover_text("Keep the armature and shape, and remove every joint influence")
+                        .clicked()
+                    {
+                        ed.bind_empty_pose_weights(None);
                     }
                 });
                 weights::panel(ui, ed, busy);

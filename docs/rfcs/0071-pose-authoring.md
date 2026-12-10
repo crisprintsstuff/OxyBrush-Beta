@@ -47,6 +47,20 @@ joint is the only influence.
 
 Paint on the base subdivision level. The overlay on finer levels shows how the base weights interpolate. The existing rig sections save painted weights with the project. If the base topology changes, **Rebind mesh** restores a valid weight table before painting can resume.
 
+### Copy weights and bind an empty skin
+
+**Copy weights** captures the selected skin's base weight table. Select a
+target skin that has the same ordered base triangulation and compatible
+bind skeleton, then choose **Paste weights**. The displayed subdivision
+levels may differ. The target keeps its current geometry and pose.
+
+For an unbound piece, choose an existing armature under **Joint attachment**
+and click **Bind with empty weights**. This creates a skin with no assigned
+joint influences, so it is ready to paint or receive pasted weights.
+**Clear weights** does the same for a bound mesh. The first painted joint
+owns the previously unweighted vertex. Binding, clearing, and pasting are
+each undoable and use the existing rig format.
+
 ## 6. Use the sculpt mask when posing
 
 Mask the area to hold on the bound skin, then enable **Use mask** in OxyPose.
