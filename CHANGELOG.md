@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **OxyPose humanoid guide.** Fit an editable OxySpheres joint layout to an upright A-pose or T-pose sculpt before binding. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
+
 ## [6.0.0-beta.4.8] - 2026-12-09
 
 ### Added

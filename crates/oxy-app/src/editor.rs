@@ -1208,6 +1208,7 @@ pub struct ImportRead {
 /// What a background job produces for its target piece.
 pub enum JobResult {
     PatchReplay(Box<crate::living::patches::ReplayResult>),
+    RigGuide(Box<crate::rig_pose::RigGuide>),
     RigBinding(Box<crate::rig_pose::RigBinding>),
     RigInspection(Box<crate::rig_pose::RigInspection>),
     RigPose {
@@ -10450,6 +10451,7 @@ impl Editor {
                     Err(err) => err,
                 }
             }
+            Ok(JobResult::RigGuide(guide)) => crate::rig_pose::finish_guide(&mut self.documents[doc_idx], *guide),
             Ok(JobResult::RigBinding(binding)) => crate::rig_pose::finish_bind(&mut self.documents[doc_idx], *binding),
             Ok(JobResult::RigInspection(result)) => self.finish_rig_inspection(doc_idx, *result),
             Ok(JobResult::RigPose { parts, revision }) => {
@@ -12995,6 +12997,60 @@ mod tests {
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e
+    }
+
+    #[test]
+    fn suggested_humanoid_guide_can_be_edited_and_bound() {
+        let mut ed = editor();
+        let (name, mesh) = Editor::primitive("human_male");
+        ed.scene = Scene::new(Piece::new(name, mesh));
+        let source = ed.scene.active().id;
+        let rest = ed.scene.active().mesh.positions.clone();
+
+        ed.suggest_pose_guide();
+        wait_job(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 2, "{}", ed.status);
+        assert_eq!(ed.scene.active().id, source);
+        assert!(ed.scene.active().rig.is_none());
+        assert_eq!(ed.history.undo_labels().last(), Some("Suggest humanoid guide"));
+        let guide = ed.rig_guide.expect("new guide is selected for binding");
+        assert_eq!(ed.scene.get(guide).unwrap().spheres.as_ref().unwrap().armature.len(), 21);
+        ed.undo_scene();
+        assert!(ed.scene.get(guide).is_none());
+        ed.redo_scene();
+
+        let guide_index = ed.scene.index_of(guide).unwrap();
+        ed.scene.set_active(guide_index);
+        ed.edit_spheres();
+        let edit = ed.spheres.as_mut().unwrap();
+        let adjusted = edit.armature.spheres[3].center + Vec3::Y * 0.01;
+        edit.armature.spheres[3].center = adjusted;
+        ed.finish_spheres();
+        assert_eq!(ed.scene.get(guide).unwrap().spheres.as_ref().unwrap().armature.spheres[3].center, adjusted);
+
+        let source_index = ed.scene.index_of(source).unwrap();
+        ed.scene.set_active(source_index);
+        ed.bind_pose_rig(guide);
+        wait_job(&mut ed);
+        assert!(ed.scene.active().rig.as_ref().is_some_and(|rig| rig.fits(&ed.scene.active().mesh)), "{}", ed.status);
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+        assert_eq!(ed.history.undo_labels().last(), Some("Bind pose rig"));
+    }
+
+    #[test]
+    fn suggested_humanoid_guide_discards_the_result_if_selection_changes() {
+        let mut ed = editor();
+        let (name, mesh) = Editor::primitive("human_male");
+        ed.scene = Scene::new(Piece::new(name, mesh));
+        ed.scene.pieces.push(Piece::new("Other piece", primitives::icosphere(2, 0.4)));
+        ed.suggest_pose_guide();
+        ed.scene.set_active(1);
+
+        wait_job(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 2);
+        assert!(ed.rig_guide.is_none());
+        assert!(ed.status.contains("selected mesh changed"), "{}", ed.status);
+        assert_eq!(ed.history.undo_labels().count(), 0);
     }
 
     #[test]
