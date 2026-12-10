@@ -7,7 +7,7 @@ mod pose;
 mod pull;
 
 pub use guide::suggest_humanoid_guide;
-pub use paint::WeightPaintMode;
+pub use paint::{CopiedWeights, WeightPaintMode};
 pub use pose::RigPose;
 
 pub use library::{MAX_POSE_LIBRARY_BYTES, MAX_POSE_NAME_BYTES, MAX_SAVED_POSES, SavedPose};
