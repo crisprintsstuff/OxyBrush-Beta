@@ -2172,6 +2172,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mio"
+version = "1.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
+dependencies = [
+ "libc",
+ "wasi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2692,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-app"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "bytemuck",
  "dirs",
@@ -2722,6 +2733,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "sha2",
+ "tokio",
  "wgpu",
  "winit",
  "winresource",
@@ -2730,7 +2742,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-cli"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "oxy-doc",
@@ -2744,7 +2756,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-doc"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "crc32fast",
  "dirs",
@@ -2757,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-history"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "log",
@@ -2768,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-io"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "crc32fast",
  "earcut",
@@ -2787,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-mcp"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "getrandom 0.3.4",
  "glam",
@@ -2803,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-mesh"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "rayon",
@@ -2812,7 +2824,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-plugin"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "crc32fast",
  "glam",
@@ -2824,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-render"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2841,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-sculpt"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "miniz_oxide 0.9.1",
@@ -2851,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-topo"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "oxy-mesh",
@@ -2861,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-update"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -2872,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-vdb"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "oxy-mesh",
@@ -2882,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-web"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "oxy-doc",
@@ -2895,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-ztl"
-version = "6.0.0-beta.4.8"
+version = "6.0.0-beta.5"
 dependencies = [
  "glam",
  "log",
@@ -3781,6 +3793,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "spade"
 version = "2.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4034,7 +4056,12 @@ version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
+ "bytes",
+ "libc",
+ "mio",
  "pin-project-lite",
+ "socket2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

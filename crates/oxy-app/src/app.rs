@@ -66,6 +66,7 @@ pub struct App {
     gfx: Option<Gfx>,
     egui_ctx: egui::Context,
     editor: Editor,
+    discord_presence: crate::discord_presence::Presence,
     /// Material last uploaded: a built-in preset, or a custom matcap's name.
     applied_matcap: Option<(MatcapPreset, Option<String>)>,
     /// Material keys in the renderer's piece material slots (slot `i + 1`),
@@ -326,6 +327,7 @@ impl App {
                 if auto.screenshot.is_some() {
                     e.updater.mode = crate::settings::UpdateMode::Off;
                     e.agent_enabled = false;
+                    e.discord_presence = false;
                 }
                 e.keymap = keymap;
                 e.show_welcome = crate::settings::show_welcome(
@@ -345,6 +347,7 @@ impl App {
                 );
                 e
             },
+            discord_presence: Default::default(),
             applied_matcap: None,
             material_slots: vec![None; oxy_render::MATERIAL_SLOTS as usize],
             instance_uploaded: Default::default(),
@@ -2782,6 +2785,7 @@ impl ApplicationHandler for App {
         // path, in a single burst. Import them together once that burst
         // has been delivered, instead of one undo step per file.
         self.flush_dropped_files();
+        self.discord_presence.sync(self.gfx.is_some() && self.settings_path.is_some() && self.editor.discord_presence);
         self.sync_agent();
         self.poll_agent();
         self.poll_plugin();

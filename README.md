@@ -16,7 +16,7 @@
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.8"><b>Download</b></a> ·
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.5"><b>Download</b></a> ·
   <a href="https://crisprintsstuff.github.io/OxyBrush-Beta/"><b>Try in browser</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
@@ -43,7 +43,7 @@
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **OxyBrush Beta 6.0.0-beta.4.8** · Measure distances and angles, reload dense viewport pages faster, and export FBX rigs with clearer guide bones. [Release notes](docs/releases/v6.0.0-beta.4.8.md) · [OxyCharacter 0.5.1 add-on](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v6.0.0-beta.4.8/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
+> **OxyBrush Beta 6.0.0-beta.5** · Build editable SDF models, shape fur with multi-point guides, and fit and refine OxyPose rigs. [Release notes](docs/releases/v6.0.0-beta.5.md) · [OxyCharacter 0.5.1 add-on](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/v6.0.0-beta.5/examples/plugins/oxycharacter/OxyCharacter.oxyaddon)
 >
 > **View > Shading…** opens a movable panel. The browser build includes masking, OBJ exchange, and local project recovery.
 
@@ -72,7 +72,7 @@ preview edits ordinary mesh pieces in projects up to 250,000 triangles.
 
 ## Download and install
 
-Get **[OxyBrush Beta v6.0.0-beta.4.8](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.8)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
+Get **[OxyBrush Beta v6.0.0-beta.5](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.5)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
 
 | Platform | File | How |
 |---|---|---|
@@ -265,6 +265,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 ### Interface
 
 - **Menus:** File, Edit, Pieces, Mesh (resolution and repair), Tools (Deform, Surface Noise, Scale cover, Transform, Symmetrize, Poly Edit, Retopology, vertex color), Groups, Mask, View, Plugins and Help, a toolbar with Raise/Carve, size, strength, symmetry and subdivision levels, and a view strip beside the viewport with a button that hides the settings panel and toggles for the mask, face groups, shading, wireframe and floor grid.
+- **Discord Rich Presence (Beta).** Turn it on under **Settings > General** to show “Sculpting in OxyBrush Beta” through the running Discord desktop client. [RFC 0083](docs/rfcs/0083-discord-rich-presence.md)
 - **Command palette (Ctrl+K)** for any command, brush, recent file or guide topic; a **brush finder (Space)**; and a searchable **offline guide (F2)**.
 - **Accessibility:** interface scale from 75 to 300%, a high-contrast theme, a full mouse-only workflow, and screen-reader labels.
 - **Undo/redo** covers strokes, topology changes, face groups, visibility and pieces, within a memory budget. **Undo on this piece** (Ctrl+Alt+Z) takes back the active piece's last change even if you changed other pieces since; turn on **Preferences > General > Undo works on the active piece** to make that what Ctrl+Z does. The History section can show just the active piece's changes.
@@ -333,7 +334,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 0 | Foundations: workspace, CI, renderer, mesh core | ✅ |
 | 1 | Sculpt core: brushes, symmetry, undo, pressure | ✅ (tablet pressure still being verified) |
 | 2 | Pieces, voxel remesh, decimation, face groups, `.oxb` projects, autosave | ✅ first pass |
-| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v6.0.0-beta.4.8 |
+| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v6.0.0-beta.5 |
 | 3 | **Sculpting depth and iPad:** stabilizer & stroke types ✅, masking/selection ✅, alphas ✅, more brushes & Kelvinlets ✅, subdivision levels ✅, rebuild lower level ✅, touch layout ✅, performance first pass ✅ · 10M-triangle performance, iPad app with Apple Pencil ⏳ | 🚧 |
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |

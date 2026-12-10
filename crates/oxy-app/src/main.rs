@@ -13,6 +13,7 @@ mod cloth_ui;
 mod color_filter_ui;
 mod decimate_ui;
 mod deform_ui;
+mod discord_presence;
 mod document;
 mod editor;
 mod fur;
