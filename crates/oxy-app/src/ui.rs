@@ -1181,7 +1181,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         crate::shot_camera::overlay(ui, ed, canvas);
     } else {
         draw_symmetry_planes(ui, ed, canvas);
-        if !measuring {
+        if !measuring && !crate::sdf_ui::gizmo_available(ed) {
             draw_brush_cursor(ui, ed, canvas);
         }
     }
@@ -5146,6 +5146,15 @@ const AXIS_COLORS: [Color32; 3] =
 
 /// Transform gizmo over the model, plus its mode bar at the bottom of the viewport.
 fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
+    if crate::sdf_ui::gizmo_available(ed) {
+        if let Some((mode, layout)) = crate::sdf_ui::gizmo_layout(ed) {
+            let [x, y, w, h] = ed.canvas;
+            let ppp = ed.pixels_per_point;
+            let pane = egui::Rect::from_min_size(egui::pos2(x, y) / ppp, egui::vec2(w, h) / ppp);
+            paint_transform_gizmo(ctx, ed, canvas.intersect(pane), mode, layout);
+        }
+        return;
+    }
     if ed.svg_draft.is_some() {
         if let Some(layout) = crate::svg_ui::gizmo_layout(ed) {
             paint_transform_gizmo(ctx, ed, canvas, GizmoMode::Combined, layout);
@@ -5283,7 +5292,7 @@ fn paint_transform_gizmo(
     let hover = ed
         .pointer
         .and_then(|p| layout.pick(p - origin, crate::pose::PICK_PT * ppp))
-        .filter(|_| matches!(ed.drag, Drag::None));
+        .filter(|_| matches!(ed.drag, Drag::None) && !crate::sdf_ui::dragging(ed));
     let painter = ctx
         .layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("transform_gizmo")))
         .with_clip_rect(canvas);
@@ -5386,7 +5395,18 @@ fn paint_transform_gizmo(
             Handle::ScaleAxis(i) => layout.cubes[i].map(to_pt).unwrap_or(c),
             Handle::Ring(_) | Handle::ViewRing => under,
         };
-        tips::show_at(ctx, at, tips::gizmo_handle_tip(mode, handle));
+        let tip = if crate::sdf_ui::gizmo_available(ed) {
+            match (mode, handle) {
+                (GizmoMode::Move, Handle::Center) => "Drag in the view plane. Shift snaps.",
+                (GizmoMode::Scale, Handle::Center) => "Drag to scale the shape evenly. Shift snaps.",
+                (GizmoMode::Move, _) => "Drag to move along the highlighted axes. Shift snaps.",
+                (GizmoMode::Scale, _) => "Drag to scale along the highlighted local axes. Shift snaps.",
+                _ => tips::gizmo_handle_tip(mode, handle),
+            }
+        } else {
+            tips::gizmo_handle_tip(mode, handle)
+        };
+        tips::show_at(ctx, at, tip);
     }
 }
 

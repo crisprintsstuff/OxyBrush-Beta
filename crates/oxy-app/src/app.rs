@@ -3006,7 +3006,7 @@ impl ApplicationHandler for App {
                     self.editor.modifiers = Modifiers::default();
                     self.editor.space_held = false;
                     self.editor.tab_held = false;
-                    if self.editor.is_stroking() {
+                    if self.editor.is_stroking() || crate::sdf_ui::dragging(&self.editor) {
                         self.editor.pointer_up();
                     }
                     self.editor.force_autosave();
@@ -3154,7 +3154,7 @@ impl ApplicationHandler for App {
                                 self.editor.pointer_down(PointerButton::Primary);
                             }
                         } else if self.touches.len() == 2 {
-                            if self.editor.is_stroking() {
+                            if self.editor.is_stroking() || crate::sdf_ui::dragging(&self.editor) {
                                 self.editor.pointer_up();
                             }
                             self.touch_two_finger_start = Some(Instant::now());

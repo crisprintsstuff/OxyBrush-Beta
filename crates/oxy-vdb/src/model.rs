@@ -1,26 +1,27 @@
 //! Analytic primitives sampled for the native SDF modeling draft.
 
 use crate::{LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions, volume_to_mesh};
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Quat, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 
 pub use oxy_mesh::sdf::{MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MIN_RESOLUTION, MIN_SIZE};
 pub use oxy_mesh::sdf::{Operation, Primitive, Shape};
 
-fn shape_distance(shape: Shape, p: Vec3) -> f32 {
+fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
     match shape {
         Shape::Sphere { radius } => p.length() - radius,
-        Shape::Box { size } => {
+        Shape::Box { size, .. } => {
+            let p = inverse_rotation.map_or(p, |rotation| rotation * p);
             let q = p.abs() - size * 0.5;
             q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
         }
     }
 }
 
-fn distance(primitives: &[Primitive], p: Vec3) -> f32 {
-    primitives.iter().fold(f32::INFINITY, |field, primitive| {
-        let shape = shape_distance(primitive.shape, p - primitive.center);
+fn distance(primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
+    primitives.iter().fold(f32::INFINITY, |field, (primitive, inverse_rotation)| {
+        let shape = shape_distance(primitive.shape, p - primitive.center, *inverse_rotation);
         match primitive.operation {
             Operation::Add => field.min(shape),
             Operation::Subtract => field.max(-shape),
@@ -38,7 +39,7 @@ pub fn mesh(primitives: &[Primitive], resolution: u32) -> Result<Option<Mesh>, &
         return Err("SDF draft exceeds its shape or resolution limit");
     }
     if primitives.iter().any(|p| !p.valid()) {
-        return Err("SDF shape has an invalid size or position");
+        return Err("SDF shape has an invalid size, position, or rotation");
     }
     let bounds = primitives
         .iter()
@@ -56,8 +57,14 @@ pub fn mesh(primitives: &[Primitive], resolution: u32) -> Result<Option<Mesh>, &
     let band = 3.0 * h;
     let mut grid = VdbFloatGrid::new("SDF model", h, 4.0 * h);
     grid.transform.origin = bounds.min - Vec3::splat(band);
-    let local: Vec<_> =
-        primitives.iter().map(|p| Primitive { center: p.center - grid.transform.origin, ..*p }).collect();
+    let local: Vec<_> = primitives
+        .iter()
+        .map(|p| {
+            let inverse_rotation = matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO)
+                .then(|| p.shape.rotation().conjugate());
+            (Primitive { center: p.center - grid.transform.origin, ..*p }, inverse_rotation)
+        })
+        .collect();
 
     let cells = (extent / h).ceil().as_ivec3() + IVec3::splat(7);
     let blocks = (cells + IVec3::splat(LEAF_DIM - 1)) / LEAF_DIM;
@@ -100,10 +107,13 @@ mod tests {
     #[test]
     fn sphere_plus_box_and_through_cut_extract_closed_surfaces() {
         let sphere = sphere(Operation::Add);
-        let box_shape =
-            Primitive { shape: Shape::Box { size: Vec3::splat(0.8) }, center: Vec3::X, operation: Operation::Add };
+        let box_shape = Primitive {
+            shape: Shape::Box { size: Vec3::splat(0.8), degrees: Vec3::ZERO },
+            center: Vec3::X,
+            operation: Operation::Add,
+        };
         let cutter = Primitive {
-            shape: Shape::Box { size: Vec3::new(0.5, 0.5, 4.0) },
+            shape: Shape::Box { size: Vec3::new(0.5, 0.5, 4.0), degrees: Vec3::ZERO },
             center: Vec3::ZERO,
             operation: Operation::Subtract,
         };
@@ -119,6 +129,21 @@ mod tests {
         assert!(hit(&joined, 0.0));
         assert!(!hit(&cut, 0.0));
         assert!(hit(&cut, 0.55));
+    }
+
+    #[test]
+    fn rotating_a_box_changes_the_bounds_and_direction_of_a_through_cut() {
+        let cutter = Primitive {
+            shape: Shape::Box { size: Vec3::new(0.48, 0.48, 4.0), degrees: Vec3::new(0.0, 90.0, 0.0) },
+            center: Vec3::ZERO,
+            operation: Operation::Subtract,
+        };
+        assert!(cutter.bounds().extent().abs_diff_eq(Vec3::new(4.0, 0.48, 0.48), 1e-5));
+        let cut = mesh(&[sphere(Operation::Add), cutter], 48).unwrap().unwrap();
+        assert!(check_manifold(&cut).is_manifold);
+        let raycast = RaycastIndex::new(&cut);
+        assert!(raycast.first_view_hit(&cut, -Vec3::X * 2.0, Vec3::X, 4.0).is_none());
+        assert!(raycast.first_view_hit(&cut, -Vec3::Z * 2.0, Vec3::Z, 4.0).is_some());
     }
 
     #[test]

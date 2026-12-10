@@ -2401,7 +2401,7 @@ impl Editor {
                 | Drag::GizmoSnapOrMask { .. }
                 | Drag::MaskBlurOrPaint { .. }
                 | Drag::GizmoSnapOrCarve { .. }
-        )
+        ) || crate::sdf_ui::dragging(self)
     }
 
     /// Remember a file this session read or wrote, so an agent export cannot replace it.
@@ -3141,6 +3141,7 @@ impl Editor {
         let Some(p) = self.pointer else { return };
         self.finish_released_stroke();
         if button == PointerButton::Primary
+            && !crate::sdf_ui::gizmo_available(self)
             && (crate::svg_ui::pick_surface(self, p) || crate::svg_ui::start_gizmo_drag(self, p))
         {
             return;
@@ -3199,6 +3200,14 @@ impl Editor {
         }
         if crate::measure_ui::pointer_down(self, p, button) {
             self.orbit_picked = false;
+            return;
+        }
+        if button == PointerButton::Primary && crate::sdf_ui::gizmo_available(self) {
+            self.orbit_picked = false;
+            let nav = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
+            if nav.is_some() || !crate::sdf_ui::start_gizmo_drag(self, p) {
+                self.drag = self.drag_for_nav(nav.or(Some(NavAction::Orbit)), button);
+            }
             return;
         }
         if let Some(piece) = crate::decimate_ui::preview_piece(&self.documents[self.active_document])
@@ -4547,7 +4556,7 @@ impl Editor {
     /// Returns true if anything changed that needs a redraw.
     pub fn pointer_moved(&mut self, pos: Vec2) -> bool {
         let prev = self.pointer.replace(pos);
-        if crate::svg_ui::move_gizmo(self, pos) {
+        if crate::sdf_ui::move_gizmo(self, pos) || crate::svg_ui::move_gizmo(self, pos) {
             return true;
         }
         if self.viewing_shot().is_some() {
@@ -5074,7 +5083,7 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
-        if crate::svg_ui::end_gizmo(self, false) {
+        if crate::sdf_ui::end_gizmo(self, false) || crate::svg_ui::end_gizmo(self, false) {
             return;
         }
         if matches!(self.drag, Drag::RigWeight(_)) {
@@ -5321,7 +5330,7 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
-        if crate::svg_ui::end_gizmo(self, true) {
+        if crate::sdf_ui::end_gizmo(self, true) || crate::svg_ui::end_gizmo(self, true) {
             return;
         }
         if matches!(self.drag, Drag::RigPoint(_)) {
@@ -9700,15 +9709,38 @@ impl Editor {
         splat_mesh: Option<crate::splat_ui::MeshTask>,
         work: impl FnOnce() -> Result<JobResult, String> + Send + 'static,
     ) {
+        self.queue_job(label, consumed, splat_mesh, false, work);
+    }
+
+    /// A draft preview owns its input. It can rebuild while a gesture
+    /// changes the next preview's inputs.
+    pub(crate) fn start_draft_job(
+        &mut self,
+        label: String,
+        work: impl FnOnce() -> Result<JobResult, String> + Send + 'static,
+    ) {
+        self.queue_job(label, Vec::new(), None, true, work);
+    }
+
+    fn queue_job(
+        &mut self,
+        label: String,
+        consumed: Vec<u64>,
+        splat_mesh: Option<crate::splat_ui::MeshTask>,
+        draft: bool,
+        work: impl FnOnce() -> Result<JobResult, String> + Send + 'static,
+    ) {
         if self.documents.iter().any(|d| d.job.is_some()) {
             self.status = "Another operation is still running".into();
             return;
         }
-        self.pointer_up();
+        if !draft {
+            self.pointer_up();
+        }
         let (tx, rx) = mpsc::channel();
         // A job that adds a piece (a cylinder, a remeshed primitive) has no
         // target yet when the scene is empty. 0 is not a piece id.
-        let target = if splat_mesh.is_some() { 0 } else { self.scene.try_active().map(|p| p.id).unwrap_or(0) };
+        let target = if draft || splat_mesh.is_some() { 0 } else { self.scene.try_active().map(|p| p.id).unwrap_or(0) };
         let doc_id = self.documents[self.active_document].id;
         std::thread::Builder::new()
             .name("oxy-topo".into())
@@ -11224,6 +11256,49 @@ impl Editor {
         });
         let scale_ring = combined.then_some(pose::SCALE_RING_PT * self.pixels_per_point);
         Some(pose::Layout { pivot, center, axes, planes, axis_dirs, length, rings, cubes, scale_ring })
+    }
+
+    pub(crate) fn gizmo_drag_input(
+        &self,
+        layout: &pose::Layout,
+        mode: GizmoMode,
+        handle: Handle,
+        local: Vec2,
+    ) -> pose::DragInput {
+        let (mode, axis_handle) = pose::operation(mode, handle);
+        let screen_axis = match (mode, axis_handle) {
+            (GizmoMode::Rotate, Handle::Axis(axis)) => layout.rings.as_ref().and_then(|r| r.tangent_at(axis, local)),
+            (GizmoMode::Rotate, Handle::Center) => Some(local - layout.center),
+            (GizmoMode::Scale, Handle::Axis(axis)) if matches!(handle, Handle::ScaleAxis(_)) => {
+                layout.cubes[axis].map(|p| p - layout.center)
+            }
+            (_, Handle::Axis(axis)) => layout.axes[axis].map(|p| p - layout.center),
+            _ => None,
+        };
+        let screen_plane = match axis_handle {
+            Handle::Plane(axis) => {
+                let (a, b) = pose::plane_axes(axis);
+                let project = |i: usize| {
+                    self.camera.project(layout.pivot + layout.length * layout.axis_dirs[i], self.canvas_size())
+                };
+                project(a).zip(project(b)).map(|(a, b)| (a - layout.center, b - layout.center))
+            }
+            _ => None,
+        };
+        pose::DragInput {
+            mode,
+            handle: axis_handle,
+            delta: Vec2::ZERO,
+            screen_axis,
+            screen_plane,
+            axis_dirs: layout.axis_dirs,
+            length: layout.length,
+            right: self.camera.forward().cross(self.camera.up()).normalize_or_zero(),
+            up: self.camera.up(),
+            forward: self.camera.forward(),
+            world_per_px: self.camera.world_per_pixel(layout.pivot, self.canvas_size().y),
+            snap: None,
+        }
     }
 
     /// The gizmo pivot when not dragging: the one you placed, or the mask
