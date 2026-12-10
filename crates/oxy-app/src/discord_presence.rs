@@ -103,25 +103,106 @@ fn connect() -> Option<std::os::unix::net::UnixStream> {
 }
 
 #[cfg(windows)]
-type DiscordPipe =
-    interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
+use windows::connect;
 
 #[cfg(windows)]
-fn connect() -> Option<DiscordPipe> {
-    (0..10).find_map(|i| connect_pipe(&format!("discord-ipc-{i}")).ok())
-}
+mod windows {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+    use tokio::runtime::{Builder, Runtime};
+    use tokio::time::timeout;
 
-#[cfg(windows)]
-fn connect_pipe(name: &str) -> io::Result<DiscordPipe> {
-    use interprocess::ConnectWaitMode;
+    const IO_POLL: Duration = Duration::from_millis(10);
 
-    // The local-socket wrapper in interprocess 2.4.11 ignores the wait mode on Windows.
-    let stream = DiscordPipe::connect_by_path_with_wait_mode(
-        format!(r"\\.\pipe\{name}"),
-        ConnectWaitMode::Timeout(Duration::ZERO),
-    )?;
-    stream.set_nonblocking(true)?;
-    Ok(stream)
+    pub(super) struct DiscordPipe {
+        client: NamedPipeClient,
+        runtime: Runtime,
+    }
+
+    fn pipe_runtime() -> io::Result<Runtime> {
+        Builder::new_current_thread().enable_io().enable_time().build()
+    }
+
+    pub(super) fn connect() -> Option<DiscordPipe> {
+        let runtime = pipe_runtime().ok()?;
+        let client = {
+            let _guard = runtime.enter();
+            (0..10).find_map(|i| ClientOptions::new().open(format!(r"\\.\pipe\discord-ipc-{i}")).ok())
+        }?;
+        Some(DiscordPipe { client, runtime })
+    }
+
+    impl Read for DiscordPipe {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            // A synchronous PIPE_NOWAIT read can report an idle pipe as EOF.
+            // With overlapped I/O, the deadline leaves idle reads pending.
+            self.runtime.block_on(async {
+                timeout(IO_POLL, self.client.read(buffer)).await.unwrap_or_else(|_| Err(ErrorKind::WouldBlock.into()))
+            })
+        }
+    }
+
+    impl Write for DiscordPipe {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.runtime.block_on(async {
+                timeout(IO_POLL, self.client.write(buffer)).await.unwrap_or_else(|_| Err(ErrorKind::WouldBlock.into()))
+            })
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.runtime.block_on(self.client.flush())
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn discord_pipe_distinguishes_idle_reads_from_disconnects() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        const DEADLINE: Duration = Duration::from_secs(2);
+        let path = format!(r"\\.\pipe\oxybrush-discord-test-{}", std::process::id());
+        let runtime = pipe_runtime().unwrap();
+        let (mut peer, client) = runtime.block_on(async {
+            assert!(ClientOptions::new().open(&path).is_err());
+            let peer = ServerOptions::new().first_pipe_instance(true).create(&path).unwrap();
+            let client = ClientOptions::new().open(&path).unwrap();
+            timeout(DEADLINE, peer.connect()).await.unwrap().unwrap();
+            (peer, client)
+        });
+        let mut app = DiscordPipe { client, runtime };
+        let mut frames = Frames::default();
+        assert!(frames.read(&mut app).unwrap().is_none());
+
+        let mut packet = Vec::new();
+        send(&mut packet, PING, b"test nonce").unwrap();
+        app.runtime.block_on(async {
+            timeout(DEADLINE, async {
+                peer.write_all(&packet).await?;
+                app.client.readable().await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        });
+        assert_eq!(frames.read(&mut app).unwrap(), Some((PING, b"test nonce".to_vec())));
+
+        send(&mut app, PONG, b"test nonce").unwrap();
+        let mut reply = vec![0; packet.len()];
+        app.runtime.block_on(async { timeout(DEADLINE, peer.read_exact(&mut reply)).await }).unwrap().unwrap();
+        packet[..4].copy_from_slice(&PONG.to_le_bytes());
+        assert_eq!(reply, packet);
+
+        drop(peer);
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            match frames.read(&mut app) {
+                Err(error) if matches!(error.kind(), ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe) => break,
+                Ok(None) if Instant::now() < deadline => {}
+                result => panic!("expected a disconnected pipe, got {result:?}"),
+            }
+        }
+    }
 }
 
 fn activity(enabled: bool) -> Value {
@@ -228,20 +309,13 @@ impl Frames {
             match stream.read(&mut buffer) {
                 Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
                 Ok(count) => self.pending.extend_from_slice(&buffer[..count]),
-                Err(error) if read_pending(&error) => return Ok(None),
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    return Ok(None);
+                }
                 Err(error) => return Err(error),
             }
         }
     }
-}
-
-fn read_pending(error: &io::Error) -> bool {
-    // Windows reports ERROR_NO_DATA for an empty nonblocking named pipe.
-    #[cfg(windows)]
-    if error.raw_os_error() == Some(232) {
-        return true;
-    }
-    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 
 #[cfg(test)]
@@ -254,25 +328,6 @@ mod tests {
         too_large[4..].copy_from_slice(&((MAX_PACKET + 1) as u32).to_le_bytes());
         let result = Frames::default().read(&mut too_large.as_slice());
         assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn discord_pipe_polls_without_waiting_for_data() {
-        use interprocess::local_socket::{GenericNamespaced, ListenerOptions, prelude::*};
-
-        let name = format!("oxybrush-discord-test-{}", std::process::id());
-        assert!(connect_pipe(&name).is_err());
-        let listener = ListenerOptions::new()
-            .name(name.as_str().to_ns_name::<GenericNamespaced>().unwrap())
-            .create_sync()
-            .unwrap();
-        let mut app = connect_pipe(&name).unwrap();
-        let mut peer = listener.accept().unwrap();
-        let mut frames = Frames::default();
-        assert!(frames.read(&mut app).unwrap().is_none());
-        send(&mut peer, PING, b"test nonce").unwrap();
-        assert_eq!(frames.read(&mut app).unwrap(), Some((PING, b"test nonce".to_vec())));
     }
 
     #[cfg(unix)]
