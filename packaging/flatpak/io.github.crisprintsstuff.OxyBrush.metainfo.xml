@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.4.8" date="2026-12-09" type="development">
+      <description>
+        <p>Measure distances and angles, reload dense viewport pages faster, and export FBX rigs with clearer guide bones.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.8</url>
+    </release>
     <release version="6.0.0~beta.4.7" date="2026-12-09" type="development">
       <description>
         <p>Reduce RAM and viewport memory for dense sculpts, update sculpt layers faster after posing, and restore per-brush startup defaults.</p>

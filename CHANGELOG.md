@@ -4,6 +4,22 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.4.8] - 2026-12-09
+
+### Added
+
+- **Viewport Measure.** Pick two points for distance or three for an angle. Use vertex snapping or copy the result in the configured scene units.
+- **Dense navigation preview.** Opt in to a coarse preview while moving the camera on a subdivided sculpt. The detailed view returns as the required pages load. The desktop also reports viewport reload timing for comparisons.
+- **OxyConvert.** Open the official download page from the Plugins menu.
+
+### Changed
+
+- **Dense viewport.** Reduce index traffic and reuse more page data when returning from a close-up.
+
+### Fixed
+
+- **FBX guide bones.** Export each distinct OxySpheres guide link and preserve the tips of chains without adding extra terminal bones.
+
 ## [6.0.0-beta.4.2] - 2026-12-06
 
 ### Changed
