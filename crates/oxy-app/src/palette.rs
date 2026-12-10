@@ -271,6 +271,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         cmd(ed, Cmd::DeformFit, "unify normalize size centre center scale", Editor::deform_fit_standard_size),
         cmd(ed, Cmd::Decimate, "topology reduce polygons triangles simplify", crate::decimate_ui::open),
         cmd(ed, Cmd::SdfModeling, "volume voxel boolean primitives signed distance field", crate::sdf_ui::open),
+        cmd(ed, Cmd::NewSdfModel, "pieces add new sdf volume model", crate::sdf_ui::open_new),
         cmd(ed, Cmd::DeleteHidden, "topology visibility", Editor::delete_hidden),
         cmd(ed, Cmd::CaptureAlpha, "alpha stamp screen grab depth height map snapshot", Editor::capture_alpha),
         cmd(ed, Cmd::ExportAlpha, "alpha save png image height map 2d edit", |e| e.request_export_alpha = true),

@@ -35,6 +35,7 @@ pub mod raycast;
 pub mod render_material;
 pub mod retopo;
 pub mod rig;
+pub mod sdf;
 pub mod topo;
 
 pub use aabb::Aabb;

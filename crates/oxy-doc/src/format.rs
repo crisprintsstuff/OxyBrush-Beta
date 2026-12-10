@@ -199,6 +199,13 @@
 //!   caps:u8 mirror:u8 mirror_x:f32 group:u32 triangles:u32
 //!   fingerprint:f32*3`. Older readers skip it; the tubes stay ordinary
 //!   triangles.
+//! - `SDFM` (optional): the preceding piece's editable SDF model.
+//!   `version:u32 resolution:u32 count:u32 vertices:u32 triangles:u32
+//!   surface_digest:u8*32`, then
+//!   `shape:u8 operation:u8 center:f32*3 size:f32*3` for each primitive.
+//!   Shape 0 uses `size.x` for the sphere radius, 1 is a box. Operation
+//!   0 adds, 1 subtracts. The digest covers the ordered `PIEC` geometry.
+//!   The generated surface can be read without this section.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
 //!   `style:u8` (0 tube, 1 braid) `twist:f32 coil_size:f32 coil_turns:f32
@@ -427,6 +434,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             if p.tubes.iter().any(|t| t.profile.as_ref().is_some_and(|p| p.has_corners())) {
                 sections.push((*b"TPRC", encode_profile_corners(&p.tubes)));
             }
+        }
+        if let Some(model) = &p.sdf_model {
+            sections.push((*b"SDFM", encode_sdf_model(model)));
         }
         if let Some(c) = &p.curve {
             sections.push((*b"CURV", encode_curve(c)));
@@ -1500,7 +1510,9 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let fur_locks = &tag == b"FLK1";
         let checkpoint = matches!(&tag, b"SKPT" | b"SKPR");
         let resolution = &tag == b"SRES";
+        let sdf_model = &tag == b"SDFM";
         let optional = resolution
+            || sdf_model
             || checkpoint
             || morph
             || cameras
@@ -1521,6 +1533,12 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             return Err(Error::Corrupt("section too large".into()));
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
+        if sdf_model
+            && (raw_len > MAX_SDF_MODEL_BYTES as u64 || !scene.pieces.last().is_some_and(|p| p.sdf_model.is_none()))
+        {
+            log::warn!("ignoring oversized, repeated or orphaned SDF model");
+            continue;
+        }
         if checkpoint && (raw_len > sculpt_patch::MAX_CHECKPOINT as u64 || scene.pieces.is_empty()) {
             continue;
         }
@@ -1626,6 +1644,13 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                 }
             }
             b"PIEC" => scene.pieces.push(decode_piece(&raw)?),
+            b"SDFM" => {
+                let piece = scene.pieces.last_mut().expect("piece checked above");
+                match decode_sdf_model(&raw) {
+                    Ok(model) => piece.sdf_model = Some(Box::new(model)),
+                    Err(e) => log::warn!("ignoring damaged SDF model on piece {:?}: {e}", piece.name),
+                }
+            }
             b"MRCC" => {
                 let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("MRCC before any piece".into()))?;
                 match decode_multires_cc(&raw) {
@@ -2642,6 +2667,79 @@ fn decode_curve(raw: &[u8]) -> Result<crate::SavedCurve> {
     Ok(c)
 }
 
+const SDF_HEADER_BYTES: usize = 52;
+const SDF_PRIMITIVE_BYTES: usize = 26;
+const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES;
+
+fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
+    use oxy_mesh::sdf::{Operation, Shape};
+
+    let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * model.primitives.len());
+    raw.extend_from_slice(&1_u32.to_le_bytes());
+    raw.extend_from_slice(&model.resolution.to_le_bytes());
+    raw.extend_from_slice(&(model.primitives.len() as u32).to_le_bytes());
+    raw.extend_from_slice(&model.vertices.to_le_bytes());
+    raw.extend_from_slice(&model.triangles.to_le_bytes());
+    raw.extend_from_slice(&model.surface);
+    for primitive in &model.primitives {
+        let (kind, size) = match primitive.shape {
+            Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0)),
+            Shape::Box { size } => (1, size),
+        };
+        raw.push(kind);
+        raw.push(u8::from(primitive.operation == Operation::Subtract));
+        for value in primitive.center.to_array().into_iter().chain(size.to_array()) {
+            raw.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    raw
+}
+
+fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
+    use oxy_mesh::sdf::{MAX_RESOLUTION, MAX_SHAPES, MIN_RESOLUTION, Operation, Primitive, Shape};
+
+    let invalid = || Error::Corrupt("invalid SDF recipe".into());
+    let mut r = Reader { data: raw, pos: 0 };
+    let version = r.u32()?;
+    let resolution = r.u32()?;
+    let count = r.u32()? as usize;
+    if version != 1
+        || !(1..=MAX_SHAPES).contains(&count)
+        || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution)
+        || raw.len() != SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * count
+    {
+        return Err(invalid());
+    }
+    let vertices = r.u32()?;
+    let triangles = r.u32()?;
+    let surface = r.take(32)?.try_into().expect("32 bytes");
+    let mut primitives = Vec::with_capacity(count);
+    for _ in 0..count {
+        let kind = r.u8()?;
+        let operation = match r.u8()? {
+            0 => Operation::Add,
+            1 => Operation::Subtract,
+            _ => return Err(invalid()),
+        };
+        let center = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+        let size = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+        let shape = match kind {
+            0 if size.y == 0.0 && size.z == 0.0 => Shape::Sphere { radius: size.x },
+            1 => Shape::Box { size },
+            _ => return Err(invalid()),
+        };
+        let primitive = Primitive { shape, center, operation };
+        if !primitive.valid() {
+            return Err(invalid());
+        }
+        primitives.push(primitive);
+    }
+    if !primitives.iter().any(|p| p.operation == Operation::Add) {
+        return Err(invalid());
+    }
+    Ok(crate::sdf::SdfModel { primitives, resolution, vertices, triangles, surface })
+}
+
 fn encode_tubes(tubes: &[crate::TubeRecipe]) -> Vec<u8> {
     let mut b = Vec::new();
     let f = |b: &mut Vec<u8>, x: f32| b.extend_from_slice(&x.to_le_bytes());
@@ -3438,6 +3536,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         symmetry_center: None,
         cage: None,
         tubes: Vec::new(),
+        sdf_model: None,
         curve: None,
         strokes: None,
         sculpt_checkpoint: None,
@@ -3730,6 +3829,48 @@ pub fn load(path: &Path) -> Result<SceneData> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sdf_model_round_trips_and_an_unreadable_section_leaves_the_surface() {
+        use oxy_mesh::sdf::{Operation, Primitive, Shape};
+
+        let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
+        let primitives = vec![
+            Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add },
+            Primitive { shape: Shape::Box { size: Vec3::splat(0.5) }, center: Vec3::Y, operation: Operation::Subtract },
+        ];
+        piece.sdf_model = Some(Box::new(crate::sdf::SdfModel::new(primitives.clone(), 72, &piece.mesh)));
+        let scene = crate::Scene::new(piece);
+        let data = scene.to_data();
+        let bytes = encode(&data);
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model, data.pieces[0].sdf_model);
+        let mut restored = crate::Scene::from_data(loaded).unwrap();
+        let piece = restored.active_mut();
+        let model = piece.sdf_model.as_ref().unwrap();
+        assert!(model.matches(&piece.mesh));
+        piece.mesh.positions[0] += Vec3::Y;
+        let changed = crate::Scene::from_data(decode(&encode(&restored.to_data())).unwrap()).unwrap();
+        let piece = changed.active();
+        let model = piece.sdf_model.as_ref().unwrap();
+        assert_eq!(model.primitives, primitives);
+        assert!(!model.matches(&piece.mesh));
+
+        let section = bytes.windows(4).position(|tag| tag == b"SDFM").unwrap();
+        let mut damaged = bytes.clone();
+        damaged[section + 20] ^= 1;
+        let mut skipped = bytes;
+        skipped[section..section + 4].copy_from_slice(b"SDFX");
+        for bytes in [damaged, skipped] {
+            let loaded = decode(&bytes).unwrap();
+            assert!(loaded.pieces[0].sdf_model.is_none());
+            assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+        }
+
+        let mut raw = encode_sdf_model(data.pieces[0].sdf_model.as_ref().unwrap());
+        raw[SDF_HEADER_BYTES + 2..SDF_HEADER_BYTES + 6].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
+    }
+
     #[test]
     fn render_material_round_trips_and_corruption_keeps_the_piece_readable() {
         use oxy_mesh::render_material::RenderMaterial;
@@ -4158,6 +4299,7 @@ mod tests {
                     symmetry_center: None,
                     cage: None,
                     tubes: Vec::new(),
+                    sdf_model: None,
                     curve: None,
                     strokes: None,
                     sculpt_checkpoint: None,
@@ -4186,6 +4328,7 @@ mod tests {
                     symmetry_center: None,
                     cage: None,
                     tubes: Vec::new(),
+                    sdf_model: None,
                     curve: None,
                     strokes: None,
                     sculpt_checkpoint: None,
@@ -4399,6 +4542,7 @@ mod tests {
             symmetry_center: None,
             cage: None,
             tubes: Vec::new(),
+            sdf_model: None,
             curve: None,
             sculpt_checkpoint: None,
             strokes: Some(SavedStrokes {
@@ -5242,6 +5386,7 @@ mod tests {
                 symmetry_center: None,
                 cage: None,
                 tubes: Vec::new(),
+                sdf_model: None,
                 curve: None,
                 strokes: None,
                 sculpt_checkpoint: None,

@@ -21,6 +21,7 @@ pub struct CopiedPiece {
     pub visible: bool,
     pub mesh: Mesh,
     pub multires: Option<oxy_mesh::multires::Multires>,
+    pub sdf_model: Option<Box<oxy_doc::sdf::SdfModel>>,
     pub symmetry_center: Option<Vec3>,
     pub material: Option<String>,
     pub render_material: oxy_mesh::render_material::RenderMaterial,
@@ -706,6 +707,7 @@ impl Editor {
                     visible: piece.visible,
                     mesh: piece.mesh.clone(),
                     multires: piece.multires.clone(),
+                    sdf_model: piece.sdf_model.clone(),
                     symmetry_center: piece.symmetry_center,
                     material: piece.material.clone(),
                     render_material: piece.render_material,
@@ -757,6 +759,7 @@ impl Editor {
             let piece = Piece {
                 visible: item.visible,
                 multires,
+                sdf_model: item.sdf_model.clone(),
                 symmetry_center: item.symmetry_center,
                 material: item.material.clone(),
                 render_material: item.render_material,
