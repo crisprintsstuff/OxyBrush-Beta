@@ -1,23 +1,32 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta modeling and editable project pieces
+**Status** · Desktop Beta modeling, viewport transforms, and editable project pieces
 
 ## Workflow
 
 Open **Tools > SDF modeling…** to start a draft with a sphere. Add spheres
-and axis-aligned boxes, select one in the list, and drag the XYZ position
-and size values. Each shape adds to or subtracts from the result of the
-shapes above it. The viewport outlines the selected shape's bounds. Use
-**Frame preview** to fit the draft and selected shape in the viewport.
+and boxes, select one in the list, then choose **Move**, **Scale**, or
+**Rotate** in the Viewport row. Move uses scene axes. Scale is uniform for
+spheres and follows the box's own axes for boxes. Boxes can rotate whether
+they add volume or cut it away. Position, size, and box rotation can also
+be typed. Each shape adds to or subtracts from the result of the shapes
+above it. The viewport outlines the selected shape even when the cutter
+misses the surface. Use **Frame preview** to fit the draft and selected shape
+in the viewport.
 
-The preview rebuilds in the background as the shapes or resolution change.
-It keeps the last surface visible during the rebuild. **Bake mesh** adds
+Drag outside the handles to orbit. Hold Shift to snap a transform and press
+Escape during a drag to restore the shape. The preview rebuilds in the
+background, capped at 40 cells along the longest side during a viewport
+drag. It keeps the last surface visible while rebuilding and waits for the
+requested resolution before enabling Save or Bake. **Bake mesh** adds
 the current surface to Pieces as a sculptable mesh in one Undo step.
 Cancel discards the draft. Switching tabs keeps each tab's own draft.
 
 ## Geometry
 
-Evaluate signed distances to the analytic spheres and boxes. Compose them
+Evaluate signed distances to the analytic spheres and boxes. Transform each
+sample into a rotated box's local coordinates with a precomputed inverse
+rotation. Compose the distances
 in list order using the minimum for an addition and the maximum against
 the negated cutter for a subtraction. Use the union of additive bounds
 to size the grid. Far-away cutters have no effect on sampling resolution.
@@ -43,13 +52,15 @@ model** replaces the generated mesh and stack in a single undo step.
 until the user saves, updates, or bakes it.
 
 The project stores the generated mesh in `PIEC` and the ordered primitive
-stack and resolution in a bounded, optional `SDFM` section. Older readers
-can display the saved mesh. If the recipe is invalid, keep the mesh.
+stack and resolution in a bounded, optional `SDFM` section. Stacks with
+rotated boxes use version 2, which appends three rotation angles to each
+record. Version 1 boxes open at zero rotation. Older readers can display
+the saved mesh of version 2 stacks. If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
 loader renumbers the same surface. If the piece carries edited geometry
 or data tied to its topology, open its recipe as a copy so replacing the
 surface cannot discard that work.
 
-Direct viewport manipulation and volume brushes are later milestones. The
+Volume brushes are a later milestone. The
 [Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
 mesh to a block-shaped copy through its own workflow.

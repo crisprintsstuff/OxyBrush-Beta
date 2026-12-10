@@ -203,6 +203,7 @@
 //!   fingerprint:f32*3`. Older readers skip it; the tubes stay ordinary
 //!   triangles.
 //! - `SDFM` (optional): the preceding piece's editable SDF model.
+//!   Version 2 appends XYZ rotation in degrees to each primitive record.
 //!   `version:u32 resolution:u32 count:u32 vertices:u32 triangles:u32
 //!   surface_digest:u8*32`, then
 //!   `shape:u8 operation:u8 center:f32*3 size:f32*3` for each primitive.
@@ -2690,27 +2691,36 @@ fn decode_curve(raw: &[u8]) -> Result<crate::SavedCurve> {
 
 const SDF_HEADER_BYTES: usize = 52;
 const SDF_PRIMITIVE_BYTES: usize = 26;
-const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES;
+const SDF_ROTATED_PRIMITIVE_BYTES: usize = SDF_PRIMITIVE_BYTES + 12;
+const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES + SDF_ROTATED_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES;
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{Operation, Shape};
 
-    let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * model.primitives.len());
-    raw.extend_from_slice(&1_u32.to_le_bytes());
+    let rotated =
+        model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
+    let (version, record_bytes) = if rotated { (2_u32, SDF_ROTATED_PRIMITIVE_BYTES) } else { (1, SDF_PRIMITIVE_BYTES) };
+    let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
+    raw.extend_from_slice(&version.to_le_bytes());
     raw.extend_from_slice(&model.resolution.to_le_bytes());
     raw.extend_from_slice(&(model.primitives.len() as u32).to_le_bytes());
     raw.extend_from_slice(&model.vertices.to_le_bytes());
     raw.extend_from_slice(&model.triangles.to_le_bytes());
     raw.extend_from_slice(&model.surface);
     for primitive in &model.primitives {
-        let (kind, size) = match primitive.shape {
-            Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0)),
-            Shape::Box { size } => (1, size),
+        let (kind, size, degrees) = match primitive.shape {
+            Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0), Vec3::ZERO),
+            Shape::Box { size, degrees } => (1, size, degrees),
         };
         raw.push(kind);
         raw.push(u8::from(primitive.operation == Operation::Subtract));
         for value in primitive.center.to_array().into_iter().chain(size.to_array()) {
             raw.extend_from_slice(&value.to_le_bytes());
+        }
+        if rotated {
+            for value in degrees.to_array() {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
         }
     }
     raw
@@ -2722,12 +2732,16 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
     let mut r = Reader { data: raw, pos: 0 };
     let version = r.u32()?;
+    let record_bytes = match version {
+        1 => SDF_PRIMITIVE_BYTES,
+        2 => SDF_ROTATED_PRIMITIVE_BYTES,
+        _ => return Err(invalid()),
+    };
     let resolution = r.u32()?;
     let count = r.u32()? as usize;
-    if version != 1
-        || !(1..=MAX_SHAPES).contains(&count)
+    if !(1..=MAX_SHAPES).contains(&count)
         || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution)
-        || raw.len() != SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * count
+        || raw.len() != SDF_HEADER_BYTES + record_bytes * count
     {
         return Err(invalid());
     }
@@ -2744,9 +2758,10 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         };
         let center = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let size = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+        let degrees = if version == 2 { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ZERO };
         let shape = match kind {
-            0 if size.y == 0.0 && size.z == 0.0 => Shape::Sphere { radius: size.x },
-            1 => Shape::Box { size },
+            0 if size.y == 0.0 && size.z == 0.0 && degrees == Vec3::ZERO => Shape::Sphere { radius: size.x },
+            1 => Shape::Box { size, degrees },
             _ => return Err(invalid()),
         };
         let primitive = Primitive { shape, center, operation };
@@ -3895,7 +3910,11 @@ mod tests {
         let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
         let primitives = vec![
             Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add },
-            Primitive { shape: Shape::Box { size: Vec3::splat(0.5) }, center: Vec3::Y, operation: Operation::Subtract },
+            Primitive {
+                shape: Shape::Box { size: Vec3::splat(0.5), degrees: Vec3::ZERO },
+                center: Vec3::Y,
+                operation: Operation::Subtract,
+            },
         ];
         piece.sdf_model = Some(Box::new(crate::sdf::SdfModel::new(primitives.clone(), 72, &piece.mesh)));
         let scene = crate::Scene::new(piece);
@@ -3926,8 +3945,38 @@ mod tests {
         }
 
         let mut raw = encode_sdf_model(data.pieces[0].sdf_model.as_ref().unwrap());
+        assert_eq!(raw.len(), SDF_HEADER_BYTES + SDF_PRIMITIVE_BYTES * 2);
+        assert_eq!(&raw[..4], &1_u32.to_le_bytes());
         raw[SDF_HEADER_BYTES + 2..SDF_HEADER_BYTES + 6].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn rotated_sdf_stack_round_trips_and_rejects_invalid_angles() {
+        use oxy_mesh::sdf::{Operation, Primitive, Shape};
+
+        let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
+        let primitives = vec![
+            Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add },
+            Primitive {
+                shape: Shape::Box { size: Vec3::new(0.8, 0.5, 2.0), degrees: Vec3::new(-32.0, 26.0, 12.0) },
+                center: Vec3::Y,
+                operation: Operation::Subtract,
+            },
+        ];
+        let model = crate::sdf::SdfModel::new(primitives, 64, &piece.mesh);
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &2_u32.to_le_bytes());
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let data = crate::Scene::new(piece).to_data();
+        let loaded = decode(&encode(&data)).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+        assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+        for invalid in [f32::NAN, 181.0] {
+            let rotation = SDF_HEADER_BYTES + SDF_ROTATED_PRIMITIVE_BYTES + SDF_PRIMITIVE_BYTES;
+            raw[rotation..rotation + 4].copy_from_slice(&invalid.to_le_bytes());
+            assert!(decode_sdf_model(&raw).is_err());
+        }
     }
 
     #[test]

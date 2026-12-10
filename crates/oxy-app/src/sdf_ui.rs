@@ -2,16 +2,18 @@
 
 use crate::document::Document;
 use crate::editor::{Editor, JobResult};
+use crate::pose::{self, GizmoMode};
 use egui::{Button, DragValue, Rect, Stroke, Ui, pos2, vec2};
-use glam::{Vec2, Vec3};
-use oxy_doc::Piece;
+use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 use oxy_doc::sdf::SdfModel;
+use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
 use oxy_topo::sdf_model::{self, Operation, Primitive, Shape};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PREVIEW_JOB: &str = "SDF preview";
+const DRAG_RESOLUTION: u32 = 40;
 static NEXT_DRAFT: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct Draft {
@@ -21,6 +23,8 @@ pub(crate) struct Draft {
     shapes: Vec<Primitive>,
     anchor: Vec3,
     selected: usize,
+    gizmo: GizmoMode,
+    drag: Option<ShapeDrag>,
     resolution: u32,
     revision: u64,
     requested: Option<u64>,
@@ -32,7 +36,15 @@ pub(crate) struct Draft {
 pub struct Preview {
     draft: u64,
     revision: u64,
+    interactive: bool,
     result: Result<Option<Mesh>, &'static str>,
+}
+
+struct ShapeDrag {
+    start: Vec2,
+    original: Primitive,
+    revision: u64,
+    input: pose::DragInput,
 }
 
 impl Draft {
@@ -44,6 +56,8 @@ impl Draft {
             shapes: vec![sphere],
             anchor: sphere.center,
             selected: 0,
+            gizmo: GizmoMode::Move,
+            drag: None,
             resolution: 64,
             revision: 0,
             requested: None,
@@ -62,7 +76,18 @@ impl Draft {
     }
 
     fn ready(&self) -> bool {
-        self.completed == Some(self.revision) && self.mesh.is_some()
+        self.drag.is_none() && self.completed == Some(self.revision) && self.mesh.is_some()
+    }
+
+    fn has_recipe_changes(&self, scene: &Scene) -> bool {
+        self.target
+            .and_then(|(id, _)| scene.get(id)?.sdf_model.as_deref())
+            .is_none_or(|model| model.primitives != self.shapes || model.resolution != self.resolution)
+    }
+
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.error = None;
     }
 
     pub(crate) fn preview_target(&self) -> Option<u64> {
@@ -166,18 +191,31 @@ fn schedule(ed: &mut Editor) {
     if draft.requested == Some(draft.revision) {
         return;
     }
-    let (id, revision, resolution, shapes) = (draft.id, draft.revision, draft.resolution, draft.shapes.clone());
+    let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
+    let interactive = draft.drag.is_some();
+    let resolution = if interactive { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
     draft.requested = Some(revision);
-    ed.start_job(PREVIEW_JOB.into(), Vec::new(), move || {
+    ed.start_draft_job(PREVIEW_JOB.into(), move || {
         let result = sdf_model::mesh(&shapes, resolution);
-        Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, result })))
+        Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, result })))
     });
 }
 
 pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
-    let Some(draft) = doc.sdf_draft.as_mut().filter(|d| d.id == preview.draft && d.revision == preview.revision) else {
+    let Some(draft) = doc.sdf_draft.as_mut().filter(|d| d.id == preview.draft) else {
         return "SDF preview superseded".into();
     };
+    if preview.interactive && draft.drag.is_some() {
+        // Keep the preview moving even if the pointer already requested the next pose.
+        // These meshes are only for inspection. Save waits for the final revision.
+        if let Ok(Some(mesh)) = preview.result {
+            draft.mesh = Some(mesh);
+        }
+        return "Transforming SDF shape".into();
+    }
+    if preview.revision != draft.revision || preview.interactive {
+        return "SDF preview superseded".into();
+    }
     draft.completed = Some(preview.revision);
     let (mesh, error) = match preview.result {
         Ok(mesh) => (mesh, None),
@@ -221,7 +259,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     let draft = ed.sdf_draft.as_ref().unwrap();
     let target = draft.target;
     if let Some((id, topology)) = target {
-        if draft.revision == 0 {
+        if !draft.has_recipe_changes(&ed.scene) {
             return;
         }
         if !ed.scene.get(id).is_some_and(|p| p.mesh.topology_version() == topology && can_update(ed, p)) {
@@ -253,12 +291,12 @@ pub(crate) fn save_model(ed: &mut Editor) {
     }
 }
 
-fn xyz(ui: &mut Ui, label: &str, value: &mut Vec3, range: std::ops::RangeInclusive<f32>) -> bool {
+fn xyz(ui: &mut Ui, label: &str, value: &mut Vec3, speed: f32, range: std::ops::RangeInclusive<f32>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
         for (axis, value) in ["X ", "Y ", "Z "].into_iter().zip(value.as_mut()) {
-            changed |= ui.add(DragValue::new(value).prefix(axis).speed(0.01).range(range.clone())).changed();
+            changed |= ui.add(DragValue::new(value).prefix(axis).speed(speed).range(range.clone())).changed();
         }
     });
     changed
@@ -273,7 +311,7 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 changed = true;
             }
             if ui.button("Add box").clicked() {
-                draft.add(Shape::Box { size: Vec3::splat(1.2) });
+                draft.add(Shape::Box { size: Vec3::splat(1.2), degrees: Vec3::ZERO });
                 changed = true;
             }
         });
@@ -292,11 +330,23 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         }
     });
     if let Some(p) = draft.shapes.get_mut(draft.selected) {
+        let is_box = matches!(p.shape, Shape::Box { .. });
+        if !is_box && draft.gizmo == GizmoMode::Rotate {
+            draft.gizmo = GizmoMode::Move;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Viewport");
+            for mode in [GizmoMode::Move, GizmoMode::Scale, GizmoMode::Rotate] {
+                ui.add_enabled_ui(mode != GizmoMode::Rotate || is_box, |ui| {
+                    ui.selectable_value(&mut draft.gizmo, mode, mode.label());
+                });
+            }
+        });
         ui.horizontal(|ui| {
             changed |= ui.selectable_value(&mut p.operation, Operation::Add, "Add").changed();
             changed |= ui.selectable_value(&mut p.operation, Operation::Subtract, "Subtract").changed();
         });
-        changed |= xyz(ui, "Position", &mut p.center, -sdf_model::MAX_POSITION..=sdf_model::MAX_POSITION);
+        changed |= xyz(ui, "Position", &mut p.center, 0.01, -sdf_model::MAX_POSITION..=sdf_model::MAX_POSITION);
         let sizes = sdf_model::MIN_SIZE..=sdf_model::MAX_SIZE;
         match &mut p.shape {
             Shape::Sphere { radius } => {
@@ -305,7 +355,10 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                     changed |= ui.add(DragValue::new(radius).speed(0.01).range(sizes)).changed();
                 });
             }
-            Shape::Box { size } => changed |= xyz(ui, "Size", size, sizes),
+            Shape::Box { size, degrees } => {
+                changed |= xyz(ui, "Size", size, 0.01, sizes);
+                changed |= xyz(ui, "Rotation (°)", degrees, 0.5, -180.0..=180.0);
+            }
         }
     }
     if !draft.shapes.is_empty() {
@@ -333,7 +386,9 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.documents.iter().any(|doc| doc.job.is_some());
-    let Some(draft) = &mut ed.sdf_draft else { return };
+    let doc = ed.active_doc_mut();
+    let Some(draft) = &mut doc.sdf_draft else { return };
+    let scene = &doc.scene;
     let mut open_window = true;
     let mut frame = false;
     let mut save = false;
@@ -344,20 +399,24 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .open(&mut open_window)
         .default_width(330.0)
         .show(ctx, |ui| {
-            let mut changed = shape_controls(ui, draft);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Cells along longest side");
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut draft.resolution)
-                            .range(sdf_model::MIN_RESOLUTION..=sdf_model::MAX_RESOLUTION),
-                    )
-                    .changed();
-            });
+            let changed = ui
+                .add_enabled_ui(draft.drag.is_none(), |ui| {
+                    let mut changed = shape_controls(ui, draft);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Cells along longest side");
+                        changed |= ui
+                            .add(
+                                DragValue::new(&mut draft.resolution)
+                                    .range(sdf_model::MIN_RESOLUTION..=sdf_model::MAX_RESOLUTION),
+                            )
+                            .changed();
+                    });
+                    changed
+                })
+                .inner;
             if changed {
-                draft.revision += 1;
-                draft.error = None;
+                draft.changed();
             }
             if draft.completed != Some(draft.revision) {
                 ui.horizontal(|ui| {
@@ -381,7 +440,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 let label = if draft.target.is_some() { "Update model" } else { "Save model" };
                 save = ui
                     .add_enabled(
-                        !busy && draft.ready() && (draft.target.is_none() || draft.revision > 0),
+                        !busy && draft.ready() && draft.has_recipe_changes(scene),
                         Button::new(label).fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked();
@@ -417,16 +476,15 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
     if ed.patch_comparing() || ed.oxymorph_comparison().is_some() {
         return;
     }
-    let oxy_mesh::Aabb { min, max } = shape.bounds();
-    if !min.is_finite() || !max.is_finite() {
-        return;
-    }
+    let half = shape.shape.half_size();
+    let rotation = shape.shape.rotation();
     let corners: [Vec3; 8] = std::array::from_fn(|i| {
-        Vec3::new(
-            if i & 1 == 0 { min.x } else { max.x },
-            if i & 2 == 0 { min.y } else { max.y },
-            if i & 4 == 0 { min.z } else { max.z },
-        )
+        let offset = Vec3::new(
+            if i & 1 == 0 { -half.x } else { half.x },
+            if i & 2 == 0 { -half.y } else { half.y },
+            if i & 4 == 0 { -half.z } else { half.z },
+        );
+        shape.center + rotation * offset
     });
     let ppp = ed.pixels_per_point;
     let full = [canvas.min.x * ppp, canvas.min.y * ppp, canvas.width() * ppp, canvas.height() * ppp];
@@ -449,6 +507,93 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
     }
 }
 
+pub(crate) fn gizmo_available(ed: &Editor) -> bool {
+    ed.sdf_draft.is_some() && !ed.patch_comparing() && ed.oxymorph_comparison().is_none() && ed.viewing_shot().is_none()
+}
+
+pub(crate) fn dragging(ed: &Editor) -> bool {
+    ed.sdf_draft.as_ref().is_some_and(|draft| draft.drag.is_some())
+}
+
+pub(crate) fn gizmo_layout(ed: &Editor) -> Option<(GizmoMode, pose::Layout)> {
+    let draft = ed.sdf_draft.as_ref()?;
+    let shape = draft.shapes.get(draft.selected)?;
+    let mode = draft.gizmo;
+    let axes = if mode == GizmoMode::Move { Mat3::IDENTITY } else { Mat3::from_quat(shape.shape.rotation()) };
+    let mut layout = ed.gizmo_layout_at(mode, shape.center, axes)?;
+    if matches!(shape.shape, Shape::Sphere { .. }) && mode == GizmoMode::Scale {
+        layout.axes = [None; 3];
+        layout.planes = [None; 3];
+    }
+    Some((mode, layout))
+}
+
+pub(crate) fn start_gizmo_drag(ed: &mut Editor, pixel: Vec2) -> bool {
+    if !ed.pointer_in_canvas() {
+        return false;
+    }
+    let Some((mode, layout)) = gizmo_layout(ed) else { return false };
+    let local = ed.canvas_local(pixel);
+    let Some(handle) = layout.pick(local, pose::PICK_PT * ed.pixels_per_point) else { return false };
+    let input = ed.gizmo_drag_input(&layout, mode, handle, local);
+    let draft = ed.sdf_draft.as_mut().expect("layout belongs to a draft");
+    draft.drag =
+        Some(ShapeDrag { start: pixel, original: draft.shapes[draft.selected], revision: draft.revision, input });
+    true
+}
+
+pub(crate) fn move_gizmo(ed: &mut Editor, pixel: Vec2) -> bool {
+    let snap = ed.active_modifiers().shift || ed.gizmo_snap;
+    let Some(draft) = ed.sdf_draft.as_mut() else { return false };
+    let Some(drag) = &mut draft.drag else { return false };
+    drag.input.delta = pixel - drag.start;
+    drag.input.snap = snap.then_some(pose::Snap::DEFAULT);
+    let transform = pose::drag_transform(&drag.input);
+    let mut shape = drag.original;
+    match drag.input.mode {
+        GizmoMode::Move => {
+            let limit = Vec3::splat(sdf_model::MAX_POSITION);
+            shape.center = (shape.center + transform.translate).clamp(-limit, limit);
+        }
+        GizmoMode::Scale if transform.linear != Mat3::IDENTITY => {
+            let scale = Vec3::from_array(drag.input.axis_dirs.map(|axis| (transform.linear * axis).length()));
+            let clamp = |size: f32| size.clamp(sdf_model::MIN_SIZE, sdf_model::MAX_SIZE);
+            match &mut shape.shape {
+                Shape::Sphere { radius } => *radius = clamp(*radius * scale.x),
+                Shape::Box { size, .. } => *size = (*size * scale).map(clamp),
+            }
+        }
+        GizmoMode::Rotate if transform.linear != Mat3::IDENTITY => {
+            let rotation = Quat::from_mat3(&transform.linear) * shape.shape.rotation();
+            if let Shape::Box { degrees, .. } = &mut shape.shape {
+                let (z, y, x) = rotation.normalize().to_euler(EulerRot::ZYX);
+                *degrees = (Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI))
+                    .clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
+            }
+        }
+        _ => {}
+    }
+    if shape.valid() && shape != draft.shapes[draft.selected] {
+        draft.shapes[draft.selected] = shape;
+        draft.changed();
+    }
+    true
+}
+
+pub(crate) fn end_gizmo(ed: &mut Editor, cancel: bool) -> bool {
+    let Some(draft) = ed.sdf_draft.as_mut() else { return false };
+    let Some(drag) = draft.drag.take() else { return false };
+    if draft.revision != drag.revision {
+        if cancel {
+            draft.shapes[draft.selected] = drag.original;
+        }
+        // A gesture may have left a low-resolution mesh visible.
+        // Rebuild at the requested resolution before saving or baking.
+        draft.changed();
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +608,72 @@ mod tests {
     }
 
     #[test]
+    fn viewport_transforms_edit_only_the_draft_and_wait_for_the_final_surface() {
+        use crate::editor::PointerButton;
+
+        let mut ed = Editor::for_tests();
+        ed.canvas = [16.0, 30.0, 800.0, 600.0];
+        let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
+        let before = ed.scene.active().mesh.to_data();
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.add(Shape::Box { size: Vec3::new(0.8, 0.5, 1.2), degrees: Vec3::ZERO });
+        draft.changed();
+        let initial = draft.shapes[1];
+
+        let (_, layout) = gizmo_layout(&ed).unwrap();
+        let start = origin + layout.center;
+        ed.pointer_moved(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(start + Vec2::new(24.0, 0.0)));
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert!(draft.drag.is_some(), "a preview job must not end the gesture");
+        assert!(draft.shapes[1].center.x > initial.center.x);
+        ed.cancel_drag();
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().shapes[1], initial);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+
+        ed.sdf_draft.as_mut().unwrap().gizmo = GizmoMode::Scale;
+        let (_, layout) = gizmo_layout(&ed).unwrap();
+        let axis = layout.axes[0].unwrap();
+        ed.pointer_moved(origin + axis);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(origin + axis + (axis - layout.center) * 0.5));
+        ed.pointer_released();
+        let scaled = ed.sdf_draft.as_ref().unwrap().shapes[1];
+        assert!(matches!(scaled.shape, Shape::Box { size, .. }
+            if size.abs_diff_eq(Vec3::new(1.2, 0.5, 1.2), 1e-4)));
+
+        ed.sdf_draft.as_mut().unwrap().gizmo = GizmoMode::Rotate;
+        let (_, layout) = gizmo_layout(&ed).unwrap();
+        let radius = layout.rings.as_ref().unwrap().view_radius;
+        let start = origin + layout.center + Vec2::X * radius;
+        ed.pointer_moved(start);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(origin + layout.center + Vec2::Y * radius));
+        ed.pointer_released();
+        let rotated = ed.sdf_draft.as_ref().unwrap().shapes[1];
+        assert!(matches!(rotated.shape, Shape::Box { degrees, .. } if degrees.z.abs() > 80.0));
+        assert_eq!(rotated.center, initial.center);
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        save_model(&mut ed);
+        assert!(ed.sdf_draft.is_some(), "an earlier preview must not be saved");
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        save_model(&mut ed);
+        let model = ed.scene.active().sdf_model.as_ref().unwrap();
+        assert_eq!(model.primitives[1], rotated);
+        assert!(model.matches(&ed.scene.active().mesh));
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+    }
+
+    #[test]
     fn editing_updates_the_same_piece_and_undo_swaps_its_mesh_and_recipe() {
         let mut ed = Editor::for_tests();
         open_new(&mut ed);
@@ -473,6 +684,16 @@ mod tests {
         let old_recipe = ed.scene.active().sdf_model.clone();
 
         open(&mut ed);
+        let (_, layout) = gizmo_layout(&ed).unwrap();
+        ed.pointer_moved(layout.center);
+        ed.pointer_down(crate::editor::PointerButton::Primary);
+        assert!(ed.pointer_moved(layout.center + Vec2::X * 30.0));
+        ed.cancel_drag();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        save_model(&mut ed);
+        assert!(ed.sdf_draft.is_some(), "a cancelled drag must not count as a recipe update");
+
         let draft = ed.sdf_draft.as_mut().unwrap();
         draft.shapes[0].shape = Shape::Sphere { radius: 0.25 };
         draft.resolution = 40;
@@ -503,7 +724,9 @@ mod tests {
         let id = ed.scene.active().id;
         let piece_count = ed.scene.pieces.len();
         open(&mut ed);
-        ed.sdf_draft.as_mut().unwrap().revision += 1;
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.shapes[0].center += Vec3::Y * 0.5;
+        draft.changed();
         schedule(&mut ed);
         wait_preview(&mut ed);
         ed.scene.active_mut().mesh.mask[0] = 1.0;
@@ -524,6 +747,7 @@ mod tests {
         let old = Preview {
             draft: draft.id,
             revision: draft.revision,
+            interactive: false,
             result: Ok(Some(oxy_mesh::primitives::icosphere(1, 1.0))),
         };
         draft.shapes[0].center = Vec3::X;

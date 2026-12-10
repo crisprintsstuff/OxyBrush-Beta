@@ -1,6 +1,6 @@
 //! Preview text and SVG geometry before inserting it into the owning project.
 use crate::editor::Editor;
-use crate::pose::{self, GizmoMode, Handle};
+use crate::pose::{self, GizmoMode};
 use crate::text_geometry_ui::{FileKind, Preview};
 use egui::{Button, DragValue};
 use glam::{Affine3A, EulerRot, Mat3, Quat, Vec2, Vec3};
@@ -548,37 +548,7 @@ pub(crate) fn start_gizmo_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     if !ed.svg_draft.as_ref().is_some_and(|draft| draft.can_apply()) {
         return true;
     }
-    let (mode, handle) = pose::operation(GizmoMode::Combined, handle);
-    let screen_axis = match (mode, handle) {
-        (GizmoMode::Rotate, Handle::Axis(axis)) => layout.rings.as_ref().and_then(|r| r.tangent_at(axis, local)),
-        (GizmoMode::Rotate, Handle::Center) => Some(local - layout.center),
-        (GizmoMode::Scale, Handle::Axis(axis)) => layout.cubes[axis].map(|p| p - layout.center),
-        (_, Handle::Axis(axis)) => layout.axes[axis].map(|p| p - layout.center),
-        _ => None,
-    };
-    let screen_plane = match handle {
-        Handle::Plane(axis) => {
-            let (a, b) = pose::plane_axes(axis);
-            let project =
-                |i: usize| ed.camera.project(layout.pivot + layout.length * layout.axis_dirs[i], ed.canvas_size());
-            project(a).zip(project(b)).map(|(a, b)| (a - layout.center, b - layout.center))
-        }
-        _ => None,
-    };
-    let input = pose::DragInput {
-        mode,
-        handle,
-        delta: Vec2::ZERO,
-        screen_axis,
-        screen_plane,
-        axis_dirs: layout.axis_dirs,
-        length: layout.length,
-        right: ed.camera.forward().cross(ed.camera.up()).normalize_or_zero(),
-        up: ed.camera.up(),
-        forward: ed.camera.forward(),
-        world_per_px: ed.camera.world_per_pixel(layout.pivot, ed.canvas_size().y),
-        snap: None,
-    };
+    let input = ed.gizmo_drag_input(&layout, GizmoMode::Combined, handle, local);
     let draft = ed.svg_draft.as_mut().unwrap();
     draft.drag = Some(PlacementDrag {
         start: pixel,
@@ -622,6 +592,7 @@ fn cancel(ed: &mut Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pose::Handle;
 
     fn ready_draft() -> Box<Draft> {
         let drawing = Drawing::parse(
