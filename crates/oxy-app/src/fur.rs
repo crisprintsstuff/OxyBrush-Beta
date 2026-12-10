@@ -5,7 +5,7 @@ use crate::instances::InstanceDraw;
 use glam::{Mat4, Vec2, Vec3};
 use oxy_doc::Piece;
 use oxy_history::Step;
-use oxy_mesh::fur::{Coat, Colors, CombSegment, LengthTool, MAX_LOCKS, MAX_ROOTS, Region, Settings};
+use oxy_mesh::fur::{Coat, Colors, CombSegment, LengthTool, MAX_LOCK_POINTS, MAX_LOCKS, MAX_ROOTS, Region, Settings};
 use oxy_mesh::{Aabb, Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_sculpt::BrushKind;
@@ -14,30 +14,57 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const STRAND_FLAG: u64 = 1 << 61;
+// Slots 1–32 identify edited lock ribbons. Slot zero is the host's standard ribbon.
+const STRAND_SLOT_SHIFT: u32 = 54;
+const STRAND_HOST_MASK: u64 = (1 << STRAND_SLOT_SHIFT) - 1;
 const INSTANCE_FLAG: u64 = 1 << 63;
 const MIN_PREVIEW_STRANDS: u32 = 256;
 const DENSITY_THRESHOLDS: [f32; 3] = [2.0, 1.0, 0.5];
 
 pub fn strand_host(id: u64) -> Option<u64> {
-    (id >> 61 == 1).then_some(id & !STRAND_FLAG)
+    (id >> 61 == 1).then_some(id & STRAND_HOST_MASK)
 }
 
-fn strand_mesh() -> Mesh {
-    let mut points = Vec::new();
-    for (height, half_width) in [(0.0f32, 0.50f32), (0.4, 0.39), (0.72, 0.22), (1.0, 0.015)] {
-        let bend = 0.32 * height * height;
-        points.push(Vec3::new(-half_width, height, bend));
-        points.push(Vec3::new(half_width, height, bend));
+fn strand_slot(source: u64) -> usize {
+    ((source & (STRAND_FLAG - 1)) >> STRAND_SLOT_SHIFT) as usize
+}
+
+fn strand_source(host: u64, slot: usize) -> u64 {
+    STRAND_FLAG | (slot as u64) << STRAND_SLOT_SHIFT | host
+}
+
+fn instance_key(host: u64, slot: usize) -> u64 {
+    INSTANCE_FLAG | if slot == 0 { host } else { strand_source(host, slot) }
+}
+
+pub fn keeps_strand_source(id: u64, coat: &Coat) -> bool {
+    let slot = strand_slot(id);
+    slot == 0 || coat.locks.get(slot - 1).is_some_and(|lock| !lock.points.is_empty())
+}
+
+fn strand_mesh(profile: &[Vec2]) -> Mesh {
+    let mut points = Vec::with_capacity(profile.len() * 2);
+    for &point in profile {
+        let half_width = oxy_mesh::fur::profile_taper(point.x, [0.50, 0.39, 0.22, 0.015]);
+        points.push(Vec3::new(-half_width, point.x, point.y));
+        points.push(Vec3::new(half_width, point.x, point.y));
     }
-    let triangles = (0..6).step_by(2).flat_map(|i| [[i, i + 1, i + 2], [i + 1, i + 3, i + 2]]).collect();
+    let triangles =
+        (0..(points.len() - 2) as u32).step_by(2).flat_map(|i| [[i, i + 1, i + 2], [i + 1, i + 3, i + 2]]).collect();
     Mesh::new(points, triangles)
+}
+
+struct DrawGroup {
+    transforms: Arc<Vec<Mat4>>,
+    ribbon: Option<Mesh>,
 }
 
 struct DrawCache {
     coat: Arc<Coat>,
     versions: [u64; 3],
     bound: bool,
-    transforms: Arc<Vec<Mat4>>,
+    groups: Vec<DrawGroup>,
+    count: u32,
     generation: u64,
     roots: Aabb,
     // A pane keeps its previous tier to avoid flicker near a threshold.
@@ -60,8 +87,12 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub fn strand_mut(&mut self) -> &mut Mesh {
-        self.strand.get_or_insert_with(strand_mesh)
+    pub fn strand_mut(&mut self, source: u64) -> Option<&mut Mesh> {
+        let slot = strand_slot(source);
+        if slot == 0 {
+            return Some(self.strand.get_or_insert_with(|| strand_mesh(&oxy_mesh::fur::RIBBON_GUIDE)));
+        }
+        self.cache.get_mut(&strand_host(source)?)?.groups.get_mut(slot)?.ribbon.as_mut()
     }
 
     pub fn draws(&mut self, hosts: &[&Piece]) -> Vec<InstanceDraw> {
@@ -72,36 +103,20 @@ impl Preview {
             let versions = versions(&host.mesh);
             let old = self.cache.get(&host.id);
             if old.is_none_or(|cached| !Arc::ptr_eq(&cached.coat, coat) || cached.versions != versions) {
-                let bound = old
-                    .filter(|old| old.versions[0] == versions[0] && old.coat.topology == coat.topology)
-                    .map_or_else(|| coat.fits(&host.mesh), |old| old.bound);
-                let transforms = if bound { coat.transforms(&host.mesh) } else { Vec::new() };
-                let roots = Aabb::from_points(transforms.iter().map(|m| m.w_axis.truncate()));
-                let tiers = old.map_or([0; 2], |cached| cached.tiers);
+                let old = self.cache.remove(&host.id);
                 self.generation = self.generation.wrapping_add(1);
-                self.cache.insert(
-                    host.id,
-                    DrawCache {
-                        coat: Arc::clone(coat),
-                        versions,
-                        bound,
-                        transforms: Arc::new(transforms),
-                        generation: self.generation,
-                        roots,
-                        tiers,
-                    },
-                );
+                self.cache.insert(host.id, cache_draws(host, coat, versions, self.generation, old));
             }
             let cached = &self.cache[&host.id];
-            if !cached.transforms.is_empty() {
-                draws.push(InstanceDraw {
-                    key: INSTANCE_FLAG | host.id,
+            draws.extend(cached.groups.iter().enumerate().filter(|(_, group)| !group.transforms.is_empty()).map(
+                |(slot, group)| InstanceDraw {
+                    key: instance_key(host.id, slot),
                     host: host.id,
-                    source: STRAND_FLAG | host.id,
-                    transforms: Arc::clone(&cached.transforms),
+                    source: strand_source(host.id, slot),
+                    transforms: Arc::clone(&group.transforms),
                     generation: cached.generation,
-                });
-            }
+                },
+            ));
         }
         draws
     }
@@ -114,26 +129,70 @@ impl Preview {
         height_px: f32,
     ) -> impl Iterator<Item = (u64, u32)> {
         let forward = camera.forward();
-        self.cache.iter_mut().filter_map(move |(&host, cached)| {
-            let count = cached.transforms.len() as u32;
-            if count == 0 {
-                return None;
-            }
+        self.cache.iter_mut().filter(|(_, cached)| cached.count > 0).flat_map(move |(&host, cached)| {
+            let count = cached.count;
             let settings = cached.coat.settings;
             // Use the near side of the coat so a large foreground patch
             // retains detail even when the middle of the piece is distant.
-            let radius = 0.5 * cached.roots.extent().length() + 1.4 * settings.length;
+            let radius = 0.5 * cached.roots.extent().length() + 1.8 * settings.length;
             let near = cached.roots.center() - forward * radius;
             let spacing_px = settings.spacing.max(2.0 * settings.width) / camera.world_per_pixel(near, height_px);
             let tier = density_tier(spacing_px, pane.map_or(0, |pane| cached.tiers[pane]));
             if let Some(pane) = pane {
                 cached.tiers[pane] = tier;
             }
-            // Scatter emits roots in a seeded, area-weighted order. Prefixes
-            // of that order keep the same strands across zoom transitions.
-            Some((INSTANCE_FLAG | host, count.div_ceil(1 << tier).max(MIN_PREVIEW_STRANDS).min(count)))
+            let limit = count.div_ceil(1 << tier).max(MIN_PREVIEW_STRANDS).min(count);
+            // Keep the same seed-ordered prefixes and give every lock its
+            // share of the coat's budget, including a very small edited lock.
+            cached.groups.iter().enumerate().filter_map(move |(slot, group)| {
+                let size = group.transforms.len() as u64;
+                (size > 0)
+                    .then(|| (instance_key(host, slot), (size * u64::from(limit)).div_ceil(u64::from(count)) as u32))
+            })
         })
     }
+}
+
+fn cache_draws(
+    host: &Piece,
+    coat: &Arc<Coat>,
+    versions: [u64; 3],
+    generation: u64,
+    mut old: Option<DrawCache>,
+) -> DrawCache {
+    let bound = old
+        .as_ref()
+        .filter(|old| old.versions[0] == versions[0] && old.coat.topology == coat.topology)
+        .map_or_else(|| coat.fits(&host.mesh), |old| old.bound);
+    let tiers = old.as_ref().map_or([0; 2], |cached| cached.tiers);
+    let slots = coat.locks.iter().rposition(|lock| !lock.points.is_empty()).map_or(1, |index| index + 2);
+    let mut transforms = vec![Vec::new(); slots];
+    let mut roots = Aabb::EMPTY;
+    let mut count = 0;
+    if bound {
+        for strand in coat.strands(&host.mesh) {
+            transforms[strand.lock.map_or(0, |index| index + 1)].push(strand.transform);
+            roots.grow(strand.transform.w_axis.truncate());
+            count += 1;
+        }
+    }
+    let groups = transforms
+        .into_iter()
+        .enumerate()
+        .map(|(slot, transforms)| {
+            let ribbon = if slot == 0 || transforms.is_empty() {
+                None
+            } else {
+                let points = &coat.locks[slot - 1].points;
+                old.as_mut()
+                    .filter(|old| old.coat.locks.get(slot - 1).is_some_and(|lock| lock.points == *points))
+                    .and_then(|old| old.groups.get_mut(slot)?.ribbon.take())
+                    .or_else(|| Some(strand_mesh(points)))
+            };
+            DrawGroup { transforms: Arc::new(transforms), ribbon }
+        })
+        .collect();
+    DrawCache { coat: Arc::clone(coat), versions, bound, groups, count, generation, roots, tiers }
 }
 
 pub fn versions(mesh: &Mesh) -> [u64; 3] {
@@ -163,6 +222,7 @@ enum GroomAction {
     Pinch,
     Length(LengthTool),
     LayLock(usize),
+    MoveLockPoint { lock: usize, point: usize },
 }
 
 const FUR_BRUSHES: [BrushKind; 3] = [BrushKind::Grab, BrushKind::Smooth, BrushKind::Pinch];
@@ -173,6 +233,7 @@ pub(crate) struct CombMode {
     coat_topology: u64,
     target: GroomTarget,
     length: f32,
+    lock_point: Option<usize>,
 }
 
 pub struct CombStroke {
@@ -268,6 +329,7 @@ impl Editor {
             coat_topology: coat.topology,
             target,
             length,
+            lock_point: None,
         };
         if !target.needs_guides() || coat.groom.is_some() {
             self.texture_paint = false;
@@ -342,6 +404,61 @@ impl Editor {
         self.status = "Removed fur lock".into();
     }
 
+    pub(crate) fn toggle_fur_lock_points(&mut self) {
+        self.pointer_up();
+        if let Some(mode) = &mut self.fur_comb
+            && matches!(mode.target, GroomTarget::Lock(_))
+        {
+            mode.lock_point = mode.lock_point.is_none().then_some(1);
+        }
+    }
+
+    fn edit_fur_lock_points(&mut self, index: usize, insert: bool) {
+        self.pointer_up();
+        let Some(selected) = self.fur_comb.as_ref().and_then(|mode| mode.lock_point) else { return };
+        let Some(piece) = self.scene.try_active_mut() else { return };
+        let Some(before) = piece.fur.clone() else { return };
+        let mut coat = (*before).clone();
+        let Some(points) = coat.lock_profile(index) else { return };
+        let selected = selected.min(points.len() - 1);
+        let point = if insert {
+            let Some(point) = coat.insert_lock_point(index, selected) else {
+                self.status = "Choose a longer guide segment to insert a point".into();
+                return;
+            };
+            point
+        } else {
+            if !coat.remove_lock_point(index, selected) {
+                return;
+            }
+            selected - 1
+        };
+        piece.fur = Some(Arc::new(coat));
+        let piece = piece.id;
+        if let Some(mode) = &mut self.fur_comb {
+            mode.lock_point = Some(point);
+        }
+        let label = if insert { "Insert fur guide point" } else { "Remove fur guide point" };
+        self.history.record(label, Step::Fur { piece, previous: Some(before) });
+        self.status = label.into();
+    }
+
+    fn fur_lock_point_at(&self, coat: &Coat, mesh: &Mesh, lock: usize, pixel: Vec2) -> Option<(usize, Vec3)> {
+        let local = self.canvas_local(pixel);
+        let reach = (9.0 * self.pixels_per_point).powi(2);
+        coat.lock_guide(mesh, lock)?
+            .into_iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(point, world)| {
+                let screen = self.camera.project(world, self.canvas_size())?;
+                let distance = screen.distance_squared(local);
+                (distance < reach).then_some((distance, point, world))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, point, world)| (point, world))
+    }
+
     pub(crate) fn dab_fur_on_press(&mut self, pixel: Vec2) {
         if matches!(&self.drag, Drag::FurComb(stroke) if matches!(
             stroke.action, GroomAction::Smooth | GroomAction::Pinch | GroomAction::Length(_)
@@ -355,7 +472,7 @@ impl Editor {
             return None;
         }
         let mode = self.fur_comb.as_ref()?;
-        let action = match mode.target {
+        let mut action = match mode.target {
             GroomTarget::Brushes => match (self.brush_kind, self.brush_roles().shift) {
                 (_, true) | (BrushKind::Smooth, _) => GroomAction::Smooth,
                 (BrushKind::Grab, _) => GroomAction::Grab,
@@ -375,15 +492,35 @@ impl Editor {
         if mode.target.needs_guides() {
             coat.groom.as_ref()?;
         }
-        let hit = self.surface_hit_at(pixel)?;
+        let point = if let GroomAction::LayLock(lock) = action
+            && mode.lock_point.is_some()
+        {
+            self.fur_lock_point_at(coat, &piece.mesh, lock, pixel).map(|(point, world)| (lock, point, world))
+        } else {
+            None
+        };
+        let hit = if let Some((lock, point, world)) = point {
+            action = GroomAction::MoveLockPoint { lock, point };
+            RayHit { point: world, t: 0.0, triangle: 0, normal: Vec3::ZERO }
+        } else {
+            self.surface_hit_at(pixel)?
+        };
+        let piece = piece.id;
+        let before = Arc::clone(coat);
+        let target_length = mode.length;
+        if let Some((_, point, _)) = point
+            && let Some(mode) = &mut self.fur_comb
+        {
+            mode.lock_point = Some(point);
+        }
         Some(CombStroke {
-            piece: piece.id,
-            before: Arc::clone(coat),
+            piece,
+            before,
             action,
             start: hit,
             last: Some(hit),
             radius: self.fur_brush_radius(hit.point),
-            target_length: mode.length,
+            target_length,
             changed: false,
         })
     }
@@ -400,7 +537,8 @@ impl Editor {
         let picking = self.pointer_in_canvas();
         let Drag::FurComb(stroke) = &self.drag else { return };
         let action = stroke.action;
-        let anchored = matches!(action, GroomAction::Grab | GroomAction::LayLock(_));
+        let anchored =
+            matches!(action, GroomAction::Grab | GroomAction::LayLock(_) | GroomAction::MoveLockPoint { .. });
         let (hit, radius) = if anchored {
             if !picking {
                 return;
@@ -421,7 +559,10 @@ impl Editor {
             (hit, hit.map_or(0.0, |hit| self.fur_brush_radius(hit.point)))
         };
         let strength = self.strength(match action {
-            GroomAction::Comb | GroomAction::Length(_) | GroomAction::LayLock(_) => self.brush_kind,
+            GroomAction::Comb
+            | GroomAction::Length(_)
+            | GroomAction::LayLock(_)
+            | GroomAction::MoveLockPoint { .. } => self.brush_kind,
             GroomAction::Grab => BrushKind::Grab,
             GroomAction::Smooth => BrushKind::Smooth,
             GroomAction::Pinch => BrushKind::Pinch,
@@ -466,6 +607,18 @@ impl Editor {
                 let Some(lock) = stroke.before.locks.get(index) else { return };
                 coat.lay_lock(&piece.mesh, index, lock.direction, hit.point - stroke.start.point, stroke.radius)
             }
+            GroomAction::MoveLockPoint { lock, point } => {
+                let Some(frame) = stroke.before.lock_frame(&piece.mesh, lock) else { return };
+                let Some(initial) = stroke.before.lock_profile(lock).and_then(|points| points.get(point)) else {
+                    return;
+                };
+                let delta = hit.point - stroke.start.point;
+                let up = frame.y_axis.truncate();
+                let forward = frame.z_axis.truncate();
+                let offset =
+                    Vec2::new(delta.dot(up) / up.length_squared(), delta.dot(forward) / forward.length_squared());
+                coat.move_lock_point(lock, point, *initial + offset)
+            }
             GroomAction::Length(tool) => {
                 coat.edit_lengths(&piece.mesh, &segments, radius, strength, tool, stroke.target_length)
             }
@@ -493,6 +646,7 @@ impl Editor {
                 GroomAction::Smooth => "Smooth fur",
                 GroomAction::Pinch => "Pinch fur",
                 GroomAction::LayLock(_) => "Lay fur lock",
+                GroomAction::MoveLockPoint { .. } => "Move fur guide point",
                 GroomAction::Length(LengthTool::Scissors) => "Trim fur",
                 GroomAction::Length(LengthTool::Razor) => "Shave fur",
                 GroomAction::Length(LengthTool::Extend) => "Extend fur",
@@ -672,15 +826,41 @@ fn lock_controls(ui: &mut egui::Ui, ed: &mut Editor, can_groom: bool, active: Op
                             }
                         }
                     });
-                if let Some(index) = selected
-                    && ui.button("Remove lock").clicked()
-                {
-                    ed.remove_fur_lock(index);
+                if let Some(index) = selected {
+                    let point = ed.fur_comb.as_ref().and_then(|mode| mode.lock_point);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.selectable_label(point.is_some(), "Edit points").clicked() {
+                            ed.toggle_fur_lock_points();
+                        }
+                        if ui.button("Remove lock").clicked() {
+                            ed.remove_fur_lock(index);
+                        }
+                    });
+                    if let Some(point) = point
+                        && let Some(profile) = coat.lock_profile(index)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(profile.len() < MAX_LOCK_POINTS, egui::Button::new("Insert point"))
+                                .clicked()
+                            {
+                                ed.edit_fur_lock_points(index, true);
+                            }
+                            if ui
+                                .add_enabled(point > 0 && point < profile.len() - 1, egui::Button::new("Remove point"))
+                                .clicked()
+                            {
+                                ed.edit_fur_lock_points(index, false);
+                            }
+                        });
+                    }
                 }
             });
         }
         if picking {
             ui.small("Set the brush size, then click on the sculpt to collect strands.");
+        } else if selected.is_some() && ed.fur_comb.as_ref().is_some_and(|mode| mode.lock_point.is_some()) {
+            ui.small("Drag a guide point to bend the lock. Drag on the sculpt to lay the whole lock.");
         } else if selected.is_some() {
             ui.small("Drag on the surface to lay the lock. Press Esc when done.");
         }
@@ -691,18 +871,29 @@ pub fn overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     if !ed.fur_comb_active() {
         return;
     }
-    let Some(GroomTarget::Lock(index)) = ed.fur_comb.as_ref().map(|mode| mode.target) else { return };
+    let Some(mode) = &ed.fur_comb else { return };
+    let GroomTarget::Lock(index) = mode.target else { return };
     let piece = ed.scene.active();
-    let Some([base, tip]) = piece.fur.as_ref().and_then(|coat| coat.lock_guide(&piece.mesh, index)) else { return };
-    let (Some(base), Some(tip)) = (crate::ui::project_point(ed, base), crate::ui::project_point(ed, tip)) else {
-        return;
-    };
+    let Some(guide) = piece.fur.as_ref().and_then(|coat| coat.lock_guide(&piece.mesh, index)) else { return };
+    let points: Vec<_> = guide.into_iter().map(|point| crate::ui::project_point(ed, point)).collect();
     let painter = ui.painter().with_clip_rect(canvas);
     let color = ui.visuals().selection.stroke.color;
-    painter.line_segment([base, tip], (4.0, egui::Color32::BLACK));
-    painter.line_segment([base, tip], (2.0, color));
-    painter.circle_filled(base, 3.0, color);
-    painter.circle_filled(tip, 4.0, color);
+    for pair in points.windows(2) {
+        if let [Some(a), Some(b)] = *pair {
+            painter.line_segment([a, b], (4.0, egui::Color32::BLACK));
+            painter.line_segment([a, b], (2.0, color));
+        }
+    }
+    let selected = mode.lock_point.map(|point| point.min(points.len() - 1));
+    for (index, point) in points.iter().enumerate() {
+        if let Some(point) = point
+            && (selected.is_some() || index == 0 || index + 1 == points.len())
+        {
+            let radius = if selected == Some(index) { 5.0 } else { 3.0 };
+            painter.circle_filled(*point, radius + 1.0, egui::Color32::BLACK);
+            painter.circle_filled(*point, radius, color);
+        }
+    }
 }
 
 pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
@@ -935,5 +1126,34 @@ mod tests {
         assert!(preview.draw_limits(Some(0), &Camera::default(), 600.0).next().is_none());
         host.mesh.set_hidden(vec![false]);
         assert_eq!(preview.draws(&[&host])[0].transforms.as_slice(), full.transforms.as_slice());
+    }
+
+    #[test]
+    fn curved_lock_uses_a_separate_cached_ribbon_and_keeps_a_share_of_preview_density() {
+        let mesh = Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![[0, 1, 2]]);
+        let mut host = Piece::new("Coat", mesh);
+        let settings = Settings { spacing: 0.01, ..Settings::for_span(1.0) };
+        let mut coat = Coat::generate(&host.mesh.to_data(), settings);
+        let hit = RayHit { point: Vec3::new(0.3, 0.3, 0.0), normal: Vec3::Z, t: 1.0, triangle: 0 };
+        let lock = coat.add_lock(&host.mesh, hit, 0.15).unwrap();
+        assert!(coat.move_lock_point(lock, 1, Vec2::new(0.4, -0.32)));
+        let count = coat.roots.len();
+        let members = coat.locks[lock].roots.len();
+        host.fur = Some(Arc::new(coat));
+        let mut preview = Preview::default();
+        let draws = preview.draws(&[&host]);
+        assert_eq!(draws.len(), 2);
+        assert_eq!(draws[0].transforms.len(), count - members);
+        let curved = &draws[1];
+        assert_eq!(curved.transforms.len(), members);
+        assert_eq!(strand_host(curved.source), Some(host.id));
+        let ribbon = preview.strand_mut(curved.source).unwrap();
+        assert!(ribbon.positions.iter().any(|point| point.z == -0.32));
+        let topology = ribbon.topology_version();
+        let next = preview.draws(&[&host]);
+        assert!(Arc::ptr_eq(&curved.transforms, &next[1].transforms));
+        assert_eq!(preview.strand_mut(curved.source).unwrap().topology_version(), topology);
+        let camera = Camera { distance: 40.0, ..Camera::default() };
+        assert!(preview.draw_limits(None, &camera, 600.0).any(|(key, count)| key == curved.key && count > 0));
     }
 }

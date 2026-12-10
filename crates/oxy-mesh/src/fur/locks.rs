@@ -1,9 +1,11 @@
 use super::{Coat, Frame, MAX_ROOTS, Mesh, Root, frame, guide_mask};
 use crate::RayHit;
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::sync::Arc;
 
 pub const MAX_LOCKS: usize = 32;
+pub const MAX_LOCK_POINTS: usize = 8;
+const POINT_GAP: f32 = 1.0 / 32.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lock {
@@ -13,6 +15,8 @@ pub struct Lock {
     pub direction: Vec2,
     /// Heading in the last compatible surface, for a paused coat.
     pub rebind_heading: Vec3,
+    /// Height and forward bend in strand-length units. Empty uses the standard ribbon.
+    pub points: Vec<Vec2>,
 }
 
 fn pose(root: &Root, mesh: &Mesh) -> Option<Frame> {
@@ -57,7 +61,13 @@ impl Coat {
         let anchor = nearest?;
         let locks = Arc::make_mut(&mut self.locks);
         let index = locks.len();
-        locks.push(Lock { anchor, roots: members.into(), direction: Vec2::ZERO, rebind_heading: Vec3::ZERO });
+        locks.push(Lock {
+            anchor,
+            roots: members.into(),
+            direction: Vec2::ZERO,
+            rebind_heading: Vec3::ZERO,
+            points: Vec::new(),
+        });
         Some(index)
     }
 
@@ -73,33 +83,96 @@ impl Coat {
         true
     }
 
-    pub fn lock_guide(&self, mesh: &Mesh, index: usize) -> Option<[Vec3; 2]> {
+    pub fn lock_profile(&self, index: usize) -> Option<&[Vec2]> {
+        let lock = self.locks.get(index)?;
+        Some(if lock.points.is_empty() { &super::RIBBON_GUIDE } else { &lock.points })
+    }
+
+    pub fn lock_frame(&self, mesh: &Mesh, index: usize) -> Option<Mat4> {
         let lock = self.locks.get(index)?;
         let root = &self.roots[lock.anchor as usize];
         if *mesh.hidden().get(root.triangle as usize)? {
             return None;
         }
         let pose = pose(root, mesh)?;
-        let direction = pose.world(lock.direction);
-        let axis = (pose.normal * (1.0 - 0.64 * direction.length()) + 0.64 * direction).normalize();
-        Some([pose.point, pose.point + axis * self.settings.length])
+        let flow = if lock.direction == Vec2::ZERO {
+            self.groom_flow(mesh, lock.anchor as usize)
+        } else {
+            pose.world(lock.direction)
+        };
+        self.strand_matrix(mesh, root, self.settings.length, flow, None)
     }
 
-    /// Only allocate a root lookup when there is a directional lock.
-    pub(super) fn lock_flows(&self, mesh: &Mesh) -> Vec<Option<Vec3>> {
-        if self.locks.iter().all(|lock| lock.direction == Vec2::ZERO) {
+    pub fn lock_guide(&self, mesh: &Mesh, index: usize) -> Option<Vec<Vec3>> {
+        let frame = self.lock_frame(mesh, index)?;
+        Some(self.lock_profile(index)?.iter().map(|p| super::guide_position(frame, *p)).collect())
+    }
+
+    pub fn move_lock_point(&mut self, index: usize, point: usize, value: Vec2) -> bool {
+        let Some(points) = self.lock_profile(index) else { return false };
+        let mut points = points.to_vec();
+        if point == 0 || point >= points.len() || !value.is_finite() {
+            return false;
+        }
+        let height = if point + 1 == points.len() {
+            1.0
+        } else {
+            let min = points[point - 1].x + POINT_GAP;
+            let max = points[point + 1].x - POINT_GAP;
+            value.x.clamp(min.min(max), max)
+        };
+        let value = Vec2::new(height, value.y.clamp(-1.0, 1.0));
+        if points[point] == value {
+            return false;
+        }
+        points[point] = value;
+        if !valid_lock_points(&points) {
+            return false;
+        }
+        Arc::make_mut(&mut self.locks)[index].points = points;
+        true
+    }
+
+    pub fn insert_lock_point(&mut self, index: usize, selected: usize) -> Option<usize> {
+        let mut points = self.lock_profile(index)?.to_vec();
+        if points.len() == MAX_LOCK_POINTS {
+            return None;
+        }
+        let left = selected.min(points.len() - 2);
+        let midpoint = points[left].lerp(points[left + 1], 0.5);
+        points.insert(left + 1, midpoint);
+        if !valid_lock_points(&points) {
+            return None;
+        }
+        Arc::make_mut(&mut self.locks)[index].points = points;
+        Some(left + 1)
+    }
+
+    pub fn remove_lock_point(&mut self, index: usize, point: usize) -> bool {
+        let Some(points) = self.lock_profile(index) else { return false };
+        if point == 0 || point >= points.len() - 1 {
+            return false;
+        }
+        let mut points = points.to_vec();
+        points.remove(point);
+        Arc::make_mut(&mut self.locks)[index].points = points;
+        true
+    }
+
+    /// Only allocate a root lookup for laid or edited locks.
+    pub(super) fn lock_indices(&self) -> Vec<Option<usize>> {
+        if self.locks.iter().all(|lock| lock.direction == Vec2::ZERO && lock.points.is_empty()) {
             return Vec::new();
         }
-        let mut flows = vec![None; self.roots.len()];
-        for lock in self.locks.iter().filter(|lock| lock.direction != Vec2::ZERO) {
-            if let Some(pose) = pose(&self.roots[lock.anchor as usize], mesh) {
-                let flow = pose.world(lock.direction);
+        let mut indices = vec![None; self.roots.len()];
+        for (index, lock) in self.locks.iter().enumerate() {
+            if lock.direction != Vec2::ZERO || !lock.points.is_empty() {
                 for &root in &*lock.roots {
-                    flows[root as usize] = Some(flow);
+                    indices[root as usize] = Some(index);
                 }
             }
         }
-        flows
+        indices
     }
 
     pub(super) fn remember_locks(&mut self, poses: &[Option<Frame>]) {
@@ -121,11 +194,21 @@ impl Coat {
                     roots: members,
                     direction: pose.local(lock.rebind_heading).clamp_length_max(1.0),
                     rebind_heading: Vec3::ZERO,
+                    points: lock.points.clone(),
                 })
             })
             .collect::<Vec<_>>()
             .into()
     }
+}
+
+pub fn valid_lock_points(points: &[Vec2]) -> bool {
+    points.is_empty()
+        || ((2..=MAX_LOCK_POINTS).contains(&points.len())
+            && points[0] == Vec2::ZERO
+            && points.last().is_some_and(|point| point.x == 1.0)
+            && points.iter().all(|point| point.is_finite() && point.y.abs() <= 1.0)
+            && points.windows(2).all(|pair| pair[1].x - pair[0].x >= POINT_GAP))
 }
 
 /// Check the entire saved partition before using indices to build strand flows.
@@ -138,6 +221,7 @@ pub fn valid_locks(locks: &[Lock], root_count: usize) -> bool {
         lock.roots.contains(&lock.anchor)
             && lock.direction.length_squared() <= 1.001
             && lock.rebind_heading.length_squared() <= 1.001
+            && valid_lock_points(&lock.points)
             && lock
                 .roots
                 .iter()
@@ -161,7 +245,8 @@ mod tests {
         assert_eq!(coat.transforms(&mesh), initial);
         let members = coat.locks[index].roots.clone();
         assert!(coat.lay_lock(&mesh, index, Vec2::ZERO, Vec3::X, 0.4));
-        let [base, tip] = coat.lock_guide(&mesh, index).unwrap();
+        let guide = coat.lock_guide(&mesh, index).unwrap();
+        let (base, tip) = (guide[0], *guide.last().unwrap());
         assert!((tip - base).dot(Vec3::X) > 0.0);
         for (i, (before, after)) in initial.iter().zip(coat.transforms(&mesh)).enumerate() {
             assert_eq!(before.w_axis, after.w_axis);
@@ -172,7 +257,48 @@ mod tests {
         let new = crate::primitives::plane(8, 2.0);
         let rebound = coat.rebind(&new).unwrap();
         assert_eq!(rebound.locks[index].roots.len(), members.len());
-        let [new_base, new_tip] = rebound.lock_guide(&new, index).unwrap();
+        let guide = rebound.lock_guide(&new, index).unwrap();
+        let (new_base, new_tip) = (guide[0], *guide.last().unwrap());
         assert!(((tip - base) - (new_tip - new_base)).length() < 1e-5);
+    }
+
+    #[test]
+    fn guide_edits_keep_roots_and_use_one_shared_profile_per_lock() {
+        let mesh = crate::primitives::plane(16, 2.0);
+        let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
+        let hit = RayHit { t: 1.0, point: Vec3::ZERO, triangle: 0, normal: Vec3::Y };
+        let index = coat.add_lock(&mesh, hit, 0.4).unwrap();
+        let before = coat.transforms(&mesh);
+        let inserted = coat.insert_lock_point(index, 1).unwrap();
+        assert_eq!(coat.lock_profile(index).unwrap().len(), 5);
+        let midpoint = coat.lock_profile(index).unwrap()[inserted];
+        assert!(coat.move_lock_point(index, inserted, midpoint + Vec2::Y * 0.35));
+        let points = &coat.locks[index].points;
+        let members = &coat.locks[index].roots;
+        let guide = coat.lock_guide(&mesh, index).unwrap();
+        for (root, (prior, strand)) in before.iter().zip(coat.strands(&mesh)).enumerate() {
+            assert_eq!(prior.w_axis, strand.transform.w_axis);
+            assert!((prior.y_axis.length() - strand.transform.y_axis.length()).abs() < 1e-6);
+            if members.contains(&(root as u32)) {
+                assert_eq!(strand.lock, Some(index));
+                assert_eq!(strand.points, points);
+                if root == coat.locks[index].anchor as usize {
+                    let frame = coat.lock_frame(&mesh, index).unwrap();
+                    let offset = super::super::guide_position(strand.transform, points[inserted]) - guide[0];
+                    let scale = strand.transform.y_axis.length() / frame.y_axis.length();
+                    assert!(offset.distance((guide[inserted] - guide[0]) * scale) < 1e-6);
+                }
+            } else {
+                assert!(strand.lock.is_none());
+                assert_eq!(*prior, strand.transform);
+            }
+        }
+        assert!(!coat.remove_lock_point(index, 0));
+        assert!(!coat.move_lock_point(index, inserted, Vec2::NAN));
+        coat.remember_surface(&mesh);
+        let rebound = coat.rebind(&crate::primitives::plane(8, 2.0)).unwrap();
+        assert_eq!(rebound.locks[index].points, coat.locks[index].points);
+        assert!(coat.remove_lock_point(index, inserted));
+        assert_eq!(coat.lock_profile(index).unwrap().len(), 4);
     }
 }

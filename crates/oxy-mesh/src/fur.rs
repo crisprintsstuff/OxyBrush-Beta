@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod locks;
-pub use locks::{Lock, MAX_LOCKS, valid_locks};
+pub use locks::{Lock, MAX_LOCK_POINTS, MAX_LOCKS, valid_lock_points, valid_locks};
 
 // Each root can become a guide, and groom influence indices are u16.
 pub const MAX_ROOTS: usize = 60_000;
@@ -86,6 +86,31 @@ pub struct Coat {
     pub locks: Arc<Vec<Lock>>,
     pub lengths: Option<Arc<[f32]>>,
     pub rebind_source: Option<Arc<[RebindSample]>>,
+}
+
+/// The centerline of the standard ribbon in height/bend coordinates.
+pub const RIBBON_GUIDE: [Vec2; 4] =
+    [Vec2::ZERO, Vec2::new(0.4, 0.32 * 0.4 * 0.4), Vec2::new(0.72, 0.32 * 0.72 * 0.72), Vec2::new(1.0, 0.32)];
+
+pub fn guide_position(transform: Mat4, point: Vec2) -> Vec3 {
+    transform.transform_point3(Vec3::new(0.0, point.x, point.y))
+}
+
+pub fn profile_taper(height: f32, widths: [f32; 4]) -> f32 {
+    for (index, pair) in RIBBON_GUIDE.windows(2).enumerate() {
+        if height <= pair[1].x {
+            let t = (height - pair[0].x) / (pair[1].x - pair[0].x);
+            return widths[index] + (widths[index + 1] - widths[index]) * t;
+        }
+    }
+    widths[3]
+}
+
+pub struct Strand<'a> {
+    pub transform: Mat4,
+    pub points: &'a [Vec2],
+    /// The shared profile slot, when this is a strand on an edited lock.
+    pub lock: Option<usize>,
 }
 
 /// Local strand length changes that leave the binding and groom intact.
@@ -693,73 +718,120 @@ impl Coat {
         true
     }
 
-    /// Called after checking the topology signature. Hidden faces are filtered
-    /// at draw time so toggling visibility keeps the same roots.
-    pub fn transforms(&self, mesh: &Mesh) -> Vec<Mat4> {
+    fn guide_heading(&self, mesh: &Mesh, groom: &Groom, index: usize) -> Vec3 {
+        let direction = groom.directions[index];
+        if direction == Vec2::ZERO {
+            return Vec3::ZERO;
+        }
+        let root = &self.roots[groom.guide_roots[index] as usize];
+        frame(root, &mesh.positions, &mesh.normals, &mesh.triangles).map_or(Vec3::ZERO, |pose| pose.world(direction))
+    }
+
+    fn groom_flow(&self, mesh: &Mesh, index: usize) -> Vec3 {
+        let Some(groom) = &self.groom else { return Vec3::ZERO };
+        let influence = groom.influences[index];
+        influence
+            .guides
+            .into_iter()
+            .zip(influence.weights)
+            .map(|(guide, weight)| self.guide_heading(mesh, groom, guide as usize) * weight)
+            .sum()
+    }
+
+    fn strand_matrix(
+        &self,
+        mesh: &Mesh,
+        root: &Root,
+        length: f32,
+        mut flow: Vec3,
+        aligned: Option<Vec3>,
+    ) -> Option<Mat4> {
+        let tri = mesh.triangles[root.triangle as usize];
+        let mut up = interpolate(tri, root.weights, &mesh.normals).try_normalize()?;
+        let tangent = up.any_orthonormal_vector();
+        let bitangent = up.cross(tangent);
+        let random = || seeded_heading(up, self.settings.seed, root.key);
+        let mut forward =
+            aligned.and_then(|heading| (heading - up * heading.dot(up)).try_normalize()).unwrap_or_else(random);
+        flow -= up * flow.dot(up);
+        if let Some(heading) = flow.try_normalize() {
+            let lean = flow.length().min(1.0);
+            forward = forward.lerp(heading, lean).normalize_or(heading);
+            up = up.lerp(heading, 0.64 * lean).normalize();
+            forward = (forward - up * forward.dot(up)).normalize_or(bitangent);
+        }
+        let right = up.cross(forward);
+        Some(Mat4::from_cols(
+            (right * self.settings.width).extend(0.0),
+            (up * length).extend(0.0),
+            (forward * length).extend(0.0),
+            interpolate(tri, root.weights, &mesh.positions).extend(1.0),
+        ))
+    }
+
+    /// Called after checking the topology signature. Hidden and shaved roots
+    /// are kept in the coat but have no strand to draw or bake.
+    pub fn strands<'a>(&'a self, mesh: &'a Mesh) -> impl Iterator<Item = Strand<'a>> {
         let settings = self.settings;
         let groom = self.groom.as_ref().filter(|g| g.is_combed());
         let guide_world: Vec<Vec3> = groom.map_or_else(Vec::new, |groom| {
-            groom
-                .guide_roots
+            (0..groom.guide_roots.len()).map(|g| self.guide_heading(mesh, groom, g)).collect()
+        });
+        let indices = self.lock_indices();
+        let lock_frames: Vec<_> = if indices.is_empty() {
+            Vec::new()
+        } else {
+            self.locks
                 .iter()
-                .zip(&groom.directions)
-                .map(|(&root, &dir)| {
-                    if dir == Vec2::ZERO {
-                        return Vec3::ZERO;
-                    }
-                    frame(&self.roots[root as usize], &mesh.positions, &mesh.normals, &mesh.triangles)
-                        .map_or(Vec3::ZERO, |pose| pose.world(dir))
+                .map(|lock| {
+                    let root = &self.roots[lock.anchor as usize];
+                    let pose = frame(root, &mesh.positions, &mesh.normals, &mesh.triangles)?;
+                    let flow = if lock.direction == Vec2::ZERO {
+                        self.groom_flow(mesh, lock.anchor as usize)
+                    } else {
+                        pose.world(lock.direction)
+                    };
+                    let aligned =
+                        (!lock.points.is_empty()).then(|| seeded_heading(pose.normal, settings.seed, root.key));
+                    Some((flow, aligned))
                 })
                 .collect()
-        });
-        let lock_flows = self.lock_flows(mesh);
-        self.roots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, root)| {
-                let length =
-                    self.lengths.as_ref().map_or_else(|| settings.strand_length(root), |lengths| lengths[index]);
-                if length <= 0.0 || mesh.hidden().get(root.triangle as usize).copied()? {
-                    return None;
-                }
-                let tri = mesh.triangles[root.triangle as usize];
-                let mut up = interpolate(tri, root.weights, &mesh.normals).try_normalize()?;
-                let spin = std::f32::consts::TAU * instances::random(settings.seed, root.key, 8);
-                let (sin, cos) = spin.sin_cos();
-                let tangent = up.any_orthonormal_vector();
-                let bitangent = up.cross(tangent);
-                let mut forward = tangent * cos + bitangent * sin;
-                let flow = lock_flows.get(index).copied().flatten().or_else(|| {
-                    let groom = groom?;
-                    let influence = &groom.influences[index];
-                    Some(
-                        influence
-                            .guides
-                            .iter()
-                            .zip(influence.weights)
-                            .map(|(&guide, weight)| guide_world[guide as usize] * weight)
-                            .sum(),
-                    )
+        };
+        self.roots.iter().enumerate().filter_map(move |(index, root)| {
+            let length = self.lengths.as_ref().map_or_else(|| settings.strand_length(root), |lengths| lengths[index]);
+            if length <= 0.0 || mesh.hidden().get(root.triangle as usize).copied()? {
+                return None;
+            }
+            let lock = indices.get(index).copied().flatten();
+            let locked = lock.and_then(|index| lock_frames[index]);
+            let (flow, aligned) = locked.unwrap_or_else(|| {
+                let flow = groom.map_or(Vec3::ZERO, |groom| {
+                    let influence = groom.influences[index];
+                    influence
+                        .guides
+                        .into_iter()
+                        .zip(influence.weights)
+                        .map(|(guide, weight)| guide_world[guide as usize] * weight)
+                        .sum()
                 });
-                if let Some(mut flow) = flow {
-                    flow -= up * flow.dot(up);
-                    if let Some(heading) = flow.try_normalize() {
-                        let lean = flow.length().min(1.0);
-                        forward = forward.lerp(heading, lean).normalize_or(heading);
-                        up = up.lerp(heading, 0.64 * lean).normalize();
-                        forward = (forward - up * forward.dot(up)).normalize_or(bitangent);
-                    }
-                }
-                let right = up.cross(forward);
-                Some(Mat4::from_cols(
-                    (right * settings.width).extend(0.0),
-                    (up * length).extend(0.0),
-                    (forward * length).extend(0.0),
-                    interpolate(tri, root.weights, &mesh.positions).extend(1.0),
-                ))
-            })
-            .collect()
+                (flow, None)
+            });
+            let lock = lock.filter(|&index| !self.locks[index].points.is_empty());
+            let points = lock.map_or(RIBBON_GUIDE.as_slice(), |index| self.locks[index].points.as_slice());
+            Some(Strand { transform: self.strand_matrix(mesh, root, length, flow, aligned)?, points, lock })
+        })
     }
+
+    pub fn transforms(&self, mesh: &Mesh) -> Vec<Mat4> {
+        self.strands(mesh).map(|strand| strand.transform).collect()
+    }
+}
+
+fn seeded_heading(up: Vec3, seed: u32, key: u32) -> Vec3 {
+    let spin = std::f32::consts::TAU * instances::random(seed, key, 8);
+    let (sin, cos) = spin.sin_cos();
+    let tangent = up.any_orthonormal_vector();
+    tangent * cos + up.cross(tangent) * sin
 }
 
 fn rebind_groom(groom: &Groom, mapped: &[Option<(u32, Frame)>], samples: &[RebindSample]) -> Option<Groom> {
