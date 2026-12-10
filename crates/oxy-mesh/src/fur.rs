@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod locks;
+mod styles;
 pub use locks::{Lock, MAX_LOCK_POINTS, MAX_LOCKS, valid_lock_points, valid_locks};
+pub use styles::{BRAID_SPACING, LockStyle, StyleProfile, TWIST_TURNS, valid_styles};
 
 // Each root can become a guide, and groom influence indices are u16.
 pub const MAX_ROOTS: usize = 60_000;
@@ -84,6 +86,7 @@ pub struct Coat {
     pub roots: Arc<[Root]>,
     pub groom: Option<Groom>,
     pub locks: Arc<Vec<Lock>>,
+    pub styles: Arc<Vec<LockStyle>>,
     pub lengths: Option<Arc<[f32]>>,
     pub rebind_source: Option<Arc<[RebindSample]>>,
 }
@@ -111,6 +114,38 @@ pub struct Strand<'a> {
     pub points: &'a [Vec2],
     /// The shared profile slot, when this is a strand on an edited lock.
     pub lock: Option<usize>,
+    pub trim: f32,
+}
+
+#[derive(Clone, Copy)]
+pub enum StrandPath<'a> {
+    Ribbon(&'a [Vec2]),
+    Styled(&'a [Vec3]),
+}
+
+impl StrandPath<'_> {
+    pub fn samples(self) -> impl Iterator<Item = (f32, Vec3)> {
+        let count = match self {
+            Self::Ribbon(points) => points.len(),
+            Self::Styled(points) => points.len(),
+        };
+        (0..count).map(move |index| match self {
+            Self::Ribbon(points) => (points[index].x, Vec3::new(0.0, points[index].x, points[index].y)),
+            Self::Styled(points) => (index as f32 / (count - 1) as f32, points[index]),
+        })
+    }
+}
+
+impl<'a> Strand<'a> {
+    pub fn shape<'b>(&self, style: Option<&'b StyleProfile>) -> (Mat4, StrandPath<'b>)
+    where
+        'a: 'b,
+    {
+        match style {
+            Some(style) => (style.transform(self), StrandPath::Styled(&style.points)),
+            None => (self.transform, StrandPath::Ribbon(self.points)),
+        }
+    }
 }
 
 /// Local strand length changes that leave the binding and groom intact.
@@ -264,6 +299,7 @@ impl Coat {
             roots: roots.into(),
             groom: None,
             locks: Arc::default(),
+            styles: Arc::default(),
             lengths: None,
             rebind_source: None,
         }
@@ -355,6 +391,7 @@ impl Coat {
             roots: roots.into(),
             groom,
             locks: self.rebind_locks(&mapped),
+            styles: self.rebind_styles(&mapped),
             lengths,
             rebind_source: None,
         })
@@ -777,7 +814,8 @@ impl Coat {
         let guide_world: Vec<Vec3> = groom.map_or_else(Vec::new, |groom| {
             (0..groom.guide_roots.len()).map(|g| self.guide_heading(mesh, groom, g)).collect()
         });
-        let indices = self.lock_indices();
+        let styled = self.styled_locks();
+        let indices = self.lock_indices(&styled);
         let lock_frames: Vec<_> = if indices.is_empty() {
             Vec::new()
         } else {
@@ -816,9 +854,14 @@ impl Coat {
                 });
                 (flow, None)
             });
-            let lock = lock.filter(|&index| !self.locks[index].points.is_empty());
-            let points = lock.map_or(RIBBON_GUIDE.as_slice(), |index| self.locks[index].points.as_slice());
-            Some(Strand { transform: self.strand_matrix(mesh, root, length, flow, aligned)?, points, lock })
+            let lock = lock.filter(|&index| styled[index] || !self.locks[index].points.is_empty());
+            let points = lock.and_then(|index| self.lock_profile(index)).unwrap_or(&RIBBON_GUIDE);
+            let trim = if self.lengths.is_some() && lock.is_some_and(|index| styled[index]) {
+                length / settings.strand_length(root)
+            } else {
+                1.0
+            };
+            Some(Strand { transform: self.strand_matrix(mesh, root, length, flow, aligned)?, points, lock, trim })
         })
     }
 

@@ -4,7 +4,7 @@ use glam::IVec3;
 use oxy_mesh::{
     Mesh,
     armature::RoundCone,
-    fur::{Coat, guide_position, profile_taper},
+    fur::{Coat, profile_taper},
     topo::inspect_import,
 };
 use oxy_vdb::{VdbFloatGrid, VolumeToMeshOptions};
@@ -52,17 +52,24 @@ pub fn bake(host: &Mesh, coat: &Coat, options: Options) -> Result<Bake, &'static
     if !is_solid(host) {
         return Err("Fur bake needs one closed, outward-facing sculpt");
     }
-    let strands: Vec<_> = coat.strands(host).collect();
+    let styles = coat.style_profiles(host);
+    let strands: Vec<_> = coat
+        .strands(host)
+        .map(|strand| {
+            let style = strand.lock.and_then(|index| styles.get(index)?.as_ref());
+            strand.shape(style)
+        })
+        .collect();
     if strands.is_empty() {
         return Err("The coat has no visible strands to bake");
     }
     let mut bounds = host.bounds();
-    for strand in &strands {
-        if !strand.transform.is_finite() {
+    for &(transform, path) in &strands {
+        if !transform.is_finite() {
             return Err("The coat has an invalid strand position or length");
         }
-        for &point in strand.points {
-            let point = guide_position(strand.transform, point);
+        for (_, point) in path.samples() {
+            let point = transform.transform_point3(point);
             if !point.is_finite() {
                 return Err("The coat has an invalid strand position or length");
             }
@@ -80,18 +87,18 @@ pub fn bake(host: &Mesh, coat: &Coat, options: Options) -> Result<Bake, &'static
     let mut field = crate::remesh::union_level_set(&[host], h, None).map_err(|_| "Could not voxelize the sculpt")?;
     let mut occupied = HashSet::new();
     let mut tufts = 0;
-    for strand in strands {
-        let root = strand.transform.w_axis.truncate();
+    for (transform, path) in strands {
+        let root = transform.w_axis.truncate();
         let cell = ((root - bounds.min) / (diameter * 1.5)).floor().as_ivec3();
         if !occupied.insert(cell) {
             continue;
         }
-        let up = strand.transform.y_axis.truncate().normalize_or_zero();
+        let up = transform.y_axis.truncate().normalize_or_zero();
         let mut start = root - up * radius;
         let mut ra = radius;
-        for &point in &strand.points[1..] {
-            let end = guide_position(strand.transform, point);
-            let rb = (profile_taper(point.x, [1.0, 0.85, 0.6, 0.4]) * radius).max(h);
+        for (height, point) in path.samples().skip(1) {
+            let end = transform.transform_point3(point);
+            let rb = (profile_taper(height, [1.0, 0.85, 0.6, 0.4]) * radius).max(h);
             union_cone(&mut field, RoundCone { a: start, b: end, ra, rb });
             start = end;
             ra = rb;
@@ -200,5 +207,10 @@ mod tests {
         let after = bake(&host, &coat, OPTIONS).unwrap();
         assert_ne!(before.mesh.positions, after.mesh.positions);
         assert!(crate::check_watertight(&after.mesh));
+        let anchor = coat.locks[lock].anchor;
+        assert!(coat.set_lock_style(anchor, oxy_mesh::fur::LockStyle::Twist { anchor, turns: 1.5 }));
+        let twisted = bake(&host, &coat, OPTIONS).unwrap();
+        assert_ne!(after.mesh.positions, twisted.mesh.positions);
+        assert!(crate::check_watertight(&twisted.mesh));
     }
 }

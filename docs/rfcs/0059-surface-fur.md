@@ -1,6 +1,6 @@
 # RFC 0059 — Surface fur
 
-- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented. Coat color, grouped length tools, and multi-point lock guides in Beta
+- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented. Coat color, grouped length tools, multi-point lock guides, Twist, and Braid in Beta
 - **Scope:** Short groomable coats on sculpt pieces.
 
 ## Workflow
@@ -194,20 +194,21 @@ ribbon profile per edited lock, and Print bake follows the same centerline.
 The optional `FLK2` section stores up to eight points per lock alongside
 `FLK1`, so older builds still recover the lock membership and lay direction.
 
-## Proposed twist and braid
+## Twist and braid
 
-Twist and Braid require multisegment guides and strands that can follow a
-curved or winding path. The preview should show how each edit changes the
-lock shape before applying it.
+Select a lock and choose **Twist**. Set the turns and direction to wind its
+strands around the editable guide. **Braid** takes that lock and two nearby
+locks, in order. It uses the lead lock's guide and interleaves the three
+bundles with alternating over and under crossings. Set the crossing spacing
+and tightness before applying. The viewport shows the same sampled paths
+that Print bake follows. Each strand starts at its original surface root.
 
-- **Twist** winds a lock around its guide. Adjust the number of turns and
-  choose the direction of the twist.
-- **Braid** interleaves three selected locks along a guide. Adjust the
-  spacing between crossings and the tightness before applying.
-
-Save guide paths and lock membership so the shapes can be adjusted after
-reopening the project. Keep roots fixed through the first crossing and
-test that the preview and the saved shapes agree.
+Apply records one Undo step. Cancel discards the preview. Reopen an effect
+from any participating lock, or remove it to return to the saved guides.
+A lock belongs to one effect at a time. Trim and Extend scale the styled
+profile while the coat Width setting sets its ribbon width. The `FST1`
+project section saves the parameters and lock anchors separately from the
+underlying guides. Rebinding keeps an effect when all its locks survive.
 
 ## Acceptance
 
