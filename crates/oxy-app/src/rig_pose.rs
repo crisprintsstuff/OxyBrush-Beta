@@ -168,6 +168,13 @@ impl PosePart {
     }
 }
 
+pub(crate) struct RigGuide {
+    piece: u64,
+    source: [u64; 3],
+    revision: u64,
+    armature: Armature,
+}
+
 pub(crate) struct RigBinding {
     piece: u64,
     source: [u64; 3],
@@ -227,6 +234,30 @@ fn bind_unavailable(piece: &Piece) -> Option<String> {
     None
 }
 
+fn guide_unavailable(piece: &Piece) -> Option<&'static str> {
+    if piece.mesh.vertex_count() > MAX_VERTICES || piece.mesh.triangle_count() > 2 * MAX_VERTICES {
+        return Some("Switch to a lower level or a simpler mesh to suggest a guide.");
+    }
+    None
+}
+
+pub(crate) fn finish_guide(doc: &mut Document, guide: RigGuide) -> String {
+    if doc.history.revision() != guide.revision
+        || !doc.scene.try_active().is_some_and(|piece| {
+            piece.id == guide.piece && source(&piece.mesh) == guide.source && bind_unavailable(piece).is_none()
+        })
+    {
+        return "Guide discarded because the selected mesh changed.".into();
+    }
+    let name = doc.scene.unique_name("Humanoid guide");
+    let piece = Piece::spheres_piece(name.clone(), oxy_doc::ArmatureRecipe::spheres(guide.armature, 160, 0.3));
+    let index = doc.scene.pieces.len();
+    doc.rig_guide = Some(piece.id);
+    doc.scene.pieces.push(piece);
+    doc.history.record("Suggest humanoid guide", Step::Inserted { index });
+    format!("{name} added. Check Edit guide before binding the mesh.")
+}
+
 pub(crate) fn finish_bind(doc: &mut Document, binding: RigBinding) -> String {
     let guide_matches = doc
         .scene
@@ -284,6 +315,27 @@ impl Editor {
         let name =
             self.scene.joint_parent_of(child).and_then(|(armature, index)| armature.rig.as_ref()?.names().nth(index));
         self.status = format!("Piece attached to {}", name.unwrap_or("joint"));
+    }
+
+    pub(crate) fn suggest_pose_guide(&mut self) {
+        if self.documents.iter().any(|doc| doc.job.is_some()) {
+            self.status = "Wait for the running operation before suggesting a guide.".into();
+            return;
+        }
+        self.pointer_up();
+        let Some(piece) = self.scene.try_active() else { return };
+        if let Some(reason) = bind_unavailable(piece).or_else(|| guide_unavailable(piece).map(str::to_owned)) {
+            self.status = reason;
+            return;
+        }
+        let id = piece.id;
+        let revision = self.history.revision();
+        let source = source(&piece.mesh);
+        let mesh = piece.mesh.clone();
+        self.start_job("Suggest humanoid guide".into(), vec![id], move || {
+            let armature = oxy_mesh::rig::suggest_humanoid_guide(&mesh)?;
+            Ok(JobResult::RigGuide(Box::new(RigGuide { piece: id, source, revision, armature })))
+        });
     }
 
     pub(crate) fn bind_pose_rig(&mut self, guide: u64) {
@@ -978,6 +1030,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 return;
             }
             ui.strong(&piece.name);
+            let unavailable = guide_unavailable(piece);
+            let suggest = ui.add_enabled(!busy && unavailable.is_none(), egui::Button::new("Suggest humanoid guide"));
+            if let Some(reason) = unavailable {
+                suggest.on_disabled_hover_text(reason);
+            } else if suggest.on_hover_text("Fit an editable OxySpheres guide to an upright A-pose or T-pose").clicked()
+            {
+                ed.suggest_pose_guide();
+            }
             let guides: Vec<_> = ed
                 .scene
                 .pieces
@@ -994,11 +1054,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label("Build a joint layout with OxySpheres and click Keep spheres. Then select the mesh to bind.");
                 return;
             }
-            let key = ui.make_persistent_id((ed.id, "pose_rig_guide"));
-            let mut selected = ui
-                .data(|data| data.get_temp::<u64>(key))
-                .filter(|id| guides.iter().any(|&(guide, _)| guide == *id))
-                .unwrap_or(guides[0].0);
+            let mut selected =
+                ed.rig_guide.filter(|id| guides.iter().any(|&(guide, _)| guide == *id)).unwrap_or(guides[0].0);
             ui.horizontal(|ui| {
                 ui.label("Armature");
                 ComboBox::from_id_salt("pose_rig_guide_combo")
@@ -1009,10 +1066,18 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         }
                     });
             });
-            ui.data_mut(|data| data.insert_temp(key, selected));
-            if ui.add_enabled(!busy, egui::Button::new("Bind mesh")).clicked() {
-                ed.bind_pose_rig(selected);
-            }
+            ed.rig_guide = Some(selected);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Edit guide")).clicked()
+                    && let Some(index) = ed.scene.index_of(selected)
+                {
+                    ed.scene.set_active(index);
+                    ed.edit_spheres();
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Bind mesh")).clicked() {
+                    ed.bind_pose_rig(selected);
+                }
+            });
         });
     if open {
         ed.refresh_weight_overlay();

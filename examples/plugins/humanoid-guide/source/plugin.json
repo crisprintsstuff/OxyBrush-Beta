@@ -1,0 +1,13 @@
+{
+  "name": "Humanoid Rig Guide",
+  "version": "0.1.0",
+  "description": "Suggest an editable humanoid joint layout using OxyPose.",
+  "api": 8,
+  "commands": [
+    {
+      "id": "suggest_humanoid_guide",
+      "label": "Suggest humanoid guide",
+      "host_action": "suggest_humanoid_guide"
+    }
+  ]
+}

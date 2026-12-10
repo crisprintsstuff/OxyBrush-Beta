@@ -16,6 +16,27 @@ Artists can sculpt in a T- or A-pose before binding. Living Strokes stay editabl
 
 The binder finds the nearest bone segment and blends its endpoint joints near the pivot. Where adjacent vertices choose different links, it blends across one ring of mesh edges and keeps the four strongest influences. This softens transitions such as the armpit and avoids smoothing across a gap between surface islands. Small finger joints stay part of the hand when the hand lies beside the hips. To update an existing rig affected by the old bind, return it to its rest pose, select the mesh, and choose **Rebind mesh**. Select a joint and choose **Preview joint weights** to see its influence on the skin. After rebuilding the base topology, select the mesh and choose **Rebind mesh**. This recalculates weights in the current pose and keeps the armature and visible shape in place. Rebind is one Undo step. Animation stays in OxyCharacter.
 
+## Suggest a humanoid guide
+
+Open **OxyPose (Beta)** on an upright humanoid mesh in an A-pose or T-pose
+facing along Z. **Suggest humanoid guide** adds an OxySpheres piece for the
+pelvis, spine, head, arms and legs and selects it in the binding panel.
+Choose **Edit guide** to check and adjust the joints with the existing
+OxySpheres tools. Keep the guide, select the original mesh again, and
+choose **Bind mesh**. Suggesting and binding are separate Undo steps.
+
+The optional [Humanoid Rig Guide add-on](../../examples/plugins/humanoid-guide/README.md)
+opens the same fitter from Plugins.
+
+The worker fits a front silhouette using the visible surface, locates the
+two leg and arm branches, then samples depth at each proposed joint.
+Separated limbs and a closed surface give the fit enough information.
+The proposal uses the displayed mesh. For a dense sculpt, switch to a
+lower subdivision level before fitting and retain the full stack for
+binding and posing. If the mesh or selection changes while the fit runs,
+the proposal is discarded. The saved guide uses the existing OxySpheres
+project format.
+
 ## Subdivision pose caching
 
 While dragging a joint, the viewport previews the skeleton. On release the

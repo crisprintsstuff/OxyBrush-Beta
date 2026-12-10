@@ -32,6 +32,20 @@ fn plugin(manifest: &str, wat: &str) -> Result<Plugin, String> {
 const BASIC: &str = r#"{"name":"T","api":1,"capabilities":[],"commands":[{"id":"go"}]}"#;
 
 #[test]
+fn humanoid_guide_host_action_requires_api_eight_and_a_regular_command() {
+    let manifest = include_str!("../../../examples/plugins/humanoid-guide/source/plugin.json");
+    let wat = include_str!("../../../examples/plugins/humanoid-guide/source/plugin.wat");
+    let mut addon = plugin(manifest, wat).unwrap();
+    assert_eq!(addon.manifest.commands[0].host_action, Some(HostAction::SuggestHumanoidGuide));
+    assert!(addon.run(0, snapshot()).unwrap_err().contains("desktop OxyBrush"));
+    assert!(Manifest::parse(&manifest.replace(r#""api": 8"#, r#""api": 7"#)).is_err());
+    let preview = manifest.replace(r#""host_action":"#, r#""preview": true, "host_action":"#);
+    assert!(Manifest::parse(&preview).is_err());
+    let unknown = manifest.replace(r#""host_action": "suggest_humanoid_guide""#, r#""host_action": "anything_else""#);
+    assert!(Manifest::parse(&unknown).is_err());
+}
+
+#[test]
 fn viewport_image_requires_capability_matching_token_and_exact_size() {
     let wat = r#"(module
         (import "oxybrush" "get_viewport_state" (func $view (param i32 i32) (result i32)))
@@ -87,7 +101,9 @@ fn manifest_parses_and_rejects_bad_ones() {
     assert!(!m.capabilities.read_scene);
     assert_eq!(m.commands[0].label, "Squash");
     assert_eq!(m.params[0].default, 0.3);
-    assert!(Manifest::parse(r#"{"name":"X","api":8}"#).unwrap_err().contains("API 8"));
+    let future_api = API_VERSION + 1;
+    let future_manifest = serde_json::json!({"name": "X", "api": future_api});
+    assert!(Manifest::parse(&future_manifest.to_string()).unwrap_err().contains(&format!("API {future_api}")));
     assert!(
         Manifest::parse(r#"{"name":"X","api":4,"capabilities":["edit_strokes"]}"#).unwrap().capabilities.edit_strokes
     );

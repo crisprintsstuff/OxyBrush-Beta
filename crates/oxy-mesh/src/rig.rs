@@ -1,10 +1,12 @@
 //! A weighted skeleton bound to the vertex order of a sculptable mesh.
 
+mod guide;
 mod library;
 mod paint;
 mod pose;
 mod pull;
 
+pub use guide::suggest_humanoid_guide;
 pub use paint::WeightPaintMode;
 pub use pose::RigPose;
 

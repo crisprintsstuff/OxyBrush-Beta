@@ -28,7 +28,7 @@ or more than it asked for.
 | Field | Required | |
 |---|---|---|
 | `name` | yes | Shown in the Plugins menu, panel title and undo history |
-| `api` | yes | The host API version it was written for: 1 to 7 in Beta |
+| `api` | yes | The host API version it was written for: 1 to 8 in Beta |
 | `version` | no | Your plugin's own version (for you and people sharing it) |
 | `description` | no | One or two sentences, shown in menus and the panel |
 | `workspace` | no | Tab label in OxyBrush Beta’s Workspaces layout (1–24 characters). It uses the plugin’s existing panel and commands. |
@@ -89,9 +89,11 @@ topology", …) so people know what they're installing.
 | `label` | optional | The button text; defaults to `id` |
 | `preview` | optional | `true` (API 3) shows edits in place on the active piece. `"new_pieces"` (Beta) shows the new pieces as a draft, including in empty projects. Both update when settings change. |
 | `preview_label` | optional | Button text for a preview. For `"new_pieces"`, keep a direct creation label in `label` for older hosts. |
+| `host_action` | optional | API 8 desktop action. `"suggest_humanoid_guide"` opens OxyPose and fits a guide to the selected mesh. This command is invoked directly by the user from Plugins or the command palette. |
 
-`run(command)` is called with the command's index in this list, starting
-at 0.
+For WebAssembly commands, `run(command)` receives the command's index in
+this list, starting at 0. Commands with a host action use the named desktop
+operation. Live previews use WebAssembly commands.
 
 An in-place preview shows only edits to the active piece. **Accept** applies
 those edits and any other results returned by the command.

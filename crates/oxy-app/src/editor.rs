@@ -1208,6 +1208,7 @@ pub struct ImportRead {
 /// What a background job produces for its target piece.
 pub enum JobResult {
     PatchReplay(Box<crate::living::patches::ReplayResult>),
+    RigGuide(Box<crate::rig_pose::RigGuide>),
     RigBinding(Box<crate::rig_pose::RigBinding>),
     RigInspection(Box<crate::rig_pose::RigInspection>),
     RigPose {
@@ -10450,6 +10451,7 @@ impl Editor {
                     Err(err) => err,
                 }
             }
+            Ok(JobResult::RigGuide(guide)) => crate::rig_pose::finish_guide(&mut self.documents[doc_idx], *guide),
             Ok(JobResult::RigBinding(binding)) => crate::rig_pose::finish_bind(&mut self.documents[doc_idx], *binding),
             Ok(JobResult::RigInspection(result)) => self.finish_rig_inspection(doc_idx, *result),
             Ok(JobResult::RigPose { parts, revision }) => {
@@ -12995,6 +12997,73 @@ mod tests {
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e
+    }
+
+    #[test]
+    fn suggested_humanoid_guide_can_be_edited_and_bound() {
+        let mut ed = editor();
+        let (name, mesh) = Editor::primitive("human_male");
+        ed.scene = Scene::new(Piece::new(name, mesh));
+        let source = ed.scene.active().id;
+        let rest = ed.scene.active().mesh.positions.clone();
+
+        let root = std::env::temp_dir().join(format!("oxy-humanoid-guide-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let addon = root.join("Humanoid-Rig-Guide.oxyaddon");
+        std::fs::write(&addon, include_bytes!("../../../examples/plugins/humanoid-guide/Humanoid-Rig-Guide.oxyaddon"))
+            .unwrap();
+        ed.install_addon_into(&addon, &root.join("plugins"));
+        let slot = ed
+            .wasm_plugins
+            .iter()
+            .position(|p| p.name == "Humanoid Rig Guide")
+            .unwrap_or_else(|| panic!("{}", ed.status));
+        ed.run_wasm_plugin(slot, 0);
+        wait_job(&mut ed);
+        assert!(ed.show_rig_tools);
+        assert_eq!(ed.scene.pieces.len(), 2, "{}", ed.status);
+        assert_eq!(ed.scene.active().id, source);
+        assert!(ed.scene.active().rig.is_none());
+        assert_eq!(ed.history.undo_labels().last(), Some("Suggest humanoid guide"));
+        let guide = ed.rig_guide.expect("new guide is selected for binding");
+        assert_eq!(ed.scene.get(guide).unwrap().spheres.as_ref().unwrap().armature.len(), 21);
+        ed.undo_scene();
+        assert!(ed.scene.get(guide).is_none());
+        ed.redo_scene();
+
+        let guide_index = ed.scene.index_of(guide).unwrap();
+        ed.scene.set_active(guide_index);
+        ed.edit_spheres();
+        let edit = ed.spheres.as_mut().unwrap();
+        let adjusted = edit.armature.spheres[3].center + Vec3::Y * 0.01;
+        edit.armature.spheres[3].center = adjusted;
+        ed.finish_spheres();
+        assert_eq!(ed.scene.get(guide).unwrap().spheres.as_ref().unwrap().armature.spheres[3].center, adjusted);
+
+        let source_index = ed.scene.index_of(source).unwrap();
+        ed.scene.set_active(source_index);
+        ed.bind_pose_rig(guide);
+        wait_job(&mut ed);
+        assert!(ed.scene.active().rig.as_ref().is_some_and(|rig| rig.fits(&ed.scene.active().mesh)), "{}", ed.status);
+        assert_eq!(ed.scene.active().mesh.positions, rest);
+        assert_eq!(ed.history.undo_labels().last(), Some("Bind pose rig"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn suggested_humanoid_guide_discards_the_result_if_selection_changes() {
+        let mut ed = editor();
+        let (name, mesh) = Editor::primitive("human_male");
+        ed.scene = Scene::new(Piece::new(name, mesh));
+        ed.scene.pieces.push(Piece::new("Other piece", primitives::icosphere(2, 0.4)));
+        ed.suggest_pose_guide();
+        ed.scene.set_active(1);
+
+        wait_job(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 2);
+        assert!(ed.rig_guide.is_none());
+        assert!(ed.status.contains("selected mesh changed"), "{}", ed.status);
+        assert_eq!(ed.history.undo_labels().count(), 0);
     }
 
     #[test]
@@ -16189,6 +16258,52 @@ mod tests {
         assert_eq!(ed.scene.pieces.len(), 1);
         assert!(!ed.can_undo());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn voxelize_addon_previews_and_inserts_an_independent_copy() {
+        let root = std::env::temp_dir().join(format!("oxy-voxelize-addon-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let addon = root.join("Voxelize-Piece.oxyaddon");
+        std::fs::write(&addon, include_bytes!("../../../examples/plugins/voxelize/Voxelize-Piece.oxyaddon")).unwrap();
+        let mut ed = editor();
+        ed.scene.active_mut().mesh = primitives::icosphere(6, 1.0);
+        let input = ed.scene.active().mesh.to_data();
+        let source = ed.scene.active().id;
+        ed.add_piece(Piece::new("Other piece", primitives::icosphere(1, 0.5)), "Add other piece");
+        ed.scene.set_active(0);
+        ed.install_addon_into(&addon, &root.join("plugins"));
+        let slot =
+            ed.wasm_plugins.iter().position(|p| p.name == "Voxelize Piece").unwrap_or_else(|| panic!("{}", ed.status));
+        let history = ed.history.undo_labels().count();
+
+        ed.run_wasm_plugin(slot, 0);
+        wait_job_with_timeout(&mut ed, Duration::from_secs(30));
+        let draft = ed.plugin_draft().first().unwrap_or_else(|| panic!("{}", ed.status));
+        let preview = draft.mesh.to_data();
+        assert_ne!(preview, input);
+        assert_eq!(ed.history.undo_labels().count(), history);
+
+        ed.scene.set_active(1);
+        ed.accept_plugin_preview(slot);
+        assert!(ed.plugin_draft().is_empty());
+        assert_eq!(ed.scene.pieces.len(), 2);
+
+        ed.scene.set_active(0);
+        ed.wasm_plugins[slot].plugin.as_mut().unwrap().params[1] = 1.0;
+        ed.run_wasm_plugin(slot, 0);
+        wait_job_with_timeout(&mut ed, Duration::from_secs(30));
+        let draft = ed.plugin_draft().first().unwrap_or_else(|| panic!("{}", ed.status));
+        let solid = draft.mesh.to_data();
+        assert!(solid.triangles.len() < preview.triangles.len(), "fill removes the shell's inner wall");
+        ed.accept_plugin_preview(slot);
+        assert_eq!(ed.scene.active().mesh.to_data(), solid);
+        assert_eq!(ed.scene.get(source).unwrap().mesh.to_data(), input);
+        assert_eq!(ed.history.undo_labels().count(), history + 1);
+        ed.undo();
+        assert_eq!(ed.scene.pieces.len(), 2);
+        assert_eq!(ed.scene.get(source).unwrap().mesh.to_data(), input);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

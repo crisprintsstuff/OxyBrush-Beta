@@ -82,6 +82,8 @@ pub struct Preview {
     pub command: usize,
     /// None for an additive preview, which also works in an empty project.
     pub piece: Option<u64>,
+    /// The selected mesh that the preview reads, including additive commands.
+    source_piece: Option<u64>,
     pub revision: u64,
     /// The last settings sent to the worker.
     params: Option<PluginValues>,
@@ -96,7 +98,7 @@ enum PreviewResult {
 
 impl Preview {
     fn matches_scene(&self, revision: u64, active: Option<u64>) -> bool {
-        self.revision == revision && self.piece.is_none_or(|piece| Some(piece) == active)
+        self.revision == revision && self.source_piece.is_none_or(|piece| Some(piece) == active)
     }
 
     fn matches_values(&self, plugin: &Plugin) -> bool {
@@ -320,7 +322,7 @@ impl Editor {
         p.preview.as_ref().zip(p.plugin.as_ref()).is_some_and(|(pv, plugin)| {
             pv.result.is_some()
                 && pv.matches_values(plugin)
-                && self.history.revision() == pv.revision
+                && pv.matches_scene(self.history.revision(), self.scene.try_active().map(|piece| piece.id))
                 && self.documents.iter().all(|doc| doc.job.is_none())
         })
     }
@@ -433,15 +435,18 @@ impl Editor {
     /// are applied, each as an undo step, when it finishes. A command marked
     /// `preview` starts a live preview instead (see [`Preview`]).
     pub fn run_wasm_plugin(&mut self, slot: usize, command: usize) {
-        let previews = self
+        let selected = self
             .wasm_plugins
             .get(slot)
             .and_then(|p| p.plugin.as_ref())
-            .is_some_and(|pl| pl.manifest.commands.get(command).is_some_and(|c| c.preview));
-        if previews {
-            self.start_plugin_preview(slot, command);
-        } else {
-            self.launch_plugin(slot, command, false);
+            .and_then(|pl| pl.manifest.commands.get(command));
+        match selected.map(|cmd| (cmd.host_action, cmd.preview)) {
+            Some((Some(oxy_plugin::HostAction::SuggestHumanoidGuide), _)) => {
+                self.open_pose_rig();
+                self.suggest_pose_guide();
+            }
+            Some((None, true)) => self.start_plugin_preview(slot, command),
+            _ => self.launch_plugin(slot, command, false),
         }
     }
 
@@ -451,15 +456,10 @@ impl Editor {
         let revision = self.history.revision();
         let docked = self.workspace_plugin_slot() == Some(slot);
         let active = self.scene.try_active().map(|p| p.id);
-        let Some(cmd) = self
-            .wasm_plugins
-            .get(slot)
-            .and_then(|p| p.plugin.as_ref())
-            .and_then(|pl| pl.manifest.commands.get(command))
-        else {
-            return;
-        };
+        let Some(plugin) = self.wasm_plugins.get(slot).and_then(|p| p.plugin.as_ref()) else { return };
+        let Some(cmd) = plugin.manifest.commands.get(command).filter(|command| command.preview) else { return };
         let additive = cmd.preview_new_pieces;
+        let source_piece = if !additive || plugin.manifest.capabilities.read_mesh { active } else { None };
         if additive
             && self.wasm_plugins.iter().enumerate().any(|(i, p)| {
                 i != slot && p.preview.as_ref().is_some_and(|pv| pv.doc_id == doc_id && pv.piece.is_none())
@@ -485,7 +485,8 @@ impl Editor {
             Some(piece)
         };
         p.show_panel |= !docked;
-        p.preview = Some(Preview { doc_id, command, piece, revision, params: None, result: None, mesh: None });
+        p.preview =
+            Some(Preview { doc_id, command, piece, source_piece, revision, params: None, result: None, mesh: None });
         self.update_plugin_previews();
     }
 
@@ -810,7 +811,8 @@ impl Editor {
         }
         if let Some(meshes) = preview.draft {
             if meshes.is_empty() {
-                self.status = format!("{label}: no pieces to preview");
+                let message = result.log.last().map(String::as_str).unwrap_or("no pieces to preview");
+                self.status = format!("{label}: {message}");
                 p.preview = None;
                 return;
             }
@@ -1358,6 +1360,9 @@ fn capability_text(p: &Plugin) -> String {
     }
     if c.edit_topology {
         v.push("changes topology");
+    }
+    if p.manifest.commands.iter().any(|cmd| cmd.host_action == Some(oxy_plugin::HostAction::SuggestHumanoidGuide)) {
+        v.push("suggests humanoid guides");
     }
     if v.is_empty() { "No capabilities".into() } else { format!("Can: {}", v.join(", ")) }
 }
