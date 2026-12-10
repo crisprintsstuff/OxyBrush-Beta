@@ -78,7 +78,7 @@ next time. **Reset** in the panel puts them back to the plugin's defaults.
 ## Optional add-ons
 
 - [Humanoid Rig Guide](../../examples/plugins/humanoid-guide/README.md) adds a Plugins menu entry for OxyPose's guide fitter. It requires plugin API 8.
-- [Voxelize Piece](../../examples/plugins/voxelize/README.md) creates a block-shaped copy of the selected mesh on plugin API 7 or later.
+- [Voxelize Piece](../../examples/plugins/voxelize/README.md) creates a block-shaped copy of the selected mesh. Version 0.2 uses API 9 to read only that piece.
 
 ## The plugins folder
 

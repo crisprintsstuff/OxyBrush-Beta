@@ -27,11 +27,11 @@ directly. Flood the outside through face-adjacent empty cells for solid
 mode. Emit only occupied faces next to empty space.
 
 Use a bounded temporary grid and report progress through the existing
-add-on worker. Stop or a budget error leaves the project untouched. The
-current host snapshots every piece for a mesh-reading add-on, so the
-prototype targets modest scenes and limits input and output sizes. Larger
-sculpts would benefit from a selected-piece snapshot and more compact
-voxel storage. Brush editing of a volume would need its own scene and
+add-on worker. Stop or a budget error leaves the project untouched. API 9's `read_active_mesh` snapshots the selected piece's geometry alone.
+The active piece keeps its scene index in the guest. Full-scene readers
+continue to use `read_mesh`. This removes the cost of copying unrelated
+meshes in large scenes. The voxel engine keeps its own per-mesh bounds.
+Brush editing of a volume would need its own scene and
 stroke representation.
 
 ## Sources

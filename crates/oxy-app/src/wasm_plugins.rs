@@ -6,10 +6,11 @@ use crate::settings::UiLayout;
 use crate::workspace::{Panel, Workspace};
 use egui::{Color32, RichText, Stroke, Ui};
 use glam::Vec3;
-use oxy_doc::Piece;
+use oxy_doc::{Piece, Scene};
 use oxy_mesh::{Aabb, Mesh, MeshData};
 use oxy_plugin::{
-    Line, Manifest, NewMesh, NewPiece, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot, WorkspacePanel,
+    Capabilities, Line, Manifest, NewMesh, NewPiece, ParamKind, PieceView, Plugin, Progress, RunResult, Snapshot,
+    WorkspacePanel,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +39,31 @@ pub struct WasmPlugin {
 
 type PluginValues = (Vec<f32>, Vec<Vec3>);
 type DraftPieces = Vec<Piece>;
+
+fn snapshot_meshes(scene: &Scene, caps: Capabilities) -> Vec<PieceView> {
+    if !caps.read_mesh && !caps.read_active_mesh {
+        return Vec::new();
+    }
+    scene
+        .pieces
+        .iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            if !caps.read_mesh && index != scene.active_index() {
+                return PieceView::default();
+            }
+            PieceView {
+                positions: piece.mesh.positions.clone(),
+                triangles: piece.mesh.triangles.clone(),
+                mask: piece.mesh.mask.clone(),
+                normals: piece.mesh.normals.clone(),
+                colors: piece.mesh.color.clone(),
+                groups: piece.mesh.groups().to_vec(),
+                hidden: piece.mesh.hidden().to_vec(),
+            }
+        })
+        .collect()
+}
 
 pub(crate) enum DraftNavigation {
     Workspace(Workspace),
@@ -459,7 +485,8 @@ impl Editor {
         let Some(plugin) = self.wasm_plugins.get(slot).and_then(|p| p.plugin.as_ref()) else { return };
         let Some(cmd) = plugin.manifest.commands.get(command).filter(|command| command.preview) else { return };
         let additive = cmd.preview_new_pieces;
-        let source_piece = if !additive || plugin.manifest.capabilities.read_mesh { active } else { None };
+        let caps = plugin.manifest.capabilities;
+        let source_piece = if !additive || caps.read_mesh || caps.read_active_mesh { active } else { None };
         if additive
             && self.wasm_plugins.iter().enumerate().any(|(i, p)| {
                 i != slot && p.preview.as_ref().is_some_and(|pv| pv.doc_id == doc_id && pv.piece.is_none())
@@ -638,12 +665,25 @@ impl Editor {
     }
 
     fn launch_plugin(&mut self, slot: usize, command: usize, preview: bool) {
-        self.restore_light_pieces(None);
         if self.documents.iter().any(|d| d.job.is_some()) {
             if !preview {
                 self.status = "Another operation is still running".into();
             }
             return;
+        }
+        let Some(caps) = self
+            .wasm_plugins
+            .get(slot)
+            .and_then(|entry| entry.plugin.as_ref())
+            .map(|plugin| plugin.manifest.capabilities)
+        else {
+            return;
+        };
+        if caps.read_active_mesh && !caps.read_mesh && !caps.read_scene && !caps.edit_mesh && !caps.edit_topology {
+            let active = self.scene.try_active().map(|piece| piece.id);
+            self.restore_light_pieces(Some(active.as_slice()));
+        } else {
+            self.restore_light_pieces(None);
         }
         let doc_id = self.documents[self.active_document].id;
         let Some(p) = self.wasm_plugins.get_mut(slot) else { return };
@@ -660,7 +700,6 @@ impl Editor {
             }
         }
         p.running = Some(plugin.progress());
-        let caps = plugin.manifest.capabilities;
         let viewport = (caps.viewport_image && !preview).then(|| crate::viewport_image::current(self)).flatten();
         let label = format!(
             "Plugin: {} — {}",
@@ -671,23 +710,7 @@ impl Editor {
         // Read before the snapshot borrows the scene.
         let strokes_json = if caps.read_scene { self.living_json().to_string() } else { String::new() };
         let snap = Snapshot {
-            pieces: if caps.read_mesh {
-                self.scene
-                    .pieces
-                    .iter()
-                    .map(|p| PieceView {
-                        positions: p.mesh.positions.clone(),
-                        triangles: p.mesh.triangles.clone(),
-                        mask: p.mesh.mask.clone(),
-                        normals: p.mesh.normals.clone(),
-                        colors: p.mesh.color.clone(),
-                        groups: p.mesh.groups().to_vec(),
-                        hidden: p.mesh.hidden().to_vec(),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            },
+            pieces: snapshot_meshes(&self.scene, caps),
             vertex_counts: self.scene.pieces.iter().map(|p| p.mesh.vertex_count()).collect(),
             triangle_counts: self.scene.pieces.iter().map(|p| p.mesh.triangle_count()).collect(),
             active: if self.scene.pieces.is_empty() { usize::MAX } else { self.scene.active_index() },
@@ -1336,6 +1359,8 @@ fn capability_text(p: &Plugin) -> String {
     let mut v = Vec::new();
     if c.read_mesh {
         v.push("reads meshes");
+    } else if c.read_active_mesh {
+        v.push("reads the selected mesh");
     }
     if c.edit_mesh {
         v.push("edits meshes");
@@ -1781,6 +1806,22 @@ mod tests {
     use super::*;
     use crate::editor::PointerButton;
     use glam::Vec2;
+
+    #[test]
+    fn active_mesh_snapshot_preserves_indices_and_skips_other_geometry() {
+        let source = Piece::new("Source", oxy_mesh::primitives::icosphere(1, 1.0));
+        let other = Piece::new("Other", oxy_mesh::primitives::icosphere(3, 1.0));
+        let mut scene = Scene::new(other);
+        scene.pieces.push(source);
+        scene.set_active(1);
+        let views = snapshot_meshes(&scene, Capabilities { read_active_mesh: true, ..Capabilities::default() });
+        assert_eq!(views.len(), 2);
+        assert!(views[0].positions.is_empty() && views[0].triangles.is_empty());
+        assert_eq!(views[1].positions, scene.active().mesh.positions);
+        assert_eq!(views[1].triangles, scene.active().mesh.triangles);
+        let full = snapshot_meshes(&scene, Capabilities { read_mesh: true, ..Capabilities::default() });
+        assert_eq!(full[0].triangles, scene.pieces[0].mesh.triangles);
+    }
 
     #[test]
     fn plugin_image_publishes_only_for_the_view_it_rendered() {

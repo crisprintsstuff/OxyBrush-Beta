@@ -66,6 +66,7 @@ parameters. Floating panels show the full list.
 |---|---|---|
 | *(none)* | `log`, `param`, `param_color`, `progress`, `piece_count`, `active_piece` | 1 (3 for `param_color`, `progress`) |
 | `read_mesh` | reading any piece: counts, positions, triangles, mask, normals, colors, face groups, hidden faces | 1 (more in 2 and 3) |
+| `read_active_mesh` | same geometry reads scoped to the index from `active_piece()`; other pieces are skipped in the snapshot | 9 |
 | `edit_mesh` | writing a piece's positions, mask, colors, face groups and hidden faces | 1 (more in 2 and 3) |
 | `edit_topology` | replacing a piece's vertices and triangles (`write_mesh`); this can discard detail and subdivision levels, so it's separate | 3 |
 | `add_pieces` | creating new pieces | 2 |
