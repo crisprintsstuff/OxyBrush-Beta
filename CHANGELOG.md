@@ -7,6 +7,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Added
 
 - **OxyPose humanoid guide.** Fit an editable OxySpheres joint layout to an upright A-pose or T-pose sculpt before binding. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
+- **Optional add-ons.** Humanoid Rig Guide opens the OxyPose fitter from Plugins. Voxelize Piece previews a voxel copy with optional interior fill. [RFC 0081](docs/rfcs/0081-voxelize-piece-addon.md)
 
 ## [6.0.0-beta.4.8] - 2026-12-09
 

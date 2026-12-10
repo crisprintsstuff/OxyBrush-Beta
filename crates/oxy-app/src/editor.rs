@@ -13007,8 +13007,20 @@ mod tests {
         let source = ed.scene.active().id;
         let rest = ed.scene.active().mesh.positions.clone();
 
-        ed.suggest_pose_guide();
+        let root = std::env::temp_dir().join(format!("oxy-humanoid-guide-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let addon = root.join("Humanoid-Rig-Guide.oxyaddon");
+        std::fs::write(&addon, include_bytes!("../../../examples/plugins/humanoid-guide/Humanoid-Rig-Guide.oxyaddon"))
+            .unwrap();
+        ed.install_addon_into(&addon, &root.join("plugins"));
+        let slot = ed
+            .wasm_plugins
+            .iter()
+            .position(|p| p.name == "Humanoid Rig Guide")
+            .unwrap_or_else(|| panic!("{}", ed.status));
+        ed.run_wasm_plugin(slot, 0);
         wait_job(&mut ed);
+        assert!(ed.show_rig_tools);
         assert_eq!(ed.scene.pieces.len(), 2, "{}", ed.status);
         assert_eq!(ed.scene.active().id, source);
         assert!(ed.scene.active().rig.is_none());
@@ -13035,6 +13047,7 @@ mod tests {
         assert!(ed.scene.active().rig.as_ref().is_some_and(|rig| rig.fits(&ed.scene.active().mesh)), "{}", ed.status);
         assert_eq!(ed.scene.active().mesh.positions, rest);
         assert_eq!(ed.history.undo_labels().last(), Some("Bind pose rig"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -16245,6 +16258,52 @@ mod tests {
         assert_eq!(ed.scene.pieces.len(), 1);
         assert!(!ed.can_undo());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn voxelize_addon_previews_and_inserts_an_independent_copy() {
+        let root = std::env::temp_dir().join(format!("oxy-voxelize-addon-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let addon = root.join("Voxelize-Piece.oxyaddon");
+        std::fs::write(&addon, include_bytes!("../../../examples/plugins/voxelize/Voxelize-Piece.oxyaddon")).unwrap();
+        let mut ed = editor();
+        ed.scene.active_mut().mesh = primitives::icosphere(6, 1.0);
+        let input = ed.scene.active().mesh.to_data();
+        let source = ed.scene.active().id;
+        ed.add_piece(Piece::new("Other piece", primitives::icosphere(1, 0.5)), "Add other piece");
+        ed.scene.set_active(0);
+        ed.install_addon_into(&addon, &root.join("plugins"));
+        let slot =
+            ed.wasm_plugins.iter().position(|p| p.name == "Voxelize Piece").unwrap_or_else(|| panic!("{}", ed.status));
+        let history = ed.history.undo_labels().count();
+
+        ed.run_wasm_plugin(slot, 0);
+        wait_job_with_timeout(&mut ed, Duration::from_secs(30));
+        let draft = ed.plugin_draft().first().unwrap_or_else(|| panic!("{}", ed.status));
+        let preview = draft.mesh.to_data();
+        assert_ne!(preview, input);
+        assert_eq!(ed.history.undo_labels().count(), history);
+
+        ed.scene.set_active(1);
+        ed.accept_plugin_preview(slot);
+        assert!(ed.plugin_draft().is_empty());
+        assert_eq!(ed.scene.pieces.len(), 2);
+
+        ed.scene.set_active(0);
+        ed.wasm_plugins[slot].plugin.as_mut().unwrap().params[1] = 1.0;
+        ed.run_wasm_plugin(slot, 0);
+        wait_job_with_timeout(&mut ed, Duration::from_secs(30));
+        let draft = ed.plugin_draft().first().unwrap_or_else(|| panic!("{}", ed.status));
+        let solid = draft.mesh.to_data();
+        assert!(solid.triangles.len() < preview.triangles.len(), "fill removes the shell's inner wall");
+        ed.accept_plugin_preview(slot);
+        assert_eq!(ed.scene.active().mesh.to_data(), solid);
+        assert_eq!(ed.scene.get(source).unwrap().mesh.to_data(), input);
+        assert_eq!(ed.history.undo_labels().count(), history + 1);
+        ed.undo();
+        assert_eq!(ed.scene.pieces.len(), 2);
+        assert_eq!(ed.scene.get(source).unwrap().mesh.to_data(), input);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -116,7 +116,7 @@ use wasmi::{
 };
 
 /// Host API version this build implements (`"api"` in the manifest).
-pub const API_VERSION: u32 = 7;
+pub const API_VERSION: u32 = 8;
 /// Oldest host API version this build still runs.
 pub const API_MIN: u32 = 1;
 /// The capability is not in the manifest.
@@ -164,6 +164,12 @@ pub struct Capabilities {
     pub viewport_image: bool,
 }
 
+/// A narrowly scoped desktop operation invoked by a user from Plugins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostAction {
+    SuggestHumanoidGuide,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
     pub id: String,
@@ -174,6 +180,7 @@ pub struct Command {
     /// Show an additive draft, including when the project has no active piece.
     pub preview_new_pieces: bool,
     pub preview_label: Option<String>,
+    pub host_action: Option<HostAction>,
 }
 
 impl Command {
@@ -343,7 +350,26 @@ impl Manifest {
                     .map(str::trim)
                     .filter(|label| !label.is_empty())
                     .map(str::to_owned);
-                Ok(Command { id: id.to_owned(), label: label.to_owned(), preview, preview_new_pieces, preview_label })
+                let host_action = c
+                    .get("host_action")
+                    .map(|action| {
+                        if api < 8 || preview {
+                            return Err(format!("{name}: a host action needs API 8 and a regular command"));
+                        }
+                        match action.as_str() {
+                            Some("suggest_humanoid_guide") => Ok(HostAction::SuggestHumanoidGuide),
+                            _ => Err(format!("{name}: unknown host action {action}")),
+                        }
+                    })
+                    .transpose()?;
+                Ok(Command {
+                    id: id.to_owned(),
+                    label: label.to_owned(),
+                    preview,
+                    preview_new_pieces,
+                    preview_label,
+                    host_action,
+                })
             })
             .collect::<Result<_, String>>()?;
         let has_draft = commands.iter().any(|command| command.preview_new_pieces);
@@ -1390,8 +1416,11 @@ impl Plugin {
     /// not applied: the app applies them through its undo history.
     pub fn run(&mut self, command: usize, snap: Snapshot) -> Result<RunResult, String> {
         let name = self.manifest.name.clone();
-        if command >= self.manifest.commands.len() {
+        let Some(selected) = self.manifest.commands.get(command) else {
             return Err(format!("{name}: no command {command}"));
+        };
+        if selected.host_action.is_some() {
+            return Err(format!("{name}: this command runs in desktop OxyBrush"));
         }
         let st = self.store.data_mut();
         st.params = self.params.clone();

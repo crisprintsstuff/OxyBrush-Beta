@@ -318,6 +318,10 @@ impl Editor {
     }
 
     pub(crate) fn suggest_pose_guide(&mut self) {
+        if self.documents.iter().any(|doc| doc.job.is_some()) {
+            self.status = "Wait for the running operation before suggesting a guide.".into();
+            return;
+        }
         self.pointer_up();
         let Some(piece) = self.scene.try_active() else { return };
         if let Some(reason) = bind_unavailable(piece).or_else(|| guide_unavailable(piece).map(str::to_owned)) {

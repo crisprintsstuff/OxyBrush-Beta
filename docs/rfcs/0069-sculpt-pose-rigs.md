@@ -25,6 +25,9 @@ Choose **Edit guide** to check and adjust the joints with the existing
 OxySpheres tools. Keep the guide, select the original mesh again, and
 choose **Bind mesh**. Suggesting and binding are separate Undo steps.
 
+The optional [Humanoid Rig Guide add-on](../../examples/plugins/humanoid-guide/README.md)
+opens the same fitter from Plugins.
+
 The worker fits a front silhouette using the visible surface, locates the
 two leg and arm branches, then samples depth at each proposed joint.
 Separated limbs and a closed surface give the fit enough information.

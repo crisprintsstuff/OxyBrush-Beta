@@ -1,0 +1,27 @@
+{
+  "name": "Voxelize Piece",
+  "version": "0.1.0",
+  "description": "Turn the visible faces of a piece into a block-shaped voxel mesh.",
+  "api": 7,
+  "capabilities": ["read_mesh", "add_pieces"],
+  "commands": [
+    { "id": "voxelize", "label": "Create voxel copy", "preview": "new_pieces", "preview_label": "Preview voxel copy" }
+  ],
+  "params": [
+    {
+      "id": "resolution",
+      "label": "Cells along longest side",
+      "type": "choice",
+      "options": ["32", "64", "128"],
+      "default": 1,
+      "help": "More cells make smaller blocks and take longer to calculate."
+    },
+    {
+      "id": "fill",
+      "label": "Fill enclosed spaces",
+      "type": "toggle",
+      "default": 0,
+      "help": "Fill space sealed by the voxel surface, including enclosed cavities."
+    }
+  ]
+}
