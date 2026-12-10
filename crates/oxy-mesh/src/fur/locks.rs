@@ -160,13 +160,15 @@ impl Coat {
     }
 
     /// Only allocate a root lookup for laid or edited locks.
-    pub(super) fn lock_indices(&self) -> Vec<Option<usize>> {
-        if self.locks.iter().all(|lock| lock.direction == Vec2::ZERO && lock.points.is_empty()) {
+    pub(super) fn lock_indices(&self, styled: &[bool; MAX_LOCKS]) -> Vec<Option<usize>> {
+        if !styled.iter().any(|&value| value)
+            && self.locks.iter().all(|lock| lock.direction == Vec2::ZERO && lock.points.is_empty())
+        {
             return Vec::new();
         }
         let mut indices = vec![None; self.roots.len()];
         for (index, lock) in self.locks.iter().enumerate() {
-            if lock.direction != Vec2::ZERO || !lock.points.is_empty() {
+            if styled[index] || lock.direction != Vec2::ZERO || !lock.points.is_empty() {
                 for &root in &*lock.roots {
                     indices[root as usize] = Some(index);
                 }
@@ -187,8 +189,7 @@ impl Coat {
             .filter_map(|lock| {
                 let members: Arc<[u32]> =
                     lock.roots.iter().filter_map(|&root| mapped[root as usize].map(|m| m.0)).collect();
-                let (anchor, pose) = mapped[lock.anchor as usize]
-                    .or_else(|| lock.roots.iter().find_map(|&root| mapped[root as usize]))?;
+                let (anchor, pose) = mapped_anchor(lock, mapped)?;
                 Some(Lock {
                     anchor,
                     roots: members,
@@ -200,6 +201,10 @@ impl Coat {
             .collect::<Vec<_>>()
             .into()
     }
+}
+
+pub(super) fn mapped_anchor(lock: &Lock, mapped: &[Option<(u32, Frame)>]) -> Option<(u32, Frame)> {
+    mapped[lock.anchor as usize].or_else(|| lock.roots.iter().find_map(|&root| mapped[root as usize]))
 }
 
 pub fn valid_lock_points(points: &[Vec2]) -> bool {

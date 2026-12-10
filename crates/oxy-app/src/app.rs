@@ -938,6 +938,7 @@ impl App {
         let compare = ed.oxymorph_comparison().map(|(_, pair)| pair);
         let patch_compare = ed.patch_comparing();
         let comparing = compare.is_some() || patch_compare;
+        let fur_style_preview = ed.fur_style_preview();
         let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
         let sdf_target = ed.sdf_draft.as_ref().filter(|_| sdf_preview).and_then(crate::sdf_ui::Draft::preview_target);
         let shown = |p: &oxy_doc::Piece| {
@@ -1002,7 +1003,7 @@ impl App {
                 || (keep_navigation_preview && id == navigation_preview::DRAW_ID)
                 || kept_proxies.contains(&id)
                 || crate::fur::strand_host(id)
-                    .and_then(|host| ed.scene.get(host)?.fur.as_deref())
+                    .and_then(|host| crate::fur::draw_coat(ed.scene.get(host)?, fur_style_preview.as_ref()))
                     .is_some_and(|coat| crate::fur::keeps_strand_source(id, coat))
         });
         let active = ed.scene.try_active().map(|p| p.id).unwrap_or(0);
@@ -1349,7 +1350,7 @@ impl App {
                     && !morph_pair.is_some_and(|pair| pair.contains(&p.id))
             })
             .collect();
-        let fur_draws = self.fur_preview.draws(&hosts);
+        let fur_draws = self.fur_preview.draws(&hosts, fur_style_preview.as_ref());
         for draw in &fur_draws {
             if let Some(strand) = self.fur_preview.strand_mut(draw.source) {
                 g.viewport.sync(&g.device, &g.queue, draw.source, strand, hard_edge_angle, false);

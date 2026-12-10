@@ -13232,7 +13232,7 @@ mod tests {
         piece.fur = Some(Arc::clone(&coat));
         let mut preview = crate::fur::Preview::default();
         let draws = |preview: &mut crate::fur::Preview, ed: &Editor| {
-            preview.draws(&[ed.scene.get(body).unwrap()]).pop().unwrap()
+            preview.draws(&[ed.scene.get(body).unwrap()], None).pop().unwrap()
         };
         let rest = draws(&mut preview, &ed);
 
@@ -13392,7 +13392,7 @@ mod tests {
 
         let mut preview = crate::fur::Preview::default();
         let coat = |preview: &mut crate::fur::Preview, ed: &Editor| {
-            preview.draws(&[ed.scene.get(body).unwrap()]).pop().unwrap().transforms
+            preview.draws(&[ed.scene.get(body).unwrap()], None).pop().unwrap().transforms
         };
         let coat_before = coat(&mut preview, &ed);
         let skin_before = ed.scene.get(body).unwrap().mesh.positions.clone();
@@ -13451,7 +13451,7 @@ mod tests {
         assert_eq!(body.multires.as_ref().unwrap().level_count(), 2);
         assert!(body.fur.as_ref().unwrap().fits(&body.mesh));
         let mut preview = crate::fur::Preview::default();
-        let restored = preview.draws(&[body]).pop().unwrap().transforms;
+        let restored = preview.draws(&[body], None).pop().unwrap().transforms;
         assert_eq!(restored.len(), coat_after.len());
         for (restored, posed) in restored.iter().zip(coat_after.iter()) {
             assert!(restored.w_axis.abs_diff_eq(posed.w_axis, 1e-4));
@@ -20200,6 +20200,42 @@ mod tests {
         assert_eq!(e.scene.active().fur.as_ref(), Some(&after));
         let reopened = Scene::from_data(format::decode(&format::encode(&e.scene_data())).unwrap()).unwrap();
         assert_eq!(reopened.active().fur.as_ref().unwrap().locks, after.locks);
+    }
+
+    #[test]
+    fn fur_twist_preview_is_transient_until_applied_and_reopens_with_undo() {
+        use oxy_mesh::fur::{Coat, LockStyle, Settings};
+
+        let mut e = editor();
+        let piece = e.scene.active_mut();
+        piece.fur = Some(Arc::new(Coat::generate(&piece.mesh.to_data(), Settings::for_span(2.0))));
+        e.brush_radius_pt = 80.0;
+        e.toggle_fur_lock_picker();
+        e.pointer = e.camera.project(Vec3::ZERO, e.canvas_size());
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        let original = e.scene.active().fur.clone().unwrap();
+        let anchor = original.locks[0].anchor;
+        e.open_fur_style(false);
+        let (_, preview) = e.fur_style_preview().unwrap();
+        assert_eq!(*preview.styles, [LockStyle::Twist { anchor, turns: 1.0 }]);
+        assert!(Arc::ptr_eq(e.scene.active().fur.as_ref().unwrap(), &original));
+        let saved = format::decode(&format::encode(&e.scene_data())).unwrap();
+        assert!(saved.pieces[0].fur.as_ref().unwrap().styles.is_empty());
+        e.cancel_fur_style();
+        assert!(e.fur_style_preview().is_none());
+        assert_eq!(e.history.undo_labels().last(), Some("Create fur lock"));
+
+        e.open_fur_style(false);
+        e.apply_fur_style();
+        let styled = e.scene.active().fur.clone().unwrap();
+        assert_eq!(e.history.undo_labels().last(), Some("Twist fur lock"));
+        assert_eq!(styled.styles, preview.styles);
+        e.undo();
+        assert!(Arc::ptr_eq(e.scene.active().fur.as_ref().unwrap(), &original));
+        e.redo();
+        let reopened = Scene::from_data(format::decode(&format::encode(&e.scene_data())).unwrap()).unwrap();
+        assert_eq!(reopened.active().fur.as_ref().unwrap().styles, styled.styles);
     }
 
     #[test]
