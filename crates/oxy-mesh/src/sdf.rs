@@ -63,11 +63,20 @@ pub enum Operation {
     Subtract,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushOperation {
+    Add,
+    Subtract,
+    Smooth,
+}
+
 /// A continuous sweep of a sphere in world space. One point makes a dab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushStroke {
-    pub operation: Operation,
+    pub operation: BrushOperation,
     pub radius: f32,
+    /// Normalized blend width for Add/Carve, or strength for Smooth.
+    pub amount: f32,
     pub points: Vec<Vec3>,
 }
 
@@ -78,14 +87,23 @@ impl BrushStroke {
 
     pub fn valid(&self) -> bool {
         (MIN_SIZE..=MAX_SIZE).contains(&self.radius)
+            && (0.0..=1.0).contains(&self.amount)
             && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
             && self.points.iter().copied().all(Self::valid_point)
             && self.points.windows(2).all(|p| p[0].distance_squared(p[1]) <= (self.radius * 2.001).powi(2))
     }
 
+    pub fn blend_width(&self) -> f32 {
+        match self.operation {
+            BrushOperation::Add | BrushOperation::Subtract => self.radius * self.amount,
+            BrushOperation::Smooth => 0.0,
+        }
+    }
+
     pub fn bounds(&self) -> Aabb {
         let points = Aabb::from_points(self.points.iter().copied());
-        Aabb { min: points.min - Vec3::splat(self.radius), max: points.max + Vec3::splat(self.radius) }
+        let reach = Vec3::splat(self.radius + self.blend_width());
+        Aabb { min: points.min - reach, max: points.max + reach }
     }
 }
 

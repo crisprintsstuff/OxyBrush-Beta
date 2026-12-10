@@ -1,16 +1,18 @@
 //! Surface-guided volume brush gestures on an SDF draft.
 
 use super::{Draft, Editor};
-use egui::{Color32, DragValue, Rect, Stroke, Ui, pos2, vec2};
+use egui::{Color32, DragValue, Rect, Slider, Stroke, Ui, pos2, vec2};
 use glam::Vec2;
 use oxy_mesh::Mesh;
 use oxy_topo::sdf_model::{
-    BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_SIZE, MAX_STROKE_POINTS, MIN_SIZE, Operation,
+    BrushOperation, BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_SIZE, MAX_STROKE_POINTS, MIN_SIZE,
 };
 
 pub(super) struct Brushes {
-    pub(super) tool: Option<Operation>,
+    pub(super) tool: Option<BrushOperation>,
     radius: f32,
+    blend: f32,
+    strength: f32,
     pub(super) strokes: Vec<BrushStroke>,
     undone: Vec<BrushStroke>,
     pub(super) drag: Option<BrushDrag>,
@@ -31,6 +33,8 @@ impl Brushes {
         Self {
             tool: None,
             radius: (span * 0.12).clamp(MIN_SIZE, MAX_SIZE),
+            blend: 0.35,
+            strength: 0.7,
             strokes: Vec::new(),
             undone: Vec::new(),
             drag: None,
@@ -55,19 +59,24 @@ fn surface(draft: &Draft) -> Option<&Mesh> {
 }
 
 pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut draft.brushes.tool, None, "Shapes");
-        ui.selectable_value(&mut draft.brushes.tool, Some(Operation::Add), "Add Volume");
-        ui.selectable_value(&mut draft.brushes.tool, Some(Operation::Subtract), "Carve Volume");
+        ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Add), "Add Volume");
+        ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Subtract), "Carve Volume");
+        ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Smooth), "Smooth Volume");
     });
-    if draft.brushes.tool.is_none() {
-        return false;
-    }
+    let Some(operation) = draft.brushes.tool else { return false };
     ui.horizontal(|ui| {
         ui.label("Radius");
         ui.add(DragValue::new(&mut draft.brushes.radius).range(MIN_SIZE..=MAX_SIZE).speed(0.01));
         ui.label(format!("{} / {MAX_BRUSH_STROKES} strokes", draft.brushes.strokes.len()));
     });
+    let (value, label, help) = if operation == BrushOperation::Smooth {
+        (&mut draft.brushes.strength, "Strength", "Smooth surface detail inside the brush radius.")
+    } else {
+        (&mut draft.brushes.blend, "Blend", "Round the join with the existing volume. Zero makes a sharp join.")
+    };
+    ui.add(crate::widgets::Bar(Slider::new(value, 0.0..=1.0).text(label))).on_hover_text(help);
     let mut changed = false;
     ui.horizontal(|ui| {
         if ui.add_enabled(!draft.brushes.strokes.is_empty(), egui::Button::new("Undo stroke")).clicked() {
@@ -104,7 +113,8 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         return true;
     }
     let point_limit = draft.brushes.points_remaining().min(MAX_STROKE_POINTS);
-    let stroke = BrushStroke { operation, radius: draft.brushes.radius, points: vec![hit.point] };
+    let amount = if operation == BrushOperation::Smooth { draft.brushes.strength } else { draft.brushes.blend };
+    let stroke = BrushStroke { operation, radius: draft.brushes.radius, amount, points: vec![hit.point] };
     if point_limit == 0 || !stroke.valid() {
         return true;
     }
@@ -181,7 +191,7 @@ pub(super) fn end(draft: &mut Draft, cancel: bool) -> bool {
     true
 }
 
-pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operation: Operation) {
+pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operation: BrushOperation) {
     let Some(pointer) = ed.pointer.filter(|_| ed.pointer_in_canvas()) else { return };
     let ppp = ed.pixels_per_point;
     let point = pos2(pointer.x / ppp, pointer.y / ppp);
@@ -197,8 +207,9 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
         return;
     }
     let color = match operation {
-        Operation::Add => ui.visuals().selection.stroke.color,
-        Operation::Subtract => Color32::from_rgb(237, 112, 104),
+        BrushOperation::Add => ui.visuals().selection.stroke.color,
+        BrushOperation::Subtract => Color32::from_rgb(237, 112, 104),
+        BrushOperation::Smooth => ui.visuals().hyperlink_color,
     };
     let painter = ui.painter_at(canvas.intersect(pane));
     painter.circle_stroke(point, radius, Stroke::new(2.5, Color32::from_black_alpha(150)));
