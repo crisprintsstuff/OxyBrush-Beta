@@ -21,6 +21,7 @@ pub mod winding;
 pub use auto_retopo::{AutoRetopoError, AutoRetopoOptions, OrientationConstraint, auto_retopo};
 pub use decimate::decimate;
 pub use oxy_vdb::BooleanOp;
+pub use oxy_vdb::model as sdf_model;
 pub use print3d::{
     DrainHole, HollowOptions, PrintDimensions, SplitAxis, SplitOptions, WallThicknessReport, analyze_wall_thickness,
     calculate_print_dimensions, check_watertight, hollow_mesh, split_with_keys,

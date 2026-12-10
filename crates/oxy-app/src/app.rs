@@ -921,7 +921,7 @@ impl App {
         const MIX_ID: u64 = u64::MAX - 1;
         const RIG_WEIGHT_ID: u64 = u64::MAX - 4;
         const PATCH_SIDES: [u64; 2] = [u64::MAX - 2, u64::MAX - 3];
-        // The additive plugin draft has its own draw IDs, outside scene piece IDs.
+        // Additive drafts have their own draw IDs, outside scene piece IDs.
         const DRAFT_ID: u64 = 1 << 60;
         // Lowest-level copies of pieces (Lighter inactive pieces) are drawn
         // under their piece's id with this bit set.
@@ -938,6 +938,7 @@ impl App {
         let compare = ed.oxymorph_comparison().map(|(_, pair)| pair);
         let patch_compare = ed.patch_comparing();
         let comparing = compare.is_some() || patch_compare;
+        let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
         let shown = |p: &oxy_doc::Piece| !patch_compare && compare.map_or(p.visible, |pair| pair.contains(&p.id));
         let ids: Vec<u64> = ed.scene.pieces.iter().filter(|p| shown(p)).map(|p| p.id).collect();
         // A hidden source still supplies the geometry of copies on a shown host.
@@ -953,6 +954,7 @@ impl App {
             || ed.spheres.is_some()
             || ed.primitive_edit.is_some()
             || ed.svg_draft.is_some()
+            || sdf_preview
             || ed.preview_in_place().is_some();
         // A curve stroke's preview is the whole piece with the stroke
         // applied: draw it in the piece's place, looking like the piece.
@@ -972,7 +974,8 @@ impl App {
         };
         let proxy_id = |id: u64| id | PROXY_FLAG;
         let draft_count = if !comparing { ed.plugin_draft().len() } else { 0 };
-        let draft_ids = DRAFT_ID..DRAFT_ID + draft_count as u64;
+        let sdf_id = DRAFT_ID + draft_count as u64;
+        let draft_ids = DRAFT_ID..sdf_id + u64::from(sdf_preview);
         let weight_angle = ed.view.hard_edge_angle;
         let weight_skin = if !comparing && curve_piece.is_none() && morph_pair.is_none() {
             ed.rig_weight_mesh().map(|(piece, mesh)| {
@@ -1449,9 +1452,8 @@ impl App {
             }
         }
 
-        if draft_count > 0 {
-            for (id, draft) in draft_ids.zip(ed.plugin_draft_mut()) {
-                let mesh = &mut draft.mesh;
+        if !draft_ids.is_empty() {
+            let mut draw_draft = |id, mesh: &mut oxy_mesh::Mesh| {
                 let wire = all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
                 g.viewport.sync(&g.device, &g.queue, id, mesh, hard_edge_angle, wire);
                 items.push(oxy_render::DrawItem {
@@ -1465,6 +1467,14 @@ impl App {
                     fur_colors: None,
                     glass: None,
                 });
+            };
+            if draft_count > 0 {
+                for (id, draft) in (DRAFT_ID..sdf_id).zip(ed.plugin_draft_mut()) {
+                    draw_draft(id, &mut draft.mesh);
+                }
+            }
+            if sdf_preview && let Some(mesh) = ed.sdf_draft.as_mut().and_then(|draft| draft.mesh.as_mut()) {
+                draw_draft(sdf_id, mesh);
             }
         }
 

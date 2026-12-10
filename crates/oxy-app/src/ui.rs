@@ -1092,6 +1092,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
     crate::decimate_ui::window(ui.ctx(), ed);
+    crate::sdf_ui::window(ui.ctx(), ed);
     crate::measure_ui::window(ui.ctx(), ed);
     crate::cloth_ui::window(ui.ctx(), ed);
     if crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed) {
@@ -1197,6 +1198,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         crate::fur::overlay(ui, ed, canvas);
         crate::rig_pose::overlay(ui, ed, canvas);
         crate::cloth_ui::overlay(ui, ed, canvas);
+        crate::sdf_ui::overlay(ui, ed, canvas);
     }
     crate::polyedit_ui::overlay(ui, ed, canvas);
     draw_poly_area_outline(ui, ed, canvas);

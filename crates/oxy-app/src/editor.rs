@@ -1243,6 +1243,7 @@ pub enum JobResult {
         source: [u64; 3],
     },
     DecimationPreview(Box<crate::decimate_ui::Preview>),
+    SdfPreview(Box<crate::sdf_ui::Preview>),
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
     Remeshed {
@@ -6433,6 +6434,7 @@ impl Editor {
             && doc.curve.is_none()
             && doc.primitive_edit.is_none()
             && doc.svg_draft.is_none()
+            && doc.sdf_draft.is_none()
             && doc.extract_preview.is_none()
             && doc.insert_preview.is_none()
             && doc.deform_drag.is_none()
@@ -10475,6 +10477,7 @@ impl Editor {
             Ok(JobResult::DecimationPreview(preview)) => {
                 crate::decimate_ui::finish(&mut self.documents[doc_idx], *preview)
             }
+            Ok(JobResult::SdfPreview(preview)) => crate::sdf_ui::finish(&mut self.documents[doc_idx], *preview),
             Ok(JobResult::PatchReplay(result)) => {
                 if !is_active {
                     return "Reopen the sculpt patch on this piece to preview it again".into();
@@ -26445,6 +26448,44 @@ Connections: {
         assert_eq!(f.scene.pieces.len(), 1, "{}", f.status);
         assert_eq!(f.scene.active_index(), 0);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn sdf_draft_bakes_as_one_piece_and_leaves_existing_geometry_alone() {
+        let mut ed = editor();
+        let original = ed.scene.active().mesh.to_data();
+        crate::sdf_ui::open(&mut ed);
+        assert!(!ed.is_empty_tab(0));
+        wait_job(&mut ed);
+        let preview = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        assert_eq!(ed.scene.pieces.len(), 1);
+        assert!(!ed.history.can_undo());
+
+        crate::sdf_ui::bake(&mut ed);
+        assert!(ed.sdf_draft.is_none());
+        assert_eq!(ed.scene.pieces[0].mesh.to_data(), original);
+        assert_eq!(ed.scene.active().mesh.to_data(), preview);
+        assert_eq!(ed.history.undo_labels().collect::<Vec<_>>(), ["Bake SDF model"]);
+        ed.undo();
+        assert_eq!(ed.scene.pieces.len(), 1);
+        ed.redo();
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let restored = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        assert_eq!(restored.pieces.len(), 2);
+        assert_eq!(restored.pieces[1].mesh.triangle_count(), preview.triangles.len());
+    }
+
+    #[test]
+    fn sdf_cancel_ignores_a_worker_result_and_keeps_an_empty_scene() {
+        let mut ed = editor();
+        ed.scene = Scene::empty();
+        crate::sdf_ui::open(&mut ed);
+        assert!(ed.job.is_some());
+        ed.sdf_draft = None;
+        wait_job(&mut ed);
+        assert!(ed.sdf_draft.is_none());
+        assert!(ed.scene.pieces.is_empty());
+        assert!(!ed.history.can_undo());
     }
 
     #[test]

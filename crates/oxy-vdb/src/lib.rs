@@ -12,6 +12,7 @@
 pub mod csg;
 pub mod filter;
 pub mod mesh_to_volume;
+pub mod model;
 pub mod tree;
 pub mod volume_to_mesh;
 

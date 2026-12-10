@@ -143,6 +143,7 @@ commands! {
     ProjectDetail => "Project detail", "", "Project the active piece onto the other visible pieces. Masked areas stay put and a soft mask reduces movement. Enable Mesh > Transfer vertex color to carry paint. Topology stays the same and subdivision levels are removed. Runs in the background with one undo step. For one source, use Mesh > Project onto…";
     Measure => "Measure…", "", "Measure the distance or angle between points on visible meshes in scene units.";
     Decimate => "Decimate", "", "Preview a lower triangle count and compare against the original shape.";
+    SdfModeling => "SDF modeling", "", "Compose spheres and boxes, then bake the draft to a sculptable mesh.";
     DeleteHidden => "Delete hidden faces", "", "Remove hidden faces from the mesh.";
     CaptureAlpha => "Capture alpha from view", "", "Make an alpha from what the viewport shows: the depth of the model in the middle of the view, nearest parts white, at the size chosen next to it (up to 4096 px). It is added to the alphas and selected; use it with Stamp strokes to copy that shape onto a surface.";
     ExportAlpha => "Export alpha…", "", "Save the selected alpha as a 16-bit grayscale PNG to edit in a 2D app. Load it back with Load image….";
