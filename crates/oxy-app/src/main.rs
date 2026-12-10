@@ -56,6 +56,7 @@ mod retopo;
 mod retopo_ui;
 mod rig_pose;
 mod scale_cover_ui;
+mod sdf_ui;
 mod select_shapes;
 mod settings;
 mod shot_camera;
