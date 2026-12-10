@@ -6059,6 +6059,9 @@ fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
             ed.request_import_svg = true;
         }
+        if tips::button(ui, "SDF model…", Cmd::NewSdfModel).clicked() {
+            crate::sdf_ui::open_new(ed);
+        }
         ui.separator();
         for (label, which, cmd) in
             [("Human (female)", "human_female", Cmd::AddHumanFemale), ("Human (male)", "human_male", Cmd::AddHumanMale)]
@@ -6234,6 +6237,9 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     }
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {
         ed.show_deform = true;
+    }
+    if tips::button(ui, "SDF modeling…", Cmd::SdfModeling).clicked() {
+        crate::sdf_ui::open(ed);
     }
     if tips::button(ui, "Cloth Filter…", Cmd::ClothFilter).clicked() {
         ed.cloth_open();
@@ -7729,6 +7735,9 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             }
             if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
                 ed.request_import_svg = true;
+            }
+            if tips::button(ui, "SDF model…", Cmd::NewSdfModel).clicked() {
+                crate::sdf_ui::open_new(ed);
             }
         });
         if tips::button_on(ui, ed.can_edit_tube(), "Edit tube…", Cmd::EditTube).clicked() {
@@ -11092,6 +11101,41 @@ mod tests {
         let glass = widgets_labelled(&mut ed, &ctx, "Exit refraction");
         assert_eq!(glass.len(), 1);
         assert!(glass[0].center().x > 720.0);
+    }
+
+    #[test]
+    fn desktop_sdf_menus_open_existing_or_new_models() {
+        use oxy_mesh::sdf::{Operation, Primitive, Shape};
+
+        for entry in ["Tools", "Pieces", "+ Add"] {
+            let mut ed = Editor::for_tests();
+            ed.layout = UiLayout::Standard;
+            ed.show_welcome = false;
+            let piece = ed.scene.active_mut();
+            let id = piece.id;
+            let shape = Primitive {
+                shape: Shape::Sphere { radius: 1.0 },
+                center: piece.mesh.bounds().center(),
+                operation: Operation::Add,
+            };
+            piece.sdf_model = Some(Box::new(oxy_doc::sdf::SdfModel::new(vec![shape], 64, &piece.mesh)));
+
+            let ctx = egui::Context::default();
+            let menu = widgets_labelled(&mut ed, &ctx, entry)
+                .into_iter()
+                .find(|rect| entry == "+ Add" || rect.top() < 50.0)
+                .expect("desktop entry");
+            click_at(&mut ed, &ctx, menu.center());
+            if entry == "Pieces" {
+                let add = widgets_labelled(&mut ed, &ctx, "Add")[0].center();
+                click_at(&mut ed, &ctx, add);
+            }
+            let label = if entry == "Tools" { "SDF modeling…" } else { "SDF model…" };
+            let command = widgets_labelled(&mut ed, &ctx, label).into_iter().next().expect("SDF menu item").center();
+            click_at(&mut ed, &ctx, command);
+            let draft = ed.sdf_draft.as_ref().expect("menu opens an SDF draft");
+            assert_eq!(draft.preview_target(), (entry == "Tools").then_some(id), "menu {entry}");
+        }
     }
 
     #[test]
