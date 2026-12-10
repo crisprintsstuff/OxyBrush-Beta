@@ -62,5 +62,5 @@ winresource = "0.1.34"
 muda = { version = "0.21", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# Local Discord named pipes with nonblocking reads and writes.
-interprocess = "2.4.11"
+# Overlapped I/O for the local Discord named pipe.
+tokio = { version = "1.54", features = ["io-util", "net", "rt", "time"] }
