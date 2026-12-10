@@ -18,7 +18,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
-- **FBX guide bones.** Export each distinct OxySpheres guide link and preserve the tips of chains without adding extra terminal bones.
+- **FBX guide bones.** Export each distinct OxySpheres guide link. For Blender FBX imports, enable **Ignore Leaf Bones** to end each chain at its guide tip.
 
 ## [6.0.0-beta.4.2] - 2026-12-06
 
