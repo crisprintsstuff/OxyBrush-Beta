@@ -723,6 +723,10 @@ impl Multires {
         mesh.topology_version() == self.bound_topology
     }
 
+    pub(crate) fn is_base_in_mesh_order(&self) -> bool {
+        self.active == 0 && self.identity
+    }
+
     fn active_positions_changed(&self, mesh: &Mesh) -> bool {
         let positions = &self.levels[self.active].positions;
         if self.identity {
