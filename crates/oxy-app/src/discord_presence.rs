@@ -103,22 +103,25 @@ fn connect() -> Option<std::os::unix::net::UnixStream> {
 }
 
 #[cfg(windows)]
-fn connect() -> Option<interprocess::local_socket::Stream> {
-    use interprocess::ConnectWaitMode;
-    use interprocess::local_socket::{ConnectOptions, GenericNamespaced, prelude::*};
+type DiscordPipe =
+    interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
 
-    for i in 0..10 {
-        let Ok(name) = format!("discord-ipc-{i}").to_ns_name::<GenericNamespaced>() else { continue };
-        if let Ok(stream) = ConnectOptions::new()
-            .name(name)
-            .wait_mode(ConnectWaitMode::WouldBlock)
-            .nonblocking_stream(true)
-            .connect_sync()
-        {
-            return Some(stream);
-        }
-    }
-    None
+#[cfg(windows)]
+fn connect() -> Option<DiscordPipe> {
+    (0..10).find_map(|i| connect_pipe(&format!("discord-ipc-{i}")).ok())
+}
+
+#[cfg(windows)]
+fn connect_pipe(name: &str) -> io::Result<DiscordPipe> {
+    use interprocess::ConnectWaitMode;
+
+    // The local-socket wrapper in interprocess 2.4.11 ignores the wait mode on Windows.
+    let stream = DiscordPipe::connect_by_path_with_wait_mode(
+        format!(r"\\.\pipe\{name}"),
+        ConnectWaitMode::Timeout(Duration::ZERO),
+    )?;
+    stream.set_nonblocking(true)?;
+    Ok(stream)
 }
 
 fn activity(enabled: bool) -> Value {
@@ -225,13 +228,20 @@ impl Frames {
             match stream.read(&mut buffer) {
                 Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
                 Ok(count) => self.pending.extend_from_slice(&buffer[..count]),
-                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                    return Ok(None);
-                }
+                Err(error) if read_pending(&error) => return Ok(None),
                 Err(error) => return Err(error),
             }
         }
     }
+}
+
+fn read_pending(error: &io::Error) -> bool {
+    // Windows reports ERROR_NO_DATA for an empty nonblocking named pipe.
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(232) {
+        return true;
+    }
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 
 #[cfg(test)]
@@ -244,6 +254,25 @@ mod tests {
         too_large[4..].copy_from_slice(&((MAX_PACKET + 1) as u32).to_le_bytes());
         let result = Frames::default().read(&mut too_large.as_slice());
         assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discord_pipe_polls_without_waiting_for_data() {
+        use interprocess::local_socket::{GenericNamespaced, ListenerOptions, prelude::*};
+
+        let name = format!("oxybrush-discord-test-{}", std::process::id());
+        assert!(connect_pipe(&name).is_err());
+        let listener = ListenerOptions::new()
+            .name(name.as_str().to_ns_name::<GenericNamespaced>().unwrap())
+            .create_sync()
+            .unwrap();
+        let mut app = connect_pipe(&name).unwrap();
+        let mut peer = listener.accept().unwrap();
+        let mut frames = Frames::default();
+        assert!(frames.read(&mut app).unwrap().is_none());
+        send(&mut peer, PING, b"test nonce").unwrap();
+        assert_eq!(frames.read(&mut app).unwrap(), Some((PING, b"test nonce".to_vec())));
     }
 
     #[cfg(unix)]
