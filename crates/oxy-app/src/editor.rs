@@ -20163,6 +20163,46 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_fur_guide_point_is_undoable_and_survives_reopening() {
+        use oxy_mesh::fur::{Coat, Settings};
+
+        let mut e = editor();
+        let piece = e.scene.active_mut();
+        let settings = Settings { length: 0.5, ..Settings::for_span(2.0) };
+        piece.fur = Some(Arc::new(Coat::generate(&piece.mesh.to_data(), settings)));
+        e.brush_radius_pt = 80.0;
+        e.toggle_fur_lock_picker();
+        let center = e.camera.project(Vec3::ZERO, e.canvas_size()).unwrap();
+        e.pointer = Some(center);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_up();
+        // Lay the lock first so the three handles separate on the screen.
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(center + Vec2::new(48.0, 8.0));
+        e.pointer_up();
+        e.toggle_fur_lock_points();
+        let piece = e.scene.active();
+        let before = piece.fur.clone().unwrap();
+        let guide = before.lock_guide(&piece.mesh, 0).unwrap();
+        let handle = e.camera.project(guide[1], e.canvas_size()).unwrap();
+        e.pointer = Some(handle);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(handle + Vec2::new(25.0, -17.0));
+        e.pointer_up();
+        let after = e.scene.active().fur.clone().unwrap();
+        assert!(!after.locks[0].points.is_empty());
+        assert_eq!(before.roots, after.roots);
+        assert_eq!(before.locks[0].direction, after.locks[0].direction);
+        assert_eq!(e.history.undo_labels().last(), Some("Move fur guide point"));
+        e.undo();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+        e.redo();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&after));
+        let reopened = Scene::from_data(format::decode(&format::encode(&e.scene_data())).unwrap()).unwrap();
+        assert_eq!(reopened.active().fur.as_ref().unwrap().locks, after.locks);
+    }
+
+    #[test]
     fn fur_color_changes_are_undoable_without_replacing_the_coat() {
         use oxy_mesh::fur::{Coat, Colors, Settings};
 

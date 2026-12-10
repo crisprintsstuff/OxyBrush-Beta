@@ -1,7 +1,12 @@
 //! Fuse thickened, groomed tufts into a solid copy of the fur host.
 
-use glam::{IVec3, Vec3};
-use oxy_mesh::{Mesh, armature::RoundCone, fur::Coat, topo::inspect_import};
+use glam::IVec3;
+use oxy_mesh::{
+    Mesh,
+    armature::RoundCone,
+    fur::{Coat, guide_position, profile_taper},
+    topo::inspect_import,
+};
 use oxy_vdb::{VdbFloatGrid, VolumeToMeshOptions};
 use std::collections::HashSet;
 
@@ -47,17 +52,22 @@ pub fn bake(host: &Mesh, coat: &Coat, options: Options) -> Result<Bake, &'static
     if !is_solid(host) {
         return Err("Fur bake needs one closed, outward-facing sculpt");
     }
-    let strands = coat.transforms(host);
+    let strands: Vec<_> = coat.strands(host).collect();
     if strands.is_empty() {
         return Err("The coat has no visible strands to bake");
     }
     let mut bounds = host.bounds();
     for strand in &strands {
-        let tip = strand.transform_point3(Vec3::new(0.0, 1.0, 0.32));
-        if !strand.is_finite() || !tip.is_finite() {
+        if !strand.transform.is_finite() {
             return Err("The coat has an invalid strand position or length");
         }
-        bounds.grow(tip);
+        for &point in strand.points {
+            let point = guide_position(strand.transform, point);
+            if !point.is_finite() {
+                return Err("The coat has an invalid strand position or length");
+            }
+            bounds.grow(point);
+        }
     }
     let span = bounds.extent().max_element();
     let resolution = options.resolution.clamp(*RESOLUTION_RANGE.start(), *RESOLUTION_RANGE.end());
@@ -71,17 +81,17 @@ pub fn bake(host: &Mesh, coat: &Coat, options: Options) -> Result<Bake, &'static
     let mut occupied = HashSet::new();
     let mut tufts = 0;
     for strand in strands {
-        let root = strand.w_axis.truncate();
+        let root = strand.transform.w_axis.truncate();
         let cell = ((root - bounds.min) / (diameter * 1.5)).floor().as_ivec3();
         if !occupied.insert(cell) {
             continue;
         }
-        let up = strand.y_axis.truncate().normalize_or_zero();
+        let up = strand.transform.y_axis.truncate().normalize_or_zero();
         let mut start = root - up * radius;
         let mut ra = radius;
-        for (height, scale) in [(0.4f32, 0.85f32), (0.72, 0.6), (1.0, 0.4)] {
-            let end = strand.transform_point3(Vec3::new(0.0, height, 0.32 * height * height));
-            let rb = (scale * radius).max(h);
+        for &point in &strand.points[1..] {
+            let end = guide_position(strand.transform, point);
+            let rb = (profile_taper(point.x, [1.0, 0.85, 0.6, 0.4]) * radius).max(h);
             union_cone(&mut field, RoundCone { a: start, b: end, ra, rb });
             start = end;
             ra = rb;
@@ -123,6 +133,7 @@ fn union_cone(field: &mut VdbFloatGrid, cone: RoundCone) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
     use oxy_mesh::{
         fur::{Region, Settings},
         primitives,
@@ -165,5 +176,29 @@ mod tests {
         assert_eq!(bake(&sheet, &coat, OPTIONS).err(), Some("Fur bake needs one closed, outward-facing sculpt"));
         let sphere = primitives::icosphere(2, 1.0);
         assert_eq!(bake(&sphere, &coat, OPTIONS).err(), Some("Rebind the coat to the current surface first"));
+    }
+
+    #[test]
+    fn bake_follows_an_edited_interior_guide_point() {
+        let mut host = primitives::icosphere(2, 1.0);
+        let group = host
+            .triangles
+            .iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|v| host.positions[v as usize]);
+                u32::from((a + b + c).z > 2.5)
+            })
+            .collect();
+        host.set_groups(group);
+        let settings = Settings { region: Region::Group(1), spacing: 0.24, length: 0.3, ..Settings::for_span(2.0) };
+        let mut coat = Coat::generate(&host.to_data(), settings);
+        let hit = oxy_mesh::RayHit { point: Vec3::Z, normal: Vec3::Z, t: 1.0, triangle: 0 };
+        let lock = coat.add_lock(&host, hit, 0.7).unwrap();
+        assert!(coat.lay_lock(&host, lock, glam::Vec2::ZERO, Vec3::X, 0.7));
+        let before = bake(&host, &coat, OPTIONS).unwrap();
+        assert!(coat.move_lock_point(lock, 1, glam::Vec2::new(0.4, 0.95)));
+        let after = bake(&host, &coat, OPTIONS).unwrap();
+        assert_ne!(before.mesh.positions, after.mesh.positions);
+        assert!(crate::check_watertight(&after.mesh));
     }
 }

@@ -1,6 +1,6 @@
 # RFC 0059 — Surface fur
 
-- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented. Coat color and grouped length tools in Beta
+- **Status:** Viewport coats, guide combing, Beta Grab, Smooth, and Pinch, adaptive preview density, rebinding, and print baking implemented. Coat color, grouped length tools, and multi-point lock guides in Beta
 - **Scope:** Short groomable coats on sculpt pieces.
 
 ## Workflow
@@ -78,9 +78,9 @@ Each viewport pane uses the projected strand spacing and width near the front
 of the coat to choose full, half, quarter, or eighth density. Each pane keeps
 at least 256 strands when the coat has that many. Each tier draws a prefix of the same
 seeded root order. A margin between entering and leaving a tier reduces
-flicker during zoom. The renderer keeps one instance buffer per coat and
-changes the draw count per pane. Camera motion leaves the root data, guide
-directions, and instance buffer intact.
+flicker during zoom. The renderer keeps a shared ribbon batch for the base
+coat and a batch per edited lock. Each receives a share of the pane's strand
+budget. Camera motion leaves the root data, guides, and instance buffers intact.
 
 ## Profiling
 
@@ -170,17 +170,29 @@ its guide, then drag on the surface to lay the lock in that direction. Press
 Esc to finish editing. **Remove lock** returns its strands to the original
 groom. Creating, moving, and removing a lock each records one Undo step.
 
-The first guide has two points. Its base follows a root near the center of
-the selection. Its tip follows the lock’s tangent direction. The lock can
-lay the member strands in a shared direction while each strand retains its
-own root and length. The viewport updates during the drag. The viewport
-and print bake use the same strand transforms.
+The guide's base follows a root near the center of the selection. Its tip
+follows the lock's tangent direction. The lock can lay the member strands
+in a shared direction while each strand retains its own root and length
+setting. The viewport updates during the drag.
 
 An optional `FLK1` section stores the coat’s topology signature, the guide
 anchor, tangent direction, and root indices for each lock. Retain matches
 when rebinding and replace a lost anchor with a surviving root from the
 same lock. Regrowing with new root placement starts a new coat. Older
 versions can load the saved coat and groom.
+
+### Multi-point guides
+
+Select a lock and choose **Edit points** to show its guide points. Drag a point to bend that section of
+the guide. **Insert point** splits a segment and **Remove point** joins the
+segments on either side. The root stays attached to the surface. A drag on
+the sculpt still lays the whole lock. Each completed edit is undoable.
+
+Guide points use normalized height and bend in the lock's plane. Each strand
+keeps its own root, width, and trimmed length. The viewport instances one
+ribbon profile per edited lock, and Print bake follows the same centerline.
+The optional `FLK2` section stores up to eight points per lock alongside
+`FLK1`, so older builds still recover the lock membership and lay direction.
 
 ## Proposed twist and braid
 
