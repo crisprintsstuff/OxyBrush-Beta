@@ -265,6 +265,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 ### Interface
 
 - **Menus:** File, Edit, Pieces, Mesh (resolution and repair), Tools (Deform, Surface Noise, Scale cover, Transform, Symmetrize, Poly Edit, Retopology, vertex color), Groups, Mask, View, Plugins and Help, a toolbar with Raise/Carve, size, strength, symmetry and subdivision levels, and a view strip beside the viewport with a button that hides the settings panel and toggles for the mask, face groups, shading, wireframe and floor grid.
+- **Discord Rich Presence (Beta).** Turn it on under **Settings > General** to show “Sculpting in OxyBrush Beta” through the running Discord desktop client. [RFC 0083](docs/rfcs/0083-discord-rich-presence.md)
 - **Command palette (Ctrl+K)** for any command, brush, recent file or guide topic; a **brush finder (Space)**; and a searchable **offline guide (F2)**.
 - **Accessibility:** interface scale from 75 to 300%, a high-contrast theme, a full mouse-only workflow, and screen-reader labels.
 - **Undo/redo** covers strokes, topology changes, face groups, visibility and pieces, within a memory budget. **Undo on this piece** (Ctrl+Alt+Z) takes back the active piece's last change even if you changed other pieces since; turn on **Preferences > General > Undo works on the active piece** to make that what Ctrl+Z does. The History section can show just the active piece's changes.

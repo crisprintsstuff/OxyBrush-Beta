@@ -122,7 +122,9 @@ alone don't show visual regressions.
     interface, and every edit goes through the normal undo history labeled
     `Agent:` (`Plugin: <name>:` for a Python plugin, which gets its own
     loopback listener and token for each run).
-  Don't add any other network access.
+  Don't add any other network access. Opt-in Discord Rich Presence
+  ([RFC 0083](docs/rfcs/0083-discord-rich-presence.md)) uses only local
+  desktop IPC with a fixed activity payload and is off in automated runs.
 - **Performance is a feature.** Don't add work to the per-dab or per-frame
   path without measuring (`dab_timing`). Report numbers when you touch hot
   paths.
