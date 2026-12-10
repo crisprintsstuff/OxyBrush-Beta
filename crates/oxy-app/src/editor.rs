@@ -1558,6 +1558,7 @@ pub struct Editor {
     pub workspace: crate::workspace::WorkspaceSettings,
     /// Show the welcome window at every start (remembered setting).
     pub welcome_at_startup: bool,
+    pub discord_presence: bool,
     /// On-screen Smooth / Mask / Invert toggles (touch layout); combined
     /// with the keyboard modifiers.
     pub touch_modifiers: Modifiers,
@@ -1986,6 +1987,7 @@ impl Default for Editor {
             layout: crate::settings::UiLayout::Standard,
             workspace: Default::default(),
             welcome_at_startup: false,
+            discord_presence: false,
             touch_modifiers: Modifiers::default(),
             level_job_triangles: LEVEL_JOB_TRIANGLES,
             updater: Default::default(),
@@ -2482,6 +2484,7 @@ impl Editor {
             ui_scale: self.ui_scale,
             high_contrast: self.high_contrast,
             welcome_at_startup: self.welcome_at_startup,
+            discord_presence: self.discord_presence,
             autosave_minutes: if self.autosaver.enabled { self.autosaver.interval.as_secs_f32() / 60.0 } else { 0.0 },
             matcap: self.matcap,
             shelf: self.shelf,
@@ -2813,6 +2816,7 @@ impl Editor {
         self.ui_scale = s.ui_scale;
         self.high_contrast = s.high_contrast;
         self.welcome_at_startup = s.welcome_at_startup;
+        self.discord_presence = s.discord_presence;
         self.autosaver.enabled = s.autosave_minutes > 0.0;
         if s.autosave_minutes > 0.0 {
             self.autosaver.interval = Duration::from_secs_f32(s.autosave_minutes * 60.0);
@@ -22822,6 +22826,7 @@ mod tests {
             ui_scale: 1.25,
             high_contrast: true,
             welcome_at_startup: true,
+            discord_presence: true,
             autosave_minutes: 7.0,
             matcap: MatcapPreset::Bronze,
             shelf: crate::settings::ShelfPosition::Bottom,

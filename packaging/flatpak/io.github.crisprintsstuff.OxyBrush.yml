@@ -23,6 +23,9 @@ finish-args:
   - --socket=wayland
   - --socket=x11
   - --device=dri
+  # Opt-in Rich Presence (RFC 0083), for native or Flatpak Discord.
+  - --filesystem=xdg-run/discord-ipc-0:ro
+  - --filesystem=xdg-run/app/com.discordapp.Discord/discord-ipc-0:ro
   # No broad filesystem access: open/save go through the file-chooser portal,
   # autosave lives in the app's own data directory.
 modules:

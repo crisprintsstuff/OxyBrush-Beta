@@ -377,6 +377,8 @@ pub struct Settings {
     /// Show the welcome window every time OxyBrush starts (it always shows
     /// on the very first start).
     pub welcome_at_startup: bool,
+    /// Share a fixed activity through the local Discord desktop client.
+    pub discord_presence: bool,
     pub autosave_minutes: f32,
     pub matcap: MatcapPreset,
     pub shelf: ShelfPosition,
@@ -1187,6 +1189,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             high_contrast: false,
             welcome_at_startup: false,
+            discord_presence: false,
             autosave_minutes: 2.0,
             matcap: MatcapPreset::Terracotta,
             shelf: ShelfPosition::Left,
@@ -1360,12 +1363,13 @@ impl Settings {
         let wireframe_color = format_rgb(self.wireframe_color);
         format!(
             "# OxyBrush settings. Safe to delete: defaults are used for anything missing.\n\
-             layout = {}\nui_scale = {}\nhigh_contrast = {}\nwelcome_at_startup = {}\n\
+             layout = {}\nui_scale = {}\nhigh_contrast = {}\nwelcome_at_startup = {}\ndiscord_presence = {}\n\
              autosave_minutes = {}\nmaterial = {}\nshelf = {}\npanels = {}\nquick_bar = {}\nbrush_order = {}\nambient_occlusion = {}\ncavity = {}\nanti_aliasing = {}\nupdates = {}\nupdate_channel = {}\nupdate_last_check = {}\nupdate_skip = {}\nupdate_beta_skip = {}\nflat_shading = {}\nbackface_culling = {}\nhard_edge_angle = {}\nwireframe = {}\nwireframe_opacity = {}\nwireframe_color = {}\nstroke_from_empty = {}\nsurface_cursor = {}\nhide_cursor_during_stroke = {}\nagent_mcp = {}\nsplit_view = {}\nsplit_ratio = {}\ncustom_matcap = {}\nbackground_style = {}\nbackground = {}\nbackground_center = {}\nfocal_mm = {}\ntheme = {}\naccent = {}\ncustom_accent = {}, {}, {}\ncorner_style = {}\nslider_size = {}\nbutton_color = {}\nbrush_icon_color = {}\nbrush_icon_custom = {}\nmax_triangles = {}\nextract_thickness = {}\nextract_smooth = {}\nremesh_engine = {}\n",
             self.layout.key(),
             self.ui_scale,
             self.high_contrast,
             self.welcome_at_startup,
+            self.discord_presence,
             self.autosave_minutes,
             matcap_key(self.matcap),
             self.shelf.key(),
@@ -1607,6 +1611,7 @@ impl Settings {
                 }
                 "high_contrast" => s.high_contrast = v.parse().unwrap_or(s.high_contrast),
                 "welcome_at_startup" => s.welcome_at_startup = v.parse().unwrap_or(s.welcome_at_startup),
+                "discord_presence" => s.discord_presence = v.parse().unwrap_or(s.discord_presence),
                 "autosave_minutes" => {
                     if let Ok(x) = v.parse::<f32>()
                         && (0.0..=30.0).contains(&x)
@@ -2181,6 +2186,7 @@ mod tests {
             ui_scale: 1.5,
             high_contrast: true,
             welcome_at_startup: true,
+            discord_presence: true,
             autosave_minutes: 5.0,
             matcap: MatcapPreset::Jade,
             shelf: ShelfPosition::Bottom,
@@ -2341,6 +2347,13 @@ mod tests {
         assert_eq!(Settings::from_text("autosave_minutes = 0\n").autosave_minutes, 0.0);
         assert_eq!(Settings::from_text("autosave_minutes = -1\n").autosave_minutes, defaults.autosave_minutes);
         assert_eq!(Settings::from_text("autosave_minutes = 31\n").autosave_minutes, defaults.autosave_minutes);
+    }
+
+    #[test]
+    fn discord_presence_is_off_for_existing_preferences() {
+        assert!(!Settings::from_text("welcome_at_startup = true\n").discord_presence);
+        let enabled = Settings::from_text("discord_presence = true\n");
+        assert!(Settings::from_text(&enabled.to_text()).discord_presence);
     }
 
     #[test]
