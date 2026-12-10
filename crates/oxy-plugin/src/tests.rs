@@ -46,6 +46,26 @@ fn humanoid_guide_host_action_requires_api_eight_and_a_regular_command() {
 }
 
 #[test]
+fn active_mesh_reads_are_limited_to_the_active_scene_index() {
+    let manifest = r#"{"name":"Active","api":9,"capabilities":["read_active_mesh"],"commands":[{"id":"go"}]}"#;
+    let wat = r#"(module
+        (import "oxybrush" "active_piece" (func $active (result i32)))
+        (import "oxybrush" "vertex_count" (func $count (param i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "run") (param i32)
+            (if (i32.ne (call $active) (i32.const 1)) (then unreachable))
+            (if (i32.ne (call $count (i32.const 1)) (i32.const 3)) (then unreachable))
+            (if (i32.ne (call $count (i32.const 0)) (i32.const -1)) (then unreachable))))"#;
+    assert!(Manifest::parse(&manifest.replace(r#""api":9"#, r#""api":8"#)).is_err());
+    let mut snap = snapshot();
+    snap.pieces.push(snap.pieces[0].clone());
+    snap.vertex_counts.push(3);
+    snap.triangle_counts.push(1);
+    snap.active = 1;
+    plugin(manifest, wat).unwrap().run(0, snap).unwrap();
+}
+
+#[test]
 fn viewport_image_requires_capability_matching_token_and_exact_size() {
     let wat = r#"(module
         (import "oxybrush" "get_viewport_state" (func $view (param i32 i32) (result i32)))

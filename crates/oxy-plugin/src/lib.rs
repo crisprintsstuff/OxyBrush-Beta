@@ -116,7 +116,7 @@ use wasmi::{
 };
 
 /// Host API version this build implements (`"api"` in the manifest).
-pub const API_VERSION: u32 = 8;
+pub const API_VERSION: u32 = 9;
 /// Oldest host API version this build still runs.
 pub const API_MIN: u32 = 1;
 /// The capability is not in the manifest.
@@ -147,6 +147,8 @@ pub const MAX_VIEWPORT_IMAGE_BYTES: usize = 64 << 20;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Capabilities {
     pub read_mesh: bool,
+    /// Read only the active piece's geometry (API 9).
+    pub read_active_mesh: bool,
     pub edit_mesh: bool,
     pub read_scene: bool,
     pub overlay: bool,
@@ -311,6 +313,8 @@ impl Manifest {
         for c in v.get("capabilities").and_then(|x| x.as_array()).into_iter().flatten() {
             match c.as_str() {
                 Some("read_mesh") => caps.read_mesh = true,
+                Some("read_active_mesh") if api >= 9 => caps.read_active_mesh = true,
+                Some("read_active_mesh") => return Err(format!("{name}: read_active_mesh requires API 9")),
                 Some("edit_mesh") => caps.edit_mesh = true,
                 Some("read_scene") => caps.read_scene = true,
                 Some("overlay") => caps.overlay = true,
@@ -552,8 +556,8 @@ pub struct PieceView {
     pub hidden: Vec<bool>,
 }
 
-/// The scene as handed to a command. Pieces are empty when the plugin
-/// can't read meshes (the app needn't copy them).
+/// The scene as handed to a command. The host can omit geometry the command
+/// cannot read while preserving scene indices for readable pieces.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub pieces: Vec<PieceView>,
@@ -754,10 +758,14 @@ fn piece_ok(caller: &Caller<'_, CallState>, piece: i32) -> Result<usize, i32> {
     if st.in_overlay {
         return Err(ERR_CONTEXT);
     }
-    if !st.caps.read_mesh {
+    if !st.caps.read_mesh && !st.caps.read_active_mesh {
         return Err(ERR_DENIED);
     }
-    usize::try_from(piece).ok().filter(|&p| p < st.snap.pieces.len()).ok_or(ERR_PIECE)
+    let piece = usize::try_from(piece).ok().filter(|&p| p < st.snap.pieces.len()).ok_or(ERR_PIECE)?;
+    if !st.caps.read_mesh && piece != st.snap.active {
+        return Err(ERR_DENIED);
+    }
+    Ok(piece)
 }
 
 /// Checks for a whole-piece edit (`write_mask`, `write_colors`): not in an

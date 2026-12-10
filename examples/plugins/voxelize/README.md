@@ -1,7 +1,8 @@
 # Voxelize Piece
 
 [Download Voxelize-Piece.oxyaddon](Voxelize-Piece.oxyaddon) and install it
-from **Plugins > Install add-on…** in OxyBrush Beta.
+from **Plugins > Install add-on…** in OxyBrush Beta with plugin API 9.
+The [0.1 package](https://raw.githubusercontent.com/crisprintsstuff/OxyBrush-Beta/f7b734d6dca5a5910cce6d1ad80cbcd90af6baea/examples/plugins/voxelize/Voxelize-Piece.oxyaddon) works with API 7 or 8.
 
 1. Select the piece to convert and open **Plugins > Voxelize Piece**.
 2. Choose **Preview voxel copy**. Set **Cells along longest side** to 32, 64,
@@ -15,7 +16,7 @@ The copy uses the source's visible faces and the scene axes. Apply generates new
 and subdivision levels. The add-on works
 offline.
 
-The prototype is intended for modest meshes. It accepts up to 160,000
+Version 0.2 reads only the selected piece, including in a large scene. It accepts up to 160,000
 vertices and 160,000 triangles on the source. The command stops if the
 estimated work or output grows too large. Reduce the resolution or work
 from a lower subdivision level if you reach a limit.
