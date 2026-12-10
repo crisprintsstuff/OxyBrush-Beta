@@ -5,69 +5,22 @@ use glam::{IVec3, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 
-pub const MAX_SHAPES: usize = 16;
-pub const MIN_RESOLUTION: u32 = 32;
-pub const MAX_RESOLUTION: u32 = 128;
-pub const MIN_SIZE: f32 = 0.01;
-pub const MAX_SIZE: f32 = 1_000.0;
-pub const MAX_POSITION: f32 = 10_000.0;
+pub use oxy_mesh::sdf::{MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MIN_RESOLUTION, MIN_SIZE};
+pub use oxy_mesh::sdf::{Operation, Primitive, Shape};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shape {
-    Sphere { radius: f32 },
-    Box { size: Vec3 },
-}
-
-impl Shape {
-    fn half_size(self) -> Vec3 {
-        match self {
-            Self::Sphere { radius } => Vec3::splat(radius),
-            Self::Box { size } => size * 0.5,
+fn shape_distance(shape: Shape, p: Vec3) -> f32 {
+    match shape {
+        Shape::Sphere { radius } => p.length() - radius,
+        Shape::Box { size } => {
+            let q = p.abs() - size * 0.5;
+            q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
         }
-    }
-
-    fn distance(self, p: Vec3) -> f32 {
-        match self {
-            Self::Sphere { radius } => p.length() - radius,
-            Self::Box { size } => {
-                let q = p.abs() - size * 0.5;
-                q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
-            }
-        }
-    }
-
-    fn valid(self) -> bool {
-        let size = match self {
-            Self::Sphere { radius } => Vec3::splat(radius),
-            Self::Box { size } => size,
-        };
-        size.is_finite() && size.min_element() >= MIN_SIZE && size.max_element() <= MAX_SIZE
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
-    Add,
-    Subtract,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Primitive {
-    pub shape: Shape,
-    pub center: Vec3,
-    pub operation: Operation,
-}
-
-impl Primitive {
-    pub fn bounds(self) -> Aabb {
-        let half = self.shape.half_size();
-        Aabb { min: self.center - half, max: self.center + half }
     }
 }
 
 fn distance(primitives: &[Primitive], p: Vec3) -> f32 {
     primitives.iter().fold(f32::INFINITY, |field, primitive| {
-        let shape = primitive.shape.distance(p - primitive.center);
+        let shape = shape_distance(primitive.shape, p - primitive.center);
         match primitive.operation {
             Operation::Add => field.min(shape),
             Operation::Subtract => field.max(-shape),
@@ -84,10 +37,7 @@ pub fn mesh(primitives: &[Primitive], resolution: u32) -> Result<Option<Mesh>, &
     if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution) {
         return Err("SDF draft exceeds its shape or resolution limit");
     }
-    if primitives
-        .iter()
-        .any(|p| !p.shape.valid() || !p.center.is_finite() || p.center.abs().max_element() > MAX_POSITION)
-    {
+    if primitives.iter().any(|p| !p.valid()) {
         return Err("SDF shape has an invalid size or position");
     }
     let bounds = primitives

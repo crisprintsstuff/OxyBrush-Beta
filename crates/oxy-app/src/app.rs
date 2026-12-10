@@ -939,7 +939,10 @@ impl App {
         let patch_compare = ed.patch_comparing();
         let comparing = compare.is_some() || patch_compare;
         let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
-        let shown = |p: &oxy_doc::Piece| !patch_compare && compare.map_or(p.visible, |pair| pair.contains(&p.id));
+        let sdf_target = ed.sdf_draft.as_ref().filter(|_| sdf_preview).and_then(crate::sdf_ui::Draft::preview_target);
+        let shown = |p: &oxy_doc::Piece| {
+            !patch_compare && sdf_target != Some(p.id) && compare.map_or(p.visible, |pair| pair.contains(&p.id))
+        };
         let ids: Vec<u64> = ed.scene.pieces.iter().filter(|p| shown(p)).map(|p| p.id).collect();
         // A hidden source still supplies the geometry of copies on a shown host.
         let sources: Vec<u64> = if comparing {

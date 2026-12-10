@@ -7960,6 +7960,7 @@ impl Editor {
                 parent_joint: src.parent_joint,
                 symmetry_center,
                 multires,
+                sdf_model: if reflection.is_none() { src.sdf_model.clone() } else { None },
                 material: src.material.clone(),
                 render_material: src.render_material,
                 render_textures: src.render_textures.clone(),
@@ -26473,6 +26474,41 @@ Connections: {
         let restored = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
         assert_eq!(restored.pieces.len(), 2);
         assert_eq!(restored.pieces[1].mesh.triangle_count(), preview.triangles.len());
+    }
+
+    #[test]
+    fn sdf_project_reopens_an_editable_piece_and_bakes_a_separate_mesh() {
+        let dir = std::env::temp_dir().join(format!("oxy-sdf-project-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SDF.oxb");
+        let mut ed = editor();
+        crate::sdf_ui::open(&mut ed);
+        wait_job(&mut ed);
+        crate::sdf_ui::save_model(&mut ed);
+        let saved = ed.scene.active().sdf_model.clone().unwrap();
+        assert_eq!(ed.history.undo_labels().collect::<Vec<_>>(), ["Save SDF model"]);
+        assert!(ed.save(&path));
+
+        let mut loaded = editor();
+        loaded.open(&path);
+        let model = loaded.scene.active().sdf_model.as_ref().unwrap();
+        assert_eq!(model.primitives, saved.primitives);
+        assert_eq!(model.resolution, saved.resolution);
+        let source = loaded.scene.active().id;
+        crate::sdf_ui::open(&mut loaded);
+        assert_eq!(loaded.sdf_draft.as_ref().unwrap().preview_target(), Some(source));
+        crate::sdf_ui::bake(&mut loaded);
+        assert_eq!(loaded.scene.pieces.len(), 3);
+        assert!(loaded.scene.get(source).unwrap().sdf_model.is_some());
+        assert!(loaded.scene.active().sdf_model.is_none());
+        assert_eq!(
+            loaded.scene.active().mesh.triangle_count(),
+            loaded.scene.get(source).unwrap().mesh.triangle_count()
+        );
+        loaded.undo();
+        assert_eq!(loaded.scene.pieces.len(), 2);
+        assert!(loaded.scene.get(source).unwrap().sdf_model.is_some());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
