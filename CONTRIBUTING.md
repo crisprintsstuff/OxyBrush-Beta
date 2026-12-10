@@ -9,7 +9,7 @@ Thank you for helping! This guide covers how to contribute and the project's leg
 - **Code:** look for issues labeled `good first issue`.
 - **Art and testing:** try the app, report how brushes *feel*, and contribute CC0 test meshes.
 - **Docs and translations:** user guide pages, tutorials, translations (planned with Fluent).
-- **Design:** UX proposals go through an RFC (below).
+- **Design:** Follow the [Oxy suite design guide](docs/DESIGN.md) when proposing or reviewing UI. UX proposals go through an RFC (below).
 
 ## Development workflow
 
