@@ -11,9 +11,11 @@ with the Visibility tools. **Visible faces** includes every unhidden face on the
 piece, including those facing away from the camera. Set **Spacing**, **Length**,
 **Width**, and **Seed** under **Growth settings**, then click **Grow fur**. Smaller spacing makes a denser coat.
 **Remove coat** clears the preview. Growing, resizing, and removing a coat
-each support Undo and Redo. Click **Comb** and drag on the surface to groom the
-coat. The current brush size and strength set its reach and influence. Release
-to record one undo step. Escape cancels a drag or leaves Comb when idle.
+each support Undo and Redo. Click **Comb** and drag across the sculpt or directly
+across strands that extend past its silhouette. A drag into the strands follows
+their depth. Drag empty space away from the coat to orbit. Brush size and strength
+set the reach and influence. Release to record one Undo step. Escape cancels a
+drag or leaves Comb when idle.
 
 In Beta, **Sculpt fur** in the same panel targets the coat with the regular
 **Grab**, **Smooth**, and **Pinch** brushes. Start a Grab on the surface
@@ -224,6 +226,8 @@ underlying guides. Rebinding keeps an effect when all its locks survive.
   that the groom returns. Undo and Redo switch between paused and rebound.
 - Comb changes local guide headings and leaves the roots and sculpt geometry
   attached to the same surface. Undo, Redo, and reopening preserve the groom.
+- Comb long strands outside the mesh silhouette and verify that a drag farther
+  from the coat still orbits. Mirror copies follow the piece's symmetry.
 - Grab, Smooth, and Pinch edit the coat with one Undo step and preserve the root positions and sculpt geometry.
 - Zooming away reduces the number of drawn strands. Zooming back restores the
   same coat, and split panes choose density independently.

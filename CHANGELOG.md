@@ -12,6 +12,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Fur lock guides (Beta).** Move, insert, and remove guide points to shape locks. Edits save with the project and carry through Print bake. [RFC 0059](docs/rfcs/0059-surface-fur.md)
 - **Fur Twist and Braid (Beta).** Wind a lock around its guide or interleave three locks. Tune each effect in a live preview, then apply it in one Undo step. The settings save with the project and carry through Print bake. [RFC 0059](docs/rfcs/0059-surface-fur.md)
 
+### Fixed
+
+- **Fur Comb.** Start a stroke on strands beyond the sculpt's silhouette and keep orbiting from empty space away from the coat. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+
 ## [6.0.0-beta.4.8] - 2026-12-09
 
 ### Added

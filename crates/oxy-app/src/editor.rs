@@ -10717,7 +10717,7 @@ impl Editor {
                 let mut updated = (*coat).clone();
                 updated.groom = Some(groom);
                 piece.fur = Some(Arc::new(updated));
-                "Fur guides ready. Drag on the surface to groom the coat.".into()
+                "Fur guides ready. Drag on the coat to groom.".into()
             }
             Ok(JobResult::Fur { coat, source, rebind }) => {
                 let doc = &mut self.documents[doc_idx];
@@ -20031,6 +20031,67 @@ mod tests {
         assert_eq!(e.scene.active().fur.as_ref(), Some(&after));
         e.cancel_drag();
         assert!(!e.fur_comb_active());
+    }
+
+    #[test]
+    fn comb_picks_strands_outside_the_sculpt_and_keeps_empty_space_navigation() {
+        use oxy_mesh::fur::{Coat, Settings, guide_position};
+
+        let mut e = editor();
+        e.symmetry = Symmetry::default();
+        e.camera.snap(0.0, 0.0);
+        e.radius_on_model = true;
+        e.brush_radius_world = 0.14;
+        *e.strength_mut(e.brush_kind) = 0.85;
+        let mesh = &e.scene.active().mesh;
+        let settings = Settings { length: 0.68, ..Settings::for_span(2.0) };
+        let mut coat = Coat::generate(&mesh.to_data(), settings);
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        let origin = Vec2::new(e.canvas[0], e.canvas[1]);
+        let size = e.canvas_size();
+        let pixel = coat
+            .strands(mesh)
+            .filter_map(|strand| {
+                let tip = guide_position(strand.transform, *strand.points.last()?);
+                (tip.x > 1.15 && tip.z > 0.3 && tip.y.abs() < 0.2)
+                    .then(|| origin + e.camera.project(tip, size).unwrap())
+            })
+            .find(|&p| e.surface_hit_at(p).is_none())
+            .expect("a strand projecting beyond the sculpt");
+        let before = Arc::new(coat);
+        e.scene.active_mut().fur = Some(Arc::clone(&before));
+        let geometry = e.scene.active().mesh.positions.clone();
+        let view = e.camera;
+        e.toggle_fur_comb();
+
+        e.pointer = Some(pixel);
+        e.pointer_down(PointerButton::Primary);
+        assert!(matches!(e.drag, Drag::FurComb(_)), "a strand hit starts Comb");
+        e.pointer_moved(pixel + Vec2::Y * 18.0);
+        assert_ne!(e.scene.active().fur.as_ref(), Some(&before));
+        e.cancel_drag();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+
+        e.pointer = Some(pixel);
+        e.pointer_down(PointerButton::Primary);
+        e.pointer_moved(pixel - Vec2::Y * 18.0);
+        e.pointer_up();
+        let after = e.scene.active().fur.as_ref().unwrap();
+        assert!(after.groom.as_ref().unwrap().is_combed());
+        assert_eq!(after.roots, before.roots);
+        assert_eq!(e.scene.active().mesh.positions, geometry);
+        assert_eq!(e.camera, view);
+        assert_eq!(e.history.undo_labels().collect::<Vec<_>>(), ["Comb fur"]);
+        e.undo();
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+
+        e.pointer = Some(origin + Vec2::splat(4.0));
+        e.pointer_down(PointerButton::Primary);
+        assert!(matches!(e.drag, Drag::Orbit), "empty space stays available for orbit");
+        e.pointer_moved(origin + Vec2::new(32.0, 20.0));
+        e.pointer_up();
+        assert_ne!(e.camera, view);
+        assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
     }
 
     #[test]
