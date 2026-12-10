@@ -1181,7 +1181,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         crate::shot_camera::overlay(ui, ed, canvas);
     } else {
         draw_symmetry_planes(ui, ed, canvas);
-        if !measuring && !crate::sdf_ui::gizmo_available(ed) {
+        if !measuring && !crate::sdf_ui::viewport_active(ed) {
             draw_brush_cursor(ui, ed, canvas);
         }
     }
@@ -5146,7 +5146,7 @@ const AXIS_COLORS: [Color32; 3] =
 
 /// Transform gizmo over the model, plus its mode bar at the bottom of the viewport.
 fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
-    if crate::sdf_ui::gizmo_available(ed) {
+    if crate::sdf_ui::viewport_active(ed) {
         if let Some((mode, layout)) = crate::sdf_ui::gizmo_layout(ed) {
             let [x, y, w, h] = ed.canvas;
             let ppp = ed.pixels_per_point;
@@ -5395,7 +5395,7 @@ fn paint_transform_gizmo(
             Handle::ScaleAxis(i) => layout.cubes[i].map(to_pt).unwrap_or(c),
             Handle::Ring(_) | Handle::ViewRing => under,
         };
-        let tip = if crate::sdf_ui::gizmo_available(ed) {
+        let tip = if crate::sdf_ui::viewport_active(ed) {
             match (mode, handle) {
                 (GizmoMode::Move, Handle::Center) => "Drag in the view plane. Shift snaps.",
                 (GizmoMode::Scale, Handle::Center) => "Drag to scale the shape evenly. Shift snaps.",

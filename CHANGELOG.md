@@ -8,7 +8,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **OxyPose humanoid guide.** Fit an editable OxySpheres joint layout to an upright A-pose or T-pose sculpt before binding. [RFC 0069](docs/rfcs/0069-sculpt-pose-rigs.md)
 - **Optional add-ons.** Humanoid Rig Guide opens the OxyPose fitter from Plugins. Voxelize Piece previews a voxel copy with optional interior fill and reads only the selected mesh on API 9. [RFC 0081](docs/rfcs/0081-voxelize-piece-addon.md)
-- **SDF modeling (Beta).** Move and scale primitives with the viewport gizmo and rotate box cutters. Save and reopen editable SDF pieces or bake a separate sculptable mesh. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **SDF modeling (Beta).** Brush editable SDF surfaces with **Add Volume** and **Carve Volume**, adjustable radius, and stroke Undo and Redo. Move, scale, and rotate primitives with the viewport gizmo. Save and reopen editable SDF pieces or bake a separate sculptable mesh. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 - **Fur lock guides (Beta).** Move, insert, and remove guide points to shape locks. Edits save with the project and carry through Print bake. [RFC 0059](docs/rfcs/0059-surface-fur.md)
 - **Fur Twist and Braid (Beta).** Wind a lock around its guide or interleave three locks. Tune each effect in a live preview, then apply it in one Undo step. The settings save with the project and carry through Print bake. [RFC 0059](docs/rfcs/0059-surface-fur.md)
 

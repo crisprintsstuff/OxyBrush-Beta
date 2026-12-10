@@ -492,7 +492,10 @@ impl Change {
             Change::UvLayout { corners, .. } => std::mem::size_of_val(corners.as_slice()) + 32,
             Change::Link { .. } => 80,
             Change::SdfModel { model, .. } => model.as_ref().map_or(0, |model| {
-                std::mem::size_of_val(model.as_ref()) + std::mem::size_of_val(model.primitives.as_slice())
+                std::mem::size_of_val(model.as_ref())
+                    + std::mem::size_of_val(model.primitives.as_slice())
+                    + std::mem::size_of_val(model.brush_strokes.as_slice())
+                    + model.brush_strokes.iter().map(|s| std::mem::size_of_val(s.points.as_slice())).sum::<usize>()
             }),
             Change::Piece { piece, .. } => piece.as_ref().map_or(0, |p| mesh_bytes(&p.mesh)),
             Change::Cage { mesh, cage, .. } => {

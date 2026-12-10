@@ -208,6 +208,9 @@
 //!   triangles.
 //! - `SDFM` (optional): the preceding piece's editable SDF model.
 //!   Version 2 appends XYZ rotation in degrees to each primitive record.
+//!   Version 3 uses the version 2 primitive records, then a u32 stroke count.
+//!   Each stroke stores a u8 operation (0 add, 1 subtract), f32 radius, u32
+//!   point count and that many XYZ f32 points, all little-endian.
 //!   `version:u32 resolution:u32 count:u32 vertices:u32 triangles:u32
 //!   surface_digest:u8*32`, then
 //!   `shape:u8 operation:u8 center:f32*3 size:f32*3` for each primitive.
@@ -2718,14 +2721,27 @@ fn decode_curve(raw: &[u8]) -> Result<crate::SavedCurve> {
 const SDF_HEADER_BYTES: usize = 52;
 const SDF_PRIMITIVE_BYTES: usize = 26;
 const SDF_ROTATED_PRIMITIVE_BYTES: usize = SDF_PRIMITIVE_BYTES + 12;
-const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES + SDF_ROTATED_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES;
+const SDF_STROKE_HEADER_BYTES: usize = 9;
+const SDF_POINT_BYTES: usize = 12;
+const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
+    + SDF_ROTATED_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
+    + 4
+    + SDF_STROKE_HEADER_BYTES * oxy_mesh::sdf::MAX_BRUSH_STROKES
+    + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS;
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{Operation, Shape};
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let (version, record_bytes) = if rotated { (2_u32, SDF_ROTATED_PRIMITIVE_BYTES) } else { (1, SDF_PRIMITIVE_BYTES) };
+    let version = if !model.brush_strokes.is_empty() {
+        3_u32
+    } else if rotated {
+        2
+    } else {
+        1
+    };
+    let record_bytes = if version == 1 { SDF_PRIMITIVE_BYTES } else { SDF_ROTATED_PRIMITIVE_BYTES };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
     raw.extend_from_slice(&version.to_le_bytes());
     raw.extend_from_slice(&model.resolution.to_le_bytes());
@@ -2743,8 +2759,19 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         for value in primitive.center.to_array().into_iter().chain(size.to_array()) {
             raw.extend_from_slice(&value.to_le_bytes());
         }
-        if rotated {
+        if version >= 2 {
             for value in degrees.to_array() {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    if version == 3 {
+        raw.extend_from_slice(&(model.brush_strokes.len() as u32).to_le_bytes());
+        for stroke in &model.brush_strokes {
+            raw.push(u8::from(stroke.operation == Operation::Subtract));
+            raw.extend_from_slice(&stroke.radius.to_le_bytes());
+            raw.extend_from_slice(&(stroke.points.len() as u32).to_le_bytes());
+            for value in stroke.points.iter().flat_map(|point| point.to_array()) {
                 raw.extend_from_slice(&value.to_le_bytes());
             }
         }
@@ -2753,21 +2780,24 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 }
 
 fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
-    use oxy_mesh::sdf::{MAX_RESOLUTION, MAX_SHAPES, MIN_RESOLUTION, Operation, Primitive, Shape};
+    use oxy_mesh::sdf::{
+        BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION, MAX_SHAPES, MAX_STROKE_POINTS,
+        MIN_RESOLUTION, Operation, Primitive, Shape,
+    };
 
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
     let mut r = Reader { data: raw, pos: 0 };
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2 | 3 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
     let count = r.u32()? as usize;
-    if !(1..=MAX_SHAPES).contains(&count)
+    if count > MAX_SHAPES
         || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution)
-        || raw.len() != SDF_HEADER_BYTES + record_bytes * count
+        || (version < 3 && (count == 0 || raw.len() != SDF_HEADER_BYTES + record_bytes * count))
     {
         return Err(invalid());
     }
@@ -2784,7 +2814,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         };
         let center = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let size = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
-        let degrees = if version == 2 { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ZERO };
+        let degrees = if version >= 2 { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ZERO };
         let shape = match kind {
             0 if size.y == 0.0 && size.z == 0.0 && degrees == Vec3::ZERO => Shape::Sphere { radius: size.x },
             1 => Shape::Box { size, degrees },
@@ -2796,10 +2826,41 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         }
         primitives.push(primitive);
     }
-    if !primitives.iter().any(|p| p.operation == Operation::Add) {
+    let mut brush_strokes = Vec::new();
+    if version == 3 {
+        let count = r.u32()? as usize;
+        if !(1..=MAX_BRUSH_STROKES).contains(&count) {
+            return Err(invalid());
+        }
+        let mut total = 0;
+        for _ in 0..count {
+            let operation = match r.u8()? {
+                0 => Operation::Add,
+                1 => Operation::Subtract,
+                _ => return Err(invalid()),
+            };
+            let radius = r.f32()?;
+            let points = r.u32()? as usize;
+            if !(1..=MAX_STROKE_POINTS).contains(&points) || total + points > MAX_BRUSH_POINTS {
+                return Err(invalid());
+            }
+            total += points;
+            r.check(points, SDF_POINT_BYTES)?;
+            let points = (0..points).map(|_| Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?))).collect::<Result<_>>()?;
+            let stroke = BrushStroke { operation, radius, points };
+            if !stroke.valid() {
+                return Err(invalid());
+            }
+            brush_strokes.push(stroke);
+        }
+    }
+    if r.pos != raw.len()
+        || !(primitives.iter().any(|p| p.operation == Operation::Add)
+            || brush_strokes.iter().any(|s| s.operation == Operation::Add))
+    {
         return Err(invalid());
     }
-    Ok(crate::sdf::SdfModel { primitives, resolution, vertices, triangles, surface })
+    Ok(crate::sdf::SdfModel { primitives, brush_strokes, resolution, vertices, triangles, surface })
 }
 
 fn encode_tubes(tubes: &[crate::TubeRecipe]) -> Vec<u8> {
@@ -4085,6 +4146,30 @@ mod tests {
             raw[rotation..rotation + 4].copy_from_slice(&invalid.to_le_bytes());
             assert!(decode_sdf_model(&raw).is_err());
         }
+    }
+
+    #[test]
+    fn sdf_volume_strokes_round_trip_in_order_and_reject_oversized_paths() {
+        use oxy_mesh::sdf::{BrushStroke, MAX_STROKE_POINTS, Operation};
+
+        let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
+        let mut model = crate::sdf::SdfModel::new(Vec::new(), 64, &piece.mesh);
+        model.brush_strokes = vec![
+            BrushStroke { operation: Operation::Add, radius: 1.0, points: vec![Vec3::ZERO, Vec3::X] },
+            BrushStroke { operation: Operation::Subtract, radius: 0.2, points: vec![Vec3::Z] },
+        ];
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &3_u32.to_le_bytes());
+        let count = SDF_HEADER_BYTES + 4 + 5;
+        raw[count..count + 4].copy_from_slice(&((MAX_STROKE_POINTS + 1) as u32).to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
+        assert!(decode_sdf_model(&encode_sdf_model(&model)[..SDF_HEADER_BYTES + 10]).is_err());
+
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let data = crate::Scene::new(piece).to_data();
+        let loaded = decode(&encode(&data)).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+        assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
     }
 
     #[test]

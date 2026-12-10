@@ -9,6 +9,9 @@ pub const MAX_RESOLUTION: u32 = 128;
 pub const MIN_SIZE: f32 = 0.01;
 pub const MAX_SIZE: f32 = 1_000.0;
 pub const MAX_POSITION: f32 = 10_000.0;
+pub const MAX_BRUSH_STROKES: usize = 64;
+pub const MAX_STROKE_POINTS: usize = 256;
+pub const MAX_BRUSH_POINTS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
@@ -58,6 +61,32 @@ impl Shape {
 pub enum Operation {
     Add,
     Subtract,
+}
+
+/// A continuous sweep of a sphere in world space. One point makes a dab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrushStroke {
+    pub operation: Operation,
+    pub radius: f32,
+    pub points: Vec<Vec3>,
+}
+
+impl BrushStroke {
+    pub fn valid_point(point: Vec3) -> bool {
+        point.is_finite() && point.abs().max_element() <= MAX_POSITION + MAX_SIZE
+    }
+
+    pub fn valid(&self) -> bool {
+        (MIN_SIZE..=MAX_SIZE).contains(&self.radius)
+            && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
+            && self.points.iter().copied().all(Self::valid_point)
+            && self.points.windows(2).all(|p| p[0].distance_squared(p[1]) <= (self.radius * 2.001).powi(2))
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        let points = Aabb::from_points(self.points.iter().copied());
+        Aabb { min: points.min - Vec3::splat(self.radius), max: points.max + Vec3::splat(self.radius) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
