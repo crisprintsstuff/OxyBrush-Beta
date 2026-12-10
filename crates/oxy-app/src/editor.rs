@@ -3141,7 +3141,7 @@ impl Editor {
         let Some(p) = self.pointer else { return };
         self.finish_released_stroke();
         if button == PointerButton::Primary
-            && !crate::sdf_ui::gizmo_available(self)
+            && !crate::sdf_ui::viewport_active(self)
             && (crate::svg_ui::pick_surface(self, p) || crate::svg_ui::start_gizmo_drag(self, p))
         {
             return;
@@ -3202,10 +3202,10 @@ impl Editor {
             self.orbit_picked = false;
             return;
         }
-        if button == PointerButton::Primary && crate::sdf_ui::gizmo_available(self) {
+        if button == PointerButton::Primary && crate::sdf_ui::viewport_active(self) {
             self.orbit_picked = false;
             let nav = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
-            if nav.is_some() || !crate::sdf_ui::start_gizmo_drag(self, p) {
+            if nav.is_some() || !crate::sdf_ui::start_drag(self, p) {
                 self.drag = self.drag_for_nav(nav.or(Some(NavAction::Orbit)), button);
             }
             return;
@@ -4556,7 +4556,7 @@ impl Editor {
     /// Returns true if anything changed that needs a redraw.
     pub fn pointer_moved(&mut self, pos: Vec2) -> bool {
         let prev = self.pointer.replace(pos);
-        if crate::sdf_ui::move_gizmo(self, pos) || crate::svg_ui::move_gizmo(self, pos) {
+        if crate::sdf_ui::move_drag(self, pos) || crate::svg_ui::move_gizmo(self, pos) {
             return true;
         }
         if self.viewing_shot().is_some() {
@@ -5083,7 +5083,7 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
-        if crate::sdf_ui::end_gizmo(self, false) || crate::svg_ui::end_gizmo(self, false) {
+        if crate::sdf_ui::end_drag(self, false) || crate::svg_ui::end_gizmo(self, false) {
             return;
         }
         if matches!(self.drag, Drag::RigWeight(_)) {
@@ -5330,7 +5330,7 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
-        if crate::sdf_ui::end_gizmo(self, true) || crate::svg_ui::end_gizmo(self, true) {
+        if crate::sdf_ui::end_drag(self, true) || crate::svg_ui::end_gizmo(self, true) {
             return;
         }
         if matches!(self.drag, Drag::RigPoint(_)) {
@@ -6129,6 +6129,9 @@ impl Editor {
     /// Undo: the whole scene's last change, or with Preferences > General >
     /// "Undo works on the active piece" on, the active piece's last change.
     pub fn undo(&mut self) {
+        if crate::sdf_ui::brush_history(self, false) {
+            return;
+        }
         // An open tube isn't in the history until it's accepted: undo its
         // own edits instead (#271).
         if self.tube.is_some() {
@@ -6153,6 +6156,9 @@ impl Editor {
 
     /// Redo, following the same choice as [`Self::undo`].
     pub fn redo(&mut self) {
+        if crate::sdf_ui::brush_history(self, true) {
+            return;
+        }
         if self.tube.is_some() {
             self.tube_redo();
             return;
@@ -6173,11 +6179,15 @@ impl Editor {
     }
 
     pub(crate) fn can_undo(&self) -> bool {
-        self.oxymorph_can_history(false).unwrap_or_else(|| self.retopo_draft_can_step(true) || self.history.can_undo())
+        crate::sdf_ui::can_step_brush(self, false)
+            .or_else(|| self.oxymorph_can_history(false))
+            .unwrap_or_else(|| self.retopo_draft_can_step(true) || self.history.can_undo())
     }
 
     pub(crate) fn can_redo(&self) -> bool {
-        self.oxymorph_can_history(true).unwrap_or_else(|| self.retopo_draft_can_step(false) || self.history.can_redo())
+        crate::sdf_ui::can_step_brush(self, true)
+            .or_else(|| self.oxymorph_can_history(true))
+            .unwrap_or_else(|| self.retopo_draft_can_step(false) || self.history.can_redo())
     }
 
     /// Undo the last change to the active piece only, skipping changes to

@@ -1,5 +1,7 @@
 //! Per-project SDF modeling draft and its background mesh preview.
 
+mod brush;
+
 use crate::document::Document;
 use crate::editor::{Editor, JobResult};
 use crate::pose::{self, GizmoMode};
@@ -25,6 +27,7 @@ pub(crate) struct Draft {
     selected: usize,
     gizmo: GizmoMode,
     drag: Option<ShapeDrag>,
+    brushes: brush::Brushes,
     resolution: u32,
     revision: u64,
     requested: Option<u64>,
@@ -48,16 +51,17 @@ struct ShapeDrag {
 }
 
 impl Draft {
-    fn new(sphere: Primitive) -> Self {
+    fn new(anchor: Vec3, shapes: Vec<Primitive>, span: f32) -> Self {
         Self {
             id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
             target: None,
             copy: false,
-            shapes: vec![sphere],
-            anchor: sphere.center,
+            shapes,
+            anchor,
             selected: 0,
             gizmo: GizmoMode::Move,
             drag: None,
+            brushes: brush::Brushes::new(span),
             resolution: 64,
             revision: 0,
             requested: None,
@@ -76,13 +80,19 @@ impl Draft {
     }
 
     fn ready(&self) -> bool {
-        self.drag.is_none() && self.completed == Some(self.revision) && self.mesh.is_some()
+        !self.interacting() && self.completed == Some(self.revision) && self.mesh.is_some()
+    }
+
+    fn interacting(&self) -> bool {
+        self.drag.is_some() || self.brushes.drag.is_some()
     }
 
     fn has_recipe_changes(&self, scene: &Scene) -> bool {
-        self.target
-            .and_then(|(id, _)| scene.get(id)?.sdf_model.as_deref())
-            .is_none_or(|model| model.primitives != self.shapes || model.resolution != self.resolution)
+        self.target.and_then(|(id, _)| scene.get(id)?.sdf_model.as_deref()).is_none_or(|model| {
+            model.primitives != self.shapes
+                || model.brush_strokes != self.brushes.strokes
+                || model.resolution != self.resolution
+        })
     }
 
     fn changed(&mut self) {
@@ -91,7 +101,11 @@ impl Draft {
     }
 
     pub(crate) fn preview_target(&self) -> Option<u64> {
-        self.target.map(|(id, _)| id)
+        // An empty, successfully evaluated draft should hide the saved
+        // surface too. This lets a broad carve visibly remove the volume.
+        self.target
+            .filter(|_| self.mesh.is_some() || (self.completed.is_some() && self.error.is_none()))
+            .map(|(id, _)| id)
     }
 }
 
@@ -107,14 +121,12 @@ pub(crate) fn open(ed: &mut Editor) {
     ed.show_welcome = false;
     let piece = ed.scene.active();
     let model = piece.sdf_model.as_ref().expect("checked above");
-    let Some(first) = model.primitives.first().copied() else {
-        open_new(ed);
-        return;
-    };
-    let mut draft = Draft::new(first);
-    draft.shapes.clone_from(&model.primitives);
-    draft.resolution = model.resolution;
     let bounds = piece.mesh.bounds();
+    let framing = model.primitives.first().map_or(bounds, |shape| bounds.union(&shape.bounds()));
+    let anchor = model.primitives.first().map_or(bounds.center(), |shape| shape.center);
+    let mut draft = Draft::new(anchor, model.primitives.clone(), bounds.extent().max_element());
+    draft.resolution = model.resolution;
+    draft.brushes.strokes.clone_from(&model.brush_strokes);
     if can_update(ed, piece) {
         draft.target = Some((piece.id, piece.mesh.topology_version()));
         draft.requested = Some(0);
@@ -124,7 +136,7 @@ pub(crate) fn open(ed: &mut Editor) {
         draft.copy = true;
     }
     ed.orbit_pivot = None;
-    ed.camera.frame(bounds.union(&draft.shapes[0].bounds()));
+    ed.camera.frame(framing);
     ed.sdf_draft = Some(draft);
     schedule(ed);
 }
@@ -144,8 +156,9 @@ pub(crate) fn open_new(ed: &mut Editor) {
         sphere.center = center.clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
     }
     ed.orbit_pivot = None;
-    ed.camera.frame(sphere.bounds());
-    ed.sdf_draft = Some(Draft::new(sphere));
+    let bounds = sphere.bounds();
+    ed.camera.frame(bounds);
+    ed.sdf_draft = Some(Draft::new(sphere.center, vec![sphere], bounds.extent().max_element()));
     schedule(ed);
 }
 
@@ -192,11 +205,13 @@ fn schedule(ed: &mut Editor) {
         return;
     }
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
-    let interactive = draft.drag.is_some();
+    let strokes: Vec<_> =
+        draft.brushes.strokes.iter().chain(draft.brushes.drag.iter().map(|drag| &drag.stroke)).cloned().collect();
+    let interactive = draft.interacting();
     let resolution = if interactive { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
     draft.requested = Some(revision);
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
-        let result = sdf_model::mesh(&shapes, resolution);
+        let result = sdf_model::sculpted_mesh(&shapes, &strokes, resolution);
         Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, result })))
     });
 }
@@ -205,13 +220,18 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     let Some(draft) = doc.sdf_draft.as_mut().filter(|d| d.id == preview.draft) else {
         return "SDF preview superseded".into();
     };
-    if preview.interactive && draft.drag.is_some() {
+    if preview.interactive && draft.interacting() {
         // Keep the preview moving even if the pointer already requested the next pose.
         // These meshes are only for inspection. Save waits for the final revision.
         if let Ok(Some(mesh)) = preview.result {
-            draft.mesh = Some(mesh);
+            let previous = draft.mesh.replace(mesh);
+            if let Some(drag) = &mut draft.brushes.drag
+                && drag.source.is_none()
+            {
+                drag.source = previous;
+            }
         }
-        return "Transforming SDF shape".into();
+        return if draft.brushes.drag.is_some() { "Brushing SDF volume" } else { "Transforming SDF shape" }.into();
     }
     if preview.revision != draft.revision || preview.interactive {
         return "SDF preview superseded".into();
@@ -271,7 +291,9 @@ pub(crate) fn save_model(ed: &mut Editor) {
     }
     let draft = ed.sdf_draft.take().unwrap();
     let mesh = draft.mesh.unwrap();
-    let model = Box::new(SdfModel::new(draft.shapes, draft.resolution, &mesh));
+    let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
+    model.brush_strokes = draft.brushes.strokes;
+    let model = Box::new(model);
     if let Some((id, _)) = target {
         let piece = ed.scene.get_mut(id).expect("target checked above");
         let previous = piece.replace_mesh(mesh);
@@ -400,8 +422,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .default_width(330.0)
         .show(ctx, |ui| {
             let changed = ui
-                .add_enabled_ui(draft.drag.is_none(), |ui| {
-                    let mut changed = shape_controls(ui, draft);
+                .add_enabled_ui(!draft.interacting(), |ui| {
+                    let mut changed = brush::controls(ui, draft);
+                    if draft.brushes.tool.is_none() {
+                        changed |= shape_controls(ui, draft);
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label("Cells along longest side");
@@ -427,6 +452,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label(error);
             } else if let Some(mesh) = &draft.mesh {
                 ui.label(format!("{} triangles", mesh.triangle_count()));
+            } else if draft.brushes.tool.is_some() {
+                ui.label("No surface. Undo a stroke or switch to Shapes.");
             } else {
                 ui.label("No surface. Add a shape or move a cutter.");
             }
@@ -470,12 +497,16 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
 /// Retain a visible position and size guide even when the selected cutter
 /// doesn't intersect the current result.
 pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
-    let Some(shape) = ed.sdf_draft.as_ref().and_then(|draft| draft.shapes.get(draft.selected)) else {
+    let Some(draft) = ed.sdf_draft.as_ref().filter(|_| viewport_active(ed)) else {
         return;
     };
-    if ed.patch_comparing() || ed.oxymorph_comparison().is_some() {
+    if let Some(operation) = draft.brushes.tool {
+        if !crate::measure_ui::active(ed) {
+            brush::overlay(ui, ed, canvas, draft, operation);
+        }
         return;
     }
+    let Some(shape) = draft.shapes.get(draft.selected) else { return };
     let half = shape.shape.half_size();
     let rotation = shape.shape.rotation();
     let corners: [Vec3; 8] = std::array::from_fn(|i| {
@@ -507,16 +538,16 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
     }
 }
 
-pub(crate) fn gizmo_available(ed: &Editor) -> bool {
+pub(crate) fn viewport_active(ed: &Editor) -> bool {
     ed.sdf_draft.is_some() && !ed.patch_comparing() && ed.oxymorph_comparison().is_none() && ed.viewing_shot().is_none()
 }
 
 pub(crate) fn dragging(ed: &Editor) -> bool {
-    ed.sdf_draft.as_ref().is_some_and(|draft| draft.drag.is_some())
+    ed.sdf_draft.as_ref().is_some_and(Draft::interacting)
 }
 
 pub(crate) fn gizmo_layout(ed: &Editor) -> Option<(GizmoMode, pose::Layout)> {
-    let draft = ed.sdf_draft.as_ref()?;
+    let draft = ed.sdf_draft.as_ref().filter(|draft| draft.brushes.tool.is_none())?;
     let shape = draft.shapes.get(draft.selected)?;
     let mode = draft.gizmo;
     let axes = if mode == GizmoMode::Move { Mat3::IDENTITY } else { Mat3::from_quat(shape.shape.rotation()) };
@@ -528,9 +559,12 @@ pub(crate) fn gizmo_layout(ed: &Editor) -> Option<(GizmoMode, pose::Layout)> {
     Some((mode, layout))
 }
 
-pub(crate) fn start_gizmo_drag(ed: &mut Editor, pixel: Vec2) -> bool {
+pub(crate) fn start_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     if !ed.pointer_in_canvas() {
         return false;
+    }
+    if ed.sdf_draft.as_ref().is_some_and(|draft| draft.brushes.tool.is_some()) {
+        return brush::start(ed, pixel);
     }
     let Some((mode, layout)) = gizmo_layout(ed) else { return false };
     let local = ed.canvas_local(pixel);
@@ -542,7 +576,10 @@ pub(crate) fn start_gizmo_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     true
 }
 
-pub(crate) fn move_gizmo(ed: &mut Editor, pixel: Vec2) -> bool {
+pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
+    if brush::move_to(ed, pixel) {
+        return true;
+    }
     let snap = ed.active_modifiers().shift || ed.gizmo_snap;
     let Some(draft) = ed.sdf_draft.as_mut() else { return false };
     let Some(drag) = &mut draft.drag else { return false };
@@ -580,8 +617,11 @@ pub(crate) fn move_gizmo(ed: &mut Editor, pixel: Vec2) -> bool {
     true
 }
 
-pub(crate) fn end_gizmo(ed: &mut Editor, cancel: bool) -> bool {
+pub(crate) fn end_drag(ed: &mut Editor, cancel: bool) -> bool {
     let Some(draft) = ed.sdf_draft.as_mut() else { return false };
+    if brush::end(draft, cancel) {
+        return true;
+    }
     let Some(drag) = draft.drag.take() else { return false };
     if draft.revision != drag.revision {
         if cancel {
@@ -592,6 +632,26 @@ pub(crate) fn end_gizmo(ed: &mut Editor, cancel: bool) -> bool {
         draft.changed();
     }
     true
+}
+
+pub(crate) fn brush_history(ed: &mut Editor, redo: bool) -> bool {
+    if !viewport_active(ed) {
+        return false;
+    }
+    let Some(draft) = ed.sdf_draft.as_mut().filter(|draft| draft.brushes.tool.is_some()) else { return false };
+    if draft.brushes.drag.is_some() {
+        if !redo {
+            brush::end(draft, true);
+        }
+    } else if brush::history(draft, redo) {
+        draft.changed();
+    }
+    true
+}
+
+pub(crate) fn can_step_brush(ed: &Editor, redo: bool) -> Option<bool> {
+    let draft = ed.sdf_draft.as_ref().filter(|d| d.brushes.tool.is_some() && viewport_active(ed))?;
+    Some(draft.brushes.can_step(redo))
 }
 
 #[cfg(test)]
@@ -605,6 +665,73 @@ mod tests {
             ed.poll_job();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn volume_brushes_keep_continuous_draft_strokes_with_undo_and_reopen() {
+        use crate::editor::PointerButton;
+
+        let mut ed = Editor::for_tests();
+        let before = ed.scene.active().mesh.to_data();
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let center = ed.canvas_size() * 0.5;
+        let base = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(Operation::Add);
+        let drag = |ed: &mut Editor| {
+            ed.pointer_moved(center);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(ed.pointer_moved(center + Vec2::X * 56.0));
+            let pending = ed.sdf_draft.as_ref().unwrap().brushes.drag.as_ref().unwrap();
+            assert!(pending.stroke.points.len() > 2);
+        };
+        drag(&mut ed);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert!(ed.sdf_draft.as_ref().unwrap().brushes.drag.as_ref().unwrap().source.is_some());
+        bake(&mut ed);
+        assert!(!ed.history.can_undo(), "a drag preview must never be baked");
+        ed.cancel_drag();
+        assert!(ed.sdf_draft.as_ref().unwrap().brushes.strokes.is_empty());
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), base);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+
+        drag(&mut ed);
+        ed.pointer_released();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let built = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        assert_ne!(built, base);
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(Operation::Subtract);
+        drag(&mut ed);
+        ed.pointer_released();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let carved = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        assert_ne!(carved, built);
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+
+        ed.undo();
+        assert!(ed.can_redo());
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), built);
+        ed.redo();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), carved);
+        save_model(&mut ed);
+        assert_eq!(ed.history.undo_labels().collect::<Vec<_>>(), ["Save SDF model"]);
+        let saved = ed.scene.active().sdf_model.as_ref().unwrap().brush_strokes.clone();
+        assert_eq!(saved.iter().map(|s| s.operation).collect::<Vec<_>>(), [Operation::Add, Operation::Subtract]);
+        let encoded = oxy_doc::format::encode(&ed.scene.to_data());
+        ed.scene = Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
+        let model = ed.scene.active().sdf_model.as_ref().unwrap();
+        assert!(model.matches(&ed.scene.active().mesh));
+        open(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().brushes.strokes, saved);
     }
 
     #[test]
@@ -743,7 +870,7 @@ mod tests {
     fn an_old_sdf_revision_cannot_replace_the_preview_or_be_baked() {
         let mut ed = Editor::for_tests();
         let shape = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
-        let mut draft = Draft::new(shape);
+        let mut draft = Draft::new(shape.center, vec![shape], 2.0);
         let old = Preview {
             draft: draft.id,
             revision: draft.revision,

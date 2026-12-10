@@ -940,7 +940,7 @@ impl App {
         let comparing = compare.is_some() || patch_compare;
         let fur_style_preview = ed.fur_style_preview();
         let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
-        let sdf_target = ed.sdf_draft.as_ref().filter(|_| sdf_preview).and_then(crate::sdf_ui::Draft::preview_target);
+        let sdf_target = ed.sdf_draft.as_ref().filter(|_| !comparing).and_then(crate::sdf_ui::Draft::preview_target);
         let shown = |p: &oxy_doc::Piece| {
             !patch_compare && sdf_target != Some(p.id) && compare.map_or(p.visible, |pair| pair.contains(&p.id))
         };
