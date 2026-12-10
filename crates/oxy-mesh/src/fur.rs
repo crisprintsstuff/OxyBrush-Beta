@@ -115,6 +115,9 @@ pub struct Strand<'a> {
     /// The shared profile slot, when this is a strand on an edited lock.
     pub lock: Option<usize>,
     pub trim: f32,
+    /// Root whose groom influences this strand. A manually laid lock has
+    /// its own heading and is edited with its guide instead.
+    pub groom_root: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -240,6 +243,15 @@ fn guide_weight(pose: Frame, segment: &CombSegment, radius: f32, swept: bool) ->
 
 fn groom_dab_amount(sweep: &CombSegment, radius: f32) -> f32 {
     (sweep.from.distance(sweep.to) / radius * 3.0).clamp(0.16, 0.55)
+}
+
+fn blend_comb_direction(direction: &mut Vec2, target: Vec2, weight: f32) -> bool {
+    let next = direction.lerp(target, weight);
+    let changed = next.distance_squared(*direction) > 1e-8;
+    if changed {
+        *direction = next;
+    }
+    changed
 }
 
 fn guide_mask(root: &Root, mesh: &Mesh) -> f32 {
@@ -542,10 +554,25 @@ impl Coat {
                 }
             }
             let Some((weight, target)) = best else { continue };
-            let next = direction.lerp(target, weight);
-            if next.distance_squared(*direction) > 1e-8 {
-                *direction = next;
-                changed = true;
+            changed |= blend_comb_direction(direction, target, weight);
+        }
+        changed
+    }
+
+    /// Comb the guides reached through the rendered strands. Each vector
+    /// encodes the sweep heading and its normalized influence.
+    pub fn comb_strand_guides(&mut self, mesh: &Mesh, headings: &[Vec3]) -> bool {
+        let Some(groom) = &mut self.groom else { return false };
+        let mut changed = false;
+        for ((&id, direction), &heading) in groom.guide_roots.iter().zip(&mut groom.directions).zip(headings) {
+            let weight = heading.length();
+            let root = &self.roots[id as usize];
+            if weight <= 1e-6 || mesh.hidden()[root.triangle as usize] {
+                continue;
+            }
+            let Some(pose) = frame(root, &mesh.positions, &mesh.normals, &mesh.triangles) else { continue };
+            if let Some(target) = pose.local(heading).try_normalize() {
+                changed |= blend_comb_direction(direction, target, weight.min(1.0));
             }
         }
         changed
@@ -854,6 +881,10 @@ impl Coat {
                 });
                 (flow, None)
             });
+            let groom_root = match lock {
+                None => Some(index),
+                Some(lock) => (self.locks[lock].direction == Vec2::ZERO).then_some(self.locks[lock].anchor as usize),
+            };
             let lock = lock.filter(|&index| styled[index] || !self.locks[index].points.is_empty());
             let points = lock.and_then(|index| self.lock_profile(index)).unwrap_or(&RIBBON_GUIDE);
             let trim = if self.lengths.is_some() && lock.is_some_and(|index| styled[index]) {
@@ -861,7 +892,13 @@ impl Coat {
             } else {
                 1.0
             };
-            Some(Strand { transform: self.strand_matrix(mesh, root, length, flow, aligned)?, points, lock, trim })
+            Some(Strand {
+                transform: self.strand_matrix(mesh, root, length, flow, aligned)?,
+                points,
+                lock,
+                trim,
+                groom_root,
+            })
         })
     }
 

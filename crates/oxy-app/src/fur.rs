@@ -16,6 +16,7 @@ use oxy_topo::fur_bake;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod air_comb;
 mod styles;
 
 const STRAND_FLAG: u64 = 1 << 61;
@@ -293,6 +294,7 @@ pub struct CombStroke {
     action: GroomAction,
     start: RayHit,
     last: Option<RayHit>,
+    air: Option<air_comb::AirComb>,
     radius: f32,
     target_length: f32,
     changed: bool,
@@ -387,7 +389,7 @@ impl Editor {
             self.texture_paint = false;
             self.fur_comb = Some(mode);
             self.status = match target {
-                GroomTarget::Comb(_) => "Drag on the surface to comb the coat",
+                GroomTarget::Comb(_) => "Drag across the sculpt or the strands to comb the coat",
                 GroomTarget::Brushes => "Fur brush target active. Use Grab, Smooth, or Pinch to groom.",
                 GroomTarget::Length(LengthTool::Scissors) => "Drag on the surface to trim strands",
                 GroomTarget::Length(LengthTool::Razor) => "Drag on the surface to shave strands",
@@ -556,11 +558,21 @@ impl Editor {
         } else {
             None
         };
+        let mut air = None;
         let hit = if let Some((lock, point, world)) = point {
             action = GroomAction::MoveLockPoint { lock, point };
             RayHit { point: world, t: 0.0, triangle: 0, normal: Vec3::ZERO }
+        } else if let Some(hit) = self.surface_hit_at(pixel) {
+            hit
+        } else if action == GroomAction::Comb {
+            let mut paths = air_comb::AirComb::new(coat, &piece.mesh);
+            let layer = paths.pick(self, pixel)?;
+            let point = layer.last;
+            paths.layer = Some(layer);
+            air = Some(paths);
+            RayHit { point, t: 0.0, triangle: 0, normal: Vec3::ZERO }
         } else {
-            self.surface_hit_at(pixel)?
+            return None;
         };
         let piece = piece.id;
         let before = Arc::clone(coat);
@@ -576,6 +588,7 @@ impl Editor {
             action,
             start: hit,
             last: Some(hit),
+            air,
             radius: self.fur_brush_radius(hit.point),
             target_length,
             changed: false,
@@ -594,6 +607,12 @@ impl Editor {
         let picking = self.pointer_in_canvas();
         let Drag::FurComb(stroke) = &self.drag else { return };
         let action = stroke.action;
+        if action == GroomAction::Comb && stroke.air.as_ref().is_some_and(|air| air.layer.is_some()) {
+            if picking {
+                self.move_fur_in_air(pixel);
+            }
+            return;
+        }
         let anchored =
             matches!(action, GroomAction::Grab | GroomAction::LayLock(_) | GroomAction::MoveLockPoint { .. });
         let (hit, radius) = if anchored {
@@ -613,6 +632,10 @@ impl Editor {
             (Some(RayHit { point, ..stroke.start }), stroke.radius)
         } else {
             let hit = picking.then(|| self.surface_hit_at(pixel)).flatten();
+            if action == GroomAction::Comb && picking && hit.is_none() {
+                self.move_fur_in_air(pixel);
+                return;
+            }
             (hit, hit.map_or(0.0, |hit| self.fur_brush_radius(hit.point)))
         };
         let strength = self.strength(match action {
@@ -626,6 +649,7 @@ impl Editor {
         });
         let center = self.symmetry_center();
         let Drag::FurComb(stroke) = &mut self.drag else { return };
+        stroke.air = None;
         let previous = std::mem::replace(&mut stroke.last, hit);
         let Some(hit) = hit else { return };
         let previous = if anchored {
@@ -680,6 +704,52 @@ impl Editor {
                 coat.edit_lengths(&piece.mesh, &segments, radius, strength, tool, stroke.target_length)
             }
         };
+    }
+
+    fn move_fur_in_air(&mut self, pixel: Vec2) {
+        let doc = &self.documents[self.active_document];
+        let Drag::FurComb(stroke) = &mut self.drag else { return };
+        if stroke.air.is_none() {
+            let Some(piece) = doc.scene.get(stroke.piece) else { return };
+            let Some(coat) = &piece.fur else { return };
+            stroke.air = Some(air_comb::AirComb::new(coat, &piece.mesh));
+        }
+        let Drag::FurComb(stroke) = &self.drag else { return };
+        let air = stroke.air.as_ref().expect("air comb collected paths above");
+        let Some(mut layer) = air.layer.or_else(|| air.pick(self, pixel)) else {
+            if let Drag::FurComb(stroke) = &mut self.drag {
+                stroke.last = None;
+            }
+            return;
+        };
+        let Some(point) = layer.point_at(self, pixel) else { return };
+        let radius = self.fur_brush_radius(layer.anchor);
+        if air.layer.is_none()
+            && let Some(previous) = stroke.last
+            && let Some(screen) = self.camera.project(previous.point, self.canvas_size())
+            && let Some(prior) = layer.point_at(self, screen + Vec2::new(self.canvas[0], self.canvas[1]))
+            && prior.distance(point) <= 3.0 * radius
+        {
+            layer.last = prior;
+        }
+        let from = std::mem::replace(&mut layer.last, point);
+        let strength = self.strength(self.brush_kind);
+        let center = self.symmetry_center();
+        let doc = &mut self.documents[self.active_document];
+        let Drag::FurComb(stroke) = &mut self.drag else { return };
+        let air = stroke.air.as_mut().expect("air comb collected paths above");
+        air.layer = Some(layer);
+        stroke.last = None;
+        air.headings.fill(Vec3::ZERO);
+        for matrix in doc.symmetry.transforms() {
+            let mirror = |p| center + matrix * (p - center);
+            air.sweep(mirror(from), mirror(point), radius, strength);
+        }
+        if let Some(piece) = doc.scene.get_mut(stroke.piece)
+            && let Some(coat) = piece.fur.as_mut()
+        {
+            stroke.changed |= Arc::make_mut(coat).comb_strand_guides(&piece.mesh, &air.headings);
+        }
     }
 
     pub(crate) fn finish_fur_comb(&mut self, cancel: bool) {
@@ -1039,7 +1109,7 @@ pub fn section(ui: &mut egui::Ui, ed: &mut Editor, busy: bool) {
             });
             ui.small("Pinch draws strand tips inward. Hold Shift to smooth. Press Esc to return to sculpting.");
         } else if combing {
-            ui.small("Drag on the surface to comb the fur. Press Esc when done.");
+            ui.small("Drag across the sculpt or the strands to comb. Press Esc when done.");
         }
         ui.strong("Length tools");
         ui.horizontal_wrapped(|ui| {
