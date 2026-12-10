@@ -9,6 +9,7 @@ pub mod autosave;
 pub mod cameras;
 pub mod format;
 pub mod sculpt_patch;
+pub mod sdf;
 pub mod splats;
 
 use glam::{Mat4, Vec3};
@@ -49,6 +50,8 @@ pub struct Piece {
     /// How the tubes in this piece were made, newest last, so they can be
     /// edited again (RFC 0009); written as the `TUBE` section.
     pub tubes: Vec<TubeRecipe>,
+    /// Ordered SDF primitives accompanying a generated mesh (the `SDFM` section).
+    pub sdf_model: Option<Box<sdf::SdfModel>>,
     /// Set on an OxySpheres piece (RFC 0034): the spheres themselves, kept
     /// as a piece of their own. Its `mesh` only draws them; Make mesh turns
     /// them into a new piece and leaves this one as it is, so it can make
@@ -330,6 +333,7 @@ impl Piece {
             symmetry_center: None,
             cage: None,
             tubes: Vec::new(),
+            sdf_model: None,
             spheres: None,
             curve: None,
             strokes: None,
@@ -452,6 +456,7 @@ impl Piece {
                     symmetry_center: self.symmetry_center,
                     cage: None,
                     tubes: Vec::new(),
+                    sdf_model: self.sdf_model.clone(),
                     spheres,
                     skin_of: None,
                     curve: None,
@@ -481,6 +486,7 @@ impl Piece {
                 symmetry_center: self.symmetry_center,
                 cage: self.current_cage(),
                 tubes: self.tubes.clone(),
+                sdf_model: self.sdf_model.clone(),
                 spheres,
                 skin_of: None,
                 curve: self.curve.clone(),
@@ -521,6 +527,8 @@ pub struct PieceData {
     pub cage: Option<Cage>,
     /// The `TUBE` section: how its tubes were made.
     pub tubes: Vec<TubeRecipe>,
+    /// The optional `SDFM` section for an editable volume piece.
+    pub sdf_model: Option<Box<sdf::SdfModel>>,
     /// The `ARMS` section (version 2): this is an OxySpheres piece.
     pub spheres: Option<Box<ArmatureRecipe>>,
     /// The `ARMS` section as 4.0.0-beta.23.3 wrote it (version 1): the
@@ -624,7 +632,12 @@ impl PieceData {
         let fur_fits_saved_mesh = self.fur.as_ref().is_some_and(|coat| {
             coat.topology == oxy_mesh::fur::topology_signature(self.mesh.positions.len(), &self.mesh.triangles)
         });
+        let mut sdf_model = self.sdf_model.take();
+        let sdf_matches = sdf_model.as_ref().is_some_and(|model| model.matches_data(&self.mesh));
         let mesh = Mesh::from_data(self.mesh);
+        if sdf_matches && let Some(model) = &mut sdf_model {
+            model.rebind(&mesh);
+        }
         let fur = self.fur.and_then(|mut coat| {
             let valid = !fur_fits_saved_mesh || Arc::make_mut(&mut coat).renumber_after_load(&mesh);
             valid.then_some(coat)
@@ -686,6 +699,7 @@ impl PieceData {
             symmetry_center: self.symmetry_center,
             cage,
             tubes: self.tubes,
+            sdf_model,
             spheres: self.spheres,
             curve: self.curve,
             strokes,
