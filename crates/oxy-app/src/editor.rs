@@ -1280,6 +1280,7 @@ pub enum JobResult {
         mesh: Mesh,
         multires: Option<oxy_mesh::multires::Multires>,
         previous: Option<oxy_mesh::multires::Multires>,
+        rig: Option<Box<oxy_mesh::rig::Rig>>,
         strokes: Option<(u64, u64, crate::living::LevelStrokeRecords)>,
     },
     /// Pixels read from a local plugin render and tied to its source view.
@@ -9213,6 +9214,13 @@ impl Editor {
             Vec::new()
         };
         let strokes = (!records.is_empty()).then(|| (self.history.revision(), piece.mesh.edit_version(), records));
+        let rig = piece.rig.as_ref().and_then(|rig| match change {
+            LevelChange::Add { .. } => rig.carry_to_first_level(&piece.mesh, fresh.as_ref()?),
+            LevelChange::DeleteHigher | LevelChange::KeepOnly => {
+                rig.carry_to_base_mesh(&piece.mesh, piece.multires.as_ref()?)
+            }
+            _ => None,
+        });
         let piece = self.scene.active_mut();
         let id = piece.id;
         let had_levels = piece.multires.is_some();
@@ -9277,7 +9285,7 @@ impl Editor {
                 };
                 mr.bind(&mesh);
                 let multires = (mr.level_count() > 1).then_some(mr);
-                Ok(JobResult::Levels { mesh, multires, previous, strokes })
+                Ok(JobResult::Levels { mesh, multires, previous, rig: rig.map(Box::new), strokes })
             });
             if let Some(job) = &mut self.job {
                 job.holds_levels = true;
@@ -9296,14 +9304,37 @@ impl Editor {
         let (active, count) = (mr.active(), mr.level_count());
         let tris = piece.mesh.triangle_count();
         piece.multires = if count > 1 { Some(mr) } else { None };
-        let doc = &mut self.documents[self.active_document];
-        doc.history.record_topology(label, id, prev_mesh, prev_levels);
+        let previous_rig = rig.and_then(|rig| piece.rig.replace(rig));
+        Self::record_level_change(self.active_doc_mut(), label, id, prev_mesh, prev_levels, previous_rig, strokes);
+        self.status = format!("{label}: level {} of {count}, {tris} triangles", active + 1);
+    }
+
+    fn record_level_change(
+        doc: &mut Document,
+        label: &str,
+        piece: u64,
+        previous: Mesh,
+        previous_multires: Option<oxy_mesh::multires::Multires>,
+        previous_rig: Option<oxy_mesh::rig::Rig>,
+        strokes: Option<(u64, u64, crate::living::LevelStrokeRecords)>,
+    ) {
+        if let Some(previous_rig) = previous_rig {
+            doc.history.record_compound(
+                label,
+                vec![
+                    Step::Topology { piece, previous, previous_multires },
+                    Step::Rig { piece, previous: Some(previous_rig) },
+                ],
+            );
+        } else {
+            doc.history.record_topology(label, piece, previous, previous_multires);
+        }
         if let Some((_, _, records)) = strokes
             && let Some(entry) = doc.history.newest_id()
+            && let Some(piece) = doc.scene.get(piece)
         {
-            doc.living.project_level_strokes(entry, doc.scene.active(), records);
+            doc.living.project_level_strokes(entry, piece, records);
         }
-        self.status = format!("{label}: level {} of {count}, {tris} triangles", active + 1);
     }
 
     /// Whether a running background job is rebuilding the active piece, so
@@ -10569,7 +10600,7 @@ impl Editor {
                 let status = Self::install_rebuilt_lower(doc, index, &job.label, mesh, multires);
                 format!("{status} in {secs:.1} s")
             }
-            Ok(JobResult::Levels { mesh, multires, previous, strokes }) => {
+            Ok(JobResult::Levels { mesh, multires, previous, rig, strokes }) => {
                 let doc = &mut self.documents[doc_idx];
                 let Some(index) = doc.scene.index_of(job.target) else {
                     return format!("{}: the piece was deleted meanwhile", job.label);
@@ -10585,12 +10616,8 @@ impl Editor {
                 let tris = mesh.triangle_count();
                 let prev_mesh = piece.replace_mesh(mesh);
                 piece.multires = multires;
-                doc.history.record_topology(&job.label, job.target, prev_mesh, previous);
-                if let Some((_, _, records)) = strokes
-                    && let Some(entry) = doc.history.newest_id()
-                {
-                    doc.living.project_level_strokes(entry, &doc.scene.pieces[index], records);
-                }
+                let previous_rig = rig.and_then(|rig| piece.rig.replace(*rig));
+                Self::record_level_change(doc, &job.label, job.target, prev_mesh, previous, previous_rig, strokes);
                 match level {
                     Some((a, c)) => format!("{}: level {} of {c}, {tris} triangles in {secs:.1} s", job.label, a + 1),
                     None => format!("{}: {tris} triangles in {secs:.1} s", job.label),
@@ -13123,6 +13150,57 @@ mod tests {
                 .zip(body.mesh.source_vertices())
                 .all(|(point, &source)| { point.abs_diff_eq(original[source as usize], 1e-4) })
         );
+    }
+
+    #[test]
+    fn add_level_after_binding_preserves_skin_weights_through_undo_and_save() {
+        let mut ed = editor();
+        let mut layout = oxy_mesh::armature::Armature::new(Vec3::NEG_Y * 0.65, 0.3, None);
+        layout.add_child(0, Vec3::Y * 0.65, 0.3);
+        let guide = Piece::spheres_piece("Guide", oxy_doc::ArmatureRecipe::spheres(layout, 160, 0.3));
+        let id = guide.id;
+        ed.scene.pieces.push(guide);
+        ed.bind_pose_rig(id);
+        wait_job(&mut ed);
+        let skin = ed.scene.active();
+        let parent = skin.parent;
+        let original = skin.rig.as_ref().unwrap().encode();
+
+        ed.add_level();
+        wait_job(&mut ed);
+        let check_levels = |skin: &Piece| {
+            let stack = skin.multires.as_ref().unwrap();
+            let rig = skin.rig.as_ref().unwrap();
+            assert!(rig.fits_surface(&skin.mesh, Some(stack)));
+            assert_eq!(rig.encode(), original);
+        };
+        check_levels(ed.scene.active());
+        assert_eq!(ed.scene.active().parent, parent);
+        ed.undo();
+        assert!(ed.scene.active().multires.is_none());
+        assert!(ed.scene.active().rig.as_ref().unwrap().fits(&ed.scene.active().mesh));
+        ed.redo();
+        check_levels(ed.scene.active());
+
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        ed.scene = Scene::from_data(saved).unwrap();
+        let index = ed.scene.pieces.iter().position(|piece| piece.name == "Sphere").unwrap();
+        ed.scene.set_active(index);
+        check_levels(ed.scene.active());
+        assert!(ed.scene.get(ed.scene.active().parent.unwrap()).unwrap().is_armature());
+        let id = ed.scene.active().id;
+        let before = ed.scene.active().mesh.positions.clone();
+        ed.pose_rig(vec![Vec3::ZERO, Vec3::Z * 30.0]);
+        wait_job(&mut ed);
+        assert_ne!(ed.scene.get(id).unwrap().mesh.positions, before, "{}", ed.status);
+        ed.step_level(-1);
+        wait_job(&mut ed);
+        ed.delete_higher_levels();
+        wait_job(&mut ed);
+        let skin = ed.scene.get(id).unwrap();
+        assert!(skin.multires.is_none());
+        assert!(skin.rig.as_ref().unwrap().fits(&skin.mesh));
+        assert_eq!(skin.rig.as_ref().unwrap().angles()[1], Vec3::Z * 30.0);
     }
 
     #[test]
@@ -23691,8 +23769,21 @@ mod tests {
         let before = e.scene.active().mesh.positions.clone();
         e.pose_rig(vec![Vec3::ZERO, Vec3::Z * 35.0]);
         wait_job(&mut e);
-        let posed = e.scene.active().mesh.positions.clone();
-        assert_ne!(posed, before, "{}", e.status);
+        assert_ne!(e.scene.active().mesh.positions, before, "{}", e.status);
+        let weights = e.scene.active().rig.as_ref().unwrap().encode();
+        e.level_job_triangles = 0;
+        e.add_level();
+        assert!(e.job.is_some(), "exercise the background path");
+        wait_job(&mut e);
+        let skin = e.scene.active();
+        let stack = skin.multires.as_ref().unwrap();
+        let rig = skin.rig.as_ref().unwrap();
+        assert_eq!(stack.active(), 1);
+        assert!(rig.fits_surface(&skin.mesh, Some(stack)));
+        assert_eq!(rig.encode(), weights, "preserve the authored FBX weights and current pose");
+        assert_ne!(skin.mesh.positions, before);
+        // Export the authored base and weights from the new stack as well.
+        let posed = skin.mesh.positions.clone();
         e.export(&output);
         wait_job(&mut e);
         assert!(e.status.starts_with("Exported"), "{}", e.status);

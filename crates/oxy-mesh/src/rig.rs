@@ -181,6 +181,31 @@ impl Rig {
         self.with_source_weights(&self.skeleton.weights, base)
     }
 
+    /// Use the existing live-order weights as the base of a new level stack.
+    pub fn carry_to_first_level(&self, mesh: &Mesh, stack: &Multires) -> Option<Self> {
+        (self.fits(mesh) && stack.is_bound_to(mesh) && stack.is_base_in_mesh_order()).then_some(())?;
+        let mut skin = self.clone();
+        skin.level_base = Some(stack.rig_base_signature());
+        Some(skin)
+    }
+
+    /// Retain the base weights when subdivision levels above it are removed.
+    pub fn carry_to_base_mesh(&self, mesh: &Mesh, stack: &Multires) -> Option<Self> {
+        (stack.active() == 0 && self.fits_surface(mesh, Some(stack))).then_some(())?;
+        let mut skin = self.clone();
+        if !stack.is_base_in_mesh_order() {
+            let weights = mesh
+                .source_vertices()
+                .iter()
+                .map(|&source| self.skeleton.weights.get(source as usize).cloned())
+                .collect::<Option<Weights>>()?;
+            Arc::make_mut(&mut skin.skeleton).weights = weights;
+        }
+        skin.topology = mesh.topology_version();
+        skin.level_base = None;
+        Some(skin)
+    }
+
     /// The weight table in the live mesh order (single-resolution skins).
     pub fn mesh_weights(&self, mesh: &Mesh) -> Option<&[Vec<(u16, f32)>]> {
         self.fits(mesh).then_some(&self.skeleton.weights)
@@ -878,6 +903,34 @@ mod tests {
         let restored = rebound.reposed(&rest, &posed_mesh.positions).unwrap();
         for (&before, &after) in mesh.positions.iter().zip(&restored) {
             assert!(after.abs_diff_eq(before, 1e-6), "{before:?} restored to {after:?}");
+        }
+    }
+
+    #[test]
+    fn skin_retains_its_weight_rows_when_entering_and_leaving_subdivision() {
+        let mesh = crate::primitives::icosphere(1, 1.0);
+        let mut guide = Armature::new(Vec3::NEG_Y, 0.4, None);
+        guide.add_child(0, Vec3::Y, 0.4);
+        let mut skin = Rig::from_armature(&guide, &mesh).unwrap();
+        assert!(skin.set_angles(vec![Vec3::ZERO, Vec3::Z * 24.0]));
+        let mut stack = Multires::new(&mesh);
+        let rig = skin.carry_to_first_level(&mesh, &stack).unwrap();
+        assert!(Arc::ptr_eq(&skin.skeleton, &rig.skeleton));
+        assert!(rig.fits_surface(&mesh, Some(&stack)));
+
+        let prepared = stack.prepare(&mesh);
+        let fine = Mesh::from_data(stack.add_level_prepared_with(prepared, true));
+        stack.bind(&fine);
+        assert!(rig.fits_surface(&fine, Some(&stack)));
+        assert!(rig.carry_to_base_mesh(&fine, &stack).is_none());
+        let prepared = stack.prepare(&fine);
+        let base = Mesh::from_data(stack.set_level_prepared(prepared, 0));
+        stack.bind(&base);
+        let collapsed = rig.carry_to_base_mesh(&base, &stack).unwrap();
+        assert!(collapsed.fits(&base));
+        assert_eq!(collapsed.pose(), skin.pose());
+        for (&source, row) in base.source_vertices().iter().zip(collapsed.mesh_weights(&base).unwrap()) {
+            assert_eq!(row, &skin.mesh_weights(&mesh).unwrap()[source as usize]);
         }
     }
 
