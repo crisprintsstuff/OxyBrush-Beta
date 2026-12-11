@@ -1,6 +1,6 @@
 # RFC 0084 · Vector displacement stamps
 
-**Status** · First desktop Beta implementation. [Request #222](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/222)
+**Status** · Desktop Beta import, stamping, and plane bake. [Request #222](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/222)
 
 A vector displacement map (VDM) describes movement along three axes at
 each pixel. A stamp can push vertices sideways as well as lift them from
@@ -50,8 +50,35 @@ requires a future format for carrying the map.
 - Confirm preview cancel restores the mesh and commit is one Undo step.
 - Reject invalid input while keeping the previously loaded map.
 
+## Bake a stamp
+
+Select a flat plane and open **Stroke > Bake VDM > Capture flat base**
+before sculpting. The built-in Plane supplies temporary bake UVs. An
+imported plane can use an existing unmirrored rectangular UV island.
+The bake fits the island to the image and keeps the plane's physical
+aspect ratio. Capturing a base does not change the piece or its UVs.
+
+Sculpt the plane, keep its topology and UV layout, and choose
+**Bake EXR…**. Set the longest image side to 256, 512, 1024, or 2048 pixels.
+Capture after any planned subdivision. Each open document holds one
+capture for the session. If your sculpt is already in Undo history, you
+can undo to the flat plane, capture it, then redo the sculpt.
+
+Use the original plane's positive U, positive V, and surface normal as
+the axes. Subtract each original vertex from its sculpted position,
+project the difference onto those axes, and divide by half the plane's
+diagonal. Rasterize the signed vectors in the original UV triangles,
+so even a sculpt that folds or overhangs its base keeps its correspondence.
+The bake fades the outer 5% of the map to zero and rejects gaps or
+interior overlaps in the UV raster. Export writes a float RGB OpenEXR
+file. For a close match, reimport it, align the stamp with the original
+U and V directions, use Constant falloff and full strength, and size the
+stamp radius to half the original plane's diagonal.
+
+The initial bake supports up to two million triangles and two million
+vertices. A bake runs in the background and writes the EXR atomically.
+
 ## Follow-up
 
-Bake a stamp from a sculpted UV-mapped plane. Define the baked map's local
-frame, sampling and border treatment, then verify a bake/import round trip
-before adding map storage to presets or replay recipes.
+Add a way to keep bake references across sessions and carry VDM maps in
+presets or replay recipes.
