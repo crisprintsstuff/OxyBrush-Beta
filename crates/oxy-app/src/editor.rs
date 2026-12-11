@@ -20037,9 +20037,24 @@ mod tests {
         assert!(!e.fur_comb_active());
     }
 
+    fn free_fur_tip(e: &Editor, coat: &oxy_mesh::fur::Coat) -> Vec2 {
+        use oxy_mesh::fur::guide_position;
+
+        let origin = Vec2::new(e.canvas[0], e.canvas[1]);
+        let size = e.canvas_size();
+        coat.strands(&e.scene.active().mesh)
+            .filter_map(|strand| {
+                let tip = guide_position(strand.transform, *strand.points.last()?);
+                (tip.x > 1.15 && tip.z > 0.3 && tip.y.abs() < 0.2)
+                    .then(|| origin + e.camera.project(tip, size).unwrap())
+            })
+            .find(|&p| e.surface_hit_at(p).is_none())
+            .expect("a strand projecting beyond the sculpt")
+    }
+
     #[test]
     fn comb_picks_strands_outside_the_sculpt_and_keeps_empty_space_navigation() {
-        use oxy_mesh::fur::{Coat, Settings, guide_position};
+        use oxy_mesh::fur::{Coat, Settings};
 
         let mut e = editor();
         e.symmetry = Symmetry::default();
@@ -20052,16 +20067,7 @@ mod tests {
         let mut coat = Coat::generate(&mesh.to_data(), settings);
         coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
         let origin = Vec2::new(e.canvas[0], e.canvas[1]);
-        let size = e.canvas_size();
-        let pixel = coat
-            .strands(mesh)
-            .filter_map(|strand| {
-                let tip = guide_position(strand.transform, *strand.points.last()?);
-                (tip.x > 1.15 && tip.z > 0.3 && tip.y.abs() < 0.2)
-                    .then(|| origin + e.camera.project(tip, size).unwrap())
-            })
-            .find(|&p| e.surface_hit_at(p).is_none())
-            .expect("a strand projecting beyond the sculpt");
+        let pixel = free_fur_tip(&e, &coat);
         let before = Arc::new(coat);
         e.scene.active_mut().fur = Some(Arc::clone(&before));
         let geometry = e.scene.active().mesh.positions.clone();
@@ -20096,6 +20102,93 @@ mod tests {
         e.pointer_up();
         assert_ne!(e.camera, view);
         assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+    }
+
+    #[test]
+    fn sculpt_fur_brushes_pick_strands_beyond_the_silhouette() {
+        use oxy_mesh::fur::{Coat, Settings};
+
+        let mut e = editor();
+        e.symmetry = Symmetry::default();
+        e.camera.snap(0.0, 0.0);
+        let mesh = &e.scene.active().mesh;
+        let mut coat = Coat::generate(&mesh.to_data(), Settings { length: 0.68, ..Settings::for_span(2.0) });
+        coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
+        for (index, heading) in coat.groom.as_mut().unwrap().directions.iter_mut().enumerate() {
+            *heading = if index.is_multiple_of(2) { Vec2::X * 0.24 } else { Vec2::Y * -0.18 };
+        }
+        let pixel = free_fur_tip(&e, &coat);
+        let before = Arc::new(coat);
+        e.scene.active_mut().fur = Some(before.clone());
+        let view = e.camera;
+        e.toggle_fur_brushes();
+
+        for brush in [BrushKind::Grab, BrushKind::Smooth, BrushKind::Pinch] {
+            e.pick_brush_from_key(brush);
+            e.radius_on_model = true;
+            e.brush_radius_world = 0.19;
+            *e.strength_mut(brush) = 1.0;
+            e.pointer = Some(pixel);
+            e.pointer_down(PointerButton::Primary);
+            assert!(matches!(e.drag, Drag::FurComb(_)), "{brush:?} should pick the strand");
+            e.pointer_moved(pixel + Vec2::Y * 18.0);
+            assert_ne!(e.scene.active().fur.as_ref().unwrap().groom, before.groom, "{brush:?} should groom the strand");
+            if brush == BrushKind::Grab {
+                e.pointer_moved(pixel);
+                assert_eq!(e.scene.active().fur.as_ref(), Some(&before), "Grab keeps the press footprint");
+                e.pointer_moved(pixel + Vec2::Y * 18.0);
+            }
+            e.pointer_up();
+            assert_eq!(e.camera, view);
+            assert_eq!(e.scene.active().fur.as_ref().unwrap().roots, before.roots);
+            e.undo_scene();
+            assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+        }
+    }
+
+    #[test]
+    fn fur_length_tools_pick_strands_without_bound_guides() {
+        use oxy_mesh::fur::{Coat, LengthTool, Settings};
+
+        for tool in [LengthTool::Scissors, LengthTool::Razor, LengthTool::Extend] {
+            let mut e = editor();
+            e.symmetry = Symmetry::default();
+            e.camera.snap(0.0, 0.0);
+            e.radius_on_model = true;
+            e.brush_radius_world = 0.15;
+            *e.strength_mut(e.brush_kind) = 1.0;
+            let mesh = &e.scene.active().mesh;
+            let mut coat = Coat::generate(&mesh.to_data(), Settings { length: 0.68, ..Settings::for_span(2.0) });
+            let length = if tool == LengthTool::Extend { 0.60 } else { 0.74 };
+            coat.lengths = Some(vec![length; coat.roots.len()].into());
+            let pixel = free_fur_tip(&e, &coat);
+            let before = Arc::new(coat);
+            e.scene.active_mut().fur = Some(before.clone());
+            let view = e.camera;
+            e.toggle_fur_length_tool(tool);
+            e.pointer = Some(pixel);
+
+            e.pointer_down(PointerButton::Primary);
+            assert!(matches!(e.drag, Drag::FurComb(_)), "{tool:?} should pick the strand");
+            let coat = e.scene.active().fur.as_ref().unwrap();
+            let lengths = coat.lengths.as_ref().unwrap();
+            assert!(lengths.iter().any(|&after| if tool == LengthTool::Extend {
+                after > length
+            } else {
+                after < length
+            }));
+            assert!(lengths.contains(&length), "a strand away from the cursor keeps its length");
+            assert!(coat.groom.is_none());
+            assert_eq!(e.camera, view);
+            e.cancel_drag();
+            assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_up();
+            assert_ne!(e.scene.active().fur.as_ref(), Some(&before));
+            e.undo_scene();
+            assert_eq!(e.scene.active().fur.as_ref(), Some(&before));
+        }
     }
 
     #[test]

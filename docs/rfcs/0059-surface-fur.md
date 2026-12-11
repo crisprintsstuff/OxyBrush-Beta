@@ -18,9 +18,9 @@ set the reach and influence. Release to record one Undo step. Escape cancels a
 drag or leaves Comb when idle.
 
 In Beta, **Sculpt fur** in the same panel targets the coat with the regular
-**Grab**, **Smooth**, and **Pinch** brushes. Start a Grab on the surface
-beneath the fur, then drag to bend the nearby guide tips from their starting
-directions. Pick **Smooth** or hold Shift to blend neighboring directions.
+**Grab**, **Smooth**, and **Pinch** brushes. Start on the sculpt or
+directly on a free strand. Grab keeps its starting footprint and bends the
+nearby guide tips from their starting directions. Pick **Smooth** or hold Shift to blend neighboring directions.
 Use **Pinch** to draw the guide tips toward the center of the stroke. Fully
 masked guides stay in place. Mirror copies use the piece’s symmetry. Press
 Esc during a stroke to cancel or when idle to return to the sculpt.
@@ -135,7 +135,7 @@ the slicer for the printer and material you use.
 - **Extend** lengthens strands toward the chosen length. It can regrow a
   shaved patch from its original roots or lengthen a lock.
 
-Choose the tool in **Materials > Fur > Length tools** and brush on the surface. Scissors
+Choose the tool in **Materials > Fur > Length tools** and brush on the sculpt or free strands. Scissors
 and Extend share a **Target length** in scene units. The current brush size
 and strength control reach and influence. The tools respect sculpt masks,
 hidden faces, and symmetry. Each stroke records one Undo step.
@@ -228,7 +228,7 @@ underlying guides. Rebinding keeps an effect when all its locks survive.
   attached to the same surface. Undo, Redo, and reopening preserve the groom.
 - Comb long strands outside the mesh silhouette and verify that a drag farther
   from the coat still orbits. Mirror copies follow the piece's symmetry.
-- Grab, Smooth, and Pinch edit the coat with one Undo step and preserve the root positions and sculpt geometry.
+- Grab, Smooth, and Pinch edit the coat from the sculpt or free strands with one Undo step. Root positions and sculpt geometry stay fixed.
 - Zooming away reduces the number of drawn strands. Zooming back restores the
   same coat, and split panes choose density independently.
 - Baking a groomed coat adds one closed piece with solid tufts. It exports
