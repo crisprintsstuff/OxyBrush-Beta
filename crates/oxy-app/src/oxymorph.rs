@@ -632,8 +632,8 @@ impl Editor {
         }
         state.pin_surface = result.pin_surface;
         state.preview = None;
-        doc.morph_unsaved = true;
-        doc.morph_autosave_pending = true;
+        doc.project_metadata_unsaved = true;
+        doc.project_metadata_autosave_pending = true;
         "OxyMorph sources matched. Preview the mix to check the projection.".into()
     }
 

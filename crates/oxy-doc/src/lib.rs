@@ -11,6 +11,7 @@ pub mod format;
 pub mod sculpt_patch;
 pub mod sdf;
 pub mod splats;
+pub mod vdm;
 
 use glam::{Mat4, Vec3};
 use oxy_mesh::multires::Multires;
@@ -947,6 +948,7 @@ pub struct SceneData {
     pub splat_reference: Option<splats::SplatReference>,
     pub cameras: cameras::ShotCameras,
     pub oxymorph: Option<SavedMorph>,
+    pub vdm_base: Option<vdm::SavedVdmBase>,
 }
 
 /// An unfinished OxyMorph mix, indexed by the saved pieces and their
@@ -1266,6 +1268,7 @@ impl Scene {
             splat_reference,
             cameras: self.cameras.clone(),
             oxymorph: None,
+            vdm_base: None,
         }
     }
 

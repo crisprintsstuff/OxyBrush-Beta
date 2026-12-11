@@ -2264,8 +2264,8 @@ impl Editor {
     }
 
     pub(crate) fn mark_morph_changed(&mut self) {
-        self.morph_unsaved = true;
-        self.morph_autosave_pending = true;
+        self.project_metadata_unsaved = true;
+        self.project_metadata_autosave_pending = true;
     }
 
     pub fn title(&self) -> String {
@@ -6478,8 +6478,8 @@ impl Editor {
         self.history.clear();
         self.saved_revision = self.history.revision();
         self.autosaved_revision = self.saved_revision;
-        self.morph_unsaved = false;
-        self.morph_autosave_pending = false;
+        self.project_metadata_unsaved = false;
+        self.project_metadata_autosave_pending = false;
         self.alphas_unsaved = false;
         self.pieces_unsaved = false;
         self.path = path;
@@ -6931,6 +6931,7 @@ impl Editor {
         let mut data = doc.scene.to_data();
         data.alphas = Self::doc_saved_alphas(doc);
         data.oxymorph = doc.oxymorph.as_ref().and_then(|morph| morph.saved(doc));
+        data.vdm_base = doc.vdm_base.as_ref().and_then(|base| base.saved(&doc.scene, &data));
         for (d, p) in data.pieces.iter_mut().zip(&doc.scene.pieces) {
             d.strokes = doc.living.saved(p);
             if let Some(checkpoint) = &mut d.sculpt_checkpoint {
@@ -7037,9 +7038,11 @@ impl Editor {
         let started = std::time::Instant::now();
         let mut alphas = Vec::new();
         let mut morph = None;
+        let mut vdm_base = None;
         match format::load(path).map(|mut d| {
             alphas = std::mem::take(&mut d.alphas);
             morph = d.oxymorph.take();
+            vdm_base = d.vdm_base.take();
             Scene::from_data(d)
         }) {
             Ok(Some(scene)) => {
@@ -7049,6 +7052,7 @@ impl Editor {
                 self.adopt_alphas(alphas);
                 self.replace_document(scene, Some(path.to_path_buf()));
                 let restored = self.oxymorph_reopen(morph);
+                self.vdm_base = vdm_base.and_then(|base| crate::vdm_bake::Base::restore(&self.scene, base));
                 self.link = Link::detect(path, &self.scene);
                 self.protect_path(path);
                 self.remember_recent(path);
@@ -7658,8 +7662,8 @@ impl Editor {
                     doc.saved_revision = doc.history.revision();
                     doc.alphas_unsaved = false;
                     doc.pieces_unsaved = false;
-                    doc.morph_unsaved = false;
-                    doc.morph_autosave_pending = false;
+                    doc.project_metadata_unsaved = false;
+                    doc.project_metadata_autosave_pending = false;
                     doc_id = doc.id;
                     link = doc.link.clone();
                 }
@@ -7714,8 +7718,8 @@ impl Editor {
             Ok(()) => {
                 if self.path.as_ref().is_some_and(|p| same_path(p, &target)) {
                     self.saved_revision = self.history.revision();
-                    self.morph_unsaved = false;
-                    self.morph_autosave_pending = false;
+                    self.project_metadata_unsaved = false;
+                    self.project_metadata_autosave_pending = false;
                 }
                 self.protect_path(&target);
                 self.status = format!("Sent to OxyCharacter ({})", target.display());
@@ -7873,7 +7877,7 @@ impl Editor {
                 let source_path = doc.path.clone();
                 let data = self.doc_scene_data(i);
                 self.documents[i].autosaved_revision = self.documents[i].history.revision();
-                self.documents[i].morph_autosave_pending = false;
+                self.documents[i].project_metadata_autosave_pending = false;
                 self.autosaver.start_for(doc_id, data, source_path);
                 break;
             }
@@ -7897,7 +7901,7 @@ impl Editor {
                 let source_path = doc.path.clone();
                 let data = self.doc_scene_data(i);
                 self.documents[i].autosaved_revision = self.documents[i].history.revision();
-                self.documents[i].morph_autosave_pending = false;
+                self.documents[i].project_metadata_autosave_pending = false;
                 self.autosaver.start_for(doc_id, data, source_path);
                 break;
             }
@@ -7907,9 +7911,11 @@ impl Editor {
     pub fn recover(&mut self, r: &autosave::Recoverable) {
         let mut alphas = Vec::new();
         let mut morph = None;
+        let mut vdm_base = None;
         match format::load(&r.path).map(|mut d| {
             alphas = std::mem::take(&mut d.alphas);
             morph = d.oxymorph.take();
+            vdm_base = d.vdm_base.take();
             Scene::from_data(d)
         }) {
             Ok(Some(scene)) => {
@@ -7929,6 +7935,7 @@ impl Editor {
                 self.adopt_alphas(alphas);
                 self.replace_document(scene, r.source_path.clone());
                 let restored = self.oxymorph_reopen(morph);
+                self.vdm_base = vdm_base.and_then(|base| crate::vdm_bake::Base::restore(&self.scene, base));
                 if let Some(orig) = &r.source_path {
                     self.protect_path(orig);
                 }
@@ -17059,6 +17066,33 @@ mod tests {
         e.pick_brush_from_key(BrushKind::Grab);
         e.sync_brush_look();
         assert_eq!(e.falloff, Falloff::Constant);
+    }
+
+    #[test]
+    fn vdm_bake_reference_reopens_on_the_saved_target_and_bakes() {
+        let mut ed = editor();
+        ed.scene = Scene::new(Piece::new("Plane", primitives::plane(16, 2.0)));
+        crate::vdm_bake::capture(&mut ed);
+        wait_job(&mut ed);
+        assert!(ed.is_modified());
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let moved = (mesh.vertex_count() / 2) as u32;
+        mesh.positions[moved as usize] += Vec3::Y * 0.15;
+        mesh.update_after_move(&[moved]);
+
+        let dir = std::env::temp_dir().join(format!("oxy-vdm-bake-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("plane.oxb");
+        assert!(ed.save(&project));
+        let mut reopened = editor();
+        reopened.open(&project);
+        assert!(crate::vdm_bake::ready(&reopened), "{}", reopened.status);
+        assert!(!reopened.is_modified());
+        let request = crate::vdm_bake::request(&reopened).unwrap();
+        crate::vdm_bake::start(&mut reopened, request, dir.join("restored"));
+        wait_job(&mut reopened);
+        assert!(crate::vdm_import::load(&dir.join("restored.exr")).is_ok(), "{}", reopened.status);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

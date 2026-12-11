@@ -207,6 +207,7 @@
 //!   fingerprint:f32*3`. Older readers skip it; the tubes stay ordinary
 //!   triangles.
 //! - `SDFM` (optional): the preceding piece's editable SDF model.
+//! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //!   Version 2 appends XYZ rotation in degrees to each primitive record.
 //!   Version 3 uses the version 2 primitive records, then a u32 stroke count.
 //!   Each stroke stores a u8 operation (0 add, 1 subtract), f32 radius, u32
@@ -673,6 +674,11 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         if let Some(binding) = &splat.binding {
             sections.push((*b"SPBD", encode_splat_binding(binding)));
         }
+    }
+    if let Some(base) = &scene.vdm_base
+        && scene.pieces.get(base.piece as usize).is_some_and(|piece| base.matches(&piece.mesh))
+    {
+        sections.push((*b"VDMB", encode_vdm_base(base)));
     }
     if let Some(morph) = &scene.oxymorph {
         sections.push((*b"OMPH", encode_morph(morph)));
@@ -1170,6 +1176,46 @@ const MORPH_VERTEX_BYTES: usize = 12;
 const MORPH_PROJECTED_BYTES: usize = 32;
 const MAX_MORPH_VERTICES: usize = crate::MORPH_MAX_TRIANGLES * 3;
 
+// Version 1: version:u32, saved piece index:u32, signature:u64,
+// point count:u32, followed by the plane positions (XYZ f32).
+const VDM_HEADER_BYTES: usize = 20;
+
+fn encode_vdm_base(base: &crate::vdm::SavedVdmBase) -> Vec<u8> {
+    let mut out = Vec::with_capacity(VDM_HEADER_BYTES + 12 * base.positions.len());
+    out.extend(1u32.to_le_bytes());
+    out.extend(base.piece.to_le_bytes());
+    out.extend(base.signature.to_le_bytes());
+    out.extend((base.positions.len() as u32).to_le_bytes());
+    for position in &base.positions {
+        for value in position.to_array() {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn decode_vdm_base(raw: &[u8]) -> Option<crate::vdm::SavedVdmBase> {
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u32().ok()? != 1 {
+        return None;
+    }
+    let piece = r.u32().ok()?;
+    let signature = r.u64().ok()?;
+    let count = r.u32().ok()? as usize;
+    if count == 0 || count > crate::vdm::MAX_VDM_PLANE_SIZE || raw.len() != VDM_HEADER_BYTES + count * 12 {
+        return None;
+    }
+    let mut positions = Vec::with_capacity(count);
+    for _ in 0..count {
+        let p = Vec3::new(r.f32().ok()?, r.f32().ok()?, r.f32().ok()?);
+        if !p.is_finite() {
+            return None;
+        }
+        positions.push(p);
+    }
+    Some(crate::vdm::SavedVdmBase { piece, signature, positions })
+}
+
 fn encode_morph(morph: &crate::SavedMorph) -> Vec<u8> {
     use crate::{MorphBinding, MorphView};
     use oxy_mesh::morph::MixBrush;
@@ -1511,6 +1557,7 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let packed_len = r.u64()?;
         let crc = r.u32()?;
         let morph = &tag == b"OMPH";
+        let vdm_base = &tag == b"VDMB";
         let cameras = &tag == b"CAMR";
         let render_material = &tag == b"PMAT";
         let shot_lights = &tag == b"PLIT";
@@ -1534,6 +1581,7 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             || sdf_model
             || checkpoint
             || morph
+            || vdm_base
             || cameras
             || splats
             || splat_binding
@@ -1575,6 +1623,12 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                 || !scene.splat_reference.as_ref().is_some_and(|s| s.binding.is_none()))
         {
             log::warn!("ignoring oversized, repeated or orphaned Gaussian binding");
+            continue;
+        }
+        if vdm_base
+            && (raw_len > (VDM_HEADER_BYTES + 12 * crate::vdm::MAX_VDM_PLANE_SIZE) as u64 || scene.vdm_base.is_some())
+        {
+            log::warn!("ignoring oversized or repeated VDM bake reference");
             continue;
         }
         if morph && raw_len > (MORPH_HEADER_BYTES + 1 + MAX_MORPH_VERTICES * MORPH_PROJECTED_BYTES) as u64 {
@@ -2282,6 +2336,13 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                 Ok(a) => scene.alphas.push(a),
                 Err(e) => log::warn!("ignoring a damaged brush alpha: {e}"),
             },
+            b"VDMB" => {
+                if let Some(base) = decode_vdm_base(&raw) {
+                    scene.vdm_base = Some(base);
+                } else {
+                    log::warn!("ignoring unsupported or damaged VDM bake reference");
+                }
+            }
             b"OMPH" => match decode_morph(&raw) {
                 Some(saved) => scene.oxymorph = Some(saved),
                 None => log::warn!("ignoring unsupported or damaged OxyMorph session"),
@@ -2299,6 +2360,14 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             },
             _ => log::warn!("skipping unknown section {:?}", String::from_utf8_lossy(&tag)),
         }
+    }
+    if scene
+        .vdm_base
+        .as_ref()
+        .is_some_and(|base| !scene.pieces.get(base.piece as usize).is_some_and(|piece| base.matches(&piece.mesh)))
+    {
+        log::warn!("ignoring VDM bake reference that does not match its saved target");
+        scene.vdm_base = None;
     }
     // No `PIEC` sections is an empty scene, not a damaged file.
     Ok(scene)
@@ -4834,6 +4903,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         }
     }
 
@@ -4896,6 +4966,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let bytes = encode(&data);
         assert_eq!(bytes.windows(4).filter(|w| w == b"CAGE").count(), 1);
@@ -4945,6 +5016,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PLYC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -4979,6 +5051,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PLYC").count(), 0);
     }
@@ -5054,6 +5127,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"STRK").count(), 1);
         let decoded = decode(&bytes).unwrap().pieces.remove(0);
@@ -5126,6 +5200,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"CRSE").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5174,6 +5249,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PINS").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5195,6 +5271,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PINS").count(), 0);
     }
@@ -5317,6 +5394,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBE").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5368,6 +5446,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBX").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5426,6 +5505,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5456,6 +5536,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert!(!bytes.windows(4).any(|w| w == b"TUBC"));
     }
@@ -5501,6 +5582,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBP").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5566,6 +5648,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TPRC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5590,6 +5673,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert!(!bytes.windows(4).any(|w| w == b"TPRC"));
     }
@@ -5704,6 +5788,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let bytes = encode(&scene);
         let back = decode(&bytes).unwrap();
@@ -5742,6 +5827,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         let mut reopened = decode(&bytes).unwrap().pieces.remove(0).into_piece();
         let stack = reopened.multires.as_mut().unwrap();
@@ -5781,6 +5867,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let bytes = encode(&scene);
         assert_eq!(bytes.windows(4).filter(|w| w == b"MRPT").count(), 1);
@@ -5824,6 +5911,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let bytes = encode(&scene);
         assert_eq!(bytes.windows(4).filter(|w| w == b"MRCC").count(), 1);
@@ -5891,6 +5979,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let points_at_theirs = |p: &Piece| {
             let map = p.current_origin().expect("origin while topology is unchanged");
@@ -5910,6 +5999,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let bytes = encode(&saved);
         assert_eq!(bytes.windows(4).filter(|w| w == b"VMAP").count(), 1);
@@ -5967,6 +6057,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"MATL").count(), 1);
         let back = decode(&bytes).unwrap();
@@ -6123,6 +6214,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         let bytes = encode(&scene);
         let back = decode(&bytes).unwrap();
