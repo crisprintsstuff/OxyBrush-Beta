@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, volume masks, and incremental preview meshing
+**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, volume masks, chisel profiles, and incremental preview meshing
 
 ## Workflow
 
@@ -67,6 +67,28 @@ the stroke point limit stays unapplied. The applied stroke stores its
 sampled sweep in the existing project recipe.
 [Kizamu, §4.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
+## Chisel profiles
+
+In **Carve Volume**, choose **Flat** for a flat-bottomed groove or
+**V groove** for a sloped cut that gets deeper toward its center. Set
+**Half width** and **Depth** in model units, then draw freehand or
+enable **Draw curve**. The profile follows the surface captured at
+the start of the stroke. Moving a curve handle recalculates the
+surface normals along the reshaped path. Volume masks apply to both
+profiles.
+
+For each path segment, project onto its centerline and interpolate the
+two stored surface normals. Resolve the sample's offset into height
+and lateral distance from that normal. The lateral distance defines
+the mouth and rounds the ends of a segment. Flat uses a constant-depth
+floor. V groove tapers the depth with the lateral distance. Take the
+union of segment fields and cap the carved result against the field at
+the start of the stroke plus the requested depth. Sample intersecting
+tiles before filtering to the surface band because the changing normal
+can steepen the field. The grid limits how sharply thin grooves and
+tight turns can be resolved.
+[Kizamu, §§4.2 and 4.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
 ## Volume masks
 
 Choose **Volume Mask** and click or drag on the preview to paint
@@ -97,8 +119,8 @@ Evaluate signed distances to the analytic spheres and boxes. Transform each
 sample into a rotated box's local coordinates with a precomputed inverse
 rotation. Compose the distances
 in list order using the minimum for an addition and the maximum against
-the negated cutter for a subtraction. Each brush stroke is a union of
-capsules between sampled points, or a sphere for a dab. Apply strokes in
+the negated cutter for a subtraction. Round brush strokes union capsules between sampled points. Chisels union
+oriented groove segments. Apply strokes in
 order after the primitive stack. For Add and Carve, use a quadratic smooth
 minimum or maximum with a blend width equal to the radius times Blend.
 Include the additive blend width when sizing the grid. Far-away cutters have no effect on sampling
@@ -173,7 +195,8 @@ Version 4 adds Smooth Volume and saves each stroke's blend or strength.
 Version 5 adds a depth-controlled carve operation. Its stroke amount is
 the depth divided by the radius, and its path stores the offset cutter centers.
 Version 6 adds Paint Mask, Erase Mask, and an empty-path Clear Mask record.
-Versions 1–5 retain their existing shapes and joins. Older readers can
+Version 7 adds chisel operations and stores a surface normal for each
+point of a chisel stroke. Versions 1–6 retain their existing shapes and joins. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
@@ -186,8 +209,7 @@ mesh to a block-shaped copy through its own workflow.
 
 ## Next modeling passes
 
-1. Chisel profiles with orientation along a curve.
-2. Adaptive detail with meshing across tiles at different resolutions.
+Adaptive detail with meshing across tiles at different resolutions.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
