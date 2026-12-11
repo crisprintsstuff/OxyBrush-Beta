@@ -1,7 +1,7 @@
 # RFC 0051 — Detail reproject (Project detail)
 
 - **Status:** Phase 1 and Phase 2 mask protection and vertex color transfer
-  implemented. Relaxation, subdivision preservation, and Phase 3 are open.
+  and subdivision preservation implemented. Relaxation and Phase 3 are open.
 - **Builds on:** Retopology **Subdivide and project**
   (`Editor::retopo_project_detail`), [`oxy_topo::SurfaceProjector`](../../crates/oxy-topo/src/transfer.rs),
   Scene Project brush ([#295](https://github.com/crisprintsstuff/OxyBrush/issues/295))
@@ -65,8 +65,9 @@ Expose closest-point projection as **Mesh > Project detail**, reusing
   The destination mask, visibility, UVs and face groups are retained.
 - Optional **iterations** / light surface relaxation after project.
 - Optional source mask transfer.
-- Project the **active subdivision level** in place without dropping the stack
-  when that is safe.
+- **Implemented**: Project the **active subdivision level** in place. Keep
+  the coarser levels and rebuild finer levels with their stored detail.
+  Undo and Redo restore the mesh and its subdivision stack together.
 
 ### Phase 3 (open)
 

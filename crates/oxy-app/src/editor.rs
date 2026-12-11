@@ -1267,6 +1267,7 @@ pub enum JobResult {
         mesh: Mesh,
         source: [u64; 3],
         recolored: bool,
+        multires: Option<Box<oxy_mesh::multires::Multires>>,
     },
     /// A shaped Line Split, checked against the mesh that was cut.
     OutlineSplit {
@@ -9967,7 +9968,8 @@ impl Editor {
     /// (same default as the Scene Project brush). When `Some(id)`, only that
     /// piece is used, whether or not it is visible. Closest-point projection
     /// via [`oxy_topo::SurfaceProjector`] respects the target mask and can
-    /// carry source paint. Subdivision levels are removed on a changed mesh.
+    /// carry source paint. On a subdivided piece the active level is
+    /// projected in place, with the rest of the stack retained.
     pub fn project_detail_onto(&mut self, source: Option<u64>) {
         if !self.need_piece() {
             return;
@@ -10013,9 +10015,15 @@ impl Editor {
                 v
             }
         };
-        let mut mesh = self.scene.active().mesh.clone();
+        let piece = self.scene.active();
+        if piece.multires.as_ref().is_some_and(|stack| !stack.is_bound_to(&piece.mesh)) {
+            self.status = "Project detail: the active subdivision level changed".into();
+            return;
+        }
+        let mut mesh = piece.mesh.clone();
         let stamp = repair_source(&mesh);
         let transfer_color = self.project_detail_color;
+        let mut multires = piece.multires.clone().map(Box::new);
         let label = match source {
             Some(id) => {
                 let name = self.scene.get(id).map(|p| p.name.as_str()).unwrap_or("piece");
@@ -10025,11 +10033,34 @@ impl Editor {
         };
         self.start_job(label, Vec::new(), move || {
             let refs: Vec<&Mesh> = sources.iter().collect();
+            let before_paint = (transfer_color
+                && multires.as_ref().is_some_and(|stack| !stack.unclamped_paint().is_empty()))
+            .then(|| mesh.color.clone());
             let (moved, recolored) = oxy_topo::SurfaceProjector::new(&refs).project_detail(&mut mesh, transfer_color);
             if !moved && !recolored {
                 return Err("No vertices changed".into());
             }
-            Ok(JobResult::ProjectedDetail { mesh, source: stamp, recolored })
+            if let Some(stack) = multires.as_mut() {
+                if moved {
+                    stack.set_projected_positions(&mesh);
+                }
+                if recolored && let Some(old) = before_paint {
+                    let mut replaced = std::collections::HashSet::new();
+                    for ((&before, &after), index) in old.iter().zip(&mesh.color).zip(stack.level_indices(&mesh)) {
+                        if before != after {
+                            replaced.insert(index);
+                        }
+                    }
+                    let paint = stack
+                        .unclamped_paint()
+                        .iter()
+                        .copied()
+                        .filter(|(index, _)| !replaced.contains(index))
+                        .collect();
+                    stack.restore_unclamped_paint_data(paint);
+                }
+            }
+            Ok(JobResult::ProjectedDetail { mesh, source: stamp, recolored, multires })
         });
     }
 
@@ -10911,6 +10942,7 @@ impl Editor {
                     return format!("{}: the piece was deleted meanwhile", job.label);
                 };
                 let mut remesh_scan = None;
+                let mut projected_levels = None;
                 let mesh = match result {
                     JobResult::Mesh(mesh) => mesh,
                     JobResult::Remeshed { mesh, scan } => {
@@ -10920,13 +10952,14 @@ impl Editor {
                         remesh_scan = Some(*scan);
                         mesh
                     }
-                    JobResult::ProjectedDetail { mesh, source, recolored } => {
+                    JobResult::ProjectedDetail { mesh, source, recolored, multires } => {
                         if repair_source(&doc.scene.pieces[target_index].mesh) != source {
                             return "Project detail cancelled because the target changed".into();
                         }
                         if is_active && recolored {
                             self.view.show_vertex_color = true;
                         }
+                        projected_levels = multires.map(|stack| *stack);
                         mesh
                     }
                     JobResult::OutlineSplit { cut, source } => {
@@ -10962,7 +10995,7 @@ impl Editor {
                 let target_index = doc.scene.index_of(job.target).unwrap_or(target_index);
                 let target_piece = &mut doc.scene.pieces[target_index];
                 let prev = target_piece.replace_mesh(mesh);
-                let prev_levels = target_piece.multires.take();
+                let prev_levels = std::mem::replace(&mut target_piece.multires, projected_levels);
                 steps.push(Step::Topology { piece: job.target, previous: prev, previous_multires: prev_levels });
                 let mut binding_status = String::new();
                 if let Some(update) = remesh_scan
@@ -17602,6 +17635,53 @@ mod tests {
         e.symmetrize(0, true);
         assert!(e.job.is_none());
         assert!(e.status.starts_with("Nothing to keep"), "{}", e.status);
+    }
+
+    #[test]
+    fn project_detail_keeps_lower_positions_and_finer_subdivision_levels() {
+        let mut ed = editor();
+        let source_id = ed.scene.active().id;
+        ed.scene.active_mut().mesh.color.fill(Vec3::X);
+        ed.add_piece(Piece::new("Cage", primitives::cube(2, 0.6)), "Add Cage");
+        for _ in 0..2 {
+            ed.add_level();
+            wait_job(&mut ed);
+        }
+        ed.step_level(-1);
+        wait_job(&mut ed);
+        let piece = ed.scene.active_mut();
+        piece.mesh.mask[0] = 1.0;
+        let before = piece.mesh.to_data();
+        let stack_before = piece.multires.as_ref().unwrap().clone();
+        let base = stack_before.base_positions().to_vec();
+        let highest = stack_before.triangle_count(2);
+
+        ed.project_detail_color = true;
+        ed.project_detail_onto(Some(source_id));
+        wait_job(&mut ed);
+        let piece = ed.scene.active();
+        let stack = piece.multires.as_ref().unwrap();
+        let after = piece.mesh.to_data();
+        assert_eq!(stack.active(), 1);
+        assert_eq!(stack.level_count(), 3);
+        assert_eq!(stack.base_positions(), base);
+        assert_eq!(stack.triangle_count(2), highest);
+        assert_eq!(after.triangles, before.triangles);
+        assert_eq!(after.positions[0], before.positions[0]);
+        assert!(after.positions[1..].iter().all(|v| (v.length() - 1.0).abs() < 0.08));
+        assert_eq!(after.color[0], Vec3::ONE);
+        assert!(after.color[1..].iter().all(|v| v.distance(Vec3::X) < 1e-5));
+
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, before.positions);
+        assert_eq!(ed.scene.active().multires.as_ref().unwrap(), &stack_before);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, after.positions);
+
+        ed.step_level(1);
+        wait_job(&mut ed);
+        assert_eq!(ed.scene.active().mesh.triangle_count(), highest);
+        assert!(ed.scene.active().mesh.positions.iter().any(|v| v.length() > 0.85));
     }
 
     #[test]
