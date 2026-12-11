@@ -92,6 +92,8 @@ pub struct Document {
     pub(crate) alphas_unsaved: bool,
     pub(crate) captures: u32,
     pub capture_alpha_size: u32,
+    pub(crate) vdm_base: Option<Arc<crate::vdm_bake::Base>>,
+    pub(crate) vdm_bake_resolution: u32,
 
     // Per-tab Tool Settings
     pub brush_kind: BrushKind,
@@ -271,6 +273,8 @@ impl Document {
             alphas_unsaved: false,
             captures: 0,
             capture_alpha_size: 1024,
+            vdm_base: None,
+            vdm_bake_resolution: 512,
             brush_kind: BrushKind::Draw,
             brush_radius_pt: 50.0,
             radius_on_model: false,
