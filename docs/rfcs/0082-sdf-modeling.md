@@ -274,10 +274,12 @@ surface cannot discard that work.
 The [Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
 mesh to a block-shaped copy through its own workflow.
 
-## Next modeling passes
+## Beta availability
 
-Extending bounded coarse sampling to more field regions, including smooth
-areas created by earlier volume strokes.
+OxyBrush 6.0.0-beta.5.5 includes depth-limited carving, chisel profiles,
+editable volume curves, volume masks, adaptive mesh detail, and coarse
+field samples for eligible smooth regions created by earlier strokes.
+Settled previews reuse unaffected field and contour tiles.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
