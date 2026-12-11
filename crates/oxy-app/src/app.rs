@@ -194,6 +194,14 @@ enum DialogReply {
     },
     ImportKeymap(Option<PathBuf>),
     ExportKeymap(Option<PathBuf>),
+    ImportWorkspaceLayout {
+        workspace: crate::workspace::Workspace,
+        path: Option<PathBuf>,
+    },
+    ExportWorkspaceLayout {
+        text: String,
+        path: Option<PathBuf>,
+    },
     Export(Option<PathBuf>),
     ExportMorph {
         doc_id: u64,
@@ -2126,6 +2134,30 @@ impl App {
                 }
                 self.spawn_dialog(dialog.save_file(), DialogReply::ExportKeymap);
             }
+            UiAction::ImportWorkspaceLayout | UiAction::ExportWorkspaceLayout => {
+                if self.dialog_active || ed.workspace.addon().is_some() {
+                    return;
+                }
+                let workspace = ed.workspace.selected;
+                let ext = crate::workspace::LAYOUT_EXTENSION;
+                let mut dialog = rfd::AsyncFileDialog::new().add_filter("OxyBrush workspace layout", &[ext]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                if action == UiAction::ExportWorkspaceLayout {
+                    let text = ed.workspace.export_layout(workspace);
+                    let dialog = dialog.set_file_name(format!("{}.{ext}", workspace.label()));
+                    self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportWorkspaceLayout {
+                        text,
+                        path,
+                    });
+                } else {
+                    self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::ImportWorkspaceLayout {
+                        workspace,
+                        path,
+                    });
+                }
+            }
             UiAction::Export => {
                 if self.dialog_active {
                     return;
@@ -2506,6 +2538,26 @@ impl App {
                     self.editor.status = match self.editor.keymap.save(&p) {
                         Ok(()) => format!("Exported keymap to {}", p.display()),
                         Err(e) => format!("Could not export: {e}"),
+                    };
+                }
+                DialogReply::ImportWorkspaceLayout { workspace, path: Some(path) } => {
+                    let result = crate::workspace::read_layout_file(&path)
+                        .map_err(|err| err.to_string())
+                        .and_then(|text| self.editor.workspace.import_layout(workspace, &text).map_err(str::to_owned));
+                    self.editor.status = match result {
+                        Ok(()) => format!("Loaded {} workspace layout from {}", workspace.label(), path.display()),
+                        Err(err) => format!("Could not load workspace layout: {err}"),
+                    };
+                }
+                DialogReply::ExportWorkspaceLayout { text, path: Some(path) } => {
+                    let path = if path.extension().is_none() {
+                        path.with_extension(crate::workspace::LAYOUT_EXTENSION)
+                    } else {
+                        path
+                    };
+                    self.editor.status = match oxy_io::write_atomic(&path, text.as_bytes()) {
+                        Ok(()) => format!("Saved workspace layout to {}", path.display()),
+                        Err(err) => format!("Could not save workspace layout: {err}"),
                     };
                 }
                 DialogReply::Export(Some(p)) => {

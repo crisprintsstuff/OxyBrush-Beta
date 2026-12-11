@@ -1556,6 +1556,8 @@ pub struct Editor {
     /// Interface layout (Standard / Compact / Touch).
     pub layout: crate::settings::UiLayout,
     pub workspace: crate::workspace::WorkspaceSettings,
+    pub request_import_layout: bool,
+    pub request_export_layout: bool,
     /// Show the welcome window at every start (remembered setting).
     pub welcome_at_startup: bool,
     pub discord_presence: bool,
@@ -1986,6 +1988,8 @@ impl Default for Editor {
             show_welcome: true,
             layout: crate::settings::UiLayout::Standard,
             workspace: Default::default(),
+            request_import_layout: false,
+            request_export_layout: false,
             welcome_at_startup: false,
             discord_presence: false,
             touch_modifiers: Modifiers::default(),

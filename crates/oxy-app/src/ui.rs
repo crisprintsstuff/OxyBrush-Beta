@@ -60,6 +60,8 @@ pub enum UiAction {
     ImportKeymap,
     /// Export the current keymap.
     ExportKeymap,
+    ImportWorkspaceLayout,
+    ExportWorkspaceLayout,
     /// Pick and run a Python script file.
     RunScript,
     InstallAddon,
@@ -1082,6 +1084,12 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     if std::mem::take(&mut ed.request_export_keymap) {
         action = Some(UiAction::ExportKeymap);
+    }
+    if std::mem::take(&mut ed.request_import_layout) {
+        action = Some(UiAction::ImportWorkspaceLayout);
+    }
+    if std::mem::take(&mut ed.request_export_layout) {
+        action = Some(UiAction::ExportWorkspaceLayout);
     }
     if std::mem::take(&mut ed.request_run_script) {
         action = Some(UiAction::RunScript);
@@ -10873,7 +10881,7 @@ mod tests {
         click_in_screen(ed, ctx, at, egui::vec2(1440.0, 900.0));
     }
 
-    fn click_in_screen(ed: &mut Editor, ctx: &egui::Context, at: egui::Pos2, size: egui::Vec2) {
+    fn click_in_screen(ed: &mut Editor, ctx: &egui::Context, at: egui::Pos2, size: egui::Vec2) -> Option<UiAction> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let frames = [
             vec![egui::Event::PointerMoved(at)],
@@ -10891,13 +10899,15 @@ mod tests {
             }],
             vec![],
         ];
+        let mut action = None;
         for events in frames {
             let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| {
-                draw(ui, ed);
+                action = draw(ui, ed).0.or(action);
             });
             out.textures_delta.clear();
         }
+        action
     }
 
     /// Lay the UI out with accessibility on and return the screen rects of
@@ -12003,6 +12013,24 @@ mod tests {
         assert!(ed.show_inspector);
         assert_eq!(ed.workspace.active_tab(&[Panel::Brush, Panel::Alpha]), Some(Panel::Alpha));
         assert!(ed.workspace.placements().iter().any(|entry| entry.panel == Panel::Alpha && entry.dock == Dock::Left));
+    }
+
+    #[test]
+    fn workspace_layout_menu_requests_native_file_dialogs() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1440.0, 900.0);
+        for (label, expected) in [
+            ("Save workspace layout…", UiAction::ExportWorkspaceLayout),
+            ("Load workspace layout…", UiAction::ImportWorkspaceLayout),
+        ] {
+            let layout = widgets_labelled(&mut ed, &ctx, "Layout")[0].center();
+            click_at(&mut ed, &ctx, layout);
+            let item = widgets_labelled(&mut ed, &ctx, label)[0].center();
+            assert_eq!(click_in_screen(&mut ed, &ctx, item, size), Some(expected));
+        }
     }
 
     #[test]
