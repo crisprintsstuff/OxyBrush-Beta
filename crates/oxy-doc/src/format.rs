@@ -2727,15 +2727,18 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_ROTATED_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
     + 4
     + SDF_STROKE_HEADER_BYTES * oxy_mesh::sdf::MAX_BRUSH_STROKES
-    + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS;
+    + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS
+    + 1; // SDFM v8 detail flag
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| matches!(s.operation, BrushOperation::Chisel(_))) {
-        7_u32
+    let version = if model.adaptive_detail {
+        8_u32
+    } else if model.brush_strokes.iter().any(|s| matches!(s.operation, BrushOperation::Chisel(_))) {
+        7
     } else if model.brush_strokes.iter().any(|s| s.operation.is_mask()) {
         6
     } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::DepthCarve) {
@@ -2797,6 +2800,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             }
         }
     }
+    if version >= 8 {
+        raw.push(u8::from(model.adaptive_detail));
+    }
     raw
 }
 
@@ -2811,7 +2817,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=7 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=8 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -2850,7 +2856,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let mut brush_strokes = Vec::new();
     if version >= 3 {
         let count = r.u32()? as usize;
-        if !(1..=MAX_BRUSH_STROKES).contains(&count) {
+        if count > MAX_BRUSH_STROKES || (count == 0 && version < 8) {
             return Err(invalid());
         }
         let mut total = 0;
@@ -2887,13 +2893,22 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             brush_strokes.push(stroke);
         }
     }
+    let adaptive_detail = if version >= 8 {
+        match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid()),
+        }
+    } else {
+        false
+    };
     if r.pos != raw.len()
         || !(primitives.iter().any(|p| p.operation == Operation::Add)
             || brush_strokes.iter().any(|s| s.operation == BrushOperation::Add))
     {
         return Err(invalid());
     }
-    Ok(crate::sdf::SdfModel { primitives, brush_strokes, resolution, vertices, triangles, surface })
+    Ok(crate::sdf::SdfModel { primitives, brush_strokes, resolution, adaptive_detail, vertices, triangles, surface })
 }
 
 fn encode_tubes(tubes: &[crate::TubeRecipe]) -> Vec<u8> {
@@ -4300,6 +4315,24 @@ mod tests {
 
         let normal = raw.len() - 4;
         raw[normal..].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn sdf_adaptive_detail_round_trips_a_primitive_only_model() {
+        use oxy_mesh::sdf::{Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
+        let old_recipe = encode_sdf_model(&model);
+        assert!(!decode_sdf_model(&old_recipe).unwrap().adaptive_detail);
+
+        model.adaptive_detail = true;
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &8_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        *raw.last_mut().unwrap() = 2;
         assert!(decode_sdf_model(&raw).is_err());
     }
 

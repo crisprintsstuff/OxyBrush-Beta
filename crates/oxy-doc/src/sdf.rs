@@ -10,6 +10,7 @@ pub struct SdfModel {
     pub primitives: Vec<Primitive>,
     pub brush_strokes: Vec<BrushStroke>,
     pub resolution: u32,
+    pub adaptive_detail: bool,
     pub(crate) vertices: u32,
     pub(crate) triangles: u32,
     /// Digest of the generated positions and faces in the current mesh order.
@@ -22,6 +23,7 @@ impl SdfModel {
             primitives,
             brush_strokes: Vec::new(),
             resolution,
+            adaptive_detail: false,
             vertices: mesh.vertex_count() as u32,
             triangles: mesh.triangle_count() as u32,
             surface: surface(&mesh.positions, &mesh.triangles),
