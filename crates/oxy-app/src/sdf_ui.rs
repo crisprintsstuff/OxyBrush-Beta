@@ -137,8 +137,10 @@ pub(crate) fn open(ed: &mut Editor) {
     draft.brushes.strokes.clone_from(&model.brush_strokes);
     if can_update(ed, piece) {
         draft.target = Some((piece.id, piece.mesh.topology_version()));
-        draft.requested = Some(0);
-        draft.completed = Some(0);
+        if !draft.brushes.has_mask() {
+            draft.requested = Some(0);
+            draft.completed = Some(0);
+        }
         draft.mesh = Some(piece.mesh.clone());
     } else {
         draft.copy = true;
@@ -215,6 +217,7 @@ fn schedule(ed: &mut Editor) {
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
     let strokes = draft.brushes.strokes.clone();
     let pending = draft.brushes.pending();
+    let show_mask = draft.brushes.has_mask() || pending.as_ref().is_some_and(|s| s.operation.is_mask());
     let interactive = draft.previewing();
     let resolution = if draft.interacting() { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
     // Preserve the full-resolution checkpoint while dragging at a lower resolution.
@@ -222,7 +225,14 @@ fn schedule(ed: &mut Editor) {
     let mut cache = std::mem::take(&mut draft.preview_caches[cache_slot]);
     draft.requested = Some(revision);
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
-        let result = cache.mesh(&shapes, &strokes, pending.as_ref(), resolution);
+        let result = cache.mesh(&shapes, &strokes, pending.as_ref(), resolution).map(|mesh| {
+            mesh.map(|mut mesh| {
+                if show_mask {
+                    sdf_model::tint_volume_mask(&mut mesh, &strokes, pending.as_ref());
+                }
+                mesh
+            })
+        });
         Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, cache_slot, cache, result })))
     });
 }
@@ -289,7 +299,8 @@ fn ready_count(ed: &mut Editor) -> Option<usize> {
 
 pub(crate) fn bake(ed: &mut Editor) {
     let Some(count) = ready_count(ed) else { return };
-    let mesh = ed.sdf_draft.take().unwrap().mesh.unwrap();
+    let mut mesh = ed.sdf_draft.take().unwrap().mesh.unwrap();
+    mesh.mask.fill(0.0);
     let name = ed.scene.unique_name("SDF mesh");
     ed.add_piece(Piece::new(name, mesh), "Bake SDF model");
     ed.status = format!("Baked one SDF mesh with {count} triangles");
@@ -314,7 +325,8 @@ pub(crate) fn save_model(ed: &mut Editor) {
         }
     }
     let draft = ed.sdf_draft.take().unwrap();
-    let mesh = draft.mesh.unwrap();
+    let mut mesh = draft.mesh.unwrap();
+    mesh.mask.fill(0.0);
     let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
     model.brush_strokes = draft.brushes.strokes;
     let model = Box::new(model);

@@ -51,7 +51,7 @@ fn compose_brush(field: f32, shape: f32, stroke: &BrushStroke) -> f32 {
         // field that entered this stroke. The hard intersection keeps a
         // recessed cutter from feathering through an adjacent surface.
         BrushOperation::DepthCarve => field.max(-shape).min(field + stroke.radius * stroke.amount),
-        BrushOperation::Smooth => field,
+        _ => field,
     }
 }
 
@@ -86,7 +86,7 @@ struct Sweep<'a> {
 impl<'a> Sweep<'a> {
     fn new(stroke: &'a BrushStroke, origin: Vec3, band: f32) -> Self {
         let reach = Vec3::splat(match stroke.operation {
-            BrushOperation::Smooth => stroke.radius,
+            operation if operation == BrushOperation::Smooth || operation.is_mask() => stroke.radius,
             _ => stroke.radius + band + stroke.blend_width(),
         });
         let capsules = if let [p] = stroke.points.as_slice() {
@@ -109,6 +109,79 @@ impl<'a> Sweep<'a> {
 fn sweep_distance(capsules: &[&Capsule], point: Vec3, radius: f32) -> f32 {
     let nearest = capsules.iter().map(|c| c.distance_sq(point)).fold(f32::INFINITY, f32::min);
     nearest.sqrt() - radius
+}
+
+fn mask_weight(weight: f32, shape: f32, stroke: &BrushStroke) -> f32 {
+    // A full-strength core protects the volume. Feather the outer quarter.
+    let t = (-shape / (0.25 * stroke.radius)).clamp(0.0, 1.0);
+    let coverage = t * t * (3.0 - 2.0 * t);
+    if stroke.operation == BrushOperation::PaintMask { weight.max(coverage) } else { (weight - coverage).max(0.0) }
+}
+
+fn restrict_edit(field: f32, edited: f32, weight: f32, limit: f32) -> f32 {
+    if weight == 0.0 || field == edited {
+        edited
+    } else if weight == 1.0 {
+        field
+    } else {
+        // Empty analytic space can be infinite. Only finite distances
+        // within the working band are needed to locate the zero surface.
+        let before = field.clamp(-limit, limit);
+        let after = edited.clamp(-limit, limit);
+        after + weight * (before - after)
+    }
+}
+
+fn mask_sweeps(strokes: &[BrushStroke], origin: Vec3) -> Vec<Sweep<'_>> {
+    let first = strokes.iter().rposition(|s| s.operation == BrushOperation::ClearMask).map_or(0, |i| i + 1);
+    strokes[first..]
+        .iter()
+        .skip_while(|s| s.operation != BrushOperation::PaintMask)
+        .filter(|s| s.operation.is_mask())
+        .map(|s| Sweep::new(s, origin, 0.0))
+        .collect()
+}
+
+fn nearby_sweeps<'a>(sweeps: &'a [Sweep<'a>], bounds: Aabb) -> Vec<(&'a BrushStroke, Vec<&'a Capsule>)> {
+    sweeps
+        .iter()
+        .filter_map(|sweep| {
+            let capsules = sweep.near(bounds);
+            (!capsules.is_empty() || sweep.stroke.operation == BrushOperation::ClearMask)
+                .then_some((sweep.stroke, capsules))
+        })
+        .collect()
+}
+
+fn sample_mask(nearby: &[(&BrushStroke, Vec<&Capsule>)], p: Vec3) -> f32 {
+    nearby
+        .iter()
+        .fold(0.0, |weight, (stroke, capsules)| mask_weight(weight, sweep_distance(capsules, p, stroke.radius), stroke))
+}
+
+/// Color the draft with the current volume mask, using the existing mesh mask display.
+/// The caller strips these preview weights when saving or baking a mesh.
+pub fn tint_volume_mask(mesh: &mut Mesh, strokes: &[BrushStroke], pending: Option<&BrushStroke>) {
+    let origin = mesh.bounds().center();
+    let mut sweeps = mask_sweeps(strokes, origin);
+    if let Some(stroke) = pending.filter(|stroke| stroke.operation.is_mask()) {
+        if stroke.operation == BrushOperation::ClearMask {
+            sweeps.clear();
+        } else {
+            sweeps.push(Sweep::new(stroke, origin, 0.0));
+        }
+    }
+    if sweeps.is_empty() {
+        mesh.mask.fill(0.0);
+        return;
+    }
+    mesh.mask.par_chunks_mut(256).zip(mesh.positions.par_chunks(256)).for_each(|(weights, points)| {
+        let bounds = Aabb::from_points(points.iter().map(|p| *p - origin));
+        let masks = nearby_sweeps(&sweeps, bounds);
+        for (weight, point) in weights.iter_mut().zip(points) {
+            *weight = sample_mask(&masks, *point - origin);
+        }
+    });
 }
 
 fn leaf_bounds(origin: IVec3, spacing: f32) -> Aabb {
@@ -204,23 +277,28 @@ impl Checkpoint {
         }
         self.preview = None;
         if self.layout.dense {
+            let mut masks = mask_sweeps(&self.strokes, self.layout.origin);
             for stroke in appended {
-                let tiles = stroke_tiles(&self.field, stroke, self.layout);
-                self.field.leaves.extend(tiles);
+                match stroke.operation {
+                    BrushOperation::ClearMask => masks.clear(),
+                    operation if operation.is_mask() => masks.push(Sweep::new(stroke, self.layout.origin, 0.0)),
+                    _ => self.field.leaves.extend(stroke_tiles(&self.field, stroke, self.layout, &masks)),
+                }
             }
-        } else {
+        } else if appended
+            .iter()
+            .any(|stroke| !stroke.operation.is_mask() && stroke.operation != BrushOperation::Smooth)
+        {
             let count = appended.iter().filter(|stroke| stroke.operation != BrushOperation::Smooth).count();
-            if count != 0 {
-                // Replay the analytic recipe inside the changed leaves. The
-                // old narrow band may lack interior samples a carve exposes.
-                let samples = AnalyticSamples::new(&self.primitives, strokes.iter(), self.layout);
-                let changed = &samples.sweeps[samples.sweeps.len() - count..];
-                for (origin, replacement) in samples.overlay(changed, self.field.background) {
-                    if replacement.mask.is_empty() {
-                        self.field.leaves.remove(&origin);
-                    } else {
-                        self.field.leaves.insert(origin, replacement);
-                    }
+            // Replay the analytic recipe inside the changed leaves. The
+            // old narrow band may lack interior samples a carve exposes.
+            let samples = AnalyticSamples::new(&self.primitives, strokes.iter(), self.layout);
+            let changed = &samples.sweeps[samples.sweeps.len() - count..];
+            for (origin, replacement) in samples.overlay(changed, self.field.background) {
+                if replacement.mask.is_empty() {
+                    self.field.leaves.remove(&origin);
+                } else {
+                    self.field.leaves.insert(origin, replacement);
                 }
             }
         }
@@ -350,8 +428,11 @@ impl StrokePreviewCache {
             return Ok(if layout.dense { contour(&narrow_grid(&saved.field)) } else { contour(&saved.field) });
         };
 
-        let overlay = if layout.dense {
-            stroke_tiles(&saved.field, pending, layout)
+        let overlay = if pending.operation.is_mask() {
+            FxHashMap::default()
+        } else if layout.dense {
+            let masks = mask_sweeps(strokes, layout.origin);
+            stroke_tiles(&saved.field, pending, layout, &masks)
         } else if pending.operation == BrushOperation::Smooth {
             // A zero-strength Smooth can reach the sparse path.
             FxHashMap::default()
@@ -393,6 +474,7 @@ impl<'a> AnalyticSamples<'a> {
         } else {
             sweeps
                 .iter()
+                .filter(|sweep| !sweep.stroke.operation.is_mask())
                 .flat_map(|sweep| self.layout.origins_in(sweep.band_bounds))
                 .collect::<FxHashSet<_>>()
                 .into_iter()
@@ -411,23 +493,39 @@ impl<'a> AnalyticSamples<'a> {
     fn leaf(&self, origin: IVec3, background: f32) -> Option<LeafNode> {
         let SamplingLayout { h, sample_range, dense, .. } = self.layout;
         let bounds = leaf_bounds(origin, h);
-        let nearby: Vec<_> = self
-            .sweeps
-            .iter()
-            .filter_map(|sweep| {
-                let capsules = sweep.near(bounds);
-                (!capsules.is_empty()).then_some((sweep.stroke, capsules))
-            })
-            .collect();
+        let mut nearby = nearby_sweeps(&self.sweeps, bounds);
+        let masked = nearby.iter().any(|(stroke, _)| stroke.operation == BrushOperation::PaintMask);
+        if !masked {
+            nearby.retain(|(stroke, _)| !stroke.operation.is_mask());
+        }
         let field_at = |p| {
-            nearby.iter().fold(distance(&self.local, p), |field, (stroke, capsules)| {
-                compose_brush(field, sweep_distance(capsules, p, stroke.radius), stroke)
-            })
+            let mut field = distance(&self.local, p);
+            if masked {
+                let mut weight = 0.0;
+                for (stroke, capsules) in &nearby {
+                    match stroke.operation {
+                        BrushOperation::ClearMask => weight = 0.0,
+                        BrushOperation::PaintMask | BrushOperation::EraseMask => {
+                            weight = mask_weight(weight, sweep_distance(capsules, p, stroke.radius), stroke);
+                        }
+                        _ if weight < 1.0 => {
+                            let edited = compose_brush(field, sweep_distance(capsules, p, stroke.radius), stroke);
+                            field = restrict_edit(field, edited, weight, sample_range);
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                for (stroke, capsules) in &nearby {
+                    field = compose_brush(field, sweep_distance(capsules, p, stroke.radius), stroke);
+                }
+            }
+            field
         };
-        // Analytic values are 1-Lipschitz. Far leaves cannot contain a
-        // contour sample, though the signed Smooth field needs the interior.
+        // Unmasked values are 1-Lipschitz. The mask feather can change that
+        // slope, so intersecting leaves must visit all their samples.
         let leaf_radius = (LEAF_DIM - 1) as f32 * 0.5 * 3.0_f32.sqrt() * h;
-        if !dense && field_at(bounds.center()).abs() > sample_range + leaf_radius {
+        if !dense && !masked && field_at(bounds.center()).abs() > sample_range + leaf_radius {
             return None;
         }
         let mut leaf = LeafNode::new(origin, background);
@@ -491,7 +589,12 @@ fn narrow_grid(field: &VdbFloatGrid) -> VdbFloatGrid {
     grid
 }
 
-fn stroke_tiles(grid: &VdbFloatGrid, stroke: &BrushStroke, layout: SamplingLayout) -> FxHashMap<IVec3, LeafNode> {
+fn stroke_tiles(
+    grid: &VdbFloatGrid,
+    stroke: &BrushStroke,
+    layout: SamplingLayout,
+    masks: &[Sweep<'_>],
+) -> FxHashMap<IVec3, LeafNode> {
     let sample_range = layout.sample_range;
     let h = grid.transform.voxel_size;
     let sweep = Sweep::new(stroke, grid.transform.origin, sample_range);
@@ -507,19 +610,26 @@ fn stroke_tiles(grid: &VdbFloatGrid, stroke: &BrushStroke, layout: SamplingLayou
         .into_par_iter()
         .filter_map(|origin| {
             let base = grid.leaves.get(&origin)?;
-            let capsules = sweep.near(leaf_bounds(origin, h));
+            let bounds = leaf_bounds(origin, h);
+            let capsules = sweep.near(bounds);
             if capsules.is_empty() {
                 return None;
             }
+            let masks = nearby_sweeps(masks, bounds);
             let mut leaf = base.clone();
             for offset in 0..LEAF_VOXELS {
                 let coord = leaf.coord_of(offset);
-                let shape = sweep_distance(&capsules, coord.as_vec3() * h, stroke.radius);
+                let point = coord.as_vec3() * h;
+                let protection = sample_mask(&masks, point);
+                if protection == 1.0 {
+                    continue;
+                }
+                let shape = sweep_distance(&capsules, point, stroke.radius);
                 let value = &mut leaf.values[offset];
                 if smooth {
                     if shape < 0.0 {
                         let t = (-shape / stroke.radius).min(1.0);
-                        let weight = stroke.amount * t * t * (3.0 - 2.0 * t);
+                        let weight = (1.0 - protection) * stroke.amount * t * t * (3.0 - 2.0 * t);
                         let average = [IVec3::X, IVec3::Y, IVec3::Z]
                             .iter()
                             .map(|&axis| grid.get_value(coord + axis * tap) + grid.get_value(coord - axis * tap))
@@ -528,7 +638,8 @@ fn stroke_tiles(grid: &VdbFloatGrid, stroke: &BrushStroke, layout: SamplingLayou
                         *value += weight * (average - *value);
                     }
                 } else {
-                    *value = compose_brush(*value, shape, stroke).clamp(-sample_range, sample_range);
+                    let edited = compose_brush(*value, shape, stroke);
+                    *value = restrict_edit(*value, edited, protection, sample_range).clamp(-sample_range, sample_range);
                 }
             }
             Some((origin, leaf))
@@ -738,6 +849,63 @@ mod tests {
         let add_last = sculpted_mesh(&[block], &[smooth.clone(), add.clone()], 64).unwrap().unwrap();
         let smooth_last = sculpted_mesh(&[block], &[add, smooth], 64).unwrap().unwrap();
         assert!(hit(&smooth_last, corner) < hit(&add_last, corner));
+    }
+
+    #[test]
+    fn volume_masks_protect_later_brushes_in_order_and_replay_through_checkpoints() {
+        let block = Primitive {
+            shape: Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::ZERO },
+            center: Vec3::ZERO,
+            operation: Operation::Add,
+        };
+        let corner = Vec3::new(1.0, 1.0, 0.0);
+        let paint =
+            BrushStroke { operation: BrushOperation::PaintMask, radius: 0.8, amount: 0.0, points: vec![corner] };
+        let erase = BrushStroke { operation: BrushOperation::EraseMask, ..paint.clone() };
+        let hit = |mesh: &Mesh, direction: Vec3| {
+            let outward = direction.normalize();
+            RaycastIndex::new(mesh).first_view_hit(mesh, outward * 3.0, -outward, 6.0).unwrap().point.length()
+        };
+        let original = mesh(&[block], 48).unwrap().unwrap();
+        for operation in
+            [BrushOperation::Add, BrushOperation::Subtract, BrushOperation::DepthCarve, BrushOperation::Smooth]
+        {
+            let edit = BrushStroke {
+                operation,
+                radius: 0.45,
+                amount: if operation == BrushOperation::Smooth { 1.0 } else { 0.5 },
+                points: vec![if operation == BrushOperation::DepthCarve {
+                    corner + corner.normalize() * 0.2
+                } else {
+                    corner
+                }],
+            };
+            let mut cache = StrokePreviewCache::default();
+            let edits = [paint.clone(), edit.clone()];
+            let live = cache.mesh(&[block], &edits[..1], Some(&edit), 48).unwrap().unwrap();
+            let protected = cache.mesh(&[block], &edits, None, 48).unwrap().unwrap();
+            assert_eq!(oriented_facets(&live), oriented_facets(&protected), "{operation:?}");
+            assert!((hit(&protected, corner) - hit(&original, corner)).abs() < 0.007, "{operation:?}");
+            assert!(check_manifold(&protected).is_manifold);
+
+            let clear = BrushStroke::clear_mask();
+            let after_clear =
+                cache.mesh(&[block], &[paint.clone(), edit.clone(), clear.clone()], None, 48).unwrap().unwrap();
+            assert_eq!(oriented_facets(&after_clear), oriented_facets(&protected), "{operation:?}");
+            for removed in [erase.clone(), clear] {
+                let unprotected =
+                    sculpted_mesh(&[block], &[paint.clone(), removed, edit.clone()], 48).unwrap().unwrap();
+                assert!((hit(&unprotected, corner) - hit(&protected, corner)).abs() > 0.005, "{operation:?}");
+            }
+        }
+
+        let mut preview = original;
+        tint_volume_mask(&mut preview, std::slice::from_ref(&paint), None);
+        assert!(preview.mask.contains(&1.0));
+        assert!(preview.mask.iter().any(|&m| m > 0.0 && m < 1.0));
+        assert!(preview.mask.contains(&0.0));
+        tint_volume_mask(&mut preview, &[paint], Some(&erase));
+        assert!(preview.mask.iter().all(|&weight| weight == 0.0));
     }
 
     #[test]
