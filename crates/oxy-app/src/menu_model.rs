@@ -81,6 +81,8 @@ pub enum MenuId {
     TestingGuide,
     Changelog,
     About,
+    CustomizeMenus,
+    Unavailable,
 }
 
 /// One entry of a menu.
@@ -153,6 +155,13 @@ fn with_docking(menu: DockMenu, mut items: Vec<Node>) -> Vec<Node> {
 
 /// The menus, in menu bar order, as they are now.
 pub fn menus(ed: &Editor) -> Vec<Menu> {
+    let mut menus = built_in_menus(ed);
+    let custom = custom_items(ed, &menus);
+    menus.insert(menus.len() - 1, Menu { title: "Custom", items: custom });
+    menus
+}
+
+fn built_in_menus(ed: &Editor) -> Vec<Menu> {
     let busy = ed.job.is_some();
     vec![
         Menu { title: "File", items: file_menu(ed) },
@@ -166,6 +175,61 @@ pub fn menus(ed: &Editor) -> Vec<Menu> {
         Menu { title: "Plugins", items: plugins_menu(ed, busy) },
         Menu { title: "Help", items: help_menu(ed) },
     ]
+}
+
+pub(crate) fn custom_menu(ed: &Editor) -> Vec<Node> {
+    custom_items(ed, &built_in_menus(ed))
+}
+
+fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
+    use crate::custom_menus::Entry;
+
+    fn collect<'a>(nodes: &'a [Node], enabled: bool, catalog: &mut HashMap<&'static str, (&'a Item, bool)>) {
+        for node in nodes {
+            match node {
+                Node::Item(item) if let MenuId::Cmd(cmd) = item.id => {
+                    catalog.entry(cmd.stable_id()).or_insert((item, enabled));
+                }
+                Node::Sub { items, enabled: allow, .. } => collect(items, enabled && *allow, catalog),
+                _ => {}
+            }
+        }
+    }
+
+    fn resolve(entry: &Entry, catalog: &HashMap<&'static str, (&Item, bool)>) -> Node {
+        match entry {
+            Entry::Menu { name, items } => Node::Sub {
+                label: Entry::menu_name(name).into(),
+                enabled: !items.is_empty(),
+                items: items.iter().map(|item| resolve(item, catalog)).collect(),
+            },
+            Entry::Command(id) => {
+                if let Some(&(original, parent_enabled)) = catalog.get(id.as_str()) {
+                    let mut custom = original.clone();
+                    custom.enabled &= parent_enabled;
+                    Node::Item(custom)
+                } else {
+                    let label = match Cmd::from_stable_id(id) {
+                        Some(command) => command.label(),
+                        None => id.as_str(),
+                    };
+                    with(item(MenuId::Unavailable, label), |item| item.enabled = false)
+                }
+            }
+        }
+    }
+
+    let mut result = vec![item(MenuId::CustomizeMenus, "Edit custom menus…")];
+    let entries = ed.workspace.custom_menus();
+    if !entries.is_empty() {
+        let mut catalog = HashMap::new();
+        for menu in menus {
+            collect(&menu.items, true, &mut catalog);
+        }
+        result.push(Node::Separator);
+        result.extend(entries.iter().map(|entry| resolve(entry, &catalog)));
+    }
+    result
 }
 
 /// Use the first menu location in display order when a command appears twice.
@@ -183,7 +247,7 @@ pub(crate) fn command_paths(ed: &Editor) -> HashMap<Cmd, String> {
     }
 
     let mut paths = HashMap::new();
-    for menu in menus(ed) {
+    for menu in built_in_menus(ed) {
         collect(&menu.items, menu.title, &mut paths);
     }
     paths
@@ -773,6 +837,8 @@ pub fn activate(ed: &mut Editor, ctx: &egui::Context, id: MenuId) -> Option<UiAc
         MenuId::TestingGuide => open(format!("{REPO_URL}/blob/main/docs/TESTING_GUIDE.md")),
         MenuId::Changelog => open(format!("{REPO_URL}/blob/main/CHANGELOG.md")),
         MenuId::About => ed.show_about = true,
+        MenuId::CustomizeMenus => ed.show_custom_menus = true,
+        MenuId::Unavailable => {}
     }
     None
 }
@@ -797,6 +863,35 @@ mod tests {
             all_items(&m.items, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn custom_menu_uses_source_state_and_dispatch_and_keeps_unavailable_entries() {
+        use crate::custom_menus::Entry;
+
+        let mut ed = Editor::default();
+        ed.workspace.custom_menus_mut().push(Entry::Menu {
+            name: "Modeling".into(),
+            items: vec![Entry::Menu {
+                name: "Volume".into(),
+                items: vec![
+                    Entry::Command(Cmd::Undo.stable_id().into()),
+                    Entry::Command("FutureCommand".into()),
+                    Entry::Command(Cmd::SdfModeling.stable_id().into()),
+                ],
+            }],
+        });
+        let mut custom = Vec::new();
+        all_items(&custom_menu(&ed), &mut custom);
+        assert_eq!(custom[1].id, MenuId::Cmd(Cmd::Undo));
+        assert!(!custom[1].enabled);
+        assert_eq!(custom[2].id, MenuId::Unavailable);
+        assert_eq!(custom[2].label, "FutureCommand");
+        assert!(!custom[2].enabled);
+        assert_eq!(custom[3].id, MenuId::Cmd(Cmd::SdfModeling));
+        assert!(custom[3].enabled);
+        activate(&mut ed, &egui::Context::default(), custom[3].id);
+        assert!(ed.sdf_draft.is_some());
     }
 
     #[test]
@@ -836,7 +931,10 @@ mod tests {
         }
         // The menus are the in-window ones, in order.
         let titles: Vec<&str> = menus(&ed).iter().map(|m| m.title).collect();
-        assert_eq!(titles, ["File", "Edit", "Pieces", "Mesh", "Tools", "Groups", "Mask", "View", "Plugins", "Help"]);
+        assert_eq!(
+            titles,
+            ["File", "Edit", "Pieces", "Mesh", "Tools", "Groups", "Mask", "View", "Plugins", "Custom", "Help"]
+        );
         ed.view.wireframe = false;
     }
 

@@ -928,6 +928,11 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
                             });
                         }
                         tips::menu(ui, "Plugins", plain::PLUGINS_MENU, |ui| crate::wasm_plugins::plugins_menu(ui, ed));
+                        ui.menu_button("Custom", |ui| {
+                            for item in crate::menu_model::custom_menu(ed) {
+                                draw_menu_node(ui, ed, item, &mut action);
+                            }
+                        });
                         tips::menu(ui, "Help", plain::HELP, |ui| help_menu(ui, ed));
                         if own_bar {
                             // The project name over empty bar that moves the window,
@@ -1110,6 +1115,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::decimate_ui::window(ui.ctx(), ed);
     crate::sdf_ui::window(ui.ctx(), ed);
     crate::measure_ui::window(ui.ctx(), ed);
+    crate::custom_menus::window(ui.ctx(), ed);
     crate::cloth_ui::window(ui.ctx(), ed);
     if crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed) {
         action = Some(UiAction::LoadSurfaceNoiseAlpha);
@@ -4335,26 +4341,37 @@ fn dock_header(ui: &mut Ui, ed: &mut Editor, menu: DockMenu) {
 
 /// Render the shared task groups in an in-window or docked menu.
 fn draw_task_menu(ui: &mut Ui, ed: &mut Editor, node: crate::menu_model::Node) {
+    let mut action = None;
+    draw_menu_node(ui, ed, node, &mut action);
+    debug_assert!(action.is_none(), "task menus contain editor commands");
+}
+
+fn draw_menu_node(ui: &mut Ui, ed: &mut Editor, node: crate::menu_model::Node, action: &mut Option<UiAction>) {
     use crate::menu_model::Node;
     match node {
         Node::Sub { label, enabled, items } => {
             ui.add_enabled_ui(enabled, |ui| {
                 ui.menu_button(label, |ui| {
                     for item in items {
-                        draw_task_menu(ui, ed, item);
+                        draw_menu_node(ui, ed, item, action);
                     }
                 });
             });
         }
         Node::Item(item) => {
+            let label = match item.checked {
+                Some(true) => format!("✓ {}", item.label),
+                _ => item.label,
+            };
             let response = if let Some(command) = item.shortcut {
-                tips::button_on_km(ui, &ed.keymap, item.enabled, &item.label, command)
+                tips::button_on_km(ui, &ed.keymap, item.enabled, &label, command)
             } else {
-                ui.add_enabled(item.enabled, egui::Button::new(&item.label))
+                ui.add_enabled(item.enabled, egui::Button::new(&label))
             };
             if response.clicked() {
-                let action = crate::menu_model::activate(ed, ui.ctx(), item.id);
-                debug_assert!(action.is_none(), "task menus contain editor commands");
+                if let Some(next) = crate::menu_model::activate(ed, ui.ctx(), item.id) {
+                    *action = Some(next);
+                }
                 ui.close();
             }
         }
@@ -11314,7 +11331,11 @@ mod tests {
         let ctx = egui::Context::default();
         let tile = widgets_labelled(&mut ed, &ctx, plain::MATERIAL_TILE)[0].center();
         click_at(&mut ed, &ctx, tile);
-        let custom = widgets_labelled(&mut ed, &ctx, "Custom")[0].center();
+        let custom = widgets_labelled(&mut ed, &ctx, "Custom")
+            .into_iter()
+            .find(|rect| rect.top() > 40.0)
+            .expect("material color mode below the menu bar")
+            .center();
         click_at(&mut ed, &ctx, custom);
         let swatch = widgets_labelled(&mut ed, &ctx, "Edit surface color")[0].center();
         let before = ed.view.lighting.surface;

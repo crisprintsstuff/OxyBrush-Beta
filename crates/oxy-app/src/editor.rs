@@ -1538,6 +1538,7 @@ pub struct Editor {
     pub inspector_width: f32,
     pub show_shortcuts: bool,
     pub show_about: bool,
+    pub(crate) show_custom_menus: bool,
     pub show_theme: bool,
     /// The Deform window (RFC 0016), its settings, the deformer being
     /// dragged and the last one applied (for Repeat).
@@ -1986,6 +1987,7 @@ impl Default for Editor {
             inspector_width: 0.0,
             show_shortcuts: false,
             show_about: false,
+            show_custom_menus: false,
             show_theme: false,
             show_deform: false,
             cloth: None,

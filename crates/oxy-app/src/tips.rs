@@ -32,6 +32,20 @@ macro_rules! commands {
             #[cfg_attr(not(test), allow(dead_code))]
             pub const ALL: &'static [Cmd] = &[$(Cmd::$variant,)+];
 
+            /// Persistent identifier used by workspace custom menus.
+            pub fn stable_id(self) -> &'static str {
+                match self {
+                    $(Cmd::$variant => stringify!($variant),)+
+                }
+            }
+
+            pub fn from_stable_id(id: &str) -> Option<Self> {
+                match id {
+                    $(stringify!($variant) => Some(Cmd::$variant),)+
+                    _ => None,
+                }
+            }
+
             /// Name shown in the command palette.
             pub fn label(self) -> &'static str {
                 match self {

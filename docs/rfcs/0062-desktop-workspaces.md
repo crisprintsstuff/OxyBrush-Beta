@@ -102,12 +102,30 @@ workspace's panel order, dock positions, and open sections and tabs to
 an `.oxlayout` file. Keep separate files for different arrangements.
 **Layout > Load workspace layout…** replaces the arrangement in the
 current built-in workspace, including when it differs from the workspace
-that saved it. Workspace profiles contain only panel arrangement data.
+that saved it. Workspace profiles contain panel arrangements and the workspace’s custom menus.
 This covers layout file sharing from
 [issue #219](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/219).
 
 Beta saves to `settings-beta.txt` and uses existing OxyBrush preferences on
 its first launch, so switching editions preserves each edition's preferences.
+
+## Custom menus
+
+Open **Custom > Edit custom menus…** to create and name menus for the
+current built-in workspace. Open **Menu contents** to add a command or
+submenu. Search by command name or menu path. Drag the grip to reorder
+entries within their menu, or use the move buttons. The **Custom** menu
+is in the desktop menu bar, including the macOS system menu bar.
+
+A custom entry calls the existing command with the same enabled and
+checked state. When a command is unavailable, its entry stays in the
+layout so it can appear again when the command returns. Custom commands
+are additional entry points for the built-in menus.
+
+Menus persist in preferences and in version 2 layout files. Importing
+a version 1 profile changes the panels and retains the current custom
+menus. Version 2 replaces both. **Reset this workspace** restores its
+default panels and clears its custom menus.
 
 ## Acceptance
 
