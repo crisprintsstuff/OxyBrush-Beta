@@ -609,6 +609,7 @@ pub fn stroke_tip(mode: crate::editor::StrokeMode) -> &'static str {
         StrokeMode::Stamp => {
             "Drag out one stamp, shown as you drag: distance sets the size, direction the rotation. A click stamps at the brush size. As strong as a short stroke."
         }
+        StrokeMode::VdmStamp => "Stamp signed displacement from a loaded EXR. Drag to size and rotate.",
         StrokeMode::Curve => {
             "Draw a stroke that stays editable: drag its points to reshape it, click the curve to add a point, Alt+click a point to remove it. Size, strength and the fades update it live; Enter or Accept applies it."
         }

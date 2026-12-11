@@ -42,6 +42,7 @@ pub enum UiAction {
     SaveThenContinue,
     /// Load a grayscale image as a brush alpha.
     LoadAlpha,
+    LoadVdmExr,
     LoadSurfaceNoiseAlpha,
     LoadReference,
     LoadSplatReference,
@@ -1066,6 +1067,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
 
     if std::mem::take(&mut ed.request_load_alpha) {
         action = Some(UiAction::LoadAlpha);
+    }
+    if std::mem::take(&mut ed.request_load_vdm) {
+        action = Some(UiAction::LoadVdmExr);
     }
     if std::mem::take(&mut ed.request_export_alpha) {
         action = Some(UiAction::ExportAlpha);
@@ -8398,12 +8402,25 @@ fn stroke_section(ui: &mut Ui, ed: &mut Editor) {
                 .selected_text(ed.stroke_mode.label())
                 .show_ui(ui, |ui| {
                     for m in StrokeMode::ALL {
-                        tips::hover(ui.selectable_value(&mut ed.stroke_mode, m, m.label()), tips::stroke_tip(m));
+                        if m != StrokeMode::VdmStamp || ed.brush_kind == BrushKind::Draw {
+                            tips::hover(ui.selectable_value(&mut ed.stroke_mode, m, m.label()), tips::stroke_tip(m));
+                        }
                     }
                 })
                 .response,
             plain::STROKE_MODE,
         );
+        ui.end_row();
+        ui.label("VDM");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Load VDM EXR…").on_hover_text("Load a signed RGB vector displacement map for Draw.").clicked()
+            {
+                ed.request_load_vdm = true;
+            }
+            if let Some(vdm) = &ed.vdm_stamp {
+                ui.label(&vdm.name);
+            }
+        });
         ui.end_row();
         ui.label("Stabilizer");
         tips::hover(
@@ -10330,7 +10347,7 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
         Mark::Deferred { mode, kind, start, peak_pressure } => {
             let s = to_pt(start);
             let c = ed.accent_color();
-            if mode == StrokeMode::Stamp {
+            if mode.is_stamp() {
                 let r = ed.stamp_cursor_radius(kind, s.distance(pos), peak_pressure);
                 if !try_draw_surface_cursor(&painter, ed, start, r, c, false) {
                     painter.circle_stroke(s, r, EStroke::new(1.5, c));
