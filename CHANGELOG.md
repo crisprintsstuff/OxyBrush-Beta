@@ -4,13 +4,20 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
-### Changed
-
-- **SDF preview.** Reuse the field from completed strokes and regenerate triangles in the affected tiles while dragging an Add, Carve, or Smooth Volume brush. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+## [6.0.0-beta.5.1] - 2026-12-10
 
 ### Added
 
 - **SDF Smooth Volume (Beta).** Brush over ridges and dents to soften the field locally. Adjust Blend on Add and Carve Volume to round joins. The editable project stores each stroke's settings. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
+### Changed
+
+- **SDF preview.** Reuse the field from completed strokes and regenerate triangles in the affected tiles while dragging an Add, Carve, or Smooth Volume brush. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **Fur grooming.** Use Grab, Smooth, Pinch, Scissors, Razor, and Extend directly on strands beyond the sculpt. [RFC 0059](docs/rfcs/0059-surface-fur.md)
+
+### Fixed
+
+- **Desktop SDF menus.** Open SDF modeling from Tools and start a new SDF model from either Pieces Add menu. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 
 ## [6.0.0-beta.5] - 2026-12-10
 

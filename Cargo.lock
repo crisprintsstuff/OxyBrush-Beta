@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-app"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "bytemuck",
  "dirs",
@@ -2742,7 +2742,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-cli"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "oxy-doc",
@@ -2756,7 +2756,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-doc"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "crc32fast",
  "dirs",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-history"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "log",
@@ -2780,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-io"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "crc32fast",
  "earcut",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-mcp"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "getrandom 0.3.4",
  "glam",
@@ -2815,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-mesh"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "rayon",
@@ -2824,7 +2824,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-plugin"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "crc32fast",
  "glam",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-render"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-sculpt"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "miniz_oxide 0.9.1",
@@ -2863,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-topo"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "oxy-mesh",
@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-update"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-vdb"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "oxy-mesh",
@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-web"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "oxy-doc",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "oxy-ztl"
-version = "6.0.0-beta.5"
+version = "6.0.0-beta.5.1"
 dependencies = [
  "glam",
  "log",
