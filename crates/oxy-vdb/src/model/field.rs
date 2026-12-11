@@ -23,10 +23,11 @@ impl FieldTile {
         Self::Samples(leaf)
     }
 
-    pub(super) fn samples(&self) -> Option<&LeafNode> {
+    pub(super) fn contour_leaf(&self, origin: IVec3, spacing: f32, limit: f32) -> Option<Cow<'_, LeafNode>> {
         match self {
-            Self::Samples(leaf) => Some(leaf),
-            Self::Background | Self::Inside | Self::Coarse(_) => None,
+            Self::Samples(leaf) => Some(Cow::Borrowed(leaf)),
+            Self::Coarse(tile) => Some(Cow::Owned(tile.expand(origin, spacing, limit, false))),
+            Self::Background | Self::Inside => None,
         }
     }
 }
@@ -37,16 +38,22 @@ pub(super) struct SampledField {
     pub(super) grid: VdbFloatGrid,
     pub(super) inside: FxHashSet<IVec3>,
     pub(super) coarse: FxHashMap<IVec3, Box<CoarseTile>>,
+    // Once a sampled tile is promoted, retain its reconstructed field at
+    // full resolution. Repeated edits cannot accumulate interpolation error
+    // by compressing and expanding the same tile over and over.
+    keep_fine: FxHashSet<IVec3>,
 }
 
 impl SampledField {
     pub(super) fn new(grid: VdbFloatGrid) -> Self {
-        Self { grid, inside: FxHashSet::default(), coarse: FxHashMap::default() }
+        Self { grid, inside: FxHashSet::default(), coarse: FxHashMap::default(), keep_fine: FxHashSet::default() }
     }
 
     pub(super) fn replace(&mut self, origin: IVec3, tile: FieldTile) {
         self.inside.remove(&origin);
-        self.coarse.remove(&origin);
+        if self.coarse.remove(&origin).is_some_and(|tile| tile.is_edited()) {
+            self.keep_fine.insert(origin);
+        }
         match tile {
             FieldTile::Samples(leaf) => {
                 self.grid.leaves.insert(origin, leaf);
@@ -65,6 +72,10 @@ impl SampledField {
         }
     }
 
+    pub(super) fn may_coarsen_edit(&self, origin: IVec3) -> bool {
+        !self.keep_fine.contains(&origin) && self.coarse.get(&origin).is_none_or(|tile| !tile.is_edited())
+    }
+
     fn constant_at(&self, origin: IVec3) -> f32 {
         if self.inside.contains(&origin) { -self.grid.background } else { self.grid.background }
     }
@@ -74,7 +85,7 @@ impl SampledField {
         if let Some(leaf) = self.grid.leaves.get(&origin) {
             leaf.get(LeafNode::offset_of(coord))
         } else if let Some(tile) = self.coarse.get(&origin) {
-            tile.exact(coord, self.grid.transform.voxel_size, self.grid.background)
+            tile.edit_value(origin, coord, self.grid.transform.voxel_size, self.grid.background)
         } else {
             self.constant_at(origin)
         }

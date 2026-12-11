@@ -56,6 +56,12 @@ impl TileContour {
         Some((c.x + self.blocks.x * (c.y + self.blocks.y * c.z)) as usize)
     }
 
+    #[cfg(test)]
+    pub(crate) fn tile_cells_address(&self, origin: IVec3) -> Option<usize> {
+        let tile = self.tiles[self.tile_index(origin)?].as_ref()?;
+        Some(tile.cells.as_ptr() as usize)
+    }
+
     fn vertex(&self, base: IVec3, edge: usize) -> Option<(u32, Vec3)> {
         let tile_index = self.tile_index(VdbFloatGrid::leaf_origin(base))?;
         let tile = self.tiles[tile_index].as_ref()?;

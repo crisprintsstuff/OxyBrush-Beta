@@ -181,14 +181,18 @@ inside a tile. A coarse tile needs a single sphere or planar box face to
 dominate the field throughout its bounds. Variation bounds keep Boolean
 joins and nonplanar box corners at fine resolution. An unedited sphere tile
 uses coarse samples only when its curvature bounds the interpolation error
-to 0.08 fine cells. A tile already affected by a volume brush keeps its fine
-samples.
+to 0.08 fine cells. Contour reconstruction interpolates the interior and
+evaluates the tile boundary exactly on the shared fine lattice. Brushes
+read analytic tiles from their original sources at fine resolution.
 
-Contour reconstruction interpolates the interior and evaluates the tile
-boundary exactly on the shared fine lattice. A brush rebuilds touched
-tiles from the analytic source at fine resolution and reads exact values
-from neighboring coarse tiles. This keeps volume brushes independent of
-the interpolation used to display the unedited surface.
+An edited tile can use the same coarse grid with exact boundary samples
+stored alongside it. Compare the reconstructed interior with the full
+edited field and keep it only if every sample stays within 0.08 fine
+cells and retains its sign and narrow-band membership. Keep fine samples
+around volume masks where protection affects the stroke. A later edit
+promotes a coarse edited tile from its reconstructed values. Store that
+tile at fine resolution for the rest of the checkpoint's lifetime to
+avoid accumulating error from repeated compression.
 [Kizamu, §§5.1 and 5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Incremental preview meshing
@@ -201,10 +205,14 @@ samples. Store triangle references to the owning cells' tiles so
 vertices are shared across tile boundaries. A new lattice starts a
 fresh cache.
 
-Assemble the cached tiles into one preview mesh for topology cleanup
-and viewport upload. On release or cancel, use the full contourer on
-the updated field and discard the temporary contour cache. This adapts
-Kizamu’s local triangle regeneration to the existing dual contourer.
+On release, reconcile the live tiles with the committed field and
+reuse contour cells and faces whose samples match. On cancel, restore
+the contour around the former stroke footprint. A full-resolution
+cache also reuses unaffected tiles across commits when a stroke was
+previewed at lower resolution. Cold builds use the full contourer
+when there is no live stroke. Assemble the result into one mesh for
+topology cleanup and viewport upload. This adapts Kizamu’s local
+triangle regeneration to the existing dual contourer.
 [Kizamu, §6.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 The prototype supports up to 16 shapes, 64 brush strokes, 256 points per
