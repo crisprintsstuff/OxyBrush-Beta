@@ -1,13 +1,16 @@
 //! Signed storage for the SDF brush checkpoint. Saturated tiles keep their
 //! side of the surface without allocating a leaf of identical values.
 
+use super::coarse::CoarseTile;
 use crate::{BitMask512, LEAF_VOXELS, LeafNode, VdbFloatGrid};
 use glam::IVec3;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 
 pub(super) enum FieldTile {
     Background,
     Inside,
+    Coarse(Box<CoarseTile>),
     Samples(LeafNode),
 }
 
@@ -23,7 +26,7 @@ impl FieldTile {
     pub(super) fn samples(&self) -> Option<&LeafNode> {
         match self {
             Self::Samples(leaf) => Some(leaf),
-            Self::Background | Self::Inside => None,
+            Self::Background | Self::Inside | Self::Coarse(_) => None,
         }
     }
 }
@@ -33,26 +36,31 @@ pub(super) struct SampledField {
     // the saturated tiles, whose absolute values exceed the surface band.
     pub(super) grid: VdbFloatGrid,
     pub(super) inside: FxHashSet<IVec3>,
+    pub(super) coarse: FxHashMap<IVec3, Box<CoarseTile>>,
 }
 
 impl SampledField {
     pub(super) fn new(grid: VdbFloatGrid) -> Self {
-        Self { grid, inside: FxHashSet::default() }
+        Self { grid, inside: FxHashSet::default(), coarse: FxHashMap::default() }
     }
 
     pub(super) fn replace(&mut self, origin: IVec3, tile: FieldTile) {
+        self.inside.remove(&origin);
+        self.coarse.remove(&origin);
         match tile {
             FieldTile::Samples(leaf) => {
-                self.inside.remove(&origin);
                 self.grid.leaves.insert(origin, leaf);
             }
             FieldTile::Inside => {
                 self.grid.leaves.remove(&origin);
                 self.inside.insert(origin);
             }
+            FieldTile::Coarse(tile) => {
+                self.grid.leaves.remove(&origin);
+                self.coarse.insert(origin, tile);
+            }
             FieldTile::Background => {
                 self.grid.leaves.remove(&origin);
-                self.inside.remove(&origin);
             }
         }
     }
@@ -63,17 +71,36 @@ impl SampledField {
 
     pub(super) fn dense_value(&self, coord: IVec3) -> f32 {
         let origin = VdbFloatGrid::leaf_origin(coord);
-        self.grid
-            .leaves
-            .get(&origin)
-            .map_or_else(|| self.constant_at(origin), |leaf| leaf.get(LeafNode::offset_of(coord)))
+        if let Some(leaf) = self.grid.leaves.get(&origin) {
+            leaf.get(LeafNode::offset_of(coord))
+        } else if let Some(tile) = self.coarse.get(&origin) {
+            tile.exact(coord, self.grid.transform.voxel_size, self.grid.background)
+        } else {
+            self.constant_at(origin)
+        }
+    }
+
+    pub(super) fn contour_leaf(&self, origin: IVec3) -> Option<Cow<'_, LeafNode>> {
+        if let Some(leaf) = self.grid.leaves.get(&origin) {
+            Some(Cow::Borrowed(leaf))
+        } else {
+            self.coarse.get(&origin).map(|tile| {
+                Cow::Owned(tile.expand(origin, self.grid.transform.voxel_size, self.grid.background, false))
+            })
+        }
     }
 
     pub(super) fn dense_leaf(&self, origin: IVec3) -> LeafNode {
-        self.grid.leaves.get(&origin).cloned().unwrap_or_else(|| LeafNode {
-            origin,
-            mask: BitMask512 { words: [u64::MAX; crate::tree::LEAF_MASK_WORDS] },
-            values: Box::new([self.constant_at(origin); LEAF_VOXELS]),
-        })
+        if let Some(leaf) = self.grid.leaves.get(&origin) {
+            leaf.clone()
+        } else if let Some(tile) = self.coarse.get(&origin) {
+            tile.expand(origin, self.grid.transform.voxel_size, self.grid.background, true)
+        } else {
+            LeafNode {
+                origin,
+                mask: BitMask512 { words: [u64::MAX; crate::tree::LEAF_MASK_WORDS] },
+                values: Box::new([self.constant_at(origin); LEAF_VOXELS]),
+            }
+        }
     }
 }

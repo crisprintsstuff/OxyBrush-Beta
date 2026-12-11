@@ -174,6 +174,21 @@ supply the same distances to the brushes. The contourer reads the
 explicit surface band, and the existing adaptive mesh setting controls
 the output tessellation. Working tiles are temporary and reconstructed
 from the recipe.
+
+With **Adaptive detail** enabled at 64 cells or more, the signed
+checkpoint can also store varying distances on a half-resolution grid
+inside a tile. A coarse tile needs a single sphere or planar box face to
+dominate the field throughout its bounds. Variation bounds keep Boolean
+joins and nonplanar box corners at fine resolution. An unedited sphere tile
+uses coarse samples only when its curvature bounds the interpolation error
+to 0.08 fine cells. A tile already affected by a volume brush keeps its fine
+samples.
+
+Contour reconstruction interpolates the interior and evaluates the tile
+boundary exactly on the shared fine lattice. A brush rebuilds touched
+tiles from the analytic source at fine resolution and reads exact values
+from neighboring coarse tiles. This keeps volume brushes independent of
+the interpolation used to display the unedited surface.
 [Kizamu, §§5.1 and 5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Incremental preview meshing
@@ -253,8 +268,8 @@ mesh to a block-shaped copy through its own workflow.
 
 ## Next modeling passes
 
-Adaptive sampling of varying distances near the surface, with coarse and
-fine tiles sharing consistent boundary samples.
+Extending bounded coarse sampling to more field regions, including smooth
+areas created by earlier volume strokes.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
