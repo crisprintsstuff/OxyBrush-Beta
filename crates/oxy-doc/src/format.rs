@@ -2734,8 +2734,10 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::DepthCarve) {
-        5_u32
+    let version = if model.brush_strokes.iter().any(|s| s.operation.is_mask()) {
+        6_u32
+    } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::DepthCarve) {
+        5
     } else if model.brush_strokes.iter().any(|s| s.amount != 0.0 || s.operation == BrushOperation::Smooth) {
         4
     } else if !model.brush_strokes.is_empty() {
@@ -2777,6 +2779,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 BrushOperation::Subtract => 1,
                 BrushOperation::Smooth => 2,
                 BrushOperation::DepthCarve => 3,
+                BrushOperation::PaintMask => 4,
+                BrushOperation::EraseMask => 5,
+                BrushOperation::ClearMask => 6,
             });
             raw.extend_from_slice(&stroke.radius.to_le_bytes());
             if version >= 4 {
@@ -2802,7 +2807,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=5 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=6 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -2851,12 +2856,15 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 1 => BrushOperation::Subtract,
                 2 if version >= 4 => BrushOperation::Smooth,
                 3 if version >= 5 => BrushOperation::DepthCarve,
+                4 if version >= 6 => BrushOperation::PaintMask,
+                5 if version >= 6 => BrushOperation::EraseMask,
+                6 if version >= 6 => BrushOperation::ClearMask,
                 _ => return Err(invalid()),
             };
             let radius = r.f32()?;
             let amount = if version >= 4 { r.f32()? } else { 0.0 };
             let points = r.u32()? as usize;
-            if !(1..=MAX_STROKE_POINTS).contains(&points) || total + points > MAX_BRUSH_POINTS {
+            if points > MAX_STROKE_POINTS || total + points > MAX_BRUSH_POINTS {
                 return Err(invalid());
             }
             total += points;
@@ -4215,6 +4223,29 @@ mod tests {
         let loaded = decode(&encode(&data)).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
         assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+    }
+
+    #[test]
+    fn sdf_mask_strokes_round_trip_and_validate_the_empty_clear_record() {
+        use oxy_mesh::sdf::{BrushOperation, BrushStroke, Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
+        let paint =
+            BrushStroke { operation: BrushOperation::PaintMask, radius: 0.3, amount: 0.0, points: vec![Vec3::X] };
+        let erase = BrushStroke { operation: BrushOperation::EraseMask, ..paint.clone() };
+        model.brush_strokes = vec![paint, erase, BrushStroke::clear_mask()];
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &6_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+
+        let clear = raw.len() - SDF_STROKE_HEADER_BYTES;
+        raw[clear] = 4;
+        assert!(decode_sdf_model(&raw).is_err(), "an empty paint path is invalid");
+        raw[clear] = 6;
+        raw[..4].copy_from_slice(&5_u32.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
     }
 
     #[test]

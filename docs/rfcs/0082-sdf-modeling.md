@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, and incremental preview meshing
+**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, volume masks, and incremental preview meshing
 
 ## Workflow
 
@@ -66,6 +66,30 @@ as you move its control points. A path that crosses a gap or exceeds
 the stroke point limit stays unapplied. The applied stroke stores its
 sampled sweep in the existing project recipe.
 [Kizamu, §4.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
+## Volume masks
+
+Choose **Volume Mask** and click or drag on the preview to paint
+protection. The dark area shows which part of the volume is protected.
+Use **Erase** to remove protection with the same brush or **Clear mask**
+to remove it everywhere. Mask edits share the draft's stroke limits
+and Undo and Redo history.
+
+Add, Carve, and Smooth Volume respect the mask, including depth-limited
+carves and editable curves. Paint sweeps define regions in model space,
+so nearby surfaces within the radius can share protection. A sweep
+fully protects its inner three quarters and tapers to zero at the edge.
+At each field sample, weight the next edit between the previous and
+edited distances. Smooth Volume scales its averaging strength by the
+unprotected fraction. Erase and Clear affect later strokes and previously
+applied strokes keep the protection they had when applied.
+
+Mask edits leave the field and sampling bounds intact. In tiles where
+the feather can change the field's slope, sample the entire tile before
+narrow-band filtering. Paint and erase paths replay with the model after
+saving. Save and Bake leave the surface free of ordinary sculpt mask
+weights.
+[Kizamu, §§4.4, 5.1–5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Geometry
 
@@ -148,7 +172,8 @@ Version 3 includes ordered brush paths with sharp Add and Carve joins.
 Version 4 adds Smooth Volume and saves each stroke's blend or strength.
 Version 5 adds a depth-controlled carve operation. Its stroke amount is
 the depth divided by the radius, and its path stores the offset cutter centers.
-Versions 1–4 retain their existing shapes and joins. Older readers can
+Version 6 adds Paint Mask, Erase Mask, and an empty-path Clear Mask record.
+Versions 1–5 retain their existing shapes and joins. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
@@ -161,9 +186,8 @@ mesh to a block-shaped copy through its own workflow.
 
 ## Next modeling passes
 
-1. Volume masks that protect a region from the volume brushes.
-2. Chisel profiles with orientation along a curve.
-3. Adaptive detail with meshing across tiles at different resolutions.
+1. Chisel profiles with orientation along a curve.
+2. Adaptive detail with meshing across tiles at different resolutions.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 

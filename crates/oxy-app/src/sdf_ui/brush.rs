@@ -18,6 +18,7 @@ pub(super) struct Brushes {
     blend: f32,
     strength: f32,
     depth_controlled: bool,
+    erase_mask: bool,
     depth: f32,
     draw_curve: bool,
     curve: Option<Curve>,
@@ -53,6 +54,7 @@ impl Brushes {
             blend: 0.35,
             strength: 0.7,
             depth_controlled: false,
+            erase_mask: false,
             depth: radius * 0.35,
             draw_curve: false,
             curve: None,
@@ -68,6 +70,14 @@ impl Brushes {
 
     fn points_remaining(&self) -> usize {
         MAX_BRUSH_POINTS.saturating_sub(self.strokes.iter().map(|s| s.points.len()).sum())
+    }
+
+    pub(super) fn has_mask(&self) -> bool {
+        self.strokes
+            .iter()
+            .rev()
+            .take_while(|s| s.operation != BrushOperation::ClearMask)
+            .any(|s| s.operation == BrushOperation::PaintMask)
     }
 
     pub(super) fn editing_curve(&self) -> bool {
@@ -130,6 +140,8 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Add), "Add Volume");
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Subtract), "Carve Volume");
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Smooth), "Smooth Volume");
+        ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::PaintMask), "Volume Mask")
+            .on_hover_text("Paint areas to protect from Add, Carve, and Smooth Volume.");
     });
     let Some(operation) = draft.brushes.tool else { return false };
     ui.horizontal(|ui| {
@@ -148,7 +160,18 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             }
         });
     }
-    if draft.brushes.depth().is_none() {
+    let mut changed = false;
+    if operation.is_mask() {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut draft.brushes.erase_mask, "Erase").on_hover_text("Remove protection under the brush.");
+            let can_clear = draft.brushes.has_mask() && draft.brushes.strokes.len() < MAX_BRUSH_STROKES;
+            if ui.add_enabled(can_clear, egui::Button::new("Clear mask")).clicked() {
+                draft.brushes.strokes.push(BrushStroke::clear_mask());
+                draft.brushes.undone.clear();
+                changed = true;
+            }
+        });
+    } else if draft.brushes.depth().is_none() {
         let (value, label, help) = if operation == BrushOperation::Smooth {
             (&mut draft.brushes.strength, "Strength", "Smooth surface detail inside the brush radius.")
         } else {
@@ -156,17 +179,16 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         };
         ui.add(crate::widgets::Bar(Slider::new(value, 0.0..=1.0).text(label))).on_hover_text(help);
     }
-    if operation != BrushOperation::Smooth {
+    if !operation.is_mask() && operation != BrushOperation::Smooth {
         ui.checkbox(&mut draft.brushes.draw_curve, "Draw curve")
             .on_hover_text("Draw a path, drag its control points, then apply it as one volume stroke.");
     }
-    let mut changed = false;
     ui.horizontal(|ui| {
         if ui.add_enabled(!draft.brushes.strokes.is_empty(), egui::Button::new("Undo stroke")).clicked() {
-            changed = history(draft, false);
+            changed |= history(draft, false);
         }
         if ui.add_enabled(!draft.brushes.undone.is_empty(), egui::Button::new("Redo stroke")).clicked() {
-            changed = history(draft, true);
+            changed |= history(draft, true);
         }
     });
     if draft.brushes.strokes.len() >= MAX_BRUSH_STROKES || draft.brushes.points_remaining() == 0 {
@@ -206,6 +228,8 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
     let radius = draft.brushes.radius;
     let (operation, amount) = if let Some(depth) = draft.brushes.depth() {
         (BrushOperation::DepthCarve, depth / radius)
+    } else if operation == BrushOperation::PaintMask {
+        (if draft.brushes.erase_mask { BrushOperation::EraseMask } else { operation }, 0.0)
     } else if operation == BrushOperation::Smooth {
         (operation, draft.brushes.strength)
     } else {
@@ -218,11 +242,8 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         return true;
     }
 
-    let curve_track = (draft.brushes.draw_curve && operation != BrushOperation::Smooth).then(|| CurveTrack {
-        camera,
-        size,
-        path: vec![hit.point],
-    });
+    let curve_track = (draft.brushes.draw_curve && !operation.is_mask() && operation != BrushOperation::Smooth)
+        .then(|| CurveTrack { camera, size, path: vec![hit.point] });
     let draft = ed.sdf_draft.as_mut().expect("brush started on a draft");
     draft.brushes.drag = Some(BrushDrag {
         stroke,
@@ -389,6 +410,7 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
         BrushOperation::Add => ui.visuals().selection.stroke.color,
         BrushOperation::Subtract | BrushOperation::DepthCarve => Color32::from_rgb(237, 112, 104),
         BrushOperation::Smooth => ui.visuals().hyperlink_color,
+        _ => ui.visuals().text_color(),
     };
     let painter = ui.painter_at(canvas.intersect(pane));
     painter.circle_stroke(point, radius, Stroke::new(2.5, Color32::from_black_alpha(150)));
@@ -400,6 +422,50 @@ mod tests {
     use super::super::{open_new, schedule, tests::wait_preview};
     use super::*;
     use crate::editor::PointerButton;
+
+    #[test]
+    fn volume_mask_uses_draft_history_and_reopens_without_baking_mesh_weights() {
+        let mut ed = Editor::for_tests();
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let center = ed.canvas_size() * 0.5;
+        let base = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(BrushOperation::PaintMask);
+        let repaint = |ed: &mut Editor| {
+            ed.pointer_moved(center);
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+            schedule(ed);
+            wait_preview(ed);
+        };
+        repaint(&mut ed);
+        let painted = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        assert_eq!(painted.positions, base.positions);
+        assert_eq!(painted.triangles, base.triangles);
+        assert!(painted.mask.contains(&1.0));
+
+        ed.sdf_draft.as_mut().unwrap().brushes.erase_mask = true;
+        repaint(&mut ed);
+        assert!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().mask.iter().all(|&weight| weight == 0.0));
+        ed.undo();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), painted);
+
+        super::super::save_model(&mut ed);
+        assert!(ed.scene.active().mesh.mask.iter().all(|&weight| weight == 0.0));
+        let encoded = oxy_doc::format::encode(&ed.scene.to_data());
+        ed.scene = oxy_doc::Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
+        super::super::open(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        assert!(draft.target.is_some());
+        assert_eq!(draft.mesh.as_ref().unwrap().to_data(), painted);
+        super::super::bake(&mut ed);
+        assert!(ed.scene.active().mesh.mask.iter().all(|&weight| weight == 0.0));
+        assert!(ed.scene.active().sdf_model.is_none());
+    }
 
     #[test]
     fn volume_curve_edits_remain_previews_until_applied_and_undo_as_one_stroke() {

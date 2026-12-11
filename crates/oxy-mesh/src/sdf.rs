@@ -69,9 +69,19 @@ pub enum BrushOperation {
     Subtract,
     Smooth,
     DepthCarve,
+    PaintMask,
+    EraseMask,
+    ClearMask,
+}
+
+impl BrushOperation {
+    pub fn is_mask(self) -> bool {
+        matches!(self, Self::PaintMask | Self::EraseMask | Self::ClearMask)
+    }
 }
 
 /// A continuous sweep of a sphere in world space. One point makes a dab.
+/// Clear Mask is a history entry with an empty path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushStroke {
     pub operation: BrushOperation,
@@ -86,10 +96,18 @@ impl BrushStroke {
         point.is_finite() && point.abs().max_element() <= MAX_POSITION + MAX_SIZE
     }
 
+    pub fn clear_mask() -> Self {
+        Self { operation: BrushOperation::ClearMask, radius: MIN_SIZE, amount: 0.0, points: Vec::new() }
+    }
+
     pub fn valid(&self) -> bool {
+        if self.operation == BrushOperation::ClearMask {
+            return self.radius == MIN_SIZE && self.amount == 0.0 && self.points.is_empty();
+        }
         (MIN_SIZE..=MAX_SIZE).contains(&self.radius)
             && (0.0..=1.0).contains(&self.amount)
             && (self.operation != BrushOperation::DepthCarve || self.amount > 0.0)
+            && (!self.operation.is_mask() || self.amount == 0.0)
             && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
             && self.points.iter().copied().all(Self::valid_point)
             && self.points.windows(2).all(|p| p[0].distance_squared(p[1]) <= (self.radius * 2.001).powi(2))
@@ -98,7 +116,7 @@ impl BrushStroke {
     pub fn blend_width(&self) -> f32 {
         match self.operation {
             BrushOperation::Add | BrushOperation::Subtract => self.radius * self.amount,
-            BrushOperation::Smooth | BrushOperation::DepthCarve => 0.0,
+            _ => 0.0,
         }
     }
 
