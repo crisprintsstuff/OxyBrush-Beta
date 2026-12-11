@@ -2727,15 +2727,17 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_ROTATED_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
     + 4
     + SDF_STROKE_HEADER_BYTES * oxy_mesh::sdf::MAX_BRUSH_STROKES
-    + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS;
+    + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS;
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
-    use oxy_mesh::sdf::{BrushOperation, Operation, Shape};
+    use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| s.operation.is_mask()) {
-        6_u32
+    let version = if model.brush_strokes.iter().any(|s| matches!(s.operation, BrushOperation::Chisel(_))) {
+        7_u32
+    } else if model.brush_strokes.iter().any(|s| s.operation.is_mask()) {
+        6
     } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::DepthCarve) {
         5
     } else if model.brush_strokes.iter().any(|s| s.amount != 0.0 || s.operation == BrushOperation::Smooth) {
@@ -2782,13 +2784,15 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 BrushOperation::PaintMask => 4,
                 BrushOperation::EraseMask => 5,
                 BrushOperation::ClearMask => 6,
+                BrushOperation::Chisel(ChiselProfile::Flat) => 7,
+                BrushOperation::Chisel(ChiselProfile::VGroove) => 8,
             });
             raw.extend_from_slice(&stroke.radius.to_le_bytes());
             if version >= 4 {
                 raw.extend_from_slice(&stroke.amount.to_le_bytes());
             }
             raw.extend_from_slice(&(stroke.points.len() as u32).to_le_bytes());
-            for value in stroke.points.iter().flat_map(|point| point.to_array()) {
+            for value in stroke.points.iter().chain(&stroke.normals).flat_map(|point| point.to_array()) {
                 raw.extend_from_slice(&value.to_le_bytes());
             }
         }
@@ -2798,7 +2802,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 
 fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     use oxy_mesh::sdf::{
-        BrushOperation, BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION, MAX_SHAPES,
+        BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION, MAX_SHAPES,
         MAX_STROKE_POINTS, MIN_RESOLUTION, Operation, Primitive, Shape,
     };
 
@@ -2807,7 +2811,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=6 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=7 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -2859,6 +2863,8 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 4 if version >= 6 => BrushOperation::PaintMask,
                 5 if version >= 6 => BrushOperation::EraseMask,
                 6 if version >= 6 => BrushOperation::ClearMask,
+                7 if version >= 7 => BrushOperation::Chisel(ChiselProfile::Flat),
+                8 if version >= 7 => BrushOperation::Chisel(ChiselProfile::VGroove),
                 _ => return Err(invalid()),
             };
             let radius = r.f32()?;
@@ -2868,9 +2874,13 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 return Err(invalid());
             }
             total += points;
-            r.check(points, SDF_POINT_BYTES)?;
-            let points = (0..points).map(|_| Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?))).collect::<Result<_>>()?;
-            let stroke = BrushStroke { operation, radius, amount, points };
+            let oriented = matches!(operation, BrushOperation::Chisel(_));
+            r.check(points, SDF_POINT_BYTES * if oriented { 2 } else { 1 })?;
+            let mut read_path =
+                || (0..points).map(|_| Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?))).collect::<Result<_>>();
+            let positions = read_path()?;
+            let normals = if oriented { read_path()? } else { Vec::new() };
+            let stroke = BrushStroke { operation, radius, amount, points: positions, normals };
             if !stroke.valid() {
                 return Err(invalid());
             }
@@ -4178,8 +4188,20 @@ mod tests {
         let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
         let mut model = crate::sdf::SdfModel::new(Vec::new(), 64, &piece.mesh);
         model.brush_strokes = vec![
-            BrushStroke { operation: BrushOperation::Add, radius: 1.0, amount: 0.0, points: vec![Vec3::ZERO, Vec3::X] },
-            BrushStroke { operation: BrushOperation::Subtract, radius: 0.2, amount: 0.0, points: vec![Vec3::Z] },
+            BrushStroke {
+                normals: Vec::new(),
+                operation: BrushOperation::Add,
+                radius: 1.0,
+                amount: 0.0,
+                points: vec![Vec3::ZERO, Vec3::X],
+            },
+            BrushStroke {
+                normals: Vec::new(),
+                operation: BrushOperation::Subtract,
+                radius: 0.2,
+                amount: 0.0,
+                points: vec![Vec3::Z],
+            },
         ];
         let mut raw = encode_sdf_model(&model);
         assert_eq!(&raw[..4], &3_u32.to_le_bytes());
@@ -4191,6 +4213,7 @@ mod tests {
 
         model.brush_strokes[0].amount = 0.35;
         model.brush_strokes.push(BrushStroke {
+            normals: Vec::new(),
             operation: BrushOperation::Smooth,
             radius: 0.3,
             amount: 0.7,
@@ -4204,6 +4227,7 @@ mod tests {
 
         assert_eq!(decode_sdf_model(&encode_sdf_model(&model)).unwrap(), model);
         let mut limited = BrushStroke {
+            normals: Vec::new(),
             operation: BrushOperation::DepthCarve,
             radius: 0.25,
             amount: 0.32,
@@ -4232,8 +4256,13 @@ mod tests {
         let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
         let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
         let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
-        let paint =
-            BrushStroke { operation: BrushOperation::PaintMask, radius: 0.3, amount: 0.0, points: vec![Vec3::X] };
+        let paint = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::PaintMask,
+            radius: 0.3,
+            amount: 0.0,
+            points: vec![Vec3::X],
+        };
         let erase = BrushStroke { operation: BrushOperation::EraseMask, ..paint.clone() };
         model.brush_strokes = vec![paint, erase, BrushStroke::clear_mask()];
         let mut raw = encode_sdf_model(&model);
@@ -4245,6 +4274,32 @@ mod tests {
         assert!(decode_sdf_model(&raw).is_err(), "an empty paint path is invalid");
         raw[clear] = 6;
         raw[..4].copy_from_slice(&5_u32.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn sdf_chisel_round_trips_surface_frames_and_rejects_invalid_data() {
+        use oxy_mesh::sdf::{BrushOperation, BrushStroke, ChiselProfile, Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
+        let mut flat = BrushStroke::new(
+            BrushOperation::Chisel(ChiselProfile::Flat),
+            0.3,
+            0.5,
+            vec![Vec3::Y, Vec3::new(0.3, 0.95, 0.0)],
+        );
+        flat.normals = vec![Vec3::Y, Vec3::new(0.3, 0.95, 0.0).normalize()];
+        let groove = BrushStroke { operation: BrushOperation::Chisel(ChiselProfile::VGroove), ..flat.clone() };
+        model.brush_strokes = vec![flat, BrushStroke::clear_mask(), groove];
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &7_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        assert!(decode_sdf_model(&raw[..raw.len() - 1]).is_err());
+
+        let normal = raw.len() - 4;
+        raw[normal..].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
     }
 

@@ -1,6 +1,6 @@
 //! A provisional volume sweep on the surface and view captured by the gesture.
 
-use super::{cutter_center, footprint};
+use super::{cutter_sample, stroke_footprint};
 use crate::editor::{curve_points, simplify_path};
 use egui::{Color32, Rect, Shape, Stroke, Ui, pos2};
 use glam::{Vec2, Vec3};
@@ -83,18 +83,19 @@ impl Curve {
     fn rebuild(&mut self) {
         self.samples.clear();
         self.stroke.points.clear();
-        if let Some((surface, centers)) = self.project_sweep() {
+        self.stroke.normals.clear();
+        if let Some((surface, stroke)) = self.project_sweep() {
             self.samples = surface;
-            self.stroke.points = centers;
+            self.stroke = stroke;
         }
     }
 
-    fn project_sweep(&self) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+    fn project_sweep(&self) -> Option<(Vec<Vec3>, BrushStroke)> {
         if self.controls.len() < 2 {
             return None;
         }
         let radius = self.stroke.radius;
-        let width = footprint(radius, self.stroke.carve_depth());
+        let width = stroke_footprint(&self.stroke);
         let world_per_pixel =
             self.controls.iter().map(|p| self.camera.world_per_pixel(p.point, self.size.y)).fold(0.0_f32, f32::max);
         let step = (width * 0.4 / world_per_pixel).clamp(1.0, 18.0);
@@ -109,22 +110,25 @@ impl Curve {
         let controls: Vec<_> = self.controls.iter().map(|p| (p.pixel.extend(0.0), Vec3::Z)).collect();
         let points = curve_points(&controls, false, step);
         let mut surface: Vec<Vec3> = Vec::with_capacity(points.len());
-        let mut centers: Vec<Vec3> = Vec::with_capacity(points.len());
+        let mut stroke =
+            BrushStroke::new(self.stroke.operation, radius, self.stroke.amount, Vec::with_capacity(points.len()));
         let max_span_sq = (radius * 2.0).powi(2);
         for (pixel, ..) in points {
             let hit = self.hit(&self.camera, self.size, pixel.truncate())?;
-            let center = cutter_center(&self.source, hit, &self.stroke);
+            let (center, normal) = cutter_sample(&self.source, hit, &stroke);
             if !BrushStroke::valid_point(center)
                 || surface.last().is_some_and(|p| p.distance_squared(hit.point) > max_span_sq)
-                || centers.last().is_some_and(|p| p.distance_squared(center) > max_span_sq)
+                || stroke.points.last().is_some_and(|p| p.distance_squared(center) > max_span_sq)
+                || normal.is_some_and(|n| !stroke.accepts_normal(n))
             {
                 // A surface jump is not a sweep across the gap.
                 return None;
             }
             surface.push(hit.point);
-            centers.push(center);
+            stroke.points.push(center);
+            stroke.normals.extend(normal);
         }
-        Some((surface, centers))
+        stroke.valid().then_some((surface, stroke))
     }
 
     pub(super) fn pick(&mut self, camera: &Camera, size: Vec2, pixel: Vec2, dpi: f32) -> bool {
@@ -198,7 +202,13 @@ mod tests {
         camera.frame(mesh.bounds());
         let size = Vec2::new(800.0, 600.0);
         let pixels: Vec<_> = shapes.iter().map(|p| camera.project(p.center, size).unwrap()).collect();
-        let stroke = BrushStroke { operation: BrushOperation::Add, radius: 0.22, amount: 0.0, points: Vec::new() };
+        let stroke = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Add,
+            radius: 0.22,
+            amount: 0.0,
+            points: Vec::new(),
+        };
         let curve = Curve::new(mesh, camera, size, pixels, stroke, 256);
         assert_eq!(curve.controls.len(), 2);
         assert!(curve.pending().is_none());

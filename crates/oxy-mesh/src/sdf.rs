@@ -64,6 +64,12 @@ pub enum Operation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChiselProfile {
+    Flat,
+    VGroove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrushOperation {
     Add,
     Subtract,
@@ -72,6 +78,7 @@ pub enum BrushOperation {
     PaintMask,
     EraseMask,
     ClearMask,
+    Chisel(ChiselProfile),
 }
 
 impl BrushOperation {
@@ -80,15 +87,18 @@ impl BrushOperation {
     }
 }
 
-/// A continuous sweep of a sphere in world space. One point makes a dab.
+/// A continuous sweep in world space. One point makes a dab.
 /// Clear Mask is a history entry with an empty path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushStroke {
     pub operation: BrushOperation,
+    /// Radius of the brush, or half the mouth width of a chisel.
     pub radius: f32,
-    /// Blend for Add/Carve, strength for Smooth, or depth as a fraction of radius for DepthCarve.
+    /// Blend for Add/Carve, strength for Smooth, or depth divided by radius for a limited cutter.
     pub amount: f32,
     pub points: Vec<Vec3>,
+    /// Outward surface normals at chisel points. Empty for other brushes.
+    pub normals: Vec<Vec3>,
 }
 
 impl BrushStroke {
@@ -96,21 +106,42 @@ impl BrushStroke {
         point.is_finite() && point.abs().max_element() <= MAX_POSITION + MAX_SIZE
     }
 
+    pub fn new(operation: BrushOperation, radius: f32, amount: f32, points: Vec<Vec3>) -> Self {
+        Self { operation, radius, amount, points, normals: Vec::new() }
+    }
+
     pub fn clear_mask() -> Self {
-        Self { operation: BrushOperation::ClearMask, radius: MIN_SIZE, amount: 0.0, points: Vec::new() }
+        Self::new(BrushOperation::ClearMask, MIN_SIZE, 0.0, Vec::new())
+    }
+
+    /// Reject surface jumps that would turn a chisel through a near reversal.
+    pub fn accepts_normal(&self, normal: Vec3) -> bool {
+        normal.is_finite()
+            && (normal.length_squared() - 1.0).abs() < 1e-3
+            && self.normals.last().is_none_or(|previous| previous.dot(normal) >= -0.5)
     }
 
     pub fn valid(&self) -> bool {
         if self.operation == BrushOperation::ClearMask {
-            return self.radius == MIN_SIZE && self.amount == 0.0 && self.points.is_empty();
+            return self.radius == MIN_SIZE && self.amount == 0.0 && self.points.is_empty() && self.normals.is_empty();
         }
         (MIN_SIZE..=MAX_SIZE).contains(&self.radius)
             && (0.0..=1.0).contains(&self.amount)
-            && (self.operation != BrushOperation::DepthCarve || self.amount > 0.0)
+            && (self.carve_depth().is_none() || self.amount > 0.0)
+            && self.valid_normals()
             && (!self.operation.is_mask() || self.amount == 0.0)
             && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
             && self.points.iter().copied().all(Self::valid_point)
             && self.points.windows(2).all(|p| p[0].distance_squared(p[1]) <= (self.radius * 2.001).powi(2))
+    }
+
+    fn valid_normals(&self) -> bool {
+        if !matches!(self.operation, BrushOperation::Chisel(_)) {
+            return self.normals.is_empty();
+        }
+        self.normals.len() == self.points.len()
+            && self.normals.iter().all(|n| n.is_finite() && (n.length_squared() - 1.0).abs() < 1e-3)
+            && self.normals.windows(2).all(|n| n[0].dot(n[1]) >= -0.5)
     }
 
     pub fn blend_width(&self) -> f32 {
@@ -121,7 +152,8 @@ impl BrushStroke {
     }
 
     pub fn carve_depth(&self) -> Option<f32> {
-        (self.operation == BrushOperation::DepthCarve).then_some(self.radius * self.amount)
+        matches!(self.operation, BrushOperation::DepthCarve | BrushOperation::Chisel(_))
+            .then_some(self.radius * self.amount)
     }
 
     pub fn bounds(&self) -> Aabb {

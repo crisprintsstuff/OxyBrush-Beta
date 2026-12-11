@@ -8,8 +8,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use oxy_mesh::sdf::{
-    BrushOperation, BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES,
-    MAX_SIZE, MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation, Primitive, Shape,
+    BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_POSITION, MAX_RESOLUTION,
+    MAX_SHAPES, MAX_SIZE, MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation, Primitive, Shape,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -47,39 +47,65 @@ fn compose_brush(field: f32, shape: f32, stroke: &BrushStroke) -> f32 {
     match stroke.operation {
         BrushOperation::Add => smooth_min(field, shape, stroke.blend_width()),
         BrushOperation::Subtract => -smooth_min(-field, shape, stroke.blend_width()),
-        // Subtract the round cutter only through the allowed band of the
-        // field that entered this stroke. The hard intersection keeps a
-        // recessed cutter from feathering through an adjacent surface.
-        BrushOperation::DepthCarve => field.max(-shape).min(field + stroke.radius * stroke.amount),
+        // Limit penetration through the field at the start of the stroke,
+        // including where segments overlap on a tight bend.
+        BrushOperation::DepthCarve | BrushOperation::Chisel(_) => {
+            field.max(-shape).min(field + stroke.radius * stroke.amount)
+        }
         _ => field,
     }
 }
 
-struct Capsule {
+struct Segment {
     start: Vec3,
     axis: Vec3,
     inverse_len_sq: f32,
     band_bounds: Aabb,
+    normals: Option<[Vec3; 2]>,
 }
 
-impl Capsule {
-    fn new(a: Vec3, b: Vec3, reach: Vec3) -> Self {
+impl Segment {
+    fn new(a: Vec3, b: Vec3, reach: Vec3, normals: Option<[Vec3; 2]>) -> Self {
         let axis = b - a;
         let len_sq = axis.length_squared();
         let inverse_len_sq = if len_sq >= f32::MIN_POSITIVE { len_sq.recip() } else { 0.0 };
-        Self { start: a, axis, inverse_len_sq, band_bounds: Aabb { min: a.min(b) - reach, max: a.max(b) + reach } }
+        Self {
+            start: a,
+            axis,
+            inverse_len_sq,
+            band_bounds: Aabb { min: a.min(b) - reach, max: a.max(b) + reach },
+            normals,
+        }
+    }
+
+    fn offset(&self, p: Vec3) -> (Vec3, f32) {
+        let p = p - self.start;
+        let t = (p.dot(self.axis) * self.inverse_len_sq).clamp(0.0, 1.0);
+        (p - self.axis * t, t)
     }
 
     fn distance_sq(&self, p: Vec3) -> f32 {
-        let p = p - self.start;
-        let t = (p.dot(self.axis) * self.inverse_len_sq).clamp(0.0, 1.0);
-        (p - self.axis * t).length_squared()
+        self.offset(p).0.length_squared()
+    }
+
+    fn chisel_distance(&self, p: Vec3, profile: ChiselProfile, radius: f32, slope: f32, inv_slope_len: f32) -> f32 {
+        let [first, last] = self.normals.expect("validated chisel span");
+        let (offset, t) = self.offset(p);
+        let normal = first.lerp(last, t).normalize();
+        let height = offset.dot(normal);
+        let lateral = (offset - normal * height).length();
+        let depth = radius * slope;
+        let floor = match profile {
+            ChiselProfile::Flat => -height - depth,
+            ChiselProfile::VGroove => ((lateral - radius) * slope - height) * inv_slope_len,
+        };
+        floor.max(lateral - radius).max(height - radius)
     }
 }
 
 struct Sweep<'a> {
     stroke: &'a BrushStroke,
-    capsules: Vec<Capsule>,
+    segments: Vec<Segment>,
     band_bounds: Aabb,
 }
 
@@ -87,28 +113,47 @@ impl<'a> Sweep<'a> {
     fn new(stroke: &'a BrushStroke, origin: Vec3, band: f32) -> Self {
         let reach = Vec3::splat(match stroke.operation {
             operation if operation == BrushOperation::Smooth || operation.is_mask() => stroke.radius,
+            // At distance band the sloped V floor can reach below the cutter
+            // by up to sqrt(2) * band, while its side extends by band.
+            BrushOperation::Chisel(_) => std::f32::consts::SQRT_2 * stroke.radius + 3.0_f32.sqrt() * band,
             _ => stroke.radius + band + stroke.blend_width(),
         });
-        let capsules = if let [p] = stroke.points.as_slice() {
-            vec![Capsule::new(*p - origin, *p - origin, reach)]
-        } else {
-            stroke.points.windows(2).map(|p| Capsule::new(p[0] - origin, p[1] - origin, reach)).collect()
+        let span = |a: usize, b: usize| {
+            let normals = (!stroke.normals.is_empty()).then(|| [stroke.normals[a], stroke.normals[b]]);
+            Segment::new(stroke.points[a] - origin, stroke.points[b] - origin, reach, normals)
         };
-        let band_bounds = capsules.iter().fold(Aabb::EMPTY, |bounds, c| bounds.union(&c.band_bounds));
-        Self { stroke, capsules, band_bounds }
+        let segments = match stroke.points.len() {
+            0 => Vec::new(),
+            1 => vec![span(0, 0)],
+            count => (1..count).map(|end| span(end - 1, end)).collect(),
+        };
+        let band_bounds = segments.iter().fold(Aabb::EMPTY, |bounds, c| bounds.union(&c.band_bounds));
+        Self { stroke, segments, band_bounds }
     }
 
-    fn near(&self, bounds: Aabb) -> Vec<&Capsule> {
+    fn near(&self, bounds: Aabb) -> Vec<&Segment> {
         if !overlaps(self.band_bounds, bounds) {
             return Vec::new();
         }
-        self.capsules.iter().filter(|c| overlaps(c.band_bounds, bounds)).collect()
+        self.segments.iter().filter(|c| overlaps(c.band_bounds, bounds)).collect()
     }
 }
 
-fn sweep_distance(capsules: &[&Capsule], point: Vec3, radius: f32) -> f32 {
-    let nearest = capsules.iter().map(|c| c.distance_sq(point)).fold(f32::INFINITY, f32::min);
+fn sweep_distance(segments: &[&Segment], point: Vec3, radius: f32) -> f32 {
+    let nearest = segments.iter().map(|c| c.distance_sq(point)).fold(f32::INFINITY, f32::min);
     nearest.sqrt() - radius
+}
+
+fn brush_distance(segments: &[&Segment], point: Vec3, stroke: &BrushStroke) -> f32 {
+    if let BrushOperation::Chisel(profile) = stroke.operation {
+        let inv_slope_len = (1.0 + stroke.amount * stroke.amount).sqrt().recip();
+        segments
+            .iter()
+            .map(|segment| segment.chisel_distance(point, profile, stroke.radius, stroke.amount, inv_slope_len))
+            .fold(f32::INFINITY, f32::min)
+    } else {
+        sweep_distance(segments, point, stroke.radius)
+    }
 }
 
 fn mask_weight(weight: f32, shape: f32, stroke: &BrushStroke) -> f32 {
@@ -142,21 +187,21 @@ fn mask_sweeps(strokes: &[BrushStroke], origin: Vec3) -> Vec<Sweep<'_>> {
         .collect()
 }
 
-fn nearby_sweeps<'a>(sweeps: &'a [Sweep<'a>], bounds: Aabb) -> Vec<(&'a BrushStroke, Vec<&'a Capsule>)> {
+fn nearby_sweeps<'a>(sweeps: &'a [Sweep<'a>], bounds: Aabb) -> Vec<(&'a BrushStroke, Vec<&'a Segment>)> {
     sweeps
         .iter()
         .filter_map(|sweep| {
-            let capsules = sweep.near(bounds);
-            (!capsules.is_empty() || sweep.stroke.operation == BrushOperation::ClearMask)
-                .then_some((sweep.stroke, capsules))
+            let segments = sweep.near(bounds);
+            (!segments.is_empty() || sweep.stroke.operation == BrushOperation::ClearMask)
+                .then_some((sweep.stroke, segments))
         })
         .collect()
 }
 
-fn sample_mask(nearby: &[(&BrushStroke, Vec<&Capsule>)], p: Vec3) -> f32 {
+fn sample_mask(nearby: &[(&BrushStroke, Vec<&Segment>)], p: Vec3) -> f32 {
     nearby
         .iter()
-        .fold(0.0, |weight, (stroke, capsules)| mask_weight(weight, sweep_distance(capsules, p, stroke.radius), stroke))
+        .fold(0.0, |weight, (stroke, segments)| mask_weight(weight, sweep_distance(segments, p, stroke.radius), stroke))
 }
 
 /// Color the draft with the current volume mask, using the existing mesh mask display.
@@ -502,30 +547,31 @@ impl<'a> AnalyticSamples<'a> {
             let mut field = distance(&self.local, p);
             if masked {
                 let mut weight = 0.0;
-                for (stroke, capsules) in &nearby {
+                for (stroke, segments) in &nearby {
                     match stroke.operation {
                         BrushOperation::ClearMask => weight = 0.0,
                         BrushOperation::PaintMask | BrushOperation::EraseMask => {
-                            weight = mask_weight(weight, sweep_distance(capsules, p, stroke.radius), stroke);
+                            weight = mask_weight(weight, sweep_distance(segments, p, stroke.radius), stroke);
                         }
                         _ if weight < 1.0 => {
-                            let edited = compose_brush(field, sweep_distance(capsules, p, stroke.radius), stroke);
+                            let edited = compose_brush(field, brush_distance(segments, p, stroke), stroke);
                             field = restrict_edit(field, edited, weight, sample_range);
                         }
                         _ => {}
                     }
                 }
             } else {
-                for (stroke, capsules) in &nearby {
-                    field = compose_brush(field, sweep_distance(capsules, p, stroke.radius), stroke);
+                for (stroke, segments) in &nearby {
+                    field = compose_brush(field, brush_distance(segments, p, stroke), stroke);
                 }
             }
             field
         };
-        // Unmasked values are 1-Lipschitz. The mask feather can change that
-        // slope, so intersecting leaves must visit all their samples.
+        // Mask feathers and a rotating chisel frame can change the field's
+        // slope. Sample intersecting tiles before narrow-band filtering.
+        let oriented = nearby.iter().any(|(stroke, _)| matches!(stroke.operation, BrushOperation::Chisel(_)));
         let leaf_radius = (LEAF_DIM - 1) as f32 * 0.5 * 3.0_f32.sqrt() * h;
-        if !dense && !masked && field_at(bounds.center()).abs() > sample_range + leaf_radius {
+        if !dense && !masked && !oriented && field_at(bounds.center()).abs() > sample_range + leaf_radius {
             return None;
         }
         let mut leaf = LeafNode::new(origin, background);
@@ -611,8 +657,8 @@ fn stroke_tiles(
         .filter_map(|origin| {
             let base = grid.leaves.get(&origin)?;
             let bounds = leaf_bounds(origin, h);
-            let capsules = sweep.near(bounds);
-            if capsules.is_empty() {
+            let segments = sweep.near(bounds);
+            if segments.is_empty() {
                 return None;
             }
             let masks = nearby_sweeps(masks, bounds);
@@ -624,7 +670,7 @@ fn stroke_tiles(
                 if protection == 1.0 {
                     continue;
                 }
-                let shape = sweep_distance(&capsules, point, stroke.radius);
+                let shape = brush_distance(&segments, point, stroke);
                 let value = &mut leaf.values[offset];
                 if smooth {
                     if shape < 0.0 {
@@ -689,6 +735,7 @@ mod tests {
         let depth = 0.10;
         let normal_at = |angle: f32| Vec3::new(angle.sin(), angle.cos(), 0.0);
         let stroke = BrushStroke {
+            normals: Vec::new(),
             operation: BrushOperation::DepthCarve,
             radius,
             amount: depth / radius,
@@ -722,12 +769,18 @@ mod tests {
         let shapes = [-0.48, 0.48].map(|x| Primitive { center: Vec3::X * x, ..sphere(Operation::Add) });
         let radius = 0.36;
         let depth = 0.23;
-        let smooth =
-            BrushStroke { operation: BrushOperation::Smooth, radius: 0.30, amount: 0.6, points: vec![-Vec3::Y] };
+        let smooth = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Smooth,
+            radius: 0.30,
+            amount: 0.6,
+            points: vec![-Vec3::Y],
+        };
         let before = sculpted_mesh(&shapes, std::slice::from_ref(&smooth), 128).unwrap().unwrap();
         let ray = RaycastIndex::new(&before);
         let top_hit = |x: f32| ray.first_view_hit(&before, Vec3::new(x, 2.0, 0.0), -Vec3::Y, 4.0).unwrap();
         let cut = BrushStroke {
+            normals: Vec::new(),
             operation: BrushOperation::DepthCarve,
             radius,
             amount: depth / radius,
@@ -772,6 +825,7 @@ mod tests {
     fn volume_sweeps_cut_between_samples_and_compose_in_stroke_order() {
         let solid = sphere(Operation::Add);
         let carve = BrushStroke {
+            normals: Vec::new(),
             operation: BrushOperation::Subtract,
             radius: 0.23,
             amount: 0.0,
@@ -797,6 +851,7 @@ mod tests {
     fn a_distant_carve_leaves_the_grid_and_primitive_geometry_unchanged() {
         let solid = sphere(Operation::Add);
         let away = BrushStroke {
+            normals: Vec::new(),
             operation: BrushOperation::Subtract,
             radius: 0.2,
             amount: 0.8,
@@ -810,8 +865,13 @@ mod tests {
     #[test]
     fn blend_softens_add_and_carve_and_can_close_a_thin_join() {
         let solid = sphere(Operation::Add);
-        let hard =
-            BrushStroke { operation: BrushOperation::Add, radius: 0.25, amount: 0.0, points: vec![Vec3::X * 1.30] };
+        let hard = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Add,
+            radius: 0.25,
+            amount: 0.0,
+            points: vec![Vec3::X * 1.30],
+        };
         let soft = BrushStroke { amount: 1.0, ..hard.clone() };
         let hard_mesh = sculpted_mesh(&[solid], std::slice::from_ref(&hard), 96).unwrap().unwrap();
         let soft_mesh = sculpted_mesh(&[solid], std::slice::from_ref(&soft), 96).unwrap().unwrap();
@@ -834,7 +894,13 @@ mod tests {
             operation: Operation::Add,
         };
         let corner = Vec3::new(1.0, 1.0, 0.0);
-        let smooth = BrushStroke { operation: BrushOperation::Smooth, radius: 0.55, amount: 1.0, points: vec![corner] };
+        let smooth = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Smooth,
+            radius: 0.55,
+            amount: 1.0,
+            points: vec![corner],
+        };
         let original = mesh(&[block], 64).unwrap().unwrap();
         let rounded = sculpted_mesh(&[block], std::slice::from_ref(&smooth), 64).unwrap().unwrap();
         let hit = |mesh: &Mesh, direction: Vec3| {
@@ -845,7 +911,13 @@ mod tests {
         assert!((hit(&rounded, -corner) - hit(&original, -corner)).abs() < 0.002);
         assert!(check_manifold(&rounded).is_manifold);
 
-        let add = BrushStroke { operation: BrushOperation::Add, amount: 0.0, radius: 0.24, points: vec![corner] };
+        let add = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Add,
+            amount: 0.0,
+            radius: 0.24,
+            points: vec![corner],
+        };
         let add_last = sculpted_mesh(&[block], &[smooth.clone(), add.clone()], 64).unwrap().unwrap();
         let smooth_last = sculpted_mesh(&[block], &[add, smooth], 64).unwrap().unwrap();
         assert!(hit(&smooth_last, corner) < hit(&add_last, corner));
@@ -859,8 +931,13 @@ mod tests {
             operation: Operation::Add,
         };
         let corner = Vec3::new(1.0, 1.0, 0.0);
-        let paint =
-            BrushStroke { operation: BrushOperation::PaintMask, radius: 0.8, amount: 0.0, points: vec![corner] };
+        let paint = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::PaintMask,
+            radius: 0.8,
+            amount: 0.0,
+            points: vec![corner],
+        };
         let erase = BrushStroke { operation: BrushOperation::EraseMask, ..paint.clone() };
         let hit = |mesh: &Mesh, direction: Vec3| {
             let outward = direction.normalize();
@@ -871,6 +948,7 @@ mod tests {
             [BrushOperation::Add, BrushOperation::Subtract, BrushOperation::DepthCarve, BrushOperation::Smooth]
         {
             let edit = BrushStroke {
+                normals: Vec::new(),
                 operation,
                 radius: 0.45,
                 amount: if operation == BrushOperation::Smooth { 1.0 } else { 0.5 },
@@ -909,11 +987,82 @@ mod tests {
     }
 
     #[test]
+    fn chisels_cut_distinct_profiles_on_a_rotated_surface_and_respect_volume_masks() {
+        let shape = Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::Z * 38.0 };
+        let block = Primitive { shape, center: Vec3::ZERO, operation: Operation::Add };
+        let rotation = shape.rotation();
+        let normal = rotation * Vec3::Y;
+        let start = rotation * Vec3::new(-0.52, 1.0, 0.0);
+        let mut flat = BrushStroke::new(
+            BrushOperation::Chisel(ChiselProfile::Flat),
+            0.28,
+            0.16 / 0.28,
+            vec![
+                start,
+                rotation * Vec3::new(0.0, 1.0, 0.0),
+                rotation * Vec3::new(0.20, 1.0, 0.22),
+                rotation * Vec3::new(0.40, 1.0, 0.44),
+            ],
+        );
+        flat.normals = vec![normal; flat.points.len()];
+        let groove = BrushStroke { operation: BrushOperation::Chisel(ChiselProfile::VGroove), ..flat.clone() };
+        let sample = |mesh: &Mesh, x: f32, z: f32| {
+            let pos = rotation * Vec3::new(x, 2.0, z);
+            let hit = RaycastIndex::new(mesh).first_view_hit(mesh, pos, -normal, 4.0).unwrap();
+            hit.point.dot(normal)
+        };
+        let mut cache = StrokePreviewCache::default();
+        let preview = cache.mesh(&[block], &[], Some(&flat), 72).unwrap().unwrap();
+        let floor = cache.mesh(&[block], std::slice::from_ref(&flat), None, 72).unwrap().unwrap();
+        assert_eq!(oriented_facets(&preview), oriented_facets(&floor));
+
+        let vee = sculpted_mesh(&[block], &[groove], 72).unwrap().unwrap();
+        assert!((sample(&floor, -0.30, 0.0) - 0.84).abs() < 0.02);
+        assert!((sample(&vee, -0.30, 0.0) - 0.84).abs() < 0.03);
+        assert!((sample(&floor, -0.30, 0.15) - 0.84).abs() < 0.02);
+        assert!(sample(&vee, -0.30, 0.15) > 0.91);
+        assert!(sample(&floor, 0.27, 0.30) < 0.86, "the groove follows the bend");
+        assert!(check_manifold(&floor).is_manifold);
+        assert!(check_manifold(&vee).is_manifold);
+
+        let mask = BrushStroke::new(BrushOperation::PaintMask, 0.45, 0.0, vec![start]);
+        let smooth = BrushStroke::new(BrushOperation::Smooth, 0.25, 0.5, vec![-normal]);
+        // Exercise the dense path after Smooth with a mask and chisel.
+        let protected = sculpted_mesh(&[block], &[mask, smooth, flat], 72).unwrap().unwrap();
+        assert!((sample(&protected, -0.30, 0.0) - 1.0).abs() < 0.02);
+        assert!(sample(&protected, 0.27, 0.30) < 0.86);
+    }
+
+    #[test]
+    fn a_chisel_interpolates_surface_frames_along_the_segment() {
+        let segment = Segment::new(Vec3::ZERO, Vec3::X, Vec3::ONE, Some([Vec3::Y, Vec3::Z]));
+        let depth = |t: f32, normal: Vec3, below: f32| {
+            segment.chisel_distance(Vec3::X * t - normal * below, ChiselProfile::Flat, 0.4, 0.5, 1.0)
+        };
+        let midpoint = (Vec3::Y + Vec3::Z).normalize();
+        for (t, normal) in [(0.0, Vec3::Y), (0.5, midpoint), (1.0, Vec3::Z)] {
+            assert!(depth(t, normal, 0.19) < 0.0);
+            assert!(depth(t, normal, 0.21) > 0.0);
+        }
+    }
+
+    #[test]
     fn checkpoint_reuses_committed_tiles_and_matches_cold_replay() {
         let solid = sphere(Operation::Add);
-        let smooth = BrushStroke { operation: BrushOperation::Smooth, radius: 0.4, amount: 0.8, points: vec![Vec3::X] };
-        let carve =
-            BrushStroke { operation: BrushOperation::Subtract, radius: 0.25, amount: 0.0, points: vec![Vec3::X] };
+        let smooth = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Smooth,
+            radius: 0.4,
+            amount: 0.8,
+            points: vec![Vec3::X],
+        };
+        let carve = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Subtract,
+            radius: 0.25,
+            amount: 0.0,
+            points: vec![Vec3::X],
+        };
         let mut cache = StrokePreviewCache::default();
         let mut completed = vec![smooth];
         let compare = |cache: &mut StrokePreviewCache,
@@ -969,8 +1118,13 @@ mod tests {
     fn analytic_checkpoint_resamples_only_affected_leaves_on_commit() {
         let shapes = [sphere(Operation::Add)];
         let resolution = 48;
-        let pocket =
-            BrushStroke { operation: BrushOperation::Subtract, radius: 0.25, amount: 0.3, points: vec![Vec3::ZERO] };
+        let pocket = BrushStroke {
+            normals: Vec::new(),
+            operation: BrushOperation::Subtract,
+            radius: 0.25,
+            amount: 0.3,
+            points: vec![Vec3::ZERO],
+        };
         let refill = BrushStroke { operation: BrushOperation::Add, radius: 0.35, amount: 0.0, ..pocket.clone() };
         let noop = BrushStroke { operation: BrushOperation::Smooth, amount: 0.0, ..pocket.clone() };
         let outside = BrushStroke { points: vec![Vec3::X * 1.15], ..refill.clone() };
@@ -1020,6 +1174,7 @@ mod tests {
             shape: Shape::Box { size: Vec3::new(0.9, 1.6, 1.6), degrees: Vec3::ZERO },
         });
         let sweep = |operation, x, y, radius| BrushStroke {
+            normals: Vec::new(),
             operation,
             radius,
             amount: 0.35,
