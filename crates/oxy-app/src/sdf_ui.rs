@@ -669,7 +669,7 @@ mod tests {
     use super::*;
     use oxy_topo::sdf_model::BrushOperation;
 
-    fn wait_preview(ed: &mut Editor) {
+    pub(super) fn wait_preview(ed: &mut Editor) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while ed.job.is_some() {
             assert!(std::time::Instant::now() < end, "timed out building SDF preview");

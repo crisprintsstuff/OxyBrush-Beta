@@ -68,6 +68,7 @@ pub enum BrushOperation {
     Add,
     Subtract,
     Smooth,
+    DepthCarve,
 }
 
 /// A continuous sweep of a sphere in world space. One point makes a dab.
@@ -75,7 +76,7 @@ pub enum BrushOperation {
 pub struct BrushStroke {
     pub operation: BrushOperation,
     pub radius: f32,
-    /// Normalized blend width for Add/Carve, or strength for Smooth.
+    /// Blend for Add/Carve, strength for Smooth, or depth as a fraction of radius for DepthCarve.
     pub amount: f32,
     pub points: Vec<Vec3>,
 }
@@ -88,6 +89,7 @@ impl BrushStroke {
     pub fn valid(&self) -> bool {
         (MIN_SIZE..=MAX_SIZE).contains(&self.radius)
             && (0.0..=1.0).contains(&self.amount)
+            && (self.operation != BrushOperation::DepthCarve || self.amount > 0.0)
             && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
             && self.points.iter().copied().all(Self::valid_point)
             && self.points.windows(2).all(|p| p[0].distance_squared(p[1]) <= (self.radius * 2.001).powi(2))
@@ -96,8 +98,12 @@ impl BrushStroke {
     pub fn blend_width(&self) -> f32 {
         match self.operation {
             BrushOperation::Add | BrushOperation::Subtract => self.radius * self.amount,
-            BrushOperation::Smooth => 0.0,
+            BrushOperation::Smooth | BrushOperation::DepthCarve => 0.0,
         }
+    }
+
+    pub fn carve_depth(&self) -> Option<f32> {
+        (self.operation == BrushOperation::DepthCarve).then_some(self.radius * self.amount)
     }
 
     pub fn bounds(&self) -> Aabb {
