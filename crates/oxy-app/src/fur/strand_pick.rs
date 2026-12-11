@@ -1,4 +1,4 @@
-//! Centerlines of the groomable ribbons, captured when a comb drag reaches fur.
+//! Strand centerlines captured when a grooming stroke reaches fur off the sculpt.
 
 use super::Editor;
 use glam::{Vec2, Vec3};
@@ -6,17 +6,28 @@ use oxy_mesh::fur::{Coat, Influence};
 use oxy_mesh::{Aabb, Mesh};
 use std::ops::Range;
 
-pub(super) struct AirComb {
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    Guides,
+    Lengths,
+}
+
+pub(super) struct StrandPaths {
     paths: Vec<Path>,
     points: Vec<Vec3>,
+    target_count: usize,
     pub(super) layer: Option<Layer>,
-    pub(super) headings: Vec<Vec3>,
 }
 
 struct Path {
     points: Range<usize>,
     bounds: Aabb,
-    influence: Influence,
+    target: StrandTarget,
+}
+
+enum StrandTarget {
+    Root(usize),
+    Guides(Influence),
 }
 
 #[derive(Clone, Copy)]
@@ -34,22 +45,32 @@ impl Layer {
     }
 }
 
-impl AirComb {
-    pub(super) fn new(coat: &Coat, mesh: &Mesh) -> Self {
+impl StrandPaths {
+    pub(super) fn new(coat: &Coat, mesh: &Mesh, target: Target) -> Self {
         let mut paths = Vec::with_capacity(coat.roots.len());
         let mut points = Vec::with_capacity(coat.roots.len() * 4);
-        let groom = coat.groom.as_ref().expect("Comb requires bound guides");
+        let groom = coat.groom.as_ref();
+        let target_count = match target {
+            Target::Guides => groom.map_or(0, |groom| groom.guide_roots.len()),
+            Target::Lengths => coat.roots.len(),
+        };
         let styles = coat.style_profiles(mesh);
         for strand in coat.strands(mesh) {
-            let Some(root) = strand.groom_root else { continue };
+            let target = match target {
+                Target::Guides => {
+                    let Some((groom, root)) = groom.zip(strand.groom_root) else { continue };
+                    StrandTarget::Guides(groom.influences[root])
+                }
+                Target::Lengths => StrandTarget::Root(strand.root),
+            };
             let style = strand.lock.and_then(|i| styles.get(i)?.as_ref());
             let (transform, profile) = strand.shape(style);
             let start = points.len();
             points.extend(profile.samples().map(|(_, p)| transform.transform_point3(p)));
             let bounds = Aabb::from_points(points[start..].iter().copied());
-            paths.push(Path { points: start..points.len(), bounds, influence: groom.influences[root] });
+            paths.push(Path { points: start..points.len(), bounds, target });
         }
-        Self { paths, points, layer: None, headings: vec![Vec3::ZERO; groom.guide_roots.len()] }
+        Self { paths, points, layer: None, target_count }
     }
 
     pub(super) fn pick(&self, ed: &Editor, pixel: Vec2) -> Option<Layer> {
@@ -102,14 +123,11 @@ impl AirComb {
         Some(layer)
     }
 
-    pub(super) fn sweep(&mut self, from: Vec3, to: Vec3, radius: f32, strength: f32) {
-        let motion = to - from;
-        let length = motion.length();
-        if length < 1e-6 || !radius.is_finite() || radius <= 0.0 || strength <= 0.0 {
-            return;
+    pub(super) fn weights(&self, from: Vec3, to: Vec3, radius: f32) -> Vec<f32> {
+        let mut weights = vec![0.0_f32; self.target_count];
+        if !radius.is_finite() || radius <= 0.0 {
+            return weights;
         }
-        let heading = motion / length;
-        let amount = (length / radius * 4.0).min(1.0) * strength.clamp(0.0, 1.0);
         let min = from.min(to) - Vec3::splat(radius);
         let max = from.max(to) + Vec3::splat(radius);
         let limit = radius * radius;
@@ -125,15 +143,18 @@ impl AirComb {
                 continue;
             }
             let u = distance_sq.sqrt() / radius;
-            let weight = (1.0 - u).powi(2) * (1.0 + 2.0 * u) * amount;
-            for (guide, influence) in path.influence.guides.into_iter().zip(path.influence.weights) {
-                let weight = weight * influence;
-                let old = &mut self.headings[guide as usize];
-                if weight * weight > old.length_squared() {
-                    *old = heading * weight;
+            let weight = (1.0 - u).powi(2) * (1.0 + 2.0 * u);
+            match path.target {
+                StrandTarget::Root(root) => weights[root] = weights[root].max(weight),
+                StrandTarget::Guides(influence) => {
+                    for (guide, influence) in influence.guides.into_iter().zip(influence.weights) {
+                        let previous = &mut weights[guide as usize];
+                        *previous = previous.max(weight * influence);
+                    }
                 }
             }
         }
+        weights
     }
 }
 
@@ -166,7 +187,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn comb_sweeps_cross_strands_between_samples_and_respect_depth() {
+    fn sweeps_cross_strands_between_samples_and_respect_depth() {
         let cross =
             |depth| segment_distance_sq(-Vec3::X, Vec3::X, -Vec3::Y + depth * Vec3::Z, Vec3::Y + depth * Vec3::Z);
         assert_eq!(cross(0.0), 0.0);
