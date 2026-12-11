@@ -49,7 +49,7 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 
 **Highlights**
 
-- **21 sculpting brushes** plus masking, painting, cutting and primitive tools, with stroke stabilizer, editable curve strokes, alphas and pen pressure.
+- **21 sculpting brushes** plus masking, painting, cutting and primitive tools, with stroke stabilizer, editable curve strokes, alphas and pen pressure. Use **Manage brush shelves…** in the brush picker to save named sets of brushes and presets.
 - **Smooth:** click the strength number to enter values up to 4.00. Choose **Surface** in the Smooth brush settings to limit shrinkage on curved surfaces. Hold Shift to use the same Smooth strength and mode with other sculpt brushes.
 - **Subdivision levels and dynamic detail:** sculpt broad shapes low and fine detail high, or build up a plain sphere as you go.
 - **Pieces:** many objects per scene, with voxel remesh, booleans, Join, Split, Symmetrize and decimation.

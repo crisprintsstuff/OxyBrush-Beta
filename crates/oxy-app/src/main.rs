@@ -8,6 +8,7 @@ mod alpha_library;
 mod app;
 mod bridge;
 mod brush_looks;
+mod brush_shelves;
 mod character_handoff;
 mod cloth_ui;
 mod color_filter_ui;

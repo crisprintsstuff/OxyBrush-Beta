@@ -1625,6 +1625,8 @@ pub struct Editor {
     pub favorite_brushes: Vec<BrushKind>,
     /// Favourite preset names (starred in Presets…); order is display order.
     pub favorite_presets: Vec<String>,
+    pub(crate) brush_shelves: crate::brush_shelves::Shelves,
+    pub(crate) show_brush_shelves: bool,
     /// Shading strengths to restore when the shading toggle turns it back on.
     shading_restore: (f32, f32),
     pub high_contrast: bool,
@@ -2039,6 +2041,8 @@ impl Default for Editor {
             brush_order: BrushKind::ALL.to_vec(),
             favorite_brushes: Vec::new(),
             favorite_presets: Vec::new(),
+            brush_shelves: Default::default(),
+            show_brush_shelves: false,
             shading_restore: (0.7, 0.6),
             high_contrast: false,
             pixels_per_point: 1.0,
@@ -2519,6 +2523,7 @@ impl Editor {
             brush_order: self.brush_order.clone(),
             favorite_brushes: self.favorite_brushes.clone(),
             favorite_presets: self.favorite_presets.clone(),
+            brush_shelves: self.brush_shelves.clone(),
             ambient_occlusion: self.view.ambient_occlusion,
             cavity: self.view.cavity,
             anti_aliasing: self.view.anti_aliasing,
@@ -2854,6 +2859,7 @@ impl Editor {
         self.brush_order = s.brush_order.clone();
         self.favorite_brushes = s.favorite_brushes.clone();
         self.favorite_presets = s.favorite_presets.clone();
+        self.brush_shelves = s.brush_shelves.clone();
         self.view.ambient_occlusion = s.ambient_occlusion;
         self.view.cavity = s.cavity;
         self.view.anti_aliasing = s.anti_aliasing;
@@ -4340,6 +4346,7 @@ impl Editor {
         }
         self.presets.retain(|p| p.name != name);
         self.favorite_presets.retain(|n| n != name);
+        self.brush_shelves.remove_preset(name);
         self.status = format!("Deleted brush preset \"{name}\"");
     }
 
@@ -4368,6 +4375,7 @@ impl Editor {
             return;
         }
         self.presets[i].name = new.to_string();
+        self.brush_shelves.rename_preset(old, new);
         for n in &mut self.favorite_presets {
             if n == old {
                 *n = new.to_string();

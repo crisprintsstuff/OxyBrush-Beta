@@ -391,6 +391,7 @@ pub struct Settings {
     pub favorite_brushes: Vec<BrushKind>,
     /// Favourite preset names (starred in Presets…).
     pub favorite_presets: Vec<String>,
+    pub(crate) brush_shelves: crate::brush_shelves::Shelves,
     /// Viewport ambient occlusion and cavity strengths, 0 (off) to 1.
     pub ambient_occlusion: f32,
     pub cavity: f32,
@@ -1199,6 +1200,7 @@ impl Default for Settings {
             brush_order: BrushKind::ALL.to_vec(),
             favorite_brushes: Vec::new(),
             favorite_presets: Vec::new(),
+            brush_shelves: Default::default(),
             ambient_occlusion: 0.7,
             anti_aliasing: false,
             cavity: 0.6,
@@ -1452,6 +1454,7 @@ impl Settings {
                 self.lighting.to_line()
             )
             + &format!("remember_brushes = {}\n", self.remember_brushes)
+            + &self.brush_shelves.settings_line()
             + &if self.favorite_brushes.is_empty() {
                 String::new()
             } else {
@@ -1639,6 +1642,7 @@ impl Settings {
                 "workspace_custom_menus" => s.workspace.read_custom_menus(v),
                 "workspace_addon_layout" => s.workspace.read_addon_layout(v),
                 "workspace_dock_version" => workspace_dock_version = v.parse().unwrap_or(1),
+                "brush_shelves" => s.brush_shelves = crate::brush_shelves::Shelves::from_text(v),
                 "favorite_brushes" => s.favorite_brushes = parse_brush_subset(v),
                 "favorite_preset" => {
                     if !v.is_empty() && !s.favorite_presets.iter().any(|n| n == v) {
@@ -2197,6 +2201,7 @@ mod tests {
             brush_order: BrushKind::ALL.into_iter().rev().collect(),
             favorite_brushes: vec![BrushKind::Clay, BrushKind::Draw],
             favorite_presets: vec!["Soft clay".into(), "Deep cracks".into()],
+            brush_shelves: Default::default(),
             ambient_occlusion: 0.25,
             anti_aliasing: true,
             cavity: 0.0,
