@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, viewport transforms, and Add, Carve, and Smooth Volume brushes
+**Status** · Desktop Beta primitives, volume brushes, and tiled stroke checkpoints
 
 ## Workflow
 
@@ -62,6 +62,21 @@ sample inside the sweep, blend the field toward the mean of six nearby
 samples from before that stroke. The strength tapers smoothly to zero at
 the brush edge. Replay later Add and Carve strokes against that updated
 field, then extract its surface band with the existing dual contourer.
+
+## Preview checkpoints
+
+Once a draft uses Smooth Volume, keep its signed field after the completed
+strokes as a checkpoint. A live brush stroke computes replacement tiles
+over that field and uses them for contouring. It leaves the checkpoint
+intact until the stroke is complete. Smooth reads neighbors from the
+previous field so the filter crosses tile boundaries. Keep separate
+checkpoints for interactive and final resolution when they differ. Rebuild
+when the primitive stack, sampling lattice, or cached stroke prefix
+changes. Checkpoints are temporary and stay out of the project file.
+
+This adapts Kizamu’s intermediate field checkpoints and tiled editing to
+the existing VDB leaves. The contourer still extracts the full preview
+surface. [Kizamu, §4.3 and §5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 The prototype supports up to 16 shapes, 64 brush strokes, 256 points per
 stroke, 4,096 points per model, and 32–128 cells along the longest

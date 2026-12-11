@@ -11,7 +11,7 @@ use oxy_doc::sdf::SdfModel;
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
-use oxy_topo::sdf_model::{self, Operation, Primitive, Shape};
+use oxy_topo::sdf_model::{self, Operation, Primitive, Shape, StrokePreviewCache};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PREVIEW_JOB: &str = "SDF preview";
@@ -32,6 +32,7 @@ pub(crate) struct Draft {
     revision: u64,
     requested: Option<u64>,
     completed: Option<u64>,
+    preview_caches: [StrokePreviewCache; 2],
     pub(crate) mesh: Option<Mesh>,
     error: Option<&'static str>,
 }
@@ -40,6 +41,8 @@ pub struct Preview {
     draft: u64,
     revision: u64,
     interactive: bool,
+    cache_slot: usize,
+    cache: StrokePreviewCache,
     result: Result<Option<Mesh>, &'static str>,
 }
 
@@ -66,6 +69,7 @@ impl Draft {
             revision: 0,
             requested: None,
             completed: None,
+            preview_caches: Default::default(),
             mesh: None,
             error: None,
         }
@@ -205,14 +209,17 @@ fn schedule(ed: &mut Editor) {
         return;
     }
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
-    let strokes: Vec<_> =
-        draft.brushes.strokes.iter().chain(draft.brushes.drag.iter().map(|drag| &drag.stroke)).cloned().collect();
+    let strokes = draft.brushes.strokes.clone();
+    let pending = draft.brushes.drag.as_ref().map(|drag| drag.stroke.clone());
     let interactive = draft.interacting();
     let resolution = if interactive { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
+    // Preserve the full-resolution checkpoint while dragging at a lower resolution.
+    let cache_slot = usize::from(resolution != draft.resolution);
+    let mut cache = std::mem::take(&mut draft.preview_caches[cache_slot]);
     draft.requested = Some(revision);
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
-        let result = sdf_model::sculpted_mesh(&shapes, &strokes, resolution);
-        Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, result })))
+        let result = cache.mesh(&shapes, &strokes, pending.as_ref(), resolution);
+        Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, cache_slot, cache, result })))
     });
 }
 
@@ -220,6 +227,9 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     let Some(draft) = doc.sdf_draft.as_mut().filter(|d| d.id == preview.draft) else {
         return "SDF preview superseded".into();
     };
+    // A superseded mesh may still have useful committed samples. The cache
+    // checks the lattice and stroke prefix before it reuses any field.
+    draft.preview_caches[preview.cache_slot] = preview.cache;
     if preview.interactive && draft.interacting() {
         // Keep the preview moving even if the pointer already requested the next pose.
         // These meshes are only for inspection. Save waits for the final revision.
@@ -897,6 +907,8 @@ mod tests {
             draft: draft.id,
             revision: draft.revision,
             interactive: false,
+            cache_slot: 0,
+            cache: Default::default(),
             result: Ok(Some(oxy_mesh::primitives::icosphere(1, 1.0))),
         };
         draft.shapes[0].center = Vec3::X;

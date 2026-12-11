@@ -32,7 +32,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-10 (SDF Smooth Volume and brush blending, v6.0.0-beta.5, editable SDF modeling, Fur lock tools, OxyPose, and Discord Rich Presence)
+> **Last updated:** 2026-12-10 (SDF stroke checkpoints, SDF Smooth Volume and brush blending, v6.0.0-beta.5, editable SDF modeling, Fur lock tools, OxyPose, and Discord Rich Presence)
 
 
 
@@ -175,7 +175,7 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 | **Viewport Measure** | Pick points on a visible mesh for distance or angle, with vertex snapping and project units. [RFC 0080](rfcs/0080-viewport-measure.md) | Testing (2026-12-09) |
 | **Dedicated Decimate** | Triangle or percentage targets, background calculation, actual counts, and original/reduced viewport comparison. Apply in one Undo step. [RFC 0075](rfcs/0075-dedicated-decimate.md) | Testing |
 | **Discord Rich Presence** | Opt-in activity card via the local Discord desktop client. [RFC 0083](rfcs/0083-discord-rich-presence.md) | Beta v6.0.0-beta.5 |
-| **SDF modeling** | Native sphere and box composition with viewport transforms, Add and Carve Volume with blend, local Smooth Volume, editable stacks and strokes in `.oxb`, and a one-step mesh bake. [RFC 0082](rfcs/0082-sdf-modeling.md) | Testing |
+| **SDF modeling** | Native sphere and box composition with viewport transforms, Add and Carve Volume with blend, local Smooth Volume, tiled preview checkpoints, editable stacks and strokes in `.oxb`, and a one-step mesh bake. [RFC 0082](rfcs/0082-sdf-modeling.md) | Testing |
 | **Text and SVG geometry** | Text with bundled or local fonts and SVG fill and stroke extrusion are in Beta. Both have a viewport draft, curved baselines, tangent or conformed surface placement, and independent edge finishes. [RFC 0074](rfcs/0074-text-and-svg-geometry.md) | Testing |
 | **Hard-surface tools** | ✅ Screen-line cutting tools (v2.5.0-beta): Plane Clip (flatten to a plane), Line Split (new face group along a line), Cut Away (cut and cap watertight). ✅ Cutter shapes (rectangle, lasso, circle, ellipse, curve) for those brushes (#492). ⏳ Edge-preserving polish | — |
 | **More masking** | Mask by normal angle or topology; one mask per face group | 1–2 wk |

@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **SDF preview.** Reuse completed strokes from a field checkpoint and update only affected field tiles while brushing a model that uses Smooth Volume. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
 ### Added
 
 - **SDF Smooth Volume (Beta).** Brush over ridges and dents to soften the field locally. Adjust Blend on Add and Carve Volume to round joins. The editable project stores each stroke's settings. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
