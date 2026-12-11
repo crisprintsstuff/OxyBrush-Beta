@@ -6,6 +6,8 @@
 > Effort is part-time weeks for one experienced contributor and is an
 > estimate, not a promise.
 >
+> [6.0.0-beta.5.1](releases/v6.0.0-beta.5.1.md) Smooth editable SDF models, preview volume brush strokes faster, and groom fur beyond the mesh.
+>
 > [6.0.0-beta.5](releases/v6.0.0-beta.5.md) Build editable SDF models, shape fur with multi-point guides, and fit and refine OxyPose rigs.
 >
 > [6.0.0-beta.4.8](releases/v6.0.0-beta.4.8.md) Measure distances and angles, reload dense viewport pages faster, and export FBX rigs with clearer guide bones.
@@ -32,7 +34,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-10 (local SDF preview meshing, SDF stroke checkpoints, SDF Smooth Volume and brush blending, v6.0.0-beta.5, editable SDF modeling, Fur lock tools, OxyPose, and Discord Rich Presence)
+> **Last updated:** 2026-12-10 (v6.0.0-beta.5.1, Smooth Volume, incremental SDF meshing, and fur grooming beyond the mesh)
 
 
 
@@ -41,7 +43,7 @@
 | | |
 |---|---|
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
-| **Latest Beta release** | v6.0.0-beta.5 (2026-12-10). Build editable SDF models, shape fur with multi-point guides, and fit and refine OxyPose rigs. [Release notes](releases/v6.0.0-beta.5.md) |
+| **Latest Beta release** | v6.0.0-beta.5.1 (2026-12-10). Smooth editable SDF models, preview volume brush strokes faster, and groom fur beyond the mesh. [Release notes](releases/v6.0.0-beta.5.1.md) |
 | **Browser preview** | The static [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/) runs the shared sculpt engine locally with masking, drag-and-drop OBJ and OxyBrush projects, OBJ export, and local recovery. Published Beta releases build a matching WebAssembly package. [RFC 0077](rfcs/0077-browser-sculpt-preview.md) |
 | **Viewport materials** | [RFC 0058](rfcs/0058-transmissive-materials.md) adds per-piece Clear Glass and procedural Frosted Glass with optional thickness-based tint and exit refraction. [Glass materials guide](guides/viewport-glass.md) |
 | **Cloth sculpting (Beta)** | [RFC 0065](rfcs/0065-cloth-sculpting.md) adds pinned draping, a local Cloth Brush, multiple mesh colliders with edge and face sampling, optional base subdivision geometry, and a warning at 100,000 combined collision triangles, an adjustable ground plane, and optional area and volume retention. Both tools are in **Tools**, with an optional 250,000-triangle limit for the session. Gravity, Inflate, Expand, Scale, and Pinch keep their own settings and combine in one preview and Undo step. |
@@ -175,7 +177,7 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 | **Viewport Measure** | Pick points on a visible mesh for distance or angle, with vertex snapping and project units. [RFC 0080](rfcs/0080-viewport-measure.md) | Testing (2026-12-09) |
 | **Dedicated Decimate** | Triangle or percentage targets, background calculation, actual counts, and original/reduced viewport comparison. Apply in one Undo step. [RFC 0075](rfcs/0075-dedicated-decimate.md) | Testing |
 | **Discord Rich Presence** | Opt-in activity card via the local Discord desktop client. [RFC 0083](rfcs/0083-discord-rich-presence.md) | Beta v6.0.0-beta.5 |
-| **SDF modeling** | Native sphere and box composition with viewport transforms, Add and Carve Volume with blend, local Smooth Volume, field checkpoints and local preview meshing, editable stacks and strokes in `.oxb`, and a one-step mesh bake. [RFC 0082](rfcs/0082-sdf-modeling.md) | Testing |
+| **SDF modeling** | Native sphere and box composition with viewport transforms, Add and Carve Volume with blend, local Smooth Volume, field checkpoints and local preview meshing, editable stacks and strokes in `.oxb`, and a one-step mesh bake. [RFC 0082](rfcs/0082-sdf-modeling.md) | Beta v6.0.0-beta.5.1 |
 | **Text and SVG geometry** | Text with bundled or local fonts and SVG fill and stroke extrusion are in Beta. Both have a viewport draft, curved baselines, tangent or conformed surface placement, and independent edge finishes. [RFC 0074](rfcs/0074-text-and-svg-geometry.md) | Testing |
 | **Hard-surface tools** | ✅ Screen-line cutting tools (v2.5.0-beta): Plane Clip (flatten to a plane), Line Split (new face group along a line), Cut Away (cut and cap watertight). ✅ Cutter shapes (rectangle, lasso, circle, ellipse, curve) for those brushes (#492). ⏳ Edge-preserving polish | — |
 | **More masking** | Mask by normal angle or topology; one mask per face group | 1–2 wk |

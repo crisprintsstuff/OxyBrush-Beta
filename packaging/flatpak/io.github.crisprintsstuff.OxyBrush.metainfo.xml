@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.5.1" date="2026-12-10" type="development">
+      <description>
+        <p>Smooth editable SDF models, preview volume brush strokes faster, and groom fur beyond the mesh.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.5.1</url>
+    </release>
     <release version="6.0.0~beta.5" date="2026-12-10" type="development">
       <description>
         <p>Build editable SDF models, shape fur with multi-point guides, and fit and refine OxyPose rigs.</p>
