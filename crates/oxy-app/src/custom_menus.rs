@@ -174,24 +174,27 @@ fn edit_entries(ui: &mut Ui, entries: &mut Vec<Entry>, choices: &[CommandChoice]
             *remaining -= 1;
         }
         if depth > 0 && *remaining > 0 {
-            egui::ComboBox::from_id_salt("add_command").selected_text("Add command…").show_ui(ui, |ui| {
-                let id = ui.scope_id().with("custom_command_filter");
-                let mut filter = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
-                ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Find command").desired_width(220.0));
-                ui.data_mut(|data| data.insert_temp(id, filter.clone()));
-                let query = filter.to_lowercase();
-                egui::ScrollArea::vertical().max_height(245.0).show(ui, |ui| {
-                    for choice in
-                        choices.iter().filter(|choice| query.split_whitespace().all(|q| choice.search.contains(q)))
-                    {
-                        if ui.selectable_label(false, &choice.path).clicked() && *remaining > 0 {
-                            entries.push(Entry::Command(choice.command.stable_id().into()));
-                            *remaining -= 1;
-                            ui.close();
+            egui::ComboBox::from_id_salt("add_command")
+                .selected_text("Add command…")
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    let id = ui.scope_id().with("custom_command_filter");
+                    let mut filter = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+                    ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Find command").desired_width(220.0));
+                    ui.data_mut(|data| data.insert_temp(id, filter.clone()));
+                    let query = filter.to_lowercase();
+                    egui::ScrollArea::vertical().max_height(245.0).show(ui, |ui| {
+                        for choice in
+                            choices.iter().filter(|choice| query.split_whitespace().all(|q| choice.search.contains(q)))
+                        {
+                            if ui.selectable_label(false, &choice.path).clicked() && *remaining > 0 {
+                                entries.push(Entry::Command(choice.command.stable_id().into()));
+                                *remaining -= 1;
+                                ui.close();
+                            }
                         }
-                    }
+                    });
                 });
-            });
         }
     });
 }
