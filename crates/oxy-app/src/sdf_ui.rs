@@ -717,6 +717,13 @@ mod tests {
         assert_ne!(built, base);
         ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(BrushOperation::Subtract);
         drag(&mut ed);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let first_carve_preview = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        assert!(ed.pointer_moved(center + Vec2::new(56.0, 32.0)));
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert_ne!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), first_carve_preview);
         ed.pointer_released();
         schedule(&mut ed);
         wait_preview(&mut ed);

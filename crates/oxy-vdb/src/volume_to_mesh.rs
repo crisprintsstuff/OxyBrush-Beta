@@ -5,11 +5,13 @@
 //! Contouring (Schaefer, Ju, Warren, IEEE TVCG 2007), so close surfaces stay apart and the
 //! result is a watertight quad and triangle mesh without pinched edges.
 
-use crate::tree::{LEAF_VOXELS, VdbFloatGrid};
+use crate::tree::{LEAF_VOXELS, LeafNode, VdbFloatGrid};
 use glam::{IVec3, Vec3};
 use oxy_mesh::Mesh;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
+
+pub(crate) mod tiled;
 
 #[derive(Debug, Clone, Copy)]
 pub struct VolumeToMeshOptions {
@@ -124,7 +126,6 @@ pub const CELL_EDGES: [(usize, usize); 12] = EDGES;
 /// A cell's vertices: one per piece of surface in it, and for each of its
 /// 12 edges which of them (`NO_VERTEX` if the surface doesn't cross it).
 struct CellVertices {
-    key: u64,
     base: IVec3,
     pieces: CellPieces,
     /// The cell has an ambiguous face (where pinches can be left).
@@ -256,49 +257,8 @@ pub fn volume_to_mesh(grid: &VdbFloatGrid, opts: VolumeToMeshOptions) -> Option<
     // and the surface stays closed.
     let leaves_vec: Vec<_> = grid.leaves.values().collect();
 
-    // A voxel a whole band-width from the surface (the background value,
-    // e.g. the filled inside of a solid) can't be the corner of a cell the
-    // surface crosses: a cell is under two voxels across, and the band is
-    // wider. Leaves made only of such voxels are skipped outright.
-    let deep = grid.background.abs() * 0.999;
-    let skip_deep = isoval.abs() < 1e-6 && deep > 0.0;
-    let cells: Vec<CellVertices> = leaves_vec
-        .into_par_iter()
-        .filter(|leaf| !(skip_deep && leaf.values.iter().all(|v| v.abs() >= deep)))
-        .flat_map_iter(|leaf| {
-            let mut out = Vec::new();
-            for offset in 0..LEAF_VOXELS {
-                if !leaf.mask.is_set(offset) {
-                    continue;
-                }
-                if skip_deep && leaf.values[offset].abs() >= deep {
-                    continue;
-                }
-                let base = leaf.coord_of(offset);
-
-                let mut vals = [0.0f32; 8];
-                for i in 0..8 {
-                    vals[i] = grid.get_value(base + CORNERS[i]) - isoval;
-                }
-
-                let neg = vals.iter().filter(|&&v| v < 0.0).count();
-                if neg == 0 || neg == 8 {
-                    continue;
-                }
-                let mut pieces =
-                    cell_pieces(&vals, |a, b| grid.is_active(base + CORNERS[a]) && grid.is_active(base + CORNERS[b]));
-                if pieces.count == 0 {
-                    continue;
-                }
-                for p in &mut pieces.points[..pieces.count as usize] {
-                    *p = grid.transform.index_to_world_f(base.as_vec3() + *p);
-                }
-                let ambiguous = has_ambiguous_face(&vals);
-                out.push(CellVertices { key: cell_key(base), base, pieces, ambiguous });
-            }
-            out
-        })
-        .collect();
+    let cells: Vec<CellVertices> =
+        leaves_vec.into_par_iter().flat_map_iter(|leaf| contour_leaf(grid, leaf, isoval)).collect();
 
     if cells.is_empty() {
         return None;
@@ -312,10 +272,11 @@ pub fn volume_to_mesh(grid: &VdbFloatGrid, opts: VolumeToMeshOptions) -> Option<
     let mut suspect: Vec<bool> = Vec::with_capacity(cells.len());
 
     for c in cells {
-        if key_to_cell.contains_key(&c.key) {
+        let key = cell_key(c.base);
+        if key_to_cell.contains_key(&key) {
             continue;
         }
-        key_to_cell.insert(c.key, (positions.len() as u32, c.pieces.edges));
+        key_to_cell.insert(key, (positions.len() as u32, c.pieces.edges));
         let n = c.pieces.count as usize;
         suspect.extend(std::iter::repeat_n(c.ambiguous, n));
         positions.extend_from_slice(&c.pieces.points[..n]);
@@ -324,81 +285,22 @@ pub fn volume_to_mesh(grid: &VdbFloatGrid, opts: VolumeToMeshOptions) -> Option<
 
     // 2. Generate quads/triangles for each sign-changing grid edge, from the
     // vertex each of its four cells keeps for that edge.
-    let cell_fn = |coord: IVec3, edge: usize| -> Option<u32> {
+    let vertex = |coord: IVec3, edge: usize| -> Option<(u32, Vec3)> {
         let (first, map) = key_to_cell.get(&cell_key(coord))?;
         let k = map[edge];
-        (k != NO_VERTEX).then(|| first + k as u32)
+        let index = first + k as u32;
+        (k != NO_VERTEX).then(|| (index, positions[index as usize]))
     };
 
-    let mut triangles: Vec<[u32; 3]> = active_coords
+    let triangles = active_coords
         .par_iter()
         .flat_map_iter(|&base| {
-            let mut triangles: Vec<[u32; 3]> = Vec::new();
-            let v0 = grid.get_value(base) - isoval;
-
-            // Check 3 outgoing edges from base: X (+1,0,0), Y (0,+1,0), Z (0,0,+1)
-            for axis in 0..3 {
-                let step = match axis {
-                    0 => IVec3::new(1, 0, 0),
-                    1 => IVec3::new(0, 1, 0),
-                    _ => IVec3::new(0, 0, 1),
-                };
-                let neighbor_coord = base + step;
-
-                let v1 = grid.get_value(neighbor_coord) - isoval;
-                if (v0 < 0.0) == (v1 < 0.0) {
-                    continue;
-                }
-                if !grid.is_active(base) || !grid.is_active(neighbor_coord) {
-                    continue;
-                }
-
-                // The 4 cells sharing this edge
-                let cells = match axis {
-                    0 => [IVec3::new(0, -1, -1), IVec3::new(0, 0, -1), IVec3::ZERO, IVec3::new(0, -1, 0)],
-                    1 => [IVec3::new(-1, 0, -1), IVec3::new(-1, 0, 0), IVec3::ZERO, IVec3::new(0, 0, -1)],
-                    _ => [IVec3::new(-1, -1, 0), IVec3::new(0, -1, 0), IVec3::ZERO, IVec3::new(-1, 0, 0)],
-                };
-                // The grid edge, as seen from the cell at `base + o`.
-                let quad = cells.map(|o| cell_fn(base + o, cell_edge(-o, step)));
-
-                let [Some(a), Some(b), Some(c), Some(d)] = quad else {
-                    continue;
-                };
-
-                // Orient consistently (outward facing normal from negative to positive)
-                let (a, b, c, d) = if v0 < 0.0 { (a, b, c, d) } else { (a, d, c, b) };
-
-                // Split along shorter diagonal
-                let pa = positions[a as usize];
-                let pb = positions[b as usize];
-                let pc = positions[c as usize];
-                let pd = positions[d as usize];
-
-                if pa.distance_squared(pc) <= pb.distance_squared(pd) {
-                    triangles.push([a, b, c]);
-                    triangles.push([a, c, d]);
-                } else {
-                    triangles.push([a, b, d]);
-                    triangles.push([b, c, d]);
-                }
-            }
+            let mut triangles = Vec::new();
+            contour_edges(grid, base, isoval, vertex, &mut triangles);
             triangles
         })
         .collect();
-
-    if triangles.is_empty() {
-        return None;
-    }
-
-    // Where a cell still couldn't tell two sheets apart (a tunnel through
-    // it), separate them.
-    oxy_mesh::topo::split_pinched_edges_among(&mut positions, &mut triangles, Some(&suspect));
-    // Specks under two voxels across (a corner joined only through a cell's
-    // middle) can't be part of the model: drop them.
-    oxy_mesh::topo::drop_specks(&mut positions, &mut triangles, 2.0 * grid.transform.voxel_size);
-
-    let mut mesh = Mesh::new(positions, triangles);
+    let mut mesh = assemble_mesh(positions, triangles, &suspect, grid.transform.voxel_size)?;
 
     // Apply Laplacian relaxation
     for _ in 0..opts.smooth_passes {
@@ -409,6 +311,93 @@ pub fn volume_to_mesh(grid: &VdbFloatGrid, opts: VolumeToMeshOptions) -> Option<
     }
 
     Some(mesh)
+}
+
+/// Extract one leaf's cells; corners on its high side can belong to the next leaf.
+fn contour_leaf(grid: &VdbFloatGrid, leaf: &LeafNode, isoval: f32) -> Vec<CellVertices> {
+    // A voxel at the background distance is too far from the isosurface
+    // to participate in a cell crossing in a narrow-band field.
+    let deep = grid.background.abs() * 0.999;
+    let skip_deep = isoval.abs() < 1e-6 && deep > 0.0;
+    let mut cells = Vec::new();
+    if skip_deep && leaf.values.iter().all(|v| v.abs() >= deep) {
+        return cells;
+    }
+    for offset in 0..LEAF_VOXELS {
+        if !leaf.mask.is_set(offset) || (skip_deep && leaf.values[offset].abs() >= deep) {
+            continue;
+        }
+        let base = leaf.coord_of(offset);
+        let vals = CORNERS.map(|corner| grid.get_value(base + corner) - isoval);
+        let neg = vals.iter().filter(|&&v| v < 0.0).count();
+        if neg == 0 || neg == 8 {
+            continue;
+        }
+        let mut pieces =
+            cell_pieces(&vals, |a, b| grid.is_active(base + CORNERS[a]) && grid.is_active(base + CORNERS[b]));
+        if pieces.count == 0 {
+            continue;
+        }
+        for p in &mut pieces.points[..pieces.count as usize] {
+            *p = grid.transform.index_to_world_f(base.as_vec3() + *p);
+        }
+        cells.push(CellVertices { base, pieces, ambiguous: has_ambiguous_face(&vals) });
+    }
+    cells
+}
+
+/// Each outgoing grid edge owns two triangles. The four cell vertices can
+/// come from the current tile or its neighbors.
+fn contour_edges(
+    grid: &VdbFloatGrid,
+    base: IVec3,
+    isoval: f32,
+    vertex: impl Fn(IVec3, usize) -> Option<(u32, Vec3)>,
+    triangles: &mut Vec<[u32; 3]>,
+) {
+    const AXES: [IVec3; 3] = [IVec3::X, IVec3::Y, IVec3::Z];
+    const RINGS: [[IVec3; 4]; 3] = [
+        [IVec3::new(0, -1, -1), IVec3::new(0, 0, -1), IVec3::ZERO, IVec3::new(0, -1, 0)],
+        [IVec3::new(-1, 0, -1), IVec3::new(-1, 0, 0), IVec3::ZERO, IVec3::new(0, 0, -1)],
+        [IVec3::new(-1, -1, 0), IVec3::new(0, -1, 0), IVec3::ZERO, IVec3::new(-1, 0, 0)],
+    ];
+    let v0 = grid.get_value(base) - isoval;
+    for (step, ring) in AXES.into_iter().zip(RINGS) {
+        let neighbor = base + step;
+        let v1 = grid.get_value(neighbor) - isoval;
+        if (v0 < 0.0) == (v1 < 0.0) || !grid.is_active(base) || !grid.is_active(neighbor) {
+            continue;
+        }
+        let [Some(a), Some(mut b), Some(c), Some(mut d)] = ring.map(|o| vertex(base + o, cell_edge(-o, step))) else {
+            continue;
+        };
+        // Face normals point from negative to positive.
+        if v0 >= 0.0 {
+            std::mem::swap(&mut b, &mut d);
+        }
+        // Split along the shorter diagonal.
+        if a.1.distance_squared(c.1) <= b.1.distance_squared(d.1) {
+            triangles.extend([[a.0, b.0, c.0], [a.0, c.0, d.0]]);
+        } else {
+            triangles.extend([[a.0, b.0, d.0], [b.0, c.0, d.0]]);
+        }
+    }
+}
+
+fn assemble_mesh(
+    mut positions: Vec<Vec3>,
+    mut triangles: Vec<[u32; 3]>,
+    suspect: &[bool],
+    spacing: f32,
+) -> Option<Mesh> {
+    if triangles.is_empty() {
+        return None;
+    }
+    // Where a cell couldn't tell two sheets apart, separate them.
+    oxy_mesh::topo::split_pinched_edges_among(&mut positions, &mut triangles, Some(suspect));
+    // Ignore specks smaller than the field can resolve.
+    oxy_mesh::topo::drop_specks(&mut positions, &mut triangles, 2.0 * spacing);
+    Some(Mesh::new(positions, triangles))
 }
 
 fn relax_mesh(mesh: &mut Mesh, amount: f32) {
