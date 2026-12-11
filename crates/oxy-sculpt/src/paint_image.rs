@@ -55,10 +55,7 @@ pub(super) struct Stamp {
 impl Stamp {
     /// The image follows the drag even when a separate brush alpha has its own rotation.
     pub(super) fn frame(&self, dab: Dab) -> Dab {
-        let normal = dab.normal;
-        let up =
-            (self.up - normal * self.up.dot(normal)).try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
-        Dab { tangent: up.cross(normal), bitangent: up, ..dab }.rotated(self.angle)
+        dab.oriented_stamp(self.up, self.angle)
     }
 
     pub(super) fn apply(

@@ -14,6 +14,7 @@ mod paint_jitter;
 pub mod preset;
 pub mod recipe;
 mod smooth;
+pub mod vdm;
 pub mod wire;
 
 pub use alpha::{Alpha, BuiltinAlpha, wrap_pm1};
@@ -816,6 +817,12 @@ fn along_normal(drag: Vec3, normal: Vec3, view: Vec3) -> Vec3 {
 }
 
 impl Dab {
+    fn oriented_stamp(self, up: Vec3, angle: f32) -> Self {
+        let n = self.normal;
+        let up = (up - n * up.dot(n)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
+        Self { tangent: up.cross(n), bitangent: up, ..self }.rotated(angle)
+    }
+
     /// This dab copied by a symmetry transform `m` about the point `origin`
     /// (the symmetry centre): positions are mirrored or rotated about it,
     /// directions by `m` alone.

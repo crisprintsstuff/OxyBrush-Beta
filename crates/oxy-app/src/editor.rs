@@ -114,6 +114,8 @@ pub enum StrokeMode {
     Line,
     /// Drag out one dab: distance sets the size, direction sets the alpha rotation.
     Stamp,
+    /// Drag a signed vector displacement stamp.
+    VdmStamp,
     /// Draw a stroke that stays editable: it becomes a curve with control
     /// points you can move, add or remove, with a live preview, and is
     /// applied when accepted (see [`CurveEdit`]).
@@ -121,8 +123,12 @@ pub enum StrokeMode {
 }
 
 impl StrokeMode {
-    pub const ALL: [StrokeMode; 5] =
-        [StrokeMode::Freehand, StrokeMode::Space, StrokeMode::Line, StrokeMode::Stamp, StrokeMode::Curve];
+    pub const ALL: [StrokeMode; 6] =
+        [Self::Freehand, Self::Space, Self::Line, Self::Stamp, Self::VdmStamp, Self::Curve];
+
+    pub(crate) fn is_stamp(self) -> bool {
+        matches!(self, Self::Stamp | Self::VdmStamp)
+    }
 
     /// Key used in brush presets.
     pub fn key(self) -> &'static str {
@@ -131,6 +137,7 @@ impl StrokeMode {
             StrokeMode::Space => "space",
             StrokeMode::Line => "line",
             StrokeMode::Stamp => "stamp",
+            StrokeMode::VdmStamp => "vdm-stamp",
             StrokeMode::Curve => "curve",
         }
     }
@@ -145,6 +152,7 @@ impl StrokeMode {
             StrokeMode::Space => "Space",
             StrokeMode::Line => "Line",
             StrokeMode::Stamp => "Stamp (drag to size)",
+            StrokeMode::VdmStamp => "VDM stamp",
             StrokeMode::Curve => "Curve (adjust, then accept)",
         }
     }
@@ -1455,6 +1463,8 @@ pub struct Editor {
     pub select_curve: Option<SelectCurve>,
     /// Set by the UI to ask the platform layer for an alpha file dialog.
     pub request_load_alpha: bool,
+    pub(crate) request_load_vdm: bool,
+    pub(crate) vdm_stamp: Option<crate::vdm_import::Loaded>,
     /// Ask the app for a file to export the selected alpha to.
     pub request_export_alpha: bool,
     pub(crate) screenshot_options: Option<crate::snapshot::Options>,
@@ -1935,6 +1945,8 @@ impl Default for Editor {
             cut_limit_segment: false,
             select_curve: None,
             request_load_alpha: false,
+            request_load_vdm: false,
+            vdm_stamp: None,
             request_export_alpha: false,
             screenshot_options: None,
             view: ViewSettings::default(),
@@ -3598,6 +3610,10 @@ impl Editor {
         } else {
             self.stroke_mode
         };
+        if mode == StrokeMode::VdmStamp && (kind != BrushKind::Draw || self.vdm_stamp.is_none()) {
+            self.status = "Choose Draw and load a VDM EXR from Stroke".into();
+            return;
+        }
         let comparison = self.oxymorph_comparison().is_some();
         if mode == StrokeMode::Curve {
             if comparison {
@@ -3868,7 +3884,8 @@ impl Editor {
         self.pressure = pressure.unwrap_or(1.0);
         self.pointer_pressure_reported = pressure.is_some();
         if let Some(pressure) = pressure
-            && let Drag::Deferred { mode: StrokeMode::Stamp, peak_pressure, .. } = &mut self.drag
+            && let Drag::Deferred { mode, peak_pressure, .. } = &mut self.drag
+            && mode.is_stamp()
             && peak_pressure.is_none_or(|peak| pressure > peak)
         {
             *peak_pressure = Some(pressure);
@@ -4711,7 +4728,7 @@ impl Editor {
                 }
                 true
             }
-            Drag::Deferred { mode: StrokeMode::Stamp, .. } => {
+            Drag::Deferred { mode, .. } if mode.is_stamp() => {
                 self.stamp_queued = true;
                 true
             }
@@ -5059,7 +5076,7 @@ impl Editor {
             let Drag::Deferred { scene_stamp: Some(stamp), .. } = &mut self.drag else {
                 unreachable!();
             };
-            if let Some((stroke, sample)) = input {
+            if let Some((stroke, sample, _)) = input {
                 stamp.submit(stroke, sample);
             } else {
                 stamp.clear_preview();
@@ -5070,11 +5087,11 @@ impl Editor {
         if !std::mem::take(&mut self.stamp_queued) {
             return false;
         }
-        if let Drag::Deferred { mode: StrokeMode::Stamp, kind, invert, start, peak_pressure, ref scene_targets, .. } =
-            self.drag
+        if let Drag::Deferred { mode, kind, invert, start, peak_pressure, ref scene_targets, .. } = self.drag
+            && mode.is_stamp()
             && let Some(pos) = self.pointer
         {
-            self.apply_stamp(kind, invert, start, (pos, peak_pressure), false, scene_targets.clone());
+            self.apply_stamp(mode, (kind, invert), start, (pos, peak_pressure), false, scene_targets.clone());
             return true;
         }
         false
@@ -5258,7 +5275,7 @@ impl Editor {
                     if let Some(mut stamp) = scene_stamp {
                         if self.scene.active().id == stamp.piece
                             && stamp.matches(&self.scene.active().mesh, self.history.revision())
-                            && let Some((stroke, sample)) =
+                            && let Some((stroke, sample, _)) =
                                 self.stamp_input(kind, invert, start, (end, peak_pressure), true, scene_targets)
                         {
                             if !background || self.documents.iter().any(|d| d.job.is_some()) {
@@ -5276,8 +5293,8 @@ impl Editor {
                                 });
                             }
                         }
-                    } else if mode == StrokeMode::Stamp {
-                        self.apply_stamp(kind, invert, start, (end, peak_pressure), true, scene_targets);
+                    } else if mode.is_stamp() {
+                        self.apply_stamp(mode, (kind, invert), start, (end, peak_pressure), true, scene_targets);
                     } else {
                         self.finish_line(kind, invert, start, end);
                     }
@@ -5806,8 +5823,8 @@ impl Editor {
     /// the brush size.
     fn apply_stamp(
         &mut self,
-        kind: BrushKind,
-        invert: bool,
+        mode: StrokeMode,
+        (kind, invert): (BrushKind, bool),
         start: Vec2,
         end: (Vec2, Option<f32>),
         commit: bool,
@@ -5815,9 +5832,23 @@ impl Editor {
     ) {
         let doc = &mut self.documents[self.active_document];
         doc.history.revert_pending(&mut doc.scene);
-        let Some((mut stroke, sample)) = self.stamp_input(kind, invert, start, end, commit, scene_targets) else {
+        let Some((mut stroke, sample, angle)) = self.stamp_input(kind, invert, start, end, commit, scene_targets)
+        else {
             return;
         };
+        if mode == StrokeMode::VdmStamp {
+            let Some(vdm) = &self.vdm_stamp else { return };
+            let up = self.camera.up();
+            let doc = &mut self.documents[self.active_document];
+            let piece = doc.scene.active_mut();
+            doc.history.begin_with("VDM stamp", piece.id, &piece.mesh, piece.mesh.is_painted());
+            let history = &mut doc.history;
+            stroke.stamp_vdm(&mut piece.mesh, sample, &vdm.map, up, angle, &mut |m, c| history.touch(m, c));
+            if commit {
+                self.commit_living_stroke(kind, None);
+            }
+            return;
+        }
         let paints = kind == BrushKind::Paint || (kind.supports_also_paint() && self.brush_also_paints(kind));
         if paints {
             self.reveal_vertex_color();
@@ -5856,7 +5887,7 @@ impl Editor {
         end: (Vec2, Option<f32>),
         commit: bool,
         scene_targets: Option<Arc<oxy_sculpt::SceneProjectTargets>>,
-    ) -> Option<(Stroke, StrokeSample)> {
+    ) -> Option<(Stroke, StrokeSample, f32)> {
         let (end, peak_pressure) = end;
         let drag = end - start;
         let distance_pt = drag.length() / self.pixels_per_point.max(0.1);
@@ -5880,7 +5911,16 @@ impl Editor {
         }
         let pressure = self.calibrated_pressure(peak_pressure.unwrap_or(self.pressure));
         let sample = StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure };
-        Some((stroke, sample))
+        Some((stroke, sample, angle))
+    }
+
+    pub(crate) fn set_vdm_stamp(&mut self, vdm: crate::vdm_import::Loaded) {
+        self.status = format!("Loaded {} for VDM stamping", vdm.name);
+        self.vdm_stamp = Some(vdm);
+        self.brush_kind = BrushKind::Draw;
+        self.sync_brush_look();
+        self.stroke_mode = StrokeMode::VdmStamp;
+        self.texture_paint = false;
     }
 
     pub(crate) fn set_vertex_paint_image(&mut self, image: oxy_doc::ReferenceImage) {
@@ -16998,6 +17038,54 @@ mod tests {
         e.pick_brush_from_key(BrushKind::Grab);
         e.sync_brush_look();
         assert_eq!(e.falloff, Falloff::Constant);
+    }
+
+    #[test]
+    fn vdm_stamp_previews_cancels_commits_and_undoes_on_a_curved_mesh() {
+        let mut ed = editor();
+        ed.camera.snap(0.0, 0.0);
+        ed.symmetry = Symmetry::default();
+        ed.pressure_strength = true;
+        ed.pressure_radius = false;
+        ed.front_faces_only = true;
+        *ed.strength_mut(BrushKind::Draw) = 1.0;
+        let map = oxy_sculpt::vdm::VdmMap::new([2, 2], vec![Vec3::new(-0.4, 0.0, 0.2); 4]).unwrap();
+        ed.set_vdm_stamp(crate::vdm_import::Loaded { name: "test.exr".into(), map });
+        assert_eq!(ed.stroke_mode, StrokeMode::VdmStamp);
+        let mesh = &mut ed.scene.active_mut().mesh;
+        for (mask, point) in mesh.mask.iter_mut().zip(&mesh.positions) {
+            if point.y > 0.06 {
+                *mask = 1.0;
+            }
+        }
+        let original = mesh.positions.clone();
+        let start = Vec2::new(400.0, 300.0);
+        let drag = |ed: &mut Editor| {
+            ed.pointer = Some(start);
+            ed.set_pointer_pressure(Some(0.8));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(start + Vec2::X * 115.0);
+            ed.flush_stamp();
+        };
+
+        drag(&mut ed);
+        let preview = ed.scene.active().mesh.positions.clone();
+        assert!(preview.iter().zip(&original).any(|(p, q)| p.x < q.x - 0.04 && p.z > q.z + 0.02));
+        assert!(preview.iter().zip(&original).all(|(p, q)| q.y <= 0.06 && q.z >= 0.0 || p == q));
+        ed.cancel_drag();
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        assert_eq!(ed.history.undo_labels().count(), 0);
+
+        drag(&mut ed);
+        ed.set_pointer_pressure(Some(0.02));
+        ed.pointer_up();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
+        assert_eq!(ed.history.undo_labels().count(), 1);
+        assert!(!ed.can_replay_last_stroke());
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, preview);
     }
 
     #[test]
