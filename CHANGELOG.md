@@ -4,6 +4,19 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.5.5] - 2026-12-11
+
+### Added
+
+- **SDF carving and curves.** Limit the depth of round cuts, carve Flat and V grooves, and edit Add or Carve paths before committing a stroke. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **SDF volume masks and Adaptive detail.** Paint protection for later brush strokes and use larger triangles in smooth areas. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **VDM stamps.** Import signed RGB EXRs or bake a stamp from a sculpted UV-mapped plane. [RFC 0084](docs/rfcs/0084-vdm-stamps.md)
+- **Workspace layouts.** Save and load panel arrangements in `.oxlayout` files. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
+
+### Changed
+
+- **SDF previews.** Reuse unaffected field and contour tiles when a stroke settles. With Adaptive detail, eligible smooth regions can use compact field samples even after brushing. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
 ## [6.0.0-beta.5.1] - 2026-12-10
 
 ### Added
