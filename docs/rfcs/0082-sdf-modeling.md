@@ -65,20 +65,22 @@ field, then extract its surface band with the existing dual contourer.
 
 ## Preview checkpoints
 
-Once a draft uses Smooth Volume, keep its signed field after the completed
-strokes as a checkpoint. A live brush stroke computes replacement tiles
-over that field and uses them for contouring. It leaves the checkpoint
-intact until the stroke is complete. Smooth reads neighbors from the
-previous field so the filter crosses tile boundaries. Keep separate
-checkpoints for interactive and final resolution when they differ. Rebuild
-when the primitive stack, sampling lattice, or cached stroke prefix
-changes. Checkpoints are temporary and stay out of the project file.
+Keep the field after completed strokes as a checkpoint. Analytic Add and
+Carve commits resample affected leaves from the ordered recipe. A carve can
+expose an interior surface that had no samples in the checkpoint's narrow
+band, and a refill can remove that surface. Once the draft uses Smooth
+Volume, the checkpoint keeps the signed field. A live brush stroke computes
+replacement tiles for contouring and leaves the checkpoint intact until the
+stroke is complete. Smooth reads neighbors from the previous field so the
+filter crosses tile boundaries.
+
+Keep separate checkpoints for interactive and final resolution when they
+differ. Rebuild when the primitive stack or sampling lattice changes, or when
+the cached strokes are no longer a prefix of the current history. Checkpoints
+are temporary and stay out of the project file.
 
 This adapts Kizamu’s intermediate field checkpoints and tiled editing to
-the existing VDB leaves. For purely analytic Add and Carve recipes, keep
-the committed narrow band while brushing and resample affected leaves
-from the analytic recipe. This lets a carve expose an interior surface
-that had no samples in the committed band. [Kizamu, §4.3 and §5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+the existing VDB leaves. [Kizamu, §4.3 and §5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Incremental preview meshing
 
@@ -91,8 +93,8 @@ vertices are shared across tile boundaries. A new lattice starts a
 fresh cache.
 
 Assemble the cached tiles into one preview mesh for topology cleanup
-and viewport upload. On release or cancel, use the full contourer for
-the settled draft and discard the temporary contour cache. This adapts
+and viewport upload. On release or cancel, use the full contourer on
+the updated field and discard the temporary contour cache. This adapts
 Kizamu’s local triangle regeneration to the existing dual contourer.
 [Kizamu, §6.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 

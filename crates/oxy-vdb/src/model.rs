@@ -193,6 +193,36 @@ impl SurfacePreview {
 }
 
 impl Checkpoint {
+    fn append_strokes(&mut self, strokes: &[BrushStroke]) {
+        let appended = &strokes[self.strokes.len()..];
+        if appended.is_empty() {
+            return;
+        }
+        self.preview = None;
+        if self.layout.dense {
+            for stroke in appended {
+                let tiles = stroke_tiles(&self.field, stroke, self.layout);
+                self.field.leaves.extend(tiles);
+            }
+        } else {
+            let count = appended.iter().filter(|stroke| stroke.operation != BrushOperation::Smooth).count();
+            if count != 0 {
+                // Replay the analytic recipe inside the changed leaves. The
+                // old narrow band may lack interior samples a carve exposes.
+                let samples = AnalyticSamples::new(&self.primitives, strokes.iter(), self.layout);
+                let changed = &samples.sweeps[samples.sweeps.len() - count..];
+                for (origin, replacement) in samples.overlay(changed, self.field.background) {
+                    if replacement.mask.is_empty() {
+                        self.field.leaves.remove(&origin);
+                    } else {
+                        self.field.leaves.insert(origin, replacement);
+                    }
+                }
+            }
+        }
+        self.strokes.extend_from_slice(appended);
+    }
+
     fn preview_mesh(&mut self, overlay: &FxHashMap<IVec3, LeafNode>) -> Option<Mesh> {
         let fresh = self.preview.is_none();
         let preview = self.preview.get_or_insert_with(|| SurfacePreview::new(&self.field, self.layout));
@@ -287,19 +317,13 @@ impl StrokePreviewCache {
             all.clone().position(|stroke| stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0);
         let blend = all.clone().map(BrushStroke::blend_width).fold(0.0, f32::max);
         let layout = SamplingLayout::new(bounds, resolution, blend, first_smooth.is_some());
-        if first_smooth.is_none() && pending.is_none() {
-            self.checkpoint = None;
-            return Ok(contour(&sample_grid(primitives, all, layout)));
-        }
-
-        // Signed sweeps can append to the checkpoint. The sparse analytic
-        // path can expose new surfaces inside the solid, so it resamples
-        // its touched leaves from the whole recipe instead of using clipped values.
+        // Only extend an unchanged lattice and stroke prefix. Undo,
+        // primitive edits, and changes to the sampling bounds seed a new field.
         let matched = self.checkpoint.as_ref().is_some_and(|saved| {
             saved.layout == layout
                 && saved.first_smooth == first_smooth
                 && saved.primitives == primitives
-                && if layout.dense { strokes.starts_with(&saved.strokes) } else { strokes == saved.strokes }
+                && strokes.starts_with(&saved.strokes)
         });
         if !matched {
             let seed = &strokes[..first_smooth.unwrap_or(strokes.len())];
@@ -313,19 +337,11 @@ impl StrokePreviewCache {
             });
         }
         let saved = self.checkpoint.as_mut().expect("stroke checkpoint initialized");
-        let appended = &strokes[saved.strokes.len()..];
-        if !appended.is_empty() {
-            saved.preview = None;
-            for stroke in appended {
-                let tiles = stroke_tiles(&saved.field, stroke, layout);
-                saved.field.leaves.extend(tiles);
-            }
-            saved.strokes.extend_from_slice(appended);
-        }
+        saved.append_strokes(strokes);
         let Some(pending) = pending else {
             // Settle, save and bake with the original full contourer.
             saved.preview = None;
-            return Ok(contour(&narrow_grid(&saved.field)));
+            return Ok(if layout.dense { contour(&narrow_grid(&saved.field)) } else { contour(&saved.field) });
         };
 
         let overlay = if layout.dense {
@@ -336,16 +352,7 @@ impl StrokePreviewCache {
         } else {
             let samples = AnalyticSamples::new(primitives, all, layout);
             let sweep = samples.sweeps.last().expect("the pending analytic stroke has a sweep");
-            let background = saved.field.background;
-            layout
-                .origins_in(sweep.band_bounds)
-                .into_par_iter()
-                .map(|origin| {
-                    // An empty replacement removes a tile from the contour band.
-                    let tile = samples.leaf(origin, background).unwrap_or_else(|| LeafNode::new(origin, background));
-                    (origin, tile)
-                })
-                .collect()
+            samples.overlay(std::slice::from_ref(sweep), saved.field.background)
         };
         Ok(saved.preview_mesh(&overlay))
     }
@@ -372,6 +379,27 @@ impl<'a> AnalyticSamples<'a> {
             .map(|stroke| Sweep::new(stroke, layout.origin, layout.sample_range))
             .collect();
         Self { layout, local, sweeps }
+    }
+
+    fn overlay(&self, sweeps: &[Sweep<'_>], background: f32) -> FxHashMap<IVec3, LeafNode> {
+        let origins = if let [sweep] = sweeps {
+            self.layout.origins_in(sweep.band_bounds)
+        } else {
+            sweeps
+                .iter()
+                .flat_map(|sweep| self.layout.origins_in(sweep.band_bounds))
+                .collect::<FxHashSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        origins
+            .into_par_iter()
+            .map(|origin| {
+                // An empty replacement removes an old tile from the contour band.
+                let tile = self.leaf(origin, background).unwrap_or_else(|| LeafNode::new(origin, background));
+                (origin, tile)
+            })
+            .collect()
     }
 
     fn leaf(&self, origin: IVec3, background: f32) -> Option<LeafNode> {
@@ -691,6 +719,53 @@ mod tests {
             .collect();
         facets.sort_unstable();
         facets
+    }
+
+    #[test]
+    fn analytic_checkpoint_resamples_only_affected_leaves_on_commit() {
+        let shapes = [sphere(Operation::Add)];
+        let resolution = 48;
+        let pocket =
+            BrushStroke { operation: BrushOperation::Subtract, radius: 0.25, amount: 0.3, points: vec![Vec3::ZERO] };
+        let refill = BrushStroke { operation: BrushOperation::Add, radius: 0.35, amount: 0.0, ..pocket.clone() };
+        let noop = BrushStroke { operation: BrushOperation::Smooth, amount: 0.0, ..pocket.clone() };
+        let outside = BrushStroke { points: vec![Vec3::X * 1.15], ..refill.clone() };
+        let mut cache = StrokePreviewCache::default();
+        let base = cache.mesh(&shapes, &[], None, resolution).unwrap().unwrap();
+        let saved = cache.checkpoint.as_ref().unwrap();
+        let layout = saved.layout;
+        let far_leaf = *saved.field.leaves.keys().min_by_key(|origin| origin.x).unwrap();
+        let far_values = saved.field.leaves[&far_leaf].values.as_ptr();
+
+        let check = |cache: &mut StrokePreviewCache, strokes: &[BrushStroke]| {
+            let warm = cache.mesh(&shapes, strokes, None, resolution).unwrap().unwrap();
+            let cold = sculpted_mesh(&shapes, strokes, resolution).unwrap().unwrap();
+            assert_eq!(oriented_facets(&warm), oriented_facets(&cold));
+            assert_eq!(check_manifold(&warm), check_manifold(&cold));
+            assert_eq!(cache.checkpoint.as_ref().unwrap().strokes, strokes);
+            warm.triangle_count()
+        };
+
+        let live = cache.mesh(&shapes, &[], Some(&pocket), resolution).unwrap().unwrap();
+        assert!(cache.checkpoint.as_ref().unwrap().strokes.is_empty());
+        let mut history = vec![pocket];
+        let carved = check(&mut cache, &history);
+        assert!(carved > base.triangle_count(), "an interior cut creates its own surface");
+        assert_eq!(carved, live.triangle_count());
+        assert_eq!(cache.checkpoint.as_ref().unwrap().field.leaves[&far_leaf].values.as_ptr(), far_values);
+
+        // Multiple appended strokes can cover the same leaves. A refill
+        // removes the pocket's band, and a zero-strength smooth adds no field edit.
+        history.extend([noop, BrushStroke { radius: 0.2, ..refill.clone() }, refill]);
+        assert_eq!(check(&mut cache, &history), base.triangle_count());
+        assert!(cache.checkpoint.as_ref().unwrap().layout == layout);
+        assert_eq!(cache.checkpoint.as_ref().unwrap().field.leaves[&far_leaf].values.as_ptr(), far_values);
+
+        history.push(outside);
+        check(&mut cache, &history);
+        assert!(cache.checkpoint.as_ref().unwrap().layout != layout);
+        history.truncate(1);
+        assert_eq!(check(&mut cache, &history), carved);
     }
 
     #[test]
