@@ -1231,6 +1231,11 @@ pub enum JobResult {
         mesh: Mesh,
     },
     MorphExported(PathBuf),
+    VdmBase(Arc<crate::vdm_bake::Base>),
+    VdmBaked {
+        path: PathBuf,
+        size: [u32; 2],
+    },
     FbxExported(PathBuf, oxy_io::ExportStats, bool),
     /// Surface instances made real (RFC 0022): the new piece's name, its
     /// mesh and how many copies it holds.
@@ -1464,6 +1469,7 @@ pub struct Editor {
     /// Set by the UI to ask the platform layer for an alpha file dialog.
     pub request_load_alpha: bool,
     pub(crate) request_load_vdm: bool,
+    pub(crate) request_bake_vdm: bool,
     pub(crate) vdm_stamp: Option<crate::vdm_import::Loaded>,
     /// Ask the app for a file to export the selected alpha to.
     pub request_export_alpha: bool,
@@ -1946,6 +1952,7 @@ impl Default for Editor {
             select_curve: None,
             request_load_alpha: false,
             request_load_vdm: false,
+            request_bake_vdm: false,
             vdm_stamp: None,
             request_export_alpha: false,
             screenshot_options: None,
@@ -10639,6 +10646,10 @@ impl Editor {
             }
             Ok(JobResult::MorphBind(binding)) => self.install_morph_binding(doc_idx, binding),
             Ok(JobResult::MorphExported(path)) => format!("Exported animated OxyMorph mix to {}", path.display()),
+            Ok(JobResult::VdmBase(base)) => crate::vdm_bake::install(&mut self.documents[doc_idx], base),
+            Ok(JobResult::VdmBaked { path, size: [w, h] }) => {
+                format!("Baked {w} × {h} VDM EXR to {}", path.display())
+            }
             Ok(JobResult::FbxExported(path, stats, used_base)) => {
                 let levels = if used_base { " · subdivided skins exported at base level" } else { "" };
                 format!("Exported {} ({} pieces, {} triangles){levels}", path.display(), stats.pieces, stats.triangles)
@@ -17038,6 +17049,40 @@ mod tests {
         e.pick_brush_from_key(BrushKind::Grab);
         e.sync_brush_look();
         assert_eq!(e.falloff, Falloff::Constant);
+    }
+
+    #[test]
+    fn vdm_bake_job_keeps_the_sculpt_and_rejects_a_stale_topology() {
+        let mut ed = editor();
+        ed.scene = Scene::new(Piece::new("Plane", primitives::plane(16, 2.0)));
+        crate::vdm_bake::capture(&mut ed);
+        wait_job(&mut ed);
+        assert!(crate::vdm_bake::ready(&ed));
+        let request = crate::vdm_bake::request(&ed).unwrap();
+
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let moved = (mesh.vertex_count() / 2) as u32;
+        mesh.positions[moved as usize] += Vec3::new(0.1, 0.2, 0.0);
+        mesh.update_after_move(&[moved]);
+        let snapshot = ed.scene.active().mesh.positions.clone();
+        let history = ed.history.revision();
+        let dir = std::env::temp_dir().join(format!("oxy-vdm-bake-job-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::vdm_bake::start(&mut ed, request, dir.join("plane"));
+        wait_job(&mut ed);
+        assert!(ed.status.contains("Baked 512"));
+        assert!(crate::vdm_import::load(&dir.join("plane.exr")).is_ok());
+        assert_eq!(ed.scene.active().mesh.positions, snapshot);
+        assert_eq!(ed.history.revision(), history);
+
+        let request = crate::vdm_bake::request(&ed).unwrap();
+        ed.scene.active_mut().mesh = primitives::plane(24, 2.0);
+        assert!(!crate::vdm_bake::ready(&ed));
+        let stale_path = dir.join("stale.exr");
+        crate::vdm_bake::start(&mut ed, request, stale_path.clone());
+        assert!(ed.job.is_none());
+        assert!(!stale_path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
