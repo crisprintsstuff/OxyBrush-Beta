@@ -143,10 +143,10 @@ Keep the field after completed strokes as a checkpoint. Analytic Add and
 Carve commits resample affected leaves from the ordered recipe. A carve can
 expose an interior surface that had no samples in the checkpoint's narrow
 band, and a refill can remove that surface. Once the draft uses Smooth
-Volume, the checkpoint keeps the signed field. A live brush stroke computes
-replacement tiles for contouring and leaves the checkpoint intact until the
-stroke is complete. Smooth reads neighbors from the previous field so the
-filter crosses tile boundaries.
+Volume, the checkpoint keeps a signed field with sampled and saturated
+tiles. A live brush stroke computes replacement tiles for contouring and
+leaves the checkpoint intact until the stroke is complete. Smooth reads
+neighbors from the previous field so the filter crosses tile boundaries.
 
 Keep separate checkpoints for interactive and final resolution when they
 differ. Rebuild when the primitive stack or sampling lattice changes, or when
@@ -155,6 +155,26 @@ are temporary and stay out of the project file.
 
 This adapts Kizamu’s intermediate field checkpoints and tiled editing to
 the existing VDB leaves. [Kizamu, §4.3 and §5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
+## Adaptive signed-field tiles
+
+The signed working field keeps fine samples where distances vary within
+the working band. When an analytic tile's center distance and a
+conservative bound prove every sample will clamp to the same value, store
+the tile at one resolution for its entire extent. Positive saturated
+tiles use the field's implicit exterior value. Negative saturated tiles
+record their interior sign and take the corresponding negative value.
+Tiles near mask feathers or rotating chisel frames evaluate the full
+grid because their distance can change faster within a tile.
+
+A later stroke materializes the affected tiles from either representation
+and reads the original signed samples across their boundaries. A tile
+that becomes saturated again returns to compact storage. Both paths
+supply the same distances to the brushes. The contourer reads the
+explicit surface band, and the existing adaptive mesh setting controls
+the output tessellation. Working tiles are temporary and reconstructed
+from the recipe.
+[Kizamu, §§5.1 and 5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Incremental preview meshing
 
@@ -196,9 +216,8 @@ triangles connect coarse and fine vertices from the same contour, so
 the two resolutions share their boundaries. The field checkpoint works
 with either mesh setting.
 
-This pass adapts the output mesh. Sampling and field storage still use
-the regular lattice, and the grid resolution still limits the smallest
-features the tool can represent.
+Mesh detail uses the signed field's fine lattice near the surface.
+The grid resolution limits the smallest features the tool can represent.
 [Kizamu, §§5.1–5.3 and 6](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Editable pieces and project data
@@ -234,7 +253,8 @@ mesh to a block-shaped copy through its own workflow.
 
 ## Next modeling passes
 
-Adaptive field sampling and storage across tiles at different resolutions.
+Adaptive sampling of varying distances near the surface, with coarse and
+fine tiles sharing consistent boundary samples.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
