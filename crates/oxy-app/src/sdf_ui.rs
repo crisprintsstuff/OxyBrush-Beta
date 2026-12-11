@@ -29,6 +29,7 @@ pub(crate) struct Draft {
     drag: Option<ShapeDrag>,
     brushes: brush::Brushes,
     resolution: u32,
+    adaptive_detail: bool,
     revision: u64,
     requested: Option<u64>,
     completed: Option<u64>,
@@ -66,6 +67,7 @@ impl Draft {
             drag: None,
             brushes: brush::Brushes::new(span),
             resolution: 64,
+            adaptive_detail: false,
             revision: 0,
             requested: None,
             completed: None,
@@ -100,6 +102,7 @@ impl Draft {
             model.primitives != self.shapes
                 || model.brush_strokes != self.brushes.strokes
                 || model.resolution != self.resolution
+                || model.adaptive_detail != self.adaptive_detail
         })
     }
 
@@ -134,6 +137,7 @@ pub(crate) fn open(ed: &mut Editor) {
     let anchor = model.primitives.first().map_or(bounds.center(), |shape| shape.center);
     let mut draft = Draft::new(anchor, model.primitives.clone(), bounds.extent().max_element());
     draft.resolution = model.resolution;
+    draft.adaptive_detail = model.adaptive_detail;
     draft.brushes.strokes.clone_from(&model.brush_strokes);
     if can_update(ed, piece) {
         draft.target = Some((piece.id, piece.mesh.topology_version()));
@@ -219,20 +223,23 @@ fn schedule(ed: &mut Editor) {
     let pending = draft.brushes.pending();
     let show_mask = draft.brushes.has_mask() || pending.as_ref().is_some_and(|s| s.operation.is_mask());
     let interactive = draft.previewing();
-    let resolution = if draft.interacting() { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
+    let dragging = draft.interacting();
+    let adaptive_detail = draft.adaptive_detail && !dragging;
+    let resolution = if dragging { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
     // Preserve the full-resolution checkpoint while dragging at a lower resolution.
     let cache_slot = usize::from(resolution != draft.resolution);
     let mut cache = std::mem::take(&mut draft.preview_caches[cache_slot]);
     draft.requested = Some(revision);
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
-        let result = cache.mesh(&shapes, &strokes, pending.as_ref(), resolution).map(|mesh| {
-            mesh.map(|mut mesh| {
-                if show_mask {
-                    sdf_model::tint_volume_mask(&mut mesh, &strokes, pending.as_ref());
-                }
-                mesh
-            })
-        });
+        let result =
+            cache.mesh_with_detail(&shapes, &strokes, pending.as_ref(), resolution, adaptive_detail).map(|mesh| {
+                mesh.map(|mut mesh| {
+                    if show_mask {
+                        sdf_model::tint_volume_mask(&mut mesh, &strokes, pending.as_ref());
+                    }
+                    mesh
+                })
+            });
         Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, cache_slot, cache, result })))
     });
 }
@@ -329,6 +336,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     mesh.mask.fill(0.0);
     let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
     model.brush_strokes = draft.brushes.strokes;
+    model.adaptive_detail = draft.adaptive_detail;
     let model = Box::new(model);
     if let Some((id, _)) = target {
         let piece = ed.scene.get_mut(id).expect("target checked above");
@@ -473,6 +481,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                             )
                             .changed();
                     });
+                    changed |= ui
+                        .checkbox(&mut draft.adaptive_detail, "Adaptive detail")
+                        .on_hover_text(
+                            "Keep fine triangles around volume strokes and use larger triangles on smooth areas.",
+                        )
+                        .changed();
                     changed
                 })
                 .inner;
@@ -704,6 +718,41 @@ mod tests {
             ed.poll_job();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn adaptive_detail_persists_through_save_reopen_and_update_undo() {
+        let mut ed = Editor::for_tests();
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        let uniform = draft.mesh.as_ref().unwrap().triangle_count();
+        draft.adaptive_detail = true;
+        draft.changed();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let adaptive = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().triangle_count();
+        assert!(adaptive < uniform);
+        save_model(&mut ed);
+
+        let encoded = oxy_doc::format::encode(&ed.scene.to_data());
+        ed.scene = Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
+        let id = ed.scene.active().id;
+        open(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert!(draft.adaptive_detail);
+        assert_eq!(draft.target.map(|(target, _)| target), Some(id));
+        assert_eq!(draft.mesh.as_ref().unwrap().triangle_count(), adaptive);
+        draft.adaptive_detail = false;
+        draft.changed();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        save_model(&mut ed);
+        assert_eq!(ed.scene.active().id, id);
+        assert_eq!(ed.scene.active().mesh.triangle_count(), uniform);
+        ed.undo();
+        assert!(ed.scene.active().sdf_model.as_ref().unwrap().adaptive_detail);
+        assert_eq!(ed.scene.active().mesh.triangle_count(), adaptive);
     }
 
     #[test]

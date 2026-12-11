@@ -1,7 +1,7 @@
 //! Analytic primitives sampled for the native SDF modeling draft.
 
-use crate::volume_to_mesh::tiled::TileContour;
-use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions, volume_to_mesh};
+use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
+use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions};
 use glam::{IVec3, Quat, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
@@ -350,7 +350,11 @@ impl Checkpoint {
         self.strokes.extend_from_slice(appended);
     }
 
-    fn preview_mesh(&mut self, overlay: &FxHashMap<IVec3, LeafNode>) -> Option<Mesh> {
+    fn preview_mesh(
+        &mut self,
+        overlay: &FxHashMap<IVec3, LeafNode>,
+        fine_tiles: Option<&FxHashSet<IVec3>>,
+    ) -> Option<Mesh> {
         let fresh = self.preview.is_none();
         let preview = self.preview.get_or_insert_with(|| SurfacePreview::new(&self.field, self.layout));
         let mut changed = preview.apply_overlay(&self.field, overlay, self.layout.dense);
@@ -358,7 +362,7 @@ impl Checkpoint {
             changed.extend(preview.band.leaves.keys().copied());
         }
         preview.tiles.update(&preview.band, &changed);
-        preview.tiles.mesh(preview.band.transform.voxel_size)
+        preview.tiles.mesh(preview.band.transform, fine_tiles)
     }
 }
 
@@ -415,6 +419,18 @@ impl StrokePreviewCache {
         pending: Option<&BrushStroke>,
         resolution: u32,
     ) -> Result<Option<Mesh>, &'static str> {
+        self.mesh_with_detail(primitives, strokes, pending, resolution, false)
+    }
+
+    /// Keep fine contour cells near brush edits and simplify smooth areas.
+    pub fn mesh_with_detail(
+        &mut self,
+        primitives: &[Primitive],
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+    ) -> Result<Option<Mesh>, &'static str> {
         if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
@@ -446,6 +462,7 @@ impl StrokePreviewCache {
         let margin =
             all.clone().map(|stroke| stroke.carve_depth().unwrap_or_else(|| stroke.blend_width())).fold(0.0, f32::max);
         let layout = SamplingLayout::new(bounds, resolution, margin, first_smooth.is_some());
+        let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
         // Only extend an unchanged lattice and stroke prefix. Undo,
         // primitive edits, and changes to the sampling bounds seed a new field.
         let matched = self.checkpoint.as_ref().is_some_and(|saved| {
@@ -470,7 +487,11 @@ impl StrokePreviewCache {
         let Some(pending) = pending else {
             // Settle, save and bake with the original full contourer.
             saved.preview = None;
-            return Ok(if layout.dense { contour(&narrow_grid(&saved.field)) } else { contour(&saved.field) });
+            return Ok(if layout.dense {
+                contour(&narrow_grid(&saved.field), fine_tiles.as_ref())
+            } else {
+                contour(&saved.field, fine_tiles.as_ref())
+            });
         };
 
         let overlay = if pending.operation.is_mask() {
@@ -486,7 +507,7 @@ impl StrokePreviewCache {
             let sweep = samples.sweeps.last().expect("the pending analytic stroke has a sweep");
             samples.overlay(std::slice::from_ref(sweep), saved.field.background)
         };
-        Ok(saved.preview_mesh(&overlay))
+        Ok(saved.preview_mesh(&overlay, fine_tiles.as_ref()))
     }
 }
 
@@ -606,8 +627,33 @@ fn sample_grid<'a>(
     grid
 }
 
-fn contour(grid: &VdbFloatGrid) -> Option<Mesh> {
-    volume_to_mesh(grid, VolumeToMeshOptions { smooth_passes: 0, ..VolumeToMeshOptions::default() })
+fn detail_tiles<'a>(strokes: impl Iterator<Item = &'a BrushStroke>, layout: SamplingLayout) -> FxHashSet<IVec3> {
+    let mut fine = FxHashSet::default();
+    let block_count = (layout.blocks.x * layout.blocks.y * layout.blocks.z) as usize;
+    for stroke in strokes.filter(|s| !s.operation.is_mask()) {
+        let sweep = Sweep::new(stroke, layout.origin, 2.0 * layout.h);
+        for segment in &sweep.segments {
+            // Leave a halo around the footprint to keep the groove and its
+            // immediate boundary at the chosen sampling resolution.
+            let margin = Vec3::splat(2.0 * layout.h);
+            fine.extend(
+                layout
+                    .origins_in(Aabb { min: segment.band_bounds.min - margin, max: segment.band_bounds.max + margin }),
+            );
+            if fine.len() == block_count {
+                return fine;
+            }
+        }
+    }
+    fine
+}
+
+fn contour(grid: &VdbFloatGrid, fine_tiles: Option<&FxHashSet<IVec3>>) -> Option<Mesh> {
+    volume_to_mesh_with_detail(
+        grid,
+        VolumeToMeshOptions { smooth_passes: 0, ..VolumeToMeshOptions::default() },
+        fine_tiles,
+    )
 }
 
 fn narrow_mask(leaf: &LeafNode, band: f32) -> BitMask512 {
@@ -1044,6 +1090,42 @@ mod tests {
             assert!(depth(t, normal, 0.19) < 0.0);
             assert!(depth(t, normal, 0.21) > 0.0);
         }
+    }
+
+    #[test]
+    fn adaptive_detail_reduces_the_mesh_and_keeps_fine_stroke_faces_connected() {
+        let shapes = [sphere(Operation::Add)];
+        let carve = BrushStroke::new(BrushOperation::Chisel(ChiselProfile::VGroove), 0.13, 0.7, vec![Vec3::Y]);
+        let strokes = [BrushStroke { normals: vec![Vec3::Y], ..carve }];
+        let mut cache = StrokePreviewCache::default();
+        let uniform = cache.mesh(&shapes, &strokes, None, 72).unwrap().unwrap();
+        let far = *cache.checkpoint.as_ref().unwrap().field.leaves.keys().min_by_key(|p| p.y).unwrap();
+        let samples = cache.checkpoint.as_ref().unwrap().field.leaves[&far].values.as_ptr();
+        let adaptive = cache.mesh_with_detail(&shapes, &strokes, None, 72, true).unwrap().unwrap();
+        assert!(adaptive.triangle_count() < 3 * uniform.triangle_count() / 4);
+        assert!(!oxy_mesh::topo::inspect_import(&adaptive).has_findings());
+        assert_eq!(cache.checkpoint.as_ref().unwrap().field.leaves[&far].values.as_ptr(), samples);
+
+        let near_groove = |mesh: &Mesh| {
+            oriented_facets(mesh)
+                .into_iter()
+                .filter(|face| face.iter().all(|p| Vec3::from_array(p.map(f32::from_bits)).distance(Vec3::Y) < 0.20))
+                .collect::<Vec<_>>()
+        };
+        let fine = near_groove(&uniform);
+        assert!(fine.len() > 20);
+        assert_eq!(near_groove(&adaptive), fine);
+
+        let mut cold = StrokePreviewCache::default();
+        let provisional = cold.mesh_with_detail(&shapes, &[], Some(&strokes[0]), 72, true).unwrap().unwrap();
+        assert!(
+            oriented_facets(&provisional) == oriented_facets(&adaptive),
+            "the two contour paths diverged (provisional {} triangles, settled {})",
+            provisional.triangle_count(),
+            adaptive.triangle_count()
+        );
+        let disabled = cache.mesh(&shapes, &strokes, None, 72).unwrap().unwrap();
+        assert_eq!(oriented_facets(&disabled), oriented_facets(&uniform));
     }
 
     #[test]

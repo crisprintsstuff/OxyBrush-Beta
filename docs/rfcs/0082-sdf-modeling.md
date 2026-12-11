@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, volume masks, chisel profiles, and incremental preview meshing
+**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, volume masks, chisel profiles, and adaptive preview meshing
 
 ## Workflow
 
@@ -178,6 +178,29 @@ additive dimension. A composition with no extractable surface stays
 empty in the preview. Very small features need enough cells across them
 to survive extraction.
 
+## Adaptive mesh detail
+
+Enable **Adaptive detail** in **SDF modeling** to choose a mesh with two
+levels of detail. **Cells along longest side** controls the fine grid.
+The settled mesh keeps fine triangles near volume strokes and in areas
+with sharp turns or tightly connected features. Smooth areas can use
+larger triangles. While a pointer gesture is active the interactive
+preview uses the regular contour.
+
+Sample the signed field on the existing lattice. Protect the tiles under
+the brush paths and a halo around their footprints. Outside those tiles,
+consider dual vertices within each 2×2×2 block for coarsening. An
+interior edge contracts only when the link condition preserves topology
+and the neighboring faces stay consistently oriented. The surviving
+triangles connect coarse and fine vertices from the same contour, so
+the two resolutions share their boundaries. The field checkpoint works
+with either mesh setting.
+
+This pass adapts the output mesh. Sampling and field storage still use
+the regular lattice, and the grid resolution still limits the smallest
+features the tool can represent.
+[Kizamu, §§5.1–5.3 and 6](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
 ## Editable pieces and project data
 
 **Save model** adds an editable piece. Select that piece and open
@@ -196,7 +219,9 @@ Version 5 adds a depth-controlled carve operation. Its stroke amount is
 the depth divided by the radius, and its path stores the offset cutter centers.
 Version 6 adds Paint Mask, Erase Mask, and an empty-path Clear Mask record.
 Version 7 adds chisel operations and stores a surface normal for each
-point of a chisel stroke. Versions 1–6 retain their existing shapes and joins. Older readers can
+point of a chisel stroke. Version 8 saves the Adaptive detail setting,
+including on stacks without strokes. Versions 1–7 open with Adaptive
+detail off and retain their existing shapes and joins. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
@@ -209,7 +234,7 @@ mesh to a block-shaped copy through its own workflow.
 
 ## Next modeling passes
 
-Adaptive detail with meshing across tiles at different resolutions.
+Adaptive field sampling and storage across tiles at different resolutions.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 

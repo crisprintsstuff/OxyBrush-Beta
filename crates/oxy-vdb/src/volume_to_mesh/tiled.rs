@@ -3,7 +3,7 @@
 //! dual cells, so faces from different tiles share the same vertices.
 
 use super::{CellVertices, MAX_PIECES, NO_VERTEX, assemble_mesh, contour_edges, contour_leaf};
-use crate::tree::{LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid};
+use crate::tree::{LEAF_DIM, LEAF_VOXELS, LeafNode, Transform, VdbFloatGrid};
 use glam::{IVec3, Vec3};
 use oxy_mesh::Mesh;
 use rayon::prelude::*;
@@ -106,7 +106,7 @@ impl TileContour {
         }
     }
 
-    pub(crate) fn mesh(&self, spacing: f32) -> Option<Mesh> {
+    pub(crate) fn mesh(&self, transform: Transform, fine_tiles: Option<&FxHashSet<IVec3>>) -> Option<Mesh> {
         let mut offsets = vec![0; self.tiles.len()];
         let mut positions = Vec::new();
         let mut suspect = Vec::new();
@@ -128,7 +128,7 @@ impl TileContour {
                 })
             })
             .collect();
-        assemble_mesh(positions, triangles, &suspect, spacing)
+        assemble_mesh(positions, triangles, &suspect, transform, fine_tiles)
     }
 }
 

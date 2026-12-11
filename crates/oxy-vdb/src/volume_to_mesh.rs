@@ -5,12 +5,13 @@
 //! Contouring (Schaefer, Ju, Warren, IEEE TVCG 2007), so close surfaces stay apart and the
 //! result is a watertight quad and triangle mesh without pinched edges.
 
-use crate::tree::{LEAF_VOXELS, LeafNode, VdbFloatGrid};
+use crate::tree::{LEAF_VOXELS, LeafNode, Transform, VdbFloatGrid};
 use glam::{IVec3, Vec3};
 use oxy_mesh::Mesh;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
+mod adaptive;
 pub(crate) mod tiled;
 
 #[derive(Debug, Clone, Copy)]
@@ -231,6 +232,14 @@ fn cell_key(c: IVec3) -> u64 {
 
 /// Converts a VDB level-set grid to a triangle `Mesh`.
 pub fn volume_to_mesh(grid: &VdbFloatGrid, opts: VolumeToMeshOptions) -> Option<Mesh> {
+    volume_to_mesh_with_detail(grid, opts, None)
+}
+
+pub(crate) fn volume_to_mesh_with_detail(
+    grid: &VdbFloatGrid,
+    opts: VolumeToMeshOptions,
+    fine_tiles: Option<&FxHashSet<IVec3>>,
+) -> Option<Mesh> {
     if grid.leaves.is_empty() {
         return None;
     }
@@ -300,7 +309,7 @@ pub fn volume_to_mesh(grid: &VdbFloatGrid, opts: VolumeToMeshOptions) -> Option<
             triangles
         })
         .collect();
-    let mut mesh = assemble_mesh(positions, triangles, &suspect, grid.transform.voxel_size)?;
+    let mut mesh = assemble_mesh(positions, triangles, &suspect, grid.transform, fine_tiles)?;
 
     // Apply Laplacian relaxation
     for _ in 0..opts.smooth_passes {
@@ -388,7 +397,8 @@ fn assemble_mesh(
     mut positions: Vec<Vec3>,
     mut triangles: Vec<[u32; 3]>,
     suspect: &[bool],
-    spacing: f32,
+    transform: Transform,
+    fine_tiles: Option<&FxHashSet<IVec3>>,
 ) -> Option<Mesh> {
     if triangles.is_empty() {
         return None;
@@ -396,7 +406,10 @@ fn assemble_mesh(
     // Where a cell couldn't tell two sheets apart, separate them.
     oxy_mesh::topo::split_pinched_edges_among(&mut positions, &mut triangles, Some(suspect));
     // Ignore specks smaller than the field can resolve.
-    oxy_mesh::topo::drop_specks(&mut positions, &mut triangles, 2.0 * spacing);
+    oxy_mesh::topo::drop_specks(&mut positions, &mut triangles, 2.0 * transform.voxel_size);
+    if let Some(fine_tiles) = fine_tiles {
+        adaptive::coarsen(&mut positions, &mut triangles, transform, fine_tiles);
+    }
     Some(Mesh::new(positions, triangles))
 }
 
