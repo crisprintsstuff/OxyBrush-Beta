@@ -67,6 +67,7 @@ cargo run --release -p oxy-render --example shading_timing # viewport passes on 
 cargo build --profile dist -p oxy-app                      # stripped release binary as shipped
 ```
 
+Follow the [Oxy suite design guide](docs/DESIGN.md) when changing UI.
 Look at the headless screenshot whenever you change rendering or UI; tests
 alone don't show visual regressions.
 
