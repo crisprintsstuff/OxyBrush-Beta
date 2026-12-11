@@ -81,6 +81,7 @@ mod tube_ui;
 mod ui;
 mod updates;
 mod uv_view;
+mod vdm_bake;
 mod vdm_import;
 mod viewport_image;
 mod wasm_plugins;
