@@ -1,4 +1,4 @@
-//! Bounded half-resolution sampling for smooth, unedited parts of the
+//! Bounded half-resolution sampling for smooth parts of the
 //! signed field. The contour uses the same fine lattice at every seam.
 
 use super::{Operation, Primitive, Shape, field::FieldTile, shape_distance};
@@ -9,6 +9,9 @@ use oxy_mesh::Aabb;
 const COARSE_DIM: usize = LEAF_DIM as usize / 2;
 const COARSE_SAMPLES: usize = COARSE_DIM * COARSE_DIM * COARSE_DIM;
 const MAX_ERROR_CELLS: f32 = 0.08;
+const SIDE: usize = LEAF_DIM as usize;
+const INNER: usize = SIDE - 2;
+const BOUNDARY_SAMPLES: usize = LEAF_VOXELS - INNER * INNER * INNER;
 
 #[derive(Clone, Copy)]
 struct Source {
@@ -99,8 +102,41 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
     winner.filter(|source| source.smooth_over(bounds, spacing))
 }
 
+// Store each boundary point once, assigning edges and corners to the
+// first of their faces in Z, Y, X order.
+fn boundary_index(offset: IVec3) -> Option<usize> {
+    let [x, y, z] = offset.to_array().map(|i| i as usize);
+    let last = SIDE - 1;
+    if z == 0 || z == last {
+        Some(usize::from(z == last) * SIDE * SIDE + y * SIDE + x)
+    } else if y == 0 || y == last {
+        Some(2 * SIDE * SIDE + ((z - 1) * 2 + usize::from(y == last)) * SIDE + x)
+    } else if x == 0 || x == last {
+        Some(2 * SIDE * (SIDE + INNER) + ((z - 1) * INNER + y - 1) * 2 + usize::from(x == last))
+    } else {
+        None
+    }
+}
+
+fn interpolate(samples: &[f32; COARSE_SAMPLES], offset: IVec3) -> f32 {
+    let low = offset / 2;
+    let odd = offset % 2;
+    let high = low + odd;
+    let t = odd.as_vec3() * 0.5;
+    let at = |x, y, z| samples[x as usize + COARSE_DIM * (y as usize + COARSE_DIM * z as usize)];
+    let lerp = |a, b, t| a + (b - a) * t;
+    let row = |y, z| lerp(at(low.x, y, z), at(high.x, y, z), t.x);
+    let slice = |z| lerp(row(low.y, z), row(high.y, z), t.y);
+    lerp(slice(low.z), slice(high.z), t.z)
+}
+
+enum TileSource {
+    Analytic(Source),
+    Edited(Box<[f32; BOUNDARY_SAMPLES]>),
+}
+
 pub(super) struct CoarseTile {
-    source: Source,
+    source: TileSource,
     samples: [f32; COARSE_SAMPLES],
 }
 
@@ -121,51 +157,73 @@ impl CoarseTile {
         if hi < -limit - tolerance {
             return Some(FieldTile::Inside);
         }
-        let samples = std::array::from_fn(|index| {
+        // Clamp after interpolation so saturation cannot introduce a
+        // kink into the distances used by the error bound.
+        let samples = Self::sample_lattice(|offset| source.distance((origin + offset).as_vec3() * spacing));
+        Some(FieldTile::Coarse(Box::new(Self { source: TileSource::Analytic(source), samples })))
+    }
+
+    // The edited field has no analytic source to reconstruct. Keep its
+    // boundary and only coarsen if every reconstructed interior sample
+    // preserves its sign, band membership, and the same error budget.
+    pub(super) fn from_edited(leaf: &LeafNode, spacing: f32) -> Option<Box<Self>> {
+        let samples = Self::sample_lattice(|offset| leaf.get(LeafNode::offset_of(offset)));
+        let mut boundary = Box::new([0.0; BOUNDARY_SAMPLES]);
+        for index in 0..LEAF_VOXELS {
+            let offset = leaf.coord_of(index) - leaf.origin;
+            let value = leaf.get(index);
+            if let Some(edge) = boundary_index(offset) {
+                boundary[edge] = value;
+                continue;
+            }
+            let coarse = interpolate(&samples, offset);
+            if (value - coarse).abs() > MAX_ERROR_CELLS * spacing
+                || (value < 0.0) != (coarse < 0.0)
+                || (value.abs() <= 3.0 * spacing) != (coarse.abs() <= 3.0 * spacing)
+            {
+                return None;
+            }
+        }
+        Some(Box::new(Self { source: TileSource::Edited(boundary), samples }))
+    }
+
+    fn sample_lattice(value: impl Fn(IVec3) -> f32) -> [f32; COARSE_SAMPLES] {
+        std::array::from_fn(|index| {
             let x = index % COARSE_DIM;
             let y = index / COARSE_DIM % COARSE_DIM;
             let z = index / (COARSE_DIM * COARSE_DIM);
-            let coordinate = |i| 2 * i as i32;
-            let coord = origin + IVec3::new(coordinate(x), coordinate(y), coordinate(z));
-            // Clamp after interpolation so saturation cannot introduce a
-            // kink into the distances used by the error bound.
-            source.distance(coord.as_vec3() * spacing)
-        });
-        Some(FieldTile::Coarse(Box::new(Self { source, samples })))
+            value(2 * IVec3::new(x as i32, y as i32, z as i32))
+        })
     }
 
-    pub(super) fn exact(&self, coord: IVec3, spacing: f32, limit: f32) -> f32 {
-        self.source.distance(coord.as_vec3() * spacing).clamp(-limit, limit)
+    pub(super) fn is_edited(&self) -> bool {
+        matches!(self.source, TileSource::Edited(_))
     }
 
-    fn interpolate(&self, offset: IVec3) -> f32 {
-        let low = offset / 2;
-        let odd = offset % 2;
-        let high = low + odd;
-        let t = odd.as_vec3() * 0.5;
-        let at = |x, y, z| self.samples[x as usize + COARSE_DIM * (y as usize + COARSE_DIM * z as usize)];
-        let lerp = |a, b, t| a + (b - a) * t;
-        let row = |y, z| lerp(at(low.x, y, z), at(high.x, y, z), t.x);
-        let slice = |z| lerp(row(low.y, z), row(high.y, z), t.y);
-        lerp(slice(low.z), slice(high.z), t.z)
+    pub(super) fn edit_value(&self, origin: IVec3, coord: IVec3, spacing: f32, limit: f32) -> f32 {
+        self.value(origin, coord, spacing, limit, true)
     }
 
-    pub(super) fn expand(&self, origin: IVec3, spacing: f32, limit: f32, exact: bool) -> LeafNode {
+    fn value(&self, origin: IVec3, coord: IVec3, spacing: f32, limit: f32, editing: bool) -> f32 {
+        let local = coord - origin;
+        let boundary = boundary_index(local);
+        match (&self.source, boundary) {
+            (TileSource::Analytic(source), edge) if editing || edge.is_some() => {
+                source.distance(coord.as_vec3() * spacing).clamp(-limit, limit)
+            }
+            (TileSource::Edited(samples), Some(index)) => samples[index],
+            _ => interpolate(&self.samples, local).clamp(-limit, limit),
+        }
+    }
+
+    pub(super) fn expand(&self, origin: IVec3, spacing: f32, limit: f32, editing: bool) -> LeafNode {
         let mut leaf = LeafNode {
             origin,
             mask: BitMask512 { words: [u64::MAX; crate::tree::LEAF_MASK_WORDS] },
             values: Box::new([0.0; LEAF_VOXELS]),
         };
         for index in 0..LEAF_VOXELS {
-            let coord = leaf.coord_of(index);
-            let local = coord - origin;
-            // Keep both faces of every tile exact, so the coarse interior
-            // cannot change a sample used at a coarse/fine transition.
-            leaf.values[index] = if exact || local.min_element() == 0 || local.max_element() == LEAF_DIM - 1 {
-                self.exact(coord, spacing, limit)
-            } else {
-                self.interpolate(local).clamp(-limit, limit)
-            };
+            leaf.values[index] = self.value(origin, leaf.coord_of(index), spacing, limit, editing);
         }
         leaf
     }
@@ -174,6 +232,40 @@ impl CoarseTile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_tiles_keep_exact_boundaries_and_reject_inaccurate_interiors() {
+        let h = 0.125;
+        let origin = IVec3::splat(8);
+        let mut leaf = LeafNode::new(origin, 8.0 * h);
+        for i in 0..LEAF_VOXELS {
+            let offset = (leaf.coord_of(i) - origin).as_vec3();
+            leaf.set(i, h * (offset.y - 3.3 + 0.001 * offset.length_squared()));
+        }
+        let mut seen = [false; BOUNDARY_SAMPLES];
+        let tile = CoarseTile::from_edited(&leaf, h).unwrap();
+        let expanded = tile.expand(origin, h, 8.0 * h, true);
+        let mut changed = false;
+        for i in 0..LEAF_VOXELS {
+            let exact = leaf.get(i);
+            let reconstructed = expanded.get(i);
+            let offset = leaf.coord_of(i) - origin;
+            if let Some(index) = boundary_index(offset) {
+                assert!(!seen[index]);
+                seen[index] = true;
+                assert_eq!(reconstructed.to_bits(), exact.to_bits());
+            }
+            assert!((exact - reconstructed).abs() <= MAX_ERROR_CELLS * h);
+            assert_eq!(exact < 0.0, reconstructed < 0.0);
+            changed |= reconstructed != exact;
+        }
+        assert!(seen.into_iter().all(|sample| sample));
+        assert!(changed);
+
+        let notch = LeafNode::offset_of(IVec3::splat(3));
+        leaf.set(notch, 2.0 * h);
+        assert!(CoarseTile::from_edited(&leaf, h).is_none());
+    }
 
     #[test]
     fn a_rotated_planar_face_can_coarsen_but_a_boolean_join_cannot() {
