@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, volume brushes, and incremental preview meshing
+**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, and incremental preview meshing
 
 ## Workflow
 
@@ -38,6 +38,34 @@ regular Undo and Redo shortcuts while a volume brush is selected. Escape
 cancels the current stroke. **Save model** and **Update model** commit the
 draft as one project Undo step. Brush paths stay at their recorded
 positions when you transform a primitive.
+
+Enable **Limit depth** under **Carve Volume** to set a groove depth in
+model units, up to the cutter radius. This mode uses a hard round cutter.
+The viewport ring shows its footprint on the local surface. Increase
+**Cells along longest side** for shallow grooves near the grid spacing.
+
+For each hit on the pre-stroke surface, offset the cutter center outward
+along the interpolated normal by radius minus depth. Clamp the subtract
+result to the previous field plus depth, which limits extra penetration
+where adjacent capsules overlap. The field is sampled, and Boolean joins
+and tight curvature can affect the measured depth. The dense working grid
+retains the signed values needed for this cap after Smooth Volume.
+[Kizamu, §§4.1, 4.4, 5.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
+## Editable curves
+
+Enable **Draw curve** under **Add Volume** or **Carve Volume**. Draw the
+path, then drag the control points to shape the preview. **Apply curve**
+records one stroke. **Cancel curve**, Escape, or Undo dismisses the
+preview. Set the cutter radius, blend, or carve depth before drawing.
+The settled preview uses the chosen grid resolution.
+
+Fit a Catmull–Rom spline to the drawn path. Reproject its samples from
+the drawing view onto the starting surface, so a path follows the model
+as you move its control points. A path that crosses a gap or exceeds
+the stroke point limit stays unapplied. The applied stroke stores its
+sampled sweep in the existing project recipe.
+[Kizamu, §4.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Geometry
 
@@ -118,7 +146,9 @@ stack, brush strokes and resolution in a bounded, optional `SDFM` section.
 Version 1 boxes open at zero rotation. Version 2 stores the box angles.
 Version 3 includes ordered brush paths with sharp Add and Carve joins.
 Version 4 adds Smooth Volume and saves each stroke's blend or strength.
-Versions 1–3 retain their existing shapes and joins. Older readers can
+Version 5 adds a depth-controlled carve operation. Its stroke amount is
+the depth divided by the radius, and its path stores the offset cutter centers.
+Versions 1–4 retain their existing shapes and joins. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
@@ -128,5 +158,13 @@ surface cannot discard that work.
 
 The [Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
 mesh to a block-shaped copy through its own workflow.
+
+## Next modeling passes
+
+1. Volume masks that protect a region from the volume brushes.
+2. Chisel profiles with orientation along a curve.
+3. Adaptive detail with meshing across tiles at different resolutions.
+
+[Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 [Quadratic smooth minimum](https://iquilezles.org/articles/smin/)

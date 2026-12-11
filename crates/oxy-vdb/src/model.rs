@@ -47,6 +47,10 @@ fn compose_brush(field: f32, shape: f32, stroke: &BrushStroke) -> f32 {
     match stroke.operation {
         BrushOperation::Add => smooth_min(field, shape, stroke.blend_width()),
         BrushOperation::Subtract => -smooth_min(-field, shape, stroke.blend_width()),
+        // Subtract the round cutter only through the allowed band of the
+        // field that entered this stroke. The hard intersection keeps a
+        // recessed cutter from feathering through an adjacent surface.
+        BrushOperation::DepthCarve => field.max(-shape).min(field + stroke.radius * stroke.amount),
         BrushOperation::Smooth => field,
     }
 }
@@ -245,7 +249,7 @@ struct SamplingLayout {
 }
 
 impl SamplingLayout {
-    fn new(bounds: Aabb, resolution: u32, blend: f32, dense: bool) -> Self {
+    fn new(bounds: Aabb, resolution: u32, margin: f32, dense: bool) -> Self {
         let extent = bounds.extent();
         // Keep neighboring samples distinguishable at large world coordinates.
         let world_size = bounds.min.abs().max(bounds.max.abs()).max_element();
@@ -256,7 +260,7 @@ impl SamplingLayout {
             origin: bounds.min - Vec3::splat(padding_cells as f32 * h),
             h,
             blocks: (cells + IVec3::splat(LEAF_DIM - 1)) / LEAF_DIM,
-            sample_range: if dense { 6.0 * h + blend } else { 3.0 * h },
+            sample_range: if dense { 6.0 * h + margin } else { 3.0 * h },
             dense,
         }
     }
@@ -315,8 +319,10 @@ impl StrokePreviewCache {
 
         let first_smooth =
             all.clone().position(|stroke| stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0);
-        let blend = all.clone().map(BrushStroke::blend_width).fold(0.0, f32::max);
-        let layout = SamplingLayout::new(bounds, resolution, blend, first_smooth.is_some());
+        // Keep enough signed values for a depth cap after a Smooth stroke.
+        let margin =
+            all.clone().map(|stroke| stroke.carve_depth().unwrap_or_else(|| stroke.blend_width())).fold(0.0, f32::max);
+        let layout = SamplingLayout::new(bounds, resolution, margin, first_smooth.is_some());
         // Only extend an unchanged lattice and stroke prefix. Undo,
         // primitive edits, and changes to the sampling bounds seed a new field.
         let matched = self.checkpoint.as_ref().is_some_and(|saved| {
@@ -564,6 +570,76 @@ mod tests {
         assert!(hit(&joined, 0.0));
         assert!(!hit(&cut, 0.0));
         assert!(hit(&cut, 0.55));
+    }
+
+    #[test]
+    fn depth_carve_tracks_a_curved_path_and_preserves_a_thin_back_wall() {
+        let radius = 0.32;
+        let depth = 0.10;
+        let normal_at = |angle: f32| Vec3::new(angle.sin(), angle.cos(), 0.0);
+        let stroke = BrushStroke {
+            operation: BrushOperation::DepthCarve,
+            radius,
+            amount: depth / radius,
+            points: (-8..=8).map(|i| normal_at(i as f32 * 0.045) * (1.0 + radius - depth)).collect(),
+        };
+        let hit = |mesh: &Mesh, origin, direction| {
+            RaycastIndex::new(mesh).first_view_hit(mesh, origin, direction, 4.0).unwrap().point
+        };
+        let result = sculpted_mesh(&[sphere(Operation::Add)], std::slice::from_ref(&stroke), 128).unwrap().unwrap();
+        assert!(check_manifold(&result).is_manifold);
+        for angle in [-0.30, -0.15, 0.0, 0.15, 0.30] {
+            let n = normal_at(angle);
+            let p = hit(&result, n * 2.0, -n);
+            assert!((p.length() - (1.0 - depth)).abs() < 0.013, "{angle}: {p:?}");
+        }
+
+        let slab = Primitive {
+            shape: Shape::Box { size: Vec3::new(2.0, 0.24, 2.0), degrees: Vec3::ZERO },
+            center: Vec3::ZERO,
+            operation: Operation::Add,
+        };
+        let cut = BrushStroke { points: vec![Vec3::Y * (0.12 + radius - depth)], ..stroke };
+        let result = sculpted_mesh(&[slab], &[cut], 128).unwrap().unwrap();
+        assert!(check_manifold(&result).is_manifold);
+        assert!((hit(&result, Vec3::Y * 2.0, -Vec3::Y).y - 0.02).abs() < 0.013);
+        assert!((hit(&result, -Vec3::Y * 2.0, Vec3::Y).y + 0.12).abs() < 0.004);
+    }
+
+    #[test]
+    fn depth_carve_uses_the_pre_stroke_field_after_smoothing_a_boolean_join() {
+        let shapes = [-0.48, 0.48].map(|x| Primitive { center: Vec3::X * x, ..sphere(Operation::Add) });
+        let radius = 0.36;
+        let depth = 0.23;
+        let smooth =
+            BrushStroke { operation: BrushOperation::Smooth, radius: 0.30, amount: 0.6, points: vec![-Vec3::Y] };
+        let before = sculpted_mesh(&shapes, std::slice::from_ref(&smooth), 128).unwrap().unwrap();
+        let ray = RaycastIndex::new(&before);
+        let top_hit = |x: f32| ray.first_view_hit(&before, Vec3::new(x, 2.0, 0.0), -Vec3::Y, 4.0).unwrap();
+        let cut = BrushStroke {
+            operation: BrushOperation::DepthCarve,
+            radius,
+            amount: depth / radius,
+            points: (-8..=8).map(|i| top_hit(i as f32 * 0.045).point + Vec3::Y * (radius - depth)).collect(),
+        };
+        let mut cache = StrokePreviewCache::default();
+        cache.mesh(&shapes, std::slice::from_ref(&smooth), None, 128).unwrap();
+        cache.mesh(&shapes, std::slice::from_ref(&smooth), Some(&cut), 128).unwrap();
+        let strokes = [smooth, cut];
+        let mesh = cache.mesh(&shapes, &strokes, None, 128).unwrap().unwrap();
+        let cold = sculpted_mesh(&shapes, &strokes, 128).unwrap().unwrap();
+        assert_eq!(oriented_facets(&mesh), oriented_facets(&cold));
+        assert!(check_manifold(&mesh).is_manifold);
+        let carved = RaycastIndex::new(&mesh);
+        for x in [-0.28, 0.0, 0.28] {
+            let p = carved.first_view_hit(&mesh, Vec3::new(x, 2.0, 0.0), -Vec3::Y, 4.0).unwrap();
+            let removed = top_hit(x).point.y - p.point.y;
+            assert!((0.16..=0.28).contains(&removed), "{x}: {removed}");
+        }
+
+        // Even if adjacent capsule centers cross a concave corner, the
+        // sampled field keeps material deeper than the selected limit.
+        assert!((compose_brush(-0.35, -0.8, &strokes[1]) - (-0.35 + depth)).abs() < 1e-6);
     }
 
     #[test]

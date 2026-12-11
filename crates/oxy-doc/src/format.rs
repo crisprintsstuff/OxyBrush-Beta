@@ -2734,8 +2734,10 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| s.amount != 0.0 || s.operation == BrushOperation::Smooth) {
-        4_u32
+    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::DepthCarve) {
+        5_u32
+    } else if model.brush_strokes.iter().any(|s| s.amount != 0.0 || s.operation == BrushOperation::Smooth) {
+        4
     } else if !model.brush_strokes.is_empty() {
         3
     } else if rotated {
@@ -2774,6 +2776,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 BrushOperation::Add => 0,
                 BrushOperation::Subtract => 1,
                 BrushOperation::Smooth => 2,
+                BrushOperation::DepthCarve => 3,
             });
             raw.extend_from_slice(&stroke.radius.to_le_bytes());
             if version >= 4 {
@@ -2799,7 +2802,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=4 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=5 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -2847,6 +2850,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 0 => BrushOperation::Add,
                 1 => BrushOperation::Subtract,
                 2 if version >= 4 => BrushOperation::Smooth,
+                3 if version >= 5 => BrushOperation::DepthCarve,
                 _ => return Err(invalid()),
             };
             let radius = r.f32()?;
@@ -4189,6 +4193,22 @@ mod tests {
         let amount = SDF_HEADER_BYTES + 4 + 5;
         raw[amount..amount + 4].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
+
+        assert_eq!(decode_sdf_model(&encode_sdf_model(&model)).unwrap(), model);
+        let mut limited = BrushStroke {
+            operation: BrushOperation::DepthCarve,
+            radius: 0.25,
+            amount: 0.32,
+            points: vec![Vec3::Y, Vec3::Y + Vec3::X * 0.1],
+        };
+        model.brush_strokes.push(limited.clone());
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &5_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        raw[..4].copy_from_slice(&4_u32.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
+        limited.amount = 0.0;
+        assert!(!limited.valid());
 
         piece.sdf_model = Some(Box::new(model.clone()));
         let data = crate::Scene::new(piece).to_data();
