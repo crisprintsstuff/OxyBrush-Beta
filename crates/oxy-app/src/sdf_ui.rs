@@ -84,11 +84,15 @@ impl Draft {
     }
 
     fn ready(&self) -> bool {
-        !self.interacting() && self.completed == Some(self.revision) && self.mesh.is_some()
+        !self.previewing() && self.completed == Some(self.revision) && self.mesh.is_some()
     }
 
     fn interacting(&self) -> bool {
-        self.drag.is_some() || self.brushes.drag.is_some()
+        self.drag.is_some() || self.brushes.drag.is_some() || self.brushes.holding_curve()
+    }
+
+    fn previewing(&self) -> bool {
+        self.interacting() || self.brushes.editing_curve()
     }
 
     fn has_recipe_changes(&self, scene: &Scene) -> bool {
@@ -210,9 +214,9 @@ fn schedule(ed: &mut Editor) {
     }
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
     let strokes = draft.brushes.strokes.clone();
-    let pending = draft.brushes.drag.as_ref().map(|drag| drag.stroke.clone());
-    let interactive = draft.interacting();
-    let resolution = if interactive { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
+    let pending = draft.brushes.pending();
+    let interactive = draft.previewing();
+    let resolution = if draft.interacting() { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
     // Preserve the full-resolution checkpoint while dragging at a lower resolution.
     let cache_slot = usize::from(resolution != draft.resolution);
     let mut cache = std::mem::take(&mut draft.preview_caches[cache_slot]);
@@ -230,6 +234,16 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     // A superseded mesh may still have useful committed samples. The cache
     // checks the lattice and stroke prefix before it reuses any field.
     draft.preview_caches[preview.cache_slot] = preview.cache;
+    if preview.interactive && draft.brushes.editing_curve() {
+        if preview.revision == draft.revision {
+            draft.completed = Some(preview.revision);
+            match preview.result {
+                Ok(mesh) => draft.mesh = mesh,
+                Err(error) => draft.error = Some(error),
+            }
+        }
+        return "Editing SDF volume curve".into();
+    }
     if preview.interactive && draft.interacting() {
         // Keep the preview moving even if the pointer already requested the next pose.
         // These meshes are only for inspection. Save waits for the final revision.
@@ -628,8 +642,10 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
 }
 
 pub(crate) fn end_drag(ed: &mut Editor, cancel: bool) -> bool {
+    let dpi = ed.pixels_per_point;
     let Some(draft) = ed.sdf_draft.as_mut() else { return false };
-    if brush::end(draft, cancel) {
+    let ended_brush = if cancel { brush::cancel(draft) } else { brush::end(draft, dpi) };
+    if ended_brush {
         return true;
     }
     let Some(drag) = draft.drag.take() else { return false };
@@ -649,9 +665,9 @@ pub(crate) fn brush_history(ed: &mut Editor, redo: bool) -> bool {
         return false;
     }
     let Some(draft) = ed.sdf_draft.as_mut().filter(|draft| draft.brushes.tool.is_some()) else { return false };
-    if draft.brushes.drag.is_some() {
+    if draft.brushes.drag.is_some() || draft.brushes.editing_curve() {
         if !redo {
-            brush::end(draft, true);
+            brush::cancel(draft);
         }
     } else if brush::history(draft, redo) {
         draft.changed();
