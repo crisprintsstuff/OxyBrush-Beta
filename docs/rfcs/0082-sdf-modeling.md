@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, depth-controlled carving, volume brushes, and incremental preview meshing
+**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, and incremental preview meshing
 
 ## Workflow
 
@@ -51,6 +51,21 @@ where adjacent capsules overlap. The field is sampled, and Boolean joins
 and tight curvature can affect the measured depth. The dense working grid
 retains the signed values needed for this cap after Smooth Volume.
 [Kizamu, §§4.1, 4.4, 5.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
+## Editable curves
+
+Enable **Draw curve** under **Add Volume** or **Carve Volume**. Draw the
+path, then drag the control points to shape the preview. **Apply curve**
+records one stroke. **Cancel curve**, Escape, or Undo dismisses the
+preview. Set the cutter radius, blend, or carve depth before drawing.
+The settled preview uses the chosen grid resolution.
+
+Fit a Catmull–Rom spline to the drawn path. Reproject its samples from
+the drawing view onto the starting surface, so a path follows the model
+as you move its control points. A path that crosses a gap or exceeds
+the stroke point limit stays unapplied. The applied stroke stores its
+sampled sweep in the existing project recipe.
+[Kizamu, §4.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Geometry
 
@@ -146,10 +161,9 @@ mesh to a block-shaped copy through its own workflow.
 
 ## Next modeling passes
 
-1. Editable volume curves that preview and apply an Add or Carve sweep.
-2. Volume masks that protect a region from the volume brushes.
-3. Chisel profiles with orientation along a curve.
-4. Adaptive detail with meshing across tiles at different resolutions.
+1. Volume masks that protect a region from the volume brushes.
+2. Chisel profiles with orientation along a curve.
+3. Adaptive detail with meshing across tiles at different resolutions.
 
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
