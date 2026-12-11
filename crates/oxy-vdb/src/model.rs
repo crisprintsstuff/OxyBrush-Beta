@@ -2,12 +2,15 @@
 
 use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions};
+use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
 use glam::{IVec3, Quat, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 
+mod coarse;
 mod field;
 
 pub use oxy_mesh::sdf::{
@@ -263,6 +266,7 @@ pub struct StrokePreviewCache {
 struct Checkpoint {
     layout: SamplingLayout,
     first_smooth: Option<usize>,
+    coarse_sampling: bool,
     primitives: Vec<Primitive>,
     strokes: Vec<BrushStroke>,
     field: SampledField,
@@ -276,15 +280,15 @@ struct SurfacePreview {
 }
 
 impl SurfacePreview {
-    fn new(field: &VdbFloatGrid, layout: SamplingLayout) -> Self {
-        let band = if layout.dense { narrow_grid(field) } else { field.clone() };
+    fn new(field: &SampledField, layout: SamplingLayout) -> Self {
+        let band = if layout.dense { narrow_grid(field) } else { field.grid.clone() };
         let tiles = TileContour::new(layout.blocks);
         Self { band, tiles, previous_overlay: FxHashSet::default() }
     }
 
     fn apply_overlay(
         &mut self,
-        field: &VdbFloatGrid,
+        field: &SampledField,
         overlay: &FxHashMap<IVec3, FieldTile>,
         dense: bool,
     ) -> FxHashSet<IVec3> {
@@ -292,11 +296,11 @@ impl SurfacePreview {
         changed.extend(overlay.keys().copied());
         changed.retain(|origin| {
             let source = match overlay.get(origin) {
-                Some(tile) => tile.samples(),
-                None => field.leaves.get(origin),
+                Some(tile) => tile.samples().map(Cow::Borrowed),
+                None => field.contour_leaf(*origin),
             };
-            let mask = source.map_or_else(BitMask512::default, |leaf| {
-                if dense { narrow_mask(leaf, 3.0 * field.transform.voxel_size) } else { leaf.mask }
+            let mask = source.as_deref().map_or_else(BitMask512::default, |leaf| {
+                if dense { narrow_mask(leaf, 3.0 * field.grid.transform.voxel_size) } else { leaf.mask }
             });
             if mask.is_empty() {
                 return self.band.leaves.remove(origin).is_some();
@@ -313,7 +317,7 @@ impl SurfacePreview {
             }) {
                 return false;
             }
-            self.band.leaves.insert(*origin, LeafNode { mask, ..source.clone() });
+            self.band.leaves.insert(*origin, LeafNode { mask, ..source.into_owned() });
             true
         });
         changed
@@ -362,8 +366,8 @@ impl Checkpoint {
         fine_tiles: Option<&FxHashSet<IVec3>>,
     ) -> Option<Mesh> {
         let fresh = self.preview.is_none();
-        let preview = self.preview.get_or_insert_with(|| SurfacePreview::new(&self.field.grid, self.layout));
-        let mut changed = preview.apply_overlay(&self.field.grid, overlay, self.layout.dense);
+        let preview = self.preview.get_or_insert_with(|| SurfacePreview::new(&self.field, self.layout));
+        let mut changed = preview.apply_overlay(&self.field, overlay, self.layout.dense);
         if fresh {
             changed.extend(preview.band.leaves.keys().copied());
         }
@@ -469,11 +473,13 @@ impl StrokePreviewCache {
             all.clone().map(|stroke| stroke.carve_depth().unwrap_or_else(|| stroke.blend_width())).fold(0.0, f32::max);
         let layout = SamplingLayout::new(bounds, resolution, margin, first_smooth.is_some());
         let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
+        let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64;
         // Only extend an unchanged lattice and stroke prefix. Undo,
         // primitive edits, and changes to the sampling bounds seed a new field.
         let matched = self.checkpoint.as_ref().is_some_and(|saved| {
             saved.layout == layout
                 && saved.first_smooth == first_smooth
+                && saved.coarse_sampling == coarse_sampling
                 && saved.primitives == primitives
                 && strokes.starts_with(&saved.strokes)
         });
@@ -482,9 +488,10 @@ impl StrokePreviewCache {
             self.checkpoint = Some(Checkpoint {
                 layout,
                 first_smooth,
+                coarse_sampling,
                 primitives: primitives.to_vec(),
                 strokes: seed.to_vec(),
-                field: sample_grid(primitives, seed.iter(), layout),
+                field: sample_grid(primitives, seed.iter(), layout, coarse_sampling),
                 preview: None,
             });
         }
@@ -494,7 +501,7 @@ impl StrokePreviewCache {
             // Settle, save and bake with the original full contourer.
             saved.preview = None;
             return Ok(if layout.dense {
-                contour(&narrow_grid(&saved.field.grid), fine_tiles.as_ref())
+                contour(&narrow_grid(&saved.field), fine_tiles.as_ref())
             } else {
                 contour(&saved.field.grid, fine_tiles.as_ref())
             });
@@ -556,12 +563,12 @@ impl<'a> AnalyticSamples<'a> {
             .into_par_iter()
             .map(|origin| {
                 // Background replaces an old tile when its surface moves away.
-                (origin, self.leaf(origin, background))
+                (origin, self.leaf(origin, background, false))
             })
             .collect()
     }
 
-    fn leaf(&self, origin: IVec3, background: f32) -> FieldTile {
+    fn leaf(&self, origin: IVec3, background: f32, coarse_sampling: bool) -> FieldTile {
         let SamplingLayout { h, sample_range, dense, .. } = self.layout;
         let bounds = leaf_bounds(origin, h);
         let mut nearby = nearby_sweeps(&self.sweeps, bounds);
@@ -608,6 +615,12 @@ impl<'a> AnalyticSamples<'a> {
                 return if center < 0.0 { FieldTile::Inside } else { FieldTile::Background };
             }
         }
+        if coarse_sampling
+            && nearby.iter().all(|(stroke, _)| stroke.operation.is_mask())
+            && let Some(tile) = CoarseTile::sample(&self.local, origin, bounds, h, sample_range)
+        {
+            return tile;
+        }
         let mut leaf = LeafNode::new(origin, background);
         for offset in 0..LEAF_VOXELS {
             let value = field_at(leaf.coord_of(offset).as_vec3() * h);
@@ -631,6 +644,7 @@ fn sample_grid<'a>(
     primitives: &[Primitive],
     strokes: impl Iterator<Item = &'a BrushStroke>,
     layout: SamplingLayout,
+    coarse_sampling: bool,
 ) -> SampledField {
     let SamplingLayout { origin, h, blocks, sample_range, .. } = layout;
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range.max(4.0 * h));
@@ -640,7 +654,7 @@ fn sample_grid<'a>(
         .into_par_iter()
         .filter_map(|i| {
             let origin = IVec3::new(i % blocks.x, i / blocks.x % blocks.y, i / (blocks.x * blocks.y)) * LEAF_DIM;
-            let tile = samples.leaf(origin, grid.background);
+            let tile = samples.leaf(origin, grid.background, coarse_sampling);
             (!matches!(tile, FieldTile::Background)).then_some((origin, tile))
         })
         .collect::<Vec<_>>();
@@ -690,18 +704,20 @@ fn narrow_mask(leaf: &LeafNode, band: f32) -> BitMask512 {
     mask
 }
 
-fn narrow_grid(field: &VdbFloatGrid) -> VdbFloatGrid {
-    let h = field.transform.voxel_size;
+fn narrow_grid(field: &SampledField) -> VdbFloatGrid {
+    let h = field.grid.transform.voxel_size;
     let mut grid = VdbFloatGrid::new("SDF model", h, 4.0 * h);
-    grid.transform = field.transform;
-    grid.leaves = field
-        .leaves
-        .par_iter()
-        .filter_map(|(&origin, leaf)| {
-            let mask = narrow_mask(leaf, 3.0 * h);
-            (!mask.is_empty()).then(|| (origin, LeafNode { mask, ..leaf.clone() }))
-        })
-        .collect();
+    grid.transform = field.grid.transform;
+    let explicit = field.grid.leaves.par_iter().filter_map(|(&origin, leaf)| {
+        let mask = narrow_mask(leaf, 3.0 * h);
+        (!mask.is_empty()).then(|| (origin, LeafNode { mask, ..leaf.clone() }))
+    });
+    let coarse = field.coarse.par_iter().filter_map(|(&origin, tile)| {
+        let mut leaf = tile.expand(origin, h, field.grid.background, false);
+        leaf.mask = narrow_mask(&leaf, 3.0 * h);
+        (!leaf.mask.is_empty()).then_some((origin, leaf))
+    });
+    grid.leaves = explicit.chain(coarse).collect();
     grid
 }
 
@@ -1155,7 +1171,7 @@ mod tests {
     fn saturated_tiles_keep_the_exact_signed_samples_of_the_dense_field() {
         let solid = sphere(Operation::Add);
         let layout = SamplingLayout::new(solid.bounds(), 64, 0.0, true);
-        let field = sample_grid(&[solid], std::iter::empty(), layout);
+        let field = sample_grid(&[solid], std::iter::empty(), layout, false);
         let total = (layout.blocks.x * layout.blocks.y * layout.blocks.z) as usize;
         assert!(field.grid.leaves.len() < total * 3 / 4);
         assert!(!field.inside.is_empty());
@@ -1173,6 +1189,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn coarse_tiles_bound_surface_error_and_match_fine_boundary_samples() {
+        let solid = sphere(Operation::Add);
+        let layout = SamplingLayout::new(solid.bounds(), 64, 0.0, true);
+        let fine = sample_grid(&[solid], std::iter::empty(), layout, false);
+        let mixed = sample_grid(&[solid], std::iter::empty(), layout, true);
+        assert!(mixed.coarse.len() > 100);
+        assert!(mixed.grid.leaves.len() < fine.grid.leaves.len() * 3 / 4);
+        let mut approximated = 0;
+        for (&origin, tile) in &mixed.coarse {
+            let expanded = tile.expand(origin, layout.h, layout.sample_range, false);
+            let exact = fine.dense_leaf(origin);
+            assert_eq!(*mixed.dense_leaf(origin).values, *exact.values);
+            for index in 0..LEAF_VOXELS {
+                let coord = exact.coord_of(index);
+                let offset = coord - origin;
+                let original = exact.values[index];
+                let preview = expanded.values[index];
+                if offset.min_element() == 0 || offset.max_element() == LEAF_DIM - 1 {
+                    assert_eq!(preview, original);
+                }
+                assert!((preview - original).abs() <= 0.081 * layout.h);
+                approximated += usize::from(preview != original);
+            }
+        }
+        assert!(approximated > 0);
+        let preview = contour(&narrow_grid(&mixed), None).unwrap();
+        assert!(!oxy_mesh::topo::inspect_import(&preview).has_findings());
+    }
+
+    #[test]
+    fn coarse_field_promotes_the_edited_area_and_restores_it_on_cancel() {
+        let shapes = [sphere(Operation::Add)];
+        let smooth = BrushStroke::new(BrushOperation::Smooth, 0.16, 0.6, vec![-Vec3::Y]);
+        let carve = BrushStroke::new(BrushOperation::Subtract, 0.16, 0.0, vec![Vec3::Y]);
+        let mut cache = StrokePreviewCache::default();
+        let earlier = std::slice::from_ref(&smooth);
+        let before = cache.mesh_with_detail(&shapes, earlier, None, 64, true).unwrap().unwrap();
+        let saved = cache.checkpoint.as_ref().unwrap();
+        let origin = VdbFloatGrid::leaf_origin(saved.field.grid.transform.world_to_index(Vec3::Y));
+        assert!(saved.field.coarse.contains_key(&origin));
+
+        let preview = cache.mesh_with_detail(&shapes, earlier, Some(&carve), 64, true).unwrap().unwrap();
+        assert!(cache.checkpoint.as_ref().unwrap().field.coarse.contains_key(&origin));
+        assert!(!oxy_mesh::topo::inspect_import(&preview).has_findings());
+        let cancelled = cache.mesh_with_detail(&shapes, earlier, None, 64, true).unwrap().unwrap();
+        assert!(oriented_facets(&cancelled) == oriented_facets(&before));
+
+        let strokes = [smooth, carve];
+        let applied = cache.mesh_with_detail(&shapes, &strokes, None, 64, true).unwrap().unwrap();
+        assert!(cache.checkpoint.as_ref().unwrap().field.grid.leaves.contains_key(&origin));
+        assert!(oriented_facets(&preview) == oriented_facets(&applied));
+        let uniform = sculpted_mesh(&shapes, &strokes, 64).unwrap().unwrap();
+        let groove = |mesh: &Mesh| {
+            oriented_facets(mesh)
+                .into_iter()
+                .filter(|tri| tri.iter().all(|p| Vec3::from_array(p.map(f32::from_bits)).distance(Vec3::Y) < 0.17))
+                .collect::<Vec<_>>()
+        };
+        let fine = groove(&uniform);
+        assert!(fine.len() > 20);
+        assert_eq!(groove(&applied), fine);
+        let restored = cache.mesh(&shapes, &strokes, None, 64).unwrap().unwrap();
+        assert!(cache.checkpoint.as_ref().unwrap().field.coarse.is_empty());
+        assert!(oriented_facets(&restored) == oriented_facets(&uniform));
     }
 
     #[test]
