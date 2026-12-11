@@ -6,8 +6,8 @@ use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 
 pub use oxy_mesh::sdf::{
-    BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE,
-    MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation, Primitive, Shape,
+    BrushOperation, BrushStroke, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES,
+    MAX_SIZE, MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation, Primitive, Shape,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -32,6 +32,20 @@ fn compose(field: f32, shape: f32, operation: Operation) -> f32 {
     match operation {
         Operation::Add => field.min(shape),
         Operation::Subtract => field.max(-shape),
+    }
+}
+
+fn smooth_min(a: f32, b: f32, width: f32) -> f32 {
+    let hard = a.min(b);
+    let overlap = width - (a - b).abs();
+    if overlap > 0.0 { hard - (0.25 * overlap) * (overlap / width) } else { hard }
+}
+
+fn compose_brush(field: f32, shape: f32, stroke: &BrushStroke) -> f32 {
+    match stroke.operation {
+        BrushOperation::Add => smooth_min(field, shape, stroke.blend_width()),
+        BrushOperation::Subtract => -smooth_min(-field, shape, stroke.blend_width()),
+        BrushOperation::Smooth => field,
     }
 }
 
@@ -65,7 +79,10 @@ struct Sweep<'a> {
 
 impl<'a> Sweep<'a> {
     fn new(stroke: &'a BrushStroke, origin: Vec3, band: f32) -> Self {
-        let reach = Vec3::splat(stroke.radius + band);
+        let reach = Vec3::splat(match stroke.operation {
+            BrushOperation::Smooth => stroke.radius,
+            _ => stroke.radius + band + stroke.blend_width(),
+        });
         let capsules = if let [p] = stroke.points.as_slice() {
             vec![Capsule::new(*p - origin, *p - origin, reach)]
         } else {
@@ -74,6 +91,22 @@ impl<'a> Sweep<'a> {
         let band_bounds = capsules.iter().fold(Aabb::EMPTY, |bounds, c| bounds.union(&c.band_bounds));
         Self { stroke, capsules, band_bounds }
     }
+
+    fn near(&self, bounds: Aabb) -> Vec<&Capsule> {
+        if !overlaps(self.band_bounds, bounds) {
+            return Vec::new();
+        }
+        self.capsules.iter().filter(|c| overlaps(c.band_bounds, bounds)).collect()
+    }
+}
+
+fn sweep_distance(capsules: &[&Capsule], point: Vec3, radius: f32) -> f32 {
+    let nearest = capsules.iter().map(|c| c.distance_sq(point)).fold(f32::INFINITY, f32::min);
+    nearest.sqrt() - radius
+}
+
+fn leaf_bounds(origin: IVec3, spacing: f32) -> Aabb {
+    Aabb { min: origin.as_vec3() * spacing, max: (origin + IVec3::splat(LEAF_DIM - 1)).as_vec3() * spacing }
 }
 
 fn overlaps(a: Aabb, b: Aabb) -> bool {
@@ -111,7 +144,7 @@ pub fn sculpted_mesh(
         .iter()
         .filter(|p| p.operation == Operation::Add)
         .map(|p| p.bounds())
-        .chain(strokes.iter().filter(|stroke| stroke.operation == Operation::Add).map(BrushStroke::bounds))
+        .chain(strokes.iter().filter(|stroke| stroke.operation == BrushOperation::Add).map(BrushStroke::bounds))
         .fold(Aabb::EMPTY, |bounds, next| bounds.union(&next));
     if bounds.is_empty() {
         return Ok(None);
@@ -123,8 +156,19 @@ pub fn sculpted_mesh(
     let world_size = bounds.min.abs().max(bounds.max.abs()).max_element();
     let h = (extent.max_element() / resolution as f32).max(1e-5).max(2.0 * f32::EPSILON * world_size);
     let band = 3.0 * h;
-    let mut grid = VdbFloatGrid::new("SDF model", h, 4.0 * h);
-    grid.transform.origin = bounds.min - Vec3::splat(band);
+    let first_smooth =
+        strokes.iter().position(|stroke| stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0);
+    let (analytic, replay) = strokes.split_at(first_smooth.unwrap_or(strokes.len()));
+    // Diffusion needs signed values on both sides of the surface, including
+    // samples outside the contouring band. Only Smooth recipes use this grid.
+    let padding_cells = if replay.is_empty() { 3 } else { 6 };
+    let sample_range = if replay.is_empty() {
+        band
+    } else {
+        6.0 * h + strokes.iter().map(BrushStroke::blend_width).fold(0.0, f32::max)
+    };
+    let mut grid = VdbFloatGrid::new("SDF model", h, sample_range.max(4.0 * h));
+    grid.transform.origin = bounds.min - Vec3::splat(padding_cells as f32 * h);
     let local: Vec<_> = primitives
         .iter()
         .map(|p| {
@@ -133,9 +177,13 @@ pub fn sculpted_mesh(
             (Primitive { center: p.center - grid.transform.origin, ..*p }, inverse_rotation)
         })
         .collect();
-    let sweeps: Vec<_> = strokes.iter().map(|stroke| Sweep::new(stroke, grid.transform.origin, band)).collect();
+    let sweeps: Vec<_> = analytic
+        .iter()
+        .filter(|stroke| stroke.operation != BrushOperation::Smooth)
+        .map(|stroke| Sweep::new(stroke, grid.transform.origin, sample_range))
+        .collect();
 
-    let cells = (extent / h).ceil().as_ivec3() + IVec3::splat(7);
+    let cells = (extent / h).ceil().as_ivec3() + IVec3::splat(2 * padding_cells + 1);
     let blocks = (cells + IVec3::splat(LEAF_DIM - 1)) / LEAF_DIM;
     let count = (blocks.x * blocks.y * blocks.z) as usize;
     let leaf_radius = (LEAF_DIM - 1) as f32 * 0.5 * 3.0_f32.sqrt() * h;
@@ -144,43 +192,93 @@ pub fn sculpted_mesh(
         .filter_map(|index| {
             let i = index as i32;
             let origin = IVec3::new(i % blocks.x, i / blocks.x % blocks.y, i / (blocks.x * blocks.y)) * LEAF_DIM;
-            let min = origin.as_vec3() * h;
-            let max = (origin + IVec3::splat(LEAF_DIM - 1)).as_vec3() * h;
-            let bounds = Aabb { min, max };
-            // A capsule entirely outside the band cannot change the sign or
-            // bring any sample into the band. Keep the original stroke order.
+            let bounds = leaf_bounds(origin, h);
+            // Keep affected capsules in stroke order. Outside their bounds they
+            // cannot affect any signed sample in the working band.
             let nearby: Vec<_> = sweeps
                 .iter()
-                .filter(|sweep| overlaps(sweep.band_bounds, bounds))
                 .filter_map(|sweep| {
-                    let capsules: Vec<_> = sweep.capsules.iter().filter(|c| overlaps(c.band_bounds, bounds)).collect();
+                    let capsules = sweep.near(bounds);
                     (!capsules.is_empty()).then_some((sweep.stroke, capsules))
                 })
                 .collect();
             let field_at = |p| {
                 nearby.iter().fold(distance(&local, p), |field, (stroke, capsules)| {
-                    let distance_sq = capsules.iter().map(|c| c.distance_sq(p)).fold(f32::INFINITY, f32::min);
-                    compose(field, distance_sq.sqrt() - stroke.radius, stroke.operation)
+                    compose_brush(field, sweep_distance(capsules, p, stroke.radius), stroke)
                 })
             };
-            // The composed distance is 1-Lipschitz. A distant leaf cannot
-            // contain any sample in the surface band.
-            let center = (origin.as_vec3() + Vec3::splat((LEAF_DIM - 1) as f32 * 0.5)) * h;
-            if field_at(center).abs() > band + leaf_radius {
+            // The analytic field is 1-Lipschitz. A distant leaf cannot contain
+            // a contour sample. Smooth needs the signed interior of those leaves.
+            if replay.is_empty() && field_at(bounds.center()).abs() > band + leaf_radius {
                 return None;
             }
             let mut leaf = LeafNode::new(origin, grid.background);
             for offset in 0..LEAF_VOXELS {
-                let d = field_at(leaf.coord_of(offset).as_vec3() * h);
-                if d.abs() <= band {
-                    leaf.set(offset, d);
+                let value = field_at(leaf.coord_of(offset).as_vec3() * h);
+                if !replay.is_empty() {
+                    leaf.set(offset, value.clamp(-sample_range, sample_range));
+                } else if value.abs() <= band {
+                    leaf.set(offset, value);
                 }
             }
-            (leaf.mask.count_ones() > 0).then_some((origin, leaf))
+            (!leaf.mask.is_empty()).then_some((origin, leaf))
         })
         .collect();
 
+    if !replay.is_empty() {
+        for stroke in replay {
+            replay_stroke(&mut grid, stroke, sample_range);
+        }
+        grid.background = 4.0 * h;
+        grid.leaves.retain(|_, leaf| {
+            for (offset, &value) in leaf.values.iter().enumerate() {
+                if value.abs() > band {
+                    leaf.mask.set_off(offset);
+                }
+            }
+            !leaf.mask.is_empty()
+        });
+    }
+
     Ok(volume_to_mesh(&grid, VolumeToMeshOptions { smooth_passes: 0, ..VolumeToMeshOptions::default() }))
+}
+
+fn replay_stroke(grid: &mut VdbFloatGrid, stroke: &BrushStroke, sample_range: f32) {
+    let h = grid.transform.voxel_size;
+    let sweep = Sweep::new(stroke, grid.transform.origin, sample_range);
+    if stroke.operation == BrushOperation::Smooth && stroke.amount == 0.0 {
+        return;
+    }
+    // Read the entire previous field so the result does not depend on
+    // traversal order or split at a leaf boundary.
+    let previous = (stroke.operation == BrushOperation::Smooth).then(|| grid.clone());
+    let tap = ((0.15 * stroke.radius / h).round() as i32).clamp(1, 3);
+    let leaves: Vec<_> = grid.leaves.values_mut().collect();
+    leaves.into_par_iter().for_each(|leaf| {
+        let capsules = sweep.near(leaf_bounds(leaf.origin, h));
+        if capsules.is_empty() {
+            return;
+        }
+        for offset in 0..LEAF_VOXELS {
+            let coord = leaf.coord_of(offset);
+            let shape = sweep_distance(&capsules, coord.as_vec3() * h, stroke.radius);
+            let value = &mut leaf.values[offset];
+            if let Some(previous) = &previous {
+                if shape < 0.0 {
+                    let t = (-shape / stroke.radius).min(1.0);
+                    let weight = stroke.amount * t * t * (3.0 - 2.0 * t);
+                    let average = [IVec3::X, IVec3::Y, IVec3::Z]
+                        .iter()
+                        .map(|&axis| previous.get_value(coord + axis * tap) + previous.get_value(coord - axis * tap))
+                        .sum::<f32>()
+                        / 6.0;
+                    *value += weight * (average - *value);
+                }
+            } else {
+                *value = compose_brush(*value, shape, stroke).clamp(-sample_range, sample_range);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -238,8 +336,9 @@ mod tests {
     fn volume_sweeps_cut_between_samples_and_compose_in_stroke_order() {
         let solid = sphere(Operation::Add);
         let carve = BrushStroke {
-            operation: Operation::Subtract,
+            operation: BrushOperation::Subtract,
             radius: 0.23,
+            amount: 0.0,
             points: (-4..=4).map(|i| Vec3::Z * (i as f32 * 0.31)).collect(),
         };
         let cut = sculpted_mesh(&[solid], std::slice::from_ref(&carve), 56).unwrap().unwrap();
@@ -250,7 +349,7 @@ mod tests {
         assert!(!hit(&cut, 0.20), "a continuous sweep cuts through the gaps between path points");
         assert!(hit(&cut, 0.50));
 
-        let add = BrushStroke { operation: Operation::Add, ..carve.clone() };
+        let add = BrushStroke { operation: BrushOperation::Add, ..carve.clone() };
         let filled = sculpted_mesh(&[solid], &[carve.clone(), add.clone()], 56).unwrap().unwrap();
         assert!(hit(&filled, 0.05));
         assert!(filled.bounds().max.z > 1.4, "additive brush bounds extend the sampling grid");
@@ -261,10 +360,59 @@ mod tests {
     #[test]
     fn a_distant_carve_leaves_the_grid_and_primitive_geometry_unchanged() {
         let solid = sphere(Operation::Add);
-        let away = BrushStroke { operation: Operation::Subtract, radius: 0.2, points: vec![Vec3::X * 500.0] };
+        let away = BrushStroke {
+            operation: BrushOperation::Subtract,
+            radius: 0.2,
+            amount: 0.8,
+            points: vec![Vec3::X * 500.0],
+        };
         let before = mesh(&[solid], 40).unwrap().unwrap().to_data();
         let after = sculpted_mesh(&[solid], &[away], 40).unwrap().unwrap().to_data();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn blend_softens_add_and_carve_and_can_close_a_thin_join() {
+        let solid = sphere(Operation::Add);
+        let hard =
+            BrushStroke { operation: BrushOperation::Add, radius: 0.25, amount: 0.0, points: vec![Vec3::X * 1.30] };
+        let soft = BrushStroke { amount: 1.0, ..hard.clone() };
+        let hard_mesh = sculpted_mesh(&[solid], std::slice::from_ref(&hard), 96).unwrap().unwrap();
+        let soft_mesh = sculpted_mesh(&[solid], std::slice::from_ref(&soft), 96).unwrap().unwrap();
+        let ray_origin = Vec3::new(1.025, 0.0, -2.0);
+        let hit = |mesh: &Mesh| RaycastIndex::new(mesh).first_view_hit(mesh, ray_origin, Vec3::Z, 4.0).is_some();
+        assert!(!hit(&hard_mesh));
+        assert!(hit(&soft_mesh));
+        assert!(check_manifold(&soft_mesh).is_manifold);
+
+        let carve = BrushStroke { operation: BrushOperation::Subtract, ..soft };
+        assert!(compose_brush(0.0, 0.0, &carve) > 0.0);
+        assert_eq!(compose_brush(-0.2, 1.0, &carve), -0.2);
+    }
+
+    #[test]
+    fn smooth_volume_rounds_a_local_corner_and_replays_in_order() {
+        let block = Primitive {
+            shape: Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::ZERO },
+            center: Vec3::ZERO,
+            operation: Operation::Add,
+        };
+        let corner = Vec3::new(1.0, 1.0, 0.0);
+        let smooth = BrushStroke { operation: BrushOperation::Smooth, radius: 0.55, amount: 1.0, points: vec![corner] };
+        let original = mesh(&[block], 64).unwrap().unwrap();
+        let rounded = sculpted_mesh(&[block], std::slice::from_ref(&smooth), 64).unwrap().unwrap();
+        let hit = |mesh: &Mesh, direction: Vec3| {
+            let origin = direction.normalize() * 3.0;
+            RaycastIndex::new(mesh).first_view_hit(mesh, origin, -origin.normalize(), 6.0).unwrap().point.length()
+        };
+        assert!(hit(&rounded, corner) + 0.005 < hit(&original, corner));
+        assert!((hit(&rounded, -corner) - hit(&original, -corner)).abs() < 0.002);
+        assert!(check_manifold(&rounded).is_manifold);
+
+        let add = BrushStroke { operation: BrushOperation::Add, amount: 0.0, radius: 0.24, points: vec![corner] };
+        let add_last = sculpted_mesh(&[block], &[smooth.clone(), add.clone()], 64).unwrap().unwrap();
+        let smooth_last = sculpted_mesh(&[block], &[add, smooth], 64).unwrap().unwrap();
+        assert!(hit(&smooth_last, corner) < hit(&add_last, corner));
     }
 
     #[test]

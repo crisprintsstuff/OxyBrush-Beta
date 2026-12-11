@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **SDF Smooth Volume (Beta).** Brush over ridges and dents to soften the field locally. Adjust Blend on Add and Carve Volume to round joins. The editable project stores each stroke's settings. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
 ## [6.0.0-beta.5] - 2026-12-10
 
 ### Added

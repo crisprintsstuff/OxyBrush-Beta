@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, viewport transforms, and Add/Carve Volume brushes
+**Status** · Desktop Beta primitives, viewport transforms, and Add, Carve, and Smooth Volume brushes
 
 ## Workflow
 
@@ -24,9 +24,11 @@ Cancel discards the draft. Switching tabs keeps each tab's own draft.
 
 ## Volume brushes
 
-Choose **Add Volume** or **Carve Volume** in the SDF modeling window and
-set the radius in model units. Click for a dab or drag on the surface to
-sweep the brush. Each drag uses the surface from before that stroke so
+Choose **Add Volume**, **Carve Volume**, or **Smooth Volume** in the SDF
+modeling window and set the radius in model units. **Blend** controls how
+softly added or carved volume joins the current shape. Zero gives a sharp
+join. **Strength** controls how much Smooth Volume relaxes the field within
+the brush radius. Click for a dab or drag on the surface to sweep the brush. Each drag uses the surface from before that stroke so
 the brush keeps its depth as material is added or removed. When the path
 leaves the surface, release before starting another stroke. Choose
 **Shapes** to go back to the primitive controls.
@@ -45,8 +47,9 @@ rotation. Compose the distances
 in list order using the minimum for an addition and the maximum against
 the negated cutter for a subtraction. Each brush stroke is a union of
 capsules between sampled points, or a sphere for a dab. Apply strokes in
-order after the primitive stack. Take the union of additive shapes and
-strokes to size the grid. Far-away cutters have no effect on sampling
+order after the primitive stack. For Add and Carve, use a quadratic smooth
+minimum or maximum with a blend width equal to the radius times Blend.
+Include the additive blend width when sizing the grid. Far-away cutters have no effect on sampling
 resolution.
 
 Sample the field near its zero surface into the existing sparse VDB grid.
@@ -54,7 +57,11 @@ Use the distance at each leaf's center to skip leaves outside the sampled
 band. The sphere, box, and capsule distances and their min/max combinations
 have a slope of at most one, so the distance plus the leaf radius bounds
 every sample in the leaf. Restrict capsule evaluation to leaves intersecting
-each capsule's band. Use the existing dual contourer to extract the result.
+each capsule's band. Smooth strokes use a signed working grid. At each
+sample inside the sweep, blend the field toward the mean of six nearby
+samples from before that stroke. The strength tapers smoothly to zero at
+the brush edge. Replay later Add and Carve strokes against that updated
+field, then extract its surface band with the existing dual contourer.
 
 The prototype supports up to 16 shapes, 64 brush strokes, 256 points per
 stroke, 4,096 points per model, and 32–128 cells along the longest
@@ -74,14 +81,17 @@ until the user saves, updates, or bakes it.
 The project stores the generated mesh in `PIEC` and the ordered primitive
 stack, brush strokes and resolution in a bounded, optional `SDFM` section.
 Version 1 boxes open at zero rotation. Version 2 stores the box angles.
-Version 3 includes ordered brush paths and their operations and radii.
-Older readers can display the saved mesh of stacks using newer recipes.
+Version 3 includes ordered brush paths with sharp Add and Carve joins.
+Version 4 adds Smooth Volume and saves each stroke's blend or strength.
+Versions 1–3 retain their existing shapes and joins. Older readers can
+display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
 loader renumbers the same surface. If the piece carries edited geometry
 or data tied to its topology, open its recipe as a copy so replacing the
 surface cannot discard that work.
 
-Volume smoothing and blendable brush transitions are later milestones. The
-[Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
+The [Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
 mesh to a block-shaped copy through its own workflow.
+
+[Quadratic smooth minimum](https://iquilezles.org/articles/smin/)

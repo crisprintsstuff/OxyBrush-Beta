@@ -657,6 +657,7 @@ pub(crate) fn can_step_brush(ed: &Editor, redo: bool) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxy_topo::sdf_model::BrushOperation;
 
     fn wait_preview(ed: &mut Editor) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -678,7 +679,7 @@ mod tests {
         ed.camera.snap(0.0, 0.0);
         let center = ed.canvas_size() * 0.5;
         let base = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
-        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(Operation::Add);
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(BrushOperation::Add);
         let drag = |ed: &mut Editor| {
             ed.pointer_moved(center);
             ed.pointer_down(PointerButton::Primary);
@@ -704,7 +705,7 @@ mod tests {
         wait_preview(&mut ed);
         let built = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
         assert_ne!(built, base);
-        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(Operation::Subtract);
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(BrushOperation::Subtract);
         drag(&mut ed);
         ed.pointer_released();
         schedule(&mut ed);
@@ -722,10 +723,31 @@ mod tests {
         schedule(&mut ed);
         wait_preview(&mut ed);
         assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), carved);
+
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = Some(BrushOperation::Smooth);
+        drag(&mut ed);
+        ed.pointer_released();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let smoothed = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data();
+        assert_ne!(smoothed, carved);
+        ed.undo();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), carved);
+        ed.redo();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), smoothed);
+
         save_model(&mut ed);
         assert_eq!(ed.history.undo_labels().collect::<Vec<_>>(), ["Save SDF model"]);
         let saved = ed.scene.active().sdf_model.as_ref().unwrap().brush_strokes.clone();
-        assert_eq!(saved.iter().map(|s| s.operation).collect::<Vec<_>>(), [Operation::Add, Operation::Subtract]);
+        assert_eq!(
+            saved.iter().map(|s| s.operation).collect::<Vec<_>>(),
+            [BrushOperation::Add, BrushOperation::Subtract, BrushOperation::Smooth],
+        );
+        assert_eq!(saved.iter().map(|s| s.amount).collect::<Vec<_>>(), [0.35, 0.35, 0.7]);
         let encoded = oxy_doc::format::encode(&ed.scene.to_data());
         ed.scene = Scene::from_data(oxy_doc::format::decode(&encoded).unwrap()).unwrap();
         let model = ed.scene.active().sdf_model.as_ref().unwrap();
