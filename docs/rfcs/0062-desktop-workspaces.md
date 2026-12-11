@@ -97,6 +97,15 @@ Each workspace stores dock positions, panel order, and expanded sections in
 application preferences. **Layout > Open panel** reveals a panel where it
 is docked and selects its inspector tab. **Layout > Reset this workspace**
 restores the defaults. Layout, Brushes, and Scene stay beside the workflow controls at narrow widths.
+Use **Layout > Save workspace layout…** to save the current built-in
+workspace's panel order, dock positions, and open sections and tabs to
+an `.oxlayout` file. Keep separate files for different arrangements.
+**Layout > Load workspace layout…** replaces the arrangement in the
+current built-in workspace, including when it differs from the workspace
+that saved it. Workspace profiles contain only panel arrangement data.
+This covers layout file sharing from
+[issue #219](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/219).
+
 Beta saves to `settings-beta.txt` and uses existing OxyBrush preferences on
 its first launch, so switching editions preserves each edition's preferences.
 
@@ -111,6 +120,10 @@ its first launch, so switching editions preserves each edition's preferences.
 - Reorder a panel or tab in its current dock or move it to another edge.
 - Switch an inspector tab, change workspaces, and return to the same inspector tab.
 - Switching workspaces and restarting restore the corresponding arrangement.
+- Save the Sculpt layout, switch to Paint, and load the saved layout.
+  Restart and confirm that Paint restored the imported arrangement.
+- Cancel the file chooser or load an invalid layout file. Confirm the
+  current layout stays in place.
 - Existing sliders and commands keep their behavior, including Retopology,
   Masking, Face Groups, Visibility, and the Materials glass preview.
 - Project tabs can be selected, reordered, and closed independently.

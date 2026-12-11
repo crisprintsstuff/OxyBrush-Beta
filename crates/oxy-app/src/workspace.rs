@@ -1,6 +1,22 @@
 //! Workspace layout preferences, stored independently of the active project.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::io::{self, Read};
+use std::path::Path;
+
+pub const LAYOUT_EXTENSION: &str = "oxlayout";
+const LAYOUT_HEADER: &str = "# OxyBrush workspace layout 1";
+const MAX_LAYOUT_BYTES: u64 = 16 * 1024;
+
+pub fn read_layout_file(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    std::fs::File::open(path)?.take(MAX_LAYOUT_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_LAYOUT_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Workspace layout file is too large"));
+    }
+    Ok(text)
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Workspace {
@@ -341,6 +357,59 @@ impl WorkspaceSettings {
         self.panels[slot] = defaults.panels[slot];
     }
 
+    pub fn export_layout(&self, workspace: Workspace) -> String {
+        let slot = workspace as usize;
+        let mut text = format!("{LAYOUT_HEADER}\n");
+        for Placement { panel, dock } in &self.placements[slot][..BUILTIN_PANEL_COUNT] {
+            let state = if self.panels[slot] & panel.bit() != 0 { "open" } else { "closed" };
+            let _ = writeln!(text, "{}|{}|{state}", panel.label(), dock.label());
+        }
+        text
+    }
+
+    pub fn import_layout(&mut self, workspace: Workspace, text: &str) -> Result<(), &'static str> {
+        let mut lines = text.lines();
+        if lines.next() != Some(LAYOUT_HEADER) {
+            return Err("Expected an OxyBrush workspace layout v1 file");
+        }
+        let mut placements = default_placements();
+        let mut entries = placements[..BUILTIN_PANEL_COUNT].iter_mut();
+        let mut seen = 0;
+        let mut open = 0;
+        for line in lines {
+            let mut fields = line.splitn(3, '|');
+            let (Some(panel_label), Some(dock_label), Some(state)) = (fields.next(), fields.next(), fields.next())
+            else {
+                return Err("Invalid panel entry in workspace layout");
+            };
+            let panel = Panel::DEFAULT_ORDER[..BUILTIN_PANEL_COUNT]
+                .iter()
+                .copied()
+                .find(|panel| panel.label() == panel_label)
+                .ok_or("Unknown panel in workspace layout")?;
+            let dock = Dock::ALL
+                .into_iter()
+                .find(|dock| dock.label() == dock_label)
+                .ok_or("Unknown dock in workspace layout")?;
+            if seen & panel.bit() != 0 {
+                return Err("Duplicate panel in workspace layout");
+            }
+            seen |= panel.bit();
+            match state {
+                "open" => open |= panel.bit(),
+                "closed" => {}
+                _ => return Err("Invalid panel state in workspace layout"),
+            }
+            *entries.next().ok_or("Too many panels in workspace layout")? = Placement { panel, dock };
+        }
+        if entries.len() != 0 {
+            return Err("Missing panels in workspace layout");
+        }
+        self.placements[workspace as usize] = placements;
+        self.panels[workspace as usize] = open;
+        Ok(())
+    }
+
     pub fn panel_flags(&self) -> String {
         self.panels.map(|bits| bits.to_string()).join(", ")
     }
@@ -355,7 +424,6 @@ impl WorkspaceSettings {
 
     pub fn placement_lines(&self) -> String {
         let mut lines = String::new();
-        use std::fmt::Write;
         for (workspace, placements) in Workspace::ALL.into_iter().zip(self.placements) {
             let _ = write!(lines, "workspace_docks = {}", workspace.label());
             for entry in placements.into_iter().filter(|entry| entry.panel != Panel::Addon) {
@@ -415,6 +483,50 @@ impl WorkspaceSettings {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn exported_layout_applies_only_to_the_requested_workspace() {
+        let mut source = WorkspaceSettings::default();
+        source.place(Panel::Brushes, Dock::Bottom, None);
+        source.place(Panel::Alpha, Dock::Left, Some(Panel::Brushes));
+        source.select_tab(&[Panel::Brush, Panel::Stroke, Panel::Alpha, Panel::Symmetry], Some(Panel::Alpha));
+        let text = source.export_layout(Workspace::Sculpt).replace('\n', "\r\n");
+
+        let mut target = Settings::default();
+        target.workspace.select_addon(Some("test.addon"));
+        target.workspace.place(Panel::Pieces, Dock::Bottom, None);
+        let addon_before = target.workspace.placements();
+        let sculpt_before = target.workspace.export_layout(Workspace::Sculpt);
+        target.workspace.import_layout(Workspace::Paint, &text).unwrap();
+        assert_eq!(target.workspace.placements(), addon_before);
+        assert_eq!(target.workspace.export_layout(Workspace::Sculpt), sculpt_before);
+        let mut restored = Settings::from_text(&target.to_text()).workspace;
+        restored.select_addon(None);
+        restored.selected = Workspace::Paint;
+        assert_eq!(restored.placements(), source.placements());
+        assert!(restored.is_open(Panel::Alpha));
+        assert!(!restored.is_open(Panel::Brush));
+    }
+
+    #[test]
+    fn invalid_layouts_leave_the_current_arrangement_intact() {
+        let mut settings = WorkspaceSettings::default();
+        let original = settings.clone();
+        let text = settings.export_layout(Workspace::Sculpt);
+        let (_, entries) = text.split_once('\n').unwrap();
+        let first = entries.lines().next().unwrap();
+        for invalid in [
+            text.replace(LAYOUT_HEADER, "# OxyBrush workspace layout 2"),
+            format!("{text}{first}\n"),
+            text.replace("Brush shelf", "Add-on tools"),
+            text.replace("|Left|", "|Middle|"),
+            text.replace("|open", "|opened"),
+            format!("{LAYOUT_HEADER}\n{first}\n"),
+        ] {
+            assert!(settings.import_layout(Workspace::Sculpt, &invalid).is_err());
+            assert_eq!(settings, original);
+        }
+    }
 
     #[test]
     fn moves_and_order_survive_settings_reload_independently_per_workspace() {

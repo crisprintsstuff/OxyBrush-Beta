@@ -332,6 +332,24 @@ fn layout_menu(ui: &mut Ui, ed: &mut Editor) {
             ed.open_theme(ed.theme_tab);
             ui.close();
         }
+        if ed.workspace.addon().is_none() {
+            if ui
+                .button("Save workspace layout…")
+                .on_hover_text("Save panel positions and open tabs to a file.")
+                .clicked()
+            {
+                ed.request_export_layout = true;
+                ui.close();
+            }
+            if ui
+                .button("Load workspace layout…")
+                .on_hover_text("Apply a saved arrangement to the current workspace.")
+                .clicked()
+            {
+                ed.request_import_layout = true;
+                ui.close();
+            }
+        }
         if ui.button("Reset this workspace").on_hover_text("Restore its default docks and open panels.").clicked() {
             ed.workspace.reset();
             ui.close();
