@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, volume brushes, and tiled stroke checkpoints
+**Status** · Desktop Beta primitives, volume brushes, and incremental preview meshing
 
 ## Workflow
 
@@ -75,8 +75,26 @@ when the primitive stack, sampling lattice, or cached stroke prefix
 changes. Checkpoints are temporary and stay out of the project file.
 
 This adapts Kizamu’s intermediate field checkpoints and tiled editing to
-the existing VDB leaves. The contourer still extracts the full preview
-surface. [Kizamu, §4.3 and §5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+the existing VDB leaves. For purely analytic Add and Carve recipes, keep
+the committed narrow band while brushing and resample affected leaves
+from the analytic recipe. This lets a carve expose an interior surface
+that had no samples in the committed band. [Kizamu, §4.3 and §5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
+## Incremental preview meshing
+
+During a live stroke, cache contour cells and their triangles by VDB
+tile. Compare the old and new stroke footprints with the committed band
+to identify changed samples, including samples restored when a stroke
+moves. Refresh the neighboring cells and face owners that read those
+samples. Store triangle references to the owning cells' tiles so
+vertices are shared across tile boundaries. A new lattice starts a
+fresh cache.
+
+Assemble the cached tiles into one preview mesh for topology cleanup
+and viewport upload. On release or cancel, use the full contourer for
+the settled draft and discard the temporary contour cache. This adapts
+Kizamu’s local triangle regeneration to the existing dual contourer.
+[Kizamu, §6.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 The prototype supports up to 16 shapes, 64 brush strokes, 256 points per
 stroke, 4,096 points per model, and 32–128 cells along the longest

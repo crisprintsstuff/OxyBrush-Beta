@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
-- **SDF preview.** Reuse completed strokes from a field checkpoint and update only affected field tiles while brushing a model that uses Smooth Volume. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **SDF preview.** Reuse the field from completed strokes and regenerate triangles in the affected tiles while dragging an Add, Carve, or Smooth Volume brush. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 
 ### Added
 
