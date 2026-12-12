@@ -473,6 +473,7 @@ fn mesh_menu(ed: &Editor, busy: bool, include_piece_targets: bool) -> Vec<Node> 
         cmd_on(Cmd::OxyRemesh, "OxyRemesh", !busy),
         cmd_on(Cmd::Decimate, "Decimate…", !busy),
         cmd_on(Cmd::ProjectDetail, "Project detail", !busy),
+        cmd_on(Cmd::SubdivideProject, "Subdivide and project…", !busy && ed.scene.pieces.len() > 1),
     ]);
     // Per-piece targets have dynamic IDs and cannot be pinned. Avoid
     // generating their labels and submenu items for the toolbar on every frame.

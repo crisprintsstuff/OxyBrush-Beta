@@ -67,6 +67,7 @@ mod shot_preview;
 mod snapshot;
 mod splat_ui;
 mod split_view;
+mod subdivide_project_ui;
 mod support;
 mod surface_noise_ui;
 mod svg_ui;

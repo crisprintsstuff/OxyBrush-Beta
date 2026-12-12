@@ -1254,9 +1254,7 @@ impl Editor {
             for _ in 0..levels {
                 // Not `add_level`, which would first spread this level's
                 // projection down into the drawn quads.
-                let prepared = mr.prepare_attributes(&mesh);
-                mesh = Mesh::from_data(mr.add_level_prepared(prepared));
-                mr.bind(&mesh);
+                mesh = crate::editor::refined_projection_mesh(&mut mr, &mesh, true);
                 projector.project(&mut mesh);
                 mr.set_active_positions(&mesh);
             }
