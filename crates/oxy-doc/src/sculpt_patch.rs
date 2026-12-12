@@ -132,8 +132,8 @@ pub struct Patch {
     pub alphas: Vec<crate::AlphaData>,
 }
 
-/// A positional conflict in checkpoint vertex order. The two mask channels
-/// attenuate the local and incoming contributions, respectively.
+/// A positional conflict. The two mask channels attenuate the local and
+/// incoming contributions, respectively.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConflictPoint {
     pub vertex: u32,
@@ -153,6 +153,8 @@ pub struct Resolution {
     pub checkpoint: [u8; 32],
     /// Runtime stroke ID or, in a saved stroke group, its STRK index.
     pub stroke: u64,
+    /// Projected points follow the rebuilt mesh. Exact points follow checkpoint order.
+    pub projected: bool,
     pub points: Arc<[ConflictPoint]>,
 }
 

@@ -401,7 +401,9 @@ pub(super) const MAX_RESOLUTION: usize = 45 + MAX_VERTICES * 36;
 
 pub(super) fn encode_resolution(group: u32, data: &Resolution) -> Vec<u8> {
     let mut raw = Vec::with_capacity(45 + data.points.len() * 36);
-    raw.push(1);
+    // Version 1 indexes the checkpoint. Version 2 indexes the saved piece,
+    // which can have a different topology and point count.
+    raw.push(if data.projected { 2 } else { 1 });
     raw.extend(group.to_le_bytes());
     raw.extend(data.checkpoint);
     number(&mut raw, data.stroke as usize);
@@ -415,16 +417,23 @@ pub(super) fn encode_resolution(group: u32, data: &Resolution) -> Vec<u8> {
     raw
 }
 
-pub(super) fn decode_resolution(raw: &[u8], checkpoint: &Checkpoint) -> Result<(u32, Resolution)> {
+pub(super) fn decode_resolution(
+    raw: &[u8],
+    checkpoint: &Checkpoint,
+    mesh_vertices: usize,
+) -> Result<(u32, Resolution)> {
     let mut r = Reader { data: raw, pos: 0 };
-    if r.u8()? != 1 {
-        return Err(invalid("unsupported sculpt resolution"));
-    }
+    let projected = match r.u8()? {
+        1 if checkpoint.level.is_some() || checkpoint.order.len() == mesh_vertices => false,
+        2 if checkpoint.level.is_none() && mesh_vertices <= MAX_VERTICES => true,
+        _ => return Err(invalid("sculpt resolution does not match the piece")),
+    };
+    let vertices = if projected { mesh_vertices } else { checkpoint.positions.len() };
     let group = r.u32()?;
     let id: [u8; 32] = r.take(32)?.try_into().unwrap();
     let stroke = u64::from(r.u32()?);
     let count = r.u32()? as usize;
-    if id != checkpoint.id || count == 0 || count > checkpoint.positions.len() || raw.len() != 45 + count * 36 {
+    if id != checkpoint.id || count == 0 || count > vertices || raw.len() != 45 + count * 36 {
         return Err(invalid("sculpt resolution does not match the checkpoint"));
     }
     let mut points = Vec::<ConflictPoint>::with_capacity(count);
@@ -433,7 +442,7 @@ pub(super) fn decode_resolution(raw: &[u8], checkpoint: &Checkpoint) -> Result<(
         let local = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let incoming = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let mask = Vec2::new(r.f32()?, r.f32()?);
-        if vertex as usize >= checkpoint.positions.len()
+        if vertex as usize >= vertices
             || points.last().is_some_and(|p| p.vertex >= vertex)
             || !local.is_finite()
             || !incoming.is_finite()
@@ -445,7 +454,7 @@ pub(super) fn decode_resolution(raw: &[u8], checkpoint: &Checkpoint) -> Result<(
         }
         points.push(ConflictPoint { vertex, local, incoming, mask });
     }
-    Ok((group, Resolution { checkpoint: id, stroke, points: points.into() }))
+    Ok((group, Resolution { checkpoint: id, stroke, projected, points: points.into() }))
 }
 
 #[cfg(test)]
@@ -517,12 +526,22 @@ mod tests {
         let mut data = Resolution {
             checkpoint: checkpoint.id,
             stroke: 2,
+            projected: false,
             points: vec![ConflictPoint { vertex: 0, local: Vec3::X, incoming: Vec3::Y, mask: Vec2::splat(0.5) }].into(),
         };
         let raw = encode_resolution(4, &data);
-        assert_eq!(decode_resolution(&raw, &checkpoint).unwrap(), (4, data.clone()));
-        assert!(decode_resolution(&raw[..raw.len() - 1], &checkpoint).is_err());
+        assert_eq!(decode_resolution(&raw, &checkpoint, 1).unwrap(), (4, data.clone()));
+        assert!(decode_resolution(&raw[..raw.len() - 1], &checkpoint, 1).is_err());
         std::sync::Arc::make_mut(&mut data.points)[0].mask = Vec2::ONE;
-        assert!(decode_resolution(&encode_resolution(4, &data), &checkpoint).is_err());
+        assert!(decode_resolution(&encode_resolution(4, &data), &checkpoint, 1).is_err());
+
+        // The saved rebuilt piece can have more vertices than its checkpoint.
+        data.projected = true;
+        let point = &mut std::sync::Arc::make_mut(&mut data.points)[0];
+        point.vertex = 2;
+        point.mask = Vec2::Y;
+        let rebuilt = encode_resolution(4, &data);
+        assert_eq!(decode_resolution(&rebuilt, &checkpoint, 3).unwrap(), (4, data));
+        assert!(decode_resolution(&rebuilt, &checkpoint, 2).is_err());
     }
 }

@@ -255,7 +255,7 @@
 //!   `closed:u8 radius_pt:f32 world_per_pt:f32 strength:f32 falloff:u8
 //!   pressure:f32 vertices:u32 triangles:u32`. Older readers skip it, and
 //!   the open curve is lost, as it always was.
-//! - `SRES` (optional): the conflict paint for a preceding STRK group.
+//! - `SRES` (optional): conflict paint for a preceding STRK group, in checkpoint or saved mesh order.
 //! - `SKPT` (optional): the preceding piece’s sculpt checkpoint and imported patch receipts (RFC 0070).
 //! - `SACC` (optional): per-stroke indices for a checkpoint’s selective patch receipts.
 //! - `SDRF` (optional): a checkpoint’s saved sculpt patch review draft.
@@ -2319,8 +2319,8 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             b"SRES" => {
                 if let Some(piece) = scene.pieces.last_mut()
                     && let (Some(strokes), Some(checkpoint)) = (&mut piece.strokes, &piece.sculpt_checkpoint)
-                    && (checkpoint.level.is_some() || checkpoint.order.len() == piece.mesh.positions.len())
-                    && let Ok((group_id, resolution)) = sculpt_patch::decode_resolution(&raw, checkpoint)
+                    && let Ok((group_id, resolution)) =
+                        sculpt_patch::decode_resolution(&raw, checkpoint, piece.mesh.positions.len())
                     && strokes.strokes.get(resolution.stroke as usize).is_some_and(|s| s.group == Some(group_id))
                     && let Some(group) = strokes.groups.iter_mut().find(|group| group.id == group_id)
                     && group.resolution.is_none()

@@ -901,7 +901,9 @@ impl Living {
                 strength: g.strength,
                 visible: g.visible,
                 resolution: g.resolution.as_ref().and_then(|data| {
-                    if piece.sculpt_checkpoint.as_ref()?.id != data.checkpoint {
+                    if piece.sculpt_checkpoint.as_ref()?.id != data.checkpoint
+                        || (data.projected && piece.multires.is_some())
+                    {
                         return None;
                     }
                     let stroke = *index_of.get(&data.stroke)?;
