@@ -22,6 +22,15 @@ pub(super) struct Skipped {
     pub(super) reason: &'static str,
 }
 
+impl Skipped {
+    pub(super) fn can_place(&self) -> bool {
+        matches!(self.reason, MISSED_SURFACE | NO_CHANGE)
+    }
+}
+
+const MISSED_SURFACE: &str = "A sample missed the surface or had an ambiguous hit";
+const NO_CHANGE: &str = "The projected brush made no change";
+
 // A patch can come from any file. Bound work independently of the serialized
 // dab caps and reject pathological parameters before calling the brush engine.
 const MAX_SAMPLES: usize = 50_000;
@@ -55,13 +64,18 @@ pub(super) fn project(
             {
                 return Err("This brush cannot be replayed on a rebuilt surface");
             }
+            if let Some(draft) = &result.draft
+                && let Ok(row) = draft.placements.binary_search_by_key(&index, |placement| placement.stroke)
+            {
+                move_recipe(&mut recipe, draft.placements[row])?;
+            }
             let samples = recipe.events.len();
             samples_left = samples_left.checked_sub(samples).ok_or("Replay sample budget exceeded")?;
             let dabs = project_recipe(&mut recipe, &mesh, scale)?;
             dabs_left = dabs_left.checked_sub(dabs).ok_or("Replay dab budget exceeded")?;
             let change = resculpt(&mut mesh, baseline, &[], stroke.strength, &recipe, &mut |_, _| {});
             if change.vertices.is_empty() {
-                return Err("The projected brush made no change");
+                return Err(NO_CHANGE);
             }
             stroke.vertices = change.vertices;
             stroke.deltas = change.deltas;
@@ -86,6 +100,27 @@ pub(super) fn project(
     result.patch.strokes.strokes = strokes;
     result.patch.strokes.vertices = mesh.vertex_count() as u32;
     Ok(result)
+}
+
+fn move_recipe(recipe: &mut StrokeRecipe, placement: StrokePlacement) -> Result<(), &'static str> {
+    let surface_sample = |event: &RecipeEvent| match *event {
+        RecipeEvent::Sample { sample, .. } | RecipeEvent::Stamp { sample, .. } => Some(sample),
+        RecipeEvent::Modulation { .. } => None,
+    };
+    let anchor = recipe.events.iter().find_map(surface_sample).ok_or("No brush samples to place")?;
+    let old_normal = anchor.normal.try_normalize().ok_or("The brush path has no starting normal")?;
+    let turn = glam::Quat::from_rotation_arc(old_normal, placement.normal.normalize());
+    recipe.view = turn * recipe.view;
+    for event in &mut recipe.events {
+        if let RecipeEvent::Sample { sample, .. } | RecipeEvent::Stamp { sample, .. } = event {
+            sample.position = placement.position + turn * (sample.position - anchor.position);
+            sample.normal = turn * sample.normal;
+        }
+    }
+    if let Some(stamp) = &mut recipe.vdm {
+        stamp.up = turn * stamp.up;
+    }
+    Ok(())
 }
 
 fn project_recipe(recipe: &mut StrokeRecipe, mesh: &Mesh, scale: f32) -> Result<u32, &'static str> {
@@ -116,7 +151,7 @@ fn project_recipe(recipe: &mut StrokeRecipe, mesh: &Mesh, scale: f32) -> Result<
             }
         };
         let original_normal = sample.normal;
-        *sample = project_sample(mesh, *sample, reach).ok_or("A sample missed the surface or had an ambiguous hit")?;
+        *sample = project_sample(mesh, *sample, reach).ok_or(MISSED_SURFACE)?;
         if let Some(stamp) = &mut recipe.vdm {
             // Carry the original tangent-plane orientation, including the
             // stamp kernel's fallback when camera up parallels the normal.

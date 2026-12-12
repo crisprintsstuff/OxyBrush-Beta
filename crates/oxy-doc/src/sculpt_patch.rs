@@ -71,11 +71,19 @@ pub struct ReviewDraft {
     pub strength: f32,
     pub local: [u8; 32],
     pub masks: Vec<(u32, Vec2)>,
+    pub placements: Vec<StrokePlacement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrokePlacement {
+    pub stroke: u32,
+    pub position: Vec3,
+    pub normal: Vec3,
 }
 
 impl ReviewDraft {
     pub fn bytes(&self) -> usize {
-        self.patch.len() + self.selected.len() * 4 + self.masks.len() * 12 + 80
+        self.patch.len() + self.selected.len() * 4 + self.masks.len() * 12 + self.placements.len() * 28 + 84
     }
 }
 

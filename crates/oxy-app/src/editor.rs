@@ -3264,7 +3264,10 @@ impl Editor {
                 PointerButton::Middle => NavButton::Middle,
             };
             let nav = self.keymap.nav_action(nav_button, self.active_modifiers());
-            if button == PointerButton::Primary && nav.is_none() && self.pick_patch_stroke(p) {
+            if button == PointerButton::Primary
+                && nav.is_none()
+                && (self.place_patch_stroke(p) || self.pick_patch_stroke(p))
+            {
                 return;
             }
             self.drag = if button == PointerButton::Primary && nav.is_none() && self.patch_paint_start(p) {
@@ -13171,6 +13174,79 @@ mod tests {
         wait_job(&mut reopened);
         assert!(reopened.apply_sculpt_patch().unwrap_err().contains("Select at least one"));
         assert_eq!(reopened.living.strokes.len(), 1);
+    }
+
+    #[test]
+    fn a_missed_patch_stroke_can_be_repositioned_and_compared_after_remeshing() {
+        use oxy_sculpt::{RecipeEvent, StrokeRecipe};
+
+        let draw = |ed: &mut Editor| {
+            ed.pointer = Some(Vec2::new(340.0, 300.0));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(465.0, 300.0));
+            ed.pointer_up();
+        };
+        let open = |bytes: &[u8]| {
+            let mut ed = editor();
+            ed.living.enabled = true;
+            ed.living.save = true;
+            ed.symmetry.x = false;
+            ed.replace_document(Scene::from_data(format::decode(bytes).unwrap()).unwrap(), None);
+            ed.camera.snap(0.0, 0.0);
+            ed.canvas_full = ed.canvas;
+            ed
+        };
+        let mut sender = editor();
+        sender.living.enabled = true;
+        sender.living.save = true;
+        sender.symmetry.x = false;
+        sender.camera.snap(0.0, 0.0);
+        sender.create_sculpt_checkpoint().unwrap();
+        let original = format::encode(&sender.scene_data());
+        draw(&mut sender);
+        let mut patch = format::decode_patch(&sender.export_sculpt_patch().unwrap().0).unwrap();
+        let mut recipe = StrokeRecipe::from_bytes(&patch.strokes.strokes[0].recipe, &|_| None).unwrap();
+        for event in &mut recipe.events {
+            if let RecipeEvent::Sample { sample, .. } | RecipeEvent::Stamp { sample, .. } = event {
+                sample.position += Vec3::X * 10.0;
+            }
+        }
+        patch.strokes.strokes[0].recipe = recipe.to_bytes();
+
+        let mut recipient = open(&original);
+        recipient.remesh_resolution = 32;
+        recipient.remesh_active();
+        wait_job(&mut recipient);
+        let (eye, ray) = recipient.camera.ray(Vec2::new(340.0, 300.0), recipient.canvas_size());
+        let anchor = recipient.scene.active().mesh.raycast(eye, ray).unwrap();
+        draw(&mut recipient);
+        recipient.review_sculpt_patch([9; 32], patch).unwrap();
+        recipient.start_patch_replay().unwrap();
+        wait_job(&mut recipient);
+        assert!(recipient.apply_sculpt_patch().unwrap_err().contains("Select at least one"));
+
+        recipient.reproject_patch_stroke(0, anchor.point, anchor.normal).unwrap();
+        wait_job(&mut recipient);
+        recipient.save_patch_draft().unwrap();
+        recipient = open(&format::encode(&recipient.scene_data()));
+        recipient.resume_patch_draft().unwrap();
+        recipient.start_patch_replay().unwrap();
+        wait_job(&mut recipient);
+        recipient.set_patch_comparison(true).unwrap();
+        let additive = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        let local = recipient.scene.active().mesh.positions.clone();
+        assert_ne!(additive, local);
+        let [x, y, w, h] = crate::oxymorph::ComparePane::Mix.rect(recipient.canvas_full);
+        let position = Vec2::new(x + w / 2.0, y + h / 2.0);
+        assert!(recipient.patch_paint_start(position));
+        recipient.patch_paint_end(false);
+        let resolved = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        assert_ne!(additive, resolved);
+        assert_eq!(recipient.scene.active().mesh.positions, local);
+        recipient.apply_sculpt_patch().unwrap();
+        assert!(recipient.scene.active().mesh.positions.iter().zip(&resolved).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, local);
     }
 
     #[test]
