@@ -9,7 +9,25 @@ use std::path::Path;
 pub const LAYOUT_EXTENSION: &str = "oxlayout";
 const LAYOUT_HEADER: &str = "# OxyBrush workspace layout 1";
 const LAYOUT_WITH_MENUS: &str = "# OxyBrush workspace layout 2";
-const MAX_LAYOUT_BYTES: u64 = 16 * 1024;
+const LAYOUT_WITH_TOOLBAR: &str = "# OxyBrush workspace layout 3";
+const MAX_LAYOUT_BYTES: u64 = 20 * 1024;
+pub(crate) const MAX_PINNED_COMMANDS: usize = 16;
+
+fn parse_toolbar(text: &str) -> Result<Vec<String>, &'static str> {
+    if text.len() > 2 * 1024 {
+        return Err("Custom toolbar is too large");
+    }
+    let commands: Vec<String> = serde_json::from_str(text).map_err(|_| "Invalid custom toolbar")?;
+    if commands.len() > MAX_PINNED_COMMANDS
+        || commands
+            .iter()
+            .enumerate()
+            .any(|(i, id)| !crate::custom_menus::valid_command_id(id) || commands[..i].contains(id))
+    {
+        return Err("Invalid or duplicate toolbar command");
+    }
+    Ok(commands)
+}
 
 pub fn read_layout_file(path: &Path) -> io::Result<String> {
     let mut text = String::new();
@@ -216,6 +234,7 @@ pub struct WorkspaceSettings {
     panels: [u32; Workspace::ALL.len()],
     placements: [Placements; Workspace::ALL.len()],
     custom_menus: [Vec<Entry>; Workspace::ALL.len()],
+    toolbar: [Vec<String>; Workspace::ALL.len()],
     addon: Option<String>,
     addon_layouts: BTreeMap<String, AddonLayout>,
 }
@@ -248,6 +267,7 @@ impl Default for WorkspaceSettings {
             ],
             placements: [default_placements(); Workspace::ALL.len()],
             custom_menus: Default::default(),
+            toolbar: Default::default(),
             addon: None,
             addon_layouts: BTreeMap::new(),
         }
@@ -360,6 +380,7 @@ impl WorkspaceSettings {
         self.placements[slot] = defaults.placements[slot];
         self.panels[slot] = defaults.panels[slot];
         self.custom_menus[slot].clear();
+        self.toolbar[slot].clear();
     }
 
     pub(crate) fn custom_menus(&self) -> &[Entry] {
@@ -370,23 +391,43 @@ impl WorkspaceSettings {
         &mut self.custom_menus[self.selected as usize]
     }
 
+    pub(crate) fn toolbar(&self) -> &[String] {
+        &self.toolbar[self.selected as usize]
+    }
+
+    pub(crate) fn place_toolbar_command(&mut self, command: &str, index: usize) {
+        let pins = &mut self.toolbar[self.selected as usize];
+        if let Some(previous) = pins.iter().position(|id| id == command) {
+            pins.remove(previous);
+        } else if pins.len() >= MAX_PINNED_COMMANDS || !crate::custom_menus::valid_command_id(command) {
+            return;
+        }
+        pins.insert(index.min(pins.len()), command.into());
+    }
+
+    pub(crate) fn remove_toolbar_command(&mut self, command: &str) {
+        self.toolbar[self.selected as usize].retain(|id| id != command);
+    }
+
     pub fn export_layout(&self, workspace: Workspace) -> String {
         let slot = workspace as usize;
         let menus = &self.custom_menus[slot];
-        let mut text = format!("{LAYOUT_WITH_MENUS}\n");
+        let mut text = format!("{LAYOUT_WITH_TOOLBAR}\n");
         for Placement { panel, dock } in &self.placements[slot][..BUILTIN_PANEL_COUNT] {
             let state = if self.panels[slot] & panel.bit() != 0 { "open" } else { "closed" };
             let _ = writeln!(text, "{}|{}|{state}", panel.label(), dock.label());
         }
         let _ = writeln!(text, "{}", serde_json::to_string(menus).expect("serializable custom menus"));
+        let _ = writeln!(text, "{}", serde_json::to_string(&self.toolbar[slot]).expect("serializable custom toolbar"));
         text
     }
 
     pub fn import_layout(&mut self, workspace: Workspace, text: &str) -> Result<(), &'static str> {
         let mut lines = text.lines();
-        let with_menus = match lines.next() {
-            Some(LAYOUT_HEADER) => false,
-            Some(LAYOUT_WITH_MENUS) => true,
+        let (with_menus, with_toolbar) = match lines.next() {
+            Some(LAYOUT_HEADER) => (false, false),
+            Some(LAYOUT_WITH_MENUS) => (true, false),
+            Some(LAYOUT_WITH_TOOLBAR) => (true, true),
             _ => return Err("Expected an OxyBrush workspace layout file"),
         };
         let mut placements = default_placements();
@@ -427,6 +468,11 @@ impl WorkspaceSettings {
         } else {
             None
         };
+        let toolbar = if with_toolbar {
+            Some(parse_toolbar(lines.next().ok_or("Missing custom toolbar in workspace layout")?)?)
+        } else {
+            None
+        };
         if lines.next().is_some() {
             return Err("Extra entries in workspace layout");
         }
@@ -436,6 +482,9 @@ impl WorkspaceSettings {
         // Older profiles describe panel arrangements only.
         if let Some(menus) = menus {
             self.custom_menus[slot] = menus;
+        }
+        if let Some(toolbar) = toolbar {
+            self.toolbar[slot] = toolbar;
         }
         Ok(())
     }
@@ -465,6 +514,11 @@ impl WorkspaceSettings {
                     serde_json::to_string(&self.custom_menus[workspace as usize]).expect("serializable custom menus");
                 let _ = writeln!(lines, "workspace_custom_menus = {}|{json}", workspace.label());
             }
+            let toolbar = &self.toolbar[workspace as usize];
+            if !toolbar.is_empty() {
+                let json = serde_json::to_string(toolbar).expect("serializable custom toolbar");
+                let _ = writeln!(lines, "workspace_custom_toolbar = {}|{json}", workspace.label());
+            }
         }
         for (key, layout) in &self.addon_layouts {
             let docks = layout
@@ -491,6 +545,15 @@ impl WorkspaceSettings {
             && let Ok(menus) = Entry::parse(menus)
         {
             self.custom_menus[workspace as usize] = menus;
+        }
+    }
+
+    pub(crate) fn read_custom_toolbar(&mut self, value: &str) {
+        if let Some((name, toolbar)) = value.split_once('|')
+            && let Some(workspace) = Workspace::from_label(name)
+            && let Ok(toolbar) = parse_toolbar(toolbar)
+        {
+            self.toolbar[workspace as usize] = toolbar;
         }
     }
 
@@ -548,7 +611,7 @@ mod tests {
             .take(BUILTIN_PANEL_COUNT + 1)
             .collect::<Vec<_>>()
             .join("\n")
-            .replace(LAYOUT_WITH_MENUS, LAYOUT_HEADER);
+            .replace(LAYOUT_WITH_TOOLBAR, LAYOUT_HEADER);
         let before = loaded.clone();
         loaded.import_layout(Workspace::Paint, &legacy).unwrap();
         assert_eq!(loaded, before);
@@ -561,6 +624,37 @@ mod tests {
         assert!(loaded.custom_menus().is_empty());
         loaded.selected = Workspace::Sculpt;
         assert_eq!(loaded.custom_menus(), settings.workspace.custom_menus());
+    }
+
+    #[test]
+    fn toolbar_round_trips_and_older_layouts_leave_pins_intact() {
+        let mut source = Settings::default();
+        source.workspace.place_toolbar_command("Undo", 0);
+        source.workspace.place_toolbar_command("SdfModeling", 1);
+        source.workspace.place_toolbar_command("SdfModeling", 0);
+        assert_eq!(source.workspace.toolbar(), ["SdfModeling", "Undo"]);
+        let mut dest = Settings::from_text(&source.to_text()).workspace;
+        assert_eq!(dest.toolbar(), source.workspace.toolbar());
+        dest.selected = Workspace::Paint;
+        assert!(dest.toolbar().is_empty());
+        let layout = source.workspace.export_layout(Workspace::Sculpt);
+        dest.import_layout(Workspace::Paint, &layout).unwrap();
+        assert_eq!(dest.toolbar(), ["SdfModeling", "Undo"]);
+        let v2 = layout
+            .lines()
+            .take(BUILTIN_PANEL_COUNT + 2)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(LAYOUT_WITH_TOOLBAR, LAYOUT_WITH_MENUS);
+        dest.import_layout(Workspace::Paint, &v2).unwrap();
+        assert_eq!(dest.toolbar(), ["SdfModeling", "Undo"]);
+        let duplicate = format!("{v2}\n[\"Undo\",\"Undo\"]\n").replace(LAYOUT_WITH_MENUS, LAYOUT_WITH_TOOLBAR);
+        assert!(dest.import_layout(Workspace::Paint, &duplicate).is_err());
+        assert_eq!(dest.toolbar(), ["SdfModeling", "Undo"]);
+        dest.reset();
+        assert!(dest.toolbar().is_empty());
+        dest.selected = Workspace::Sculpt;
+        assert_eq!(dest.toolbar(), ["SdfModeling", "Undo"]);
     }
 
     #[test]
@@ -595,7 +689,7 @@ mod tests {
         let (_, entries) = text.split_once('\n').unwrap();
         let first = entries.lines().next().unwrap();
         for invalid in [
-            text.replace(LAYOUT_WITH_MENUS, "# OxyBrush workspace layout 3"),
+            text.replace(LAYOUT_WITH_TOOLBAR, "# OxyBrush workspace layout 4"),
             format!("{text}{first}\n"),
             text.replace("Brush shelf", "Add-on tools"),
             text.replace("|Left|", "|Middle|"),

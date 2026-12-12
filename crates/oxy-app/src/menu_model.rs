@@ -155,19 +155,19 @@ fn with_docking(menu: DockMenu, mut items: Vec<Node>) -> Vec<Node> {
 
 /// The menus, in menu bar order, as they are now.
 pub fn menus(ed: &Editor) -> Vec<Menu> {
-    let mut menus = built_in_menus(ed);
+    let mut menus = built_in_menus(ed, true);
     let custom = custom_items(ed, &menus);
     menus.insert(menus.len() - 1, Menu { title: "Custom", items: custom });
     menus
 }
 
-fn built_in_menus(ed: &Editor) -> Vec<Menu> {
+fn built_in_menus(ed: &Editor, include_piece_targets: bool) -> Vec<Menu> {
     let busy = ed.job.is_some();
     vec![
         Menu { title: "File", items: file_menu(ed) },
         Menu { title: "Edit", items: edit_menu(ed) },
         Menu { title: "Pieces", items: with_docking(DockMenu::Pieces, pieces_menu(ed, busy)) },
-        Menu { title: "Mesh", items: with_docking(DockMenu::Mesh, mesh_menu(ed, busy)) },
+        Menu { title: "Mesh", items: with_docking(DockMenu::Mesh, mesh_menu(ed, busy, include_piece_targets)) },
         Menu { title: "Tools", items: with_docking(DockMenu::Tools, tools_menu(ed, busy)) },
         Menu { title: "Groups", items: with_docking(DockMenu::Groups, groups_menu()) },
         Menu { title: "Mask", items: with_docking(DockMenu::Mask, mask_menu(ed)) },
@@ -178,12 +178,10 @@ fn built_in_menus(ed: &Editor) -> Vec<Menu> {
 }
 
 pub(crate) fn custom_menu(ed: &Editor) -> Vec<Node> {
-    custom_items(ed, &built_in_menus(ed))
+    custom_items(ed, &built_in_menus(ed, false))
 }
 
-fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
-    use crate::custom_menus::Entry;
-
+fn command_catalog(menus: &[Menu]) -> HashMap<&'static str, (&Item, bool)> {
     fn collect<'a>(nodes: &'a [Node], enabled: bool, catalog: &mut HashMap<&'static str, (&'a Item, bool)>) {
         for node in nodes {
             match node {
@@ -196,6 +194,35 @@ fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
         }
     }
 
+    let mut catalog = HashMap::new();
+    for menu in menus {
+        collect(&menu.items, true, &mut catalog);
+    }
+    catalog
+}
+
+fn resolve_command(id: &str, catalog: &HashMap<&'static str, (&Item, bool)>) -> Item {
+    if let Some(&(original, parent_enabled)) = catalog.get(id) {
+        let mut resolved = original.clone();
+        resolved.enabled &= parent_enabled;
+        return resolved;
+    }
+    let label = Cmd::from_stable_id(id).map_or(id, |cmd| cmd.label()).to_owned();
+    Item { id: MenuId::Unavailable, label, enabled: false, checked: None, shortcut: None }
+}
+
+pub(crate) fn toolbar_items(ed: &Editor) -> Vec<Item> {
+    if ed.workspace.toolbar().is_empty() {
+        return Vec::new();
+    }
+    let menus = built_in_menus(ed, false);
+    let catalog = command_catalog(&menus);
+    ed.workspace.toolbar().iter().map(|id| resolve_command(id, &catalog)).collect()
+}
+
+fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
+    use crate::custom_menus::Entry;
+
     fn resolve(entry: &Entry, catalog: &HashMap<&'static str, (&Item, bool)>) -> Node {
         match entry {
             Entry::Menu { name, items } => Node::Sub {
@@ -203,29 +230,14 @@ fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
                 enabled: !items.is_empty(),
                 items: items.iter().map(|item| resolve(item, catalog)).collect(),
             },
-            Entry::Command(id) => {
-                if let Some(&(original, parent_enabled)) = catalog.get(id.as_str()) {
-                    let mut custom = original.clone();
-                    custom.enabled &= parent_enabled;
-                    Node::Item(custom)
-                } else {
-                    let label = match Cmd::from_stable_id(id) {
-                        Some(command) => command.label(),
-                        None => id.as_str(),
-                    };
-                    with(item(MenuId::Unavailable, label), |item| item.enabled = false)
-                }
-            }
+            Entry::Command(id) => Node::Item(resolve_command(id, catalog)),
         }
     }
 
     let mut result = vec![item(MenuId::CustomizeMenus, "Edit custom menus…")];
     let entries = ed.workspace.custom_menus();
     if !entries.is_empty() {
-        let mut catalog = HashMap::new();
-        for menu in menus {
-            collect(&menu.items, true, &mut catalog);
-        }
+        let catalog = command_catalog(menus);
         result.push(Node::Separator);
         result.extend(entries.iter().map(|entry| resolve(entry, &catalog)));
     }
@@ -247,7 +259,7 @@ pub(crate) fn command_paths(ed: &Editor) -> HashMap<Cmd, String> {
     }
 
     let mut paths = HashMap::new();
-    for menu in built_in_menus(ed) {
+    for menu in built_in_menus(ed, false) {
         collect(&menu.items, menu.title, &mut paths);
     }
     paths
@@ -425,7 +437,7 @@ pub(crate) fn join_menu(ed: &Editor, busy: bool) -> Node {
     sub("Join and merge", items)
 }
 
-fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
+fn mesh_menu(ed: &Editor, busy: bool, include_piece_targets: bool) -> Vec<Node> {
     use oxy_mesh::multires::Scheme;
     let levels = ed.multires_level();
     let mut v = vec![
@@ -462,40 +474,44 @@ fn mesh_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         cmd_on(Cmd::Decimate, "Decimate…", !busy),
         cmd_on(Cmd::ProjectDetail, "Project detail", !busy),
     ]);
-    let active = ed.scene.try_active().map(|p| p.id);
-    let project_onto: Vec<Node> = ed
-        .scene
-        .pieces
-        .iter()
-        .filter(|p| Some(p.id) != active)
-        .map(|p| item(MenuId::ProjectOnto(p.id), p.name.clone()))
-        .collect();
-    v.push(Node::Sub {
-        label: "Project onto…".into(),
-        enabled: active.is_some() && !busy && !project_onto.is_empty(),
-        items: project_onto,
-    });
-    v.push(with(check(MenuId::ProjectDetailColor, "Transfer vertex color", ed.project_detail_color), |i| {
-        i.enabled = !busy;
-    }));
-    let others: Vec<Node> = ed
-        .scene
-        .pieces
-        .iter()
-        .filter(|p| Some(p.id) != active)
-        .map(|p| {
-            use oxy_topo::BooleanOp as B;
-            sub(
-                format!("With {}", p.name),
-                vec![
-                    item(MenuId::Boolean(p.id, B::Difference), "Subtract it"),
-                    item(MenuId::Boolean(p.id, B::Union), "Add it (union)"),
-                    item(MenuId::Boolean(p.id, B::Intersection), "Keep only the overlap"),
-                ],
-            )
-        })
-        .collect();
-    v.push(Node::Sub { label: "Boolean".into(), enabled: active.is_some() && !others.is_empty(), items: others });
+    // Per-piece targets have dynamic IDs and cannot be pinned. Avoid
+    // generating their labels and submenu items for the toolbar on every frame.
+    if include_piece_targets {
+        let active = ed.scene.try_active().map(|p| p.id);
+        let project_onto: Vec<Node> = ed
+            .scene
+            .pieces
+            .iter()
+            .filter(|p| Some(p.id) != active)
+            .map(|p| item(MenuId::ProjectOnto(p.id), p.name.clone()))
+            .collect();
+        v.push(Node::Sub {
+            label: "Project onto…".into(),
+            enabled: active.is_some() && !busy && !project_onto.is_empty(),
+            items: project_onto,
+        });
+        v.push(with(check(MenuId::ProjectDetailColor, "Transfer vertex color", ed.project_detail_color), |i| {
+            i.enabled = !busy;
+        }));
+        let others: Vec<Node> = ed
+            .scene
+            .pieces
+            .iter()
+            .filter(|p| Some(p.id) != active)
+            .map(|p| {
+                use oxy_topo::BooleanOp as B;
+                sub(
+                    format!("With {}", p.name),
+                    vec![
+                        item(MenuId::Boolean(p.id, B::Difference), "Subtract it"),
+                        item(MenuId::Boolean(p.id, B::Union), "Add it (union)"),
+                        item(MenuId::Boolean(p.id, B::Intersection), "Keep only the overlap"),
+                    ],
+                )
+            })
+            .collect();
+        v.push(Node::Sub { label: "Boolean".into(), enabled: active.is_some() && !others.is_empty(), items: others });
+    }
     v.extend([repair_menu(), cmd(Cmd::PrintTools, "3D print…")]);
     v
 }

@@ -124,8 +124,16 @@ are additional entry points for the built-in menus.
 
 Menus persist in preferences and in version 2 layout files. Importing
 a version 1 profile changes the panels and retains the current custom
-menus. Version 2 replaces both. **Reset this workspace** restores its
-default panels and clears its custom menus.
+menus. Version 2 replaces both and leaves the toolbar intact.
+
+In the Workspaces layout, open **Custom > Edit custom menus… > Toolbar**.
+Search for a command, then click it to pin it or drag it onto the toolbar.
+Drag a pinned button to reorder it. The editor also offers move and remove
+buttons. The toolbar scrolls horizontally when space runs out, and buttons
+follow the enabled and checked states of the original commands.
+
+Version 3 layout files also carry the custom toolbar. **Reset this
+workspace** restores its default panels and clears its menus and toolbar.
 
 ## Acceptance
 

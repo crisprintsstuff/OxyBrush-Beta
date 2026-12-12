@@ -10,6 +10,10 @@ const MAX_ITEMS: usize = 80;
 const MAX_DEPTH: usize = 4;
 const MAX_NAME: usize = 32;
 
+pub(crate) fn valid_command_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Entry {
     Menu { name: String, items: Vec<Entry> },
@@ -38,9 +42,7 @@ impl Entry {
                             && !name.chars().any(char::is_control)
                             && check(items, remaining, depth + 1)
                     }
-                    Entry::Command(id) => {
-                        !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    }
+                    Entry::Command(id) => valid_command_id(id),
                 }
             })
         }
@@ -85,15 +87,129 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .collect();
     choices.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.command.stable_id().cmp(b.command.stable_id())));
     let workspace = ed.workspace.selected;
-    let entries = ed.workspace.custom_menus_mut();
-    let mut remaining = MAX_ITEMS - entries.iter().map(Entry::count).sum::<usize>();
-    egui::Window::new("Custom menus").open(&mut open).default_width(435.0).show(ctx, |ui| {
-        ui.label(format!("Workspace · {}", workspace.label()));
-        egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-            edit_entries(ui, entries, &choices, &mut remaining, 0);
-        });
-    });
+
+    egui::Window::new("Custom menus").open(&mut open).default_pos(egui::pos2(18.0, 112.0)).default_width(435.0).show(
+        ctx,
+        |ui| {
+            ui.label(format!("Workspace · {}", workspace.label()));
+            egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                if ed.layout == crate::settings::UiLayout::Workspaces && ed.workspace.addon().is_none() {
+                    ui.collapsing("Toolbar", |ui| edit_toolbar(ui, &mut ed.workspace, &choices));
+                    ui.separator();
+                }
+                let entries = ed.workspace.custom_menus_mut();
+                let mut remaining = MAX_ITEMS - entries.iter().map(Entry::count).sum::<usize>();
+                edit_entries(ui, entries, &choices, &mut remaining, 0);
+            });
+        },
+    );
     ed.show_custom_menus = open;
+}
+
+#[derive(Clone)]
+struct ToolbarDrag {
+    workspace: crate::workspace::Workspace,
+    id: String,
+}
+
+fn edit_toolbar(ui: &mut Ui, layout: &mut crate::workspace::WorkspaceSettings, choices: &[CommandChoice]) {
+    let pins = layout.toolbar().to_vec();
+    for (index, id) in pins.iter().enumerate() {
+        ui.push_id(id, |ui| {
+            ui.horizontal(|ui| {
+                let label = Cmd::from_stable_id(id).map_or(id.as_str(), |cmd| cmd.label());
+                if ui.small_button("×").on_hover_text(format!("Remove {label} from toolbar")).clicked() {
+                    layout.remove_toolbar_command(id);
+                }
+                if ui.add_enabled(index != 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() {
+                    layout.place_toolbar_command(id, index - 1);
+                }
+                if ui.add_enabled(index + 1 < pins.len(), egui::Button::new("↓")).on_hover_text("Move later").clicked()
+                {
+                    layout.place_toolbar_command(id, index + 1);
+                }
+                ui.label(label);
+            })
+        });
+    }
+    if pins.len() == crate::workspace::MAX_PINNED_COMMANDS {
+        ui.label("Remove a button to pin another.");
+        return;
+    }
+
+    let filter_id = ui.scope_id().with("toolbar_search");
+    let mut filter = ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default();
+    ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Find commands to pin"));
+    ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+    let query = filter.to_lowercase();
+    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+        for choice in choices.iter().filter(|choice| query.split_whitespace().all(|q| choice.search.contains(q))) {
+            let id = choice.command.stable_id();
+            let pinned = pins.iter().any(|pin| pin == id);
+            let response = ui
+                .add_enabled(
+                    !pinned,
+                    egui::Button::selectable(pinned, &choice.path).sense(egui::Sense::click_and_drag()),
+                )
+                .on_hover_text("Click to pin or drag to the toolbar");
+            if response.clicked() {
+                layout.place_toolbar_command(id, pins.len());
+            }
+            if response.drag_started() {
+                response.dnd_set_drag_payload(ToolbarDrag { workspace: layout.selected, id: id.into() });
+            }
+        }
+    });
+}
+
+pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::ui::UiAction>) {
+    if ed.workspace.addon().is_some() || (ed.workspace.toolbar().is_empty() && !ed.show_custom_menus) {
+        return;
+    }
+    egui::Panel::top("custom_toolbar").show(ui, |ui| {
+        let items = menu_model::toolbar_items(ed);
+        let pins = ed.workspace.toolbar().to_vec();
+        let workspace = ed.workspace.selected;
+        let (row, drop) = ui.dnd_drop_zone::<ToolbarDrag, _>(egui::Frame::new(), |ui| {
+            ui.horizontal(|ui| {
+                if items.is_empty() {
+                    ui.label("Pin commands here");
+                }
+                let mut destination = pins.len();
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, (id, item)) in pins.iter().zip(items).enumerate() {
+                            ui.push_id(id, |ui| {
+                                let response = ui.add_enabled(
+                                    item.enabled,
+                                    egui::Button::selectable(item.checked == Some(true), item.label)
+                                        .sense(egui::Sense::click_and_drag()),
+                                );
+                                if response.contains_pointer() {
+                                    destination = index;
+                                }
+                                if response.clicked()
+                                    && let Some(next) = menu_model::activate(ed, ui.ctx(), item.id)
+                                {
+                                    *action = Some(next);
+                                }
+                                if response.drag_started() {
+                                    response.dnd_set_drag_payload(ToolbarDrag { workspace, id: id.clone() });
+                                }
+                            });
+                        }
+                    })
+                });
+                destination
+            })
+            .inner
+        });
+        if let Some(drag) = drop
+            && drag.workspace == ed.workspace.selected
+        {
+            ed.workspace.place_toolbar_command(&drag.id, row.inner);
+        }
+    });
 }
 
 #[derive(Clone, Copy)]
