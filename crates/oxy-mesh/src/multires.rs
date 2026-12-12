@@ -861,7 +861,11 @@ impl Multires {
                 lvl.details = lvl.positions.iter().zip(&new_smooth).map(|(p, s)| *p - *s).collect::<Vec<_>>().into();
             }
         }
-        for j in k + 1..self.levels.len() {
+        self.rebuild_higher_positions();
+    }
+
+    fn rebuild_higher_positions(&mut self) {
+        for j in self.active + 1..self.levels.len() {
             let smooth = self.smooth_from(j);
             let lvl = &mut self.levels[j];
             if lvl.details.is_empty() {
@@ -893,6 +897,13 @@ impl Multires {
                 lvl.details = lvl.positions.iter().zip(&smooth).map(|(p, s)| *p - *s).collect::<Vec<_>>().into();
             }
         }
+    }
+
+    /// Install a same-topology projection on the active level. Keep the
+    /// coarser positions and rebuild finer positions with their saved detail.
+    pub fn set_projected_positions(&mut self, mesh: &Mesh) {
+        self.set_active_positions(mesh);
+        self.rebuild_higher_positions();
     }
 
     fn copy_active_positions(&mut self, mesh: &Mesh) {
