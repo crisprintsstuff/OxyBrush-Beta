@@ -342,6 +342,11 @@ pub(crate) struct RemeshRebind {
 
 pub(crate) fn remeshed(source: Option<BoundScan>, before: &Mesh, mesh: Mesh) -> JobResult {
     let Some(source) = source else { return JobResult::Mesh(mesh) };
+    let scan = Box::new(remesh_rebind(source, before, &mesh));
+    JobResult::Remeshed { mesh, scan }
+}
+
+pub(crate) fn remesh_rebind(source: BoundScan, before: &Mesh, mesh: &Mesh) -> RemeshRebind {
     let result = oxy_topo::splat_bind::reattach(
         &source.binding.data,
         &source.pose(&before.positions),
@@ -355,7 +360,26 @@ pub(crate) fn remeshed(source: Option<BoundScan>, before: &Mesh, mesh: Mesh) -> 
         topology: mesh.topology_version(),
         data: data.into(),
     });
-    JobResult::Remeshed { mesh, scan: Box::new(RemeshRebind { source, result }) }
+    RemeshRebind { source, result }
+}
+
+pub(crate) fn install_remesh_binding(
+    doc: &mut crate::document::Document,
+    update: Option<RemeshRebind>,
+    steps: &mut Vec<oxy_history::Step>,
+) -> String {
+    let Some(update) = update else { return String::new() };
+    let Some(scan) = doc.scene.splat_reference.as_mut().filter(|scan| update.source.matches_scan(scan)) else {
+        return String::new();
+    };
+    match update.result {
+        Ok(binding) => {
+            let previous = scan.binding.replace(binding);
+            steps.push(oxy_history::Step::SplatBinding { previous });
+            ". Scan binding carried over".into()
+        }
+        Err(reason) => format!(". Scan binding paused. {reason}"),
+    }
 }
 
 struct PoseKey {

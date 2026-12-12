@@ -18,7 +18,9 @@ pub mod uv_cut;
 pub mod uv_seams;
 pub mod winding;
 
-pub use auto_retopo::{AutoRetopoError, AutoRetopoOptions, OrientationConstraint, auto_retopo};
+pub use auto_retopo::{
+    AutoRetopoError, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint, auto_retopo, auto_retopo_with_report,
+};
 pub use decimate::decimate;
 pub use oxy_vdb::BooleanOp;
 pub use oxy_vdb::model as sdf_model;

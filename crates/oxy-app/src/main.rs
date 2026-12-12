@@ -40,6 +40,7 @@ mod native_menu;
 mod navigation_preview;
 mod navigation_timing;
 mod oxymorph;
+mod oxyremesh_ui;
 mod oxyspheres;
 mod oxyspheres_ui;
 mod palette;

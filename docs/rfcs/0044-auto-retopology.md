@@ -1,6 +1,6 @@
 # RFC 0044 — OxyRemesh (field-aligned automatic retopology)
 
-- **Status:** Phase 3 implemented; Phase 4 (Autoremesher-standard extract) in progress
+- **Status:** Flow guides and preview available in Beta; Phase 4 extraction improvements in progress
 - **Issue:** [#529](https://github.com/crisprintsstuff/OxyBrush/issues/529) (Autoremesher request)
 - **Name in UI:** **OxyRemesh** (OxyBrush product name for field-aligned remesh)
 
@@ -59,6 +59,30 @@ Controls:
 | Anisotropy | 0..1 stretch cells along the orientation field (Phase 3) |
 | Guide from last stroke | Soft orientation constraints from the last freehand stroke |
 | Attract poles to mask | Soft singularity attractor at the mask centroid |
+
+### Flow guides and quad preview
+
+Open **Mesh > OxyRemesh flow guides…** and select **Draw guides**.
+Draw several strokes where the quad edges should follow the form. With
+**Edit points** selected, drag the visible control points along the
+surface. Select a guide in the list to highlight it or delete it.
+A draft supports 16 guides with up to 64 points each. Guides live in the
+open draft and are discarded when it closes.
+
+Each segment contributes a soft tangent constraint to the same
+orientation solve used by the last-stroke guide. Capturing a guide raycasts
+the active source and stores the path in the draft. Drawing stops at a gap
+in the picked surface.
+Guides and the last-stroke shortcut have separate workflows.
+
+Set the target face count and choose **Preview**. The background job
+uses the current guides and the source mesh. Switch between **Original**
+and **Quad flow**, and orbit to check the result. The preview displays
+quad edges. A **Voxel fallback** result follows the voxel grid and skips
+the guides. Changes to the guides or target invalidate the preview.
+**Apply** replaces the piece with the displayed result and creates one
+Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
+command still runs a remesh directly.
 
 ### Placement
 

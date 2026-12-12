@@ -1116,6 +1116,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
     crate::decimate_ui::window(ui.ctx(), ed);
+    crate::oxyremesh_ui::window(ui.ctx(), ed);
     crate::subdivide_project_ui::window(ui.ctx(), ed);
     crate::sdf_ui::window(ui.ctx(), ed);
     crate::measure_ui::window(ui.ctx(), ed);
@@ -1198,7 +1199,8 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     brush_key_prompt(ui.ctx(), ed, canvas);
     pointer_slider(ui.ctx(), ed);
     let measuring = crate::measure_ui::active(ed);
-    if !ed.show_welcome && !viewing_shot && ed.current_patch_preview().is_none() && !measuring {
+    let guiding_remesh = crate::oxyremesh_ui::viewport_active(ed);
+    if !ed.show_welcome && !viewing_shot && ed.current_patch_preview().is_none() && !measuring && !guiding_remesh {
         transform_gizmo(ui.ctx(), ed, canvas);
     }
     crate::references::alignment_overlay(ui, ed, canvas);
@@ -1209,7 +1211,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         crate::shot_camera::overlay(ui, ed, canvas);
     } else {
         draw_symmetry_planes(ui, ed, canvas);
-        if !measuring && !crate::sdf_ui::viewport_active(ed) {
+        if !measuring && !guiding_remesh && !crate::sdf_ui::viewport_active(ed) {
             draw_brush_cursor(ui, ed, canvas);
         }
     }
@@ -1231,6 +1233,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::polyedit_ui::overlay(ui, ed, canvas);
     draw_poly_area_outline(ui, ed, canvas);
     crate::measure_ui::overlay(ui, ed, canvas);
+    crate::oxyremesh_ui::overlay(ui, ed, canvas);
     remesh_density_overlay(ui, ed, canvas);
     tips::show_pinned(ui.ctx());
     if let Some(options) = screenshot_dialog(ui.ctx(), ed) {
@@ -6236,6 +6239,9 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if tips::button_on(ui, !busy, "OxyRemesh", Cmd::OxyRemesh).clicked() {
         ed.oxyremesh_active();
     }
+    if tips::button_on(ui, !busy, "OxyRemesh flow guides…", Cmd::OxyRemeshGuides).clicked() {
+        crate::oxyremesh_ui::open(ed);
+    }
     if tips::button_on(ui, !busy, "Decimate…", Cmd::Decimate).clicked() {
         crate::decimate_ui::open(ed);
     }
@@ -8989,6 +8995,9 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         });
     if tips::button_on(ui, !busy, "OxyRemesh", Cmd::OxyRemesh).clicked() {
         ed.oxyremesh_active();
+    }
+    if tips::button_on(ui, !busy, "Flow guides…", Cmd::OxyRemeshGuides).clicked() {
+        crate::oxyremesh_ui::open(ed);
     }
     ui.label(RichText::new("Project detail and Decimate stay under Mesh and the command palette.").weak().small());
 }
