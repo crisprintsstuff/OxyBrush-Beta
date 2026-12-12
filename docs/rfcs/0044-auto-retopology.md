@@ -78,8 +78,15 @@ Guides and the last-stroke shortcut have separate workflows.
 Set the target face count and choose **Preview**. The background job
 uses the current guides and the source mesh. Switch between **Original**
 and **Quad flow**, and orbit to check the result. The preview displays
-quad edges. A **Voxel fallback** result follows the voxel grid and skips
-the guides. Changes to the guides or target invalidate the preview.
+quad edges. When the field extractor rejects a closed, connected surface,
+OxyRemesh can simplify the source and pair neighboring triangles along the
+guides. Hints spread over connected edges and stop at sharp creases. This
+route checks that the result stays watertight, preserves sampled surface
+coverage, and keeps face orientation when snapping back to the source.
+The preview labels this route **Paired faces along guides**. A **Voxel
+fallback** result follows the voxel grid and skips the guides. Hover over
+either label for the field extractor's reason. Changes to the guides or
+target invalidate the preview.
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
 command still runs a remesh directly. In SDF Modeling, **Bake + flow

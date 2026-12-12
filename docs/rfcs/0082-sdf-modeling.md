@@ -258,8 +258,9 @@ recipe editable. Baking and applying the quad preview are separate Undo
 steps. Cancel from flow guides to keep the triangle bake.
 
 For a baked contour near the requested face density, OxyRemesh attempts
-the field fit on its triangles first. If that attempt cannot produce a
-usable surface, the regular resample and voxel fallback are available.
+the field fit on its triangles first. If the contour and resampled field
+fits fail, a closed bake can still use the guides to pair adjacent faces
+on a simplified copy. A voxel fallback remains available.
 The live SDF preview continues to use the cached dual contourer.
 
 The project stores the generated mesh in `PIEC` and the ordered primitive
