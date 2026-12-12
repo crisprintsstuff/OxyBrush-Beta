@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.5.6" date="2026-12-12" type="development">
+      <description>
+        <p>Share VDM brush presets, customize workspace menus and toolbars, and project sculpt detail onto new subdivision levels.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.5.6</url>
+    </release>
     <release version="6.0.0~beta.5.5" date="2026-12-11" type="development">
       <description>
         <p>Carve and mask editable SDF models, import and bake VDM stamps, and save workspace layouts.</p>

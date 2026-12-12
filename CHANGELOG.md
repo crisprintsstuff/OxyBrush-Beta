@@ -4,6 +4,19 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.5.6] - 2026-12-12
+
+### Added
+
+- **Custom menus and toolbars.** Build named menus and submenus, assign shortcuts to open them at the pointer, and pin commands to a toolbar. Workspace layout files carry your arrangement. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
+- **Named brush shelves.** Group brushes and presets into sets you can switch between. [RFC 0049](docs/rfcs/0049-custom-brush-shelves.md)
+- **Portable VDM presets.** Save and share an `.oxbrush` preset containing its displacement map and brush settings. The project also keeps its captured VDM bake reference. [RFC 0084](docs/rfcs/0084-vdm-stamps.md)
+- **Subdivide and project.** Add up to five projected subdivision levels from the Mesh menu with target mask protection and optional vertex color transfer. [RFC 0051](docs/rfcs/0051-detail-reproject.md)
+
+### Changed
+
+- **Project detail.** Preserve the subdivision stack while projecting its active level. [RFC 0051](docs/rfcs/0051-detail-reproject.md)
+
 ## [6.0.0-beta.5.5] - 2026-12-11
 
 ### Added
@@ -1840,3 +1853,4 @@ First public alpha.
 [0.2.0-alpha]: https://github.com/crisprintsstuff/OxyBrush/compare/v0.1.0-alpha...v0.2.0-alpha
 [0.1.0-alpha]: https://github.com/crisprintsstuff/OxyBrush/compare/v0.0.1-alpha...v0.1.0-alpha
 [0.0.1-alpha]: https://github.com/crisprintsstuff/OxyBrush/releases/tag/v0.0.1-alpha
+[6.0.0-beta.5.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.5...v6.0.0-beta.5.6
