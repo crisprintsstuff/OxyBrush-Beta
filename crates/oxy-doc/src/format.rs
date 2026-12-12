@@ -257,6 +257,8 @@
 //!   the open curve is lost, as it always was.
 //! - `SRES` (optional): the conflict paint for a preceding STRK group.
 //! - `SKPT` (optional): the preceding piece’s sculpt checkpoint and imported patch receipts (RFC 0070).
+//! - `SACC` (optional): per-stroke indices for a checkpoint’s selective patch receipts.
+//! - `SDRF` (optional): a checkpoint’s saved sculpt patch review draft.
 //! - `SKPR` (optional): the same checkpoint data for a piece rebuilt with a different vertex count. Its order is retained for ancestry, not for indexing the rebuilt mesh.
 //! - `STRK` (optional, since 4.0.0-beta.9): editable strokes (Living
 //!   strokes, RFC 0017) of the **preceding** `PIEC`, each stored as what it
@@ -584,6 +586,12 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         {
             let tag = if checkpoint.order.len() == p.mesh.positions.len() { *b"SKPT" } else { *b"SKPR" };
             sections.push((tag, sculpt_patch::encode_checkpoint(checkpoint)));
+            if let Some(accepted) = sculpt_patch::encode_accepted(checkpoint) {
+                sections.push((*b"SACC", accepted));
+            }
+            if let Some(draft) = &checkpoint.draft {
+                sections.push((*b"SDRF", sculpt_patch::encode_draft(draft)));
+            }
         }
         if let Some(st) = p.strokes.as_ref().filter(|st| !st.strokes.is_empty() || !st.parts.is_empty()) {
             if !st.strokes.is_empty() {
@@ -1575,9 +1583,13 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let fur_lock_points = &tag == b"FLK2";
         let fur_styles = &tag == b"FST1";
         let checkpoint = matches!(&tag, b"SKPT" | b"SKPR");
+        let acceptance = &tag == b"SACC";
+        let review_draft = &tag == b"SDRF";
         let resolution = &tag == b"SRES";
         let sdf_model = &tag == b"SDFM";
         let optional = resolution
+            || acceptance
+            || review_draft
             || sdf_model
             || checkpoint
             || morph
@@ -1609,6 +1621,14 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             continue;
         }
         if checkpoint && (raw_len > sculpt_patch::MAX_CHECKPOINT as u64 || scene.pieces.is_empty()) {
+            continue;
+        }
+        if (acceptance || review_draft) && scene.pieces.last().is_none_or(|p| p.sculpt_checkpoint.is_none()) {
+            continue;
+        }
+        if (acceptance && raw_len > sculpt_patch::MAX_ACCEPTED as u64)
+            || (review_draft && raw_len > sculpt_patch::MAX_DRAFT as u64)
+        {
             continue;
         }
         if resolution && (raw_len > sculpt_patch::MAX_RESOLUTION as u64 || scene.pieces.is_empty()) {
@@ -2241,6 +2261,23 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                     match sculpt_patch::decode_checkpoint(&raw, vertices) {
                         Ok(checkpoint) => piece.sculpt_checkpoint = Some(checkpoint.into()),
                         Err(e) => log::warn!("ignoring damaged sculpt checkpoint: {e}"),
+                    }
+                }
+            }
+            b"SACC" => {
+                if let Some(checkpoint) = scene.pieces.last_mut().and_then(|p| p.sculpt_checkpoint.as_mut())
+                    && let Err(err) = sculpt_patch::decode_accepted(std::sync::Arc::make_mut(checkpoint), &raw)
+                {
+                    log::warn!("ignoring damaged selective sculpt patch receipts: {err}");
+                }
+            }
+            b"SDRF" => {
+                if let Some(checkpoint) = scene.pieces.last_mut().and_then(|p| p.sculpt_checkpoint.as_mut())
+                    && checkpoint.draft.is_none()
+                {
+                    match sculpt_patch::decode_draft(checkpoint, &raw) {
+                        Ok(draft) => std::sync::Arc::make_mut(checkpoint).draft = Some(draft.into()),
+                        Err(err) => log::warn!("ignoring damaged sculpt patch draft: {err}"),
                     }
                 }
             }

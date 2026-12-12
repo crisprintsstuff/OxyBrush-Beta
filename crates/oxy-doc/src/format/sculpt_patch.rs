@@ -3,11 +3,13 @@ use super::{
     Error, Reader, Result, decode_alpha, decode_stroke_recipes, decode_strokes, encode_stroke_recipes, encode_strokes,
 };
 use crate::sculpt_patch::{Checkpoint, MAX_FILE, MAX_RECEIPTS, MAX_STROKES, MAX_VERTICES, Patch};
-use crate::sculpt_patch::{ConflictPoint, Resolution};
+use crate::sculpt_patch::{ConflictPoint, Receipt, Resolution, ReviewDraft};
 use glam::{Vec2, Vec3};
 
 const MAX_LABEL: usize = 256;
 const MAX_ALPHAS: usize = 32;
+pub(super) const MAX_ACCEPTED: usize = 4 + MAX_RECEIPTS * (8 + MAX_STROKES * 4);
+pub(super) const MAX_DRAFT: usize = 80 + MAX_FILE + MAX_STROKES * 4 + MAX_VERTICES * 12;
 pub(super) const MAX_CHECKPOINT: usize = 108 + MAX_VERTICES * 16 + MAX_RECEIPTS * 36;
 
 fn invalid(message: &str) -> Error {
@@ -40,7 +42,7 @@ fn hash(r: &mut Reader<'_>) -> Result<[u8; 32]> {
 }
 
 pub(super) fn encode_checkpoint(c: &Checkpoint) -> Vec<u8> {
-    let mut out = Vec::with_capacity(c.bytes());
+    let mut out = Vec::with_capacity(108 + c.positions.len() * 16 + c.receipts.len() * 36);
     out.extend_from_slice(&c.id);
     out.extend_from_slice(&c.topology);
     out.extend_from_slice(&c.prefix);
@@ -55,9 +57,9 @@ pub(super) fn encode_checkpoint(c: &Checkpoint) -> Vec<u8> {
     for vertex in c.order.iter() {
         out.extend_from_slice(&vertex.to_le_bytes());
     }
-    for (id, group) in &c.receipts {
-        out.extend_from_slice(id);
-        out.extend_from_slice(&group.to_le_bytes());
+    for receipt in &c.receipts {
+        out.extend_from_slice(&receipt.file);
+        out.extend_from_slice(&receipt.group.to_le_bytes());
     }
     out
 }
@@ -79,12 +81,124 @@ pub(super) fn decode_checkpoint(data: &[u8], vertices: Option<usize>) -> Result<
     r.check(count, 16)?;
     let positions = (0..count).map(|_| Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?))).collect::<Result<Vec<_>>>()?.into();
     let order = (0..count).map(|_| r.u32()).collect::<Result<Vec<_>>>()?.into();
-    let receipts = (0..receipt_count).map(|_| Ok((hash(&mut r)?, r.u32()?))).collect::<Result<Vec<_>>>()?;
-    let checkpoint = Checkpoint { id, topology, prefix, prefix_len, positions, order, receipts };
+    let receipts =
+        (0..receipt_count).map(|_| Ok(Receipt::whole(hash(&mut r)?, r.u32()?))).collect::<Result<Vec<_>>>()?;
+    let checkpoint = Checkpoint { id, topology, prefix, prefix_len, positions, order, receipts, draft: None };
     if r.remaining() != 0 || !checkpoint.valid() {
         return Err(invalid("Invalid sculpt checkpoint correspondence"));
     }
     Ok(checkpoint)
+}
+
+// SKPT/SKPR continue to store the file and group so older readers see a
+// conservative full receipt. SACC narrows a receipt to its accepted indices.
+pub(super) fn encode_accepted(c: &Checkpoint) -> Option<Vec<u8>> {
+    let count = c.receipts.iter().filter(|r| r.accepted.is_some()).count();
+    if count == 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    number(&mut out, count);
+    for r in &c.receipts {
+        if let Some(indices) = &r.accepted {
+            out.extend_from_slice(&r.group.to_le_bytes());
+            write_indices(&mut out, indices);
+        }
+    }
+    Some(out)
+}
+
+fn write_indices(out: &mut Vec<u8>, indices: &[u32]) {
+    number(out, indices.len());
+    for &index in indices {
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+}
+
+fn read_indices(r: &mut Reader<'_>) -> Result<Vec<u32>> {
+    let count = r.u32()? as usize;
+    if count > MAX_STROKES {
+        return Err(invalid("Too many sculpt patch stroke indices"));
+    }
+    let indices = (0..count).map(|_| r.u32()).collect::<Result<Vec<_>>>()?;
+    if indices.last().is_some_and(|&index| index as usize >= MAX_STROKES)
+        || indices.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(invalid("Invalid sculpt patch stroke indices"));
+    }
+    Ok(indices)
+}
+
+pub(super) fn decode_accepted(c: &mut Checkpoint, data: &[u8]) -> Result<()> {
+    let mut r = Reader { data, pos: 0 };
+    let count = r.u32()? as usize;
+    if count > c.receipts.len() {
+        return Err(invalid("Too many sculpt patch receipts"));
+    }
+    let mut accepted = std::collections::BTreeMap::new();
+    for _ in 0..count {
+        let group = r.u32()?;
+        let indices = read_indices(&mut r)?;
+        if indices.is_empty() || accepted.insert(group, indices).is_some() {
+            return Err(invalid("Invalid selective sculpt patch receipt"));
+        }
+    }
+    if r.remaining() != 0 || accepted.keys().any(|group| !c.receipts.iter().any(|r| r.group == *group)) {
+        return Err(invalid("Selective sculpt patch receipt has no group"));
+    }
+    for receipt in &mut c.receipts {
+        if let Some(indices) = accepted.remove(&receipt.group) {
+            receipt.accepted = Some(indices);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn encode_draft(draft: &ReviewDraft) -> Vec<u8> {
+    let mut out = Vec::with_capacity(draft.bytes());
+    out.extend_from_slice(&draft.file);
+    out.extend_from_slice(&draft.local);
+    out.extend_from_slice(&draft.strength.to_le_bytes());
+    write_blob(&mut out, &draft.patch);
+    write_indices(&mut out, &draft.selected);
+    number(&mut out, draft.masks.len());
+    for &(vertex, mask) in &draft.masks {
+        out.extend_from_slice(&vertex.to_le_bytes());
+        out.extend_from_slice(&mask.x.to_le_bytes());
+        out.extend_from_slice(&mask.y.to_le_bytes());
+    }
+    out
+}
+
+pub(super) fn decode_draft(c: &Checkpoint, data: &[u8]) -> Result<ReviewDraft> {
+    let mut r = Reader { data, pos: 0 };
+    let file = hash(&mut r)?;
+    let local = hash(&mut r)?;
+    let strength = r.f32()?;
+    let patch = blob(&mut r, MAX_FILE)?;
+    let selected = read_indices(&mut r)?;
+    let count = r.u32()? as usize;
+    if !(0.0..=1.5).contains(&strength) || count > c.order.len() {
+        return Err(invalid("Invalid sculpt patch draft settings"));
+    }
+    r.check(count, 12)?;
+    let mut masks = Vec::with_capacity(count);
+    for _ in 0..count {
+        let vertex = r.u32()?;
+        let mask = Vec2::new(r.f32()?, r.f32()?);
+        if vertex as usize >= c.order.len()
+            || masks.last().is_some_and(|&(previous, _)| previous >= vertex)
+            || !mask.cmpge(Vec2::ZERO).all()
+            || mask.element_sum() > 1.00001
+        {
+            return Err(invalid("Invalid sculpt patch draft mask"));
+        }
+        masks.push((vertex, mask));
+    }
+    if r.remaining() != 0 || !patch.starts_with(b"OXP1") {
+        return Err(invalid("Invalid sculpt patch draft"));
+    }
+    Ok(ReviewDraft { file, patch: patch.into(), selected, strength, local, masks })
 }
 
 pub fn encode_patch(patch: &Patch) -> Result<Vec<u8>> {
@@ -295,6 +409,7 @@ mod tests {
             positions: vec![Vec3::ZERO].into(),
             order: vec![0].into(),
             receipts: Vec::new(),
+            draft: None,
         };
         let mut data = Resolution {
             checkpoint: checkpoint.id,

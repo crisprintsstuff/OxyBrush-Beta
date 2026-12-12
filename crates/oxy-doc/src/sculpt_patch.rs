@@ -21,11 +21,59 @@ pub struct Checkpoint {
     pub positions: Arc<[Vec3]>,
     /// Checkpoint index for each vertex in the current mesh order.
     pub order: Arc<[u32]>,
-    /// File fingerprint and the group it added.
-    pub receipts: Vec<([u8; 32], u32)>,
+    pub receipts: Vec<Receipt>,
+    pub draft: Option<Arc<ReviewDraft>>,
+}
+
+/// The incoming file and the group that accepted its strokes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Receipt {
+    pub file: [u8; 32],
+    pub group: u32,
+    /// Original zero-based stroke indices. None means the whole file.
+    pub accepted: Option<Vec<u32>>,
+}
+
+impl Receipt {
+    pub fn whole(file: [u8; 32], group: u32) -> Self {
+        Self { file, group, accepted: None }
+    }
+}
+
+/// Review settings and the source file, independent of the current mesh order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewDraft {
+    pub file: [u8; 32],
+    pub patch: Arc<[u8]>,
+    pub selected: Vec<u32>,
+    pub strength: f32,
+    pub local: [u8; 32],
+    pub masks: Vec<(u32, Vec2)>,
+}
+
+impl ReviewDraft {
+    pub fn bytes(&self) -> usize {
+        self.patch.len() + self.selected.len() * 4 + self.masks.len() * 12 + 80
+    }
 }
 
 impl Checkpoint {
+    pub fn accepted_strokes(&self, file: [u8; 32], count: usize, has_group: impl Fn(u32) -> bool) -> Vec<bool> {
+        let mut accepted = vec![false; count];
+        for receipt in self.receipts.iter().filter(|r| r.file == file && has_group(r.group)) {
+            let Some(indices) = &receipt.accepted else {
+                accepted.fill(true);
+                break;
+            };
+            for &index in indices {
+                if let Some(value) = accepted.get_mut(index as usize) {
+                    *value = true;
+                }
+            }
+        }
+        accepted
+    }
+
     pub fn valid(&self) -> bool {
         let n = self.positions.len();
         if n == 0 || n > MAX_VERTICES || self.order.len() != n || self.receipts.len() > MAX_RECEIPTS {
@@ -37,7 +85,10 @@ impl Checkpoint {
     }
 
     pub fn bytes(&self) -> usize {
-        self.positions.len() * 16 + self.receipts.len() * 36 + 128
+        self.positions.len() * 16
+            + self.receipts.iter().map(|r| 36 + r.accepted.as_ref().map_or(0, |rows| rows.len() * 4)).sum::<usize>()
+            + self.draft.as_ref().map_or(0, |draft| draft.bytes())
+            + 128
     }
 }
 
@@ -189,11 +240,11 @@ pub fn checkpoint_strokes(mut saved: SavedStrokes, order: &[u32]) -> SavedStroke
 }
 
 /// Points in both the recorded local and incoming changes, in checkpoint order.
-pub fn overlap_vertices(local: &[SavedStroke], incoming: &[SavedStroke]) -> Vec<u32> {
+pub fn overlap_vertices<'a>(local: &[SavedStroke], incoming: impl IntoIterator<Item = &'a SavedStroke>) -> Vec<u32> {
     let local: BTreeSet<_> =
         local.iter().filter(|s| s.strength > 0.0).flat_map(|s| s.vertices.iter().copied()).collect();
     incoming
-        .iter()
+        .into_iter()
         .flat_map(|s| s.vertices.iter().copied())
         .filter(|v| local.contains(v))
         .collect::<BTreeSet<_>>()

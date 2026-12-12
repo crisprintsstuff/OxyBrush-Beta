@@ -2128,9 +2128,9 @@ impl Editor {
                 }
             }
             if let Some(checkpoint) = &mut p.sculpt_checkpoint {
-                Arc::make_mut(checkpoint).receipts.retain_mut(|(_, group)| {
-                    if let Some(&mapped) = group_ids.get(group) {
-                        *group = mapped;
+                Arc::make_mut(checkpoint).receipts.retain_mut(|receipt| {
+                    if let Some(&mapped) = group_ids.get(&receipt.group) {
+                        receipt.group = mapped;
                         true
                     } else {
                         false

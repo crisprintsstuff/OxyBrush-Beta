@@ -6,8 +6,8 @@ use crate::ui::UiAction;
 use glam::Vec2;
 use oxy_doc::format::encode_patch;
 use oxy_doc::sculpt_patch::{
-    Checkpoint, ConflictPoint, MAX_RECEIPTS, MAX_VERTICES, Patch, Resolution, checkpoint_strokes, inverse,
-    overlap_vertices, prefix_hash, scene_scale, topology, validate_displacements, verify_baseline,
+    Checkpoint, ConflictPoint, MAX_RECEIPTS, MAX_VERTICES, Patch, Receipt, Resolution, ReviewDraft, checkpoint_strokes,
+    inverse, overlap_vertices, prefix_hash, scene_scale, topology, validate_displacements, verify_baseline,
 };
 use oxy_mesh::{Mesh, morph::surface_dab};
 use oxy_sculpt::alpha::Alpha;
@@ -22,7 +22,8 @@ struct ReplayOffer {
     piece: u64,
     revision: u64,
     id: [u8; 32],
-    patch: Patch,
+    patch: Arc<Patch>,
+    draft: Option<Arc<ReviewDraft>>,
 }
 
 #[derive(Default)]
@@ -43,10 +44,12 @@ pub(crate) struct Review {
     faces: u64,
     id: [u8; 32],
     patch: Patch,
+    selection: Option<StrokeSelection>,
     strength: f32,
     solo: bool,
     show_overlap: bool,
     by_vertex: Vec<u32>,
+    live_to_stroke: Arc<[u32]>,
     overlap: Vec<u32>,
     local: SavedStrokes,
     replay: Option<Vec<replay::Skipped>>,
@@ -60,6 +63,31 @@ pub(crate) struct Review {
     blend: f32,
     painting: Option<PaintStroke>,
     pub mesh: oxy_mesh::Mesh,
+}
+
+struct StrokeSelection {
+    source: Arc<Patch>,
+    /// Available strokes in the preview, in the same order as the preview patch.
+    rows: Vec<(u32, bool)>,
+    solo: Option<u32>,
+    picking: bool,
+    already_accepted: usize,
+}
+
+impl StrokeSelection {
+    fn new(source: Arc<Patch>, indices: Vec<u32>, already_accepted: usize) -> Self {
+        Self {
+            source,
+            rows: indices.into_iter().map(|i| (i, true)).collect(),
+            solo: None,
+            picking: false,
+            already_accepted,
+        }
+    }
+
+    fn selected(&self) -> Vec<u32> {
+        self.rows.iter().filter_map(|&(i, included)| included.then_some(i)).collect()
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -87,7 +115,7 @@ struct PaintStroke {
     sampled: HashMap<usize, (Vec2, f32)>,
 }
 
-fn contributions(strokes: &[SavedStroke], point_count: usize) -> Vec<Vec3> {
+fn contributions<'a>(strokes: impl IntoIterator<Item = &'a SavedStroke>, point_count: usize) -> Vec<Vec3> {
     let mut total = vec![Vec3::ZERO; point_count];
     for stroke in strokes {
         for (&v, &delta) in stroke.vertices.iter().zip(&stroke.deltas) {
@@ -97,7 +125,11 @@ fn contributions(strokes: &[SavedStroke], point_count: usize) -> Vec<Vec3> {
     total
 }
 
-fn conflict_points(local: &[SavedStroke], incoming: &[SavedStroke], n: usize) -> Vec<ConflictPoint> {
+fn conflict_points<'a>(
+    local: &[SavedStroke],
+    incoming: impl Iterator<Item = &'a SavedStroke>,
+    n: usize,
+) -> Vec<ConflictPoint> {
     contributions(local, n)
         .into_iter()
         .zip(contributions(incoming, n))
@@ -154,6 +186,21 @@ fn canonical_strokes(living: &Living, piece: &Piece, order: &[u32]) -> SavedStro
     checkpoint_strokes(saved, order)
 }
 
+fn remaining_strokes(source: &Patch, accepted: &[bool]) -> (Patch, Vec<u32>) {
+    let mut patch = source.clone();
+    let mut index = 0;
+    let mut indices = Vec::new();
+    patch.strokes.strokes.retain(|_| {
+        let include = !accepted[index];
+        if include {
+            indices.push(index as u32);
+        }
+        index += 1;
+        include
+    });
+    (patch, indices)
+}
+
 fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map: bool) -> Mesh {
     let mut mesh = source.clone();
     let mut touched = BTreeSet::new();
@@ -171,7 +218,7 @@ fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map:
             }
         }
     }
-    for stroke in &review.patch.strokes.strokes {
+    for stroke in review.incoming(true) {
         let factor = stroke.strength * review.strength;
         for (i, (&v, &delta)) in stroke.vertices.iter().zip(&stroke.deltas).enumerate() {
             let v = review.by_vertex[v as usize];
@@ -183,7 +230,7 @@ fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map:
             touched.insert(v);
         }
     }
-    if !solo {
+    if !solo && review.selection.as_ref().is_none_or(|s| s.solo.is_none()) {
         for &point in &review.conflicts {
             let v = review.by_vertex[point.vertex as usize];
             mesh.positions[v as usize] += point.correction() * review.strength;
@@ -261,6 +308,7 @@ impl Editor {
             positions: piece.mesh.positions.clone().into(),
             order: order.into(),
             receipts: Vec::new(),
+            draft: None,
         };
         if !checkpoint.valid() {
             return Err("This piece has invalid checkpoint geometry".into());
@@ -338,14 +386,16 @@ impl Editor {
         Ok((bytes, count, original - count))
     }
 
-    fn verify_patch_source(&self, checkpoint: &Checkpoint, id: [u8; 32], patch: &Patch) -> Result<(), String> {
+    fn verify_patch_source(&self, checkpoint: &Checkpoint, id: [u8; 32], patch: &Patch) -> Result<Vec<bool>, String> {
         if patch.checkpoint != checkpoint.id || patch.strokes.vertices as usize != checkpoint.positions.len() {
             return Err("This patch belongs to a different sculpt checkpoint".into());
         }
-        if checkpoint.receipts.iter().any(|(other, group)| *other == id && self.living.group(*group).is_some()) {
+        let accepted =
+            checkpoint.accepted_strokes(id, patch.strokes.strokes.len(), |group| self.living.group(group).is_some());
+        if accepted.iter().all(|&selected| selected) {
             return Err("This sculpt patch is already applied".into());
         }
-        Ok(())
+        Ok(accepted)
     }
 
     pub(crate) fn start_patch_replay(&mut self) -> Result<(), String> {
@@ -362,18 +412,23 @@ impl Editor {
             return Err("The project changed. Open the patch again to replay it.".into());
         }
         let checkpoint = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
-        self.verify_patch_source(checkpoint, offer.id, &offer.patch)?;
+        let accepted = self.verify_patch_source(checkpoint, offer.id, &offer.patch)?;
         let scale = scene_scale(checkpoint);
         let mesh = piece.mesh.clone();
         let alphas = self.alphas.clone();
         let offer = self.patches.replay_offer.take().unwrap();
+        let (patch, indices) = remaining_strokes(&offer.patch, &accepted);
         let replay = ReplayResult {
             document: offer.document,
             piece: offer.piece,
             revision: offer.revision,
             versions: [mesh.topology_version(), mesh.edit_version(), mesh.face_version()],
             id: offer.id,
-            patch: offer.patch,
+            patch,
+            source: offer.patch,
+            draft: offer.draft,
+            indices,
+            already_accepted: accepted.iter().filter(|&&taken| taken).count(),
             skipped: Vec::new(),
         };
         self.start_job("Project sculpt patch".into(), Vec::new(), move || {
@@ -415,10 +470,12 @@ impl Editor {
             faces: result.versions[2],
             id: result.id,
             patch: result.patch,
+            selection: Some(StrokeSelection::new(result.source, result.indices, result.already_accepted)),
             strength: 1.0,
             solo: false,
             show_overlap: false,
             by_vertex: (0..mesh.vertex_count() as u32).collect(),
+            live_to_stroke: (0..mesh.vertex_count() as u32).collect(),
             overlap: coverage,
             local: SavedStrokes::default(),
             replay: Some(result.skipped),
@@ -436,27 +493,46 @@ impl Editor {
         review.mesh = preview_mesh(mesh, checkpoint, &review, false, false);
         self.patches.review = Some(review);
         self.patches.open = true;
+        if let Some(draft) = result.draft {
+            self.restore_patch_draft(&draft)?;
+        }
         Ok(())
     }
 
     pub(crate) fn review_sculpt_patch(&mut self, id: [u8; 32], patch: Patch) -> Result<(), String> {
+        self.begin_patch_review(id, Arc::new(patch), None)
+    }
+
+    fn begin_patch_review(
+        &mut self,
+        id: [u8; 32],
+        source: Arc<Patch>,
+        draft: Option<Arc<ReviewDraft>>,
+    ) -> Result<(), String> {
         self.patches.replay_offer = None;
         let piece = self.patch_piece()?;
         let c = piece.sculpt_checkpoint.as_deref().ok_or("Open the shared checkpoint project first")?;
         if !c.valid() {
             return Err("This piece has invalid checkpoint geometry".into());
         }
-        self.verify_patch_source(c, id, &patch)?;
-        validate_vdm_assets(&patch)?;
+        let accepted = self.verify_patch_source(c, id, &source)?;
+        validate_vdm_assets(&source)?;
         if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh.triangles, &c.order) != c.topology {
-            self.patches.replay_offer =
-                Some(ReplayOffer { document: self.id, piece: piece.id, revision: self.history.revision(), id, patch });
+            self.patches.replay_offer = Some(ReplayOffer {
+                document: self.id,
+                piece: piece.id,
+                revision: self.history.revision(),
+                id,
+                patch: source,
+                draft,
+            });
             self.patches.open = true;
             self.status = "Topology changed. Preview the patch’s brush recipes on the current surface.".into();
             return Ok(());
         }
         let mut local = canonical_strokes(&self.living, piece, &c.order);
         verify_baseline(&piece.mesh.positions, c, &local)?;
+        let (patch, indices) = remaining_strokes(&source, &accepted);
         for stroke in &patch.strokes.strokes {
             if oxy_sculpt::preset::kind_from_key(&stroke.brush).is_none() {
                 return Err(format!("This version does not recognize the {} brush in the patch", stroke.brush));
@@ -466,7 +542,7 @@ impl Editor {
         let overlap = overlap_vertices(&local.strokes[c.prefix_len as usize..], &patch.strokes.strokes);
         local.strokes.drain(..c.prefix_len as usize);
         local.strokes.iter_mut().for_each(|stroke| stroke.recipe.clear());
-        let conflicts = conflict_points(&local.strokes, &patch.strokes.strokes, c.order.len());
+        let conflicts = conflict_points(&local.strokes, patch.strokes.strokes.iter(), c.order.len());
         let by_vertex = inverse(&c.order);
         let conflict_by_live = conflict_by_live(&conflicts, &by_vertex);
         let mut review = Review {
@@ -478,10 +554,12 @@ impl Editor {
             faces: piece.mesh.face_version(),
             id,
             patch,
+            selection: Some(StrokeSelection::new(source, indices, accepted.iter().filter(|&&taken| taken).count())),
             strength: 1.0,
             solo: false,
             show_overlap: false,
             by_vertex,
+            live_to_stroke: c.order.clone(),
             overlap,
             local,
             replay: None,
@@ -499,6 +577,9 @@ impl Editor {
         review.mesh = preview_mesh(&piece.mesh, c, &review, false, false);
         self.patches.review = Some(review);
         self.patches.open = true;
+        if let Some(draft) = draft {
+            self.restore_patch_draft(&draft)?;
+        }
         Ok(())
     }
 
@@ -544,11 +625,153 @@ impl Editor {
         Ok(())
     }
 
+    pub(crate) fn select_patch_strokes(&mut self, selected: &[u32]) -> Result<(), String> {
+        let review = self.current_patch_preview().ok_or("The patch preview expired after the project changed")?;
+        let (strength, solo, overlap) = (review.strength, review.solo, review.show_overlap);
+        let review = self.patches.review.as_mut().unwrap();
+        let selection = review.selection.as_mut().ok_or("This is a saved conflict resolution")?;
+        for (index, included) in &mut selection.rows {
+            *included = selected.binary_search(index).is_ok();
+        }
+        review.refresh_overlap();
+        if review.conflicts.is_empty() && review.comparison.take().is_some() {
+            self.apply_pane_canvas();
+        }
+        self.update_sculpt_preview(strength, solo, overlap)
+    }
+
+    fn solo_patch_stroke(&mut self, stroke: Option<u32>) -> Result<(), String> {
+        let review = self.current_patch_preview().ok_or("The patch preview expired after the project changed")?;
+        let comparing = review.comparison.is_some();
+        if comparing {
+            self.set_patch_comparison(false)?;
+        }
+        let review = self.patches.review.as_mut().unwrap();
+        let selection = review.selection.as_mut().ok_or("This is a saved conflict resolution")?;
+        selection.solo = stroke;
+        let (strength, solo, map) = (review.strength, review.solo, review.show_overlap);
+        self.update_sculpt_preview(strength, solo, map)
+    }
+
+    pub(crate) fn save_patch_draft(&mut self) -> Result<(), String> {
+        let review = self.current_patch_preview().ok_or("The patch preview expired after the project changed")?;
+        let selection = review.selection.as_ref().ok_or("Apply the conflict resolution to save its changes")?;
+        if self
+            .scene
+            .active()
+            .sculpt_checkpoint
+            .as_ref()
+            .and_then(|c| c.draft.as_ref())
+            .is_some_and(|draft| draft.file != review.id)
+        {
+            return Err("This checkpoint already has a draft for another patch. Resume or discard it first.".into());
+        }
+        let draft = ReviewDraft {
+            file: review.id,
+            patch: encode_patch(&selection.source).map_err(|err| err.to_string())?.into(),
+            selected: selection.selected(),
+            strength: review.strength,
+            local: prefix_hash(&review.local.strokes),
+            masks: review.conflicts.iter().filter(|p| p.mask != Vec2::ZERO).map(|p| (p.vertex, p.mask)).collect(),
+        };
+        self.change_saved_patch_draft(Some(Arc::new(draft)), "Save sculpt patch draft")?;
+        self.close_patch_review();
+        self.status = "Patch draft saved in this project. Save the project to keep it after closing.".into();
+        Ok(())
+    }
+
+    fn change_saved_patch_draft(&mut self, draft: Option<Arc<ReviewDraft>>, label: &str) -> Result<(), String> {
+        let piece = self.scene.active_mut();
+        let previous = piece.sculpt_checkpoint.clone();
+        let checkpoint = piece.sculpt_checkpoint.as_mut().ok_or("The sculpt checkpoint was removed")?;
+        Arc::make_mut(checkpoint).draft = draft;
+        let piece = piece.id;
+        self.history.record(label, oxy_history::Step::SculptCheckpoint { piece, previous });
+        Ok(())
+    }
+
+    pub(crate) fn resume_patch_draft(&mut self) -> Result<(), String> {
+        let piece = self.patch_piece()?;
+        let draft = piece.sculpt_checkpoint.as_ref().and_then(|c| c.draft.clone()).ok_or("No saved patch draft")?;
+        let patch = oxy_doc::format::decode_patch(&draft.patch).map_err(|err| err.to_string())?;
+        if draft.selected.last().is_some_and(|&i| i as usize >= patch.strokes.strokes.len()) {
+            return Err("The saved draft refers to a missing stroke".into());
+        }
+        self.begin_patch_review(draft.file, Arc::new(patch), Some(draft))
+    }
+
+    fn restore_patch_draft(&mut self, draft: &ReviewDraft) -> Result<(), String> {
+        self.select_patch_strokes(&draft.selected)?;
+        let review = self.patches.review.as_mut().unwrap();
+        let matches = draft.local == prefix_hash(&review.local.strokes);
+        if matches {
+            for point in &mut review.conflicts {
+                if let Ok(i) = draft.masks.binary_search_by_key(&point.vertex, |&(v, _)| v) {
+                    point.mask = draft.masks[i].1;
+                }
+            }
+        }
+        let show_masks = matches && !draft.masks.is_empty() && !review.conflicts.is_empty();
+        self.update_sculpt_preview(draft.strength, false, show_masks)?;
+        if show_masks {
+            self.set_patch_comparison(true)?;
+        } else if !matches && !draft.masks.is_empty() {
+            self.status = "The local strokes changed. Review the overlap and paint the resolution again.".into();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pick_patch_stroke(&mut self, pos: Vec2) -> bool {
+        let Some(review) = self.current_patch_preview() else { return false };
+        let Some(selection) = &review.selection else { return false };
+        if !selection.picking {
+            return false;
+        }
+        let [x, y, w, h] = self.canvas;
+        let (eye, ray) = self.camera.ray(pos - Vec2::new(x, y), Vec2::new(w, h));
+        let picked = review.mesh.raycast(eye, ray).and_then(|hit| {
+            let mut points = Vec::new();
+            let radius = self.camera.world_per_pixel(hit.point, h) * self.pixels_per_point * 12.0;
+            surface_dab(&review.mesh, hit, radius, |v, weight| {
+                points.push((review.vertex_id(v), weight));
+            });
+            let best = review
+                .patch
+                .strokes
+                .strokes
+                .iter()
+                .zip(&selection.rows)
+                .rev()
+                .filter_map(|(stroke, &(index, _))| {
+                    let weight = points
+                        .iter()
+                        .filter(|&&(v, _)| stroke.vertices.binary_search(&v).is_ok())
+                        .map(|&(_, w)| w)
+                        .max_by(f32::total_cmp)?;
+                    Some((index, weight))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            best.map(|(index, _)| index)
+        });
+        if let Some(index) = picked {
+            self.patches.review.as_mut().unwrap().selection.as_mut().unwrap().picking = false;
+            if let Err(err) = self.solo_patch_stroke(Some(index)) {
+                self.status = err;
+            }
+        } else {
+            self.status = "Click near a stroke’s change to solo it.".into();
+        }
+        true
+    }
+
     pub(crate) fn apply_sculpt_patch(&mut self) -> Result<(), String> {
         if self.current_patch_preview().is_none() {
             return Err("The patch preview expired after the project changed".into());
         }
-        let review = self.patches.review.take().unwrap();
+        let review = self.patches.review.as_ref().unwrap();
+        if review.selection.as_ref().is_some_and(|s| s.selected().is_empty()) {
+            return Err("Select at least one incoming stroke to apply".into());
+        }
         let (piece, c) = if review.replay.is_some() {
             let piece = self.patch_piece()?;
             let checkpoint = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
@@ -562,6 +785,14 @@ impl Editor {
         };
         let (piece_id, topology, points) = (piece.id, piece.mesh.topology_version(), piece.mesh.vertex_count());
         let checkpoint = c.id;
+        let mut receipts = c.receipts.clone();
+        let order = c.order.clone();
+        let draft = c.draft.clone();
+        receipts.retain(|receipt| self.living.group(receipt.group).is_some());
+        if review.editing.is_none() && receipts.len() >= MAX_RECEIPTS {
+            return Err("This checkpoint has reached its imported patch limit".into());
+        }
+        let mut review = self.patches.review.take().unwrap();
         let mut correction: Vec<_> = review
             .conflicts
             .iter()
@@ -596,14 +827,27 @@ impl Editor {
             self.apply_pane_canvas();
             return Ok(());
         }
-        let mut receipts = c.receipts.clone();
-        receipts.retain(|(_, group)| self.living.group(*group).is_some());
-        if receipts.len() >= MAX_RECEIPTS {
-            return Err("This checkpoint has reached its imported patch limit".into());
-        }
+        let selection = review.selection.take().expect("incoming patch selection");
+        let accepted = selection.selected();
+        let remaining: Vec<_> = selection.rows.iter().filter_map(|&(i, included)| (!included).then_some(i)).collect();
+        let other_draft = draft.filter(|d| d.file != review.id);
+        let keep_draft = if remaining.is_empty() || other_draft.is_some() {
+            other_draft
+        } else {
+            Some(Arc::new(ReviewDraft {
+                file: review.id,
+                patch: encode_patch(&selection.source).map_err(|err| err.to_string())?.into(),
+                selected: remaining,
+                strength: review.strength,
+                local: [0; 32],
+                masks: Vec::new(),
+            }))
+        };
+        let mut rows = selection.rows.into_iter();
+        review.patch.strokes.strokes.retain(|_| rows.next().unwrap().1);
         let brought = patch_alphas(&review.patch);
         let strokes =
-            if review.replay.is_some() { review.patch.strokes } else { review.patch.strokes.renumbered(&c.order) };
+            if review.replay.is_some() { review.patch.strokes } else { review.patch.strokes.renumbered(&order) };
         let group = self.living.next_group;
         let name = review.patch.name;
         let mut alphas = self.alphas.clone();
@@ -692,8 +936,11 @@ impl Editor {
                 self.documents[self.active_document].add_library_alpha(alpha);
             }
         }
-        receipts.push((review.id, group));
-        Arc::make_mut(self.scene.active_mut().sculpt_checkpoint.as_mut().unwrap()).receipts = receipts;
+        let complete = accepted.len() == selection.source.strokes.strokes.len();
+        let checkpoint = Arc::make_mut(self.scene.active_mut().sculpt_checkpoint.as_mut().unwrap());
+        receipts.push(Receipt { file: review.id, group, accepted: (!complete).then_some(accepted) });
+        checkpoint.receipts = receipts;
+        checkpoint.draft = keep_draft;
         if self.scene.active().mesh.is_painted() {
             self.reveal_vertex_color();
         }
@@ -722,8 +969,8 @@ impl Editor {
         let id = c
             .receipts
             .iter()
-            .find(|(_, group)| *group == group_id)
-            .map(|(id, _)| *id)
+            .find(|receipt| receipt.group == group_id)
+            .map(|receipt| receipt.file)
             .ok_or("The patch no longer belongs to this checkpoint")?;
         let adjustment = &saved.strokes[data.stroke as usize];
         if !group.visible || adjustment.strength != 1.0 {
@@ -782,11 +1029,13 @@ impl Editor {
                 strokes: incoming,
                 alphas: Vec::new(),
             },
+            selection: None,
             strength: group.strength,
             solo: false,
             show_overlap: true,
             conflict_by_live: conflict_by_live(&data.points, &by_vertex),
             by_vertex,
+            live_to_stroke: c.order.clone(),
             overlap: data.points.iter().map(|p| p.vertex).collect(),
             local,
             replay: None,
@@ -815,8 +1064,13 @@ impl Editor {
         let piece = self.scene.active();
         let c = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
         let source = review.mine.as_ref().unwrap_or(&piece.mesh);
-        review.comparison = show.then(|| [source.clone(), preview_mesh(source, c, &review, true, false)]);
+        review.comparison = None;
         if show {
+            if let Some(selection) = &mut review.selection {
+                selection.solo = None;
+                selection.picking = false;
+            }
+            review.comparison = Some([source.clone(), preview_mesh(source, c, &review, true, false)]);
             review.solo = false;
             review.show_overlap = true;
         }
@@ -916,6 +1170,44 @@ impl Editor {
 }
 
 impl Review {
+    fn incoming(&self, preview: bool) -> impl Iterator<Item = &SavedStroke> + Clone {
+        self.patch.strokes.strokes.iter().enumerate().filter_map(move |(i, stroke)| {
+            let include = self.selection.as_ref().is_none_or(|s| {
+                let (index, included) = s.rows[i];
+                if preview { s.solo.map_or(included, |solo| solo == index) } else { included }
+            });
+            include.then_some(stroke)
+        })
+    }
+
+    fn vertex_id(&self, live: u32) -> u32 {
+        // Replayed strokes already use live mesh indices. Exact patches use
+        // checkpoint correspondence, stored as a reverse map in the review.
+        self.live_to_stroke[live as usize]
+    }
+
+    fn refresh_overlap(&mut self) {
+        if self.replay.is_some() {
+            self.overlap = self
+                .incoming(false)
+                .flat_map(|s| s.vertices.iter().copied())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            return;
+        }
+        let overlap = overlap_vertices(&self.local.strokes, self.incoming(false));
+        let mut conflicts = conflict_points(&self.local.strokes, self.incoming(false), self.by_vertex.len());
+        for point in &mut conflicts {
+            if let Ok(i) = self.conflicts.binary_search_by_key(&point.vertex, |p| p.vertex) {
+                point.mask = self.conflicts[i].mask;
+            }
+        }
+        self.overlap = overlap;
+        self.conflict_by_live = conflict_by_live(&conflicts, &self.by_vertex);
+        self.conflicts = conflicts;
+    }
+
     pub(crate) fn brush_radius(&self) -> Option<f32> {
         self.comparison.is_some().then_some(self.radius)
     }
@@ -962,7 +1254,10 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         let (mut strength, mut solo, mut overlap) = (review.strength, review.solo, review.show_overlap);
         let mut compare = review.comparison.is_some();
         let (mut brush, mut radius, mut blend) = (review.brush, review.radius, review.blend);
-        let (mut apply, mut cancel) = (false, false);
+        let (mut apply, mut cancel, mut save_draft) = (false, false, false);
+        let mut selected = review.selection.as_ref().map(StrokeSelection::selected);
+        let mut single = None;
+        let mut pick = review.selection.as_ref().is_some_and(|s| s.picking);
         egui::Window::new("Review sculpt patch")
             .id(egui::Id::unique("sculpt_patch_review"))
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-20.0, 116.0))
@@ -988,6 +1283,52 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                     }
                 } else {
                     ui.label(format!("{count} strokes · {} overlapping vertices", review.overlap.len()));
+                }
+                if let (Some(selection), Some(selected)) = (&review.selection, &mut selected) {
+                    if selection.already_accepted != 0 {
+                        ui.label(format!("{} already accepted", selection.already_accepted));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Select all").clicked() {
+                            *selected = selection.rows.iter().map(|&(i, _)| i).collect();
+                        }
+                        if ui.small_button("Clear selection").clicked() {
+                            selected.clear();
+                        }
+                        if ui.toggle_value(&mut pick, "Pick in viewport").clicked() && pick {
+                            single = Some(None);
+                            compare = false;
+                        }
+                    });
+                    if pick {
+                        ui.small("Click near an edit to solo its stroke.");
+                    }
+                    egui::ScrollArea::vertical().id_salt("patch_strokes").max_height(148.0).show(ui, |ui| {
+                        for (&(index, _), stroke) in selection.rows.iter().zip(&review.patch.strokes.strokes) {
+                            ui.horizontal(|ui| {
+                                let mut include = selected.binary_search(&index).is_ok();
+                                let brush = match oxy_sculpt::preset::kind_from_key(&stroke.brush) {
+                                    Some(kind) => kind.label(),
+                                    None => stroke.brush.as_str(),
+                                };
+                                if ui.checkbox(&mut include, format!("{} · {brush}", index + 1)).changed() {
+                                    match selected.binary_search(&index) {
+                                        Ok(i) if !include => {
+                                            selected.remove(i);
+                                        }
+                                        Err(i) if include => selected.insert(i, index),
+                                        _ => {}
+                                    }
+                                }
+                                let soloed = selection.solo == Some(index);
+                                if ui.selectable_label(soloed, if soloed { "Show all" } else { "Solo" }).clicked() {
+                                    single = Some((!soloed).then_some(index));
+                                    compare = false;
+                                    pick = false;
+                                }
+                            });
+                        }
+                    });
                 }
                 ui.add(
                     egui::Slider::new(&mut strength, 0.0..=1.5)
@@ -1024,30 +1365,61 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                 }
                 let map_label = if review.replay.is_some() { "Show projected coverage" } else { "Show overlap" };
                 ui.add_enabled_ui(!review.overlap.is_empty(), |ui| ui.checkbox(&mut overlap, map_label));
-                ui.horizontal(|ui| {
-                    let label = if review.editing.is_some() { "Apply resolution" } else { "Apply patch" };
-                    apply = ui.add_enabled(count != 0, egui::Button::new(label)).clicked();
+                ui.horizontal_wrapped(|ui| {
+                    let selected = selected.as_ref().map_or(count, Vec::len);
+                    let label = if review.editing.is_some() {
+                        "Apply resolution".into()
+                    } else {
+                        format!("Apply {selected} selected")
+                    };
+                    apply = ui.add_enabled(selected != 0, egui::Button::new(label)).clicked();
+                    if review.selection.is_some() {
+                        save_draft = ui.button("Save draft and close").clicked();
+                    }
                     cancel = ui.button("Cancel").clicked();
                 });
             });
         if cancel {
             ed.close_patch_review();
-        } else if apply {
-            if let Err(err) = ed.apply_sculpt_patch() {
-                ed.status = err;
-                ed.apply_pane_canvas();
+            return None;
+        }
+        let changed = (strength, solo, overlap) != (review.strength, review.solo, review.show_overlap);
+        let selection_changed = selected
+            .as_ref()
+            .is_some_and(|rows| review.selection.as_ref().is_some_and(|selection| *rows != selection.selected()));
+        let review = ed.patches.review.as_mut().unwrap();
+        (review.brush, review.radius, review.blend) = (brush, radius, blend);
+        if let Some(selection) = &mut review.selection
+            && selection.picking != pick
+        {
+            selection.picking = pick;
+        }
+        let update = (|| {
+            if selection_changed {
+                ed.select_patch_strokes(&selected.unwrap())?;
             }
-        } else {
-            let changed = (strength, solo, overlap) != (review.strength, review.solo, review.show_overlap);
-            let toggle = compare != review.comparison.is_some();
-            let review = ed.patches.review.as_mut().unwrap();
-            (review.brush, review.radius, review.blend) = (brush, radius, blend);
-            if changed && let Err(err) = ed.update_sculpt_preview(strength, solo, overlap) {
-                ed.status = err;
+            if changed {
+                ed.update_sculpt_preview(strength, solo, overlap)?;
             }
-            if toggle && let Err(err) = ed.set_patch_comparison(compare) {
-                ed.status = err;
+            if let Some(stroke) = single {
+                ed.solo_patch_stroke(stroke)?;
             }
+            if compare != ed.patch_comparing() {
+                ed.set_patch_comparison(compare)?;
+            }
+            if ed.patch_comparing() && ed.current_patch_preview().is_some_and(|r| r.conflicts.is_empty()) {
+                ed.set_patch_comparison(false)?;
+            }
+            if apply {
+                ed.apply_sculpt_patch()?;
+            } else if save_draft {
+                ed.save_patch_draft()?;
+            }
+            Ok::<(), String>(())
+        })();
+        if let Err(err) = update {
+            ed.status = err;
+            ed.apply_pane_canvas();
         }
         return None;
     }
@@ -1073,6 +1445,20 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         let has_checkpoint = ed.scene.try_active().is_some_and(|p| p.sculpt_checkpoint.is_some());
         if has_checkpoint {
             ui.label("This piece has a checkpoint.");
+            if ed.scene.active().sculpt_checkpoint.as_ref().is_some_and(|c| c.draft.is_some()) {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Resume review draft").clicked()
+                        && let Err(err) = ed.resume_patch_draft()
+                    {
+                        ed.status = err;
+                    }
+                    if ui.small_button("Discard draft").clicked()
+                        && let Err(err) = ed.change_saved_patch_draft(None, "Discard sculpt patch draft")
+                    {
+                        ed.status = err;
+                    }
+                });
+            }
             if ui
                 .button("Create new checkpoint")
                 .on_hover_text("Updates the starting point for future patches. Undo restores the previous checkpoint.")

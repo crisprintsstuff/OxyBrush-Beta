@@ -9,6 +9,10 @@ pub(crate) struct ReplayResult {
     pub versions: [u64; 3],
     pub id: [u8; 32],
     pub patch: Patch,
+    pub source: Arc<Patch>,
+    pub draft: Option<Arc<ReviewDraft>>,
+    pub indices: Vec<u32>,
+    pub already_accepted: usize,
     pub(super) skipped: Vec<Skipped>,
 }
 
@@ -38,7 +42,8 @@ pub(super) fn project(
     let mut changed = 0;
     let baseline = &SurfaceChange { vertices: Vec::new(), deltas: Vec::new(), colors: Vec::new(), applied: 0.0 };
     let mut strokes = Vec::new();
-    for (index, mut stroke) in std::mem::take(&mut result.patch.strokes.strokes).into_iter().enumerate() {
+    let indices = std::mem::take(&mut result.indices);
+    for (index, mut stroke) in indices.into_iter().zip(std::mem::take(&mut result.patch.strokes.strokes)) {
         let projected = (|| {
             if stroke.strength == 0.0 {
                 return Err("Zero strength");
@@ -65,7 +70,7 @@ pub(super) fn project(
             Ok(())
         })();
         if let Err(reason) = projected {
-            result.skipped.push(Skipped { stroke: index + 1, brush: stroke.brush, reason });
+            result.skipped.push(Skipped { stroke: index as usize + 1, brush: stroke.brush, reason });
             continue;
         }
         changed += stroke.vertices.len();
@@ -75,6 +80,7 @@ pub(super) fn project(
         {
             return Err("The reprojected changes exceed this piece’s replay limits".into());
         }
+        result.indices.push(index);
         strokes.push(stroke);
     }
     result.patch.strokes.strokes = strokes;

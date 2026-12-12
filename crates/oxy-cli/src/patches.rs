@@ -218,7 +218,7 @@ fn merge(target: &Path, path: &Path, out: Option<&Path>, options: &Options<'_>) 
     if !(0.0..=150.0).contains(&strength) {
         return Err("--strength needs a percentage from 0 to 150".into());
     }
-    let (id, patch) = read_patch(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let (id, mut patch) = read_patch(path).map_err(|err| format!("{}: {err}", path.display()))?;
     let mut scene = load_project(target)?;
     let index = select_piece(&scene, options.piece, |c| c.id == patch.checkpoint)?;
     let piece = &mut scene.pieces[index];
@@ -226,10 +226,16 @@ fn merge(target: &Path, path: &Path, out: Option<&Path>, options: &Options<'_>) 
     if patch.strokes.vertices as usize != c.positions.len() {
         return Err("The patch has a different checkpoint vertex count".into());
     }
-    if c.receipts.iter().any(|(fingerprint, group)| *fingerprint == id && has_group(piece, *group)) {
+    let accepted = c.accepted_strokes(id, patch.strokes.strokes.len(), |group| has_group(piece, group));
+    let remaining: Vec<_> =
+        accepted.iter().enumerate().filter_map(|(i, accepted)| (!accepted).then_some(i as u32)).collect();
+    if remaining.is_empty() {
         return Err("This sculpt patch is already applied".into());
     }
     validate_patch(c, &patch)?;
+    let mut applied = accepted.iter();
+    patch.strokes.strokes.retain(|_| !applied.next().unwrap());
+    let selection = (remaining.len() != accepted.len()).then_some(remaining);
     let overlap = overlap_vertices(&local.strokes[c.prefix_len as usize..], &patch.strokes.strokes).len();
     let count = patch.strokes.strokes.len();
     let point_word = if overlap == 1 { "vertex" } else { "vertices" };
@@ -240,7 +246,7 @@ fn merge(target: &Path, path: &Path, out: Option<&Path>, options: &Options<'_>) 
     let report =
         format!("{title} on {} at {strength}% · {count} stroke(s) · {overlap} overlapping {point_word}", piece.name);
     let Some(out) = out else { return Ok(report) };
-    apply(piece, id, patch, strength / 100.0, &mut scene.alphas)?;
+    apply(piece, id, selection, patch, strength / 100.0, &mut scene.alphas)?;
     create_parent(out)?;
     format::save(&scene, out).map_err(|err| format!("{}: {err}", out.display()))?;
     Ok(format!("Wrote {} · {report}", out.display()))
@@ -262,13 +268,14 @@ fn has_group(piece: &PieceData, group: u32) -> bool {
 fn apply(
     piece: &mut PieceData,
     id: [u8; 32],
+    accepted: Option<Vec<u32>>,
     patch: Patch,
     strength: f32,
     alphas: &mut Vec<AlphaData>,
 ) -> Result<(), String> {
     let checkpoint = piece.sculpt_checkpoint.as_ref().expect("validated checkpoint");
     let mut receipts = checkpoint.receipts.clone();
-    receipts.retain(|(_, group)| has_group(piece, *group));
+    receipts.retain(|receipt| has_group(piece, receipt.group));
     if receipts.len() >= MAX_RECEIPTS {
         return Err("This checkpoint has reached its imported patch limit".into());
     }
@@ -309,8 +316,12 @@ fn apply(
     }
     saved.strokes.extend(incoming.strokes);
     saved.groups.push(SavedStrokeGroup { id: group, name: patch.name, strength, visible: true, resolution: None });
-    receipts.push((id, group));
-    Arc::make_mut(piece.sculpt_checkpoint.as_mut().expect("validated checkpoint")).receipts = receipts;
+    receipts.push(oxy_doc::sculpt_patch::Receipt { file: id, group, accepted });
+    let checkpoint = Arc::make_mut(piece.sculpt_checkpoint.as_mut().expect("validated checkpoint"));
+    checkpoint.receipts = receipts;
+    if checkpoint.draft.as_ref().is_some_and(|draft| draft.file == id) {
+        checkpoint.draft = None;
+    }
     for alpha in patch.alphas {
         if !alphas.contains(&alpha) {
             alphas.push(alpha);
