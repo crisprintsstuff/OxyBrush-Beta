@@ -204,11 +204,28 @@ fn remaining_strokes(source: &Patch, accepted: &[bool]) -> (Patch, Vec<u32>) {
     (patch, indices)
 }
 
+fn native_patch_stroke(
+    level: Option<usize>,
+    points: usize,
+    vertices: &[u32],
+    deltas: &[Vec3],
+    colors: &[Vec3],
+) -> Result<Option<NativeStroke>, String> {
+    let Some(level) = level else { return Ok(None) };
+    let record = |deltas: &[Vec3]| {
+        LevelDisplacements::from_parts(level, points, vertices.iter().copied().zip(deltas.iter().copied()).collect())
+            .ok_or("The patch does not fit this subdivision level")
+    };
+    let positions = record(deltas)?;
+    let colors = (!colors.is_empty()).then(|| record(colors)).transpose()?;
+    Ok(Some(NativeStroke { positions, colors }))
+}
+
 fn preview_mesh(source: &Mesh, c: &Checkpoint, review: &Review, solo: bool, map: bool) -> Mesh {
     let mut mesh = source.clone();
     let mut touched = BTreeSet::new();
     if solo {
-        for (vertex, &id) in c.order.iter().enumerate() {
+        for (vertex, &id) in review.live_to_stroke.iter().enumerate() {
             if mesh.positions[vertex] != c.positions[id as usize] {
                 mesh.positions[vertex] = c.positions[id as usize];
                 touched.insert(vertex as u32);
@@ -275,36 +292,68 @@ impl Editor {
         }
         let piece = self.scene.try_active().ok_or("Select a sculpt piece")?;
         if !piece.visible
-            || piece.multires.is_some()
             || piece.link.is_some()
             || piece.spheres.is_some()
             || piece.mesh.vertex_count() == 0
             || piece.mesh.vertex_count() > MAX_VERTICES
         {
-            return Err("Use a visible, editable single-level piece with up to 500,000 vertices".into());
+            return Err("Use a visible, editable piece with up to 500,000 vertices at the active level".into());
         }
         Ok(piece)
+    }
+
+    /// Multiresolution patches use the subdivision stack's stable level indices.
+    /// Standalone pieces keep the checkpoint's saved mesh correspondence.
+    fn checkpoint_order(piece: &Piece, c: &Checkpoint) -> Result<Arc<[u32]>, String> {
+        match (c.level, &piece.multires) {
+            (None, None) => Ok(c.order.clone()),
+            (Some(level), Some(stack)) if stack.active() == level as usize && stack.is_bound_to(&piece.mesh) => {
+                Ok(stack.level_indices(&piece.mesh).into())
+            }
+            (Some(level), Some(stack)) if (level as usize) < stack.level_count() => {
+                Err(format!("Switch to subdivision level {} to use this checkpoint", level + 1))
+            }
+            _ => Err("The piece’s subdivision stack changed. Use a copy with the shared checkpoint level.".into()),
+        }
+    }
+
+    fn verify_piece_baseline(
+        piece: &Piece,
+        checkpoint: &Checkpoint,
+        order: &[u32],
+        strokes: &SavedStrokes,
+    ) -> Result<(), String> {
+        if checkpoint.level.is_none() {
+            return verify_baseline(&piece.mesh.positions, checkpoint, strokes);
+        }
+        let mut positions = vec![Vec3::ZERO; order.len()];
+        for (&index, &position) in order.iter().zip(&piece.mesh.positions) {
+            positions[index as usize] = position;
+        }
+        verify_baseline(&positions, checkpoint, strokes)
     }
 
     fn capture_checkpoint(&self, piece: &Piece) -> Result<Checkpoint, String> {
         let piece_id = piece.id;
         let mesh = &piece.mesh;
-        let (order, topology) = piece
-            .sculpt_checkpoint
-            .as_ref()
-            .filter(|c| c.order.len() == mesh.vertex_count() && topology(&mesh.triangles, &c.order) == c.topology)
-            .map_or_else(
-                || {
-                    let order: Arc<[u32]> = (0..mesh.vertex_count() as u32).collect();
-                    let signature = topology(&mesh.triangles, &order);
-                    (order, signature)
-                },
-                |c| (c.order.clone(), c.topology),
-            );
-        let mut positions = vec![Vec3::ZERO; order.len()];
-        for (&index, &position) in order.iter().zip(&mesh.positions) {
+        let level = piece.multires.as_ref().map(|stack| stack.active() as u32);
+        let live_order: Arc<[u32]> = if let Some(stack) = &piece.multires {
+            stack.level_indices(mesh).into()
+        } else if let Some(c) = piece.sculpt_checkpoint.as_ref().filter(|c| {
+            c.level.is_none()
+                && c.order.len() == mesh.vertex_count()
+                && topology(&mesh.triangles, &c.order) == c.topology
+        }) {
+            c.order.clone()
+        } else {
+            (0..mesh.vertex_count() as u32).collect()
+        };
+        let topology = topology(&mesh.triangles, &live_order);
+        let mut positions = vec![Vec3::ZERO; live_order.len()];
+        for (&index, &position) in live_order.iter().zip(&mesh.positions) {
             positions[index as usize] = position;
         }
+        let order = if level.is_some() { (0..mesh.vertex_count() as u32).collect() } else { live_order };
         let strokes = canonical_strokes(&self.living, piece, &order);
         let prefix = prefix_hash(&strokes.strokes);
         let mut id = Sha256::new();
@@ -322,6 +371,7 @@ impl Editor {
             topology,
             prefix,
             prefix_len: strokes.strokes.len() as u32,
+            level,
             positions: positions.into(),
             order,
             receipts: Vec::new(),
@@ -352,20 +402,25 @@ impl Editor {
         let piece = self.patch_piece()?;
         let c =
             piece.sculpt_checkpoint.as_deref().ok_or("Create a checkpoint or open the shared project copy first")?;
+        let order = Self::checkpoint_order(piece, c)?;
         if c.order.len() != piece.mesh.vertex_count()
             || !c.valid()
-            || topology(&piece.mesh.triangles, &c.order) != c.topology
+            || topology(&piece.mesh.triangles, &order) != c.topology
         {
             return Err("The mesh topology no longer matches the sculpt checkpoint".into());
         }
         let local = canonical_strokes(&self.living, piece, &c.order);
-        verify_baseline(&piece.mesh.positions, c, &local)?;
+        Self::verify_piece_baseline(piece, c, &order, &local)?;
         Ok((piece, c, local))
     }
 
     pub(crate) fn patch_proposal_snapshot(&self) -> Result<(Mesh, Arc<Checkpoint>), String> {
-        let (piece, _, _) = self.matching_checkpoint()?;
-        Ok((piece.mesh.clone(), piece.sculpt_checkpoint.as_ref().unwrap().clone()))
+        let (piece, checkpoint, _) = self.matching_checkpoint()?;
+        let mut snapshot = piece.sculpt_checkpoint.as_ref().unwrap().clone();
+        if checkpoint.level.is_some() {
+            Arc::make_mut(&mut snapshot).order = Self::checkpoint_order(piece, checkpoint)?;
+        }
+        Ok((piece.mesh.clone(), snapshot))
     }
 
     pub(crate) fn export_sculpt_patch(&self) -> Result<(Vec<u8>, usize, usize), String> {
@@ -398,6 +453,10 @@ impl Editor {
         local.strokes.drain(..start);
         let original = local.strokes.len();
         local.strokes.retain(|stroke| stroke.strength > 0.0 && !stroke.vertices.is_empty());
+        for stroke in &mut local.strokes {
+            stroke.native = None;
+            stroke.native_color = None;
+        }
         if local.strokes.is_empty() {
             return Err("Make an editable stroke after the checkpoint before exporting".into());
         }
@@ -570,7 +629,11 @@ impl Editor {
         }
         let accepted = self.verify_patch_source(c, id, &source)?;
         validate_vdm_assets(&source)?;
-        if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh.triangles, &c.order) != c.topology {
+        let live_order = Self::checkpoint_order(piece, c)?;
+        if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh.triangles, &live_order) != c.topology {
+            if c.level.is_some() {
+                return Err("Use a matching subdivision level and topology for this Sculpt Patch".into());
+            }
             self.patches.replay_offer = Some(ReplayOffer {
                 document: self.id,
                 piece: piece.id,
@@ -584,7 +647,7 @@ impl Editor {
             return Ok(());
         }
         let mut local = canonical_strokes(&self.living, piece, &c.order);
-        verify_baseline(&piece.mesh.positions, c, &local)?;
+        Self::verify_piece_baseline(piece, c, &live_order, &local)?;
         let (patch, indices) = remaining_strokes(&source, &accepted);
         for stroke in &patch.strokes.strokes {
             if oxy_sculpt::preset::kind_from_key(&stroke.brush).is_none() {
@@ -596,7 +659,7 @@ impl Editor {
         local.strokes.drain(..c.prefix_len as usize);
         local.strokes.iter_mut().for_each(|stroke| stroke.recipe.clear());
         let conflicts = conflict_points(&local.strokes, patch.strokes.strokes.iter(), c.order.len());
-        let by_vertex = inverse(&c.order);
+        let by_vertex = inverse(&live_order);
         let conflict_by_live = conflict_by_live(&conflicts, &by_vertex);
         let mut review = Review {
             document: self.id,
@@ -612,7 +675,7 @@ impl Editor {
             solo: false,
             show_overlap: false,
             by_vertex,
-            live_to_stroke: c.order.clone(),
+            live_to_stroke: live_order,
             overlap,
             local,
             replay: None,
@@ -838,8 +901,9 @@ impl Editor {
         };
         let (piece_id, topology, points) = (piece.id, piece.mesh.topology_version(), piece.mesh.vertex_count());
         let checkpoint = c.id;
+        let level = c.level.map(|n| n as usize);
         let mut receipts = c.receipts.clone();
-        let order = c.order.clone();
+        let order = review.live_to_stroke.clone();
         let draft = c.draft.clone();
         receipts.retain(|receipt| self.living.group(receipt.group).is_some());
         if review.editing.is_none() && receipts.len() >= MAX_RECEIPTS {
@@ -898,6 +962,20 @@ impl Editor {
         };
         let mut rows = selection.rows.into_iter();
         review.patch.strokes.strokes.retain(|_| rows.next().unwrap().1);
+        let native = review
+            .patch
+            .strokes
+            .strokes
+            .iter()
+            .map(|stroke| native_patch_stroke(level, points, &stroke.vertices, &stroke.deltas, &stroke.colors))
+            .collect::<Result<Vec<_>, _>>()?;
+        let native_adjustment = if level.is_some() && review.conflicts.iter().any(|point| point.mask != Vec2::ZERO) {
+            let (vertices, deltas): (Vec<_>, Vec<_>) =
+                review.conflicts.iter().map(|point| (point.vertex, point.correction())).unzip();
+            native_patch_stroke(level, points, &vertices, &deltas, &[])?
+        } else {
+            None
+        };
         let brought = patch_alphas(&review.patch);
         let strokes =
             if review.replay.is_some() { review.patch.strokes } else { review.patch.strokes.renumbered(&order) };
@@ -918,7 +996,7 @@ impl Editor {
                 resolution: None,
             });
             living.selected.clear();
-            for stroke in strokes.strokes {
+            for (stroke, native) in strokes.strokes.into_iter().zip(native) {
                 let id = living.next_id;
                 living.next_id += 1;
                 let recipe = StrokeRecipe::from_bytes(&stroke.recipe, &find).ok().map(Arc::new);
@@ -935,7 +1013,7 @@ impl Editor {
                     points,
                     vertices: stroke.vertices,
                     deltas: stroke.deltas,
-                    native: None,
+                    native,
                     colors: stroke.colors,
                     strength: stroke.strength,
                     deleted: false,
@@ -960,7 +1038,7 @@ impl Editor {
                     points,
                     vertices,
                     deltas,
-                    native: None,
+                    native: native_adjustment,
                     colors: Vec::new(),
                     strength: 1.0,
                     deleted: false,
@@ -1010,6 +1088,9 @@ impl Editor {
 impl Editor {
     pub(crate) fn reopen_patch_resolution(&mut self, group_id: u32) -> Result<(), String> {
         let (piece, c, mut local) = self.matching_checkpoint()?;
+        if c.level.is_some() {
+            return Err("Saved conflict painting can be reopened on single-level pieces".into());
+        }
         let group = self.living.group(group_id).ok_or("This patch group was removed")?;
         let saved = self.living.saved(piece).ok_or("The patch strokes are unavailable")?;
         let data = saved
@@ -1542,7 +1623,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                 .flat_map(|piece| ed.living.groups_of(piece.id))
                 .filter(|group| {
                     group.resolution.as_ref().is_some_and(|data| {
-                        ed.scene.active().sculpt_checkpoint.as_ref().is_some_and(|c| c.id == data.checkpoint)
+                        ed.scene
+                            .active()
+                            .sculpt_checkpoint
+                            .as_ref()
+                            .is_some_and(|c| c.level.is_none() && c.id == data.checkpoint)
                     })
                 })
                 .map(|group| (group.id, group.name.clone()))

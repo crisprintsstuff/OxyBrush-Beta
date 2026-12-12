@@ -85,8 +85,18 @@ pub(super) fn decode_checkpoint(data: &[u8], vertices: Option<usize>) -> Result<
     let order = (0..count).map(|_| r.u32()).collect::<Result<Vec<_>>>()?.into();
     let receipts =
         (0..receipt_count).map(|_| Ok(Receipt::whole(hash(&mut r)?, r.u32()?))).collect::<Result<Vec<_>>>()?;
-    let checkpoint =
-        Checkpoint { id, topology, prefix, prefix_len, positions, order, receipts, draft: None, versions: Vec::new() };
+    let checkpoint = Checkpoint {
+        id,
+        topology,
+        prefix,
+        prefix_len,
+        level: None,
+        positions,
+        order,
+        receipts,
+        draft: None,
+        versions: Vec::new(),
+    };
     if r.remaining() != 0 || !checkpoint.valid() {
         return Err(invalid("Invalid sculpt checkpoint correspondence"));
     }
@@ -468,6 +478,7 @@ mod tests {
             topology: [0; 32],
             prefix: [0; 32],
             prefix_len: 0,
+            level: None,
             positions: vec![Vec3::ZERO].into(),
             order: vec![0].into(),
             receipts: Vec::new(),

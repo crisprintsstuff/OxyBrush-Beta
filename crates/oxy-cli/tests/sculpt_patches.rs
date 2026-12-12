@@ -31,6 +31,7 @@ fn piece(name: &str, id: u8) -> PieceData {
         topology: topology(&piece.mesh.triangles, &order),
         prefix: prefix_hash(&[]),
         prefix_len: 0,
+        level: None,
         positions: piece.mesh.positions.clone().into(),
         order: order.into(),
         receipts: Vec::new(),
