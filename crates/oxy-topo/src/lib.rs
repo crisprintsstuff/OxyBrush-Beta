@@ -19,7 +19,8 @@ pub mod uv_seams;
 pub mod winding;
 
 pub use auto_retopo::{
-    AutoRetopoError, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint, auto_retopo, auto_retopo_with_report,
+    AutoRetopoError, AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint, auto_retopo,
+    auto_retopo_with_report,
 };
 pub use decimate::decimate;
 pub use oxy_vdb::BooleanOp;

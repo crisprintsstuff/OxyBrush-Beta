@@ -14,6 +14,8 @@
 //! Phase 3 adds orientation stroke constraints, singularity attractors,
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
+mod guide_pairs;
+
 use crate::remesh::voxel_remesh_geometry;
 use glam::{Quat, Vec2, Vec3};
 use oxy_mesh::{Aabb, Mesh, MeshData, WHITE};
@@ -144,8 +146,14 @@ pub fn auto_retopo(source: &Mesh, opts: AutoRetopoOptions) -> Result<Mesh, AutoR
 
 pub struct AutoRetopoResult {
     pub mesh: Mesh,
-    /// The voxel fallback bypasses the orientation field and its guides.
-    pub field_aligned: bool,
+    pub method: AutoRetopoMethod,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoRetopoMethod {
+    Field,
+    GuidePairs { field_error: AutoRetopoError },
+    Voxel { field_error: AutoRetopoError },
 }
 
 pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
@@ -226,16 +234,32 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     } else {
         fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
     };
-    let field_aligned = candidate.is_ok();
-    let mut out = match candidate {
-        Ok(out) => out,
+    let (mut out, method) = match candidate {
+        Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight && single_source() => {
-            // Recover the entire original shape when the field covers only
-            // fragments. Validate the voxel result before accepting it.
-            let mut fallback = voxel_fallback(source, area, target, min_tris, opts.pure_quad).ok_or(error)?;
-            snap(&mut fallback);
-            check_coverage(&fallback)?;
-            fallback
+            let paired = (!opts.orientation_constraints.is_empty())
+                .then(|| guide_pairs::extract(source, &opts, rho_target))
+                .flatten()
+                .filter(|mesh| mesh.triangle_count() >= min_tris && check_coverage(mesh).is_ok())
+                .and_then(|mut mesh| {
+                    if opts.snap_to_surface && !guide_pairs::snap_without_flips(&mut mesh, snap) {
+                        return None;
+                    }
+                    check_coverage(&mesh).ok()?;
+                    guide_pairs::covers_source(source, &mesh, rho_target).then_some(mesh)
+                });
+            if let Some(mesh) = paired {
+                (mesh, AutoRetopoMethod::GuidePairs { field_error: error })
+            } else {
+                // Recover a closed surface when neither field extraction nor
+                // pairing its source cage could preserve full coverage.
+                let Some(mut fallback) = voxel_fallback(source, area, target, min_tris, opts.pure_quad) else {
+                    return Err(error);
+                };
+                snap(&mut fallback);
+                check_coverage(&fallback)?;
+                (fallback, AutoRetopoMethod::Voxel { field_error: error })
+            }
         }
         Err(error) => return Err(error),
     };
@@ -244,7 +268,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     if opts.transfer_attributes {
         crate::transfer_attributes(&[source], &mut out);
     }
-    Ok(AutoRetopoResult { mesh: out, field_aligned })
+    Ok(AutoRetopoResult { mesh: out, method })
 }
 
 /// A repaired field fragment can be watertight while omitting a large area of
@@ -2270,12 +2294,7 @@ mod tests {
         let source = primitives::icosphere(2, 1.0);
         let report = auto_retopo_with_report(
             &source,
-            AutoRetopoOptions {
-                target_faces: 250,
-                prefer_source_mesh: true,
-                orientation_constraints: vec![OrientationConstraint { position: Vec3::Z, direction: Vec3::X }],
-                ..Default::default()
-            },
+            AutoRetopoOptions { target_faces: 250, prefer_source_mesh: true, ..Default::default() },
         )
         .expect("a closed sphere can fall back to voxels");
         let (quads, triangles) = report.mesh.quad_and_triangle_counts();

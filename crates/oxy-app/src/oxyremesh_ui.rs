@@ -6,7 +6,7 @@ use crate::splat_ui::{BoundScan, RemeshRebind};
 use egui::{Button, Color32, DragValue, Rect, Stroke, Ui, pos2};
 use glam::{Vec2, Vec3};
 use oxy_mesh::Mesh;
-use oxy_topo::{AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
+use oxy_topo::{AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const JOB: &str = "OxyRemesh preview";
@@ -236,10 +236,14 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
         return "OxyRemesh preview expired. Preview the current guides again.".into();
     }
     let draft = doc.oxyremesh_draft.as_mut().unwrap();
-    let field_aligned = preview.output.field_aligned;
+    let status = match preview.output.method {
+        AutoRetopoMethod::Field => "OxyRemesh preview ready",
+        AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
+        AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
+    };
     draft.show_result = true;
     draft.preview = Some(preview);
-    if field_aligned { "OxyRemesh preview ready".into() } else { "OxyRemesh preview used the voxel fallback".into() }
+    status.into()
 }
 
 pub(crate) fn apply(ed: &mut Editor) {
@@ -557,8 +561,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             }
             if let Some(preview) = &draft.preview {
                 ui.label(format!("{} quads", preview.output.mesh.quad_count()));
-                if !preview.output.field_aligned {
-                    ui.small("Voxel fallback. Flow guides were skipped.");
+                match &preview.output.method {
+                    AutoRetopoMethod::Field => {}
+                    AutoRetopoMethod::GuidePairs { field_error } => {
+                        ui.small("Paired faces along guides").on_hover_text(field_error.to_string());
+                    }
+                    AutoRetopoMethod::Voxel { field_error } => {
+                        ui.small("Voxel fallback. Flow guides were skipped.").on_hover_text(field_error.to_string());
+                    }
                 }
             }
             if removes_levels || removes_uvs {
@@ -656,7 +666,7 @@ mod tests {
             Preview {
                 session: draft.id,
                 generation: draft.generation,
-                output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), field_aligned: true },
+                output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
                 scan: None,
             }
         };
@@ -664,8 +674,9 @@ mod tests {
         let pending = worker_result(&ed);
         draw(&mut ed, 280.0);
         assert!(finish(&mut ed.documents[0], pending).contains("expired"));
-        let pending = worker_result(&ed);
-        assert_eq!(finish(&mut ed.documents[0], pending), "OxyRemesh preview ready");
+        let mut pending = worker_result(&ed);
+        pending.output.method = AutoRetopoMethod::GuidePairs { field_error: oxy_topo::AutoRetopoError::Degenerate };
+        assert_eq!(finish(&mut ed.documents[0], pending), "OxyRemesh paired faces along the flow guides");
         assert!(ed.preview_in_place().is_some());
         ed.scene.active_mut().mesh.mark_all_dirty();
         assert!(ed.preview_in_place().is_none());
