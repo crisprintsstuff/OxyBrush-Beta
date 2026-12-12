@@ -2677,6 +2677,25 @@ impl App {
             }
             return None;
         }
+        if self.editor.custom_menu_key_capture.is_some() {
+            if event.state == ElementState::Pressed
+                && !event.repeat
+                && let Some(key) = key
+            {
+                let chord = self.chord(key);
+                if key == KeyId::Escape && !chord.ctrl && !chord.shift && !chord.alt {
+                    self.editor.custom_menu_key_capture = None;
+                } else if let Some(capture) = &mut self.editor.custom_menu_key_capture {
+                    capture.pressed = Some(chord);
+                }
+            }
+            return None;
+        }
+        if self.editor.open_custom_menu.is_some() && key == Some(KeyId::Escape) && event.state == ElementState::Pressed
+        {
+            self.editor.open_custom_menu = None;
+            return None;
+        }
         if self.editor.keymap_capture.is_some() {
             if event.state == ElementState::Pressed && !event.repeat {
                 self.capture_key(key);
@@ -2735,7 +2754,12 @@ impl App {
             self.editor.pick_brush_from_key(brush);
             return None;
         }
-        let cmd = self.editor.keymap.command_for(chord)?;
+        let Some(cmd) = self.editor.keymap.command_for(chord) else {
+            if !event.repeat {
+                crate::custom_menus::open_shortcut(&mut self.editor, chord, &self.egui_ctx);
+            }
+            return None;
+        };
         if cmd == CommandId::QuickMenu || (cmd == CommandId::BrushFinder && self.editor.palette.is_some()) {
             return None;
         }
@@ -3029,6 +3053,8 @@ impl ApplicationHandler for App {
             && key.physical_key == PhysicalKey::Code(KeyCode::Tab)
             && !self.egui_ctx.text_edit_focused()
             && self.editor.keymap_capture.is_none()
+            && self.editor.custom_menu_key_capture.is_none()
+            && self.editor.open_custom_menu.is_none()
             && self.editor.screenshot_options.is_none()
         {
             if let Some(id) = self.egui_ctx.memory(|m| m.focused()) {
@@ -3334,6 +3360,8 @@ impl ApplicationHandler for App {
             // slider so the key the user pressed is the one that gets bound.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let capture_or_quick = self.editor.keymap_capture.is_some()
+                    || self.editor.custom_menu_key_capture.is_some()
+                    || (self.editor.open_custom_menu.is_some() && key_id(event) == Some(KeyId::Escape))
                     || (event.state == ElementState::Released && self.editor.quick_menu.is_some_and(|q| q.held));
                 if self.editor.screenshot_options.is_none()
                     && self.editor.pending_draft_navigation.is_none()

@@ -386,7 +386,7 @@ impl Chord {
         parts.join("+")
     }
 
-    fn token(self) -> String {
+    pub(crate) fn token(self) -> String {
         let key = self.key.token();
         let mut parts = Vec::new();
         if self.ctrl {
