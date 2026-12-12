@@ -828,7 +828,7 @@ pub mod plain {
     pub const PIECE_ACTIVATE: &str = "Make this piece the one you sculpt. You can also Alt+click it in the view. Ctrl/Cmd+click picks it as well, so the transform gizmo moves it with the active piece.";
     pub const PRESETS: &str = "Saved brushes: use one, save the current brush, or share it as a code or a file.";
     pub const PRESET_NAME: &str = "Name to save the current brush under.";
-    pub const PRESET_SAVE: &str = "Save the current brush, including its size, strength, falloff and alpha.";
+    pub const PRESET_SAVE: &str = "Save the current brush settings. VDM stamp presets include the displacement map.";
     pub const PRESET_CODE: &str = "Paste a brush code that starts with oxyb1:.";
     pub const PRESET_ADD: &str = "Add the pasted brush code to your presets.";
     pub const PRESET_IMPORT: &str = "Load a brush preset from an .oxbrush file.";

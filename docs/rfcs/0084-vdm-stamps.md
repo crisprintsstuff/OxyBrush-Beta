@@ -1,6 +1,6 @@
 # RFC 0084 · Vector displacement stamps
 
-**Status** · Desktop Beta import, stamping, and plane bake. [Request #222](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/222)
+**Status** · Desktop Beta import, stamping, plane bake, and portable presets. [Request #222](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/222)
 
 A vector displacement map (VDM) describes movement along three axes at
 each pixel. A stamp can push vertices sideways as well as lift them from
@@ -78,6 +78,22 @@ stamp radius to half the original plane's diagonal.
 The initial bake supports up to two million triangles and two million
 vertices. A bake runs in the background and writes the EXR atomically.
 
+## Reuse and share
+
+While **VDM stamp** is active, open **Presets…**, name the brush, and save it.
+Choose the preset from the library or add it to a named brush shelf. It
+restores the map, size, strength, and other brush settings. Use **Export
+to a file…** to share a VDM preset and **Import file…** to load it.
+The exported .oxbrush contains the map, so the original EXR can be moved
+or deleted. VDM presets use the file workflow. Other presets can still
+be shared as brush codes.
+
+The portable format starts with the seven ASCII bytes of OXYVDM1 followed
+by a line feed. Three little-endian u32 values give the settings byte count,
+width, and height. UTF-8 preset settings follow, then signed little-endian
+RGB float32 samples in row order. Older text presets still load. The map
+has the same dimensions and finite-sample requirements as EXR import.
+
 ## Follow-up
 
-Carry VDM maps in presets or replay recipes.
+Carry VDM maps in replay recipes.

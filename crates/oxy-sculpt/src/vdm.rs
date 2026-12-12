@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3};
 use oxy_mesh::Mesh;
 use std::collections::HashMap;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct VdmMap {
     size: [u32; 2],
     half_extent: Vec2,
@@ -24,6 +24,14 @@ impl VdmMap {
         }
         let half_extent = Vec2::new(width as f32, height as f32).normalize();
         Some(Self { size, half_extent, vectors })
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    pub fn vectors(&self) -> &[Vec3] {
+        &self.vectors
     }
 
     fn sample(&self, offset: Vec2) -> Option<Vec3> {

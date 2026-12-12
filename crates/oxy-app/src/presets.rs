@@ -2,9 +2,17 @@
 //! per-user data folder (`…/oxybrush/brushes`, or `%LOCALAPPDATA%\OxyBrush\
 //! brushes` on Windows). Writes are atomic (temp file + rename).
 
-use oxy_sculpt::BrushPreset;
-use oxy_sculpt::preset::{EXTENSION, FILE_HEADER};
+use glam::Vec3;
+use oxy_sculpt::preset::EXTENSION;
+use oxy_sculpt::vdm::VdmMap;
+use oxy_sculpt::{BrushKind, BrushPreset};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const VDM_HEADER: &[u8] = b"OXYVDM1\n";
+const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
 pub fn library_dir() -> Option<PathBuf> {
     let app = if cfg!(windows) { "OxyBrush" } else { "oxybrush" };
@@ -27,21 +35,53 @@ pub fn load_all(dir: &Path) -> Vec<BrushPreset> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION))
-        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-        .filter_map(|t| BrushPreset::from_text(&t).ok())
+        .filter_map(|e| read_file(&e.path()).ok())
         .collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     out
 }
 
-/// Write `preset` to `path` atomically.
-pub fn write_file(preset: &BrushPreset, path: &Path) -> std::io::Result<()> {
+/// Write a preset atomically. VDM files add a binary payload so the signed
+/// vectors retain full precision without a separate EXR.
+pub fn write_file(preset: &BrushPreset, path: &Path) -> io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
-    std::fs::write(&tmp, preset.to_text())?;
-    std::fs::rename(&tmp, path)
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{EXTENSION}.{}.{id}.tmp", std::process::id()));
+    let file = File::create_new(&tmp)?;
+    let result = write_preset(preset, BufWriter::new(file)).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_preset(preset: &BrushPreset, mut file: impl Write) -> io::Result<()> {
+    let text = preset.to_text();
+    if text.len() > MAX_SETTINGS_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Brush settings exceed 64 KiB"));
+    }
+    if let Some(map) = &preset.vdm {
+        let size = map.size();
+        if preset.kind != BrushKind::Draw || size.into_iter().any(|n| !(2..=crate::vdm_import::MAX_SIDE).contains(&n)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid VDM brush or image dimensions"));
+        }
+        file.write_all(VDM_HEADER)?;
+        for value in [text.len() as u32, size[0], size[1]] {
+            file.write_all(&value.to_le_bytes())?;
+        }
+        file.write_all(text.as_bytes())?;
+        for vector in map.vectors() {
+            for value in vector.to_array() {
+                file.write_all(&value.to_le_bytes())?;
+            }
+        }
+    } else {
+        file.write_all(text.as_bytes())?;
+    }
+    file.flush()
 }
 
 /// Save into the library, replacing a preset of the same name.
@@ -74,17 +114,77 @@ pub fn rename(dir: &Path, old: &str, new: &str) -> std::io::Result<()> {
 
 /// Read a preset file chosen by the user (`.oxbrush`).
 pub fn read_file(path: &Path) -> Result<BrushPreset, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    if !text.trim_start().starts_with(FILE_HEADER) && !text.contains("brush =") {
-        return Err("not an OxyBrush brush preset".into());
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut input = BufReader::new(file);
+    if input.fill_buf().map_err(|e| e.to_string())?.starts_with(VDM_HEADER) {
+        input.consume(VDM_HEADER.len());
+        return read_vdm(input, size);
+    }
+    let mut text = String::new();
+    input.take(MAX_SETTINGS_BYTES as u64 + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() > MAX_SETTINGS_BYTES {
+        return Err("Brush settings exceed 64 KiB".into());
     }
     BrushPreset::from_text(&text)
+}
+
+fn read_vdm(mut input: impl Read, file_bytes: u64) -> Result<BrushPreset, String> {
+    let mut word = || {
+        let mut bytes = [0; 4];
+        input.read_exact(&mut bytes).map(|()| u32::from_le_bytes(bytes)).map_err(|e| e.to_string())
+    };
+    let text_bytes = word()? as usize;
+    let size = [word()?, word()?];
+    if text_bytes > MAX_SETTINGS_BYTES || size.into_iter().any(|n| !(2..=crate::vdm_import::MAX_SIDE).contains(&n)) {
+        return Err("Invalid VDM preset dimensions or settings length".into());
+    }
+    let count = (size[0] * size[1]) as usize;
+    if file_bytes != (VDM_HEADER.len() + 12 + text_bytes + count * 12) as u64 {
+        return Err("VDM preset length does not match its header".into());
+    }
+    let mut text = vec![0; text_bytes];
+    input.read_exact(&mut text).map_err(|e| e.to_string())?;
+    let mut preset = BrushPreset::from_text(std::str::from_utf8(&text).map_err(|e| e.to_string())?)?;
+    if preset.kind != BrushKind::Draw {
+        return Err("VDM presets must use Draw".into());
+    }
+    let mut vectors = Vec::with_capacity(count);
+    let mut pixel = [0; 12];
+    for _ in 0..count {
+        input.read_exact(&mut pixel).map_err(|e| e.to_string())?;
+        let components = pixel.as_chunks::<4>().0;
+        vectors.push(Vec3::new(
+            f32::from_le_bytes(components[0]),
+            f32::from_le_bytes(components[1]),
+            f32::from_le_bytes(components[2]),
+        ));
+    }
+    let map = VdmMap::new(size, vectors).ok_or("VDM displacement values must be finite")?;
+    preset.vdm = Some(map.into());
+    preset.stroke_mode = crate::editor::StrokeMode::VdmStamp.key().into();
+    Ok(preset)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxy_sculpt::BrushKind;
+
+    #[test]
+    fn vdm_preset_is_self_contained_and_rejects_truncated_or_invalid_vectors() {
+        let mut preset = BrushPreset::new("Signed stamp", BrushKind::Draw);
+        preset.stroke_mode = "vdm-stamp".into();
+        let vector = Vec3::new(-1.5, 0.25, 11.0);
+        preset.vdm = Some(VdmMap::new([2, 3], vec![vector; 6]).unwrap().into());
+        let mut bytes = Vec::new();
+        write_preset(&preset, &mut bytes).unwrap();
+        let read = |data: &[u8]| read_vdm(&data[VDM_HEADER.len()..], data.len() as u64);
+        assert_eq!(read(&bytes).unwrap(), preset);
+        assert!(read(&bytes[..bytes.len() - 1]).unwrap_err().contains("length"));
+        let last = bytes.len() - 4;
+        bytes[last..].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(read(&bytes).unwrap_err().contains("finite"));
+    }
 
     #[test]
     fn library_save_load_replace_delete() {

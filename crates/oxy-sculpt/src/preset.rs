@@ -55,6 +55,8 @@ pub struct BrushPreset {
     pub crease_pinch: f32,
     /// "freehand", "line" or "stamp" (interpreted by the app).
     pub stroke_mode: String,
+    /// Embedded displacement for a portable desktop VDM preset.
+    pub vdm: Option<std::sync::Arc<crate::vdm::VdmMap>>,
     /// Stabilizer distance in points (0 = off).
     pub stabilizer_pt: f32,
     /// Pressure curve exponent (1 = linear).
@@ -101,6 +103,7 @@ impl BrushPreset {
             noise_scale: 3.0,
             crease_pinch: 0.3,
             stroke_mode: "freehand".into(),
+            vdm: None,
             stabilizer_pt: 0.0,
             pressure_gamma: 1.0,
             alpha: None,
