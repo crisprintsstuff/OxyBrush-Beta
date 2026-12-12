@@ -238,6 +238,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     let draft = doc.oxyremesh_draft.as_mut().unwrap();
     let status = match preview.output.method {
         AutoRetopoMethod::Field => "OxyRemesh preview ready",
+        AutoRetopoMethod::RadialCharts { .. } => "OxyRemesh fit quads to the guide charts",
         AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
         AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
     };
@@ -563,6 +564,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label(format!("{} quads", preview.output.mesh.quad_count()));
                 match &preview.output.method {
                     AutoRetopoMethod::Field => {}
+                    AutoRetopoMethod::RadialCharts { field_error } => {
+                        ui.small("Radial guide charts").on_hover_text(field_error.to_string());
+                    }
                     AutoRetopoMethod::GuidePairs { field_error } => {
                         ui.small("Paired faces along guides").on_hover_text(field_error.to_string());
                     }
@@ -675,8 +679,8 @@ mod tests {
         draw(&mut ed, 280.0);
         assert!(finish(&mut ed.documents[0], pending).contains("expired"));
         let mut pending = worker_result(&ed);
-        pending.output.method = AutoRetopoMethod::GuidePairs { field_error: oxy_topo::AutoRetopoError::Degenerate };
-        assert_eq!(finish(&mut ed.documents[0], pending), "OxyRemesh paired faces along the flow guides");
+        pending.output.method = AutoRetopoMethod::RadialCharts { field_error: oxy_topo::AutoRetopoError::Degenerate };
+        assert_eq!(finish(&mut ed.documents[0], pending), "OxyRemesh fit quads to the guide charts");
         assert!(ed.preview_in_place().is_some());
         ed.scene.active_mut().mesh.mark_all_dirty();
         assert!(ed.preview_in_place().is_none());

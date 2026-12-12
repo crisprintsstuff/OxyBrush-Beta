@@ -44,12 +44,59 @@ impl Transform {
     }
 }
 
+/// Union-find with a chart transform from each parent to its child.
+struct SeamForest {
+    parents: Vec<usize>,
+    transforms: Vec<Transform>,
+    sizes: Vec<usize>,
+}
+
+impl SeamForest {
+    fn new(size: usize) -> Self {
+        Self { parents: (0..size).collect(), transforms: vec![Transform::IDENTITY; size], sizes: vec![1; size] }
+    }
+
+    fn root(&self, mut i: usize) -> (usize, Transform) {
+        let mut transform = Transform::IDENTITY;
+        while self.parents[i] != i {
+            transform = transform.after(self.transforms[i]);
+            i = self.parents[i];
+        }
+        (i, transform)
+    }
+
+    fn translation_on_path(&self, a: usize, b: usize, turns: u8) -> Option<DVec2> {
+        let (ra, from_a_root) = self.root(a);
+        let (rb, from_b_root) = self.root(b);
+        let path = from_b_root.after(from_a_root.inverse());
+        (ra == rb && path.turns == turns).then_some(path.shift)
+    }
+
+    fn join(&mut self, a: usize, b: usize, forward: Transform) {
+        let (ra, from_a_root) = self.root(a);
+        let (rb, from_b_root) = self.root(b);
+        if ra == rb {
+            return;
+        }
+        let a_to_b = from_b_root.inverse().after(forward).after(from_a_root);
+        if self.sizes[ra] < self.sizes[rb] {
+            self.parents[ra] = rb;
+            self.transforms[ra] = a_to_b.inverse();
+            self.sizes[rb] += self.sizes[ra];
+        } else {
+            self.parents[rb] = ra;
+            self.transforms[rb] = a_to_b;
+            self.sizes[ra] += self.sizes[rb];
+        }
+    }
+}
+
 impl UvCutTopology {
-    /// Choose the closest grid transition on each seam and fit the cut UVs
-    /// jointly. Independently rounded transitions may conflict around a
-    /// cycle; those candidates are rejected by the joint fit.
+    /// Prefer the closest grid transitions. When independent rounding is
+    /// inconsistent, keep the best fits first and close each translation
+    /// loop using the offsets already implied by its connected endpoints.
     pub fn fit_automatic_seam_uvs(&self, initial: &[Vec2]) -> Option<Vec<Vec2>> {
-        let transitions = self
+        let candidates = self
             .seams
             .iter()
             .map(|&[first, second]| {
@@ -58,6 +105,32 @@ impl UvCutTopology {
                 closest_transition(a, b)
             })
             .collect::<Option<Vec<_>>>()?;
+        let mut transitions: Vec<_> = candidates.iter().map(|&(transition, _)| transition).collect();
+        if let Some(fitted) = self.fit_seam_uvs(initial, &transitions) {
+            return Some(fitted);
+        }
+        let mut order: Vec<_> = (0..self.seams.len()).collect();
+        order.sort_unstable_by(|&a, &b| candidates[a].1.total_cmp(&candidates[b].1).then(a.cmp(&b)));
+        let mut forest = SeamForest::new(initial.len());
+        for i in order {
+            let [a, b] = self.seams[i];
+            let turn = transitions[i].quarter_turns;
+            let [first, second] = std::array::from_fn(|k| forest.translation_on_path(a[k], b[k], turn));
+            if let Some(shift) = first.or(second) {
+                // A translation belongs to the whole edge. Allow one cell
+                // of rounding error, and let the exact fit check all cycles.
+                if second.is_some_and(|other| other != shift)
+                    || (shift - transitions[i].translation.as_dvec2()).abs().max_element() > 1.0
+                {
+                    return None;
+                }
+                transitions[i].translation = grid_translation(shift)?;
+            }
+            let forward = Transform { turns: turn, shift: transitions[i].translation.as_dvec2() };
+            for k in 0..2 {
+                forest.join(a[k], b[k], forward);
+            }
+        }
         self.fit_seam_uvs(initial, &transitions)
     }
 
@@ -143,7 +216,12 @@ impl UvCutTopology {
     }
 }
 
-fn closest_transition(first: [DVec2; 2], second: [DVec2; 2]) -> Option<UvSeamTransition> {
+fn grid_translation(shift: DVec2) -> Option<IVec2> {
+    (shift.is_finite() && shift.min_element() >= f64::from(i32::MIN) && shift.max_element() <= f64::from(i32::MAX))
+        .then(|| shift.as_ivec2())
+}
+
+fn closest_transition(first: [DVec2; 2], second: [DVec2; 2]) -> Option<(UvSeamTransition, f64)> {
     (0..4)
         .filter_map(|quarter_turns| {
             let [a, b] = first.map(|p| Transform::rotate(p, quarter_turns));
@@ -152,17 +230,11 @@ fn closest_transition(first: [DVec2; 2], second: [DVec2; 2]) -> Option<UvSeamTra
             // For a fixed rotation, the closest integer translation is
             // the rounded mean of the two endpoint offsets.
             let shift = ((da + db) * 0.5).round();
-            if !shift.is_finite()
-                || shift.min_element() < f64::from(i32::MIN)
-                || shift.max_element() > f64::from(i32::MAX)
-            {
-                return None;
-            }
+            let translation = grid_translation(shift)?;
             let error = (da - shift).length_squared() + (db - shift).length_squared();
-            Some((UvSeamTransition { quarter_turns, translation: shift.as_ivec2() }, error))
+            Some((UvSeamTransition { quarter_turns, translation }, error))
         })
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(transition, _)| transition)
 }
 
 #[cfg(test)]
@@ -189,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_fit_rejects_incompatible_rounded_offsets_around_a_loop() {
+    fn automatic_fit_corrects_rounded_offsets_around_a_loop() {
         let cut = UvCutTopology {
             triangles: Vec::new(),
             source_vertices: vec![0, 0, 0, 1, 1, 1],
@@ -197,7 +269,13 @@ mod tests {
         };
         let initial =
             [Vec2::ZERO, Vec2::X * 0.4, Vec2::X * 0.8, Vec2::Y * 2.0, Vec2::new(0.4, 2.0), Vec2::new(0.8, 2.0)];
-        assert!(cut.fit_automatic_seam_uvs(&initial).is_none());
+        let output = cut.fit_automatic_seam_uvs(&initial).unwrap();
+        for [a, b] in cut.seams {
+            let shift = output[b[0]] - output[a[0]];
+            assert!((shift - shift.round()).length() < 1e-5);
+            assert!((output[b[1]] - output[a[1]] - shift).length() < 1e-5);
+        }
+        assert!(output.iter().zip(initial).all(|(&a, b)| a.distance(b) < 0.5));
     }
 
     #[test]

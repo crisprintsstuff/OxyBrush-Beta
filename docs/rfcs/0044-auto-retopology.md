@@ -78,14 +78,18 @@ Guides and the last-stroke shortcut have separate workflows.
 Set the target face count and choose **Preview**. The background job
 uses the current guides and the source mesh. Switch between **Original**
 and **Quad flow**, and orbit to check the result. The preview displays
-quad edges. When the field extractor rejects a closed, connected surface,
-OxyRemesh can simplify the source and pair neighboring triangles along the
-guides. Hints spread over connected edges and stop at sharp creases. This
+quad edges. If an independent seam fit fails, a closed shell that can
+be sampled from its center can use **Radial guide charts**. Six charts
+share the same integer grid vertices at every seam. The guides fit one
+orientation together before the grid is sampled on the original surface.
+This path requires consistent guides on one side of the shell and checks
+sampled surface coverage. For other closed surfaces OxyRemesh can simplify
+the source and pair neighboring triangles along the guides. Hints spread over connected edges and stop at sharp creases. This
 route checks that the result stays watertight, preserves sampled surface
 coverage, and keeps face orientation when snapping back to the source.
 The preview labels this route **Paired faces along guides**. A **Voxel
 fallback** result follows the voxel grid and skips the guides. Hover over
-either label for the field extractor's reason. Changes to the guides or
+a recovery label for the field extractor's reason. Changes to the guides or
 target invalidate the preview.
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
@@ -147,19 +151,27 @@ interior edges after combing. A spanning forest of the remaining face adjacencie
 disk. This can add more cuts than a shortest-cut method. A seam fit now enforces supplied integer translations and quarter turns
 on the cut vertices. It projects an initial UV estimate onto the shared
 constraints and rejects inconsistent cycles. An automatic first pass now chooses the quarter turn and rounded offset
-with the least squared error at the two seam endpoints. The joint fit
-rejects incompatible choices. The cut mesh gets its initial coordinates from the orientation field. Fitted
+with the least squared error at the two seam endpoints. When independent rounding disagrees around a loop, a second pass
+starts with the closest transitions and adjusts a closing offset by up
+to one grid cell to agree with the joins already made. The same shift
+has to serve both endpoints. The exact seam fit checks every cycle after
+the adjustment. The cut mesh gets its initial coordinates from the orientation field. Fitted
 charts enter isoline extraction when seam constraints agree and the UVs
-are unfolded. Closed inputs require a boundary-free candidate. Existing
-extraction paths handle rejected candidates. Joint integer optimization and
-coverage on curved sculpts remain open.
+are unfolded. Closed inputs require a boundary-free candidate. On the 32-cell SDF
+sphere, independently rounded offsets add up to a one-cell translation
+around a seam loop, which is incompatible with the original chart fit.
+Radial guide charts avoid that disagreement by sharing one grid at
+every boundary. The same path preserves a sampled V-groove on the sphere.
+General joint integer optimization and coverage on curved sculpts remain
+open. Radial guide charts use uniform density and fixed cube corners.
 
 The voxel resample supplies geometry for the field solve. When a denser
 resample yields no usable field mesh, the solver retries on the lighter
 original mesh. After selecting and repairing the result, OxyRemesh snaps it
 to the original surface and transfers paint, mask, and face groups directly
-from that surface. If field extraction fails on a closed, connected source,
-voxelize the original at a resolution estimated from the face target. Accept
+from that surface. If the field, radial charts, and guided pairing fail on a closed,
+connected source, voxelize the original at a resolution estimated from
+the face target. Accept
 the fallback only if it is closed, connected, and within the face budget.
 Check that a closed, connected candidate reaches both ends of each axis
 of the source bounds before and after projection. An extraction that closes
