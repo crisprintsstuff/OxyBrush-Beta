@@ -137,19 +137,11 @@ pub(super) fn snap_without_flips(mesh: &mut Mesh, snap: impl FnOnce(&mut Mesh)) 
     })
 }
 
-pub(super) fn covers_source(source: &Mesh, output: &Mesh, spacing: f32) -> bool {
-    let Some(lookup) = crate::transfer::SurfaceLookup::new(&output.positions, &output.triangles) else {
-        return false;
-    };
-    // Bounding boxes alone miss holes in coverage, such as a groove
-    // flattened in the middle of an otherwise complete surface.
-    let stride = source.positions.len().div_ceil(8192).max(1);
-    source.positions.iter().step_by(stride).all(|&p| lookup.closest(p, spacing * 0.5).is_some())
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::auto_retopo::{AutoRetopoMethod, AutoRetopoOptions, OrientationConstraint, auto_retopo_with_report};
+    use crate::auto_retopo::{
+        AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint, auto_retopo_with_report,
+    };
     use crate::sdf_model::{self, BrushOperation, BrushStroke, ChiselProfile, Operation, Primitive, Shape};
     use glam::Vec3;
     use oxy_mesh::Mesh;
@@ -163,7 +155,7 @@ mod tests {
         mesh.raycast(point + Vec3::Z * 3.0, -Vec3::Z).unwrap().point
     }
 
-    fn retopo(source: &Mesh, angle: f32) -> Mesh {
+    fn retopo(source: &Mesh, angle: f32, extra: Option<OrientationConstraint>) -> AutoRetopoResult {
         let (sine, cosine) = angle.sin_cos();
         let along = Vec3::new(cosine, sine, 0.0);
         let across = Vec3::new(-sine, cosine, 0.0);
@@ -177,6 +169,7 @@ mod tests {
                     OrientationConstraint { position, direction }
                 })
             })
+            .chain(extra)
             .collect();
         let result = auto_retopo_with_report(
             source,
@@ -189,12 +182,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!matches!(result.method, AutoRetopoMethod::Voxel { .. }), "{:?}", result.method);
         assert!(crate::check_watertight(&result.mesh));
         let (quads, standalone_triangles) = result.mesh.quad_and_triangle_counts();
         assert!(quads > 0);
         assert_eq!(standalone_triangles, 0);
-        result.mesh
+        result
     }
 
     fn front_alignment(mesh: &Mesh, angle: f32) -> f32 {
@@ -224,7 +216,11 @@ mod tests {
     fn rotated_guides_steer_closed_quads_on_a_baked_sphere() {
         let source = baked_sphere(&[]);
         let angles = [0.05, 0.66];
-        let meshes = angles.map(|angle| retopo(&source, angle));
+        let meshes = angles.map(|angle| {
+            let result = retopo(&source, angle, None);
+            assert!(matches!(result.method, AutoRetopoMethod::RadialCharts { .. }), "{:?}", result.method);
+            result.mesh
+        });
         for i in 0..2 {
             let aligned = front_alignment(&meshes[i], angles[i]);
             let other = front_alignment(&meshes[1 - i], angles[i]);
@@ -240,7 +236,9 @@ mod tests {
         let mut groove = BrushStroke::new(BrushOperation::Chisel(ChiselProfile::VGroove), 0.11, 0.89, points.clone());
         groove.normals = points;
         let source = baked_sphere(&[groove]);
-        let output = retopo(&source, 0.66);
+        let result = retopo(&source, 0.66, None);
+        assert!(matches!(result.method, AutoRetopoMethod::RadialCharts { .. }), "{:?}", result.method);
+        let output = result.mesh;
         for x in [-0.4_f32, -0.2, 0.0, 0.2, 0.4] {
             let query = Vec3::new(x, -0.34, 0.0);
             let before = front_surface(&source, query).z;
@@ -249,5 +247,13 @@ mod tests {
             assert!(uncut - before > 0.06, "fixture must have a groove");
             assert!((before - after).abs() < 0.025, "groove depth changed at {x}");
         }
+    }
+
+    #[test]
+    fn guide_pairing_can_handle_guides_on_opposite_sides() {
+        let source = baked_sphere(&[]);
+        let back = OrientationConstraint { position: Vec3::NEG_Z, direction: Vec3::X * 0.12 };
+        let result = retopo(&source, 0.66, Some(back));
+        assert!(matches!(result.method, AutoRetopoMethod::GuidePairs { .. }), "{:?}", result.method);
     }
 }

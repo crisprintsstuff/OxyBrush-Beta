@@ -15,6 +15,7 @@
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
 mod guide_pairs;
+mod radial_charts;
 
 use crate::remesh::voxel_remesh_geometry;
 use glam::{Quat, Vec2, Vec3};
@@ -152,6 +153,7 @@ pub struct AutoRetopoResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoRetopoMethod {
     Field,
+    RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
 }
@@ -237,7 +239,9 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let (mut out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight && single_source() => {
-            let paired = (!opts.orientation_constraints.is_empty())
+            let charts = radial_charts::extract(source, &opts, rho_target)
+                .filter(|mesh| mesh.triangle_count() >= min_tris && check_coverage(mesh).is_ok());
+            let paired = (charts.is_none() && !opts.orientation_constraints.is_empty())
                 .then(|| guide_pairs::extract(source, &opts, rho_target))
                 .flatten()
                 .filter(|mesh| mesh.triangle_count() >= min_tris && check_coverage(mesh).is_ok())
@@ -246,9 +250,11 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
                         return None;
                     }
                     check_coverage(&mesh).ok()?;
-                    guide_pairs::covers_source(source, &mesh, rho_target).then_some(mesh)
+                    covers_source_samples(source, &mesh, rho_target).then_some(mesh)
                 });
-            if let Some(mesh) = paired {
+            if let Some(mesh) = charts {
+                (mesh, AutoRetopoMethod::RadialCharts { field_error: error })
+            } else if let Some(mesh) = paired {
                 (mesh, AutoRetopoMethod::GuidePairs { field_error: error })
             } else {
                 // Recover a closed surface when neither field extraction nor
@@ -269,6 +275,15 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         crate::transfer_attributes(&[source], &mut out);
     }
     Ok(AutoRetopoResult { mesh: out, method })
+}
+
+fn covers_source_samples(source: &Mesh, output: &Mesh, spacing: f32) -> bool {
+    let Some(lookup) = crate::transfer::SurfaceLookup::new(&output.positions, &output.triangles) else {
+        return false;
+    };
+    // Bounds alone miss local losses such as a flattened groove.
+    let stride = source.positions.len().div_ceil(8192).max(1);
+    source.positions.iter().step_by(stride).all(|&p| lookup.closest(p, spacing * 0.5).is_some())
 }
 
 /// A repaired field fragment can be watertight while omitting a large area of

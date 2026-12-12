@@ -259,8 +259,9 @@ steps. Cancel from flow guides to keep the triangle bake.
 
 For a baked contour near the requested face density, OxyRemesh attempts
 the field fit on its triangles first. If the contour and resampled field
-fits fail, a closed bake can still use the guides to pair adjacent faces
-on a simplified copy. A voxel fallback remains available.
+fits fail, a closed bake that can be sampled from its center can use the
+guides to orient six charts with joined grid edges. Guided face pairing
+and voxel recovery are also available.
 The live SDF preview continues to use the cached dual contourer.
 
 The project stores the generated mesh in `PIEC` and the ordered primitive
