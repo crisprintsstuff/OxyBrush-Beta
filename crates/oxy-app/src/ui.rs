@@ -963,7 +963,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     apply_arrangement(ui.ctx(), ed);
     let workspace_layout = ed.layout == UiLayout::Workspaces;
     let inline_scene = if workspace_layout {
-        workspaces::toolbar(ui, ed, !command_in_menu)
+        let inline_scene = workspaces::toolbar(ui, ed, !command_in_menu);
+        crate::custom_menus::toolbar(ui, ed, &mut action);
+        inline_scene
     } else {
         tab_bar(ui, ed);
         toolbar(ui, ed);
@@ -12086,6 +12088,31 @@ mod tests {
         ed.workspace.selected = Workspace::Sculpt;
         assert!(ed.workspace.is_open(Panel::Layers));
         assert!(ed.workspace.is_open(Panel::Alpha));
+    }
+
+    #[test]
+    fn custom_toolbar_runs_the_builtin_command_in_its_workspace() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        let ctx = egui::Context::default();
+        ed.workspace.place_toolbar_command("Undo", 0);
+        ed.workspace.place_toolbar_command("SdfModeling", 1);
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(crate::menu_model::toolbar_items(std::hint::black_box(&ed)));
+        }
+        eprintln!("Two toolbar commands: {:.3} ms per lookup", start.elapsed().as_secs_f64());
+        let items = crate::menu_model::toolbar_items(&ed);
+        assert!(!items[0].enabled);
+        assert!(items[1].enabled);
+        let label = items[1].label.as_str();
+        let buttons = widgets_labelled(&mut ed, &ctx, label);
+        assert_eq!(buttons.len(), 1);
+        assert!(ed.sdf_draft.is_none());
+        click_at(&mut ed, &ctx, buttons[0].center());
+        assert!(ed.sdf_draft.is_some());
+        ed.workspace.selected = crate::workspace::Workspace::Paint;
+        assert!(crate::menu_model::toolbar_items(&ed).is_empty());
     }
 
     #[test]

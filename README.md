@@ -60,7 +60,7 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 - **Your way of working:** six layouts, themes, a full keymap editor, tablet and touch support, and plugins in WebAssembly or Python.
 - **Open files:** projects in `.oxb`; import glTF/GLB, OBJ, STL, PLY, FBX and ZBrush `.ztl`/`.zpr` (OBJ, PLY and glTF/GLB with their vertex colors, shown in the viewport over the material; **Show vertex color** in **View > Shading…** hides them); export glTF/GLB (optionally compressed, quantized or meshopt, down to about a quarter of the size: File > glTF compression), FBX, OBJ, STL, PLY and 3MF (separate pieces in millimetres for slicers). UVs from OBJ and glTF/GLB are kept through subdivision levels and exported with the active level.
 
-On Beta desktop, use **Custom > Edit custom menus…** to group your most-used commands and save them with a workspace layout. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
+On Beta desktop, use **Custom > Edit custom menus…** to group your most-used commands and save them with a workspace layout. In Workspaces, expand **Toolbar** in the same editor to pin commands on a row below the project tabs. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 
 ## Try in browser
 

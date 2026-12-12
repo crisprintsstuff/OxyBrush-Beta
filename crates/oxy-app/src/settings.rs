@@ -1640,6 +1640,7 @@ impl Settings {
                 "workspace_panels" => s.workspace.read_panel_flags(v),
                 "workspace_docks" => s.workspace.read_placements(v),
                 "workspace_custom_menus" => s.workspace.read_custom_menus(v),
+                "workspace_custom_toolbar" => s.workspace.read_custom_toolbar(v),
                 "workspace_addon_layout" => s.workspace.read_addon_layout(v),
                 "workspace_dock_version" => workspace_dock_version = v.parse().unwrap_or(1),
                 "brush_shelves" => s.brush_shelves = crate::brush_shelves::Shelves::from_text(v),
