@@ -483,6 +483,7 @@ fn mesh_menu(ed: &Editor, busy: bool, include_piece_targets: bool) -> Vec<Node> 
         Node::Separator,
         cmd_on(Cmd::Remesh, "Voxel remesh", !busy),
         cmd_on(Cmd::OxyRemesh, "OxyRemesh", !busy),
+        cmd_on(Cmd::OxyRemeshGuides, "OxyRemesh flow guides…", !busy),
         cmd_on(Cmd::Decimate, "Decimate…", !busy),
         cmd_on(Cmd::ProjectDetail, "Project detail", !busy),
         cmd_on(Cmd::SubdivideProject, "Subdivide and project…", !busy && ed.scene.pieces.len() > 1),

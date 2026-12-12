@@ -867,6 +867,7 @@ pub enum Drag {
     RigPoint(Box<crate::rig_pose::RigPointDrag>),
     RigWeight(Box<crate::rig_pose::weights::WeightStroke>),
     PatchPaint,
+    OxyRemeshGuide,
     OxyMorphPaint,
     TexturePaint(Box<crate::texture_paint::Stroke>),
     ClothPull,
@@ -1308,6 +1309,7 @@ pub enum JobResult {
         source: [u64; 3],
     },
     DecimationPreview(Box<crate::decimate_ui::Preview>),
+    OxyRemeshPreview(Box<crate::oxyremesh_ui::Preview>),
     SdfPreview(Box<crate::sdf_ui::Preview>),
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
@@ -3298,6 +3300,10 @@ impl Editor {
             }
             self.activate_pane_at(p);
         }
+        if crate::oxyremesh_ui::pointer_down(self, p, button) {
+            self.orbit_picked = false;
+            return;
+        }
         if crate::measure_ui::pointer_down(self, p, button) {
             self.orbit_picked = false;
             return;
@@ -4747,6 +4753,10 @@ impl Editor {
                 true
             }
             Drag::TexturePaint(_) => self.move_texture_paint(pos),
+            Drag::OxyRemeshGuide => {
+                crate::oxyremesh_ui::pointer_moved(self, pos);
+                true
+            }
             Drag::Orbit => {
                 // Orbit around the cursor: the pivot is picked where the
                 // press was, on the drag's first move.
@@ -5203,7 +5213,10 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
-        if crate::sdf_ui::end_drag(self, false) || crate::svg_ui::end_gizmo(self, false) {
+        if crate::oxyremesh_ui::end_guide(self, false)
+            || crate::sdf_ui::end_drag(self, false)
+            || crate::svg_ui::end_gizmo(self, false)
+        {
             return;
         }
         if matches!(self.drag, Drag::RigWeight(_)) {
@@ -5450,7 +5463,10 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
-        if crate::sdf_ui::end_drag(self, true) || crate::svg_ui::end_gizmo(self, true) {
+        if crate::oxyremesh_ui::cancel(self)
+            || crate::sdf_ui::end_drag(self, true)
+            || crate::svg_ui::end_gizmo(self, true)
+        {
             return;
         }
         if matches!(self.drag, Drag::RigPoint(_)) {
@@ -9026,7 +9042,11 @@ impl Editor {
     /// Whether the current preview should show polygon edges even when the
     /// global wireframe is off (Add Primitive / Insert Primitive — [#568]).
     pub fn preview_forces_wireframe(&self) -> bool {
-        self.primitive_edit.is_some() || self.insert_preview.is_some()
+        self.primitive_edit.is_some()
+            || self.insert_preview.is_some()
+            || crate::oxyremesh_ui::preview_piece(&self.documents[self.active_document]).is_some_and(|piece| {
+                self.preview_in_place() == Some(piece) && crate::oxyremesh_ui::viewport_active(self)
+            })
     }
 
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
@@ -9064,6 +9084,9 @@ impl Editor {
             || doc.extract_preview.is_some()
             || doc.curve.as_ref().is_some_and(|c| c.living_stroke.is_none());
         if !others {
+            if crate::oxyremesh_ui::viewport_active(self) && crate::oxyremesh_ui::preview_piece(doc).is_some() {
+                return crate::oxyremesh_ui::preview_mesh(&mut self.documents[active]);
+            }
             if crate::decimate_ui::preview_piece(doc).is_some() {
                 return crate::decimate_ui::preview_mesh(&mut self.documents[active]);
             }
@@ -9132,6 +9155,11 @@ impl Editor {
         }
         if self.insert_preview.is_some() || self.extract_preview.is_some() {
             return None;
+        }
+        if crate::oxyremesh_ui::viewport_active(self)
+            && let Some(id) = crate::oxyremesh_ui::preview_piece(&self.documents[self.active_document])
+        {
+            return Some(id);
         }
         if let Some(id) = crate::decimate_ui::preview_piece(&self.documents[self.active_document]) {
             return Some(id);
@@ -9998,9 +10026,21 @@ impl Editor {
         let piece = self.scene.active();
         let scan = crate::splat_ui::BoundScan::capture(&self.scene, Some(piece.id));
         let mesh = piece.mesh.clone();
+        let opts = self.oxyremesh_options(true);
+        let target = opts.target_faces;
+        self.start_job(format!("OxyRemesh (~{target} faces)"), Vec::new(), move || {
+            oxy_topo::auto_retopo(&mesh, opts)
+                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built))
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    pub(crate) fn oxyremesh_options(&self, use_last_stroke: bool) -> oxy_topo::AutoRetopoOptions {
+        let mesh = &self.scene.active().mesh;
         let target = self.oxyremesh_target_faces.clamp(64, 100_000);
         let mut orientation_constraints = Vec::new();
-        if self.oxyremesh_guide_last_stroke
+        if use_last_stroke
+            && self.oxyremesh_guide_last_stroke
             && let Some(last) = self.last_stroke.as_ref()
             && last.piece == self.scene.active().id
             && let Some(recipe) = last.recipe.as_ref()
@@ -10025,19 +10065,14 @@ impl Editor {
                 singularity_attractors.push(c);
             }
         }
-        let opts = oxy_topo::AutoRetopoOptions {
+        oxy_topo::AutoRetopoOptions {
             target_faces: target,
             adaptivity: self.oxyremesh_adaptivity.clamp(0.0, 1.0),
             anisotropy: self.oxyremesh_anisotropy.clamp(0.0, 1.0),
             orientation_constraints,
             singularity_attractors,
             ..Default::default()
-        };
-        self.start_job(format!("OxyRemesh (~{target} faces)"), Vec::new(), move || {
-            oxy_topo::auto_retopo(&mesh, opts)
-                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built))
-                .map_err(|e| e.to_string())
-        });
+        }
     }
 
     /// Project the active piece onto other pieces (RFC 0051).
@@ -10746,6 +10781,9 @@ impl Editor {
             Ok(JobResult::DecimationPreview(preview)) => {
                 crate::decimate_ui::finish(&mut self.documents[doc_idx], *preview)
             }
+            Ok(JobResult::OxyRemeshPreview(preview)) => {
+                crate::oxyremesh_ui::finish(&mut self.documents[doc_idx], *preview)
+            }
             Ok(JobResult::SdfPreview(preview)) => crate::sdf_ui::finish(&mut self.documents[doc_idx], *preview),
             Ok(JobResult::PatchReplay(result)) => {
                 if !is_active {
@@ -11132,19 +11170,7 @@ impl Editor {
                 let prev = target_piece.replace_mesh(mesh);
                 let prev_levels = std::mem::replace(&mut target_piece.multires, projected_levels);
                 steps.push(Step::Topology { piece: job.target, previous: prev, previous_multires: prev_levels });
-                let mut binding_status = String::new();
-                if let Some(update) = remesh_scan
-                    && let Some(scan) = doc.scene.splat_reference.as_mut().filter(|s| update.source.matches_scan(s))
-                {
-                    match update.result {
-                        Ok(binding) => {
-                            let previous = scan.binding.replace(binding);
-                            steps.push(Step::SplatBinding { previous });
-                            binding_status.push_str(". Scan binding carried over");
-                        }
-                        Err(reason) => binding_status = format!(". Scan binding paused. {reason}"),
-                    }
-                }
+                let binding_status = crate::splat_ui::install_remesh_binding(doc, remesh_scan, &mut steps);
                 doc.scene.set_active(target_index);
                 doc.history.record_compound(job.label.clone(), steps);
                 format!("{}: {tris} triangles in {secs:.1} s{binding_status}", job.label)
@@ -25770,6 +25796,50 @@ Connections: {
             e.undo();
             assert_eq!(e.scene.active().mesh.triangle_count(), before);
         }
+    }
+
+    #[test]
+    fn oxyremesh_flow_preview_applies_the_reviewed_quads_as_one_undo_step() {
+        let mut ed = editor();
+        ed.oxyremesh_target_faces = 400;
+        ed.camera.snap(0.0, 0.0);
+        ed.canvas_full = ed.canvas;
+        let original = ed.scene.active().mesh.to_data();
+        let revision = ed.history.revision();
+        crate::oxyremesh_ui::open(&mut ed);
+        for y in [280.0, 320.0] {
+            ed.pointer = Some(Vec2::new(345.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::OxyRemeshGuide));
+            ed.pointer_moved(Vec2::new(455.0, y));
+            ed.pointer_released();
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert_eq!(ed.history.revision(), revision);
+
+        crate::oxyremesh_ui::calculate(&mut ed);
+        assert!(ed.job.is_some());
+        wait_job_with_timeout(&mut ed, Duration::from_secs(180));
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert_eq!(ed.history.revision(), revision);
+        assert_eq!(ed.preview_in_place(), Some(ed.scene.active().id), "{}", ed.status);
+        assert!(ed.preview_forces_wireframe());
+        let mesh = ed.preview_mesh_mut().unwrap();
+        let (quads, tris) = mesh.quad_and_triangle_counts();
+        assert!(quads > 0 && tris == 0);
+        let preview = mesh.to_data();
+        ed.pointer = Some(Vec2::new(400.0, 300.0));
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::Orbit));
+        ed.pointer_released();
+        crate::oxyremesh_ui::apply(&mut ed);
+        assert!(ed.oxyremesh_draft.is_none());
+        assert_eq!(ed.scene.active().mesh.to_data(), preview);
+        assert_eq!(ed.history.undo_labels().count(), 1);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.to_data(), preview);
     }
 
     #[test]

@@ -217,6 +217,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             "oxyremesh oxy remesh auto retopology remesh quads field aligned instant meshes clean topology",
             Editor::oxyremesh_active,
         ),
+        cmd(ed, Cmd::OxyRemeshGuides, "quad retopology edge flow draw guides preview", crate::oxyremesh_ui::open),
         cmd(
             ed,
             Cmd::ProjectDetail,

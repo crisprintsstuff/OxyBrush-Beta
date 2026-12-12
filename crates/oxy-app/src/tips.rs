@@ -154,6 +154,7 @@ commands! {
     RebuildLowerLevel => "Rebuild lower level", "", "Recover a Catmull–Clark level beneath the lowest quad level or a compatible imported quad mesh. Repeat while the base can be reconstructed. The viewed level and sculpted detail stay in place.";
     Remesh => "Voxel remesh", "Ctrl+R", "Rebuild the active piece with clean, even triangles. Removes subdivision levels.";
     OxyRemesh => "OxyRemesh", "", "Rebuild the active piece as a lighter pure-quad mesh aligned to its shape (field-aligned remesh). Keeps paint, mask and face groups. Adaptivity, anisotropy, last-stroke guide and mask pole attractor are under Topology > OxyRemesh options. Removes subdivision levels. Runs in the background.";
+    OxyRemeshGuides => "OxyRemesh flow guides", "", "Draw and edit surface guides, then preview OxyRemesh quad flow before applying.";
     ProjectDetail => "Project detail", "", "Project the active piece onto the other visible pieces. Masked areas stay put and a soft mask reduces movement. Enable Mesh > Transfer vertex color to carry paint. The topology and subdivision levels stay intact. Runs in the background with one undo step. For one source, use Mesh > Project onto…";
     SubdivideProject => "Subdivide and project…", "", "Add finer levels to the selected piece and project them onto another surface. Existing levels stay in place. Uses the target mask and can transfer vertex color.";
     Measure => "Measure…", "", "Measure the distance or angle between points on visible meshes in scene units.";

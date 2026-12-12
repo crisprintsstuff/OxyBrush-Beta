@@ -135,6 +135,16 @@ impl std::fmt::Display for AutoRetopoError {
 /// With default options, field-extracted polygons are split into quads.
 /// Attributes are projected from `source` and vertices are snapped onto its surface.
 pub fn auto_retopo(source: &Mesh, opts: AutoRetopoOptions) -> Result<Mesh, AutoRetopoError> {
+    auto_retopo_with_report(source, opts).map(|result| result.mesh)
+}
+
+pub struct AutoRetopoResult {
+    pub mesh: Mesh,
+    /// The voxel fallback bypasses the orientation field and its guides.
+    pub field_aligned: bool,
+}
+
+pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
     if source.triangle_count() == 0 {
         return Err(AutoRetopoError::Empty);
     }
@@ -209,6 +219,7 @@ pub fn auto_retopo(source: &Mesh, opts: AutoRetopoOptions) -> Result<Mesh, AutoR
         // usable field mesh. This keeps the extra solve smaller than the first.
         if source.triangle_count() < mesh.triangle_count() { try_field(source, rho_target) } else { Err(error) }
     });
+    let field_aligned = candidate.is_ok();
     let mut out = match candidate {
         Ok(out) => out,
         Err(error) if input_watertight && single_source() => {
@@ -226,7 +237,7 @@ pub fn auto_retopo(source: &Mesh, opts: AutoRetopoOptions) -> Result<Mesh, AutoR
     if opts.transfer_attributes {
         crate::transfer_attributes(&[source], &mut out);
     }
-    Ok(out)
+    Ok(AutoRetopoResult { mesh: out, field_aligned })
 }
 
 /// A repaired field fragment can be watertight while omitting a large area of
@@ -2244,6 +2255,22 @@ mod tests {
                 AutoRetopoError::Fragmented { .. } | AutoRetopoError::OpenSurface { .. } | AutoRetopoError::Degenerate,
             ) => {}
             Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+
+    #[test]
+    fn orientation_constraints_pin_independent_guide_regions() {
+        let mesh = primitives::plane(10, 2.0);
+        let graph = Graph::from_mesh(&mesh, 45.0);
+        let pins = [
+            OrientationConstraint { position: -Vec3::X * 0.55, direction: Vec3::X },
+            OrientationConstraint { position: Vec3::X * 0.55, direction: Vec3::Z },
+        ];
+        let constrained = assign_constraints(&graph, &pins, 0.2);
+        assert_eq!(constrained.len(), 2);
+        for (v, direction) in constrained {
+            let expected = if graph.positions[v].x < 0.0 { Vec3::X } else { Vec3::Z };
+            assert!(direction.dot(expected) > 0.99);
         }
     }
 
