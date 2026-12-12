@@ -1202,6 +1202,56 @@ pub struct ImportRepairResult {
     repair: topo::ImportRepair,
 }
 
+struct DetailSource {
+    mesh: Mesh,
+    lightened: Option<(oxy_mesh::multires::Multires, usize)>,
+}
+
+impl DetailSource {
+    fn into_mesh(self) -> Mesh {
+        match self.lightened {
+            Some((mut stack, level)) => Mesh::from_data(stack.set_level(&self.mesh, level)),
+            None => self.mesh,
+        }
+    }
+}
+
+/// Refine the active top level without spreading projected positions down.
+pub(crate) fn refined_projection_mesh(stack: &mut oxy_mesh::multires::Multires, mesh: &Mesh, smooth: bool) -> Mesh {
+    let prepared = stack.prepare_attributes(mesh);
+    let refined = Mesh::from_data(stack.add_level_prepared_with(prepared, smooth));
+    stack.bind(&refined);
+    refined
+}
+
+fn project_masked_detail(
+    projector: &oxy_topo::SurfaceProjector<'_>,
+    mesh: &mut Mesh,
+    stack: Option<&mut oxy_mesh::multires::Multires>,
+    transfer_color: bool,
+) -> (bool, bool) {
+    let before_paint = (transfer_color && stack.as_ref().is_some_and(|mr| !mr.unclamped_paint().is_empty()))
+        .then(|| mesh.color.clone());
+    let (moved, recolored) = projector.project_detail(mesh, transfer_color);
+    if let Some(stack) = stack {
+        if moved {
+            stack.set_projected_positions(mesh);
+        }
+        if recolored && let Some(old) = before_paint {
+            let replaced: std::collections::HashSet<_> = old
+                .iter()
+                .zip(&mesh.color)
+                .zip(stack.level_indices(mesh))
+                .filter_map(|((before, after), index)| (before != after).then_some(index))
+                .collect();
+            let paint =
+                stack.unclamped_paint().iter().copied().filter(|(index, _)| !replaced.contains(index)).collect();
+            stack.restore_unclamped_paint_data(paint);
+        }
+    }
+    (moved, recolored)
+}
+
 fn repair_source(mesh: &Mesh) -> [u64; 3] {
     [mesh.topology_version(), mesh.edit_version(), mesh.face_version()]
 }
@@ -1524,6 +1574,7 @@ pub struct Editor {
     pub decimate_percent: f32,
     /// Opt in to color transfer for both Project Detail commands this session.
     pub project_detail_color: bool,
+    pub(crate) subdivide_project: Option<crate::subdivide_project_ui::Draft>,
     pub ui_scale: f32,
     /// The interface scale before it was last changed, until the
     /// Preferences window has been moved back to the same screen position.
@@ -1982,6 +2033,7 @@ impl Default for Editor {
             panel_drag_scroll: crate::settings::PanelDragScroll::Pen,
             decimate_percent: 25.0,
             project_detail_color: false,
+            subdivide_project: None,
             ui_scale: 1.0,
             ui_scale_from: None,
             save_error: None,
@@ -9996,38 +10048,7 @@ impl Editor {
             self.status = "Project detail: the target is fully masked".into();
             return;
         }
-        let active_id = self.scene.active().id;
-        let sources: Vec<Mesh> = match source {
-            Some(id) => {
-                if id == active_id {
-                    self.status = "Pick a different piece to project onto".into();
-                    return;
-                }
-                let Some(i) = self.scene.index_of(id) else {
-                    self.status = "That piece is gone".into();
-                    return;
-                };
-                if self.scene.pieces[i].mesh.triangle_count() == 0 {
-                    self.status = "That piece has no triangles to project onto".into();
-                    return;
-                }
-                vec![self.scene.pieces[i].mesh.clone()]
-            }
-            None => {
-                let v: Vec<Mesh> = self
-                    .scene
-                    .pieces
-                    .iter()
-                    .filter(|p| p.id != active_id && p.visible && p.mesh.triangle_count() > 0)
-                    .map(|p| p.mesh.clone())
-                    .collect();
-                if v.is_empty() {
-                    self.status = "Show another piece to project onto, or use Mesh > Project onto… to pick one".into();
-                    return;
-                }
-                v
-            }
-        };
+        let Some(sources) = self.detail_sources(source) else { return };
         let piece = self.scene.active();
         if piece.multires.as_ref().is_some_and(|stack| !stack.is_bound_to(&piece.mesh)) {
             self.status = "Project detail: the active subdivision level changed".into();
@@ -10045,36 +10066,112 @@ impl Editor {
             None => "Project detail".into(),
         };
         self.start_job(label, Vec::new(), move || {
+            let sources: Vec<_> = sources.into_iter().map(DetailSource::into_mesh).collect();
             let refs: Vec<&Mesh> = sources.iter().collect();
-            let before_paint = (transfer_color
-                && multires.as_ref().is_some_and(|stack| !stack.unclamped_paint().is_empty()))
-            .then(|| mesh.color.clone());
-            let (moved, recolored) = oxy_topo::SurfaceProjector::new(&refs).project_detail(&mut mesh, transfer_color);
+            let (moved, recolored) = project_masked_detail(
+                &oxy_topo::SurfaceProjector::new(&refs),
+                &mut mesh,
+                multires.as_deref_mut(),
+                transfer_color,
+            );
             if !moved && !recolored {
                 return Err("No vertices changed".into());
             }
-            if let Some(stack) = multires.as_mut() {
-                if moved {
-                    stack.set_projected_positions(&mesh);
-                }
-                if recolored && let Some(old) = before_paint {
-                    let mut replaced = std::collections::HashSet::new();
-                    for ((&before, &after), index) in old.iter().zip(&mesh.color).zip(stack.level_indices(&mesh)) {
-                        if before != after {
-                            replaced.insert(index);
-                        }
-                    }
-                    let paint = stack
-                        .unclamped_paint()
-                        .iter()
-                        .copied()
-                        .filter(|(index, _)| !replaced.contains(index))
-                        .collect();
-                    stack.restore_unclamped_paint_data(paint);
-                }
-            }
             Ok(JobResult::ProjectedDetail { mesh, source: stamp, recolored, multires })
         });
+    }
+
+    fn detail_sources(&mut self, source: Option<u64>) -> Option<Vec<DetailSource>> {
+        let active = self.scene.active().id;
+        let capture = |piece: &Piece| DetailSource {
+            mesh: piece.mesh.clone(),
+            lightened: self
+                .own_level(self.active_document, piece.id)
+                .zip(piece.multires.as_ref())
+                .map(|(level, stack)| (stack.clone(), level as usize)),
+        };
+        if let Some(id) = source {
+            if id == active {
+                self.status = "Pick a different piece to project onto".into();
+                return None;
+            }
+            let Some(piece) = self.scene.get(id).filter(|p| p.mesh.triangle_count() > 0) else {
+                self.status = "That piece is gone or has no triangles to project onto".into();
+                return None;
+            };
+            return Some(vec![capture(piece)]);
+        }
+        let sources: Vec<_> = self
+            .scene
+            .pieces
+            .iter()
+            .filter(|p| p.id != active && p.visible && p.mesh.triangle_count() > 0)
+            .map(capture)
+            .collect();
+        if sources.is_empty() {
+            self.status = "Show another piece to project onto, or pick one source".into();
+            return None;
+        }
+        Some(sources)
+    }
+
+    pub(crate) fn projected_level_triangles(&self, levels: u32) -> usize {
+        self.next_level_triangles().saturating_mul(4usize.pow(levels.clamp(1, 5) - 1))
+    }
+
+    pub(crate) fn start_subdivide_project(&mut self, levels: u32, source: Option<u64>, transfer_color: bool) -> bool {
+        if !self.need_piece() || self.job.is_some() {
+            return false;
+        }
+        self.pointer_up();
+        if self.subdivision_would_bake_strokes() {
+            return false;
+        }
+        let piece = self.scene.active();
+        if piece.rig.is_some() {
+            self.status = "Subdivide and project needs an unrigged target piece".into();
+            return false;
+        }
+        if piece.multires.as_ref().is_some_and(|mr| !mr.is_bound_to(&piece.mesh) || mr.active() + 1 != mr.level_count())
+        {
+            self.status = "Switch the target to its highest subdivision level first".into();
+            return false;
+        }
+        let levels = levels.clamp(1, 5);
+        let triangles = self.projected_level_triangles(levels);
+        if self.max_triangles > 0 && triangles > self.max_triangles {
+            self.status = "Try fewer levels to stay within the triangle limit".into();
+            return false;
+        }
+        let Some(sources) = self.detail_sources(source) else { return false };
+        let piece = self.scene.active();
+        let mut mesh = piece.mesh.clone();
+        let target = repair_source(&mesh);
+        let stack = piece.multires.clone();
+        let cage = stack.is_none().then(|| piece.cage.clone()).flatten();
+        let scheme = self.subdivision_scheme;
+        let smooth = self.subdivision_smooth;
+        self.start_job("Subdivide and project".into(), Vec::new(), move || {
+            use oxy_mesh::multires::Multires;
+            let mut stack = stack.unwrap_or_else(|| {
+                let cage = cage.filter(|cage| cage.is_linked_to(&mesh));
+                Multires::new_with(&mesh, scheme, cage.as_ref())
+            });
+            // The current level is the base for refinement. Keep every
+            // coarser level at its existing position.
+            stack.set_active_positions(&mesh);
+            let sources: Vec<_> = sources.into_iter().map(DetailSource::into_mesh).collect();
+            let refs: Vec<_> = sources.iter().collect();
+            let projector = oxy_topo::SurfaceProjector::new(&refs);
+            let mut recolored = false;
+            for _ in 0..levels {
+                mesh = refined_projection_mesh(&mut stack, &mesh, smooth);
+                let (_, new_color) = project_masked_detail(&projector, &mut mesh, Some(&mut stack), transfer_color);
+                recolored |= new_color;
+            }
+            Ok(JobResult::ProjectedDetail { mesh, source: target, recolored, multires: Some(Box::new(stack)) })
+        });
+        true
     }
 
     /// Project the active piece onto all other visible pieces.
@@ -10967,7 +11064,7 @@ impl Editor {
                     }
                     JobResult::ProjectedDetail { mesh, source, recolored, multires } => {
                         if repair_source(&doc.scene.pieces[target_index].mesh) != source {
-                            return "Project detail cancelled because the target changed".into();
+                            return format!("{} cancelled because the target changed", job.label);
                         }
                         if is_active && recolored {
                             self.view.show_vertex_color = true;
@@ -17675,6 +17772,55 @@ mod tests {
         e.symmetrize(0, true);
         assert!(e.job.is_none());
         assert!(e.status.starts_with("Nothing to keep"), "{}", e.status);
+    }
+
+    #[test]
+    fn subdivide_projects_new_levels_and_restores_the_target_in_one_undo() {
+        let mut ed = editor();
+        let mut target = oxy_mesh::primitives::plane(4, 1.0);
+        for (position, weight) in target.positions.iter().zip(&mut target.mask) {
+            *weight = if position.x < 0.0 { 1.0 } else { 0.0 };
+        }
+        ed.scene.active_mut().replace_mesh(target);
+        ed.subdivision_smooth = false;
+        ed.add_level();
+        let original = ed.scene.active().mesh.positions.clone();
+        let original_triangles = ed.scene.active().mesh.triangle_count();
+        let mut source = oxy_mesh::primitives::plane(6, 2.0);
+        for position in &mut source.positions {
+            position.y += 0.2;
+        }
+        source.color.fill(Vec3::new(0.8, 0.2, 0.1));
+        source.refresh_all();
+        let mut source = Piece::new("Raised surface", source);
+        source.visible = false;
+        let source_id = source.id;
+        ed.scene.pieces.push(source);
+        assert!(!ed.start_subdivide_project(2, None, true));
+        ed.max_triangles = 1;
+        assert!(!ed.start_subdivide_project(2, Some(source_id), true));
+        ed.max_triangles = 0;
+        let expected = ed.projected_level_triangles(2);
+        assert!(ed.start_subdivide_project(2, Some(source_id), true));
+        wait_job(&mut ed);
+        assert_eq!(ed.multires_level(), Some((3, 4)));
+        let mesh = &ed.scene.active().mesh;
+        assert_eq!(mesh.triangle_count(), expected);
+        assert!(mesh.positions.iter().zip(&mesh.mask).any(|(p, &w)| w == 1.0 && p.y.abs() < 1e-6));
+        assert!(mesh.positions.iter().zip(&mesh.mask).zip(&mesh.color).any(|((p, &w), c)| {
+            w == 0.0 && (p.y - 0.2).abs() < 1e-6 && c.abs_diff_eq(Vec3::new(0.8, 0.2, 0.1), 1e-5)
+        }));
+        let projected = mesh.positions.clone();
+        ed.undo();
+        assert_eq!(ed.multires_level(), Some((1, 2)));
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        assert_eq!(ed.scene.active().mesh.triangle_count(), original_triangles);
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.positions, projected);
+        ed.step_level(-1);
+        ed.step_level(-1);
+        assert_eq!(ed.scene.active().mesh.positions, original);
+        assert!(!ed.scene.get(source_id).unwrap().visible);
     }
 
     #[test]

@@ -1115,6 +1115,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     dialogs(ui, ed, &mut action);
     crate::deform_ui::deform_window(ui.ctx(), ed);
     crate::decimate_ui::window(ui.ctx(), ed);
+    crate::subdivide_project_ui::window(ui.ctx(), ed);
     crate::sdf_ui::window(ui.ctx(), ed);
     crate::measure_ui::window(ui.ctx(), ed);
     crate::brush_shelves::window(ui.ctx(), ed);
@@ -6233,6 +6234,11 @@ fn mesh_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     }
     if tips::button_on(ui, !busy, "Project detail", Cmd::ProjectDetail).clicked() {
         ed.project_detail();
+    }
+    if tips::button_on(ui, !busy && ed.scene.pieces.len() > 1, "Subdivide and project…", Cmd::SubdivideProject)
+        .clicked()
+    {
+        crate::subdivide_project_ui::open(ed);
     }
     tips::menu(ui, "Project onto…", plain::PROJECT_ONTO, |ui| {
         let Some(active_id) = ed.scene.try_active().map(|p| p.id) else {
@@ -12113,6 +12119,24 @@ mod tests {
         assert!(ed.sdf_draft.is_some());
         ed.workspace.selected = crate::workspace::Workspace::Paint;
         assert!(crate::menu_model::toolbar_items(&ed).is_empty());
+    }
+
+    #[test]
+    fn mesh_menu_opens_subdivide_and_project_for_the_selected_piece() {
+        let mut ed = Editor::for_tests();
+        ed.show_welcome = false;
+        ed.layout = UiLayout::Standard;
+        ed.scene.pieces.push(oxy_doc::Piece::new("Source sculpt", oxy_mesh::primitives::cube(1, 1.0)));
+        let ctx = egui::Context::default();
+        let menu = widgets_labelled(&mut ed, &ctx, "Mesh").into_iter().find(|r| r.top() < 50.0).unwrap();
+        click_at(&mut ed, &ctx, menu.center());
+        let item = widgets_labelled(&mut ed, &ctx, "Subdivide and project…")[0].center();
+        click_at(&mut ed, &ctx, item);
+        assert!(ed.subdivide_project.is_some());
+        let button = widgets_labelled(&mut ed, &ctx, "Cancel")[0].center();
+        click_at(&mut ed, &ctx, button);
+        assert!(ed.subdivide_project.is_none());
+        assert!(ed.job.is_none());
     }
 
     #[test]

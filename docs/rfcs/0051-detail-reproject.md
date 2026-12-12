@@ -1,7 +1,8 @@
 # RFC 0051 — Detail reproject (Project detail)
 
 - **Status:** Phase 1 and Phase 2 mask protection and vertex color transfer
-  and subdivision preservation implemented. Relaxation and Phase 3 are open.
+  and subdivision preservation implemented. Subdivide and project is in
+  Phase 3. Relaxation and source filtering are open.
 - **Builds on:** Retopology **Subdivide and project**
   (`Editor::retopo_project_detail`), [`oxy_topo::SurfaceProjector`](../../crates/oxy-topo/src/transfer.rs),
   Scene Project brush ([#295](https://github.com/crisprintsstuff/OxyBrush/issues/295))
@@ -32,7 +33,7 @@ Expose closest-point projection as **Mesh > Project detail**, reusing
 2. **Sources** are other pieces whose surface holds the detail.
 3. Topology of the active piece stays. Positions and optional vertex color
    follow the sampled surface, weighted by the destination mask.
-4. Subdivision levels are removed when projection changes the piece.
+4. Projection works on the active subdivision level and keeps the stack.
 5. One background job, one undo step.
 
 ### Naming
@@ -69,10 +70,15 @@ Expose closest-point projection as **Mesh > Project detail**, reusing
   the coarser levels and rebuild finer levels with their stored detail.
   Undo and Redo restore the mesh and its subdivision stack together.
 
-### Phase 3 (open)
+### Phase 3 (partial)
 
-- Optional **subdivide then project** (N levels) outside Retopo, mirroring
-  Retopo's Detail slider for an already-existing piece.
+- **Mesh > Subdivide and project…** adds one to five finer levels in one
+  background operation. Select an unrigged target at its highest existing
+  level, then choose one source or use the other visible pieces.
+- The new levels use the target subdivision scheme and Smooth setting.
+  The mask reduces projection on the new surface. The current level and
+  all coarser positions stay in place. **Transfer vertex color** is optional.
+  The dialog shows the resulting triangle count before you start.
 - Project onto a **picked face group** or only unmasked surface of the source.
 
 ## Workflow

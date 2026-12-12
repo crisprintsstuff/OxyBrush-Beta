@@ -223,6 +223,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             "project detail reproject shrinkwrap wrap onto surface remesh retopo recovery",
             Editor::project_detail,
         ),
+        cmd(ed, Cmd::SubdivideProject, "subdivide project levels transfer detail", crate::subdivide_project_ui::open),
         cmd(ed, Cmd::Retopology, "retopo topology quads low poly manual draw game", Editor::start_retopo),
         cmd(
             ed,
