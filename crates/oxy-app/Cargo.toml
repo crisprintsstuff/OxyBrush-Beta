@@ -37,6 +37,7 @@ egui-winit.workspace = true
 pollster.workspace = true
 log.workspace = true
 env_logger.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 rfd.workspace = true
 fs4 = "0.13.1"

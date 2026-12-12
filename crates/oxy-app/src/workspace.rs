@@ -1,5 +1,6 @@
 //! Workspace layout preferences, stored independently of the active project.
 
+use crate::custom_menus::Entry;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::{self, Read};
@@ -7,6 +8,7 @@ use std::path::Path;
 
 pub const LAYOUT_EXTENSION: &str = "oxlayout";
 const LAYOUT_HEADER: &str = "# OxyBrush workspace layout 1";
+const LAYOUT_WITH_MENUS: &str = "# OxyBrush workspace layout 2";
 const MAX_LAYOUT_BYTES: u64 = 16 * 1024;
 
 pub fn read_layout_file(path: &Path) -> io::Result<String> {
@@ -213,6 +215,7 @@ pub struct WorkspaceSettings {
     pub selected: Workspace,
     panels: [u32; Workspace::ALL.len()],
     placements: [Placements; Workspace::ALL.len()],
+    custom_menus: [Vec<Entry>; Workspace::ALL.len()],
     addon: Option<String>,
     addon_layouts: BTreeMap<String, AddonLayout>,
 }
@@ -244,6 +247,7 @@ impl Default for WorkspaceSettings {
                 shared | Panel::Presentation.bit(),
             ],
             placements: [default_placements(); Workspace::ALL.len()],
+            custom_menus: Default::default(),
             addon: None,
             addon_layouts: BTreeMap::new(),
         }
@@ -355,28 +359,41 @@ impl WorkspaceSettings {
         let slot = self.selected as usize;
         self.placements[slot] = defaults.placements[slot];
         self.panels[slot] = defaults.panels[slot];
+        self.custom_menus[slot].clear();
+    }
+
+    pub(crate) fn custom_menus(&self) -> &[Entry] {
+        &self.custom_menus[self.selected as usize]
+    }
+
+    pub(crate) fn custom_menus_mut(&mut self) -> &mut Vec<Entry> {
+        &mut self.custom_menus[self.selected as usize]
     }
 
     pub fn export_layout(&self, workspace: Workspace) -> String {
         let slot = workspace as usize;
-        let mut text = format!("{LAYOUT_HEADER}\n");
+        let menus = &self.custom_menus[slot];
+        let mut text = format!("{LAYOUT_WITH_MENUS}\n");
         for Placement { panel, dock } in &self.placements[slot][..BUILTIN_PANEL_COUNT] {
             let state = if self.panels[slot] & panel.bit() != 0 { "open" } else { "closed" };
             let _ = writeln!(text, "{}|{}|{state}", panel.label(), dock.label());
         }
+        let _ = writeln!(text, "{}", serde_json::to_string(menus).expect("serializable custom menus"));
         text
     }
 
     pub fn import_layout(&mut self, workspace: Workspace, text: &str) -> Result<(), &'static str> {
         let mut lines = text.lines();
-        if lines.next() != Some(LAYOUT_HEADER) {
-            return Err("Expected an OxyBrush workspace layout v1 file");
-        }
+        let with_menus = match lines.next() {
+            Some(LAYOUT_HEADER) => false,
+            Some(LAYOUT_WITH_MENUS) => true,
+            _ => return Err("Expected an OxyBrush workspace layout file"),
+        };
         let mut placements = default_placements();
         let mut entries = placements[..BUILTIN_PANEL_COUNT].iter_mut();
         let mut seen = 0;
         let mut open = 0;
-        for line in lines {
+        for line in lines.by_ref().take(BUILTIN_PANEL_COUNT) {
             let mut fields = line.splitn(3, '|');
             let (Some(panel_label), Some(dock_label), Some(state)) = (fields.next(), fields.next(), fields.next())
             else {
@@ -405,8 +422,21 @@ impl WorkspaceSettings {
         if entries.len() != 0 {
             return Err("Missing panels in workspace layout");
         }
-        self.placements[workspace as usize] = placements;
-        self.panels[workspace as usize] = open;
+        let menus = if with_menus {
+            Some(Entry::parse(lines.next().ok_or("Missing custom menus in workspace layout")?)?)
+        } else {
+            None
+        };
+        if lines.next().is_some() {
+            return Err("Extra entries in workspace layout");
+        }
+        let slot = workspace as usize;
+        self.placements[slot] = placements;
+        self.panels[slot] = open;
+        // Older profiles describe panel arrangements only.
+        if let Some(menus) = menus {
+            self.custom_menus[slot] = menus;
+        }
         Ok(())
     }
 
@@ -430,6 +460,11 @@ impl WorkspaceSettings {
                 let _ = write!(lines, "|{}:{}", entry.dock.label(), entry.panel.label());
             }
             lines.push('\n');
+            if !self.custom_menus[workspace as usize].is_empty() {
+                let json =
+                    serde_json::to_string(&self.custom_menus[workspace as usize]).expect("serializable custom menus");
+                let _ = writeln!(lines, "workspace_custom_menus = {}|{json}", workspace.label());
+            }
         }
         for (key, layout) in &self.addon_layouts {
             let docks = layout
@@ -448,6 +483,15 @@ impl WorkspaceSettings {
         let mut entries = value.split('|');
         let Some(workspace) = entries.next().and_then(Workspace::from_label) else { return };
         Self::read_entries(&mut self.placements[workspace as usize][..BUILTIN_PANEL_COUNT], entries);
+    }
+
+    pub(crate) fn read_custom_menus(&mut self, value: &str) {
+        if let Some((name, menus)) = value.split_once('|')
+            && let Some(workspace) = Workspace::from_label(name)
+            && let Ok(menus) = Entry::parse(menus)
+        {
+            self.custom_menus[workspace as usize] = menus;
+        }
     }
 
     pub fn read_addon_layout(&mut self, value: &str) {
@@ -485,6 +529,41 @@ mod tests {
     use crate::settings::Settings;
 
     #[test]
+    fn custom_menus_round_trip_through_settings_and_layout_without_overwriting_other_workspaces() {
+        let mut settings = Settings::default();
+        settings
+            .workspace
+            .custom_menus_mut()
+            .push(Entry::Menu { name: "Ébauche | 1".into(), items: vec![Entry::Command("SdfModeling".into())] });
+        let layout = settings.workspace.export_layout(Workspace::Sculpt);
+        let mut loaded = Settings::from_text(&settings.to_text()).workspace;
+        assert_eq!(loaded.custom_menus(), settings.workspace.custom_menus());
+        loaded.selected = Workspace::Paint;
+        assert!(loaded.custom_menus().is_empty());
+        loaded.import_layout(Workspace::Paint, &layout).unwrap();
+        assert_eq!(loaded.custom_menus(), settings.workspace.custom_menus());
+
+        let legacy = layout
+            .lines()
+            .take(BUILTIN_PANEL_COUNT + 1)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(LAYOUT_WITH_MENUS, LAYOUT_HEADER);
+        let before = loaded.clone();
+        loaded.import_layout(Workspace::Paint, &legacy).unwrap();
+        assert_eq!(loaded, before);
+        let bad_menu = serde_json::to_string(&[Entry::Command("Undo".into())]).unwrap();
+        let bad_menus = format!("{legacy}\n{bad_menu}\n").replace(LAYOUT_HEADER, LAYOUT_WITH_MENUS);
+        assert!(loaded.import_layout(Workspace::Paint, &bad_menus).is_err());
+        assert_eq!(loaded, before);
+
+        loaded.reset();
+        assert!(loaded.custom_menus().is_empty());
+        loaded.selected = Workspace::Sculpt;
+        assert_eq!(loaded.custom_menus(), settings.workspace.custom_menus());
+    }
+
+    #[test]
     fn exported_layout_applies_only_to_the_requested_workspace() {
         let mut source = WorkspaceSettings::default();
         source.place(Panel::Brushes, Dock::Bottom, None);
@@ -516,7 +595,7 @@ mod tests {
         let (_, entries) = text.split_once('\n').unwrap();
         let first = entries.lines().next().unwrap();
         for invalid in [
-            text.replace(LAYOUT_HEADER, "# OxyBrush workspace layout 2"),
+            text.replace(LAYOUT_WITH_MENUS, "# OxyBrush workspace layout 3"),
             format!("{text}{first}\n"),
             text.replace("Brush shelf", "Add-on tools"),
             text.replace("|Left|", "|Middle|"),

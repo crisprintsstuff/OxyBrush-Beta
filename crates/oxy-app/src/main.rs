@@ -11,6 +11,7 @@ mod brush_looks;
 mod character_handoff;
 mod cloth_ui;
 mod color_filter_ui;
+mod custom_menus;
 mod decimate_ui;
 mod deform_ui;
 mod discord_presence;

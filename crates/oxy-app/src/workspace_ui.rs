@@ -335,7 +335,7 @@ fn layout_menu(ui: &mut Ui, ed: &mut Editor) {
         if ed.workspace.addon().is_none() {
             if ui
                 .button("Save workspace layout…")
-                .on_hover_text("Save panel positions and open tabs to a file.")
+                .on_hover_text("Save panel positions, open tabs, and custom menus to a file.")
                 .clicked()
             {
                 ed.request_export_layout = true;
