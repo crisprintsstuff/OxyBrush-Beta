@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.5.7" date="2026-12-12" type="development">
+      <description>
+        <p>Guide and preview quad remeshing, review Sculpt Patches stroke by stroke, and set a neutral gray for brush alphas.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.5.7</url>
+    </release>
     <release version="6.0.0~beta.5.6" date="2026-12-12" type="development">
       <description>
         <p>Share VDM brush presets, customize workspace menus and toolbars, and project sculpt detail onto new subdivision levels.</p>
