@@ -4,14 +4,14 @@ use super::{
 };
 use crate::sculpt_patch::{Checkpoint, MAX_FILE, MAX_RECEIPTS, MAX_STROKES, MAX_VERTICES, Patch};
 use crate::sculpt_patch::{
-    ConflictPoint, MAX_VERSION_BYTES, MAX_VERSIONS, NamedVersion, Receipt, Resolution, ReviewDraft,
+    ConflictPoint, MAX_VERSION_BYTES, MAX_VERSIONS, NamedVersion, Receipt, Resolution, ReviewDraft, StrokePlacement,
 };
 use glam::{Vec2, Vec3};
 
 const MAX_LABEL: usize = 256;
 const MAX_ALPHAS: usize = 32;
 pub(super) const MAX_ACCEPTED: usize = 4 + MAX_RECEIPTS * (8 + MAX_STROKES * 4);
-pub(super) const MAX_DRAFT: usize = 80 + MAX_FILE + MAX_STROKES * 4 + MAX_VERTICES * 12;
+pub(super) const MAX_DRAFT: usize = 84 + MAX_FILE + MAX_STROKES * 32 + MAX_VERTICES * 12;
 pub(super) const MAX_CHECKPOINT: usize = 108 + MAX_VERTICES * 16 + MAX_RECEIPTS * 36;
 
 fn invalid(message: &str) -> Error {
@@ -180,6 +180,15 @@ pub(super) fn encode_draft(draft: &ReviewDraft) -> Vec<u8> {
         out.extend_from_slice(&mask.x.to_le_bytes());
         out.extend_from_slice(&mask.y.to_le_bytes());
     }
+    if !draft.placements.is_empty() {
+        number(&mut out, draft.placements.len());
+        for placement in &draft.placements {
+            out.extend_from_slice(&placement.stroke.to_le_bytes());
+            for value in placement.position.to_array().into_iter().chain(placement.normal.to_array()) {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
     out
 }
 
@@ -208,10 +217,30 @@ pub(super) fn decode_draft(c: &Checkpoint, data: &[u8]) -> Result<ReviewDraft> {
         }
         masks.push((vertex, mask));
     }
+    let mut placements = Vec::new();
+    if r.remaining() != 0 {
+        let count = r.u32()? as usize;
+        if count > MAX_STROKES {
+            return Err(invalid("Too many manual sculpt patch placements"));
+        }
+        for _ in 0..count {
+            let stroke = r.u32()?;
+            let position = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+            let normal = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+            if stroke as usize >= MAX_STROKES
+                || !position.is_finite()
+                || !(0.99..=1.01).contains(&normal.length_squared())
+                || placements.last().is_some_and(|p: &StrokePlacement| p.stroke >= stroke)
+            {
+                return Err(invalid("Invalid manual sculpt patch placement"));
+            }
+            placements.push(StrokePlacement { stroke, position, normal });
+        }
+    }
     if r.remaining() != 0 || !patch.starts_with(b"OXP1") {
         return Err(invalid("Invalid sculpt patch draft"));
     }
-    Ok(ReviewDraft { file, patch: patch.into(), selected, strength, local, masks })
+    Ok(ReviewDraft { file, patch: patch.into(), selected, strength, local, masks, placements })
 }
 
 pub(super) fn encode_versions(versions: &[NamedVersion]) -> Vec<u8> {

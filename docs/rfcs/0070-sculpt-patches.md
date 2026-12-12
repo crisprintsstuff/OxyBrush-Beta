@@ -92,7 +92,19 @@ Remesh, decimation, and other topology changes can invalidate the exact vertex m
 
 Replay projects each recorded brush sample near its original position along the saved normal. It skips the entire stroke when a sample misses or has an ambiguous hit, so a gap does not turn into a new connecting stroke. Supported dab brushes and vertex Paint run in order on a background copy of the current mesh using the same stroke replay engine as the Recipe Box. The resulting group keeps editable strengths and can be applied or canceled as one operation. **Show projected coverage** highlights affected vertices, and **Skipped strokes** lists each omitted stroke and its reason.
 
-Placement is approximate and assumes the sculpt is still near the original shape and location. The first pass supports single-level pieces and same-checkpoint forks. Grab-style brushes, topology-editing tools, and overlap painting for projected edits remain future work. Projects saved by an earlier version after losing their checkpoint need a fresh copy of the shared project.
+Placement is approximate and assumes the sculpt is still near the original shape and location. The first pass supports single-level pieces and same-checkpoint forks. Grab-style brushes and topology-editing tools remain future work. Projects saved by an earlier version after losing their checkpoint need a fresh copy of the shared project.
+
+Use **Place** beside an incoming or skipped stroke to choose a new starting
+point on the rebuilt mesh. Replay moves the recorded path onto that surface
+and keeps the manual placement in saved review drafts. Recipes still report
+a miss if part of the repositioned path cannot be projected.
+
+On a rebuilt piece, **Compare and paint** lets you blend overlapping edits
+made after the rebuild. Earlier changes that were baked into the mesh
+remain part of the base shape. Apply the projected conflict paint to save
+its result with the Living Strokes group. Editing that painted resolution
+after reopening the applied group remains available on exact single-level
+patches.
 
 Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformers, may have no portable recipe or no retained delta record. A delta-only stroke can transfer when the recorded correspondence still matches. An edit without either record is skipped. Remesh and similar topology changes can bake existing strokes, so artists may need to export before rebuilding the source.
 

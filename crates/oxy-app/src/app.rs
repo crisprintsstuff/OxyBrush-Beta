@@ -2675,7 +2675,7 @@ impl App {
                 if matches!(self.editor.drag, crate::editor::Drag::PatchPaint) {
                     self.editor.patch_paint_end(true);
                     self.editor.drag = crate::editor::Drag::None;
-                } else {
+                } else if !self.editor.cancel_manual_patch_placement() {
                     self.editor.close_patch_review();
                 }
             }
