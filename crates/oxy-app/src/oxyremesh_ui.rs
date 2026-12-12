@@ -63,6 +63,7 @@ enum Gesture {
 pub(crate) struct Draft {
     id: u64,
     source: Source,
+    covered_sdf_source: Option<u64>,
     generation: u64,
     options: AutoRetopoOptions,
     guides: Vec<Vec<GuidePoint>>,
@@ -110,13 +111,16 @@ impl Draft {
 }
 
 fn other_tool_active(ed: &Editor) -> bool {
+    ed.sdf_draft.is_some() || conflicting_tool_active(ed)
+}
+
+fn conflicting_tool_active(ed: &Editor) -> bool {
     ed.retopo.is_some()
         || ed.poly_edit.is_some()
         || ed.tube.is_some()
         || ed.spheres.is_some()
         || ed.primitive_edit.is_some()
         || ed.svg_draft.is_some()
-        || ed.sdf_draft.is_some()
         || ed.insert_preview.is_some()
         || ed.extract_preview.is_some()
         || ed.curve.is_some()
@@ -151,16 +155,26 @@ pub(crate) fn open(ed: &mut Editor) {
         ed.status = "Use the current mesh in the flow guides panel to start a new draft".into();
         return;
     }
-    start_draft(ed);
+    start_draft(ed, false, None);
 }
 
-fn start_draft(ed: &mut Editor) {
+pub(crate) fn can_open_after_sdf_bake(ed: &Editor) -> bool {
+    ed.oxyremesh_draft.is_none() && !conflicting_tool_active(ed)
+}
+
+pub(crate) fn open_after_sdf_bake(ed: &mut Editor, covered_sdf_source: Option<u64>) {
+    start_draft(ed, true, covered_sdf_source);
+}
+
+fn start_draft(ed: &mut Editor, prefer_source_mesh: bool, covered_sdf_source: Option<u64>) {
     let doc = &ed.documents[ed.active_document];
+    let options = AutoRetopoOptions { prefer_source_mesh, ..ed.oxyremesh_options(false) };
     ed.oxyremesh_draft = Some(Draft {
         id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
         source: Source::capture(doc),
+        covered_sdf_source,
         generation: 0,
-        options: ed.oxyremesh_options(false),
+        options,
         guides: Vec::new(),
         selected: None,
         tool: Tool::Draw,
@@ -173,6 +187,11 @@ fn start_draft(ed: &mut Editor) {
 pub(crate) fn viewport_active(ed: &Editor) -> bool {
     let doc = &ed.documents[ed.active_document];
     doc.oxyremesh_draft.as_ref().is_some_and(|draft| draft.source.active(doc)) && !other_tool_active(ed)
+}
+
+/// Hide a coincident saved volume only while reviewing its baked copy.
+pub(crate) fn covered_sdf_source(ed: &Editor) -> Option<u64> {
+    ed.oxyremesh_draft.as_ref()?.covered_sdf_source.filter(|_| viewport_active(ed))
 }
 
 pub(crate) fn preview_piece(doc: &Document) -> Option<u64> {
@@ -195,6 +214,9 @@ pub(crate) fn calculate(ed: &mut Editor) {
     options.orientation_constraints = draft.constraints();
     let (session, generation) = (draft.id, draft.generation);
     let piece = ed.scene.active();
+    // A dense contour costs more to parameterize. Keep the usual
+    // resample-first path when reducing it to a much smaller cage.
+    options.prefer_source_mesh &= piece.mesh.triangle_count() <= options.target_faces as usize * 8;
     let mesh = piece.mesh.clone();
     let scan = BoundScan::capture(&ed.scene, Some(piece.id));
     ed.start_draft_job(JOB.into(), move || {
@@ -461,7 +483,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         active_piece.is_some_and(|piece| !piece.mesh.uvs().is_empty() || !piece.mesh.uv_seams().is_empty());
     let mut open_window = true;
     let (mut reset, mut preview, mut accepted, mut cancelled) = (false, false, false, false);
-    egui::Window::new("OxyRemesh flow guides").open(&mut open_window).default_width(285.0).show(ctx, |ui| {
+    let window = egui::Window::new("OxyRemesh flow guides")
+        .default_pos(ctx.content_rect().min + egui::vec2(16.0, 116.0))
+        .open(&mut open_window)
+        .default_width(285.0);
+    window.show(ctx, |ui| {
         let draft = ed.oxyremesh_draft.as_mut().unwrap();
         if let Some(name) = selected_piece {
             ui.strong(name);
@@ -558,7 +584,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     if cancelled || !open_window {
         discard(ed);
     } else if reset {
-        start_draft(ed);
+        start_draft(ed, false, None);
     } else if preview {
         calculate(ed);
     } else if accepted {

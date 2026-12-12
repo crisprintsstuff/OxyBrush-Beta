@@ -82,7 +82,11 @@ quad edges. A **Voxel fallback** result follows the voxel grid and skips
 the guides. Changes to the guides or target invalidate the preview.
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
-command still runs a remesh directly.
+command still runs a remesh directly. In SDF Modeling, **Bake + flow
+guides…** opens the guide draft on a separate baked piece. The remesher
+can fit guides to that contour first when its triangle count is within
+eight times the face target. This avoids another voxel resampling pass
+when the first fit succeeds and limits the extra solve on dense bakes.
 
 ### Placement
 

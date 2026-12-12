@@ -69,6 +69,9 @@ pub struct AutoRetopoOptions {
     /// edges match the target lattice spacing (Autoremesher isotropic step).
     /// Default on.
     pub resample: bool,
+    /// Fit the source triangles first when they already come from a sampled
+    /// surface. If that fit fails, use the usual resample and voxel fallback.
+    pub prefer_source_mesh: bool,
 }
 
 impl Default for AutoRetopoOptions {
@@ -87,6 +90,7 @@ impl Default for AutoRetopoOptions {
             singularity_attractors: Vec::new(),
             // Autoremesher isotropic preprocess (voxel remesh near ρ).
             resample: true,
+            prefer_source_mesh: false,
         }
     }
 }
@@ -158,28 +162,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let face_budget = if opts.pure_quad { (target / 4.0).max(4.0) } else { target };
     let rho_target = (area / face_budget).sqrt().max(1e-6);
 
-    // Autoremesher resamples to an even triangulation near the target edge
-    // length before parameterization; we use voxel remesh for the same role.
-    let owned;
-    let mesh = if opts.resample {
-        let long = source.bounds().extent().max_element().max(1e-6);
-        let res = ((long / rho_target).round() as u32).clamp(48, 192);
-        match voxel_remesh_geometry(
-            &[source],
-            crate::RemeshOptions { resolution: res, preserve_volume: true, ..Default::default() },
-        ) {
-            Ok(m) if m.triangle_count() >= 4 => {
-                owned = m;
-                &owned
-            }
-            _ => source,
-        }
-    } else {
-        source
-    };
-
     let min_tris = (opts.target_faces.max(64) / 8).max(32) as usize;
-    let rho = (surface_area(mesh).max(1e-8) / face_budget).sqrt().max(1e-6);
     let source_bounds = source.bounds();
     let connected = OnceCell::new();
     let single_source = || *connected.get_or_init(|| component_tri_sizes(source).0 == 1);
@@ -214,11 +197,35 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         Ok(out)
     };
 
-    let candidate = try_field(mesh, rho).or_else(|error| {
-        // Retry a lighter source when its denser resample could not yield a
-        // usable field mesh. This keeps the extra solve smaller than the first.
-        if source.triangle_count() < mesh.triangle_count() { try_field(source, rho_target) } else { Err(error) }
-    });
+    // Autoremesher resamples near the target edge length before fitting.
+    // An SDF bake already sampled the field, so it can try that contour first.
+    let fit_resampled = |source_tried: bool| {
+        if !opts.resample {
+            return None;
+        }
+        let long = source_bounds.extent().max_element().max(1e-6);
+        let resolution = ((long / rho_target).round() as u32).clamp(48, 192);
+        let mesh = voxel_remesh_geometry(
+            &[source],
+            crate::RemeshOptions { resolution, preserve_volume: true, ..Default::default() },
+        )
+        .ok()
+        .filter(|mesh| mesh.triangle_count() >= 4)?;
+        let rho = (surface_area(&mesh).max(1e-8) / face_budget).sqrt().max(1e-6);
+        Some(try_field(&mesh, rho).or_else(|error| {
+            // Retry a lighter source if its denser resample could not fit.
+            if !source_tried && source.triangle_count() < mesh.triangle_count() {
+                try_field(source, rho_target)
+            } else {
+                Err(error)
+            }
+        }))
+    };
+    let candidate = if opts.prefer_source_mesh {
+        try_field(source, rho_target).or_else(|error| fit_resampled(true).unwrap_or(Err(error)))
+    } else {
+        fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
+    };
     let field_aligned = candidate.is_ok();
     let mut out = match candidate {
         Ok(out) => out,
@@ -2256,6 +2263,26 @@ mod tests {
             ) => {}
             Err(e) => panic!("unexpected error: {e}"),
         }
+    }
+
+    #[test]
+    fn source_first_fit_keeps_the_voxel_fallback_for_closed_surfaces() {
+        let source = primitives::icosphere(2, 1.0);
+        let report = auto_retopo_with_report(
+            &source,
+            AutoRetopoOptions {
+                target_faces: 250,
+                prefer_source_mesh: true,
+                orientation_constraints: vec![OrientationConstraint { position: Vec3::Z, direction: Vec3::X }],
+                ..Default::default()
+            },
+        )
+        .expect("a closed sphere can fall back to voxels");
+        let (quads, triangles) = report.mesh.quad_and_triangle_counts();
+        assert!(quads > 0);
+        assert_eq!(triangles, 0);
+        assert!(crate::check_watertight(&report.mesh));
+        assert!(covers_source_bounds(source.bounds(), report.mesh.bounds(), 0.4));
     }
 
     #[test]

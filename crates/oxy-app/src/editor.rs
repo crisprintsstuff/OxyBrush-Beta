@@ -27747,6 +27747,46 @@ Connections: {
     }
 
     #[test]
+    fn sdf_bake_for_flow_guides_opens_on_the_copy_and_keeps_the_saved_model() {
+        let mut ed = editor();
+        crate::sdf_ui::open(&mut ed);
+        crate::sdf_ui::bake_for_flow_guides(&mut ed);
+        assert!(ed.sdf_draft.is_some());
+        assert!(ed.oxyremesh_draft.is_none());
+        assert!(!ed.history.can_undo());
+        wait_job(&mut ed);
+        crate::sdf_ui::save_model(&mut ed);
+
+        let model = ed.scene.active().id;
+        let model_data = ed.scene.active().sdf_model.clone();
+        let surface = ed.scene.active().mesh.to_data();
+        crate::sdf_ui::open(&mut ed);
+        crate::sdf_ui::bake_for_flow_guides(&mut ed);
+        let baked = ed.scene.active().id;
+        assert_ne!(baked, model);
+        assert_eq!(ed.scene.get(model).unwrap().sdf_model, model_data);
+        assert_eq!(ed.scene.get(model).unwrap().mesh.to_data(), surface);
+        assert_eq!(ed.scene.active().mesh.to_data(), surface);
+        assert!(ed.scene.active().sdf_model.is_none());
+        assert!(ed.sdf_draft.is_none());
+        assert!(crate::oxyremesh_ui::viewport_active(&ed));
+        assert_eq!(crate::oxyremesh_ui::covered_sdf_source(&ed), Some(model));
+        assert!(ed.scene.get(model).unwrap().visible);
+        assert!(ed.job.is_none(), "bake waits for the artist to preview");
+        assert_eq!(ed.history.undo_labels().last(), Some("Bake SDF model"));
+
+        ed.cancel_drag();
+        assert!(ed.oxyremesh_draft.is_none());
+        assert_eq!(crate::oxyremesh_ui::covered_sdf_source(&ed), None);
+        assert!(ed.scene.get(baked).is_some());
+        ed.undo();
+        assert!(ed.scene.get(baked).is_none());
+        assert_eq!(ed.scene.get(model).unwrap().sdf_model, model_data);
+        ed.redo();
+        assert_eq!(ed.scene.get(baked).unwrap().mesh.to_data(), surface);
+    }
+
+    #[test]
     fn sdf_cancel_ignores_a_worker_result_and_keeps_an_empty_scene() {
         let mut ed = editor();
         ed.scene = Scene::empty();
