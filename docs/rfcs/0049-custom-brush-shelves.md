@@ -1,6 +1,6 @@
 # RFC 0049 — Custom brush shelves and preset editor (Phase 1)
 
-- **Status:** Phase 1 implemented
+- **Status:** Favorites and named shelves implemented
 - **Builds on:** Brush presets (`.oxbrush` / `oxyb1:` codes), shelf
   reorder in preferences
 - **ROADMAP:** “Brush presets and editor” / “custom shelves of favorites”
@@ -29,11 +29,20 @@ management without a full redesign.
 The full brush list remains; favorites do not hide kinds (avoids changing
 the “always all brushes in `brush_order`” invariant).
 
-### Phase 2 (later)
+### Named shelves
+
+Open **Manage brush shelves…** from the brush picker or right-click a
+brush on the shelf. A new shelf starts with the current Favorites.
+Rename it, add or remove brushes and saved presets, and set their order.
+Switch shelves from the picker or the shelf itself. Choose **Favorites +
+all brushes** to return to the full brush list. Switching shelves does not
+change the brush until you choose an entry. Each preset still opens the
+same settings as in the preset library. Shelves persist in preferences
+and follow preset renames and deletions.
+
+### Later
 
 - Dedicated brush editor window (edit a preset by name without sculpting).
-- Multiple named shelves / workflow tabs.
-- Preset tiles on the shelf; hide unused brush kinds.
 - MCP tools for the preset library.
 
 ## Naming
