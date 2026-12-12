@@ -60,7 +60,7 @@ aspect ratio. Capturing a base does not change the piece or its UVs.
 
 Sculpt the plane, keep its topology and UV layout, and choose
 **Bake EXR…**. Set the longest image side to 256, 512, 1024, or 2048 pixels.
-Capture after any planned subdivision. Each open document holds one
+Capture after any planned subdivision. The project saves the original positions in an optional `VDMB` section. On open, its target’s topology and UV signature must match the saved mesh. The reference follows vertex renumbering on load, so a sculpt can resume baking after reopening the project. Each open document holds one
 capture for the session. If your sculpt is already in Undo history, you
 can undo to the flat plane, capture it, then redo the sculpt.
 
@@ -80,5 +80,4 @@ vertices. A bake runs in the background and writes the EXR atomically.
 
 ## Follow-up
 
-Add a way to keep bake references across sessions and carry VDM maps in
-presets or replay recipes.
+Carry VDM maps in presets or replay recipes.

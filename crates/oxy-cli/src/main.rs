@@ -351,6 +351,7 @@ fn save(pieces: &[Piece], out: &Path, input: &Path, opts: oxy_io::ExportOptions)
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         format::save(&scene, out).map_err(|e| format!("{}: {e}", out.display()))?;
     } else {
@@ -393,6 +394,7 @@ mod tests {
             splat_reference: None,
             cameras: Default::default(),
             oxymorph: None,
+            vdm_base: None,
         };
         format::save(&scene, &dir.join("in.oxb")).unwrap();
 

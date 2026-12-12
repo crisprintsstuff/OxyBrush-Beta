@@ -7,7 +7,10 @@ use crate::{
 };
 use glam::{Mat3, Vec2, Vec3};
 use image::{ExtendedColorType, ImageEncoder, codecs::openexr::OpenExrEncoder};
-use oxy_doc::Piece;
+use oxy_doc::{
+    Piece, Scene, SceneData,
+    vdm::{MAX_VDM_PLANE_SIZE as FACE_LIMIT, SavedVdmBase},
+};
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
@@ -15,7 +18,6 @@ use std::{
 };
 
 pub(crate) const RESOLUTIONS: [u32; 4] = [256, 512, 1024, 2048];
-const FACE_LIMIT: usize = 2_000_000;
 const UV_EPSILON: f32 = 1e-5;
 const PLANE_ERROR: &str = "Capture a flat rectangular plane with one unmirrored rectangular UV island";
 
@@ -194,6 +196,39 @@ impl Base {
         Ok([w, h])
     }
 
+    pub(crate) fn saved(&self, scene: &Scene, data: &SceneData) -> Option<SavedVdmBase> {
+        let index = scene.index_of(self.target.piece)?;
+        let piece = &scene.pieces[index];
+        if !self.matches(piece) {
+            return None;
+        }
+        let mesh = &data.pieces.get(index)?.mesh;
+        if mesh.positions.len() != self.positions.len() {
+            return None;
+        }
+        Some(SavedVdmBase {
+            piece: index.try_into().ok()?,
+            signature: SavedVdmBase::signature(mesh),
+            positions: self.positions.clone(),
+        })
+    }
+
+    pub(crate) fn restore(scene: &Scene, saved: SavedVdmBase) -> Option<Arc<Self>> {
+        let piece = scene.pieces.get(saved.piece as usize)?;
+        let mesh = &piece.mesh;
+        if mesh.vertex_count() != saved.positions.len() {
+            return None;
+        }
+        let positions = mesh
+            .source_vertices()
+            .iter()
+            .map(|&v| saved.positions.get(v as usize).copied())
+            .collect::<Option<Vec<_>>>()?;
+        Self::new(Target::new(piece), piece.name.clone(), positions, &mesh.triangles, mesh.uvs().to_vec())
+            .ok()
+            .map(Arc::new)
+    }
+
     fn matches(&self, piece: &Piece) -> bool {
         self.target == Target::new(piece)
     }
@@ -237,6 +272,8 @@ pub(crate) fn install(doc: &mut Document, base: Arc<Base>) -> String {
     }
     let message = format!("Captured {}. Sculpt it, then bake a VDM EXR.", base.name);
     doc.vdm_base = Some(base);
+    doc.project_metadata_unsaved = true;
+    doc.project_metadata_autosave_pending = true;
     message
 }
 
