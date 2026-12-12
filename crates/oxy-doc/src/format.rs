@@ -260,6 +260,7 @@
 //! - `SACC` (optional): per-stroke indices for a checkpoint’s selective patch receipts.
 //! - `SDRF` (optional): a checkpoint’s saved sculpt patch review draft.
 //! - `SVRS` (optional): named sculpt checkpoints and their fork snapshots.
+//! - `SLVL` (optional): the subdivision level where the checkpoint was captured.
 //! - `SKPR` (optional): the same checkpoint data for a piece rebuilt with a different vertex count. Its order is retained for ancestry, not for indexing the rebuilt mesh.
 //! - `STRK` (optional, since 4.0.0-beta.9): editable strokes (Living
 //!   strokes, RFC 0017) of the **preceding** `PIEC`, each stored as what it
@@ -587,6 +588,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         {
             let tag = if checkpoint.order.len() == p.mesh.positions.len() { *b"SKPT" } else { *b"SKPR" };
             sections.push((tag, sculpt_patch::encode_checkpoint(checkpoint)));
+            if let Some(level) = checkpoint.level {
+                sections.push((*b"SLVL", level.to_le_bytes().to_vec()));
+            }
             if let Some(accepted) = sculpt_patch::encode_accepted(checkpoint) {
                 sections.push((*b"SACC", accepted));
             }
@@ -1590,12 +1594,14 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let acceptance = &tag == b"SACC";
         let review_draft = &tag == b"SDRF";
         let named_versions = &tag == b"SVRS";
+        let sculpt_level = &tag == b"SLVL";
         let resolution = &tag == b"SRES";
         let sdf_model = &tag == b"SDFM";
         let optional = resolution
             || acceptance
             || review_draft
             || named_versions
+            || sculpt_level
             || sdf_model
             || checkpoint
             || morph
@@ -1638,6 +1644,9 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             || (review_draft && raw_len > sculpt_patch::MAX_DRAFT as u64)
             || (named_versions && raw_len > crate::sculpt_patch::MAX_VERSION_BYTES as u64)
         {
+            continue;
+        }
+        if sculpt_level && (raw_len != 4 || scene.pieces.last().is_none_or(|p| p.sculpt_checkpoint.is_none())) {
             continue;
         }
         if resolution && (raw_len > sculpt_patch::MAX_RESOLUTION as u64 || scene.pieces.is_empty()) {
@@ -2300,10 +2309,17 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                     }
                 }
             }
+            b"SLVL" => {
+                if let Some(checkpoint) = scene.pieces.last_mut().and_then(|p| p.sculpt_checkpoint.as_mut())
+                    && let Ok(bytes) = raw.as_slice().try_into()
+                {
+                    std::sync::Arc::make_mut(checkpoint).level = Some(u32::from_le_bytes(bytes));
+                }
+            }
             b"SRES" => {
                 if let Some(piece) = scene.pieces.last_mut()
                     && let (Some(strokes), Some(checkpoint)) = (&mut piece.strokes, &piece.sculpt_checkpoint)
-                    && checkpoint.order.len() == piece.mesh.positions.len()
+                    && (checkpoint.level.is_some() || checkpoint.order.len() == piece.mesh.positions.len())
                     && let Ok((group_id, resolution)) = sculpt_patch::decode_resolution(&raw, checkpoint)
                     && strokes.strokes.get(resolution.stroke as usize).is_some_and(|s| s.group == Some(group_id))
                     && let Some(group) = strokes.groups.iter_mut().find(|group| group.id == group_id)

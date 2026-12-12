@@ -19,6 +19,7 @@ pub struct Checkpoint {
     pub topology: [u8; 32],
     pub prefix: [u8; 32],
     pub prefix_len: u32,
+    pub level: Option<u32>,
     /// Baseline positions in checkpoint order.
     pub positions: Arc<[Vec3]>,
     /// Checkpoint index for each vertex in the current mesh order.

@@ -462,7 +462,7 @@ impl Piece {
                     skin_of: None,
                     curve: None,
                     strokes: None,
-                    sculpt_checkpoint: None,
+                    sculpt_checkpoint: self.sculpt_checkpoint.clone(),
                     material: self.material.clone(),
                     render_material: self.render_material,
                     render_textures: self.render_textures.clone(),
@@ -683,7 +683,7 @@ impl PieceData {
             fits.then(|| Box::new(st.renumbered(mesh.source_vertices())))
         });
         let sculpt_checkpoint = self.sculpt_checkpoint.and_then(|mut checkpoint| {
-            if multires.is_none() && mesh.vertex_count() == checkpoint.order.len() {
+            if checkpoint.level.is_none() && multires.is_none() && mesh.vertex_count() == checkpoint.order.len() {
                 let order: Option<Vec<u32>> =
                     mesh.source_vertices().iter().map(|&v| checkpoint.order.get(v as usize).copied()).collect();
                 Arc::make_mut(&mut checkpoint).order = order?.into();

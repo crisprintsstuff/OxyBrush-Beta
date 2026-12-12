@@ -11,7 +11,7 @@ A sculpt patch is a small file of edits to one piece since a checkpoint. A mento
 3. Open the patch on the matching piece. Show its name, optional author, stroke count, and overlap with local edits. Preview it as a group with a display color. Fade it from 0–150%, or solo it against the checkpoint shape. Cancel leaves the recipient’s sculpt and history intact.
 4. Apply the preview to add a named Living Strokes group in one Undo step. The group stays editable after reopening. The recipient can adjust its strength, hide it, or remove strokes later.
 
-The first build supports visible, editable single-level pieces with up to 500,000 vertices. Enable Living Strokes and saving strokes with projects before creating or opening a shared checkpoint. Review highlights shared vertices in orange. Solo returns to the checkpoint shape for preview, and Apply adds the patch to the current sculpt.
+Use a visible, editable piece with up to 500,000 vertices at the level where you review the patch. Enable Living Strokes and saving strokes with projects before creating or opening a shared checkpoint. Review highlights shared vertices in orange. Solo returns to the checkpoint shape for preview, and Apply adds the patch to the current sculpt.
 
 ## Checkpoint and patch data
 
@@ -68,6 +68,21 @@ The exact-match preview can highlight vertices changed by both sides since the s
 Enable **Compare and paint** to see Mine, Merged, and Theirs with a shared camera. Brush the positional overlap in Merged. **Keep mine** fades the incoming displacement, **Keep theirs** fades the local displacement, and **Blend** shares the two contributions by the selected ratio. **Erase** restores the additive merge in the brushed area. The orange overlap map colors painted decisions as they change. Vertex color deltas retain their existing layer behavior.
 
 Apply records the incoming strokes and their resolution as one Living Strokes group and one Undo step. Group visibility and strength affect both together. The optional `SRES` project section stores the painted decisions and the locally recorded contribution in checkpoint order. Use **Edit patch resolution** in Sculpt Patches after reopening to revise an applied resolution. The brush changes only vertices with positional edits on both sides. The comparison and all draft brush strokes leave the document untouched until Apply.
+
+## Subdivision levels
+
+Create a checkpoint at the subdivision level where you want to exchange
+strokes. In the recipient’s copy, switch to the same level to review and
+apply the patch. A low-level patch transfers through the subdivision stack
+using the same level displacement rules as Living Strokes. Fine sculpt
+detail stays on its own levels. The applied group remains editable when
+you switch levels, and Undo restores the stack.
+
+The optional `SLVL` section records which level owns the checkpoint, even
+when you save while viewing a different level. Multiresolution review is
+available in the desktop app on matching topology. The initial Compare
+and paint can be applied as part of a multiresolution patch. Reopening an
+applied conflict resolution for editing is available on single-level pieces.
 
 ## Replay on rebuilt surfaces
 

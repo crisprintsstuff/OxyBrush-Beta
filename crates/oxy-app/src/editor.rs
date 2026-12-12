@@ -13015,6 +13015,83 @@ mod tests {
     }
 
     #[test]
+    fn a_base_level_sculpt_patch_carries_through_subdivision_and_keeps_fine_detail() {
+        let mut sender = editor();
+        sender.living.enabled = true;
+        sender.living.save = true;
+        sender.symmetry.x = false;
+        sender.add_level();
+        wait_job(&mut sender);
+        sender.step_level(-1);
+        wait_job(&mut sender);
+        assert_eq!(sender.multires_level(), Some((0, 2)));
+        sender.create_sculpt_checkpoint().unwrap();
+        let checkpoint = format::encode(&sender.scene_data());
+        let draw = |ed: &mut Editor, y: f32, end: f32| {
+            ed.pointer = Some(Vec2::new(339.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(end, y));
+            ed.pointer_up();
+        };
+        draw(&mut sender, 292.0, 468.0);
+        let patch = format::decode_patch(&sender.export_sculpt_patch().unwrap().0).unwrap();
+        let s = &patch.strokes.strokes[0];
+        assert!(s.native.is_none());
+
+        let open = |bytes: &[u8]| {
+            let mut ed = editor();
+            ed.living.enabled = true;
+            ed.living.save = true;
+            ed.symmetry.x = false;
+            ed.replace_document(Scene::from_data(format::decode(bytes).unwrap()).unwrap(), None);
+            ed
+        };
+        let positions = |e: &Editor| {
+            let piece = e.scene.active();
+            let order = piece.multires.as_ref().unwrap().level_indices(&piece.mesh);
+            let mut sorted = vec![Vec3::ZERO; order.len()];
+            for (index, &position) in order.into_iter().zip(&piece.mesh.positions) {
+                sorted[index as usize] = position;
+            }
+            sorted
+        };
+        let mut recipient = open(&checkpoint);
+        recipient.step_level(1);
+        wait_job(&mut recipient);
+        assert!(recipient.review_sculpt_patch([4; 32], patch.clone()).unwrap_err().contains("level 1"));
+        draw(&mut recipient, 323.0, 440.0);
+        let fine = positions(&recipient);
+        let mut native = vec![Vec3::ZERO; patch.strokes.vertices as usize];
+        for (&vertex, &delta) in s.vertices.iter().zip(&s.deltas) {
+            native[vertex as usize] = delta * s.strength;
+        }
+        let stack = recipient.scene.active().multires.as_ref().unwrap();
+        let transferred = stack.transfer_displacements(0, 1, native).unwrap();
+
+        recipient.step_level(-1);
+        wait_job(&mut recipient);
+        let base = positions(&recipient);
+        recipient.review_sculpt_patch([4; 32], patch.clone()).unwrap();
+        recipient.apply_sculpt_patch().unwrap();
+        assert!(recipient.living.strokes.last().unwrap().has_native_level());
+        recipient.undo_scene();
+        assert_eq!(positions(&recipient), base);
+        recipient.redo_scene();
+        recipient.step_level(1);
+        wait_job(&mut recipient);
+
+        let expected: Vec<_> = fine.iter().zip(&transferred).map(|(&point, &delta)| point + delta).collect();
+        let near = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).all(|(a, b)| a.abs_diff_eq(*b, 1e-5));
+        assert!(near(&positions(&recipient), &expected));
+        let mut reopened = open(&format::encode(&recipient.scene_data()));
+        assert!(near(&positions(&reopened), &expected));
+        assert_eq!(reopened.scene.active().sculpt_checkpoint.as_ref().unwrap().level, Some(0));
+        reopened.step_level(-1);
+        wait_job(&mut reopened);
+        assert!(reopened.review_sculpt_patch([4; 32], patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
     fn sculpt_patch_replays_recipes_after_remesh_and_save() {
         let mut sender = editor();
         sender.living.enabled = true;
