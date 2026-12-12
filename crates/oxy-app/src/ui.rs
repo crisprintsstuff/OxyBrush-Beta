@@ -57,6 +57,7 @@ pub enum UiAction {
     /// Export `Editor::request_export_preset` to a file.
     ExportBrush,
     ExportSculptPatch,
+    ExportSculptFollowup([u8; 32]),
     ReviewSculptPatch,
     /// Import a keymap file.
     ImportKeymap,

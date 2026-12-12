@@ -42,6 +42,25 @@ strokes. Undoing a group's Apply makes its strokes available again. The
 optional `SDRF` section stores the draft. Older builds read the receipt as
 a whole-file acceptance so they do not apply accepted strokes twice.
 
+## Named checkpoints and follow-up patches
+
+Open **Named checkpoints** in Sculpt Patches to capture an editable copy of
+the selected piece with a name. The catalogue shows which checkpoint each
+version came from. **Fork piece here** opens that snapshot and its ancestry
+in a new project. Save the fork to share it. Your working project stays open.
+A named snapshot holds one piece and its stroke assets.
+
+For a follow-up review, first export the initial edits from the shared
+checkpoint. Capture a second named checkpoint to mark the end of that pass.
+After sculpting more, choose **Export follow-up…** and select the earlier
+shared checkpoint. The patch includes only the strokes after the active
+checkpoint, addressed to the earlier shared copy. Take another checkpoint
+after each export if the next pass should start from that point. Follow-up
+export requires the same topology and intact checkpoint strokes.
+
+The optional `SVRS` section holds the catalogue and local fork snapshots.
+Named checkpoints have a per-piece limit of 64 entries and 128 MiB total.
+
 ## Overlap and conflict resolution
 
 The exact-match preview can highlight vertices changed by both sides since the same checkpoint. Treat that overlap as information. Local and imported deltas compose like layers, so overlapping strokes can add together and are not re-evaluated in the order that either artist originally sculpted them.

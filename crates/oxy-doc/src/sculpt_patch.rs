@@ -10,6 +10,8 @@ pub const MAX_VERTICES: usize = 500_000;
 pub const MAX_RECEIPTS: usize = 1024;
 pub const MAX_FILE: usize = 32 << 20;
 pub const MAX_STROKES: usize = 4096;
+pub const MAX_VERSIONS: usize = 64;
+pub const MAX_VERSION_BYTES: usize = 128 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checkpoint {
@@ -23,6 +25,25 @@ pub struct Checkpoint {
     pub order: Arc<[u32]>,
     pub receipts: Vec<Receipt>,
     pub draft: Option<Arc<ReviewDraft>>,
+    pub versions: Vec<NamedVersion>,
+}
+
+/// A named point in a piece’s history and the source data needed to fork it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedVersion {
+    pub id: [u8; 32],
+    pub parent: [u8; 32],
+    pub name: String,
+    pub topology: [u8; 32],
+    pub prefix: [u8; 32],
+    pub prefix_len: u32,
+    pub project: Arc<[u8]>,
+}
+
+impl NamedVersion {
+    pub fn bytes(&self) -> usize {
+        140 + self.name.len() + self.project.len()
+    }
 }
 
 /// The incoming file and the group that accepted its strokes.
@@ -88,6 +109,7 @@ impl Checkpoint {
         self.positions.len() * 16
             + self.receipts.iter().map(|r| 36 + r.accepted.as_ref().map_or(0, |rows| rows.len() * 4)).sum::<usize>()
             + self.draft.as_ref().map_or(0, |draft| draft.bytes())
+            + self.versions.iter().map(NamedVersion::bytes).sum::<usize>()
             + 128
     }
 }

@@ -1981,11 +1981,15 @@ impl App {
                     DialogReply::ExportSplatReference(path.map(|path| scan.save(path)))
                 });
             }
-            UiAction::ExportSculptPatch => {
+            UiAction::ExportSculptPatch | UiAction::ExportSculptFollowup(_) => {
                 if self.dialog_active {
                     return;
                 }
-                let (bytes, count, skipped) = match ed.export_sculpt_patch() {
+                let result = match action {
+                    UiAction::ExportSculptFollowup(base) => ed.export_sculpt_followup(base),
+                    _ => ed.export_sculpt_patch(),
+                };
+                let (bytes, count, skipped) = match result {
                     Ok(export) => export,
                     Err(err) => {
                         ed.status = err;

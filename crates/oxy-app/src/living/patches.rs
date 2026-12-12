@@ -15,7 +15,9 @@ use oxy_sculpt::recipe::alpha_fingerprint;
 use sha2::{Digest, Sha256};
 
 mod replay;
+mod versions;
 pub(crate) use replay::ReplayResult;
+pub(crate) use versions::{CheckpointCapture, CheckpointFork};
 
 struct ReplayOffer {
     document: u64,
@@ -33,6 +35,7 @@ pub(crate) struct PatchPanel {
     replay_offer: Option<ReplayOffer>,
     name: String,
     author: String,
+    checkpoint_name: String,
 }
 
 pub(crate) struct Review {
@@ -283,11 +286,25 @@ impl Editor {
         Ok(piece)
     }
 
-    pub(crate) fn create_sculpt_checkpoint(&mut self) -> Result<(), String> {
-        let piece = self.patch_piece()?;
+    fn capture_checkpoint(&self, piece: &Piece) -> Result<Checkpoint, String> {
         let piece_id = piece.id;
-        let order: Vec<u32> = (0..piece.mesh.vertex_count() as u32).collect();
-        let topology = topology(&piece.mesh.triangles, &order);
+        let mesh = &piece.mesh;
+        let (order, topology) = piece
+            .sculpt_checkpoint
+            .as_ref()
+            .filter(|c| c.order.len() == mesh.vertex_count() && topology(&mesh.triangles, &c.order) == c.topology)
+            .map_or_else(
+                || {
+                    let order: Arc<[u32]> = (0..mesh.vertex_count() as u32).collect();
+                    let signature = topology(&mesh.triangles, &order);
+                    (order, signature)
+                },
+                |c| (c.order.clone(), c.topology),
+            );
+        let mut positions = vec![Vec3::ZERO; order.len()];
+        for (&index, &position) in order.iter().zip(&mesh.positions) {
+            positions[index as usize] = position;
+        }
         let strokes = canonical_strokes(&self.living, piece, &order);
         let prefix = prefix_hash(&strokes.strokes);
         let mut id = Sha256::new();
@@ -305,19 +322,30 @@ impl Editor {
             topology,
             prefix,
             prefix_len: strokes.strokes.len() as u32,
-            positions: piece.mesh.positions.clone().into(),
-            order: order.into(),
+            positions: positions.into(),
+            order,
             receipts: Vec::new(),
             draft: None,
+            versions: piece.sculpt_checkpoint.as_ref().map_or_else(Vec::new, |c| c.versions.clone()),
         };
         if !checkpoint.valid() {
             return Err("This piece has invalid checkpoint geometry".into());
         }
-        let previous = self.scene.active_mut().sculpt_checkpoint.replace(Arc::new(checkpoint));
-        self.history
-            .record("Create sculpt checkpoint", oxy_history::Step::SculptCheckpoint { piece: piece_id, previous });
+        Ok(checkpoint)
+    }
+
+    pub(crate) fn create_sculpt_checkpoint(&mut self) -> Result<(), String> {
+        let checkpoint = self.capture_checkpoint(self.patch_piece()?)?;
+        self.install_sculpt_checkpoint(checkpoint);
         self.status = "Sculpt checkpoint created. Save a project copy to share the starting point.".into();
         Ok(())
+    }
+
+    fn install_sculpt_checkpoint(&mut self, checkpoint: Checkpoint) {
+        let piece = self.scene.active_mut();
+        let previous = piece.sculpt_checkpoint.replace(Arc::new(checkpoint));
+        let piece = piece.id;
+        self.history.record("Create sculpt checkpoint", oxy_history::Step::SculptCheckpoint { piece, previous });
     }
 
     fn matching_checkpoint(&self) -> Result<(&Piece, &Checkpoint, SavedStrokes), String> {
@@ -341,8 +369,33 @@ impl Editor {
     }
 
     pub(crate) fn export_sculpt_patch(&self) -> Result<(Vec<u8>, usize, usize), String> {
-        let (piece, c, mut local) = self.matching_checkpoint()?;
-        local.strokes.drain(..c.prefix_len as usize);
+        let (piece, c, local) = self.matching_checkpoint()?;
+        self.encode_sculpt_patch(piece, c.id, c.prefix_len as usize, local)
+    }
+
+    pub(crate) fn export_sculpt_followup(&self, base: [u8; 32]) -> Result<(Vec<u8>, usize, usize), String> {
+        let (piece, c, local) = self.matching_checkpoint()?;
+        let base = versions::lineage(c, c.id)
+            .into_iter()
+            .find(|v| v.id == base && v.id != c.id)
+            .ok_or("Choose an earlier shared checkpoint in this piece’s history")?;
+        if base.topology != c.topology
+            || base.prefix_len > c.prefix_len
+            || prefix_hash(&local.strokes[..base.prefix_len as usize]) != base.prefix
+        {
+            return Err("The shared checkpoint’s topology or original strokes changed".into());
+        }
+        self.encode_sculpt_patch(piece, base.id, c.prefix_len as usize, local)
+    }
+
+    fn encode_sculpt_patch(
+        &self,
+        piece: &Piece,
+        checkpoint: [u8; 32],
+        start: usize,
+        mut local: SavedStrokes,
+    ) -> Result<(Vec<u8>, usize, usize), String> {
+        local.strokes.drain(..start);
         let original = local.strokes.len();
         local.strokes.retain(|stroke| stroke.strength > 0.0 && !stroke.vertices.is_empty());
         if local.strokes.is_empty() {
@@ -359,7 +412,7 @@ impl Editor {
                     && s.topology == piece.mesh.topology_version()
                     && s.points == piece.mesh.vertex_count()
             })
-            .skip(c.prefix_len as usize)
+            .skip(start)
             .filter(|s| self.living.effective(s) > 0.0 && !s.vertices.is_empty())
             .filter_map(|s| s.recipe.as_ref()?.alpha.as_ref())
             .filter(|stamp| alpha_ids.insert(alpha_fingerprint(&stamp.alpha)))
@@ -375,7 +428,7 @@ impl Editor {
         let count = local.strokes.len();
         let name = self.patches.name.trim();
         let patch = Patch {
-            checkpoint: c.id,
+            checkpoint,
             name: if name.is_empty() { "Sculpt patch".into() } else { name.into() },
             author: self.patches.author.trim().into(),
             strokes: local,
@@ -1472,6 +1525,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
         {
             ed.status = err;
         }
+        versions::controls(ui, ed);
         if has_checkpoint {
             ui.horizontal(|ui| {
                 ui.label("Name");
@@ -1504,6 +1558,20 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                         }
                     }
                 });
+            }
+            if let Some(c) = &ed.scene.active().sculpt_checkpoint {
+                let earlier: Vec<_> = versions::lineage(c, c.id).into_iter().filter(|v| v.id != c.id).collect();
+                if !earlier.is_empty() {
+                    ui.menu_button("Export follow-up…", |ui| {
+                        ui.small("Send strokes since the active checkpoint to a copy of an earlier checkpoint.");
+                        for base in earlier {
+                            if ui.button(&base.name).clicked() {
+                                action = Some(UiAction::ExportSculptFollowup(base.id));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
             }
             ui.horizontal(|ui| {
                 if ui.button("Export patch…").clicked() {

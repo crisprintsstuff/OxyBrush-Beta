@@ -35,6 +35,7 @@ fn piece(name: &str, id: u8) -> PieceData {
         order: order.into(),
         receipts: Vec::new(),
         draft: None,
+        versions: Vec::new(),
     }));
     piece
 }
