@@ -3,7 +3,9 @@ use super::{
     Error, Reader, Result, decode_alpha, decode_stroke_recipes, decode_strokes, encode_stroke_recipes, encode_strokes,
 };
 use crate::sculpt_patch::{Checkpoint, MAX_FILE, MAX_RECEIPTS, MAX_STROKES, MAX_VERTICES, Patch};
-use crate::sculpt_patch::{ConflictPoint, Receipt, Resolution, ReviewDraft};
+use crate::sculpt_patch::{
+    ConflictPoint, MAX_VERSION_BYTES, MAX_VERSIONS, NamedVersion, Receipt, Resolution, ReviewDraft,
+};
 use glam::{Vec2, Vec3};
 
 const MAX_LABEL: usize = 256;
@@ -83,7 +85,8 @@ pub(super) fn decode_checkpoint(data: &[u8], vertices: Option<usize>) -> Result<
     let order = (0..count).map(|_| r.u32()).collect::<Result<Vec<_>>>()?.into();
     let receipts =
         (0..receipt_count).map(|_| Ok(Receipt::whole(hash(&mut r)?, r.u32()?))).collect::<Result<Vec<_>>>()?;
-    let checkpoint = Checkpoint { id, topology, prefix, prefix_len, positions, order, receipts, draft: None };
+    let checkpoint =
+        Checkpoint { id, topology, prefix, prefix_len, positions, order, receipts, draft: None, versions: Vec::new() };
     if r.remaining() != 0 || !checkpoint.valid() {
         return Err(invalid("Invalid sculpt checkpoint correspondence"));
     }
@@ -199,6 +202,48 @@ pub(super) fn decode_draft(c: &Checkpoint, data: &[u8]) -> Result<ReviewDraft> {
         return Err(invalid("Invalid sculpt patch draft"));
     }
     Ok(ReviewDraft { file, patch: patch.into(), selected, strength, local, masks })
+}
+
+pub(super) fn encode_versions(versions: &[NamedVersion]) -> Vec<u8> {
+    let mut out = Vec::new();
+    number(&mut out, versions.len());
+    for version in versions {
+        out.extend_from_slice(&version.id);
+        out.extend_from_slice(&version.parent);
+        write_blob(&mut out, version.name.as_bytes());
+        out.extend_from_slice(&version.topology);
+        out.extend_from_slice(&version.prefix);
+        out.extend_from_slice(&version.prefix_len.to_le_bytes());
+        write_blob(&mut out, &version.project);
+    }
+    out
+}
+
+pub(super) fn decode_versions(data: &[u8]) -> Result<Vec<NamedVersion>> {
+    let mut r = Reader { data, pos: 0 };
+    let count = r.u32()? as usize;
+    if count > MAX_VERSIONS || data.len() > MAX_VERSION_BYTES {
+        return Err(invalid("Too many named sculpt checkpoints"));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut versions = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = hash(&mut r)?;
+        let parent = hash(&mut r)?;
+        let name = label(&mut r)?;
+        let topology = hash(&mut r)?;
+        let prefix = hash(&mut r)?;
+        let prefix_len = r.u32()?;
+        let project = blob(&mut r, MAX_VERSION_BYTES)?;
+        if id == parent || !ids.insert(id) || name.trim().is_empty() || !project.starts_with(super::MAGIC) {
+            return Err(invalid("Invalid named sculpt checkpoint"));
+        }
+        versions.push(NamedVersion { id, parent, name, topology, prefix, prefix_len, project: project.into() });
+    }
+    if r.remaining() != 0 {
+        return Err(invalid("Trailing named sculpt checkpoint data"));
+    }
+    Ok(versions)
 }
 
 pub fn encode_patch(patch: &Patch) -> Result<Vec<u8>> {
@@ -400,6 +445,23 @@ mod tests {
         assert!(encode_patch(&patch).is_err());
     }
     #[test]
+    fn named_checkpoint_catalogue_round_trips_and_rejects_duplicate_ids() {
+        let version = NamedVersion {
+            id: [1; 32],
+            parent: [0; 32],
+            name: "Base form".into(),
+            topology: [2; 32],
+            prefix: [3; 32],
+            prefix_len: 0,
+            project: super::super::encode(&crate::SceneData::default()).into(),
+        };
+        let raw = encode_versions(std::slice::from_ref(&version));
+        assert_eq!(decode_versions(&raw).unwrap(), std::slice::from_ref(&version));
+        assert!(decode_versions(&raw[..raw.len() - 1]).is_err());
+        assert!(decode_versions(&encode_versions(&[version.clone(), version])).is_err());
+    }
+
+    #[test]
     fn resolution_round_trips_and_rejects_out_of_range_masks() {
         let checkpoint = Checkpoint {
             id: [11; 32],
@@ -410,6 +472,7 @@ mod tests {
             order: vec![0].into(),
             receipts: Vec::new(),
             draft: None,
+            versions: Vec::new(),
         };
         let mut data = Resolution {
             checkpoint: checkpoint.id,

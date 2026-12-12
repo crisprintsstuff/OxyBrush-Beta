@@ -1266,6 +1266,8 @@ pub struct ImportRead {
 /// What a background job produces for its target piece.
 pub enum JobResult {
     PatchReplay(Box<crate::living::patches::ReplayResult>),
+    NamedCheckpoint(Box<crate::living::patches::CheckpointCapture>),
+    CheckpointFork(Box<crate::living::patches::CheckpointFork>),
     RigGuide(Box<crate::rig_pose::RigGuide>),
     RigBinding(Box<crate::rig_pose::RigBinding>),
     RigInspection(Box<crate::rig_pose::RigInspection>),
@@ -10751,6 +10753,18 @@ impl Editor {
                     Err(err) => err,
                 }
             }
+            Ok(JobResult::NamedCheckpoint(capture)) => {
+                if !is_active {
+                    return "Return to the project and capture the checkpoint again".into();
+                }
+                self.finish_named_checkpoint(*capture).unwrap_or_else(|err| err)
+            }
+            Ok(JobResult::CheckpointFork(fork)) => {
+                if !is_active {
+                    return "Return to the project and open the checkpoint again".into();
+                }
+                self.finish_checkpoint_fork(*fork).unwrap_or_else(|err| err)
+            }
             Ok(JobResult::RigGuide(guide)) => crate::rig_pose::finish_guide(&mut self.documents[doc_idx], *guide),
             Ok(JobResult::RigBinding(binding)) => crate::rig_pose::finish_bind(&mut self.documents[doc_idx], *binding),
             Ok(JobResult::RigInspection(result)) => self.finish_rig_inspection(doc_idx, *result),
@@ -12942,6 +12956,62 @@ mod tests {
         recipient.review_sculpt_patch(id, patch.clone()).unwrap();
         recipient.apply_sculpt_patch().unwrap();
         assert!(recipient.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
+    fn named_sculpt_checkpoints_fork_and_send_followups_to_the_earlier_base() {
+        let mut ed = editor();
+        ed.living.enabled = true;
+        ed.living.save = true;
+        ed.symmetry.x = false;
+        let draw = |ed: &mut Editor, y: f32| {
+            ed.pointer = Some(Vec2::new(345.0, y));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_moved(Vec2::new(455.0, y));
+            ed.pointer_up();
+        };
+        ed.create_named_checkpoint("Shared head study").unwrap();
+        wait_job(&mut ed);
+        let shared = ed.scene.active().sculpt_checkpoint.as_ref().unwrap().id;
+        draw(&mut ed, 272.0);
+        let (first, count, _) = ed.export_sculpt_patch().unwrap();
+        assert_eq!(count, 1);
+        let first = format::decode_patch(&first).unwrap();
+
+        ed.create_named_checkpoint("After first critique").unwrap();
+        wait_job(&mut ed);
+        let data = format::encode(&ed.scene_data());
+        let scene = Scene::from_data(format::decode(&data).unwrap()).unwrap();
+        ed.replace_document(scene, None);
+        let c = ed.scene.active().sculpt_checkpoint.as_ref().unwrap();
+        assert_eq!(c.versions.len(), 2);
+        assert_eq!(c.versions[1].parent, shared);
+        draw(&mut ed, 328.0);
+        let (followup, count, _) = ed.export_sculpt_followup(shared).unwrap();
+        assert_eq!(count, 1, "the first critique is outside the follow-up range");
+        let followup = format::decode_patch(&followup).unwrap();
+        assert_eq!(followup.checkpoint, shared);
+        assert_eq!(first.checkpoint, shared);
+        assert_ne!(first.strokes.strokes, followup.strokes.strokes);
+
+        let sender_id = ed.id;
+        let sender_positions = ed.scene.active().mesh.positions.clone();
+        ed.fork_named_checkpoint(shared).unwrap();
+        wait_job(&mut ed);
+        assert_ne!(ed.id, sender_id);
+        let c = ed.scene.active().sculpt_checkpoint.as_ref().unwrap();
+        assert_eq!(c.id, shared);
+        assert_eq!(c.versions.len(), 1, "only the fork’s ancestry travels with it");
+        assert!(ed.living.strokes.is_empty());
+        ed.review_sculpt_patch([1; 32], first).unwrap();
+        ed.apply_sculpt_patch().unwrap();
+        ed.review_sculpt_patch([2; 32], followup).unwrap();
+        ed.apply_sculpt_patch().unwrap();
+        assert_eq!(ed.living.strokes.len(), 2);
+        assert_eq!(
+            ed.documents.iter().find(|d| d.id == sender_id).unwrap().scene.active().mesh.positions,
+            sender_positions
+        );
     }
 
     #[test]
