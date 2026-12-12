@@ -691,4 +691,49 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         assert_eq!(ed.history.undo_labels().count(), 0);
     }
+
+    #[test]
+    fn guided_torus_preview_keeps_the_opening_through_apply_and_undo() {
+        use std::time::{Duration, Instant};
+
+        let mut ed = Editor::for_tests();
+        let source = oxy_mesh::primitives::torus(48, 24, 0.84, 0.33);
+        let original = source.to_data();
+        let guides = [(-0.84, Vec3::X), (0.84, Vec3::new(0.65, 0.0, 0.76))]
+            .into_iter()
+            .map(|(x, direction)| {
+                (-3..=3)
+                    .map(|i| {
+                        let ray = Vec3::new(x, 3.0, 0.0) + direction * (0.055 * i as f32);
+                        let hit = source.raycast(ray, Vec3::NEG_Y).unwrap();
+                        GuidePoint { position: hit.point, normal: hit.normal }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        ed.scene.active_mut().replace_mesh(source);
+        open(&mut ed);
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        draft.guides = guides;
+        draft.options.target_faces = 1400;
+        draft.options.iterations_per_level = 2;
+        draft.options.resample = false;
+        calculate(&mut ed);
+        let start = Instant::now();
+        while ed.documents[0].job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{}", ed.status);
+            ed.poll_job();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        let preview = &ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status).output;
+        assert!(matches!(preview.method, AutoRetopoMethod::Field | AutoRetopoMethod::GuidePairs { .. }));
+        assert!(oxy_topo::check_watertight(&preview.mesh));
+        assert!(preview.mesh.raycast(Vec3::Y * 3.0, Vec3::NEG_Y).is_none());
+        let staged = preview.mesh.to_data();
+        apply(&mut ed);
+        assert_eq!(ed.scene.active().mesh.to_data(), staged);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
 }

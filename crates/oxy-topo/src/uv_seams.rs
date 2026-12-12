@@ -4,6 +4,8 @@ use glam::{DVec2, IVec2, Vec2};
 
 use crate::uv_cut::UvCutTopology;
 
+mod loops;
+
 /// Map the first side of a cut to its second side, rotating counterclockwise
 /// around the UV origin before applying the translation.
 #[derive(Clone, Copy)]
@@ -95,6 +97,8 @@ impl UvCutTopology {
     /// Prefer the closest grid transitions. When independent rounding is
     /// inconsistent, keep the best fits first and close each translation
     /// loop using the offsets already implied by its connected endpoints.
+    /// Neighboring loops can then trade a cell of translation across
+    /// their shared seam before the exact fit checks every cycle.
     pub fn fit_automatic_seam_uvs(&self, initial: &[Vec2]) -> Option<Vec<Vec2>> {
         let candidates = self
             .seams
@@ -111,8 +115,21 @@ impl UvCutTopology {
         }
         let mut order: Vec<_> = (0..self.seams.len()).collect();
         order.sort_unstable_by(|&a, &b| candidates[a].1.total_cmp(&candidates[b].1).then(a.cmp(&b)));
-        let mut forest = SeamForest::new(initial.len());
-        for i in order {
+        if self.close_in_order(&mut transitions, &order, initial.len()).is_some()
+            && let Some(fitted) = self.fit_seam_uvs(initial, &transitions)
+        {
+            return Some(fitted);
+        }
+        for (transition, (nearest, _)) in transitions.iter_mut().zip(candidates) {
+            *transition = nearest;
+        }
+        loops::close(self, &mut transitions)?;
+        self.fit_seam_uvs(initial, &transitions)
+    }
+
+    fn close_in_order(&self, transitions: &mut [UvSeamTransition], order: &[usize], vertex_count: usize) -> Option<()> {
+        let mut forest = SeamForest::new(vertex_count);
+        for &i in order {
             let [a, b] = self.seams[i];
             let turn = transitions[i].quarter_turns;
             let [first, second] = std::array::from_fn(|k| forest.translation_on_path(a[k], b[k], turn));
@@ -131,7 +148,7 @@ impl UvCutTopology {
                 forest.join(a[k], b[k], forward);
             }
         }
-        self.fit_seam_uvs(initial, &transitions)
+        Some(())
     }
 
     /// Find the closest cut coordinates to the initial fit in squared UV
@@ -276,6 +293,46 @@ mod tests {
             assert!((output[b[1]] - output[a[1]] - shift).length() < 1e-5);
         }
         assert!(output.iter().zip(initial).all(|(&a, b)| a.distance(b) < 0.5));
+    }
+
+    #[test]
+    fn automatic_fit_recovers_when_neighboring_loops_disagree_at_their_shared_edge() {
+        let cut = UvCutTopology {
+            triangles: Vec::new(),
+            source_vertices: vec![0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
+            seams: vec![[[0, 3], [1, 4]], [[1, 6], [2, 7]], [[2, 8], [0, 9]], [[4, 10], [5, 11]], [[5, 12], [3, 13]]],
+        };
+        let initial = [
+            [0.0, 0.0],
+            [0.4, 0.0],
+            [0.8, 0.0],
+            [0.0, 2.0],
+            [0.4, 2.0],
+            [0.1, 2.0],
+            [0.0, 3.0],
+            [0.0, 3.0],
+            [0.0, 3.0],
+            [-1.0, 3.0],
+            [0.0, 4.0],
+            [0.0, 4.0],
+            [0.0, 4.0],
+            [0.0, 4.0],
+        ]
+        .map(Vec2::from_array);
+        let mut nearest = cut
+            .seams
+            .iter()
+            .map(|&[a, b]| {
+                closest_transition(a.map(|v| initial[v].as_dvec2()), b.map(|v| initial[v].as_dvec2())).unwrap().0
+            })
+            .collect::<Vec<_>>();
+        assert!(cut.close_in_order(&mut nearest, &[4, 2, 3, 1, 0], initial.len()).is_none());
+        let output = cut.fit_automatic_seam_uvs(&initial).unwrap();
+        for [a, b] in cut.seams {
+            let shift = output[b[0]] - output[a[0]];
+            assert!((shift - shift.round()).length() < 1e-5);
+            assert!((output[b[1]] - output[a[1]] - shift).length() < 1e-5);
+        }
     }
 
     #[test]

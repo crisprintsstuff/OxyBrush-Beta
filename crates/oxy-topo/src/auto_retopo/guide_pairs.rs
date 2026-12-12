@@ -126,15 +126,42 @@ fn pair_quality(graph: &Graph, guides: &[Option<Vec3>], corners: [u32; 4], sharp
 }
 
 pub(super) fn snap_without_flips(mesh: &mut Mesh, snap: impl FnOnce(&mut Mesh)) -> bool {
+    let normal = |tri: [u32; 3], positions: &[Vec3]| {
+        let [a, b, c] = tri.map(|v| positions[v as usize]);
+        (b - a).cross(c - a)
+    };
     let before = mesh.positions.clone();
     snap(mesh);
-    mesh.triangles.iter().all(|tri| {
-        let normal = |positions: &[Vec3]| {
-            let [a, b, c] = tri.map(|v| positions[v as usize]);
-            (b - a).cross(c - a)
-        };
-        normal(&before).dot(normal(&mesh.positions)) > 0.0
-    })
+    let mut reduce = vec![false; before.len()];
+    for round in 0..=8 {
+        let mut flipped = false;
+        for &tri in &mesh.triangles {
+            let alignment = normal(tri, &before).dot(normal(tri, &mesh.positions));
+            if !alignment.is_finite() || alignment <= 0.0 {
+                flipped = true;
+                for vertex in tri {
+                    reduce[vertex as usize] = true;
+                }
+            }
+        }
+        if !flipped {
+            if round != 0 {
+                mesh.refresh_positions();
+            }
+            return true;
+        }
+        if round == 8 {
+            break;
+        }
+        // A midpoint or face point can snap past a neighbor at a sharp
+        // rim. Shorten only the steps that participate in those faces.
+        for (i, shorten) in reduce.iter_mut().enumerate() {
+            if std::mem::take(shorten) {
+                mesh.positions[i] = mesh.positions[i].lerp(before[i], 0.5);
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
