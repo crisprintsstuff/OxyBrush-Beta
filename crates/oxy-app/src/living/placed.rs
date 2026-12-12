@@ -897,6 +897,7 @@ mod tests {
             rotate_jitter_seed: 0,
             legacy_alpha: false,
             alpha: None,
+            vdm: None,
             events,
         };
         PartDetail {

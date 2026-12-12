@@ -37,8 +37,8 @@ pressure, falloff, mask, visibility, and front-face settings. Reflect or
 rotate symmetry copies in the same frame and combine overlaps from the
 original surface before moving vertices. Use the existing stamp preview
 and chunk undo path. Store the resulting mesh in the project and keep
-committed changes as point deltas with Living strokes. Recipe replay
-requires a future format for carrying the map.
+committed changes as point deltas with Living Strokes. A VDM recipe also
+keeps the signed map, stamp orientation, and brush input for Sculpt Patches.
 
 ## Acceptance
 
@@ -94,6 +94,19 @@ width, and height. UTF-8 preset settings follow, then signed little-endian
 RGB float32 samples in row order. Older text presets still load. The map
 has the same dimensions and finite-sample requirements as EXR import.
 
-## Follow-up
+## Replay in Sculpt Patches
 
-Carry VDM maps in replay recipes.
+With Living Strokes on, create a Sculpt Patches checkpoint before stamping.
+Export a patch, then open it on a remeshed copy of that checkpoint and choose
+**Replay on current surface**. The map travels with the recipe, including
+signed lateral displacement. Replay projects the saved stamp hit and
+rotates the stamp frame onto the new surface. A patch on matching topology
+continues to apply its point deltas.
+
+The version 14 stroke recipe stores the map losslessly. It holds the
+dimensions, orientation, and little-endian float32 RGB pixels, compressed
+when smaller. A patch has a 32 MiB file limit and a 128 MiB decoded VDM
+map limit. Each stamp’s map counts toward the Living Strokes storage
+budget. Use fewer stamps or smaller maps if a patch exceeds the limit.
+Stamps recorded in earlier builds keep their point deltas. Record them
+again to include a replay recipe.

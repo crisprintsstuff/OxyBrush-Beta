@@ -109,7 +109,18 @@ fn project_recipe(recipe: &mut StrokeRecipe, mesh: &Mesh, scale: f32) -> Result<
                 continue;
             }
         };
+        let original_normal = sample.normal;
         *sample = project_sample(mesh, *sample, reach).ok_or("A sample missed the surface or had an ambiguous hit")?;
+        if let Some(stamp) = &mut recipe.vdm {
+            // Carry the original tangent-plane orientation, including the
+            // stamp kernel's fallback when camera up parallels the normal.
+            let normal = original_normal.normalize();
+            let up = (stamp.up - normal * stamp.up.dot(normal))
+                .try_normalize()
+                .unwrap_or_else(|| normal.any_orthonormal_vector());
+            let reorient = glam::Quat::from_rotation_arc(normal, sample.normal.normalize());
+            stamp.up = reorient * up;
+        }
         let position = sample.position;
         let count = match event {
             RecipeEvent::Sample { spacing, strength, max_dabs, .. } => {

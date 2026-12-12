@@ -16,6 +16,14 @@ use oxy_mesh::Mesh;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct VdmStampRecipe {
+    pub map: Arc<crate::vdm::VdmMap>,
+    /// Camera up projected into the stamp frame at replay time.
+    pub up: Vec3,
+    pub angle: f32,
+}
+
 /// One input to a stroke, in the order they came.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RecipeEvent {
@@ -48,6 +56,7 @@ pub struct StrokeRecipe {
     /// Retain the old initial dab and edge filtering when replaying saved strokes.
     pub legacy_alpha: bool,
     pub alpha: Option<AlphaStamp>,
+    pub vdm: Option<VdmStampRecipe>,
     pub events: Vec<RecipeEvent>,
 }
 
@@ -87,7 +96,9 @@ const MAGIC: &[u8; 4] = b"OXSR";
 /// 7 smooth paint. 8 alpha tile / roll / rotate jitter (+ seed).
 /// 11 delays the initial directional dab and uses continuous alpha repeats.
 /// 12 records the Kelvin Grab mode.
-const VERSION: u8 = 13;
+/// 14 begins with a VDM map and its stamp orientation.
+const VDM_VERSION: u8 = 14;
+const VERSION: u8 = VDM_VERSION;
 /// Most events a saved recipe may claim (a sanity bound for damaged files).
 const MAX_EVENTS: usize = 4_000_000;
 
@@ -123,7 +134,13 @@ impl StrokeRecipe {
                 RecipeEvent::Sample { sample, spacing, strength, max_dabs } => {
                     stroke.add_sample_planned(mesh, sample, Some((spacing, strength, max_dabs)), touch)
                 }
-                RecipeEvent::Stamp { sample, repeats } => stroke.stamp(mesh, sample, repeats, touch),
+                RecipeEvent::Stamp { sample, repeats } => {
+                    if let Some(stamp) = &self.vdm {
+                        stroke.stamp_vdm(mesh, sample, &stamp.map, stamp.up, stamp.angle, touch);
+                    } else {
+                        stroke.stamp(mesh, sample, repeats, touch);
+                    }
+                }
                 RecipeEvent::Modulation { size, strength } => stroke.set_modulation(size, strength),
             }
         }
@@ -133,13 +150,32 @@ impl StrokeRecipe {
     /// Memory the recipe takes, for the living strokes budget (the alpha
     /// image is shared and not counted).
     pub fn approx_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.events.len() * std::mem::size_of::<RecipeEvent>()
+        std::mem::size_of::<Self>()
+            + self.events.len() * std::mem::size_of::<RecipeEvent>()
+            + self.vdm.as_ref().map_or(0, |stamp| stamp.map.bytes())
+    }
+
+    pub fn is_vdm_encoding(bytes: &[u8]) -> bool {
+        bytes.starts_with(MAGIC) && bytes.get(4) == Some(&VDM_VERSION)
+    }
+
+    /// Uncompressed map size, available before allocating or inflating any pixels.
+    pub fn encoded_vdm_map_bytes(bytes: &[u8]) -> Option<usize> {
+        if !Self::is_vdm_encoding(bytes) {
+            return None;
+        }
+        let width = u32::from_le_bytes(bytes.get(5..9)?.try_into().ok()?);
+        let height = u32::from_le_bytes(bytes.get(9..13)?.try_into().ok()?);
+        crate::vdm::VdmMap::decoded_bytes([width, height])
     }
 
     /// The recipe as bytes, for saving.
     ///
     /// ```text
-    /// "OXSR"  version:u8 (1 through 11)
+    /// "OXSR"  version:u8 (1 through 14)
+    /// [version 14: width:u32 height:u32 up:f32*3 angle:f32 size:u32 pixels:u8*size]
+    ///   Pixels are row-major signed RGB float32, little endian.
+    ///   If size is below width*height*12, the pixels are raw DEFLATE.
     /// brush:text  falloff:text  shape:text          keys as in brush presets
     /// radius strength focal_shift spacing auto_smooth gravity spray
     ///   noise_scale crease_pinch : f32 each
@@ -165,7 +201,9 @@ impl StrokeRecipe {
     /// Version 1's `id` is a sample of the raw sample bits, matched with
     /// the name ([`AlphaLookup::Legacy`]).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let version = if self.settings.kind == crate::BrushKind::Smooth && !self.settings.legacy_smooth_strength {
+        let version = if self.vdm.is_some() {
+            VDM_VERSION
+        } else if self.settings.kind == crate::BrushKind::Smooth && !self.settings.legacy_smooth_strength {
             13
         } else if self.settings.kind == crate::BrushKind::KelvinGrab
             && self.settings.kelvin_grab_mode != crate::KelvinGrabMode::Adaptive
@@ -196,6 +234,17 @@ impl StrokeRecipe {
         let mut b = Vec::with_capacity(96 + self.events.len() * 41);
         b.extend_from_slice(MAGIC);
         b.push(version);
+        if version == VDM_VERSION {
+            let stamp = self.vdm.as_ref().expect("VDM recipe");
+            for side in stamp.map.size() {
+                b.extend_from_slice(&side.to_le_bytes());
+            }
+            put_vec3(&mut b, stamp.up);
+            put_f32(&mut b, stamp.angle);
+            let pixels = stamp.map.recipe_pixels();
+            b.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+            b.extend_from_slice(pixels);
+        }
         let s = &self.settings;
         for key in [preset::kind_key(s.kind), preset::falloff_key(s.falloff), preset::shape_key(s.insert_shape)] {
             put_text(&mut b, key);
@@ -332,7 +381,23 @@ impl StrokeRecipe {
         if !(1..=VERSION).contains(&version) {
             return Err(format!("stroke recipe version {version} is newer than this version reads"));
         }
+        let vdm = if version == VDM_VERSION {
+            let size = [r.u32()?, r.u32()?];
+            let up = r.vec3()?;
+            let angle = r.f32()?;
+            if !up.length_squared().is_finite() || up.length_squared() < 1e-6 {
+                return Err("Invalid VDM stamp orientation".into());
+            }
+            let n = r.u32()? as usize;
+            let map = crate::vdm::VdmMap::from_recipe_pixels(size, r.take(n)?)?;
+            Some(VdmStampRecipe { map: Arc::new(map), up, angle })
+        } else {
+            None
+        };
         let kind = preset::kind_from_key(&r.text()?).ok_or("unknown brush")?;
+        if vdm.is_some() && kind != crate::BrushKind::Draw {
+            return Err("Invalid brush for a VDM stamp recipe".into());
+        }
         let falloff = preset::falloff_from_key(&r.text()?).ok_or("unknown falloff")?;
         let insert_shape = preset::shape_from_key(&r.text()?).ok_or("unknown insert shape")?;
         let mut f = [0.0f32; 9];
@@ -456,6 +521,9 @@ impl StrokeRecipe {
         };
         let rotate_jitter_seed = if version >= 8 { r.u64()? } else { 0 };
         let n = r.u32()? as usize;
+        if vdm.is_some() && n != 1 {
+            return Err("A VDM recipe must contain a single stamp".into());
+        }
         // The smallest event is 9 bytes.
         if n > MAX_EVENTS || n * 9 > bytes.len() {
             return Err("invalid event count".into());
@@ -480,6 +548,9 @@ impl StrokeRecipe {
                 _ => return Err("unknown event".into()),
             });
         }
+        if vdm.is_some() && !matches!(events.as_slice(), [RecipeEvent::Stamp { repeats: 1, .. }]) {
+            return Err("Invalid VDM stamp recipe event".into());
+        }
         Ok(StrokeRecipe {
             settings,
             invert: flags & 8 != 0,
@@ -493,6 +564,7 @@ impl StrokeRecipe {
             rotate_jitter_seed,
             legacy_alpha: version < 11 && alpha.as_ref().is_some_and(|a| a.follow_stroke || a.roll || a.tile),
             alpha,
+            vdm,
             events,
         })
     }
@@ -786,6 +858,32 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vdm_recipe_preserves_signed_pixels_and_replays_with_the_stamp_frame() {
+        use crate::vdm::VdmMap;
+
+        let map = Arc::new(VdmMap::new([8, 10], vec![Vec3::new(-0.625, 0.2, 0.7); 80]).unwrap());
+        let sample = StrokeSample { position: Vec3::ZERO, normal: Vec3::Y, pressure: 0.7 };
+        let settings = BrushSettings { radius: 0.75, strength: 0.8, ..Default::default() };
+        let stroke = Stroke::new(settings, Symmetry::default(), false);
+        let angle = std::f32::consts::FRAC_PI_3;
+        let recipe = stroke.vdm_recipe(sample, map.clone(), Vec3::NEG_Z, angle);
+        let bytes = recipe.to_bytes();
+        assert_eq!(StrokeRecipe::encoded_vdm_map_bytes(&bytes), Some(80 * 12));
+        let decoded = StrokeRecipe::from_bytes(&bytes, &|_| None).unwrap();
+        assert_eq!(decoded, recipe);
+
+        let mut live = primitives::plane(16, 2.0);
+        let mut replayed = live.clone();
+        stroke.stamp_vdm(&mut live, sample, &map, Vec3::NEG_Z, angle, &mut |_, _| {});
+        decoded.replay(&mut replayed, &mut |_, _| {});
+        assert_eq!(replayed.positions, live.positions);
+        let mut invalid = bytes.clone();
+        invalid[5..9].copy_from_slice(&2049_u32.to_le_bytes());
+        assert!(StrokeRecipe::from_bytes(&invalid, &|_| None).unwrap_err().contains("dimensions"));
+        assert!(StrokeRecipe::from_bytes(&bytes[..bytes.len() - 1], &|_| None).is_err());
+    }
+
     use super::*;
     use crate::{BrushKind, BuiltinAlpha};
     use oxy_mesh::primitives;
@@ -1035,6 +1133,7 @@ mod tests {
             rotate_jitter_seed: 0,
             legacy_alpha: false,
             alpha: None,
+            vdm: None,
             events: vec![RecipeEvent::Modulation { size: 1.0, strength: 1.0 }],
         };
         let bytes = recipe.to_bytes();
@@ -1442,6 +1541,7 @@ mod tests {
                 invert: true,
                 ..AlphaStamp::new(Arc::new(original.clone()))
             }),
+            vdm: None,
             events: vec![],
         };
         let found = Arc::new(loaded_alpha);

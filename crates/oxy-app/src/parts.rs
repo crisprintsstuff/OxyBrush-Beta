@@ -400,6 +400,7 @@ mod tests {
             rotate_jitter_seed: 0,
             legacy_alpha: false,
             alpha: None,
+            vdm: None,
             events: vec![RecipeEvent::Sample {
                 sample: oxy_sculpt::StrokeSample { position: Vec3::ZERO, normal: Vec3::Y, pressure: 1.0 },
                 spacing: 0.1,

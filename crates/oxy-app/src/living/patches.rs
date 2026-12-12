@@ -130,6 +130,24 @@ fn patch_alphas(patch: &Patch) -> Vec<Arc<Alpha>> {
         .collect()
 }
 
+fn validate_vdm_assets(patch: &Patch) -> Result<(), String> {
+    // The file size alone does not bound the memory needed for compressed maps.
+    const MAX_DECODED_VDM_BYTES: usize = 128 * 1024 * 1024;
+    let bytes = patch
+        .strokes
+        .strokes
+        .iter()
+        .filter_map(|stroke| StrokeRecipe::encoded_vdm_map_bytes(&stroke.recipe))
+        .fold(0usize, usize::saturating_add);
+    if bytes > MAX_DECODED_VDM_BYTES {
+        return Err(
+            "A sculpt patch can hold up to 128 MiB of decoded VDM maps. Export fewer stamps or use smaller maps."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn canonical_strokes(living: &Living, piece: &Piece, order: &[u32]) -> SavedStrokes {
     let saved =
         living.saved(piece).unwrap_or_else(|| SavedStrokes { vertices: order.len() as u32, ..Default::default() });
@@ -315,6 +333,7 @@ impl Editor {
             strokes: local,
             alphas,
         };
+        validate_vdm_assets(&patch)?;
         let bytes = encode_patch(&patch).map_err(|err| err.to_string())?;
         Ok((bytes, count, original - count))
     }
@@ -428,6 +447,7 @@ impl Editor {
             return Err("This piece has invalid checkpoint geometry".into());
         }
         self.verify_patch_source(c, id, &patch)?;
+        validate_vdm_assets(&patch)?;
         if c.order.len() != piece.mesh.vertex_count() || topology(&piece.mesh.triangles, &c.order) != c.topology {
             self.patches.replay_offer =
                 Some(ReplayOffer { document: self.id, piece: piece.id, revision: self.history.revision(), id, patch });
