@@ -164,6 +164,8 @@ pub enum StrokeSetting {
     Alpha(Option<usize>),
     /// Invert the alpha (0 becomes 1 and 1 becomes 0 inside the alpha).
     AlphaInvert(bool),
+    /// The neutral gray of a height alpha.
+    AlphaMidValue(f32),
 }
 
 /// Brushes a re-sculpt can run. The others aren't dab strokes.
@@ -2873,19 +2875,7 @@ fn recipe_same(a: &StrokeRecipe, b: &StrokeRecipe) -> bool {
 fn alpha_same(a: &Option<AlphaStamp>, b: &Option<AlphaStamp>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            Arc::ptr_eq(&a.alpha, &b.alpha)
-                && a.rotation == b.rotation
-                && a.follow_stroke == b.follow_stroke
-                && a.invert == b.invert
-                && a.up == b.up
-                && a.tile == b.tile
-                && a.tile_repeats == b.tile_repeats
-                && a.roll == b.roll
-                && a.roll_distance == b.roll_distance
-                && a.rotate_jitter == b.rotate_jitter
-                && a.rotate_jitter_per_dab == b.rotate_jitter_per_dab
-        }
+        (Some(a), Some(b)) => a.same_layout(b),
         _ => false,
     }
 }
@@ -2913,6 +2903,7 @@ fn apply_setting(recipe: &mut StrokeRecipe, setting: StrokeSetting, alphas: &[Ar
                     .unwrap_or((0.0, true, false, Vec3::Y));
                 let mut stamp = AlphaStamp { rotation, follow_stroke: follow, invert, up, ..AlphaStamp::new(alpha) };
                 if let Some(p) = prev {
+                    stamp.mid_value = p.mid_value;
                     stamp.tile = p.tile;
                     stamp.tile_repeats = p.tile_repeats;
                     stamp.roll = p.roll;
@@ -2926,6 +2917,11 @@ fn apply_setting(recipe: &mut StrokeRecipe, setting: StrokeSetting, alphas: &[Ar
         StrokeSetting::AlphaInvert(invert) => {
             if let Some(stamp) = &mut recipe.alpha {
                 stamp.invert = invert;
+            }
+        }
+        StrokeSetting::AlphaMidValue(value) => {
+            if let Some(stamp) = &mut recipe.alpha {
+                stamp.mid_value = value.clamp(0.0, 1.0);
             }
         }
     }

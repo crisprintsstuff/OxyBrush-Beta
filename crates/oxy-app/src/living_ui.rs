@@ -349,6 +349,7 @@ fn edit_section(ui: &mut egui::Ui, ed: &mut Editor) {
                 ed.living_edit_setting(StrokeSetting::AlphaInvert(invert), false);
             }
             ui.end_row();
+            drag_row(ui, ed, "Mid Value", stamp.mid_value, 0.0..=1.0, StrokeSetting::AlphaMidValue);
         }
         drag_row(ui, ed, "Spacing", recipe.settings.spacing, 0.02..=1.0, StrokeSetting::Spacing);
     });

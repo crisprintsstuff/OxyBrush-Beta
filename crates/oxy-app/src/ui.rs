@@ -8675,6 +8675,12 @@ fn alpha_section(ui: &mut Ui, ed: &mut Editor) {
                         });
                 });
             });
+            tips::hover(
+                ui.add(crate::widgets::Bar(
+                    egui::Slider::new(&mut ed.alpha_mid_value, 0.0..=1.0).max_decimals(4).text("Mid Value"),
+                )),
+                plain::ALPHA_MID_VALUE,
+            );
         }
         None => {
             ui.label(

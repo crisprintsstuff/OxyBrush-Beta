@@ -97,8 +97,10 @@ const MAGIC: &[u8; 4] = b"OXSR";
 /// 11 delays the initial directional dab and uses continuous alpha repeats.
 /// 12 records the Kelvin Grab mode.
 /// 14 begins with a VDM map and its stamp orientation.
+/// 15 records an alpha's neutral gray.
 const VDM_VERSION: u8 = 14;
-const VERSION: u8 = VDM_VERSION;
+const ALPHA_MID_VALUE_VERSION: u8 = 15;
+const VERSION: u8 = ALPHA_MID_VALUE_VERSION;
 /// Most events a saved recipe may claim (a sanity bound for damaged files).
 const MAX_EVENTS: usize = 4_000_000;
 
@@ -172,7 +174,7 @@ impl StrokeRecipe {
     /// The recipe as bytes, for saving.
     ///
     /// ```text
-    /// "OXSR"  version:u8 (1 through 14)
+    /// "OXSR"  version:u8 (1 through 15)
     /// [version 14: width:u32 height:u32 up:f32*3 angle:f32 size:u32 pixels:u8*size]
     ///   Pixels are row-major signed RGB float32, little endian.
     ///   If size is below width*height*12, the pixels are raw DEFLATE.
@@ -190,6 +192,7 @@ impl StrokeRecipe {
     /// [version 4+: strength_curve:f32*4 size_curve:f32*4]
     /// [version 6+: hue:f32 saturation:f32 value:f32 per_dab:u8 seed:u64]
     /// [alpha: name:text size:u32 id:u64 rotation:f32 follow:u8 up:f32*3]
+    /// [version 15, with alpha: mid_value:f32 compatibility:u8 after the tiling fields]
     /// events:u32 then per event  tag:u8
     ///   0 sample:   position:f32*3 normal:f32*3 pressure:f32 spacing:f32 strength:f32 max_dabs:u32
     ///   1 stamp:    position:f32*3 normal:f32*3 pressure:f32 repeats:u32
@@ -203,6 +206,8 @@ impl StrokeRecipe {
     pub fn to_bytes(&self) -> Vec<u8> {
         let version = if self.vdm.is_some() {
             VDM_VERSION
+        } else if self.alpha.as_ref().is_some_and(|a| a.mid_value != 0.0) {
+            ALPHA_MID_VALUE_VERSION
         } else if self.settings.kind == crate::BrushKind::Smooth && !self.settings.legacy_smooth_strength {
             13
         } else if self.settings.kind == crate::BrushKind::KelvinGrab
@@ -331,6 +336,10 @@ impl StrokeRecipe {
                 put_f32(&mut b, a.roll_distance);
                 put_f32(&mut b, a.rotate_jitter);
                 b.push(u8::from(a.rotate_jitter_per_dab));
+            }
+            if version >= ALPHA_MID_VALUE_VERSION {
+                put_f32(&mut b, a.mid_value);
+                b.push(u8::from(self.legacy_alpha) | (u8::from(s.legacy_smooth_strength) << 1));
             }
         }
         if version >= 8 {
@@ -477,6 +486,7 @@ impl StrokeRecipe {
         } else {
             (crate::PaintJitter::default(), 0)
         };
+        let mut legacy_alpha = false;
         let alpha = if flags & 32 != 0 {
             let name = r.text()?;
             let size = r.u32()?;
@@ -503,11 +513,22 @@ impl StrokeRecipe {
                 AlphaLookup::Content { size, id: fingerprint }
             };
             let alpha = find_alpha(lookup).ok_or_else(|| format!("alpha {name:?} not found"))?;
+            let mid_value = if version >= ALPHA_MID_VALUE_VERSION {
+                let mid_value = r.f32()?.clamp(0.0, 1.0);
+                let compatibility = r.u8()?;
+                legacy_alpha = compatibility & 1 != 0;
+                settings.legacy_smooth_strength = compatibility & 2 != 0;
+                mid_value
+            } else {
+                legacy_alpha = version < 11 && (follow_stroke || roll || tile);
+                0.0
+            };
             Some(AlphaStamp {
                 alpha,
                 rotation,
                 follow_stroke,
                 invert,
+                mid_value,
                 up,
                 tile,
                 tile_repeats,
@@ -562,7 +583,7 @@ impl StrokeRecipe {
             paint_jitter,
             paint_seed,
             rotate_jitter_seed,
-            legacy_alpha: version < 11 && alpha.as_ref().is_some_and(|a| a.follow_stroke || a.roll || a.tile),
+            legacy_alpha,
             alpha,
             vdm,
             events,

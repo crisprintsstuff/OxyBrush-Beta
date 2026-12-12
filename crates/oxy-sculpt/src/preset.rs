@@ -66,6 +66,7 @@ pub struct BrushPreset {
     pub alpha_rotation_deg: f32,
     pub alpha_follow_stroke: bool,
     pub alpha_invert: bool,
+    pub alpha_mid_value: f32,
     pub alpha_tile: bool,
     pub alpha_tile_repeats: f32,
     pub alpha_roll: bool,
@@ -110,6 +111,7 @@ impl BrushPreset {
             alpha_rotation_deg: 0.0,
             alpha_follow_stroke: false,
             alpha_invert: false,
+            alpha_mid_value: 0.0,
             alpha_tile: false,
             alpha_tile_repeats: 1.0,
             alpha_roll: false,
@@ -173,6 +175,9 @@ impl BrushPreset {
         kv("alpha_rotation_deg", self.alpha_rotation_deg.to_string());
         kv("alpha_follow_stroke", self.alpha_follow_stroke.to_string());
         kv("alpha_invert", self.alpha_invert.to_string());
+        if self.alpha_mid_value != 0.0 {
+            kv("alpha_mid_value", self.alpha_mid_value.to_string());
+        }
         if self.alpha_tile {
             kv("alpha_tile", "true".into());
             kv("alpha_tile_repeats", self.alpha_tile_repeats.to_string());
@@ -281,6 +286,9 @@ impl BrushPreset {
         }
         if let Some(b) = flag("alpha_invert") {
             p.alpha_invert = b;
+        }
+        if let Some(x) = num("alpha_mid_value", 0.0..=1.0) {
+            p.alpha_mid_value = x;
         }
         if let Some(b) = flag("alpha_tile") {
             p.alpha_tile = b;

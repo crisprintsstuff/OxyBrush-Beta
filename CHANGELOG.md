@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Alpha Mid Value.** Set the neutral gray for a brush height map in the Alpha panel. Draw and Inflate can raise and carve in one dab. Presets and stroke recipes keep the setting. [RFC 0047](docs/rfcs/0047-alpha-pack-tile-rotate.md)
+
 ## [6.0.0-beta.5.6] - 2026-12-12
 
 ### Added
