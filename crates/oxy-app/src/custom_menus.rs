@@ -172,9 +172,6 @@ pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::u
         let workspace = ed.workspace.selected;
         let (row, drop) = ui.dnd_drop_zone::<ToolbarDrag, _>(egui::Frame::new(), |ui| {
             ui.horizontal(|ui| {
-                if ui.small_button("⚙").on_hover_text("Edit the custom toolbar").clicked() {
-                    ed.show_custom_menus = true;
-                }
                 if items.is_empty() {
                     ui.label("Pin commands here");
                 }
