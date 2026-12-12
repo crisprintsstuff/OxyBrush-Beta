@@ -4,9 +4,18 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.5.7] - 2026-12-12
+
 ### Added
 
+- **OxyRemesh flow guides.** Draw multiple guides, edit their points on the sculpt, and inspect the quad flow before applying. **Bake + flow guides…** starts the same workflow on a new mesh from an editable SDF model. [RFC 0044](docs/rfcs/0044-auto-retopology.md) · [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **Sculpt Patch review and forks.** Select incoming strokes, resume review drafts, and use named checkpoints to fork a piece or export follow-up edits. Apply matching patches at a shared subdivision level and carry the shape change through higher levels. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
 - **Alpha Mid Value.** Set the neutral gray for a brush height map in the Alpha panel. Draw and Inflate can raise and carve in one dab. Presets and stroke recipes keep the setting. [RFC 0047](docs/rfcs/0047-alpha-pack-tile-rotate.md)
+
+### Changed
+
+- **Sculpt Patch replay.** Replay supported strokes, including VDM stamps, on a rebuilt copy with the shared checkpoint. Reposition projected strokes, paint overlap with local edits, and revise the saved resolution on single-level pieces. [RFC 0070](docs/rfcs/0070-sculpt-patches.md)
+- **Guided remesh on curved pieces.** Shared radial charts help eligible closed shells, and guided face pairing can recover results when the field fit fails. Closed, connected guided pieces keep their through-hole count. [RFC 0044](docs/rfcs/0044-auto-retopology.md)
 
 ## [6.0.0-beta.5.6] - 2026-12-12
 
@@ -1801,7 +1810,7 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.2...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.7...HEAD
 [6.0.0-beta.4.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.1...v6.0.0-beta.4.2
 [6.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...v6.0.0-beta.2
 [6.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.11...v6.0.0-beta.1
@@ -1858,3 +1867,4 @@ First public alpha.
 [0.1.0-alpha]: https://github.com/crisprintsstuff/OxyBrush/compare/v0.0.1-alpha...v0.1.0-alpha
 [0.0.1-alpha]: https://github.com/crisprintsstuff/OxyBrush/releases/tag/v0.0.1-alpha
 [6.0.0-beta.5.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.5...v6.0.0-beta.5.6
+[6.0.0-beta.5.7]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.6...v6.0.0-beta.5.7

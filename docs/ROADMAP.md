@@ -6,6 +6,8 @@
 > Effort is part-time weeks for one experienced contributor and is an
 > estimate, not a promise.
 >
+> [6.0.0-beta.5.7](releases/v6.0.0-beta.5.7.md) Guide and preview quad remeshing, review Sculpt Patches stroke by stroke, and set a neutral gray for brush alphas.
+>
 > [6.0.0-beta.5.6](releases/v6.0.0-beta.5.6.md) Share VDM brush presets, customize workspace menus and toolbars, and project sculpt detail onto new subdivision levels.
 >
 > [6.0.0-beta.5.5](releases/v6.0.0-beta.5.5.md) Carve and mask editable SDF models, import and bake VDM stamps, and save workspace layouts.
@@ -38,7 +40,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-12 (OxyBrush 6.0.0-beta.5.6, OxyRemesh flow guides, the SDF bake handoff, and guided remesh through-holes)
+> **Last updated:** 2026-12-12 (OxyBrush 6.0.0-beta.5.7, OxyRemesh flow guides, Sculpt Patches, and Alpha Mid Value)
 
 
 
@@ -47,7 +49,7 @@
 | | |
 |---|---|
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
-| **Latest Beta release** | v6.0.0-beta.5.6 (2026-12-12). Share VDM brush presets, customize workspace menus and toolbars, and project sculpt detail onto new subdivision levels. [Release notes](releases/v6.0.0-beta.5.6.md) |
+| **Latest Beta release** | v6.0.0-beta.5.7 (2026-12-12). Guide and preview quad remeshing, review Sculpt Patches stroke by stroke, and set a neutral gray for brush alphas. [Release notes](releases/v6.0.0-beta.5.7.md) |
 | **Browser preview** | The static [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/) runs the shared sculpt engine locally with masking, drag-and-drop OBJ and OxyBrush projects, OBJ export, and local recovery. Published Beta releases build a matching WebAssembly package. [RFC 0077](rfcs/0077-browser-sculpt-preview.md) |
 | **Viewport materials** | [RFC 0058](rfcs/0058-transmissive-materials.md) adds per-piece Clear Glass and procedural Frosted Glass with optional thickness-based tint and exit refraction. [Glass materials guide](guides/viewport-glass.md) |
 | **Cloth sculpting (Beta)** | [RFC 0065](rfcs/0065-cloth-sculpting.md) adds pinned draping, a local Cloth Brush, multiple mesh colliders with edge and face sampling, optional base subdivision geometry, and a warning at 100,000 combined collision triangles, an adjustable ground plane, and optional area and volume retention. Both tools are in **Tools**, with an optional 250,000-triangle limit for the session. Gravity, Inflate, Expand, Scale, and Pinch keep their own settings and combine in one preview and Undo step. |
@@ -181,7 +183,7 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 | **Viewport Measure** | Pick points on a visible mesh for distance or angle, with vertex snapping and project units. [RFC 0080](rfcs/0080-viewport-measure.md) | Testing (2026-12-09) |
 | **Dedicated Decimate** | Triangle or percentage targets, background calculation, actual counts, and original/reduced viewport comparison. Apply in one Undo step. [RFC 0075](rfcs/0075-dedicated-decimate.md) | Testing |
 | **Discord Rich Presence** | Opt-in activity card via the local Discord desktop client. [RFC 0083](rfcs/0083-discord-rich-presence.md) | Beta v6.0.0-beta.5 |
-| **VDM stamps** | Signed RGB EXR import, interactive vector displacement stamps, and EXR baking from sculpted UV-mapped planes, with bake references stored in the project. Portable brush presets embed their VDM map. Sculpt Patches can replay recorded VDM stamps on a rebuilt checkpoint. [RFC 0084](rfcs/0084-vdm-stamps.md) | Presets in beta v6.0.0-beta.5.6. Replay in testing. |
+| **VDM stamps** | Signed RGB EXR import, interactive vector displacement stamps, and EXR baking from sculpted UV-mapped planes, with bake references stored in the project. Portable brush presets embed their VDM map. Sculpt Patches can replay recorded VDM stamps on a rebuilt checkpoint. [RFC 0084](rfcs/0084-vdm-stamps.md) | Presets in beta v6.0.0-beta.5.6. Replay in beta v6.0.0-beta.5.7. |
 | **SDF modeling** | Native sphere and box composition with viewport transforms, Add and Carve Volume with blend, depth-controlled Carve Volume with Flat and V-groove profiles, editable Add and Carve curves, paintable volume masks, local Smooth Volume, adaptive mesh detail, compact signed field tiles with bounded coarse sampling in smooth edited and unedited regions, checkpoints, and local preview meshing, editable stacks and strokes in `.oxb`, and a one-step mesh bake. Brush commits reuse unaffected field and contour tiles when the grid stays the same. Bake a separate piece directly into OxyRemesh flow guides for quad review. [RFC 0082](rfcs/0082-sdf-modeling.md) | Beta v6.0.0-beta.5.5 |
 | **Text and SVG geometry** | Text with bundled or local fonts and SVG fill and stroke extrusion are in Beta. Both have a viewport draft, curved baselines, tangent or conformed surface placement, and independent edge finishes. [RFC 0074](rfcs/0074-text-and-svg-geometry.md) | Testing |
 | **Hard-surface tools** | ✅ Screen-line cutting tools (v2.5.0-beta): Plane Clip (flatten to a plane), Line Split (new face group along a line), Cut Away (cut and cap watertight). ✅ Cutter shapes (rectangle, lasso, circle, ellipse, curve) for those brushes (#492). ⏳ Edge-preserving polish | — |
