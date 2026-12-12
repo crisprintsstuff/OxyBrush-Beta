@@ -7925,6 +7925,7 @@ fn presets_popup(ui: &mut Ui, ed: &mut Editor) {
             ui.add(egui::Image::new((t.id(), egui::vec2(24.0, 24.0))));
             let label = if starred { format!("★ {}", p.name) } else { p.name.clone() };
             let tip = tips::preset_tip(p.kind.label(), p.radius_pt, p.strength, p.alpha.as_deref());
+            let tip = if p.vdm.is_some() { format!("{tip}\nIncludes VDM map") } else { tip };
             let r = tips::hover(ui.add(egui::Button::selectable(false, label)), tip);
             if r.clicked() {
                 *apply = Some(p.clone());
@@ -7944,7 +7945,7 @@ fn presets_popup(ui: &mut Ui, ed: &mut Editor) {
                     *fav_toggle = Some(p.name.clone());
                     *actions = None;
                 }
-                if tips::hover(ui.button("Copy brush code"), plain::PRESET_COPY).clicked() {
+                if p.vdm.is_none() && tips::hover(ui.button("Copy brush code"), plain::PRESET_COPY).clicked() {
                     *copy = Some(p.to_code());
                     *actions = None;
                 }

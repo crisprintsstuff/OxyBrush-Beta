@@ -5,13 +5,13 @@ use oxy_sculpt::vdm::VdmMap;
 use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
-const MAX_SIDE: u32 = 2048;
+pub(crate) const MAX_SIDE: u32 = 2048;
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Loaded {
     pub name: String,
-    pub map: VdmMap,
+    pub map: std::sync::Arc<VdmMap>,
 }
 
 pub fn load(path: &Path) -> Result<Loaded, String> {
@@ -21,7 +21,7 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
     }
     let map = decode(BufReader::new(file))?;
     let name = path.file_name().map_or_else(|| "VDM".into(), |name| name.to_string_lossy().into_owned());
-    Ok(Loaded { name, map })
+    Ok(Loaded { name, map: map.into() })
 }
 
 fn decode(input: impl BufRead + Seek) -> Result<VdmMap, String> {

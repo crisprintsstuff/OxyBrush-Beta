@@ -186,17 +186,14 @@ enum DialogReply {
         path: Option<PathBuf>,
     },
     ExportAlpha(Option<PathBuf>),
-    ImportBrush(Option<PathBuf>),
+    ImportBrush(Option<Result<oxy_sculpt::BrushPreset, String>>),
     SculptPatchSaved(Option<Result<String, String>>),
     SculptPatchOpened {
         document: u64,
         piece: u64,
         patch: Option<Result<([u8; 32], oxy_doc::sculpt_patch::Patch), String>>,
     },
-    ExportBrush {
-        preset: oxy_sculpt::BrushPreset,
-        path: Option<PathBuf>,
-    },
+    ExportBrush(Option<Result<PathBuf, String>>),
     ImportKeymap(Option<PathBuf>),
     ExportKeymap(Option<PathBuf>),
     ImportWorkspaceLayout {
@@ -2125,7 +2122,11 @@ impl App {
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
-                self.spawn_dialog(dialog.pick_file(), DialogReply::ImportBrush);
+                self.spawn_dialog(dialog.pick_file(), |path| {
+                    DialogReply::ImportBrush(path.map(|p| {
+                        crate::presets::read_file(&p).map_err(|e| format!("Could not import {}: {e}", p.display()))
+                    }))
+                });
             }
             UiAction::ExportBrush => {
                 if self.dialog_active {
@@ -2139,7 +2140,14 @@ impl App {
                     if let Some(g) = &self.gfx {
                         dialog = dialog.set_parent(&g.window);
                     }
-                    self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportBrush { preset, path });
+                    self.spawn_dialog(dialog.save_file(), move |path| {
+                        DialogReply::ExportBrush(path.map(|p| {
+                            let p = if p.extension().is_none() { p.with_extension(ext) } else { p };
+                            crate::presets::write_file(&preset, &p)
+                                .map(|()| p)
+                                .map_err(|e| format!("Could not export: {e}"))
+                        }))
+                    });
                 }
             }
             UiAction::ImportKeymap => {
@@ -2530,12 +2538,12 @@ impl App {
                         Err(err) => self.editor.status = format!("Could not load Surface Noise alpha: {err}"),
                     }
                 }
-                DialogReply::ImportBrush(Some(p)) => match crate::presets::read_file(&p) {
+                DialogReply::ImportBrush(Some(result)) => match result {
                     Ok(preset) => {
                         self.editor.apply_preset(&preset);
                         self.editor.add_preset(preset);
                     }
-                    Err(e) => self.editor.status = format!("Could not import {}: {e}", p.display()),
+                    Err(e) => self.editor.status = e,
                 },
                 DialogReply::LoadVdmExr(Some(result)) => match result {
                     Ok(vdm) => self.editor.set_vdm_stamp(vdm),
@@ -2544,12 +2552,10 @@ impl App {
                 DialogReply::BakeVdmExr { request, path: Some(path) } => {
                     crate::vdm_bake::start(&mut self.editor, request, path);
                 }
-                DialogReply::ExportBrush { preset, path: Some(p) } => {
-                    let ext = oxy_sculpt::preset::EXTENSION;
-                    let p = if p.extension().is_none() { p.with_extension(ext) } else { p };
-                    self.editor.status = match crate::presets::write_file(&preset, &p) {
-                        Ok(()) => format!("Exported brush preset to {}", p.display()),
-                        Err(e) => format!("Could not export: {e}"),
+                DialogReply::ExportBrush(Some(result)) => {
+                    self.editor.status = match result {
+                        Ok(p) => format!("Exported brush preset to {}", p.display()),
+                        Err(e) => e,
                     };
                 }
                 DialogReply::ImportKeymap(Some(p)) => {

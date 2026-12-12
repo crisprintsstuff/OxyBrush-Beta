@@ -4239,6 +4239,7 @@ impl Editor {
             noise_scale: self.noise_scale,
             crease_pinch: self.crease_pinch,
             stroke_mode: self.stroke_mode.key().into(),
+            vdm: None,
             stabilizer_pt: self.stabilizer_pt,
             pressure_gamma: self.pressure_gamma,
             alpha: self.alpha.and_then(|i| self.alphas.get(i)).map(|a| a.name.clone()),
@@ -4289,6 +4290,11 @@ impl Editor {
         self.alpha_roll_distance = p.alpha_roll_distance;
         self.alpha_rotate_jitter_deg = p.alpha_rotate_jitter_deg;
         self.alpha_rotate_jitter_per_dab = p.alpha_rotate_jitter_per_dab;
+        if let Some(map) = &p.vdm {
+            self.vdm_stamp = Some(crate::vdm_import::Loaded { name: p.name.clone(), map: map.clone() });
+            self.stroke_mode = StrokeMode::VdmStamp;
+            self.texture_paint = false;
+        }
         self.status = format!("Brush preset: {}", p.name);
         self.alpha = match &p.alpha {
             None => None,
@@ -4319,7 +4325,14 @@ impl Editor {
             self.status = "Give the preset a name first".into();
             return;
         }
-        let preset = self.capture_preset(name);
+        let mut preset = self.capture_preset(name);
+        if self.stroke_mode == StrokeMode::VdmStamp && self.brush_kind == BrushKind::Draw {
+            let Some(vdm) = &self.vdm_stamp else {
+                self.status = "Load a VDM EXR before saving this preset".into();
+                return;
+            };
+            preset.vdm = Some(vdm.map.clone());
+        }
         self.add_preset(preset);
     }
 
@@ -17163,6 +17176,33 @@ mod tests {
     }
 
     #[test]
+    fn vdm_preset_restores_the_saved_map_without_the_original_exr() {
+        let mut ed = editor();
+        let vector = Vec3::new(-0.6, 0.2, 0.3);
+        let map = oxy_sculpt::vdm::VdmMap::new([2, 2], vec![vector; 4]).unwrap();
+        ed.set_vdm_stamp(crate::vdm_import::Loaded { name: "removed.exr".into(), map: map.into() });
+        ed.brush_radius_pt = 67.0;
+        ed.falloff = Falloff::Constant;
+        ed.save_preset("Scales");
+        let dir = std::env::temp_dir().join(format!("oxy-vdm-preset-{}", std::process::id()));
+        let path = crate::presets::save(&dir, &ed.presets[0]).unwrap();
+        crate::presets::rename(&dir, "Scales", "Scale Stamp").unwrap();
+        assert!(!path.exists());
+        let preset = crate::presets::load_all(&dir).pop().unwrap();
+        let mut reopened = editor();
+        reopened.apply_preset(&preset);
+        assert_eq!(reopened.stroke_mode, StrokeMode::VdmStamp);
+        assert_eq!(reopened.brush_radius_pt, 67.0);
+        assert_eq!(reopened.falloff, Falloff::Constant);
+        let vdm = reopened.vdm_stamp.as_ref().unwrap();
+        assert_eq!(vdm.name, "Scale Stamp");
+        assert_eq!(vdm.map.vectors(), &[vector; 4]);
+        reopened.apply_preset(&oxy_sculpt::BrushPreset::new("Ordinary Draw", BrushKind::Draw));
+        assert_eq!(reopened.stroke_mode, StrokeMode::Freehand);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn vdm_stamp_previews_cancels_commits_and_undoes_on_a_curved_mesh() {
         let mut ed = editor();
         ed.camera.snap(0.0, 0.0);
@@ -17172,7 +17212,7 @@ mod tests {
         ed.front_faces_only = true;
         *ed.strength_mut(BrushKind::Draw) = 1.0;
         let map = oxy_sculpt::vdm::VdmMap::new([2, 2], vec![Vec3::new(-0.4, 0.0, 0.2); 4]).unwrap();
-        ed.set_vdm_stamp(crate::vdm_import::Loaded { name: "test.exr".into(), map });
+        ed.set_vdm_stamp(crate::vdm_import::Loaded { name: "test.exr".into(), map: map.into() });
         assert_eq!(ed.stroke_mode, StrokeMode::VdmStamp);
         let mesh = &mut ed.scene.active_mut().mesh;
         for (mask, point) in mesh.mask.iter_mut().zip(&mesh.positions) {
