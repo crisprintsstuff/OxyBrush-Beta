@@ -200,6 +200,7 @@ impl Editor {
         self.alpha_rotation_deg = p.alpha_rotation_deg;
         self.alpha_follow_stroke = p.alpha_follow_stroke;
         self.alpha_invert = p.alpha_invert;
+        self.alpha_mid_value = p.alpha_mid_value;
         self.alpha_tile = p.alpha_tile;
         self.alpha_tile_repeats = p.alpha_tile_repeats;
         self.alpha_roll = p.alpha_roll;

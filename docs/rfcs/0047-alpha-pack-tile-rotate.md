@@ -115,6 +115,18 @@ Mirror Paint color jitter:
   Spray; symmetry copies share the sample.
 - Added on top of manual rotation + follow-stroke / Roll orientation.
 
+### Mid Value
+
+Set **Mid Value** in the Alpha panel to the neutral gray of a height image.
+Draw and Inflate raise pixels above it and carve pixels below it in one
+dab. Brushes that use alpha as a mask take the positive side. Invert alpha
+reverses the signed height around the same gray. At zero, the alpha uses
+its original black-to-white weight.
+
+Mid Value is saved in per-brush settings, presets and stroke recipes.
+Edit it on a recorded stroke from the Strokes panel. Presets and recipes
+without a Mid Value read it as zero.
+
 ## Compatibility
 
 - Defaults (Tile off, Roll off, jitter 0) → existing strokes unchanged.

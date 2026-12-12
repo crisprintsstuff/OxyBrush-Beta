@@ -525,8 +525,10 @@ pub struct AlphaStamp {
     pub rotation: f32,
     /// Align the alpha's x axis with the stroke direction.
     pub follow_stroke: bool,
-    /// Invert the alpha: 0 becomes 1 and 1 becomes 0 inside the alpha square.
+    /// Invert the mask or reverse height around the neutral gray.
     pub invert: bool,
+    /// Neutral gray for a height alpha. Zero keeps the unipolar mask.
+    pub mid_value: f32,
     /// World "up" used to orient the alpha when not following the stroke
     /// (typically the camera's up vector, so the alpha appears upright).
     pub up: Vec3,
@@ -553,6 +555,7 @@ impl AlphaStamp {
             rotation: 0.0,
             follow_stroke: false,
             invert: false,
+            mid_value: 0.0,
             up: Vec3::Y,
             tile: false,
             tile_repeats: 1.0,
@@ -569,6 +572,7 @@ impl AlphaStamp {
             && self.rotation == other.rotation
             && self.follow_stroke == other.follow_stroke
             && self.invert == other.invert
+            && self.mid_value == other.mid_value
             && self.up == other.up
             && self.tile == other.tile
             && self.tile_repeats == other.tile_repeats
@@ -578,8 +582,8 @@ impl AlphaStamp {
             && self.rotate_jitter_per_dab == other.rotate_jitter_per_dab
     }
 
-    /// Bilinear sample at `uv` in `-1..=1`. 0 outside unless tiling. If
-    /// `invert` is true, inside values are inverted (1 − v).
+    /// Bilinear sample at `uv` in `-1..=1`. Zero outside unless tiling.
+    /// A nonzero mid value maps the sample to signed height.
     pub fn sample(&self, uv: Vec2) -> f32 {
         let v = if self.tile {
             self.alpha.sample_wrapped(uv)
@@ -588,7 +592,16 @@ impl AlphaStamp {
         } else {
             self.alpha.sample(uv)
         };
-        if self.invert { (1.0 - v).clamp(0.0, 1.0) } else { v }
+        self.map_value(v)
+    }
+
+    fn map_value(&self, value: f32) -> f32 {
+        let mid = self.mid_value;
+        if mid == 0.0 {
+            return if self.invert { (1.0 - value).clamp(0.0, 1.0) } else { value };
+        }
+        let height = if value <= mid { (value - mid) / mid } else { (value - mid) / (1.0 - mid) };
+        if self.invert { -height } else { height }
     }
 
     /// Weight at a world-space offset from the dab centre.
@@ -622,7 +635,7 @@ impl AlphaStamp {
         } else {
             (along / r * repeats, across / r * repeats)
         };
-        if !legacy && !self.tile && v.abs() > 1.0 {
+        if !self.tile && v.abs() > 1.0 && (!legacy || self.mid_value != 0.0) {
             return 0.0;
         }
         let value = if legacy {
@@ -631,7 +644,7 @@ impl AlphaStamp {
         } else {
             self.alpha.sample_periodic(Vec2::new(u, v), self.tile)
         };
-        if self.invert { (1.0 - value).clamp(0.0, 1.0) } else { value }
+        self.map_value(value)
     }
 }
 
@@ -2371,7 +2384,7 @@ fn vertex_weight(mesh: &Mesh, settings: &BrushSettings, dab: &Dab, alpha: Option
     };
     let mask = if settings.kind == BrushKind::Mask { 0.0 } else { mesh.mask[v as usize] };
     let w = f * facing * (1.0 - mask);
-    (w > 0.0).then_some(w)
+    (w > 0.0 || (w < 0.0 && matches!(settings.kind, BrushKind::Draw | BrushKind::Inflate))).then_some(w)
 }
 
 /// Deterministic 0..1 sample for alpha rotate jitter (separate from spray RNG).
@@ -2457,6 +2470,7 @@ fn target_positions(
     let sign = if invert { -1.0 } else { 1.0 };
     let (wsum, area_normal, area_center) =
         affected.iter().fold((0.0, Vec3::ZERO, Vec3::ZERO), |(ws, n, c), &(v, w)| {
+            let w = w.abs();
             (ws + w, n + mesh.normals[v as usize] * w, c + mesh.positions[v as usize] * w)
         });
     let area_normal = area_normal.try_normalize().unwrap_or(dab.normal);
@@ -2580,7 +2594,7 @@ fn target_positions(
                 | BrushKind::CutAway
                 | BrushKind::SceneProject => p,
             };
-            (v, np + dab.sag * w)
+            (v, np + dab.sag * w.abs())
         })
         .collect()
 }
@@ -2832,7 +2846,7 @@ fn apply_kernel(
         && (kind != BrushKind::Layer || settings.rgb_strength.is_some())
     {
         // Alt still inverts the sculpt. Color goes toward the paint swatch.
-        blend_paint(mesh, affected.iter().copied(), dab.rgb_strength, paint, layer);
+        blend_paint(mesh, affected.iter().map(|&(v, w)| (v, w.abs())), dab.rgb_strength, paint, layer);
         for &c in &chunks {
             mesh.mark_dirty(c);
         }
@@ -2873,7 +2887,7 @@ fn apply_kernel(
             let delta = candidate - *position;
             let length = delta.length();
             let maximum = layer.buildup.entry(v).or_default();
-            let mut step = dab.sag * *weight;
+            let mut step = dab.sag * weight.abs();
             if length > *maximum {
                 step += delta * ((length - *maximum) / length);
                 *maximum = length;
@@ -4055,6 +4069,44 @@ mod tests {
         let yn = normal_plane.positions.iter().find(|p| p.x.abs() < 0.05 && p.z.abs() < 0.05).map(|p| p.y).unwrap();
         let yi = inverted_plane.positions.iter().find(|p| p.x.abs() < 0.05 && p.z.abs() < 0.05).map(|p| p.y).unwrap();
         assert!(yn != yi, "normal height ({yn}) and inverted height ({yi}) should differ");
+    }
+
+    #[test]
+    fn alpha_mid_value_stamps_signed_height_and_replays_from_bytes() {
+        let source = primitives::plane(40, 2.0);
+        let alpha = Arc::new(Alpha { name: "Height ramp".into(), size: 3, data: [0.0, 0.5, 1.0].repeat(3) });
+        let stamp = AlphaStamp { mid_value: 0.5, up: Vec3::Z, ..AlphaStamp::new(alpha.clone()) };
+        let inverted = AlphaStamp { invert: true, ..stamp.clone() };
+        assert_eq!(stamp.sample(Vec2::ZERO), 0.0);
+        assert_eq!(stamp.sample(Vec2::NEG_X), -1.0);
+        assert_eq!(inverted.sample(Vec2::ZERO), 0.0);
+        assert_eq!(inverted.sample(Vec2::NEG_X), 1.0);
+        assert_eq!(inverted.sample(Vec2::NEG_X * 1.01), 0.0);
+        let roller = AlphaStamp { roll: true, ..stamp.clone() };
+        assert_eq!(roller.weight_at_axes(0.0, 1.1, 1.0, 0.0, 1.0, true), 0.0);
+
+        for kind in [BrushKind::Draw, BrushKind::Inflate] {
+            let settings =
+                BrushSettings { kind, radius: 0.6, strength: 1.0, falloff: Falloff::Constant, ..Default::default() };
+            let sample = StrokeSample { position: Vec3::ZERO, normal: Vec3::Y, pressure: 1.0 };
+            let mut live = source.clone();
+            let mut stroke =
+                Stroke::new(settings, Symmetry::default(), false).with_alpha(Some(stamp.clone())).with_recording();
+            stroke.stamp(&mut live, sample, 1, &mut |_, _| {});
+            stroke.finish(&mut live, &mut |_, _| {});
+            assert!(live.positions.iter().any(|p| p.y < -0.01));
+            assert!(live.positions.iter().any(|p| p.y > 0.01));
+            let center = source.positions.iter().position(|p| p.length_squared() < 1e-10).unwrap();
+            assert_eq!(live.positions[center], source.positions[center]);
+
+            let bytes = stroke.take_recipe().unwrap().to_bytes();
+            let recipe =
+                StrokeRecipe::from_bytes(&bytes, &|lookup| lookup.matches(&alpha).then(|| alpha.clone())).unwrap();
+            assert_eq!(recipe.alpha.as_ref().unwrap().mid_value, 0.5);
+            let mut replay = source.clone();
+            recipe.replay(&mut replay, &mut |_, _| {});
+            assert_eq!(replay.positions, live.positions);
+        }
     }
 
     #[test]

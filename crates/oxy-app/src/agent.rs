@@ -882,6 +882,7 @@ fn stroke(ed: &mut Editor, space: Space, points: &[glam::Vec3], invert: bool, pr
         rotation: ed.alpha_rotation_deg.to_radians(),
         follow_stroke: ed.alpha_follow_stroke,
         invert: ed.alpha_invert,
+        mid_value: ed.alpha_mid_value,
         up: ed.camera.up(),
         tile: ed.alpha_tile,
         tile_repeats: ed.alpha_tile_repeats,

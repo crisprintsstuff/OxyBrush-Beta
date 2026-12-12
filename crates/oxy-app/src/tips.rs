@@ -918,7 +918,8 @@ pub mod plain {
     pub const PRESSURE_DRIVER: &str = "Your tablet driver (Wacom, Huion, XP-Pen) may have its own pressure curve too. Keep that one straight and set the curve here, or the two add up.";
     pub const ALPHA_ROTATION: &str = "Turn the alpha image, in degrees.";
     pub const ALPHA_FOLLOW: &str = "Rotate the alpha to follow the direction of the stroke.";
-    pub const ALPHA_INVERT: &str = "Invert the alpha image: white becomes black and black becomes white.";
+    pub const ALPHA_INVERT: &str = "Reverse the alpha. With a Mid Value, the neutral gray stays fixed.";
+    pub const ALPHA_MID_VALUE: &str = "Gray that leaves the surface unchanged. Draw and Inflate raise above it and carve below it. Other brushes use the positive side. Zero uses the usual black-to-white mask.";
     pub const ALPHA_TILE_WRAP: &str =
         "Wrap the alpha inside each dab so a seamless pattern repeats across the brush (use a tileable image).";
     pub const ALPHA_TILE_REPEATS: &str = "How many periods of the alpha fit across the brush diameter when Tile is on.";
@@ -1160,6 +1161,7 @@ pub mod plain {
         ALPHA_ROTATION,
         ALPHA_FOLLOW,
         ALPHA_INVERT,
+        ALPHA_MID_VALUE,
         ALPHA_TILE_WRAP,
         ALPHA_TILE_REPEATS,
         ALPHA_ROLL,

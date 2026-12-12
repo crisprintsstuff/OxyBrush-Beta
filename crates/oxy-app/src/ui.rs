@@ -8626,6 +8626,12 @@ fn alpha_section(ui: &mut Ui, ed: &mut Editor) {
                     );
                     tips::check_plain(ui, &mut ed.alpha_follow_stroke, "Follow stroke direction", plain::ALPHA_FOLLOW);
                     tips::check_plain(ui, &mut ed.alpha_invert, "Invert alpha", plain::ALPHA_INVERT);
+                    tips::hover(
+                        ui.add(crate::widgets::Bar(
+                            egui::Slider::new(&mut ed.alpha_mid_value, 0.0..=1.0).max_decimals(4).text("Mid Value"),
+                        )),
+                        plain::ALPHA_MID_VALUE,
+                    );
                     let alpha_opts_open = ed.alpha_tile || ed.alpha_roll || ed.alpha_rotate_jitter_deg > 0.0;
                     egui::CollapsingHeader::new("Alpha options")
                         .id_salt("alpha_options")
