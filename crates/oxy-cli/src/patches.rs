@@ -196,6 +196,7 @@ fn used_project_alphas(strokes: &SavedStrokes, alphas: Vec<AlphaData>) -> Vec<Al
     let used: std::collections::HashSet<_> = strokes
         .strokes
         .iter()
+        .filter(|stroke| !StrokeRecipe::is_vdm_encoding(&stroke.recipe))
         .filter_map(|stroke| StrokeRecipe::from_bytes(&stroke.recipe, &find).ok()?.alpha)
         .map(|stamp| Arc::as_ptr(&stamp.alpha))
         .collect();

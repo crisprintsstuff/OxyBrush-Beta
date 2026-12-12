@@ -5932,7 +5932,8 @@ impl Editor {
             let history = &mut doc.history;
             stroke.stamp_vdm(&mut piece.mesh, sample, &vdm.map, up, angle, &mut |m, c| history.touch(m, c));
             if commit {
-                self.commit_living_stroke(kind, None);
+                let recipe = self.living.enabled.then(|| stroke.vdm_recipe(sample, vdm.map.clone(), up, angle));
+                self.commit_living_stroke(kind, recipe);
             }
             return;
         }
@@ -12949,6 +12950,76 @@ mod tests {
         reopened.living_adopt_loaded();
         assert_eq!(reopened.living.strokes.len(), 1);
         assert!(reopened.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
+    fn sculpt_patch_replays_a_saved_vdm_stamp_on_a_remeshed_checkpoint() {
+        use sha2::{Digest, Sha256};
+
+        let open = |bytes: &[u8]| {
+            let mut ed = editor();
+            ed.living.enabled = true;
+            ed.living.save = true;
+            ed.scene = Scene::from_data(format::decode(bytes).unwrap()).unwrap();
+            ed.living_adopt_loaded();
+            ed
+        };
+        let mut sender = editor();
+        sender.living.enabled = true;
+        sender.living.save = true;
+        sender.symmetry = Symmetry::default();
+        sender.camera.snap(0.0, 0.0);
+        sender.create_sculpt_checkpoint().unwrap();
+        let checkpoint = format::encode(&sender.scene_data());
+
+        let vectors = vec![Vec3::new(-0.35, 0.13, 0.6); 6];
+        let map = oxy_sculpt::vdm::VdmMap::new([2, 3], vectors.clone()).unwrap();
+        sender.set_vdm_stamp(crate::vdm_import::Loaded { name: "Original.exr".into(), map: map.into() });
+        sender.falloff = Falloff::Constant;
+        *sender.strength_mut(BrushKind::Draw) = 0.7;
+        sender.alpha = Some(0);
+        sender.pointer = Some(Vec2::new(400.0, 300.0));
+        sender.pointer_down(PointerButton::Primary);
+        sender.pointer_moved(Vec2::new(471.0, 243.0));
+        sender.pointer_up();
+        assert_eq!(sender.living.strokes.len(), 1);
+
+        // Export after a project round trip, with no EXR or active VDM preset.
+        let mut sender = open(&format::encode(&sender.scene_data()));
+        assert!(sender.vdm_stamp.is_none());
+        let (bytes, count, skipped) = sender.export_sculpt_patch().unwrap();
+        assert_eq!((count, skipped), (1, 0));
+        let patch = format::decode_patch(&bytes).unwrap();
+        assert!(patch.alphas.is_empty(), "VDM replay does not require the selected image alpha");
+        let id = Sha256::digest(&bytes).into();
+        let recipe = StrokeRecipe::from_bytes(&patch.strokes.strokes[0].recipe, &|_| None).unwrap();
+        let stamp = recipe.vdm.unwrap();
+        assert_eq!(stamp.map.vectors(), vectors);
+        assert!((stamp.angle - 57.0_f32.atan2(71.0)).abs() < 1e-6);
+
+        let mut recipient = open(&checkpoint);
+        recipient.remesh_resolution = 32;
+        recipient.remesh_active();
+        wait_job(&mut recipient);
+        assert_ne!(recipient.scene.active().mesh.vertex_count(), patch.strokes.vertices as usize);
+        let before = recipient.scene.active().mesh.positions.clone();
+        recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+        recipient.start_patch_replay().unwrap();
+        wait_job(&mut recipient);
+        let preview = recipient.current_patch_preview().expect(&recipient.status).mesh.positions.clone();
+        assert_ne!(preview, before);
+        assert_eq!(recipient.scene.active().mesh.positions, before);
+        recipient.apply_sculpt_patch().unwrap();
+        assert_eq!(recipient.living.strokes.len(), 1);
+        assert!(recipient.scene.active().mesh.positions.iter().zip(&preview).all(|(a, b)| a.distance(*b) < 1e-6));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, before);
+        recipient.redo_scene();
+        assert!(recipient.scene.active().mesh.positions.iter().zip(&preview).all(|(a, b)| a.distance(*b) < 1e-6));
+
+        sender = open(&format::encode(&recipient.scene_data()));
+        assert_eq!(sender.living.strokes[0].recipe.as_ref().unwrap().vdm.as_ref().unwrap().map.vectors(), vectors);
+        assert!(sender.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
     }
 
     #[test]

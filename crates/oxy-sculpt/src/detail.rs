@@ -40,6 +40,9 @@ impl PartDetail {
         if recipes.is_empty() {
             return Err("Cannot create a part from empty recipes".into());
         }
+        if recipes.iter().any(|recipe| recipe.vdm.is_some()) {
+            return Err("VDM stamps are portable through Sculpt Patches or brush presets".into());
+        }
 
         // Find the first sample across recipes to establish the anchor frame
         let mut first_sample = None;
@@ -364,8 +367,12 @@ impl PartDetail {
             if pos + rlen > data.len() {
                 return Err("Unexpected end of recipe bytes".into());
             }
-            let recipe = StrokeRecipe::from_bytes(&data[pos..pos + rlen], &find_alpha)
-                .map_err(|e| format!("Failed to read recipe: {e}"))?;
+            let encoded = &data[pos..pos + rlen];
+            if StrokeRecipe::is_vdm_encoding(encoded) {
+                return Err("VDM stamps are portable through Sculpt Patches or brush presets".into());
+            }
+            let recipe =
+                StrokeRecipe::from_bytes(encoded, &find_alpha).map_err(|e| format!("Failed to read recipe: {e}"))?;
             pos += rlen;
             recipes.push(recipe);
         }
@@ -623,6 +630,7 @@ mod tests {
             rotate_jitter_seed: 0,
             legacy_alpha: false,
             alpha: None,
+            vdm: None,
             events: vec![event(0.0, 0.0), event(2.0, 0.0), event(4.0, 0.0), event(4.0, 1.5)],
         };
         recipe.settings.radius = 0.05;
@@ -726,6 +734,7 @@ mod tests {
             rotate_jitter_seed: 0,
             legacy_alpha: false,
             alpha: None,
+            vdm: None,
             events: vec![RecipeEvent::Sample {
                 sample: StrokeSample { position: Vec3::new(1.0, 2.0, 3.0), normal: Vec3::Y, pressure: 0.8 },
                 spacing: 0.1,
@@ -763,6 +772,7 @@ mod tests {
             rotate_jitter_seed: 0,
             legacy_alpha: false,
             alpha: None,
+            vdm: None,
             events: vec![RecipeEvent::Sample { sample, spacing: 0.1, strength: 1.0, max_dabs: 0 }],
         };
         recipe.settings.radius = 0.2;

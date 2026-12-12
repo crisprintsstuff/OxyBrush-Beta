@@ -1252,7 +1252,21 @@ impl Stroke {
         if let Some(segment) = &self.pending_segment {
             events.push(segment.recipe_event(segment.placed));
         }
-        Some(StrokeRecipe {
+        Some(self.recipe_with_events(events))
+    }
+
+    /// Record a single VDM stamp and the signed map that reproduces it.
+    pub fn vdm_recipe(&self, sample: StrokeSample, map: Arc<vdm::VdmMap>, up: Vec3, angle: f32) -> StrokeRecipe {
+        let mut recipe = self.recipe_with_events(vec![RecipeEvent::Stamp { sample, repeats: 1 }]);
+        recipe.alpha = None;
+        recipe.settings.also_paint = false;
+        recipe.settings.rgb_strength = None;
+        recipe.vdm = Some(recipe::VdmStampRecipe { map, up, angle });
+        recipe
+    }
+
+    fn recipe_with_events(&self, events: Vec<RecipeEvent>) -> StrokeRecipe {
+        StrokeRecipe {
             settings: self.settings,
             invert: self.invert,
             symmetry: self.symmetry,
@@ -1265,8 +1279,9 @@ impl Stroke {
             rotate_jitter_seed: self.rotate_jitter_seed,
             legacy_alpha: self.legacy_alpha,
             alpha: self.alpha.clone(),
+            vdm: None,
             events,
-        })
+        }
     }
 
     /// Seed for alpha rotate jitter (independent of spray).

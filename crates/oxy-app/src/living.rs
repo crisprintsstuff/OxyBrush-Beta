@@ -2018,6 +2018,7 @@ impl Editor {
         let mut found = 0;
         let mut taken = 0;
         let alphas = doc.alphas.clone();
+        let mut vdm_bytes_left = doc.living.budget_mb as usize * 1024 * 1024;
         for p in &mut doc.scene.pieces {
             let Some(saved) = p.strokes.take().map(|b| *b) else { continue };
             found += saved.strokes.len();
@@ -2065,7 +2066,15 @@ impl Editor {
                 } else if let Some(why) = NoRecipe::from_marker(&s.recipe) {
                     (None, Some(why))
                 } else {
-                    match StrokeRecipe::from_bytes(&s.recipe, &find) {
+                    let bytes = StrokeRecipe::encoded_vdm_map_bytes(&s.recipe).unwrap_or(0) * 2;
+                    let decoded = match vdm_bytes_left.checked_sub(bytes) {
+                        Some(left) => {
+                            vdm_bytes_left = left;
+                            StrokeRecipe::from_bytes(&s.recipe, &find)
+                        }
+                        None => Err("VDM recipe maps exceed the living strokes memory budget".into()),
+                    };
+                    match decoded {
                         Ok(recipe) => (Some(Arc::new(recipe)), None),
                         Err(e) => {
                             log::warn!("a stroke's recipe was not loaded: {e}");
@@ -2381,8 +2390,12 @@ impl Editor {
             });
             return Ok(());
         };
-        self.living.editing =
-            Some(StrokeEdit { id, draft: Some(recipe.as_ref().clone()), drag: None, steps: Vec::new(), blocked: None });
+        let (draft, blocked) = if recipe.vdm.is_some() {
+            (None, Some("This VDM stamp can replay in Sculpt Patches. Use the stroke strength to fade it.".into()))
+        } else {
+            (Some(recipe.as_ref().clone()), None)
+        };
+        self.living.editing = Some(StrokeEdit { id, draft, drag: None, steps: Vec::new(), blocked });
         self.living.selected.clear();
         self.living.selected.insert(id);
         Ok(())

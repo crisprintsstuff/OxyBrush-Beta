@@ -31,6 +31,8 @@ Apply records the incoming strokes and their resolution as one Living Strokes gr
 
 ## Replay on rebuilt surfaces
 
+VDM stamps recorded with Living Strokes include their signed displacement map and stamp orientation in the recipe. Replay carries that orientation onto the rebuilt surface, so the recipient can preview and apply the stamp with the patch alone. Matching meshes use the saved point deltas. [RFC 0084](0084-vdm-stamps.md)
+
 Remesh, decimation, and other topology changes can invalidate the exact vertex mapping. When the selected piece still has the shared checkpoint, **Review patch…** offers **Replay on current surface**. The checkpoint remains in the project through a save and reopen after a rebuild. A skippable `SKPR` section carries the checkpoint and patch receipts when the rebuilt vertex count differs from the checkpoint.
 
 Replay projects each recorded brush sample near its original position along the saved normal. It skips the entire stroke when a sample misses or has an ambiguous hit, so a gap does not turn into a new connecting stroke. Supported dab brushes and vertex Paint run in order on a background copy of the current mesh using the same stroke replay engine as the Recipe Box. The resulting group keeps editable strengths and can be applied or canceled as one operation. **Show projected coverage** highlights affected vertices, and **Skipped strokes** lists each omitted stroke and its reason.

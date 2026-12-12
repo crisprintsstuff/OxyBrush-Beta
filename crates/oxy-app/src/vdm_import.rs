@@ -5,7 +5,7 @@ use oxy_sculpt::vdm::VdmMap;
 use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
-pub(crate) const MAX_SIDE: u32 = 2048;
+pub(crate) use oxy_sculpt::vdm::MAX_VDM_SIDE as MAX_SIDE;
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug)]

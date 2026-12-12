@@ -4,26 +4,32 @@ use super::{Stroke, StrokeSample, gather_affected};
 use glam::{Vec2, Vec3};
 use oxy_mesh::Mesh;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
-#[derive(Debug, PartialEq)]
+pub const MAX_VDM_SIDE: u32 = 2048;
+
+#[derive(Debug)]
 pub struct VdmMap {
     size: [u32; 2],
     half_extent: Vec2,
     vectors: Vec<Vec3>,
+    recipe_pixels: OnceLock<Vec<u8>>,
+}
+
+impl PartialEq for VdmMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size && self.vectors == other.vectors
+    }
 }
 
 impl VdmMap {
     pub fn new(size: [u32; 2], vectors: Vec<Vec3>) -> Option<Self> {
-        let [width, height] = size;
-        if width < 2
-            || height < 2
-            || (width as usize).checked_mul(height as usize)? != vectors.len()
-            || vectors.iter().any(|v| !v.is_finite())
-        {
+        if Self::decoded_bytes(size)? / 12 != vectors.len() || vectors.iter().any(|v| !v.is_finite()) {
             return None;
         }
+        let [width, height] = size;
         let half_extent = Vec2::new(width as f32, height as f32).normalize();
-        Some(Self { size, half_extent, vectors })
+        Some(Self { size, half_extent, vectors, recipe_pixels: OnceLock::new() })
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -32,6 +38,60 @@ impl VdmMap {
 
     pub fn vectors(&self) -> &[Vec3] {
         &self.vectors
+    }
+
+    pub(crate) fn decoded_bytes(size: [u32; 2]) -> Option<usize> {
+        size.iter().all(|n| (2..=MAX_VDM_SIDE).contains(n)).then(|| size[0] as usize * size[1] as usize * 12)
+    }
+
+    /// Reserve space for the live vectors and their cached recipe payload.
+    pub fn bytes(&self) -> usize {
+        self.vectors.len() * (std::mem::size_of::<Vec3>() + 12)
+    }
+
+    pub(crate) fn recipe_pixels(&self) -> &[u8] {
+        self.recipe_pixels.get_or_init(|| {
+            let mut raw = Vec::with_capacity(self.vectors.len() * 12);
+            for pixel in &self.vectors {
+                for component in pixel.to_array() {
+                    raw.extend_from_slice(&component.to_le_bytes());
+                }
+            }
+            let packed = miniz_oxide::deflate::compress_to_vec(&raw, 1);
+            if packed.len() < raw.len() { packed } else { raw }
+        })
+    }
+
+    pub(crate) fn from_recipe_pixels(size: [u32; 2], pixels: &[u8]) -> Result<Self, String> {
+        use std::borrow::Cow;
+        let len = Self::decoded_bytes(size).ok_or("Invalid VDM recipe dimensions")?;
+        let raw = match pixels.len().cmp(&len) {
+            std::cmp::Ordering::Equal => Cow::Borrowed(pixels),
+            std::cmp::Ordering::Less => Cow::Owned(
+                miniz_oxide::inflate::decompress_to_vec_with_limit(pixels, len)
+                    .map_err(|_| "Invalid compressed VDM recipe pixels")?,
+            ),
+            std::cmp::Ordering::Greater => return Err("Invalid VDM recipe pixel count".into()),
+        };
+        if raw.len() != len {
+            return Err("Invalid VDM recipe pixel count".into());
+        }
+        let vectors = raw
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|pixel| {
+                let components = pixel.as_chunks::<4>().0;
+                Vec3::new(
+                    f32::from_le_bytes(components[0]),
+                    f32::from_le_bytes(components[1]),
+                    f32::from_le_bytes(components[2]),
+                )
+            })
+            .collect();
+        let map = Self::new(size, vectors).ok_or("VDM recipe pixels must be finite")?;
+        let _ = map.recipe_pixels.set(pixels.to_vec());
+        Ok(map)
     }
 
     fn sample(&self, offset: Vec2) -> Option<Vec3> {
