@@ -394,6 +394,17 @@ pub fn run_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::Duration;
+
+    // The Windows runner can stall when several tests launch Python at once.
+    static PYTHON_TEST_LOCK: Mutex<()> = Mutex::new(());
+    // Give the harness time to surface Python's own 30-second HTTP timeout.
+    const PYTHON_TEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+    fn python_test_guard() -> MutexGuard<'static, ()> {
+        PYTHON_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn test_format_fallback_name() {
@@ -423,6 +434,7 @@ mod tests {
 
     #[test]
     fn test_run_python_script_simple() {
+        let _python = python_test_guard();
         if find_python().is_none() {
             return;
         }
@@ -432,7 +444,7 @@ mod tests {
 
         let wake = Arc::new(|| {});
         let proc = run_plugin(&test_file, "http://127.0.0.1:41799/mcp", "test_token", wake).expect("should spawn");
-        let res = proc.rx.recv_timeout(std::time::Duration::from_secs(5)).expect("reply");
+        let res = proc.rx.recv_timeout(PYTHON_TEST_TIMEOUT).expect("reply");
         assert_eq!(res.unwrap(), "Hello from OxyBrush plugin!");
 
         let _ = std::fs::remove_file(&test_file);
@@ -440,6 +452,7 @@ mod tests {
 
     #[test]
     fn test_python_sdk_e2e_communication() {
+        let _python = python_test_guard();
         if find_python().is_none() {
             return;
         }
@@ -471,12 +484,12 @@ mod tests {
         )
         .unwrap();
 
-        let proc = run_plugin(&test_file, &endpoint, &token, wake).expect("spawn plugin");
         let mut ed = crate::editor::Editor::default();
+        let proc = run_plugin(&test_file, &endpoint, &token, wake).expect("spawn plugin");
         let start = std::time::Instant::now();
 
         let mut res = None;
-        while start.elapsed() < std::time::Duration::from_secs(30) {
+        while start.elapsed() < PYTHON_TEST_TIMEOUT {
             let _ = inbox.poll(&mut ed, None);
             if let Ok(r) = proc.rx.try_recv() {
                 res = Some(r);
@@ -492,6 +505,7 @@ mod tests {
 
     #[test]
     fn a_plugin_has_its_own_listener_and_its_edits_carry_its_name() {
+        let _python = python_test_guard();
         if find_python().is_none() {
             return;
         }
@@ -520,7 +534,7 @@ mod tests {
         let proc = run_plugin(&test_file, &inbox.endpoint, &inbox.token(), wake).expect("spawn plugin");
         let start = std::time::Instant::now();
         let mut res = None;
-        while start.elapsed() < std::time::Duration::from_secs(30) {
+        while start.elapsed() < PYTHON_TEST_TIMEOUT {
             let _ = inbox.poll(&mut ed, None);
             if let Ok(r) = proc.rx.try_recv() {
                 res = Some(r);
@@ -540,6 +554,7 @@ mod tests {
 
     #[test]
     fn test_python_sdk_structured_state_changes_and_geometry() {
+        let _python = python_test_guard();
         if find_python().is_none() {
             return;
         }
@@ -580,11 +595,11 @@ mod tests {
         )
         .unwrap();
 
-        let proc = run_plugin(&test_file, &endpoint, &token, wake).expect("spawn plugin");
         let mut ed = crate::editor::Editor::default();
+        let proc = run_plugin(&test_file, &endpoint, &token, wake).expect("spawn plugin");
         let start = std::time::Instant::now();
         let mut res = None;
-        while start.elapsed() < std::time::Duration::from_secs(60) {
+        while start.elapsed() < PYTHON_TEST_TIMEOUT {
             let _ = inbox.poll(&mut ed, None);
             ed.poll_job();
             if let Ok(r) = proc.rx.try_recv() {
@@ -600,6 +615,7 @@ mod tests {
 
     #[test]
     fn test_example_plugin_mesh_stats() {
+        let _python = python_test_guard();
         if find_python().is_none() {
             return;
         }
@@ -619,12 +635,12 @@ mod tests {
             return;
         }
 
-        let proc = run_plugin(&plugin_path, &endpoint, &token, wake).expect("spawn mesh_stats");
         let mut ed = crate::editor::Editor::default();
+        let proc = run_plugin(&plugin_path, &endpoint, &token, wake).expect("spawn mesh_stats");
         let start = std::time::Instant::now();
 
         let mut res = None;
-        while start.elapsed() < std::time::Duration::from_secs(30) {
+        while start.elapsed() < PYTHON_TEST_TIMEOUT {
             let _ = inbox.poll(&mut ed, None);
             if let Ok(r) = proc.rx.try_recv() {
                 res = Some(r);
@@ -640,6 +656,7 @@ mod tests {
 
     #[test]
     fn test_example_plugin_mesh_stats_reporter() {
+        let _python = python_test_guard();
         if find_python().is_none() {
             return;
         }
@@ -659,12 +676,12 @@ mod tests {
             return;
         }
 
-        let proc = run_plugin(&plugin_path, &endpoint, &token, wake).expect("spawn mesh_stats_reporter");
         let mut ed = crate::editor::Editor::default();
+        let proc = run_plugin(&plugin_path, &endpoint, &token, wake).expect("spawn mesh_stats_reporter");
         let start = std::time::Instant::now();
 
         let mut res = None;
-        while start.elapsed() < std::time::Duration::from_secs(30) {
+        while start.elapsed() < PYTHON_TEST_TIMEOUT {
             let _ = inbox.poll(&mut ed, None);
             if let Ok(r) = proc.rx.try_recv() {
                 res = Some(r);
@@ -680,6 +697,7 @@ mod tests {
 
     #[test]
     fn test_ensure_sdk_extracted() {
+        let _python = python_test_guard();
         let sdk_dir = ensure_sdk_extracted().expect("should extract bundled sdk");
         let pkg = sdk_dir.join("oxybrush");
         assert!(pkg.join("__init__.py").is_file());
