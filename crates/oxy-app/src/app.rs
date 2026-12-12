@@ -954,8 +954,12 @@ impl App {
         let fur_style_preview = ed.fur_style_preview();
         let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
         let sdf_target = ed.sdf_draft.as_ref().filter(|_| !comparing).and_then(crate::sdf_ui::Draft::preview_target);
+        let covered_sdf_source = crate::oxyremesh_ui::covered_sdf_source(ed);
         let shown = |p: &oxy_doc::Piece| {
-            !patch_compare && sdf_target != Some(p.id) && compare.map_or(p.visible, |pair| pair.contains(&p.id))
+            !patch_compare
+                && sdf_target != Some(p.id)
+                && covered_sdf_source != Some(p.id)
+                && compare.map_or(p.visible, |pair| pair.contains(&p.id))
         };
         let ids: Vec<u64> = ed.scene.pieces.iter().filter(|p| shown(p)).map(|p| p.id).collect();
         // A hidden source still supplies the geometry of copies on a shown host.

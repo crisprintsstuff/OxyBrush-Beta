@@ -305,12 +305,29 @@ fn ready_count(ed: &mut Editor) -> Option<usize> {
 }
 
 pub(crate) fn bake(ed: &mut Editor) {
-    let Some(count) = ready_count(ed) else { return };
+    bake_mesh(ed);
+}
+
+pub(crate) fn bake_for_flow_guides(ed: &mut Editor) {
+    if !crate::oxyremesh_ui::can_open_after_sdf_bake(ed) {
+        ed.status = "Close the active viewport tool before baking for flow guides".into();
+        return;
+    }
+    let source = ed.sdf_draft.as_ref().and_then(Draft::preview_target);
+    if bake_mesh(ed) {
+        crate::oxyremesh_ui::open_after_sdf_bake(ed, source);
+        ed.status = "Baked the SDF mesh. Draw flow guides or preview the quad flow.".into();
+    }
+}
+
+fn bake_mesh(ed: &mut Editor) -> bool {
+    let Some(count) = ready_count(ed) else { return false };
     let mut mesh = ed.sdf_draft.take().unwrap().mesh.unwrap();
     mesh.mask.fill(0.0);
     let name = ed.scene.unique_name("SDF mesh");
     ed.add_piece(Piece::new(name, mesh), "Bake SDF model");
     ed.status = format!("Baked one SDF mesh with {count} triangles");
+    true
 }
 
 pub(crate) fn save_model(ed: &mut Editor) {
@@ -452,13 +469,15 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.documents.iter().any(|doc| doc.job.is_some());
+    let can_open_guides = crate::oxyremesh_ui::can_open_after_sdf_bake(ed);
     let doc = ed.active_doc_mut();
     let Some(draft) = &mut doc.sdf_draft else { return };
     let scene = &doc.scene;
     let mut open_window = true;
     let mut frame = false;
     let mut save = false;
-    let mut bake_mesh = false;
+    let mut bake_plain = false;
+    let mut bake_guided = false;
     let mut cancel = false;
     egui::Window::new("SDF modeling")
         .default_pos(ctx.content_rect().min + vec2(16.0, 116.0))
@@ -510,7 +529,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if draft.copy {
                 ui.label("The original has surface edits or is unavailable. Save this as a new model.");
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 frame = ui
                     .add_enabled(draft.mesh.is_some() || !draft.shapes.is_empty(), Button::new("Frame preview"))
                     .clicked();
@@ -521,9 +540,18 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         Button::new(label).fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked();
-                bake_mesh = ui.add_enabled(!busy && draft.ready(), Button::new("Bake mesh")).clicked();
+                bake_plain = ui.add_enabled(!busy && draft.ready(), Button::new("Bake mesh")).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
+            bake_guided = ui
+                .add_enabled(!busy && draft.ready() && can_open_guides, Button::new("Bake + flow guides…"))
+                .on_hover_text("Create a mesh copy and open OxyRemesh flow guides on it.")
+                .on_disabled_hover_text(if can_open_guides {
+                    "Wait for a finished surface preview."
+                } else {
+                    "Close the active viewport tool to open a new flow guide draft."
+                })
+                .clicked();
         });
     if frame {
         let preview = draft.mesh.as_ref().map_or(oxy_mesh::Aabb::EMPTY, Mesh::bounds);
@@ -537,8 +565,10 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         ed.sdf_draft = None;
     } else if save {
         save_model(ed);
-    } else if bake_mesh {
+    } else if bake_plain {
         bake(ed);
+    } else if bake_guided {
+        bake_for_flow_guides(ed);
     } else {
         schedule(ed);
     }

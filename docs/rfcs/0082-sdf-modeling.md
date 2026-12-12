@@ -249,8 +249,18 @@ The grid resolution limits the smallest features the tool can represent.
 **Tools > SDF modeling…** again to change its primitive stack. **Update
 model** replaces the generated mesh and stack in a single undo step.
 **Pieces > Add > SDF model…** starts a new stack from any selection.
-**Bake mesh** creates a separate sculptable piece. The draft is a preview
-until the user saves, updates, or bakes it.
+**Bake mesh** creates a separate sculptable piece. **Bake + flow guides…**
+bakes the same copy and opens [OxyRemesh flow guides](0044-auto-retopology.md)
+on that piece. Draw guides and preview the quad flow before applying.
+The viewport hides a coincident saved source during guide review.
+Save or update the model before baking if you want to keep the current
+recipe editable. Baking and applying the quad preview are separate Undo
+steps. Cancel from flow guides to keep the triangle bake.
+
+For a baked contour near the requested face density, OxyRemesh attempts
+the field fit on its triangles first. If that attempt cannot produce a
+usable surface, the regular resample and voxel fallback are available.
+The live SDF preview continues to use the cached dual contourer.
 
 The project stores the generated mesh in `PIEC` and the ordered primitive
 stack, brush strokes and resolution in a bounded, optional `SDFM` section.
