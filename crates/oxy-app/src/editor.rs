@@ -13247,6 +13247,32 @@ mod tests {
         assert!(recipient.scene.active().mesh.positions.iter().zip(&resolved).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
         recipient.undo_scene();
         assert_eq!(recipient.scene.active().mesh.positions, local);
+        recipient.redo_scene();
+
+        recipient = open(&format::encode(&recipient.scene_data()));
+        let group = recipient.living.groups[0].id;
+        let stroke_count = recipient.living.strokes.len();
+        let applied = recipient.scene.active().mesh.positions.clone();
+        recipient.reopen_patch_resolution(group).unwrap();
+        let preview = &recipient.current_patch_preview().unwrap().mesh.positions;
+        assert!(preview.iter().zip(&applied).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
+
+        assert!(recipient.patch_paint_start(position + Vec2::X * 14.0));
+        recipient.patch_paint_end(false);
+        let revised = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        assert!(revised.iter().zip(&applied).any(|(a, b)| !a.abs_diff_eq(*b, 1e-5)));
+        assert_eq!(recipient.scene.active().mesh.positions, applied);
+        recipient.apply_sculpt_patch().unwrap();
+        assert_eq!(recipient.living.groups.len(), 1);
+        assert_eq!(recipient.living.groups[0].id, group);
+        assert_eq!(recipient.living.strokes.len(), stroke_count);
+        let revised_matches =
+            |ed: &Editor| ed.scene.active().mesh.positions.iter().zip(&revised).all(|(a, b)| a.abs_diff_eq(*b, 1e-5));
+        assert!(revised_matches(&recipient));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, applied);
+        recipient.redo_scene();
+        assert!(revised_matches(&recipient));
     }
 
     #[test]

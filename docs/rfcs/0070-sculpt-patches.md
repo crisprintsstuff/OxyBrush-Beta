@@ -67,7 +67,7 @@ The exact-match preview can highlight vertices changed by both sides since the s
 
 Enable **Compare and paint** to see Mine, Merged, and Theirs with a shared camera. Brush the positional overlap in Merged. **Keep mine** fades the incoming displacement, **Keep theirs** fades the local displacement, and **Blend** shares the two contributions by the selected ratio. **Erase** restores the additive merge in the brushed area. The orange overlap map colors painted decisions as they change. Vertex color deltas retain their existing layer behavior.
 
-Apply records the incoming strokes and their resolution as one Living Strokes group and one Undo step. Group visibility and strength affect both together. The optional `SRES` project section stores the painted decisions and the locally recorded contribution in checkpoint order. Use **Edit patch resolution** in Sculpt Patches after reopening to revise an applied resolution. The brush changes only vertices with positional edits on both sides. The comparison and all draft brush strokes leave the document untouched until Apply.
+Apply records the incoming strokes and their resolution as one Living Strokes group and one Undo step. Group visibility and strength affect both together. The optional `SRES` project section stores the painted decisions and the locally recorded contribution. Exact transfers store them in checkpoint order. Replayed resolutions use the rebuilt piece’s vertex order and follow its vertex remapping on load. Use **Edit patch resolution** in Sculpt Patches after reopening to revise an applied resolution. The brush changes only vertices with positional edits on both sides. The comparison and all draft brush strokes leave the document untouched until Apply.
 
 ## Subdivision levels
 
@@ -101,10 +101,12 @@ a miss if part of the repositioned path cannot be projected.
 
 On a rebuilt piece, **Compare and paint** lets you blend overlapping edits
 made after the rebuild. Earlier changes that were baked into the mesh
-remain part of the base shape. Apply the projected conflict paint to save
-its result with the Living Strokes group. Editing that painted resolution
-after reopening the applied group remains available on exact single-level
-patches.
+remain part of the base shape. Apply the patch to save the painted
+decisions with its Living Strokes group. After saving and reopening the
+project, choose the group under **Edit patch resolution** to revise the
+painting on the same single-level piece. Keep the shared checkpoint and the
+editable strokes on the rebuilt surface. **Apply resolution** commits the
+revision as its own undoable edit.
 
 Some edits, such as dynamic-detail strokes, Curve Move, and whole-piece deformers, may have no portable recipe or no retained delta record. A delta-only stroke can transfer when the recorded correspondence still matches. An edit without either record is skipped. Remesh and similar topology changes can bake existing strokes, so artists may need to export before rebuilding the source.
 

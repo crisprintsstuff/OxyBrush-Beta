@@ -1016,6 +1016,7 @@ impl Editor {
                 return Ok(());
             }
             let id = resolution.stroke;
+            let projected = resolution.projected;
             if self
                 .living
                 .strokes
@@ -1029,7 +1030,7 @@ impl Editor {
             self.living_commit("Edit patch resolution", piece_id, vec![(id, deltas, Vec::new())], |living| {
                 let group = living.group_mut(group_id).expect("validated patch group");
                 group.strength = review.strength;
-                group.resolution = Some(Resolution { checkpoint, stroke: id, points });
+                group.resolution = Some(Resolution { checkpoint, stroke: id, projected, points });
             });
             self.status = "Patch resolution updated".into();
             self.apply_pane_canvas();
@@ -1140,10 +1141,12 @@ impl Editor {
                     recipe: None,
                     no_recipe: Some(NoRecipe::PatchResolution),
                 });
-                if review.replay.is_none() {
-                    living.group_mut(group).unwrap().resolution =
-                        Some(Resolution { checkpoint, stroke: adjustment, points: review.conflicts.into() });
-                }
+                living.group_mut(group).unwrap().resolution = Some(Resolution {
+                    checkpoint,
+                    stroke: adjustment,
+                    projected: review.replay.is_some(),
+                    points: review.conflicts.into(),
+                });
             }
         });
         if !changed {
@@ -1181,8 +1184,9 @@ impl Editor {
 
 impl Editor {
     pub(crate) fn reopen_patch_resolution(&mut self, group_id: u32) -> Result<(), String> {
-        let (piece, c, mut local) = self.matching_checkpoint()?;
-        if c.level.is_some() {
+        let piece = self.patch_piece()?;
+        let c = piece.sculpt_checkpoint.as_deref().ok_or("The sculpt checkpoint was removed")?;
+        if c.level.is_some() || piece.multires.is_some() {
             return Err("Saved conflict painting can be reopened on single-level pieces".into());
         }
         let group = self.living.group(group_id).ok_or("This patch group was removed")?;
@@ -1204,6 +1208,16 @@ impl Editor {
         if !group.visible || adjustment.strength != 1.0 {
             return Err("Show the patch group and restore the resolution stroke to 100% before editing it.".into());
         }
+        let live_order = if data.projected {
+            (0..piece.mesh.vertex_count() as u32).collect::<Arc<[u32]>>()
+        } else {
+            c.order.clone()
+        };
+        let mut local = if data.projected {
+            canonical_strokes(&self.living, piece, &live_order)
+        } else {
+            self.matching_checkpoint()?.2
+        };
         let mut mine = piece.mesh.clone();
         let mut touched = BTreeSet::new();
         for s in saved.strokes.iter().rev().filter(|s| s.group == Some(group_id)) {
@@ -1213,7 +1227,7 @@ impl Editor {
         mine.update_after_move(&touched.into_iter().collect::<Vec<_>>());
         mine.tighten_bounds();
         mine.mark_all_dirty();
-        let by_vertex = inverse(&c.order);
+        let by_vertex = inverse(&live_order);
         let incoming = SavedStrokes {
             vertices: saved.vertices,
             strokes: saved
@@ -1226,8 +1240,8 @@ impl Editor {
             ..Default::default()
         }
         .renumbered(&by_vertex);
-        let current_incoming = contributions(&incoming.strokes, c.order.len());
-        if data.points.iter().any(|p| current_incoming[p.vertex as usize] != p.incoming)
+        let current_incoming = contributions(&incoming.strokes, live_order.len());
+        if data.points.iter().any(|p| current_incoming.get(p.vertex as usize) != Some(&p.incoming))
             || data.points.iter().any(|p| {
                 let live = by_vertex[p.vertex as usize];
                 adjustment.vertices.binary_search(&live).ok().is_none_or(|i| adjustment.deltas[i] != p.correction())
@@ -1239,7 +1253,7 @@ impl Editor {
             .strokes
             .into_iter()
             .zip(&saved.strokes)
-            .skip(c.prefix_len as usize)
+            .skip(if data.projected { 0 } else { c.prefix_len as usize })
             .filter_map(|(canonical, raw)| (raw.group != Some(group_id)).then_some(canonical))
             .collect();
         let mut review = Review {
@@ -1263,10 +1277,10 @@ impl Editor {
             show_overlap: true,
             conflict_by_live: conflict_by_live(&data.points, &by_vertex),
             by_vertex,
-            live_to_stroke: c.order.clone(),
+            live_to_stroke: live_order,
             overlap: data.points.iter().map(|p| p.vertex).collect(),
             local,
-            replay: None,
+            replay: data.projected.then(Vec::new),
             placements: Vec::new(),
             conflicts: data.points.to_vec(),
             editing: Some(group_id),
@@ -1492,7 +1506,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<UiAction> {
                 if !review.patch.author.is_empty() {
                     ui.label(format!("By {}", review.patch.author));
                 }
-                if let Some(skipped) = &review.replay {
+                if review.editing.is_some() {
+                    ui.label(format!("Editing saved resolution · {} overlapping vertices", review.overlap.len()));
+                } else if let Some(skipped) = &review.replay {
                     ui.label(format!("{count} projected · {} skipped", skipped.len()));
                     ui.small("Replayed from recorded brush paths. Check the result on this surface.");
                     if !skipped.is_empty() {

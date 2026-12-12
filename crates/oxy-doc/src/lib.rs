@@ -814,6 +814,26 @@ impl SavedStrokes {
             s.deltas = rows.iter().map(|r| r.1).collect();
             s.colors = if colored { rows.iter().map(|r| r.2).collect() } else { Vec::new() };
         }
+        for group in &mut self.groups {
+            if let Some(resolution) = &mut group.resolution
+                && resolution.projected
+            {
+                let points = resolution
+                    .points
+                    .iter()
+                    .map(|point| {
+                        let vertex = *new_of.get(point.vertex as usize)?;
+                        (vertex != u32::MAX).then_some(sculpt_patch::ConflictPoint { vertex, ..*point })
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if let Some(mut points) = points {
+                    points.sort_unstable_by_key(|point| point.vertex);
+                    resolution.points = points.into();
+                } else {
+                    group.resolution = None;
+                }
+            }
+        }
         self.vertices = source.len() as u32;
         self
     }
