@@ -21,6 +21,27 @@ The standalone, versioned patch file stores a patch ID, checkpoint reference, gr
 
 Import validates versions, declared sizes, finite values, stroke references, and vertex bounds before creating a preview. Imported data is never executed. Detect a previously applied patch ID and let the user know before it could be applied twice. Apply the group atomically, with no change to the document when an import fails or is canceled.
 
+## Selective review and drafts
+
+Select the incoming strokes to include in the Living Strokes group. **Solo**
+previews one row, and **Pick in viewport** finds a nearby incoming stroke.
+The selection controls Apply and the overlap map. The preview never changes
+the project geometry. Projected patches use the same controls for the
+strokes that could be placed, and list the skipped strokes separately.
+
+**Save draft and close** stores the incoming patch, selection, strength and
+painted conflict choices in the checkpoint. Save the project, then use
+**Resume review draft** to continue without the original file. If the local
+strokes changed, review and repaint the overlap. Each checkpoint holds one
+draft. The remaining strokes of a partially applied patch are available as a
+draft when the checkpoint has room for it.
+
+The optional `SACC` project section records accepted stroke indices by file
+fingerprint and stroke group. Review and CLI merge offer the remaining
+strokes. Undoing a group's Apply makes its strokes available again. The
+optional `SDRF` section stores the draft. Older builds read the receipt as
+a whole-file acceptance so they do not apply accepted strokes twice.
+
 ## Overlap and conflict resolution
 
 The exact-match preview can highlight vertices changed by both sides since the same checkpoint. Treat that overlap as information. Local and imported deltas compose like layers, so overlapping strokes can add together and are not re-evaluated in the order that either artist originally sculpted them.
@@ -69,6 +90,10 @@ Use **Tools > Sculpt patches (Beta)… > Review patch…** to open the proposal.
 | 2 · Conflict painter | Compare both sides and paint how much of each contribution to keep. Verify resolution survives save and reopen. |
 | 3 · Surface replay | Preview recorded dab strokes on rebuilt checkpoint forks, show projected coverage, and report which strokes could not be placed. |
 | 4 · Local agent and CLI | CLI diff, merge preview, and merge support matching checkpoints. The desktop local agent can stage a batch of sculpt strokes on an isolated copy and return a patch for review. Git merge-driver integration follows explicit CLI operations. |
+| 5 · Selective review | Preview and accept individual strokes, save a draft with the project, and reopen a patch to review what remains. |
+| 6 · Named checkpoints and forks | Keep named points in the sculpt’s history, fork from them, and send follow-up edits from a shared checkpoint. |
+| 7 · Multiresolution | Review at a shared subdivision level, then carry a base-level shape change through the finer sculpt detail. |
+| 8 · Rebuilt-surface review | Let reviewers reposition projected strokes and paint conflicts after a rebuild. |
 
 ## Acceptance for the first Beta
 

@@ -34,6 +34,7 @@ fn piece(name: &str, id: u8) -> PieceData {
         positions: piece.mesh.positions.clone().into(),
         order: order.into(),
         receipts: Vec::new(),
+        draft: None,
     }));
     piece
 }
@@ -160,6 +161,29 @@ fn cli_diffs_and_merges_checkpoint_forks_without_overwriting_inputs() {
     assert_eq!(bytes("recipient.oxb"), before);
     rejected(run(&dir, &["merge", "result.oxb", "change.oxypatch", "--preview"]), "already applied");
     rejected(run(&dir, &["merge", "recipient.oxb", "change.oxypatch", "recipient.oxb"]), "overwrite");
+    // A desktop selective receipt also applies when the remaining edits are
+    // accepted by the CLI.
+    let mut two_strokes = patch.clone();
+    let mut second = patch.strokes.strokes[0].clone();
+    second.vertices = vec![6];
+    second.deltas = vec![Vec3::Y * 0.25];
+    second.strength = 1.0;
+    second.colors.clear();
+    two_strokes.strokes.strokes.push(second);
+    let two_file = dir.join("two.oxypatch");
+    std::fs::write(&two_file, format::encode_patch(&two_strokes).unwrap()).unwrap();
+    let (file, _) = oxy_doc::sculpt_patch::read_patch(&two_file).unwrap();
+    let mut partial = merged.clone();
+    let checkpoint = Arc::make_mut(partial.pieces[0].sculpt_checkpoint.as_mut().unwrap());
+    checkpoint.receipts[0].file = file;
+    checkpoint.receipts[0].accepted = Some(vec![0]);
+    save(&partial, "partial.oxb");
+    let report = success(run(&dir, &["merge", "partial.oxb", "two.oxypatch", "complete.oxb"]));
+    assert!(report.contains("1 stroke(s)"), "{report}");
+    let completed = load("complete.oxb");
+    assert_eq!(completed.pieces[0].mesh.positions[vertex], head.mesh.positions[vertex]);
+    assert_eq!(completed.pieces[0].strokes.as_ref().unwrap().strokes.len(), 4);
+    rejected(run(&dir, &["merge", "complete.oxb", "two.oxypatch", "--preview"]), "already applied");
     let mut rebuilt = saved_recipient;
     rebuilt.pieces[0].mesh.triangles[0].swap(0, 1);
     save(&rebuilt, "rebuilt.oxb");

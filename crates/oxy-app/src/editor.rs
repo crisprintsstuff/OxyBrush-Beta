@@ -3262,6 +3262,9 @@ impl Editor {
                 PointerButton::Middle => NavButton::Middle,
             };
             let nav = self.keymap.nav_action(nav_button, self.active_modifiers());
+            if button == PointerButton::Primary && nav.is_none() && self.pick_patch_stroke(p) {
+                return;
+            }
             self.drag = if button == PointerButton::Primary && nav.is_none() && self.patch_paint_start(p) {
                 Drag::PatchPaint
             } else {
@@ -7006,9 +7009,9 @@ impl Editor {
         for (d, p) in data.pieces.iter_mut().zip(&doc.scene.pieces) {
             d.strokes = doc.living.saved(p);
             if let Some(checkpoint) = &mut d.sculpt_checkpoint {
-                std::sync::Arc::make_mut(checkpoint)
-                    .receipts
-                    .retain(|(_, group)| d.strokes.as_ref().is_some_and(|s| s.groups.iter().any(|g| g.id == *group)));
+                std::sync::Arc::make_mut(checkpoint).receipts.retain(|receipt| {
+                    d.strokes.as_ref().is_some_and(|s| s.groups.iter().any(|g| g.id == receipt.group))
+                });
             }
             d.own_level = self.own_level(idx, p.id);
         }
@@ -12875,6 +12878,73 @@ mod tests {
     }
 
     #[test]
+    fn sculpt_patch_saves_a_selective_review_and_offers_only_the_remaining_strokes() {
+        use sha2::{Digest, Sha256};
+
+        let mut sender = editor();
+        sender.living.enabled = true;
+        sender.living.save = true;
+        sender.symmetry.x = false;
+        sender.create_sculpt_checkpoint().unwrap();
+        let checkpoint = format::encode(&sender.scene_data());
+        let open = |bytes: &[u8]| {
+            let mut ed = editor();
+            ed.living.enabled = true;
+            ed.living.save = true;
+            ed.scene = Scene::from_data(format::decode(bytes).unwrap()).unwrap();
+            ed.living_adopt_loaded();
+            ed
+        };
+        for y in [250.0, 275.0, 300.0, 325.0, 350.0] {
+            sender.pointer = Some(Vec2::new(350.0, y));
+            sender.pointer_down(PointerButton::Primary);
+            sender.pointer_moved(Vec2::new(450.0, y));
+            sender.pointer_up();
+        }
+        let (bytes, count, _) = sender.export_sculpt_patch().unwrap();
+        assert_eq!(count, 5);
+        let id = Sha256::digest(&bytes).into();
+        let patch = format::decode_patch(&bytes).unwrap();
+        let mut recipient = open(&checkpoint);
+        let original = recipient.scene.active().mesh.positions.clone();
+        recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+        recipient.select_patch_strokes(&[0, 3]).unwrap();
+        let preview = recipient.current_patch_preview().unwrap().mesh.positions.clone();
+        assert_ne!(preview, original);
+        assert_eq!(recipient.scene.active().mesh.positions, original);
+        recipient.save_patch_draft().unwrap();
+        assert!(recipient.current_patch_preview().is_none());
+
+        recipient = open(&format::encode(&recipient.scene_data()));
+        recipient.resume_patch_draft().unwrap();
+        let current = &recipient.current_patch_preview().unwrap().mesh;
+        let near = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).all(|(a, b)| a.abs_diff_eq(*b, 1e-5));
+        assert!(near(&current.positions, &preview));
+        recipient.apply_sculpt_patch().unwrap();
+        assert_eq!(recipient.living.strokes.len(), 2);
+        assert!(near(&recipient.scene.active().mesh.positions, &preview));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, original);
+        recipient.redo_scene();
+        assert!(near(&recipient.scene.active().mesh.positions, &preview));
+
+        recipient = open(&format::encode(&recipient.scene_data()));
+        let first_apply = recipient.scene.active().mesh.positions.clone();
+        let c = recipient.scene.active().sculpt_checkpoint.as_ref().unwrap();
+        assert_eq!(c.receipts[0].accepted.as_deref(), Some(&[0, 3][..]));
+        assert_eq!(c.draft.as_ref().unwrap().selected, [1, 2, 4]);
+        recipient.resume_patch_draft().unwrap();
+        recipient.apply_sculpt_patch().unwrap();
+        assert_eq!(recipient.living.strokes.len(), 5);
+        assert!(recipient.review_sculpt_patch(id, patch.clone()).unwrap_err().contains("already applied"));
+        recipient.undo_scene();
+        assert_eq!(recipient.scene.active().mesh.positions, first_apply);
+        recipient.review_sculpt_patch(id, patch.clone()).unwrap();
+        recipient.apply_sculpt_patch().unwrap();
+        assert!(recipient.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+    }
+
+    #[test]
     fn sculpt_patch_replays_recipes_after_remesh_and_save() {
         let mut sender = editor();
         sender.living.enabled = true;
@@ -12949,7 +13019,11 @@ mod tests {
         reopened.scene = Scene::from_data(format::decode(&saved).unwrap()).unwrap();
         reopened.living_adopt_loaded();
         assert_eq!(reopened.living.strokes.len(), 1);
-        assert!(reopened.review_sculpt_patch(id, patch).unwrap_err().contains("already applied"));
+        reopened.review_sculpt_patch(id, patch).unwrap();
+        reopened.start_patch_replay().unwrap();
+        wait_job(&mut reopened);
+        assert!(reopened.apply_sculpt_patch().unwrap_err().contains("Select at least one"));
+        assert_eq!(reopened.living.strokes.len(), 1);
     }
 
     #[test]
