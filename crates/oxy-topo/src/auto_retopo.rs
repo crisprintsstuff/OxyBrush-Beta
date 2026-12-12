@@ -15,6 +15,8 @@
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
 mod guide_pairs;
+#[cfg(test)]
+mod handle_tests;
 mod radial_charts;
 
 use crate::remesh::voxel_remesh_geometry;
@@ -105,6 +107,8 @@ pub enum AutoRetopoError {
     TooFewVertices,
     Degenerate,
     IncompleteSurface,
+    /// A closed, connected guided piece gained or lost a through-hole.
+    ChangedTopology,
     /// Face extraction produced disconnected islands instead of one surface (#551).
     Fragmented {
         components: usize,
@@ -124,6 +128,9 @@ impl std::fmt::Display for AutoRetopoError {
             AutoRetopoError::Degenerate => write!(f, "could not build a retopo mesh from the fields"),
             AutoRetopoError::IncompleteSurface => {
                 write!(f, "OxyRemesh covered only part of the sculpt; try Voxel remesh (Ctrl+R) or a higher face count")
+            }
+            AutoRetopoError::ChangedTopology => {
+                write!(f, "OxyRemesh could not preserve the piece's openings. Try a higher face count.")
             }
             AutoRetopoError::Fragmented { components } => write!(
                 f,
@@ -176,6 +183,13 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let source_bounds = source.bounds();
     let connected = OnceCell::new();
     let single_source = || *connected.get_or_init(|| component_tri_sizes(source).0 == 1);
+    let source_euler = OnceCell::new();
+    let keeps_openings = |out: &Mesh| {
+        !input_watertight
+            || opts.orientation_constraints.is_empty()
+            || !single_source()
+            || closed_euler(out) == *source_euler.get_or_init(|| closed_euler(source))
+    };
     let check_coverage = |out: &Mesh| {
         if input_watertight && !covers_source_bounds(source_bounds, out.bounds(), rho_target) && single_source() {
             Err(AutoRetopoError::IncompleteSurface)
@@ -200,6 +214,9 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         }
         if out.triangle_count() < min_tris {
             return Err(AutoRetopoError::Degenerate);
+        }
+        if !keeps_openings(&out) {
+            return Err(AutoRetopoError::ChangedTopology);
         }
         check_coverage(&out)?;
         snap(&mut out);
@@ -239,12 +256,15 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let (mut out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight && single_source() => {
-            let charts = radial_charts::extract(source, &opts, rho_target)
-                .filter(|mesh| mesh.triangle_count() >= min_tris && check_coverage(mesh).is_ok());
+            let charts = radial_charts::extract(source, &opts, rho_target).filter(|mesh| {
+                mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
+            });
             let paired = (charts.is_none() && !opts.orientation_constraints.is_empty())
                 .then(|| guide_pairs::extract(source, &opts, rho_target))
                 .flatten()
-                .filter(|mesh| mesh.triangle_count() >= min_tris && check_coverage(mesh).is_ok())
+                .filter(|mesh| {
+                    mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
+                })
                 .and_then(|mut mesh| {
                     if opts.snap_to_surface && !guide_pairs::snap_without_flips(&mut mesh, snap) {
                         return None;
@@ -259,7 +279,8 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
             } else {
                 // Recover a closed surface when neither field extraction nor
                 // pairing its source cage could preserve full coverage.
-                let Some(mut fallback) = voxel_fallback(source, area, target, min_tris, opts.pure_quad) else {
+                let Some(mut fallback) = voxel_fallback(source, area, target, min_tris, opts.pure_quad, keeps_openings)
+                else {
                     return Err(error);
                 };
                 snap(&mut fallback);
@@ -275,6 +296,15 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         crate::transfer_attributes(&[source], &mut out);
     }
     Ok(AutoRetopoResult { mesh: out, method })
+}
+
+fn closed_euler(mesh: &Mesh) -> i64 {
+    let mut used = vec![false; mesh.vertex_count()];
+    for &vertex in mesh.triangles.iter().flatten() {
+        used[vertex as usize] = true;
+    }
+    // Each edge in a closed triangulated surface has two incident faces.
+    used.into_iter().filter(|&present| present).count() as i64 - mesh.triangle_count() as i64 / 2
 }
 
 fn covers_source_samples(source: &Mesh, output: &Mesh, spacing: f32) -> bool {
@@ -293,7 +323,14 @@ fn covers_source_bounds(source: Aabb, candidate: Aabb, target_spacing: f32) -> b
     (candidate.min - source.min).max_element() <= margin && (source.max - candidate.max).max_element() <= margin
 }
 
-fn voxel_fallback(source: &Mesh, area: f32, target: f32, min_tris: usize, pure_quad: bool) -> Option<Mesh> {
+fn voxel_fallback(
+    source: &Mesh,
+    area: f32,
+    target: f32,
+    min_tris: usize,
+    pure_quad: bool,
+    keeps_openings: impl Fn(&Mesh) -> bool,
+) -> Option<Mesh> {
     // Dual contouring emits roughly a pair of triangles per grid crossing.
     // Allow for slopes and for splitting each triangle into three quads.
     let faces_per_triangle = if pure_quad { 3 } else { 1 };
@@ -313,6 +350,7 @@ fn voxel_fallback(source: &Mesh, area: f32, target: f32, min_tris: usize, pure_q
         if (min_faces..=max_faces).contains(&(mesh.triangle_count() * faces_per_triangle))
             && crate::check_watertight(&mesh)
             && component_tri_sizes(&mesh).0 == 1
+            && keeps_openings(&mesh)
         {
             if !pure_quad {
                 return Some(mesh);
@@ -2221,7 +2259,7 @@ mod tests {
         let source = primitives::icosphere(2, 1.0);
         for target in [250, 1000] {
             let min_tris = (target / 8).max(32);
-            let out = voxel_fallback(&source, surface_area(&source), target as f32, min_tris, true)
+            let out = voxel_fallback(&source, surface_area(&source), target as f32, min_tris, true, |_| true)
                 .expect("closed sphere fallback");
             let (quads, triangles) = out.quad_and_triangle_counts();
             assert!((min_tris.div_ceil(2)..=4 * target).contains(&quads));

@@ -84,9 +84,12 @@ share the same integer grid vertices at every seam. The guides fit one
 orientation together before the grid is sampled on the original surface.
 This path requires consistent guides on one side of the shell and checks
 sampled surface coverage. For other closed surfaces OxyRemesh can simplify
-the source and pair neighboring triangles along the guides. Hints spread over connected edges and stop at sharp creases. This
-route checks that the result stays watertight, preserves sampled surface
-coverage, and keeps face orientation when snapping back to the source.
+the source and pair neighboring triangles along the guides. Hints spread over connected edges and stop at sharp creases.
+When projection would flip a face near a sharp rim, OxyRemesh shortens the
+projection steps at its corners and checks the result again. The paired
+mesh must retain its orientation and sampled surface coverage. On closed,
+connected pieces with guides, every candidate must preserve the Euler
+characteristic, which fixes the number of through-holes.
 The preview labels this route **Paired faces along guides**. A **Voxel
 fallback** result follows the voxel grid and skips the guides. Hover over
 a recovery label for the field extractor's reason. Changes to the guides or
@@ -154,8 +157,11 @@ constraints and rejects inconsistent cycles. An automatic first pass now chooses
 with the least squared error at the two seam endpoints. When independent rounding disagrees around a loop, a second pass
 starts with the closest transitions and adjusts a closing offset by up
 to one grid cell to agree with the joins already made. The same shift
-has to serve both endpoints. The exact seam fit checks every cycle after
-the adjustment. The cut mesh gets its initial coordinates from the orientation field. Fitted
+has to serve both endpoints. When neighboring loops disagree, a bounded
+search can route a cell of translation across their shared seams. Each shift
+changes both endpoints in their own quarter-turn frame. The exact fit checks
+every cycle after routing, including cycles that pin a pole. The cut mesh
+gets its initial coordinates from the orientation field. Fitted
 charts enter isoline extraction when seam constraints agree and the UVs
 are unfolded. Closed inputs require a boundary-free candidate. On the 32-cell SDF
 sphere, independently rounded offsets add up to a one-cell translation
@@ -164,6 +170,9 @@ Radial guide charts avoid that disagreement by sharing one grid at
 every boundary. The same path preserves a sampled V-groove on the sphere.
 General joint integer optimization and coverage on curved sculpts remain
 open. Radial guide charts use uniform density and fixed cube corners.
+A torus and a baked SDF handle use guided pairing when field extraction
+fails. Tests rotate the guides independently and raycast through the
+opening after remeshing.
 
 The voxel resample supplies geometry for the field solve. When a denser
 resample yields no usable field mesh, the solver retries on the lighter
