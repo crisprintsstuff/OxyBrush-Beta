@@ -117,6 +117,12 @@ submenu. Search by command name or menu path. Drag the grip to reorder
 entries within their menu, or use the move buttons. The **Custom** menu
 is in the desktop menu bar, including the macOS system menu bar.
 
+Under **Menu contents**, choose **Set shortcut…** and press a key
+combination to open that menu or submenu at the pointer. Press Escape
+to cancel recording or close the menu. The shortcut belongs to the
+menu in the current workspace and is saved with its layout. Built-in
+command and brush shortcuts take precedence if the keymap later changes.
+
 A custom entry calls the existing command with the same enabled and
 checked state. When a command is unavailable, its entry stays in the
 layout so it can appear again when the command returns. Custom commands

@@ -594,10 +594,11 @@ mod tests {
     #[test]
     fn custom_menus_round_trip_through_settings_and_layout_without_overwriting_other_workspaces() {
         let mut settings = Settings::default();
-        settings
-            .workspace
-            .custom_menus_mut()
-            .push(Entry::Menu { name: "Ébauche | 1".into(), items: vec![Entry::Command("SdfModeling".into())] });
+        settings.workspace.custom_menus_mut().push(Entry::Menu {
+            name: "Ébauche | 1".into(),
+            items: vec![Entry::Command("SdfModeling".into())],
+            shortcut: Some("ctrl+shift+k".into()),
+        });
         let layout = settings.workspace.export_layout(Workspace::Sculpt);
         let mut loaded = Settings::from_text(&settings.to_text()).workspace;
         assert_eq!(loaded.custom_menus(), settings.workspace.custom_menus());

@@ -1120,6 +1120,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::measure_ui::window(ui.ctx(), ed);
     crate::brush_shelves::window(ui.ctx(), ed);
     crate::custom_menus::window(ui.ctx(), ed);
+    crate::custom_menus::shortcut_popup(ui, ed, &mut action);
     crate::cloth_ui::window(ui.ctx(), ed);
     if crate::surface_noise_ui::surface_noise_window(ui.ctx(), ed) {
         action = Some(UiAction::LoadSurfaceNoiseAlpha);
@@ -4369,7 +4370,12 @@ fn draw_task_menu(ui: &mut Ui, ed: &mut Editor, node: crate::menu_model::Node) {
     debug_assert!(action.is_none(), "task menus contain editor commands");
 }
 
-fn draw_menu_node(ui: &mut Ui, ed: &mut Editor, node: crate::menu_model::Node, action: &mut Option<UiAction>) {
+pub(crate) fn draw_menu_node(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    node: crate::menu_model::Node,
+    action: &mut Option<UiAction>,
+) {
     use crate::menu_model::Node;
     match node {
         Node::Sub { label, enabled, items } => {
@@ -12119,6 +12125,38 @@ mod tests {
         assert!(ed.sdf_draft.is_some());
         ed.workspace.selected = crate::workspace::Workspace::Paint;
         assert!(crate::menu_model::toolbar_items(&ed).is_empty());
+    }
+
+    #[test]
+    fn custom_menu_shortcut_opens_nested_commands_without_overriding_the_keymap() {
+        use crate::custom_menus::Entry;
+        use crate::keymap::Chord;
+
+        let mut ed = Editor::default();
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let chord = Chord::parse("ctrl+shift+k").unwrap();
+        ed.workspace.custom_menus_mut().push(Entry::Menu {
+            name: "Modeling".into(),
+            items: vec![Entry::Menu {
+                name: "Volume tools".into(),
+                items: vec![Entry::Command("SdfModeling".into())],
+                shortcut: Some(chord.token()),
+            }],
+            shortcut: Some("ctrl+s".into()),
+        });
+        crate::custom_menus::open_shortcut(&mut ed, Chord::parse("ctrl+s").unwrap(), &ctx);
+        assert!(ed.open_custom_menu.is_none(), "Save has priority");
+        crate::custom_menus::open_shortcut(&mut ed, chord, &ctx);
+        assert!(ed.open_custom_menu.is_some());
+        let button = widgets_labelled(&mut ed, &ctx, "SDF modeling…")[0].center();
+        click_at(&mut ed, &ctx, button);
+        assert!(ed.open_custom_menu.is_none());
+        assert!(ed.sdf_draft.is_some());
+
+        ed.workspace.selected = crate::workspace::Workspace::Paint;
+        crate::custom_menus::open_shortcut(&mut ed, chord, &ctx);
+        assert!(ed.open_custom_menu.is_none());
     }
 
     #[test]

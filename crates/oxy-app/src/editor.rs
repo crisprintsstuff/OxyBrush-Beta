@@ -1591,6 +1591,8 @@ pub struct Editor {
     pub show_shortcuts: bool,
     pub show_about: bool,
     pub(crate) show_custom_menus: bool,
+    pub(crate) custom_menu_key_capture: Option<crate::custom_menus::ShortcutCapture>,
+    pub(crate) open_custom_menu: Option<crate::custom_menus::OpenMenu>,
     pub show_theme: bool,
     /// The Deform window (RFC 0016), its settings, the deformer being
     /// dragged and the last one applied (for Repeat).
@@ -2043,6 +2045,8 @@ impl Default for Editor {
             show_shortcuts: false,
             show_about: false,
             show_custom_menus: false,
+            custom_menu_key_capture: None,
+            open_custom_menu: None,
             show_theme: false,
             show_deform: false,
             cloth: None,

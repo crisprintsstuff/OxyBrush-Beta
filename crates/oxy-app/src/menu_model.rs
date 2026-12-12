@@ -220,26 +220,38 @@ pub(crate) fn toolbar_items(ed: &Editor) -> Vec<Item> {
     ed.workspace.toolbar().iter().map(|id| resolve_command(id, &catalog)).collect()
 }
 
-fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
+fn resolve_custom(entry: &crate::custom_menus::Entry, catalog: &HashMap<&'static str, (&Item, bool)>) -> Node {
     use crate::custom_menus::Entry;
-
-    fn resolve(entry: &Entry, catalog: &HashMap<&'static str, (&Item, bool)>) -> Node {
-        match entry {
-            Entry::Menu { name, items } => Node::Sub {
-                label: Entry::menu_name(name).into(),
+    match entry {
+        Entry::Menu { name, items, shortcut } => {
+            let name = Entry::menu_name(name);
+            let label = shortcut
+                .as_deref()
+                .and_then(crate::keymap::Chord::parse)
+                .map_or_else(|| name.to_owned(), |key| format!("{name}    {}", key.label()));
+            Node::Sub {
+                label,
                 enabled: !items.is_empty(),
-                items: items.iter().map(|item| resolve(item, catalog)).collect(),
-            },
-            Entry::Command(id) => Node::Item(resolve_command(id, catalog)),
+                items: items.iter().map(|item| resolve_custom(item, catalog)).collect(),
+            }
         }
+        Entry::Command(id) => Node::Item(resolve_command(id, catalog)),
     }
+}
 
+pub(crate) fn custom_commands(ed: &Editor, entries: &[crate::custom_menus::Entry]) -> Vec<Node> {
+    let menus = built_in_menus(ed, false);
+    let catalog = command_catalog(&menus);
+    entries.iter().map(|entry| resolve_custom(entry, &catalog)).collect()
+}
+
+fn custom_items(ed: &Editor, menus: &[Menu]) -> Vec<Node> {
     let mut result = vec![item(MenuId::CustomizeMenus, "Edit custom menus…")];
     let entries = ed.workspace.custom_menus();
     if !entries.is_empty() {
         let catalog = command_catalog(menus);
         result.push(Node::Separator);
-        result.extend(entries.iter().map(|entry| resolve(entry, &catalog)));
+        result.extend(entries.iter().map(|entry| resolve_custom(entry, &catalog)));
     }
     result
 }
@@ -889,8 +901,10 @@ mod tests {
         let mut ed = Editor::default();
         ed.workspace.custom_menus_mut().push(Entry::Menu {
             name: "Modeling".into(),
+            shortcut: None,
             items: vec![Entry::Menu {
                 name: "Volume".into(),
+                shortcut: None,
                 items: vec![
                     Entry::Command(Cmd::Undo.stable_id().into()),
                     Entry::Command("FutureCommand".into()),
