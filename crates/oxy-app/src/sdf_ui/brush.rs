@@ -38,10 +38,17 @@ pub(super) struct BrushDrag {
     pub(super) source: Option<Mesh>,
     curve_track: Option<CurveTrack>,
     grab_axes: Option<[Vec3; 2]>,
+    bore: Option<BoreDrag>,
     last_pixel: Vec2,
     last_hit: Vec3,
     ended: bool,
     point_limit: usize,
+}
+
+struct BoreDrag {
+    axis: Vec3,
+    reach: f32,
+    travel_pixels: f32,
 }
 
 struct CurveTrack {
@@ -104,7 +111,12 @@ impl Brushes {
     }
 
     pub(super) fn pending(&self) -> Option<BrushStroke> {
-        self.drag.as_ref().map(|drag| &drag.stroke).or_else(|| self.curve.as_ref()?.pending()).cloned()
+        self.drag
+            .as_ref()
+            .filter(|drag| drag.bore.is_none() || drag.stroke.points.len() > 1)
+            .map(|drag| &drag.stroke)
+            .or_else(|| self.curve.as_ref()?.pending())
+            .cloned()
     }
 
     pub(super) fn can_step(&self, redo: bool) -> bool {
@@ -155,6 +167,19 @@ fn supports_curve(operation: BrushOperation) -> bool {
 }
 
 pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
+    if draft.voxel_sculpt {
+        ui.label("Press the surface and drag away to bore along the view ray.");
+        ui.horizontal(|ui| {
+            ui.label("Radius");
+            ui.add(DragValue::new(&mut draft.brushes.radius).range(MIN_SIZE..=MAX_SIZE).speed(0.01));
+            let depth = draft.brushes.drag.as_ref().map_or(0.0, |drag| {
+                let points = &drag.stroke.points;
+                points[0].distance(points[points.len() - 1])
+            });
+            ui.label(format!("Depth {depth:.3}"));
+        });
+        return history_controls(ui, draft);
+    }
     if let Some(curve) = &draft.brushes.curve {
         ui.label(if curve.pending().is_some() {
             "Drag the control points to shape the sweep."
@@ -248,6 +273,11 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         ui.checkbox(&mut draft.brushes.draw_curve, "Draw curve")
             .on_hover_text("Draw a path, drag its control points, then apply it as one volume stroke.");
     }
+    changed | history_controls(ui, draft)
+}
+
+fn history_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         if ui.add_enabled(!draft.brushes.strokes.is_empty(), egui::Button::new("Undo stroke")).clicked() {
             changed |= history(draft, false);
@@ -256,7 +286,8 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             changed |= history(draft, true);
         }
     });
-    if draft.brushes.strokes.len() >= MAX_BRUSH_STROKES || draft.brushes.points_remaining() == 0 {
+    let required_points = if draft.voxel_sculpt { 2 } else { 1 };
+    if draft.brushes.strokes.len() >= MAX_BRUSH_STROKES || draft.brushes.points_remaining() < required_points {
         ui.label("Brush stroke limit reached. Undo a stroke to continue.");
     } else if draft.brushes.drag.as_ref().is_some_and(|drag| drag.stroke.points.len() == drag.point_limit) {
         ui.label("Stroke length limit reached. Release to start another stroke.");
@@ -291,7 +322,22 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
     }
     let point_limit = draft.brushes.points_remaining().min(MAX_STROKE_POINTS);
     let radius = draft.brushes.radius;
-    let (operation, amount) = if let Some((limited, limit)) = draft.brushes.surface_limit() {
+    if draft.voxel_sculpt && point_limit < 2 {
+        return true;
+    }
+    let bore = draft.voxel_sculpt.then(|| {
+        let bounds = mesh.bounds();
+        // Extend the path beyond the last possible surface on this ray.
+        let depth = (bounds.center() - hit.point).dot(dir) + 0.5 * bounds.extent().dot(dir.abs());
+        BoreDrag {
+            axis: dir,
+            reach: (depth + radius).min(2.0 * radius * (point_limit - 1) as f32),
+            travel_pixels: (size.y * 0.28).max(1.0),
+        }
+    });
+    let (operation, amount) = if bore.is_some() {
+        (BrushOperation::Subtract, 0.0)
+    } else if let Some((limited, limit)) = draft.brushes.surface_limit() {
         (limited, limit / radius)
     } else if operation == BrushOperation::PaintMask {
         (if draft.brushes.erase_mask { BrushOperation::EraseMask } else { operation }, 0.0)
@@ -316,7 +362,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         return true;
     }
 
-    let curve_track = (draft.brushes.draw_curve && supports_curve(operation)).then(|| CurveTrack {
+    let curve_track = (bore.is_none() && draft.brushes.draw_curve && supports_curve(operation)).then(|| CurveTrack {
         camera,
         size,
         path: vec![hit.point],
@@ -327,12 +373,13 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         source: None,
         curve_track,
         grab_axes,
+        bore,
         last_pixel: pixel,
         last_hit: hit.point,
         ended: false,
         point_limit,
     });
-    if operation != BrushOperation::Grab {
+    if !draft.voxel_sculpt && operation != BrushOperation::Grab {
         draft.changed();
     }
     true
@@ -359,6 +406,23 @@ pub(super) fn move_to(ed: &mut Editor, pixel: Vec2) -> bool {
     let dpi = ed.pixels_per_point;
     let Some(draft) = ed.sdf_draft.as_mut() else { return false };
     let Some(drag) = draft.brushes.drag.as_mut() else { return false };
+    if let Some(bore) = &drag.bore {
+        // Rebuild the preview path from the first hit. Retracting the drag
+        // restores material until the stroke is released.
+        let depth = ((pixel - drag.last_pixel).length() / bore.travel_pixels).min(1.0) * bore.reach;
+        let anchor = drag.stroke.points[0];
+        let target = anchor + bore.axis * depth;
+        if Some(&target) != drag.stroke.points.last() && BrushStroke::valid_point(target) {
+            let segments = ((depth / (2.0 * drag.stroke.radius)).ceil() as usize).min(drag.point_limit - 1);
+            drag.stroke.points.truncate(1);
+            if target != anchor {
+                drag.stroke.points.extend((1..segments).map(|i| anchor.lerp(target, i as f32 / segments as f32)));
+                drag.stroke.points.push(target);
+            }
+            draft.changed();
+        }
+        return true;
+    }
     if let Some([right, down]) = drag.grab_axes {
         let delta = pixel - drag.last_pixel;
         let offset = (right * delta.x + down * delta.y).clamp_length_max(MAX_GRAB_RADIUS_FRACTION * drag.stroke.radius);
@@ -464,7 +528,9 @@ pub(super) fn end(draft: &mut Draft, dpi: f32) -> bool {
         return true;
     }
     let Some(drag) = draft.brushes.drag.take() else { return false };
-    if drag.grab_axes.is_some() && drag.stroke.points[0] == drag.stroke.points[1] {
+    if (drag.grab_axes.is_some() && drag.stroke.points[0] == drag.stroke.points[1])
+        || (drag.bore.is_some() && drag.stroke.points.len() == 1)
+    {
         if let Some(mesh) = drag.source {
             draft.mesh = Some(mesh);
         }
@@ -502,6 +568,18 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
     let [x, y, w, h] = ed.canvas;
     let pane = Rect::from_min_size(pos2(x, y) / ppp, vec2(w, h) / ppp);
     let painter = ui.painter_at(canvas.intersect(pane));
+    let carve_color = Color32::from_rgb(237, 112, 104);
+    if let Some(drag) = draft.brushes.drag.as_ref().filter(|drag| drag.bore.is_some()) {
+        let anchor = drag.stroke.points[0];
+        if let Some(at) = ed.camera.project(anchor, ed.canvas_size()) {
+            let center = pos2(at.x + x, at.y + y) / ppp;
+            let radius = drag.stroke.radius / (ed.camera.world_per_pixel(anchor, h) * ppp);
+            let stroke = Stroke::new(1.2, carve_color);
+            painter.line_segment([center, point], stroke);
+            painter.circle_stroke(center, radius, stroke);
+        }
+        return;
+    }
     if let Some(drag) = draft.brushes.drag.as_ref().filter(|drag| drag.grab_axes.is_some()) {
         let [start, target] = [drag.stroke.points[0], drag.stroke.points[1]];
         let project = |p| ed.camera.project(p, ed.canvas_size()).map(|p| pos2(p.x + x, p.y + y) / ppp);
@@ -525,9 +603,7 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
     }
     let color = match operation {
         BrushOperation::Add | BrushOperation::HeightAdd | BrushOperation::Grab => ui.visuals().selection.stroke.color,
-        BrushOperation::Subtract | BrushOperation::DepthCarve | BrushOperation::Chisel(_) => {
-            Color32::from_rgb(237, 112, 104)
-        }
+        BrushOperation::Subtract | BrushOperation::DepthCarve | BrushOperation::Chisel(_) => carve_color,
         BrushOperation::Smooth => ui.visuals().hyperlink_color,
         _ => ui.visuals().text_color(),
     };

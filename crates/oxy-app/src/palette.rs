@@ -243,6 +243,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         ),
         cmd(ed, Cmd::PoseRig, "rig bind pose bones joint skeleton oxyspheres", Editor::open_pose_rig),
         cmd(ed, Cmd::Measure, "measure ruler caliper distance angle length units dimension", crate::measure_ui::open),
+        cmd(ed, Cmd::VoxelSculpt, "voxel volume bore drill tunnel cave", crate::sdf_ui::open_voxel),
         cmd(ed, Cmd::ClothFilter, "cloth simulation fabric drape gravity collision garment", Editor::cloth_open),
         cmd(ed, Cmd::ClothBrush, "cloth fabric pull folds wrinkles", Editor::cloth_toggle_brush),
         cmd(ed, Cmd::DenseCloth, "cloth mesh limit dense 24000 250000 triangles", Editor::cloth_toggle_dense),

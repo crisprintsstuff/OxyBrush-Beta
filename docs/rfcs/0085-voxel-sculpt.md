@@ -1,0 +1,50 @@
+# RFC 0085 · Voxel Sculpt
+
+**Status** · First desktop Beta milestone
+
+## Direction
+
+Treat the volume as clay that can grow into empty space. A later Add
+brush should allocate tiles where material is added and keep the sampling
+detail of existing areas as the sculpt grows. Sparse allocation gives
+artists room to build outward within the machine's memory budget.
+
+## Workflow
+
+Open **Tools > Voxel Sculpt…** to start a solid sphere or reopen the
+selected editable volume. Set the **Bore** radius in model units.
+Press on the surface and drag away from the starting point to push the
+cutter along the view ray. Drag back toward the starting point to shorten
+the cut. The depth readout tracks the cutter through the interior.
+For a through-hole, drag until the cutter clears the back, then release
+and orbit to inspect both openings.
+
+Release to keep one stroke. Press Escape to cancel the active bore.
+**Undo stroke** and **Redo stroke** work inside the draft. **Save model**
+keeps the volume editable in the project, and **Bake mesh** creates a
+polygon piece. Reopen an editable piece using the same Voxel Sculpt command.
+
+## First milestone
+
+The first hit fixes the ray in model space for the gesture. The drag
+controls distance along that ray and can continue through the interior,
+across an existing void, and out the opposite side. It uses the field
+from before the stroke as the starting state. The round cutter removes
+material along a continuous capsule sweep, so mouse event spacing does
+not leave gaps. The stroke uses the existing volume masks and brush path
+budget. Small radii and thin walls depend on the selected grid resolution.
+
+Use the [SDF field sampler and contour cache](0082-sdf-modeling.md) to
+show the cut as it develops. The displayed triangles come from the
+volume and reflect its changing topology without a manual remesh step.
+Store the absolute cutter path as a subtract stroke in the project's
+existing editable volume recipe. The first milestone uses a straight,
+view-aligned bore. Free-space paths that turn inside the volume and
+adding clay beyond the current surface remain follow-up work.
+
+## Acceptance
+
+Start with a solid sphere. Bore through it in one gesture and verify that
+both ends open onto the same tunnel. Undo to restore the solid sphere,
+redo the cut, then save and reopen the editable piece. The same tunnel
+should remain when the volume is rebuilt at the saved resolution.

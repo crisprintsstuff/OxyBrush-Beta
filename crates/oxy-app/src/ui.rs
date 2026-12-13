@@ -6317,6 +6317,9 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if tips::button(ui, "Measure…", Cmd::Measure).clicked() {
         crate::measure_ui::open(ed);
     }
+    if tips::button(ui, "Voxel Sculpt…", Cmd::VoxelSculpt).clicked() {
+        crate::sdf_ui::open_voxel(ed);
+    }
     if tips::button(ui, "Deform…", Cmd::DeformWindow).clicked() {
         ed.show_deform = true;
     }

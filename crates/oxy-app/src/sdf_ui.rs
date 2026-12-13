@@ -20,6 +20,7 @@ static NEXT_DRAFT: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct Draft {
     id: u64,
+    voxel_sculpt: bool,
     target: Option<(u64, u64)>,
     copy: bool,
     shapes: Vec<Primitive>,
@@ -58,6 +59,7 @@ impl Draft {
     fn new(anchor: Vec3, shapes: Vec<Primitive>, span: f32) -> Self {
         Self {
             id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
+            voxel_sculpt: false,
             target: None,
             copy: false,
             shapes,
@@ -176,6 +178,18 @@ pub(crate) fn open_new(ed: &mut Editor) {
     schedule(ed);
 }
 
+pub(crate) fn open_voxel(ed: &mut Editor) {
+    if ed.sdf_draft.is_some() {
+        ed.status = "Save or cancel the open volume draft first".into();
+        return;
+    }
+    open(ed);
+    if let Some(draft) = &mut ed.sdf_draft {
+        draft.voxel_sculpt = true;
+        draft.brushes.tool = Some(oxy_topo::sdf_model::BrushOperation::Subtract);
+    }
+}
+
 // Updating a recipe replaces topology. Keep sculpt and paint data, rigging,
 // and other topology-bound edits safe by opening a copy in those cases.
 fn can_update(ed: &Editor, piece: &Piece) -> bool {
@@ -287,6 +301,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     match (&draft.mesh, error) {
         (Some(mesh), _) => format!("SDF preview ready ({} triangles)", mesh.triangle_count()),
         (None, Some(error)) => error.into(),
+        (None, None) if draft.voxel_sculpt => "No surface. Undo a bore to restore the volume.".into(),
         (None, None) => "No surface. Add a shape or move a cutter.".into(),
     }
 }
@@ -479,7 +494,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut bake_plain = false;
     let mut bake_guided = false;
     let mut cancel = false;
-    egui::Window::new("SDF modeling")
+    let title = if draft.voxel_sculpt { "Voxel Sculpt (Beta)" } else { "SDF modeling" };
+    egui::Window::new(title)
         .default_pos(ctx.content_rect().min + vec2(16.0, 116.0))
         .open(&mut open_window)
         .default_width(330.0)
@@ -521,6 +537,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label(error);
             } else if let Some(mesh) = &draft.mesh {
                 ui.label(format!("{} triangles", mesh.triangle_count()));
+            } else if draft.voxel_sculpt {
+                ui.label("No surface. Undo a bore to restore the volume.");
             } else if draft.brushes.tool.is_some() {
                 ui.label("No surface. Undo a stroke or switch to Shapes.");
             } else {
