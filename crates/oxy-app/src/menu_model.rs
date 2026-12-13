@@ -589,6 +589,7 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
     }
     vec![
         cmd(Cmd::Measure, "Measure…"),
+        cmd(Cmd::VoxelSculpt, "Voxel Sculpt…"),
         cmd(Cmd::DeformWindow, "Deform…"),
         cmd(Cmd::SdfModeling, "SDF modeling…"),
         cmd_on(Cmd::ConvertMeshToSdf, "Convert mesh to SDF…", !busy),

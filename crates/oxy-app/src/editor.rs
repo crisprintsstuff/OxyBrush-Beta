@@ -27805,6 +27805,89 @@ Connections: {
     }
 
     #[test]
+    fn voxel_sculpt_bores_through_in_one_gesture_and_reopens() {
+        let mut ed = editor();
+        ed.scene = Scene::empty();
+        crate::sdf_ui::open_voxel(&mut ed);
+        wait_job(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let size = ed.canvas_size();
+        let start = size * 0.5;
+        let (origin, direction) = ed.camera.ray(start, size);
+        let hit = |ed: &Editor, from, dir| {
+            let mesh = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+            oxy_mesh::raycast::RaycastIndex::new(mesh).first_view_hit(mesh, from, dir, 50.0)
+        };
+        let initial = hit(&ed, origin, direction).unwrap().t;
+        let back = origin + direction * 20.0;
+        let ctx = egui::Context::default();
+        let refresh = |ed: &mut Editor| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| crate::sdf_ui::window(ui.ctx(), ed));
+            output.textures_delta.clear();
+            wait_job(ed);
+        };
+        let press = |ed: &mut Editor| {
+            ed.pointer_moved(start);
+            ed.pointer_down(PointerButton::Primary);
+        };
+        let drag = |ed: &mut Editor, fraction| {
+            assert!(ed.pointer_moved(start + Vec2::Y * size.y * fraction));
+            refresh(ed);
+        };
+
+        press(&mut ed);
+        drag(&mut ed, 0.14);
+        assert!(hit(&ed, origin, direction).unwrap().t > initial + 0.3);
+        assert!(hit(&ed, back, -direction).is_some());
+        drag(&mut ed, 0.30);
+        assert!(hit(&ed, origin, direction).is_none());
+        assert!(hit(&ed, back, -direction).is_none());
+        drag(&mut ed, 0.0);
+        ed.pointer_released();
+        refresh(&mut ed);
+        assert_eq!(crate::sdf_ui::can_step_brush(&ed, false), Some(false));
+        assert!((hit(&ed, origin, direction).unwrap().t - initial).abs() < 1e-5);
+
+        press(&mut ed);
+        drag(&mut ed, 0.30);
+        ed.cancel_drag();
+        refresh(&mut ed);
+        assert_eq!(crate::sdf_ui::can_step_brush(&ed, false), Some(false));
+        assert!(hit(&ed, origin, direction).is_some());
+
+        press(&mut ed);
+        drag(&mut ed, 0.30);
+        ed.pointer_released();
+        refresh(&mut ed);
+        assert!(hit(&ed, origin, direction).is_none());
+        assert!(hit(&ed, back, -direction).is_none());
+        assert!(hit(&ed, origin + Vec3::X * 0.5, direction).is_some());
+        let mesh = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+        assert!(oxy_mesh::topo::check_manifold(mesh).is_manifold);
+        ed.undo();
+        refresh(&mut ed);
+        assert!(hit(&ed, origin, direction).is_some());
+        ed.redo();
+        refresh(&mut ed);
+        assert!(hit(&ed, origin, direction).is_none());
+
+        crate::sdf_ui::save_model(&mut ed);
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        ed.scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        let model = ed.scene.active().sdf_model.as_ref().unwrap();
+        assert_eq!(model.brush_strokes.len(), 1);
+        let rebuilt = oxy_topo::sdf_model::sculpted_mesh(&model.primitives, &model.brush_strokes, model.resolution)
+            .unwrap()
+            .unwrap();
+        let ray = oxy_mesh::raycast::RaycastIndex::new(&rebuilt);
+        assert!(ray.first_view_hit(&rebuilt, origin, direction, 50.0).is_none());
+        assert!(ray.first_view_hit(&rebuilt, back, -direction, 50.0).is_none());
+        crate::sdf_ui::open_voxel(&mut ed);
+        wait_job(&mut ed);
+        assert!(hit(&ed, origin, direction).is_none());
+    }
+
+    #[test]
     fn sdf_cancel_ignores_a_worker_result_and_keeps_an_empty_scene() {
         let mut ed = editor();
         ed.scene = Scene::empty();

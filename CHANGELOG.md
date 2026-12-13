@@ -9,6 +9,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Convert mesh to SDF.** Open a closed mesh as an editable volume and sculpt it with volume brushes. Saving creates a separate model with the starting geometry embedded in the project. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 - **Grab Volume.** Pull a soft region of an editable SDF model in the viewport. Volume masks protect the surface, and each move saves with the model as one undoable stroke. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 - **Add Volume height limit.** Build rounded ridges to a chosen height with freehand and curve strokes, and keep the recipe when saving an editable SDF model. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+- **Voxel Sculpt.** Bore through a volume in a single viewport gesture, with undo and editable project saves. [RFC 0085](docs/rfcs/0085-voxel-sculpt.md)
 
 ## [6.0.0-beta.5.7] - 2026-12-12
 
