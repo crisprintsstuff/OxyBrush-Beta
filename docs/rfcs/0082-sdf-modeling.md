@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, depth-controlled carving, editable volume curves, volume masks, chisel profiles, and adaptive preview meshing
+**Status** · Desktop Beta primitives, height-controlled buildup, depth-controlled carving, editable volume curves, volume masks, chisel profiles, and adaptive preview meshing
 
 ## Workflow
 
@@ -52,6 +52,21 @@ and tight curvature can affect the measured depth. The dense working grid
 retains the signed values needed for this cap after Smooth Volume.
 [Kizamu, §§4.1, 4.4, 5.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
+Enable **Limit height** under **Add Volume** to raise a round ridge up to
+the chosen height in model units. Height ranges from zero to the brush
+radius. Draw freehand or use **Draw curve**. The pointer ring estimates
+the footprint on the starting surface. The limit applies to each stroke,
+so a later stroke can build on an earlier ridge.
+
+Place the sweep centers inward from the starting surface by radius minus
+height. Take the union of the sweep and the pre-stroke field, then clamp
+the resulting distance to the pre-stroke distance minus height. This
+caps overlapping segments with the same offset field. The volume mask
+weights the capped edit. The grid limits the accuracy of shallow ridges
+and tight curves. A sweep that reaches across a thin wall can raise its
+other side too.
+[Kizamu, §§4.1 and 4.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
 ## Editable curves
 
 Enable **Draw curve** under **Add Volume** or **Carve Volume**. Draw the
@@ -97,8 +112,8 @@ Use **Erase** to remove protection with the same brush or **Clear mask**
 to remove it everywhere. Mask edits share the draft's stroke limits
 and Undo and Redo history.
 
-Add, Carve, and Smooth Volume respect the mask, including depth-limited
-carves and editable curves. Paint sweeps define regions in model space,
+Add, Carve, and Smooth Volume respect the mask, including height-limited
+buildup, depth-limited carves, and editable curves. Paint sweeps define regions in model space,
 so nearby surfaces within the radius can share protection. A sweep
 fully protects its inner three quarters and tapers to zero at the edge.
 At each field sample, weight the next edit between the previous and
@@ -275,7 +290,10 @@ Version 6 adds Paint Mask, Erase Mask, and an empty-path Clear Mask record.
 Version 7 adds chisel operations and stores a surface normal for each
 point of a chisel stroke. Version 8 saves the Adaptive detail setting,
 including on stacks without strokes. Versions 1–7 open with Adaptive
-detail off and retain their existing shapes and joins. Older readers can
+detail off and retain their existing shapes and joins. Version 9 adds
+height-limited Add Volume. Its stroke amount is the height divided by
+the radius and its path stores the inward-offset sweep centers. Models
+without this operation keep their earlier recipe version. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file

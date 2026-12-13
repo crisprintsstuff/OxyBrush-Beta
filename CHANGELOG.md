@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Add Volume height limit.** Build rounded ridges to a chosen height with freehand and curve strokes, and keep the recipe when saving an editable SDF model. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
 ## [6.0.0-beta.5.7] - 2026-12-12
 
 ### Added
