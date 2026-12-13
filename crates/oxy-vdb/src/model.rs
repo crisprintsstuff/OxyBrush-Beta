@@ -1,5 +1,6 @@
 //! Analytic primitives sampled for the native SDF modeling draft.
 
+use crate::tree::trilinear;
 use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions};
 use coarse::CoarseTile;
@@ -13,8 +14,9 @@ mod coarse;
 mod field;
 
 pub use oxy_mesh::sdf::{
-    BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_POSITION, MAX_RESOLUTION,
-    MAX_SHAPES, MAX_SIZE, MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation, Primitive, Shape,
+    BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
+    MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation,
+    Primitive, Shape,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -117,7 +119,8 @@ struct Sweep<'a> {
 impl<'a> Sweep<'a> {
     fn new(stroke: &'a BrushStroke, origin: Vec3, band: f32) -> Self {
         let reach = Vec3::splat(match stroke.operation {
-            operation if operation == BrushOperation::Smooth || operation.is_mask() => stroke.radius,
+            BrushOperation::Smooth | BrushOperation::Grab => stroke.radius,
+            operation if operation.is_mask() => stroke.radius,
             // At distance band the sloped V floor can reach below the cutter
             // by up to sqrt(2) * band, while its side extends by band.
             BrushOperation::Chisel(_) => std::f32::consts::SQRT_2 * stroke.radius + 3.0_f32.sqrt() * band,
@@ -130,6 +133,7 @@ impl<'a> Sweep<'a> {
         let segments = match stroke.points.len() {
             0 => Vec::new(),
             1 => vec![span(0, 0)],
+            2 if stroke.operation == BrushOperation::Grab => vec![span(1, 1)],
             count => (1..count).map(|end| span(end - 1, end)).collect(),
         };
         let band_bounds = segments.iter().fold(Aabb::EMPTY, |bounds, c| bounds.union(&c.band_bounds));
@@ -264,7 +268,7 @@ pub struct StrokePreviewCache {
 
 struct Checkpoint {
     layout: SamplingLayout,
-    first_smooth: Option<usize>,
+    first_sampled: Option<usize>,
     coarse_sampling: bool,
     primitives: Vec<Primitive>,
     strokes: Vec<BrushStroke>,
@@ -467,7 +471,7 @@ impl StrokePreviewCache {
         {
             return Err("SDF brush strokes exceed their size limit or contain invalid points");
         }
-        let bounds = primitives
+        let mut bounds = primitives
             .iter()
             .filter(|p| p.operation == Operation::Add)
             .map(|p| p.bounds())
@@ -478,30 +482,48 @@ impl StrokePreviewCache {
             return Ok(None);
         }
 
-        let first_smooth =
-            all.clone().position(|stroke| stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0);
-        // Keep enough signed values for height and depth limits after Smooth.
+        // Reserve the same space for every target within this grab's reach.
+        // This keeps the lattice stable while the pointer changes direction.
+        for stroke in all.clone().filter(|stroke| stroke.operation == BrushOperation::Grab) {
+            let travel = Vec3::splat(stroke.radius * MAX_GRAB_RADIUS_FRACTION);
+            let reach = Vec3::splat(stroke.radius) + travel;
+            let anchor = stroke.points[0];
+            let moved =
+                Aabb { min: (bounds.min - travel).max(anchor - reach), max: (bounds.max + travel).min(anchor + reach) };
+            if !moved.is_empty() {
+                bounds = bounds.union(&moved);
+            }
+        }
+
+        let first_sampled = all.clone().position(|stroke| {
+            stroke.operation == BrushOperation::Grab
+                || stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0
+        });
+        // Keep enough signed values for later height limits and pull sampling.
         let margin = all
             .clone()
-            .map(|stroke| stroke.surface_limit().unwrap_or_else(|| stroke.blend_width()))
+            .map(|stroke| match stroke.operation {
+                BrushOperation::Grab => stroke.radius * MAX_GRAB_RADIUS_FRACTION,
+                _ => stroke.surface_limit().unwrap_or_else(|| stroke.blend_width()),
+            })
             .fold(0.0, f32::max);
-        let layout = SamplingLayout::new(bounds, resolution, margin, first_smooth.is_some());
+        let layout = SamplingLayout::new(bounds, resolution, margin, first_sampled.is_some());
         let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
         let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64;
         // Only extend an unchanged lattice and stroke prefix. Undo,
         // primitive edits, and changes to the sampling bounds seed a new field.
         let matched = self.checkpoint.as_ref().is_some_and(|saved| {
             saved.layout == layout
-                && saved.first_smooth == first_smooth
+                && saved.first_sampled == first_sampled
                 && saved.coarse_sampling == coarse_sampling
                 && saved.primitives == primitives
                 && strokes.starts_with(&saved.strokes)
         });
         if !matched {
-            let seed = &strokes[..first_smooth.unwrap_or(strokes.len())];
+            let seed = &strokes[..first_sampled.unwrap_or(strokes.len())];
             self.checkpoint = Some(Checkpoint {
                 layout,
-                first_smooth,
+                first_sampled,
                 coarse_sampling,
                 primitives: primitives.to_vec(),
                 strokes: seed.to_vec(),
@@ -747,6 +769,7 @@ fn stroke_tiles(
     let h = field.grid.transform.voxel_size;
     let sweep = Sweep::new(stroke, field.grid.transform.origin, sample_range);
     let smooth = stroke.operation == BrushOperation::Smooth;
+    let grab = (stroke.operation == BrushOperation::Grab).then(|| (stroke.points[1] - stroke.points[0]) / h);
     if smooth && stroke.amount == 0.0 {
         return FxHashMap::default();
     }
@@ -775,7 +798,15 @@ fn stroke_tiles(
                 let shape = brush_distance(&segments, point, stroke);
                 let value = &mut leaf.values[offset];
                 let before = *value;
-                if smooth {
+                if let Some(pull) = grab {
+                    if shape < 0.0 && pull != Vec3::ZERO {
+                        let t = (-shape / stroke.radius).min(1.0);
+                        let weight = (1.0 - protection) * t * t * (3.0 - 2.0 * t);
+                        // Pull from the frozen field so returning the pointer
+                        // to a previous position produces the same surface.
+                        *value = trilinear(coord.as_vec3() - pull * weight, |c| field.dense_value(c));
+                    }
+                } else if smooth {
                     if shape < 0.0 {
                         let t = (-shape / stroke.radius).min(1.0);
                         let weight = (1.0 - protection) * stroke.amount * t * t * (3.0 - 2.0 * t);
@@ -957,6 +988,40 @@ mod tests {
             assert!((surface_y(0.0, 0.4) - 0.5).abs() < 0.004);
         }
         assert!((compose_brush(0.24, -0.2, &ridge) - (0.24 - height)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn grab_moves_a_local_surface_from_a_frozen_field_and_respects_a_mask() {
+        let shapes = [sphere(Operation::Add)];
+        let anchor = Vec3::X;
+        let target = Vec3::X * 1.16;
+        let grab = BrushStroke::new(BrushOperation::Grab, 0.4, 0.0, vec![anchor, target]);
+        let mut cache = StrokePreviewCache::default();
+        let first = cache.mesh(&shapes, &[], Some(&grab), 64).unwrap().unwrap();
+        let layout = cache.checkpoint.as_ref().unwrap().layout;
+        let other = BrushStroke { points: vec![anchor, anchor - Vec3::X * 0.14], ..grab.clone() };
+        let inward = cache.mesh(&shapes, &[], Some(&other), 64).unwrap().unwrap();
+        assert_ne!(oriented_facets(&first), oriented_facets(&inward));
+        assert!(layout == cache.checkpoint.as_ref().unwrap().layout);
+        let again = cache.mesh(&shapes, &[], Some(&grab), 64).unwrap().unwrap();
+        assert_eq!(oriented_facets(&first), oriented_facets(&again));
+
+        let strokes = std::slice::from_ref(&grab);
+        let settled = cache.mesh(&shapes, strokes, None, 64).unwrap().unwrap();
+        let rebuilt = sculpted_mesh(&shapes, strokes, 64).unwrap().unwrap();
+        assert!(check_manifold(&settled).is_manifold);
+        assert_eq!(oriented_facets(&first), oriented_facets(&settled));
+        assert_eq!(oriented_facets(&settled), oriented_facets(&rebuilt));
+        let surface_x = |mesh: &Mesh, side: f32| {
+            RaycastIndex::new(mesh).first_view_hit(mesh, Vec3::X * (side * 2.0), Vec3::X * -side, 4.0).unwrap().point.x
+        };
+        assert!((surface_x(&settled, 1.0) - target.x).abs() < 0.01);
+        assert!((surface_x(&settled, -1.0) + 1.0).abs() < 0.004);
+
+        let mask = BrushStroke::new(BrushOperation::PaintMask, 0.5, 0.0, vec![anchor]);
+        let pinned = sculpted_mesh(&shapes, &[mask, grab], 64).unwrap().unwrap();
+        assert!((surface_x(&pinned, 1.0) - 1.0).abs() < 0.004);
+        assert!(check_manifold(&pinned).is_manifold);
     }
 
     #[test]

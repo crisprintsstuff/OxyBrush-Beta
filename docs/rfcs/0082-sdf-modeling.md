@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, height-controlled buildup, depth-controlled carving, editable volume curves, volume masks, chisel profiles, and adaptive preview meshing
+**Status** · Desktop Beta primitives, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
 
 ## Workflow
 
@@ -82,6 +82,24 @@ the stroke point limit stays unapplied. The applied stroke stores its
 sampled sweep in the existing project recipe.
 [Kizamu, §4.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
+## Grab Volume
+
+Start on the surface and drag in the view plane to move a soft region.
+**Radius** controls its footprint. The grab stays anchored at the first
+hit, so dragging past the silhouette continues moving the same region.
+Each drag can move up to half the radius. Release to record one stroke,
+or press Escape to return to the starting shape. Volume masks pin
+protected samples and feather the move across the mask edge.
+
+This adapts Kizamu's local control-point editing to the sampled field.
+For each destination sample, read the pre-stroke field at the position
+offset back along the drag. The offset falls to zero at the edge of the
+brush and at fully masked samples. Read across neighboring tiles with
+trilinear interpolation. Keep the sampling bounds fixed for each drag,
+refresh the affected tiles, and reuse the surrounding contour when its
+samples match. The model stores the starting point, target and radius
+for replay. [Kizamu, §4.5](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
 ## Chisel profiles
 
 In **Carve Volume**, choose **Flat** for a flat-bottomed groove or
@@ -112,7 +130,7 @@ Use **Erase** to remove protection with the same brush or **Clear mask**
 to remove it everywhere. Mask edits share the draft's stroke limits
 and Undo and Redo history.
 
-Add, Carve, and Smooth Volume respect the mask, including height-limited
+Add, Carve, Smooth, and Grab Volume respect the mask, including height-limited
 buildup, depth-limited carves, and editable curves. Paint sweeps define regions in model space,
 so nearby surfaces within the radius can share protection. A sweep
 fully protects its inner three quarters and tapers to zero at the edge.
@@ -158,7 +176,7 @@ Keep the field after completed strokes as a checkpoint. Analytic Add and
 Carve commits resample affected leaves from the ordered recipe. A carve can
 expose an interior surface that had no samples in the checkpoint's narrow
 band, and a refill can remove that surface. Once the draft uses Smooth
-Volume, the checkpoint keeps a signed field with sampled and saturated
+or Grab Volume, the checkpoint keeps a signed field with sampled and saturated
 tiles. A live brush stroke computes replacement tiles for contouring and
 leaves the checkpoint intact until the stroke is complete. Smooth reads
 neighbors from the previous field so the filter crosses tile boundaries.
@@ -292,8 +310,10 @@ point of a chisel stroke. Version 8 saves the Adaptive detail setting,
 including on stacks without strokes. Versions 1–7 open with Adaptive
 detail off and retain their existing shapes and joins. Version 9 adds
 height-limited Add Volume. Its stroke amount is the height divided by
-the radius and its path stores the inward-offset sweep centers. Models
-without this operation keep their earlier recipe version. Older readers can
+the radius and its path stores the inward-offset sweep centers. Version
+10 adds Grab Volume. Its two points hold the original hit and displaced
+target. Normal fields are empty and the amount is zero. Models without
+Grab Volume keep their earlier recipe version. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file

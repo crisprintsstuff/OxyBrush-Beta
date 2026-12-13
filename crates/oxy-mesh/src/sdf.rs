@@ -80,7 +80,11 @@ pub enum BrushOperation {
     ClearMask,
     Chisel(ChiselProfile),
     HeightAdd,
+    Grab,
 }
+
+/// Bound the stretch of a single soft Grab Volume move.
+pub const MAX_GRAB_RADIUS_FRACTION: f32 = 0.5;
 
 impl BrushOperation {
     pub fn is_mask(self) -> bool {
@@ -93,6 +97,7 @@ impl BrushOperation {
 }
 
 /// A continuous sweep in world space. One point makes a dab.
+/// Grab stores the original surface hit and its displaced target.
 /// Clear Mask is a history entry with an empty path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushStroke {
@@ -135,6 +140,10 @@ impl BrushStroke {
             && (self.surface_limit().is_none() || self.amount > 0.0)
             && self.valid_normals()
             && (!self.operation.is_mask() || self.amount == 0.0)
+            && (self.operation != BrushOperation::Grab
+                || self.amount == 0.0
+                    && matches!(self.points.as_slice(), [start, target]
+                        if start.distance_squared(*target) <= (self.radius * (MAX_GRAB_RADIUS_FRACTION + 1e-4)).powi(2)))
             && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
             && self.points.iter().copied().all(Self::valid_point)
             && self.points.windows(2).all(|p| p[0].distance_squared(p[1]) <= (self.radius * 2.001).powi(2))

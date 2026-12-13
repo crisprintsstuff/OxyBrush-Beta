@@ -2876,7 +2876,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::HeightAdd) {
+    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::Grab) {
+        10
+    } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::HeightAdd) {
         9
     } else if model.adaptive_detail {
         8_u32
@@ -2933,6 +2935,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 BrushOperation::Chisel(ChiselProfile::Flat) => 7,
                 BrushOperation::Chisel(ChiselProfile::VGroove) => 8,
                 BrushOperation::HeightAdd => 9,
+                BrushOperation::Grab => 10,
             });
             raw.extend_from_slice(&stroke.radius.to_le_bytes());
             if version >= 4 {
@@ -2961,7 +2964,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=9 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=10 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3016,6 +3019,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 7 if version >= 7 => BrushOperation::Chisel(ChiselProfile::Flat),
                 8 if version >= 7 => BrushOperation::Chisel(ChiselProfile::VGroove),
                 9 if version >= 9 => BrushOperation::HeightAdd,
+                10 if version >= 10 => BrushOperation::Grab,
                 _ => return Err(invalid()),
             };
             let radius = r.f32()?;
@@ -4420,6 +4424,28 @@ mod tests {
         let loaded = decode(&encode(&data)).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
         assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+    }
+
+    #[test]
+    fn sdf_grab_round_trips_and_rejects_out_of_range_targets() {
+        use oxy_mesh::sdf::{BrushOperation, BrushStroke, Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let sphere = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let mut model = crate::sdf::SdfModel::new(vec![sphere], 64, &mesh);
+        model.brush_strokes.push(BrushStroke::new(
+            BrushOperation::Grab,
+            0.4,
+            0.0,
+            vec![Vec3::Y, Vec3::Y + Vec3::X * 0.125],
+        ));
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &10_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        raw[..4].copy_from_slice(&9_u32.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
+        model.brush_strokes[0].points[1] = Vec3::Y + Vec3::X;
+        assert!(decode_sdf_model(&encode_sdf_model(&model)).is_err());
     }
 
     #[test]
