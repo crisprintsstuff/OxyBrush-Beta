@@ -9,6 +9,52 @@ pub const MAX_RESOLUTION: u32 = 128;
 pub const MIN_SIZE: f32 = 0.01;
 pub const MAX_SIZE: f32 = 1_000.0;
 pub const MAX_POSITION: f32 = 10_000.0;
+
+/// Limit the geometry embedded in an editable mesh-based recipe.
+pub const MAX_SOURCE_ELEMENTS: usize = 250_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshSource {
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    bounds: Aabb,
+}
+
+impl MeshSource {
+    pub fn new(positions: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Result<Self, &'static str> {
+        if !(4..=MAX_SOURCE_ELEMENTS).contains(&positions.len())
+            || !(4..=MAX_SOURCE_ELEMENTS).contains(&triangles.len())
+        {
+            return Err("Select a closed mesh with at most 250,000 vertices and 250,000 triangles");
+        }
+        if positions.iter().any(|p| !p.is_finite() || p.abs().max_element() > MAX_POSITION)
+            || triangles.iter().flatten().any(|&i| i as usize >= positions.len())
+        {
+            return Err("The mesh contains invalid positions or faces for SDF conversion");
+        }
+        let bounds = Aabb::from_points(positions.iter().copied());
+        if bounds.extent().min_element() <= 0.0 {
+            return Err("The mesh must enclose a volume");
+        }
+        Ok(Self { positions, triangles, bounds })
+    }
+
+    pub fn positions(&self) -> &[Vec3] {
+        &self.positions
+    }
+
+    pub fn triangles(&self) -> &[[u32; 3]] {
+        &self.triangles
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.positions()) + std::mem::size_of_val(self.triangles())
+    }
+}
 pub const MAX_BRUSH_STROKES: usize = 64;
 pub const MAX_STROKE_POINTS: usize = 256;
 pub const MAX_BRUSH_POINTS: usize = 4096;

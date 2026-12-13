@@ -1,4 +1,4 @@
-//! Analytic primitives sampled for the native SDF modeling draft.
+//! Editable SDF modeling from analytic primitives or a source mesh.
 
 use crate::tree::trilinear;
 use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
@@ -9,14 +9,15 @@ use glam::{IVec3, Quat, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
 mod coarse;
 mod field;
 
 pub use oxy_mesh::sdf::{
     BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
-    MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, Operation,
-    Primitive, Shape,
+    MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION,
+    MIN_SIZE, MeshSource, Operation, Primitive, Shape,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -31,7 +32,11 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
 }
 
 fn distance(primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
-    primitives.iter().fold(f32::INFINITY, |field, (primitive, inverse_rotation)| {
+    compose_primitives(f32::INFINITY, primitives, p)
+}
+
+fn compose_primitives(field: f32, primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
+    primitives.iter().fold(field, |field, (primitive, inverse_rotation)| {
         let shape = shape_distance(primitive.shape, p - primitive.center, *inverse_rotation);
         compose(field, shape, primitive.operation)
     })
@@ -270,6 +275,7 @@ struct Checkpoint {
     layout: SamplingLayout,
     first_sampled: Option<usize>,
     coarse_sampling: bool,
+    source: Option<Arc<MeshSource>>,
     primitives: Vec<Primitive>,
     strokes: Vec<BrushStroke>,
     field: SampledField,
@@ -457,6 +463,19 @@ impl StrokePreviewCache {
         resolution: u32,
         adaptive_detail: bool,
     ) -> Result<Option<Mesh>, &'static str> {
+        self.mesh_with_source(None, primitives, strokes, pending, resolution, adaptive_detail)
+    }
+
+    /// Rebuild or extend the sampled recipe for the given immutable source.
+    pub fn mesh_with_source(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        primitives: &[Primitive],
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+    ) -> Result<Option<Mesh>, &'static str> {
         if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
@@ -476,7 +495,7 @@ impl StrokePreviewCache {
             .filter(|p| p.operation == Operation::Add)
             .map(|p| p.bounds())
             .chain(all.clone().filter(|stroke| stroke.operation.is_additive()).map(BrushStroke::bounds))
-            .fold(Aabb::EMPTY, |bounds, next| bounds.union(&next));
+            .fold(source.map_or(Aabb::EMPTY, |source| source.bounds()), |bounds, next| bounds.union(&next));
         if bounds.is_empty() {
             self.checkpoint = None;
             return Ok(None);
@@ -495,9 +514,11 @@ impl StrokePreviewCache {
             }
         }
 
-        let first_sampled = all.clone().position(|stroke| {
-            stroke.operation == BrushOperation::Grab
-                || stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0
+        let first_sampled = source.map(|_| 0).or_else(|| {
+            all.clone().position(|stroke| {
+                stroke.operation == BrushOperation::Grab
+                    || stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0
+            })
         });
         // Keep enough signed values for later height limits and pull sampling.
         let margin = all
@@ -516,18 +537,28 @@ impl StrokePreviewCache {
             saved.layout == layout
                 && saved.first_sampled == first_sampled
                 && saved.coarse_sampling == coarse_sampling
+                && match (&saved.source, source) {
+                    (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                    (None, None) => true,
+                    _ => false,
+                }
                 && saved.primitives == primitives
                 && strokes.starts_with(&saved.strokes)
         });
         if !matched {
             let seed = &strokes[..first_sampled.unwrap_or(strokes.len())];
+            let field = match source {
+                Some(source) => sample_mesh_grid(source, primitives, layout)?,
+                None => sample_grid(primitives, seed.iter(), layout, coarse_sampling),
+            };
             self.checkpoint = Some(Checkpoint {
                 layout,
                 first_sampled,
                 coarse_sampling,
+                source: source.cloned(),
                 primitives: primitives.to_vec(),
                 strokes: seed.to_vec(),
-                field: sample_grid(primitives, seed.iter(), layout, coarse_sampling),
+                field,
                 surface: None,
             });
         }
@@ -702,6 +733,78 @@ fn sample_grid<'a>(
     field
 }
 
+fn sample_mesh_grid(
+    source: &MeshSource,
+    primitives: &[Primitive],
+    layout: SamplingLayout,
+) -> Result<SampledField, &'static str> {
+    let SamplingLayout { origin, h, blocks, sample_range, .. } = layout;
+    let positions = source.positions().iter().map(|&p| p - origin).collect();
+    let mut mesh = Mesh::new(positions, source.triangles().to_vec());
+    if mesh.triangle_count() != source.triangles().len() || oxy_mesh::topo::inspect_import(&mesh).has_findings() {
+        return Err("SDF conversion needs a closed, consistently wound mesh without degenerate faces");
+    }
+    let volume = mesh.signed_volume();
+    if volume == 0.0 {
+        return Err("The mesh must enclose a volume");
+    }
+    if volume < 0.0 {
+        for face in &mut mesh.triangles {
+            face.swap(1, 2);
+        }
+    }
+    // Long triangles can cover most of the lattice, even on a mesh with
+    // few faces. Bound the exact-distance pass before it allocates bins.
+    const MAX_RASTER_SAMPLES: f32 = 80_000_000.0;
+    let mut raster_samples = 0.0;
+    for face in &mesh.triangles {
+        let [a, b, c] = face.map(|i| mesh.positions[i as usize]);
+        let span = (a.max(b).max(c) - a.min(b).min(c)) / h;
+        raster_samples += (span.ceil() + Vec3::splat(5.0)).element_product();
+        if raster_samples > MAX_RASTER_SAMPLES {
+            return Err("This mesh exceeds the SDF conversion budget at the chosen resolution");
+        }
+    }
+
+    let raster = crate::mesh_to_level_set_signed(
+        &mesh.positions,
+        &mesh.triangles,
+        crate::MeshToVolumeOptions { voxel_size: h, half_width: 6.0 },
+        &crate::Signing { sign: None, thin_wall_if_open: false },
+    );
+    if !raster.leaves.values().any(|leaf| leaf.values.iter().any(|&d| d < 0.0)) {
+        return Err("The mesh has no sampled interior at this resolution");
+    }
+    let mut grid = VdbFloatGrid::new("SDF model", h, sample_range);
+    grid.transform.origin = origin;
+    let samples = AnalyticSamples::new(primitives, std::iter::empty(), layout);
+    let tiles: Vec<_> = (0..blocks.x * blocks.y * blocks.z)
+        .into_par_iter()
+        .filter_map(|i| {
+            let origin = IVec3::new(i % blocks.x, i / blocks.x % blocks.y, i / (blocks.x * blocks.y)) * LEAF_DIM;
+            let original = raster.leaves.get(&origin);
+            if original.is_none() && primitives.is_empty() {
+                return None;
+            }
+            let mut leaf = LeafNode::new(origin, sample_range);
+            for offset in 0..LEAF_VOXELS {
+                let signed = original.map_or(raster.background, |leaf| leaf.values[offset]);
+                let base = if signed.abs() >= raster.background { sample_range.copysign(signed) } else { signed };
+                let point = leaf.coord_of(offset).as_vec3() * h;
+                let value = compose_primitives(base, &samples.local, point).clamp(-sample_range, sample_range);
+                leaf.set(offset, value);
+            }
+            let tile = FieldTile::from_dense(leaf, sample_range);
+            (!matches!(tile, FieldTile::Background)).then_some((origin, tile))
+        })
+        .collect();
+    let mut field = SampledField::new(grid);
+    for (origin, tile) in tiles {
+        field.replace(origin, tile);
+    }
+    Ok(field)
+}
+
 fn detail_tiles<'a>(strokes: impl Iterator<Item = &'a BrushStroke>, layout: SamplingLayout) -> FxHashSet<IVec3> {
     let mut fine = FxHashSet::default();
     let block_count = (layout.blocks.x * layout.blocks.y * layout.blocks.z) as usize;
@@ -849,6 +952,41 @@ mod tests {
 
     fn sphere(operation: Operation) -> Primitive {
         Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation }
+    }
+
+    #[test]
+    fn mesh_source_stays_closed_and_replays_volume_strokes() {
+        let torus = oxy_mesh::primitives::torus(48, 24, 0.75, 0.28);
+        let source = Arc::new(MeshSource::new(torus.positions, torus.triangles).unwrap());
+        let render = |cache: &mut StrokePreviewCache, strokes: &[BrushStroke], pending| {
+            cache.mesh_with_source(Some(&source), &[], strokes, pending, 64, false).unwrap().unwrap()
+        };
+        let mut cache = StrokePreviewCache::default();
+        let base = render(&mut cache, &[], None);
+        assert!(check_manifold(&base).is_manifold);
+        let ray = RaycastIndex::new(&base);
+        assert!(ray.first_view_hit(&base, Vec3::Y * 2.0, -Vec3::Y, 4.0).is_none(), "the torus keeps its hole");
+        let top = ray.first_view_hit(&base, Vec3::new(0.75, 2.0, 0.0), -Vec3::Y, 4.0).unwrap().point;
+        let add = BrushStroke::new(BrushOperation::Add, 0.18, 0.2, vec![top]);
+        let live = render(&mut cache, &[], Some(&add));
+        let strokes = std::slice::from_ref(&add);
+        let settled = render(&mut cache, strokes, None);
+        let rebuilt = render(&mut StrokePreviewCache::default(), strokes, None);
+        assert!(settled.bounds().max.y > base.bounds().max.y + 0.1);
+        assert!(check_manifold(&settled).is_manifold);
+        assert_eq!(oriented_facets(&live), oriented_facets(&settled));
+        assert_eq!(oriented_facets(&rebuilt), oriented_facets(&settled));
+        let undone = render(&mut cache, &[], None);
+        assert_eq!(oriented_facets(&undone), oriented_facets(&base));
+    }
+
+    #[test]
+    fn mesh_source_rejects_a_sphere_with_an_open_face() {
+        let mut sphere = oxy_mesh::primitives::icosphere(1, 1.0);
+        sphere.triangles.pop();
+        let source = Arc::new(MeshSource::new(sphere.positions, sphere.triangles).unwrap());
+        let outcome = StrokePreviewCache::default().mesh_with_source(Some(&source), &[], &[], None, 32, false);
+        assert!(matches!(outcome, Err(message) if message.contains("closed")));
     }
 
     #[test]

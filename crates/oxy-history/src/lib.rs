@@ -493,11 +493,15 @@ impl Change {
             Change::Link { .. } => 80,
             Change::SdfModel { model, .. } => model.as_ref().map_or(0, |model| {
                 std::mem::size_of_val(model.as_ref())
+                    + model.source.as_ref().map_or(0, |source| source.bytes())
                     + std::mem::size_of_val(model.primitives.as_slice())
                     + std::mem::size_of_val(model.brush_strokes.as_slice())
                     + model.brush_strokes.iter().map(|s| std::mem::size_of_val(s.points.as_slice())).sum::<usize>()
             }),
-            Change::Piece { piece, .. } => piece.as_ref().map_or(0, |p| mesh_bytes(&p.mesh)),
+            Change::Piece { piece, .. } => piece.as_ref().map_or(0, |p| {
+                mesh_bytes(&p.mesh)
+                    + p.sdf_model.as_ref().and_then(|model| model.source.as_ref()).map_or(0, |source| source.bytes())
+            }),
             Change::Cage { mesh, cage, .. } => {
                 mesh_bytes(mesh) + cage.as_ref().map_or(0, |c| c.positions.len() * 12 + c.faces.len() * 16)
             }

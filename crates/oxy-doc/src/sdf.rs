@@ -1,12 +1,14 @@
-//! Primitive and brush recipe accompanying a generated SDF piece.
+//! Source, primitive, and brush recipe accompanying a generated SDF piece.
 
 use glam::Vec3;
-use oxy_mesh::sdf::{BrushStroke, Primitive};
+use oxy_mesh::sdf::{BrushStroke, MeshSource, Primitive};
 use oxy_mesh::{Mesh, MeshData};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SdfModel {
+    pub source: Option<Arc<MeshSource>>,
     pub primitives: Vec<Primitive>,
     pub brush_strokes: Vec<BrushStroke>,
     pub resolution: u32,
@@ -20,6 +22,7 @@ pub struct SdfModel {
 impl SdfModel {
     pub fn new(primitives: Vec<Primitive>, resolution: u32, mesh: &Mesh) -> Self {
         Self {
+            source: None,
             primitives,
             brush_strokes: Vec::new(),
             resolution,
