@@ -8071,13 +8071,26 @@ impl Editor {
 
     // ---- pieces ----
 
-    pub(crate) fn add_piece(&mut self, mut piece: Piece, label: &str) {
+    pub(crate) fn add_piece(&mut self, piece: Piece, label: &str) {
+        self.add_piece_hiding_source(piece, label, None);
+    }
+
+    pub(crate) fn add_piece_hiding_source(&mut self, mut piece: Piece, label: &str, source: Option<u64>) {
         self.pointer_up();
         ensure_symmetry_center(&mut piece);
         let index = self.scene.pieces.len();
         self.scene.pieces.push(piece);
+        let hidden = source.and_then(|id| self.scene.get_mut(id)).filter(|p| p.visible).map(|p| {
+            p.visible = false;
+            Step::Visible { piece: p.id, previous: true }
+        });
         self.scene.set_active(index);
-        self.history.record(label, Step::Inserted { index });
+        let inserted = Step::Inserted { index };
+        if let Some(hidden) = hidden {
+            self.history.record_compound(label, vec![hidden, inserted]);
+        } else {
+            self.history.record(label, inserted);
+        }
     }
 
     pub fn add_primitive(&mut self, which: &str) {

@@ -2869,14 +2869,17 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 4
     + SDF_STROKE_HEADER_BYTES * oxy_mesh::sdf::MAX_BRUSH_STROKES
     + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS
-    + 1; // SDFM v8 detail flag
+    + 1 // SDFM v8 detail flag
+    + 8 + 24 * oxy_mesh::sdf::MAX_SOURCE_ELEMENTS; // SDFM v11 mesh counts and records
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::Grab) {
+    let version = if model.source.is_some() {
+        11
+    } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::Grab) {
         10
     } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::HeightAdd) {
         9
@@ -2950,13 +2953,23 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     if version >= 8 {
         raw.push(u8::from(model.adaptive_detail));
     }
+    if let Some(source) = &model.source {
+        raw.extend_from_slice(&(source.positions().len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(source.triangles().len() as u32).to_le_bytes());
+        for value in source.positions().iter().flat_map(|p| p.to_array()) {
+            raw.extend_from_slice(&value.to_le_bytes());
+        }
+        for index in source.triangles().iter().flatten() {
+            raw.extend_from_slice(&index.to_le_bytes());
+        }
+    }
     raw
 }
 
 fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     use oxy_mesh::sdf::{
         BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION, MAX_SHAPES,
-        MAX_STROKE_POINTS, MIN_RESOLUTION, Operation, Primitive, Shape,
+        MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION, MeshSource, Operation, Primitive, Shape,
     };
 
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
@@ -2964,7 +2977,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=10 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=11 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3051,13 +3064,36 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     } else {
         false
     };
+    let source = if version >= 11 {
+        let positions = r.u32()? as usize;
+        let faces = r.u32()? as usize;
+        if positions > MAX_SOURCE_ELEMENTS || faces > MAX_SOURCE_ELEMENTS {
+            return Err(invalid());
+        }
+        r.check(positions + faces, 12)?;
+        let positions = (0..positions).map(|_| Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?))).collect::<Result<_>>()?;
+        let triangles = (0..faces).map(|_| Ok([r.u32()?, r.u32()?, r.u32()?])).collect::<Result<_>>()?;
+        Some(std::sync::Arc::new(MeshSource::new(positions, triangles).map_err(|_| invalid())?))
+    } else {
+        None
+    };
     if r.pos != raw.len()
-        || !(primitives.iter().any(|p| p.operation == Operation::Add)
+        || !(source.is_some()
+            || primitives.iter().any(|p| p.operation == Operation::Add)
             || brush_strokes.iter().any(|s| s.operation == BrushOperation::Add))
     {
         return Err(invalid());
     }
-    Ok(crate::sdf::SdfModel { primitives, brush_strokes, resolution, adaptive_detail, vertices, triangles, surface })
+    Ok(crate::sdf::SdfModel {
+        source,
+        primitives,
+        brush_strokes,
+        resolution,
+        adaptive_detail,
+        vertices,
+        triangles,
+        surface,
+    })
 }
 
 fn encode_tubes(tubes: &[crate::TubeRecipe]) -> Vec<u8> {
@@ -4424,6 +4460,22 @@ mod tests {
         let loaded = decode(&encode(&data)).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
         assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+    }
+
+    #[test]
+    fn sdf_embedded_mesh_round_trips_and_rejects_invalid_indices() {
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let mut model = crate::sdf::SdfModel::new(Vec::new(), 64, &mesh);
+        model.source = Some(std::sync::Arc::new(
+            oxy_mesh::sdf::MeshSource::new(mesh.positions.clone(), mesh.triangles.clone()).unwrap(),
+        ));
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &11_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        assert!(decode_sdf_model(&raw[..raw.len() - 1]).is_err());
+        let last_corner = raw.len() - 4;
+        raw[last_corner..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
     }
 
     #[test]

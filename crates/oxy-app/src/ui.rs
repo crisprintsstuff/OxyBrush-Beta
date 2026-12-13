@@ -6323,6 +6323,14 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     if tips::button(ui, "SDF modeling…", Cmd::SdfModeling).clicked() {
         crate::sdf_ui::open(ed);
     }
+    if tips::hover(
+        ui.add_enabled(!busy, egui::Button::new("Convert mesh to SDF…")),
+        Cmd::ConvertMeshToSdf.tip_in(&ed.keymap),
+    )
+    .clicked()
+    {
+        crate::sdf_ui::open_mesh(ed);
+    }
     if tips::button(ui, "Cloth Filter…", Cmd::ClothFilter).clicked() {
         ed.cloth_open();
     }

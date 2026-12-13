@@ -11,7 +11,8 @@ use oxy_doc::sdf::SdfModel;
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
-use oxy_topo::sdf_model::{self, Operation, Primitive, Shape, StrokePreviewCache};
+use oxy_topo::sdf_model::{self, BrushOperation, MeshSource, Operation, Primitive, Shape, StrokePreviewCache};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PREVIEW_JOB: &str = "SDF preview";
@@ -21,6 +22,8 @@ static NEXT_DRAFT: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Draft {
     id: u64,
     target: Option<(u64, u64)>,
+    source_piece: Option<u64>,
+    source: Option<Arc<MeshSource>>,
     copy: bool,
     shapes: Vec<Primitive>,
     anchor: Vec3,
@@ -59,6 +62,8 @@ impl Draft {
         Self {
             id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
             target: None,
+            source_piece: None,
+            source: None,
             copy: false,
             shapes,
             anchor,
@@ -115,8 +120,9 @@ impl Draft {
         // An empty, successfully evaluated draft should hide the saved
         // surface too. This lets a broad carve visibly remove the volume.
         self.target
-            .filter(|_| self.mesh.is_some() || (self.completed.is_some() && self.error.is_none()))
             .map(|(id, _)| id)
+            .or(self.source_piece)
+            .filter(|_| self.mesh.is_some() || (self.completed.is_some() && self.error.is_none()))
     }
 }
 
@@ -136,6 +142,7 @@ pub(crate) fn open(ed: &mut Editor) {
     let framing = model.primitives.first().map_or(bounds, |shape| bounds.union(&shape.bounds()));
     let anchor = model.primitives.first().map_or(bounds.center(), |shape| shape.center);
     let mut draft = Draft::new(anchor, model.primitives.clone(), bounds.extent().max_element());
+    draft.source = model.source.clone();
     draft.resolution = model.resolution;
     draft.adaptive_detail = model.adaptive_detail;
     draft.brushes.strokes.clone_from(&model.brush_strokes);
@@ -151,6 +158,44 @@ pub(crate) fn open(ed: &mut Editor) {
     }
     ed.orbit_pivot = None;
     ed.camera.frame(framing);
+    ed.sdf_draft = Some(draft);
+    schedule(ed);
+}
+
+pub(crate) fn open_mesh(ed: &mut Editor) {
+    if ed.sdf_draft.is_some() {
+        ed.status = "Save or cancel the open SDF draft first".into();
+        return;
+    }
+    ed.pointer_up();
+    let Some(piece) = ed.scene.try_active().filter(|p| p.visible && p.link.is_none() && !p.is_armature()) else {
+        ed.status = "Select a visible, unlinked mesh to convert to SDF".into();
+        return;
+    };
+    let mesh = &piece.mesh;
+    if mesh.any_hidden() {
+        ed.status = "Show all faces before converting the mesh to SDF".into();
+        return;
+    }
+    if mesh.vertex_count() > sdf_model::MAX_SOURCE_ELEMENTS || mesh.triangle_count() > sdf_model::MAX_SOURCE_ELEMENTS {
+        ed.status = "SDF conversion supports up to 250,000 vertices and 250,000 triangles".into();
+        return;
+    }
+    let source = match MeshSource::new(mesh.positions.to_vec(), mesh.triangles.to_vec()) {
+        Ok(source) => source,
+        Err(error) => {
+            ed.status = error.into();
+            return;
+        }
+    };
+    let bounds = source.bounds();
+    let mut draft = Draft::new(bounds.center(), Vec::new(), bounds.extent().max_element());
+    draft.source_piece = Some(piece.id);
+    draft.source = Some(Arc::new(source));
+    draft.brushes.tool = Some(BrushOperation::Add);
+    ed.show_welcome = false;
+    ed.orbit_pivot = None;
+    ed.camera.frame(bounds);
     ed.sdf_draft = Some(draft);
     schedule(ed);
 }
@@ -219,6 +264,7 @@ fn schedule(ed: &mut Editor) {
         return;
     }
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
+    let source = draft.source.clone();
     let strokes = draft.brushes.strokes.clone();
     let pending = draft.brushes.pending();
     let show_mask = draft.brushes.has_mask() || pending.as_ref().is_some_and(|s| s.operation.is_mask());
@@ -231,8 +277,9 @@ fn schedule(ed: &mut Editor) {
     let mut cache = std::mem::take(&mut draft.preview_caches[cache_slot]);
     draft.requested = Some(revision);
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
-        let result =
-            cache.mesh_with_detail(&shapes, &strokes, pending.as_ref(), resolution, adaptive_detail).map(|mesh| {
+        let result = cache
+            .mesh_with_source(source.as_ref(), &shapes, &strokes, pending.as_ref(), resolution, adaptive_detail)
+            .map(|mesh| {
                 mesh.map(|mut mesh| {
                     if show_mask {
                         sdf_model::tint_volume_mask(&mut mesh, &strokes, pending.as_ref());
@@ -322,10 +369,11 @@ pub(crate) fn bake_for_flow_guides(ed: &mut Editor) {
 
 fn bake_mesh(ed: &mut Editor) -> bool {
     let Some(count) = ready_count(ed) else { return false };
-    let mut mesh = ed.sdf_draft.take().unwrap().mesh.unwrap();
+    let draft = ed.sdf_draft.take().unwrap();
+    let mut mesh = draft.mesh.unwrap();
     mesh.mask.fill(0.0);
     let name = ed.scene.unique_name("SDF mesh");
-    ed.add_piece(Piece::new(name, mesh), "Bake SDF model");
+    ed.add_piece_hiding_source(Piece::new(name, mesh), "Bake SDF model", draft.source_piece);
     ed.status = format!("Baked one SDF mesh with {count} triangles");
     true
 }
@@ -352,6 +400,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     let mut mesh = draft.mesh.unwrap();
     mesh.mask.fill(0.0);
     let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
+    model.source = draft.source;
     model.brush_strokes = draft.brushes.strokes;
     model.adaptive_detail = draft.adaptive_detail;
     let model = Box::new(model);
@@ -368,8 +417,13 @@ pub(crate) fn save_model(ed: &mut Editor) {
         );
         ed.status = "Updated SDF model".into();
     } else {
-        let name = ed.scene.unique_name("SDF model");
-        ed.add_piece(Piece { sdf_model: Some(model), ..Piece::new(name, mesh) }, "Save SDF model");
+        let base = draft.source_piece.and_then(|id| ed.scene.get(id)).map(|piece| format!("{} SDF", piece.name));
+        let name = ed.scene.unique_name(base.as_deref().unwrap_or("SDF model"));
+        ed.add_piece_hiding_source(
+            Piece { sdf_model: Some(model), ..Piece::new(name, mesh) },
+            "Save SDF model",
+            draft.source_piece,
+        );
         ed.status = "Saved editable SDF model".into();
     }
 }
@@ -748,6 +802,60 @@ mod tests {
             ed.poll_job();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn converted_mesh_sculpts_and_reopens_without_the_original_piece() {
+        use crate::editor::PointerButton;
+
+        let mut ed = Editor::for_tests();
+        let original = Piece::new("Source", oxy_mesh::primitives::icosphere(2, 1.0));
+        let original_id = original.id;
+        let original_data = original.mesh.to_data();
+        ed.scene = Scene::new(original);
+        open_mesh(&mut ed);
+        wait_preview(&mut ed);
+        assert!(ed.scene.active().visible);
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        assert!(draft.ready());
+        assert_eq!(draft.preview_target(), Some(original_id));
+        let base = draft.mesh.as_ref().unwrap().to_data();
+
+        ed.camera.snap(0.0, 0.0);
+        ed.pointer_moved(ed.canvas_size() * 0.5);
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        assert_eq!(draft.brushes.strokes.len(), 1);
+        assert_ne!(draft.mesh.as_ref().unwrap().to_data(), base);
+        save_model(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 2);
+        assert!(!ed.scene.get(original_id).unwrap().visible);
+        assert_eq!(ed.scene.get(original_id).unwrap().mesh.to_data(), original_data);
+
+        ed.undo();
+        assert_eq!(ed.scene.pieces.len(), 1);
+        assert!(ed.scene.get(original_id).unwrap().visible);
+        ed.redo();
+        assert_eq!(ed.scene.pieces.len(), 2);
+        assert!(!ed.scene.get(original_id).unwrap().visible);
+
+        let mut saved = ed.scene.to_data();
+        saved.pieces.retain(|piece| piece.sdf_model.is_some());
+        saved.active = 0;
+        ed.scene = Scene::from_data(oxy_doc::format::decode(&oxy_doc::format::encode(&saved)).unwrap()).unwrap();
+        open(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert_eq!(draft.brushes.strokes.len(), 1);
+        assert!(draft.source.is_some());
+        draft.resolution = 48;
+        draft.changed();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert!(ed.sdf_draft.as_ref().unwrap().ready());
     }
 
     #[test]

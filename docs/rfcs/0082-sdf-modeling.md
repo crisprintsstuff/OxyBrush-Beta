@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
+**Status** · Desktop Beta primitives, closed mesh conversion, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
 
 ## Workflow
 
@@ -21,6 +21,28 @@ drag. It keeps the last surface visible while rebuilding and waits for the
 requested resolution before enabling Save or Bake. **Bake mesh** adds
 the current surface to Pieces as a sculptable mesh in one Undo step.
 Cancel discards the draft. Switching tabs keeps each tab's own draft.
+
+## Convert a mesh to SDF
+
+Select a closed, consistently wound mesh and choose **Tools > Convert mesh
+to SDF…**. The draft uses the active mesh level as its base volume. Use
+the existing volume brushes, masks, and Boolean shapes on the preview.
+**Save model** creates an editable copy and hides the original in the same
+Undo step. **Cancel** restores the original view.
+
+The first pass budgets up to 250,000 vertices and triangles each and
+bounds rasterization work at the chosen resolution. Open, non-manifold,
+and degenerate surfaces need repair before conversion. The volume stores
+geometry in model space. Paint, UVs, and rigging stay on the original
+piece. Fine features depend on the sampling resolution. Height and depth
+constraints are approximate beyond the converted field's sampled band.
+
+The optional SDF recipe embeds the source positions and triangles so the
+model can rebuild on another machine or after deleting the original piece.
+On a background worker, rasterize the source onto the draft lattice with
+the existing mesh-to-level-set converter. Preserve signed interior samples
+and replay the primitive and brush edits using the sampled checkpoint.
+[Kizamu, §§5.1 and 7.1](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 ## Volume brushes
 
@@ -312,8 +334,11 @@ detail off and retain their existing shapes and joins. Version 9 adds
 height-limited Add Volume. Its stroke amount is the height divided by
 the radius and its path stores the inward-offset sweep centers. Version
 10 adds Grab Volume. Its two points hold the original hit and displaced
-target. Normal fields are empty and the amount is zero. Models without
-Grab Volume keep their earlier recipe version. Older readers can
+target. Normal fields are empty and the amount is zero. Version 11
+embeds mesh sources after the detail flag. Two unsigned 32-bit counts
+precede the source positions (three f32 values each) and triangle
+indices (three u32 values each). Primitive-based models keep their
+earlier recipe version based on the brushes they use. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file
