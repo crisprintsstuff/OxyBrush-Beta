@@ -79,11 +79,16 @@ pub enum BrushOperation {
     EraseMask,
     ClearMask,
     Chisel(ChiselProfile),
+    HeightAdd,
 }
 
 impl BrushOperation {
     pub fn is_mask(self) -> bool {
         matches!(self, Self::PaintMask | Self::EraseMask | Self::ClearMask)
+    }
+
+    pub fn is_additive(self) -> bool {
+        matches!(self, Self::Add | Self::HeightAdd)
     }
 }
 
@@ -94,7 +99,7 @@ pub struct BrushStroke {
     pub operation: BrushOperation,
     /// Radius of the brush, or half the mouth width of a chisel.
     pub radius: f32,
-    /// Blend for Add/Carve, strength for Smooth, or depth divided by radius for a limited cutter.
+    /// Blend for Add/Carve, strength for Smooth, or the surface limit divided by radius.
     pub amount: f32,
     pub points: Vec<Vec3>,
     /// Outward surface normals at chisel points. Empty for other brushes.
@@ -127,7 +132,7 @@ impl BrushStroke {
         }
         (MIN_SIZE..=MAX_SIZE).contains(&self.radius)
             && (0.0..=1.0).contains(&self.amount)
-            && (self.carve_depth().is_none() || self.amount > 0.0)
+            && (self.surface_limit().is_none() || self.amount > 0.0)
             && self.valid_normals()
             && (!self.operation.is_mask() || self.amount == 0.0)
             && (1..=MAX_STROKE_POINTS).contains(&self.points.len())
@@ -151,9 +156,13 @@ impl BrushStroke {
         }
     }
 
-    pub fn carve_depth(&self) -> Option<f32> {
-        matches!(self.operation, BrushOperation::DepthCarve | BrushOperation::Chisel(_))
-            .then_some(self.radius * self.amount)
+    pub fn surface_limit(&self) -> Option<f32> {
+        match self.operation {
+            BrushOperation::HeightAdd | BrushOperation::DepthCarve | BrushOperation::Chisel(_) => {
+                Some(self.radius * self.amount)
+            }
+            _ => None,
+        }
     }
 
     pub fn bounds(&self) -> Aabb {

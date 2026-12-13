@@ -18,6 +18,8 @@ pub(super) struct Brushes {
     radius: f32,
     blend: f32,
     strength: f32,
+    height_controlled: bool,
+    height: f32,
     depth_controlled: bool,
     chisel: Option<ChiselProfile>,
     erase_mask: bool,
@@ -55,6 +57,8 @@ impl Brushes {
             radius,
             blend: 0.35,
             strength: 0.7,
+            height_controlled: false,
+            height: radius * 0.35,
             depth_controlled: false,
             chisel: None,
             erase_mask: false,
@@ -67,9 +71,15 @@ impl Brushes {
         }
     }
 
-    fn depth(&self) -> Option<f32> {
-        (self.tool == Some(BrushOperation::Subtract) && (self.depth_controlled || self.chisel.is_some()))
-            .then_some(self.depth.min(self.radius))
+    fn surface_limit(&self) -> Option<(BrushOperation, f32)> {
+        match self.tool? {
+            BrushOperation::Add if self.height_controlled => Some((BrushOperation::HeightAdd, self.height)),
+            BrushOperation::Subtract if self.depth_controlled || self.chisel.is_some() => {
+                Some((self.chisel.map_or(BrushOperation::DepthCarve, BrushOperation::Chisel), self.depth))
+            }
+            _ => None,
+        }
+        .map(|(operation, limit)| (operation, limit.min(self.radius)))
     }
 
     fn points_remaining(&self) -> usize {
@@ -109,25 +119,25 @@ fn surface(draft: &Draft) -> Option<&Mesh> {
     draft.brushes.drag.as_ref().and_then(|drag| drag.source.as_ref()).or(draft.mesh.as_ref())
 }
 
-fn footprint(radius: f32, depth: Option<f32>) -> f32 {
-    depth.map_or(radius, |depth| (depth * (2.0 * radius - depth)).sqrt())
+fn footprint(radius: f32, limit: Option<f32>) -> f32 {
+    limit.map_or(radius, |limit| (limit * (2.0 * radius - limit)).sqrt())
 }
 
 fn stroke_footprint(stroke: &BrushStroke) -> f32 {
-    if stroke.operation == BrushOperation::DepthCarve {
-        footprint(stroke.radius, stroke.carve_depth())
+    if matches!(stroke.operation, BrushOperation::DepthCarve | BrushOperation::HeightAdd) {
+        footprint(stroke.radius, stroke.surface_limit())
     } else {
         stroke.radius
     }
 }
 
-fn cutter_sample(mesh: &Mesh, hit: RayHit, stroke: &BrushStroke) -> (Vec3, Option<Vec3>) {
-    let Some(depth) = stroke.carve_depth() else { return (hit.point, None) };
+fn brush_sample(mesh: &Mesh, hit: RayHit, stroke: &BrushStroke) -> (Vec3, Option<Vec3>) {
+    let Some(limit) = stroke.surface_limit() else { return (hit.point, None) };
     let normal = mesh.averaged_normal(hit.triangle, hit.point, 0.0, hit.normal);
-    if matches!(stroke.operation, BrushOperation::Chisel(_)) {
-        (hit.point, Some(normal))
-    } else {
-        (hit.point + normal * (stroke.radius - depth), None)
+    match stroke.operation {
+        BrushOperation::Chisel(_) => (hit.point, Some(normal)),
+        BrushOperation::HeightAdd => (hit.point - normal * (stroke.radius - limit), None),
+        _ => (hit.point + normal * (stroke.radius - limit), None),
     }
 }
 
@@ -185,13 +195,23 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         ui.add(DragValue::new(&mut draft.brushes.radius).range(MIN_SIZE..=MAX_SIZE).speed(0.01));
         ui.label(format!("{} / {MAX_BRUSH_STROKES} strokes", draft.brushes.strokes.len()));
     });
-    if operation == BrushOperation::Subtract {
+    if operation == BrushOperation::Add {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut draft.brushes.height_controlled, "Limit height")
+                .on_hover_text("Raise a rounded ridge up to a set height above the starting surface.");
+            if draft.brushes.height_controlled {
+                ui.label("Height");
+                ui.add(DragValue::new(&mut draft.brushes.height).range(0.0..=draft.brushes.radius).speed(0.005))
+                    .on_hover_text("Height in model units. Increase the grid resolution for shallow ridges.");
+            }
+        });
+    } else if operation == BrushOperation::Subtract {
         ui.horizontal(|ui| {
             if !chisel {
                 ui.checkbox(&mut draft.brushes.depth_controlled, "Limit depth")
                     .on_hover_text("Use a round cutter guided by the surface at the start of each stroke.");
             }
-            if draft.brushes.depth().is_some() {
+            if draft.brushes.surface_limit().is_some() {
                 ui.label("Depth");
                 ui.add(DragValue::new(&mut draft.brushes.depth).range(0.0..=draft.brushes.radius).speed(0.005))
                     .on_hover_text("Depth in model units. Increase the grid resolution for shallow grooves.");
@@ -209,7 +229,7 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 changed = true;
             }
         });
-    } else if draft.brushes.depth().is_none() {
+    } else if draft.brushes.surface_limit().is_none() {
         let (value, label, help) = if operation == BrushOperation::Smooth {
             (&mut draft.brushes.strength, "Strength", "Smooth surface detail inside the brush radius.")
         } else {
@@ -264,8 +284,8 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
     }
     let point_limit = draft.brushes.points_remaining().min(MAX_STROKE_POINTS);
     let radius = draft.brushes.radius;
-    let (operation, amount) = if let Some(depth) = draft.brushes.depth() {
-        (draft.brushes.chisel.map_or(BrushOperation::DepthCarve, BrushOperation::Chisel), depth / radius)
+    let (operation, amount) = if let Some((limited, limit)) = draft.brushes.surface_limit() {
+        (limited, limit / radius)
     } else if operation == BrushOperation::PaintMask {
         (if draft.brushes.erase_mask { BrushOperation::EraseMask } else { operation }, 0.0)
     } else if operation == BrushOperation::Smooth {
@@ -274,7 +294,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         (operation, draft.brushes.blend)
     };
     let mut stroke = BrushStroke::new(operation, radius, amount, Vec::new());
-    let (center, normal) = cutter_sample(mesh, hit, &stroke);
+    let (center, normal) = brush_sample(mesh, hit, &stroke);
     stroke.points.push(center);
     stroke.normals.extend(normal);
     if point_limit == 0 || !stroke.valid() {
@@ -324,7 +344,7 @@ pub(super) fn move_to(ed: &mut Editor, pixel: Vec2) -> bool {
     let drag = draft.brushes.drag.as_mut().expect("checked drag above");
     let Some(mesh) = drag.source.as_ref().or(draft.mesh.as_ref()) else { return true };
     let radius = drag.stroke.radius;
-    let depth = drag.stroke.carve_depth();
+    let limited = drag.stroke.surface_limit().is_some();
     let width = stroke_footprint(&drag.stroke);
     let spacing = (width * 0.4 / camera.world_per_pixel(drag.last_hit, size.y)).clamp(dpi, 18.0 * dpi);
     let delta = pixel - drag.last_pixel;
@@ -348,11 +368,11 @@ pub(super) fn move_to(ed: &mut Editor, pixel: Vec2) -> bool {
             break;
         };
         let last = *drag.stroke.points.last().expect("brush stroke starts with a dab");
-        let (center, normal) = cutter_sample(mesh, hit, &drag.stroke);
+        let (center, normal) = brush_sample(mesh, hit, &drag.stroke);
         let distance_sq = drag.last_hit.distance_squared(hit.point);
         let max_span_sq = (radius * 2.0).powi(2);
         if distance_sq > max_span_sq
-            || (depth.is_some() && last.distance_squared(center) > max_span_sq)
+            || (limited && last.distance_squared(center) > max_span_sq)
             || !BrushStroke::valid_point(center)
             || normal.is_some_and(|n| !drag.stroke.accepts_normal(n))
         {
@@ -442,13 +462,16 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
     let pane = Rect::from_min_size(pos2(x, y) / ppp, vec2(w, h) / ppp);
     let (origin, dir) = ed.camera.ray(ed.canvas_local(pointer), ed.canvas_size());
     let Some(hit) = surface(draft).and_then(|mesh| mesh.raycast(origin, dir)) else { return };
-    let round_depth = draft.brushes.chisel.is_none().then(|| draft.brushes.depth()).flatten();
-    let radius = footprint(draft.brushes.radius, round_depth) / (ed.camera.world_per_pixel(hit.point, h) * ppp);
+    let round_limit = draft
+        .brushes
+        .surface_limit()
+        .and_then(|(operation, limit)| (!matches!(operation, BrushOperation::Chisel(_))).then_some(limit));
+    let radius = footprint(draft.brushes.radius, round_limit) / (ed.camera.world_per_pixel(hit.point, h) * ppp);
     if !radius.is_finite() || radius <= 0.0 {
         return;
     }
     let color = match operation {
-        BrushOperation::Add => ui.visuals().selection.stroke.color,
+        BrushOperation::Add | BrushOperation::HeightAdd => ui.visuals().selection.stroke.color,
         BrushOperation::Subtract | BrushOperation::DepthCarve | BrushOperation::Chisel(_) => {
             Color32::from_rgb(237, 112, 104)
         }
@@ -512,15 +535,20 @@ mod tests {
 
     #[test]
     fn volume_curve_edits_remain_previews_until_applied_and_undo_as_one_stroke() {
-        exercise_carve_curve(None);
+        exercise_limited_curve(BrushOperation::DepthCarve);
     }
 
     #[test]
     fn chisel_curve_rebuilds_surface_frames_and_commits_as_one_stroke() {
-        exercise_carve_curve(Some(ChiselProfile::VGroove));
+        exercise_limited_curve(BrushOperation::Chisel(ChiselProfile::VGroove));
     }
 
-    fn exercise_carve_curve(chisel: Option<ChiselProfile>) {
+    #[test]
+    fn height_limited_curve_keeps_its_height_when_repositioned() {
+        exercise_limited_curve(BrushOperation::HeightAdd);
+    }
+
+    fn exercise_limited_curve(operation: BrushOperation) {
         let mut ed = Editor::for_tests();
         open_new(&mut ed);
         wait_preview(&mut ed);
@@ -528,9 +556,12 @@ mod tests {
         let start = ed.canvas_size() * 0.5 - Vec2::X * 56.0;
         let draft = ed.sdf_draft.as_mut().unwrap();
         let original = draft.mesh.as_ref().unwrap().to_data();
-        draft.brushes.tool = Some(BrushOperation::Subtract);
+        draft.brushes.tool = Some(if operation.is_additive() { BrushOperation::Add } else { BrushOperation::Subtract });
+        draft.brushes.height_controlled = true;
         draft.brushes.depth_controlled = true;
-        draft.brushes.chisel = chisel;
+        if let BrushOperation::Chisel(profile) = operation {
+            draft.brushes.chisel = Some(profile);
+        }
         draft.brushes.draw_curve = true;
 
         let draw = |ed: &mut Editor| {
@@ -542,7 +573,7 @@ mod tests {
             wait_preview(ed);
             let draft = ed.sdf_draft.as_ref().unwrap();
             let pending = draft.brushes.pending().unwrap();
-            assert_eq!(pending.operation, chisel.map_or(BrushOperation::DepthCarve, BrushOperation::Chisel));
+            assert_eq!(pending.operation, operation);
             assert!(pending.valid());
             assert!(draft.brushes.strokes.is_empty());
             assert!(!draft.ready());
@@ -561,9 +592,9 @@ mod tests {
         let draft = ed.sdf_draft.as_ref().unwrap();
         let edited = draft.brushes.pending().unwrap();
         assert_ne!(before.points, edited.points);
-        assert_eq!(before.carve_depth(), edited.carve_depth());
+        assert_eq!(before.surface_limit(), edited.surface_limit());
         assert!(edited.valid());
-        if chisel.is_some() {
+        if matches!(operation, BrushOperation::Chisel(_)) {
             assert_ne!(before.normals, edited.normals);
         }
         super::super::save_model(&mut ed);
@@ -595,6 +626,15 @@ mod tests {
 
     #[test]
     fn limited_carve_keeps_the_starting_surface_and_serializes_with_the_draft() {
+        exercise_limited_stroke(BrushOperation::DepthCarve);
+    }
+
+    #[test]
+    fn limited_add_uses_the_starting_surface_and_serializes_with_the_draft() {
+        exercise_limited_stroke(BrushOperation::HeightAdd);
+    }
+
+    fn exercise_limited_stroke(operation: BrushOperation) {
         let mut ed = Editor::for_tests();
         open_new(&mut ed);
         wait_preview(&mut ed);
@@ -604,16 +644,20 @@ mod tests {
         let draft = ed.sdf_draft.as_mut().unwrap();
         let hit = draft.mesh.as_ref().unwrap().raycast(origin, dir).unwrap();
         let base = draft.mesh.as_ref().unwrap().positions.clone();
-        draft.brushes.tool = Some(BrushOperation::Subtract);
+        draft.brushes.tool = Some(if operation.is_additive() { BrushOperation::Add } else { BrushOperation::Subtract });
+        draft.brushes.height_controlled = true;
         draft.brushes.depth_controlled = true;
         draft.brushes.radius = 0.32;
         draft.brushes.depth = 0.12;
+        draft.brushes.height = 0.12;
         let draw = |ed: &mut Editor| {
             ed.pointer_moved(pixel);
             ed.pointer_down(PointerButton::Primary);
             let drag = ed.sdf_draft.as_ref().unwrap().brushes.drag.as_ref().unwrap();
-            assert_eq!(drag.stroke.operation, BrushOperation::DepthCarve);
-            assert!((drag.stroke.points[0].distance(hit.point) - 0.20).abs() < 1e-5);
+            assert_eq!(drag.stroke.operation, operation);
+            let offset = drag.stroke.points[0] - hit.point;
+            assert!((offset.length() - 0.20).abs() < 1e-5);
+            assert_eq!(offset.dot(hit.normal) < 0.0, operation.is_additive());
             assert!(ed.pointer_moved(pixel + Vec2::X * 52.0));
             schedule(ed);
             wait_preview(ed);
@@ -632,9 +676,10 @@ mod tests {
         let draft = ed.sdf_draft.as_ref().unwrap();
         let stroke = draft.brushes.strokes[0].clone();
         assert!(stroke.points.len() > 2);
-        assert!((stroke.carve_depth().unwrap() - 0.12).abs() < 1e-6);
-        let carved = draft.mesh.as_ref().unwrap().raycast(origin, dir).unwrap();
-        assert!((carved.t - hit.t - 0.12).abs() < 0.04);
+        assert!((stroke.surface_limit().unwrap() - 0.12).abs() < 1e-6);
+        let edited = draft.mesh.as_ref().unwrap().raycast(origin, dir).unwrap();
+        let expected = if operation.is_additive() { -0.12 } else { 0.12 };
+        assert!((edited.t - hit.t - expected).abs() < 0.04);
 
         ed.undo();
         schedule(&mut ed);

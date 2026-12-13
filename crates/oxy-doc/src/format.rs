@@ -2876,7 +2876,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.adaptive_detail {
+    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::HeightAdd) {
+        9
+    } else if model.adaptive_detail {
         8_u32
     } else if model.brush_strokes.iter().any(|s| matches!(s.operation, BrushOperation::Chisel(_))) {
         7
@@ -2930,6 +2932,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 BrushOperation::ClearMask => 6,
                 BrushOperation::Chisel(ChiselProfile::Flat) => 7,
                 BrushOperation::Chisel(ChiselProfile::VGroove) => 8,
+                BrushOperation::HeightAdd => 9,
             });
             raw.extend_from_slice(&stroke.radius.to_le_bytes());
             if version >= 4 {
@@ -2958,7 +2961,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=8 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=9 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3012,6 +3015,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 6 if version >= 6 => BrushOperation::ClearMask,
                 7 if version >= 7 => BrushOperation::Chisel(ChiselProfile::Flat),
                 8 if version >= 7 => BrushOperation::Chisel(ChiselProfile::VGroove),
+                9 if version >= 9 => BrushOperation::HeightAdd,
                 _ => return Err(invalid()),
             };
             let radius = r.f32()?;
@@ -4397,6 +4401,19 @@ mod tests {
         assert!(decode_sdf_model(&raw).is_err());
         limited.amount = 0.0;
         assert!(!limited.valid());
+
+        let mut raised = BrushStroke::new(BrushOperation::HeightAdd, 0.32, 0.4, vec![Vec3::Y]);
+        model.brush_strokes.push(raised.clone());
+        for adaptive_detail in [false, true] {
+            model.adaptive_detail = adaptive_detail;
+            let mut raw = encode_sdf_model(&model);
+            assert_eq!(&raw[..4], &9_u32.to_le_bytes());
+            assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+            raw[..4].copy_from_slice(&8_u32.to_le_bytes());
+            assert!(decode_sdf_model(&raw).is_err());
+        }
+        raised.amount = 0.0;
+        assert!(!raised.valid());
 
         piece.sdf_model = Some(Box::new(model.clone()));
         let data = crate::Scene::new(piece).to_data();

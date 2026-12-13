@@ -1,6 +1,6 @@
 //! A provisional volume sweep on the surface and view captured by the gesture.
 
-use super::{cutter_sample, stroke_footprint};
+use super::{brush_sample, stroke_footprint};
 use crate::editor::{curve_points, simplify_path};
 use egui::{Color32, Rect, Shape, Stroke, Ui, pos2};
 use glam::{Vec2, Vec3};
@@ -115,7 +115,7 @@ impl Curve {
         let max_span_sq = (radius * 2.0).powi(2);
         for (pixel, ..) in points {
             let hit = self.hit(&self.camera, self.size, pixel.truncate())?;
-            let (center, normal) = cutter_sample(&self.source, hit, &stroke);
+            let (center, normal) = brush_sample(&self.source, hit, &stroke);
             if !BrushStroke::valid_point(center)
                 || surface.last().is_some_and(|p| p.distance_squared(hit.point) > max_span_sq)
                 || stroke.points.last().is_some_and(|p| p.distance_squared(center) > max_span_sq)

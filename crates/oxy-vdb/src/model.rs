@@ -52,8 +52,8 @@ fn compose_brush(field: f32, shape: f32, stroke: &BrushStroke) -> f32 {
     match stroke.operation {
         BrushOperation::Add => smooth_min(field, shape, stroke.blend_width()),
         BrushOperation::Subtract => -smooth_min(-field, shape, stroke.blend_width()),
-        // Limit penetration through the field at the start of the stroke,
-        // including where segments overlap on a tight bend.
+        // Cap the change against the pre-stroke field even where segments overlap.
+        BrushOperation::HeightAdd => field.min(shape).max(field - stroke.radius * stroke.amount),
         BrushOperation::DepthCarve | BrushOperation::Chisel(_) => {
             field.max(-shape).min(field + stroke.radius * stroke.amount)
         }
@@ -471,7 +471,7 @@ impl StrokePreviewCache {
             .iter()
             .filter(|p| p.operation == Operation::Add)
             .map(|p| p.bounds())
-            .chain(all.clone().filter(|stroke| stroke.operation == BrushOperation::Add).map(BrushStroke::bounds))
+            .chain(all.clone().filter(|stroke| stroke.operation.is_additive()).map(BrushStroke::bounds))
             .fold(Aabb::EMPTY, |bounds, next| bounds.union(&next));
         if bounds.is_empty() {
             self.checkpoint = None;
@@ -480,9 +480,11 @@ impl StrokePreviewCache {
 
         let first_smooth =
             all.clone().position(|stroke| stroke.operation == BrushOperation::Smooth && stroke.amount > 0.0);
-        // Keep enough signed values for a depth cap after a Smooth stroke.
-        let margin =
-            all.clone().map(|stroke| stroke.carve_depth().unwrap_or_else(|| stroke.blend_width())).fold(0.0, f32::max);
+        // Keep enough signed values for height and depth limits after Smooth.
+        let margin = all
+            .clone()
+            .map(|stroke| stroke.surface_limit().unwrap_or_else(|| stroke.blend_width()))
+            .fold(0.0, f32::max);
         let layout = SamplingLayout::new(bounds, resolution, margin, first_smooth.is_some());
         let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
         let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64;
@@ -923,6 +925,41 @@ mod tests {
     }
 
     #[test]
+    fn height_add_caps_a_rounded_ridge_in_analytic_and_sampled_fields() {
+        let block = Primitive {
+            operation: Operation::Add,
+            center: Vec3::ZERO,
+            shape: Shape::Box { size: Vec3::new(2.0, 1.0, 2.0), degrees: Vec3::ZERO },
+        };
+        let radius = 0.26;
+        let height = 0.10;
+        let ridge = BrushStroke::new(
+            BrushOperation::HeightAdd,
+            radius,
+            height / radius,
+            (-5..=5).map(|i| Vec3::new(i as f32 * 0.08, 0.5 - radius + height, 0.0)).collect(),
+        );
+        let smooth = BrushStroke::new(BrushOperation::Smooth, 0.25, 0.6, vec![Vec3::new(0.0, -0.5, 0.0)]);
+        for base in [&[][..], std::slice::from_ref(&smooth)] {
+            let mut cache = StrokePreviewCache::default();
+            let live = cache.mesh(&[block], base, Some(&ridge), 64).unwrap().unwrap();
+            let strokes: Vec<_> = base.iter().chain(std::iter::once(&ridge)).cloned().collect();
+            let settled = cache.mesh(&[block], &strokes, None, 64).unwrap().unwrap();
+            let cold = sculpted_mesh(&[block], &strokes, 64).unwrap().unwrap();
+            assert_eq!(oriented_facets(&live), oriented_facets(&settled));
+            assert_eq!(oriented_facets(&settled), oriented_facets(&cold));
+            assert!(check_manifold(&settled).is_manifold);
+            let ray = RaycastIndex::new(&settled);
+            let surface_y = |x, z| ray.first_view_hit(&settled, Vec3::new(x, 2.0, z), -Vec3::Y, 4.0).unwrap().point.y;
+            for x in [-0.32, 0.0, 0.32] {
+                assert!((surface_y(x, 0.0) - (0.5 + height)).abs() < 0.012);
+            }
+            assert!((surface_y(0.0, 0.4) - 0.5).abs() < 0.004);
+        }
+        assert!((compose_brush(0.24, -0.2, &ridge) - (0.24 - height)).abs() < 1e-6);
+    }
+
+    #[test]
     fn rotating_a_box_changes_the_bounds_and_direction_of_a_through_cut() {
         let cutter = Primitive {
             shape: Shape::Box { size: Vec3::new(0.48, 0.48, 4.0), degrees: Vec3::new(0.0, 90.0, 0.0) },
@@ -1060,18 +1097,22 @@ mod tests {
             RaycastIndex::new(mesh).first_view_hit(mesh, outward * 3.0, -outward, 6.0).unwrap().point.length()
         };
         let original = mesh(&[block], 48).unwrap().unwrap();
-        for operation in
-            [BrushOperation::Add, BrushOperation::Subtract, BrushOperation::DepthCarve, BrushOperation::Smooth]
-        {
+        for operation in [
+            BrushOperation::Add,
+            BrushOperation::HeightAdd,
+            BrushOperation::Subtract,
+            BrushOperation::DepthCarve,
+            BrushOperation::Smooth,
+        ] {
             let edit = BrushStroke {
                 normals: Vec::new(),
                 operation,
                 radius: 0.45,
                 amount: if operation == BrushOperation::Smooth { 1.0 } else { 0.5 },
-                points: vec![if operation == BrushOperation::DepthCarve {
-                    corner + corner.normalize() * 0.2
-                } else {
-                    corner
+                points: vec![match operation {
+                    BrushOperation::DepthCarve => corner + corner.normalize() * 0.2,
+                    BrushOperation::HeightAdd => corner - corner.normalize() * 0.225,
+                    _ => corner,
                 }],
             };
             let mut cache = StrokePreviewCache::default();
