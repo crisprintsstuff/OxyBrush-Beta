@@ -192,28 +192,7 @@ impl VdbFloatGrid {
 
     /// Trilinear interpolation of the level set value at any continuous world position.
     pub fn eval_trilinear(&self, world: Vec3) -> f32 {
-        let idx = self.transform.world_to_continuous_index(world);
-        let base = idx.floor().as_ivec3();
-        let f = idx - base.as_vec3();
-
-        let v000 = self.get_value(base + IVec3::new(0, 0, 0));
-        let v100 = self.get_value(base + IVec3::new(1, 0, 0));
-        let v010 = self.get_value(base + IVec3::new(0, 1, 0));
-        let v110 = self.get_value(base + IVec3::new(1, 1, 0));
-        let v001 = self.get_value(base + IVec3::new(0, 0, 1));
-        let v101 = self.get_value(base + IVec3::new(1, 0, 1));
-        let v011 = self.get_value(base + IVec3::new(0, 1, 1));
-        let v111 = self.get_value(base + IVec3::new(1, 1, 1));
-
-        let v00 = v000 * (1.0 - f.x) + v100 * f.x;
-        let v10 = v010 * (1.0 - f.x) + v110 * f.x;
-        let v01 = v001 * (1.0 - f.x) + v101 * f.x;
-        let v11 = v011 * (1.0 - f.x) + v111 * f.x;
-
-        let v0 = v00 * (1.0 - f.y) + v10 * f.y;
-        let v1 = v01 * (1.0 - f.y) + v11 * f.y;
-
-        v0 * (1.0 - f.z) + v1 * f.z
+        trilinear(self.transform.world_to_continuous_index(world), |coord| self.get_value(coord))
     }
 
     pub fn active_voxel_count(&self) -> usize {
@@ -254,4 +233,28 @@ impl VdbFloatGrid {
             Aabb::EMPTY
         }
     }
+}
+
+pub(crate) fn trilinear(idx: Vec3, sample: impl Fn(IVec3) -> f32) -> f32 {
+    let base = idx.floor().as_ivec3();
+    let f = idx - base.as_vec3();
+
+    let v000 = sample(base + IVec3::new(0, 0, 0));
+    let v100 = sample(base + IVec3::new(1, 0, 0));
+    let v010 = sample(base + IVec3::new(0, 1, 0));
+    let v110 = sample(base + IVec3::new(1, 1, 0));
+    let v001 = sample(base + IVec3::new(0, 0, 1));
+    let v101 = sample(base + IVec3::new(1, 0, 1));
+    let v011 = sample(base + IVec3::new(0, 1, 1));
+    let v111 = sample(base + IVec3::new(1, 1, 1));
+
+    let v00 = v000 * (1.0 - f.x) + v100 * f.x;
+    let v10 = v010 * (1.0 - f.x) + v110 * f.x;
+    let v01 = v001 * (1.0 - f.x) + v101 * f.x;
+    let v11 = v011 * (1.0 - f.x) + v111 * f.x;
+
+    let v0 = v00 * (1.0 - f.y) + v10 * f.y;
+    let v1 = v01 * (1.0 - f.y) + v11 * f.y;
+
+    v0 * (1.0 - f.z) + v1 * f.z
 }

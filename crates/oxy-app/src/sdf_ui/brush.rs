@@ -9,8 +9,8 @@ use glam::{Vec2, Vec3};
 use oxy_mesh::{Mesh, RayHit};
 use oxy_render::Camera;
 use oxy_topo::sdf_model::{
-    BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_SIZE, MAX_STROKE_POINTS,
-    MIN_SIZE,
+    BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
+    MAX_SIZE, MAX_STROKE_POINTS, MIN_SIZE,
 };
 
 pub(super) struct Brushes {
@@ -37,6 +37,7 @@ pub(super) struct BrushDrag {
     // preview replaces the mesh on screen. Move it here only when replaced.
     pub(super) source: Option<Mesh>,
     curve_track: Option<CurveTrack>,
+    grab_axes: Option<[Vec3; 2]>,
     last_pixel: Vec2,
     last_hit: Vec3,
     ended: bool,
@@ -149,6 +150,10 @@ fn profile_name(profile: Option<ChiselProfile>) -> &'static str {
     }
 }
 
+fn supports_curve(operation: BrushOperation) -> bool {
+    !operation.is_mask() && !matches!(operation, BrushOperation::Smooth | BrushOperation::Grab)
+}
+
 pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     if let Some(curve) = &draft.brushes.curve {
         ui.label(if curve.pending().is_some() {
@@ -173,8 +178,10 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Add), "Add Volume");
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Subtract), "Carve Volume");
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Smooth), "Smooth Volume");
+        ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Grab), "Grab Volume")
+            .on_hover_text("Drag a soft region in the view plane. Each pull moves up to half the radius.");
         ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::PaintMask), "Volume Mask")
-            .on_hover_text("Paint areas to protect from Add, Carve, and Smooth Volume.");
+            .on_hover_text("Paint areas to protect from volume brushes.");
     });
     let Some(operation) = draft.brushes.tool else { return false };
     if operation == BrushOperation::Subtract {
@@ -229,7 +236,7 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 changed = true;
             }
         });
-    } else if draft.brushes.surface_limit().is_none() {
+    } else if operation != BrushOperation::Grab && draft.brushes.surface_limit().is_none() {
         let (value, label, help) = if operation == BrushOperation::Smooth {
             (&mut draft.brushes.strength, "Strength", "Smooth surface detail inside the brush radius.")
         } else {
@@ -237,7 +244,7 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         };
         ui.add(crate::widgets::Bar(Slider::new(value, 0.0..=1.0).text(label))).on_hover_text(help);
     }
-    if !operation.is_mask() && operation != BrushOperation::Smooth {
+    if supports_curve(operation) {
         ui.checkbox(&mut draft.brushes.draw_curve, "Draw curve")
             .on_hover_text("Draw a path, drag its control points, then apply it as one volume stroke.");
     }
@@ -290,6 +297,8 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         (if draft.brushes.erase_mask { BrushOperation::EraseMask } else { operation }, 0.0)
     } else if operation == BrushOperation::Smooth {
         (operation, draft.brushes.strength)
+    } else if operation == BrushOperation::Grab {
+        (operation, 0.0)
     } else {
         (operation, draft.brushes.blend)
     };
@@ -297,23 +306,35 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
     let (center, normal) = brush_sample(mesh, hit, &stroke);
     stroke.points.push(center);
     stroke.normals.extend(normal);
-    if point_limit == 0 || !stroke.valid() {
+    let grab_axes = (operation == BrushOperation::Grab).then(|| {
+        stroke.points.push(center);
+        let up = camera.up();
+        let scale = camera.world_per_pixel(center, size.y);
+        [camera.forward().cross(up) * scale, -up * scale]
+    });
+    if point_limit < stroke.points.len() || !stroke.valid() {
         return true;
     }
 
-    let curve_track = (draft.brushes.draw_curve && !operation.is_mask() && operation != BrushOperation::Smooth)
-        .then(|| CurveTrack { camera, size, path: vec![hit.point] });
+    let curve_track = (draft.brushes.draw_curve && supports_curve(operation)).then(|| CurveTrack {
+        camera,
+        size,
+        path: vec![hit.point],
+    });
     let draft = ed.sdf_draft.as_mut().expect("brush started on a draft");
     draft.brushes.drag = Some(BrushDrag {
         stroke,
         source: None,
         curve_track,
+        grab_axes,
         last_pixel: pixel,
         last_hit: hit.point,
         ended: false,
         point_limit,
     });
-    draft.changed();
+    if operation != BrushOperation::Grab {
+        draft.changed();
+    }
     true
 }
 
@@ -334,14 +355,27 @@ pub(super) fn move_to(ed: &mut Editor, pixel: Vec2) -> bool {
         }
         return true;
     }
-    let Some(drag) = ed.sdf_draft.as_ref().and_then(|draft| draft.brushes.drag.as_ref()) else { return false };
+    let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
+    let dpi = ed.pixels_per_point;
+    let Some(draft) = ed.sdf_draft.as_mut() else { return false };
+    let Some(drag) = draft.brushes.drag.as_mut() else { return false };
+    if let Some([right, down]) = drag.grab_axes {
+        let delta = pixel - drag.last_pixel;
+        let offset = (right * delta.x + down * delta.y).clamp_length_max(MAX_GRAB_RADIUS_FRACTION * drag.stroke.radius);
+        let target = drag.stroke.points[0] + offset;
+        if target != drag.stroke.points[1] {
+            let previous = std::mem::replace(&mut drag.stroke.points[1], target);
+            if drag.stroke.valid() {
+                draft.changed();
+            } else {
+                drag.stroke.points[1] = previous;
+            }
+        }
+        return true;
+    }
     if drag.ended || drag.stroke.points.len() >= drag.point_limit {
         return true;
     }
-    let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
-    let dpi = ed.pixels_per_point;
-    let draft = ed.sdf_draft.as_mut().expect("brush drag belongs to a draft");
-    let drag = draft.brushes.drag.as_mut().expect("checked drag above");
     let Some(mesh) = drag.source.as_ref().or(draft.mesh.as_ref()) else { return true };
     let radius = drag.stroke.radius;
     let limited = drag.stroke.surface_limit().is_some();
@@ -430,7 +464,14 @@ pub(super) fn end(draft: &mut Draft, dpi: f32) -> bool {
         return true;
     }
     let Some(drag) = draft.brushes.drag.take() else { return false };
-    if let Some(track) = drag.curve_track {
+    if drag.grab_axes.is_some() && drag.stroke.points[0] == drag.stroke.points[1] {
+        if let Some(mesh) = drag.source {
+            draft.mesh = Some(mesh);
+        }
+        if draft.completed == Some(draft.revision) {
+            return true;
+        }
+    } else if let Some(track) = drag.curve_track {
         if let Some(pixels) = Curve::fit(&track.camera, track.size, &track.path, dpi) {
             if let Some(source) = drag.source.or_else(|| draft.mesh.clone()) {
                 draft.brushes.curve =
@@ -460,6 +501,18 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
     }
     let [x, y, w, h] = ed.canvas;
     let pane = Rect::from_min_size(pos2(x, y) / ppp, vec2(w, h) / ppp);
+    let painter = ui.painter_at(canvas.intersect(pane));
+    if let Some(drag) = draft.brushes.drag.as_ref().filter(|drag| drag.grab_axes.is_some()) {
+        let [start, target] = [drag.stroke.points[0], drag.stroke.points[1]];
+        let project = |p| ed.camera.project(p, ed.canvas_size()).map(|p| pos2(p.x + x, p.y + y) / ppp);
+        if let (Some(start), Some(end)) = (project(start), project(target)) {
+            let radius = drag.stroke.radius / (ed.camera.world_per_pixel(target, h) * ppp);
+            let stroke = Stroke::new(1.2, ui.visuals().selection.stroke.color);
+            painter.line_segment([start, end], stroke);
+            painter.circle_stroke(end, radius, stroke);
+        }
+        return;
+    }
     let (origin, dir) = ed.camera.ray(ed.canvas_local(pointer), ed.canvas_size());
     let Some(hit) = surface(draft).and_then(|mesh| mesh.raycast(origin, dir)) else { return };
     let round_limit = draft
@@ -471,14 +524,13 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
         return;
     }
     let color = match operation {
-        BrushOperation::Add | BrushOperation::HeightAdd => ui.visuals().selection.stroke.color,
+        BrushOperation::Add | BrushOperation::HeightAdd | BrushOperation::Grab => ui.visuals().selection.stroke.color,
         BrushOperation::Subtract | BrushOperation::DepthCarve | BrushOperation::Chisel(_) => {
             Color32::from_rgb(237, 112, 104)
         }
         BrushOperation::Smooth => ui.visuals().hyperlink_color,
         _ => ui.visuals().text_color(),
     };
-    let painter = ui.painter_at(canvas.intersect(pane));
     painter.circle_stroke(point, radius, Stroke::new(2.5, Color32::from_black_alpha(150)));
     painter.circle_stroke(point, radius, Stroke::new(1.2, color));
 }
@@ -488,6 +540,68 @@ mod tests {
     use super::super::{open_new, schedule, tests::wait_preview};
     use super::*;
     use crate::editor::PointerButton;
+
+    #[test]
+    fn grab_volume_uses_one_drag_and_saves_the_field_edit() {
+        let mut ed = Editor::for_tests();
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let start = ed.canvas_size() * 0.5;
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        let original = draft.mesh.as_ref().unwrap().to_data();
+        draft.brushes.tool = Some(BrushOperation::Grab);
+        draft.brushes.radius = 0.48;
+
+        let redraw = |ed: &mut Editor| {
+            schedule(ed);
+            wait_preview(ed);
+        };
+        let pull = |ed: &mut Editor| {
+            ed.pointer_moved(start);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(ed.pointer_moved(start + Vec2::X * 900.0));
+            redraw(ed);
+            let draft = ed.sdf_draft.as_ref().unwrap();
+            assert!(draft.brushes.strokes.is_empty());
+            let pending = draft.brushes.pending().unwrap();
+            assert_eq!(pending.operation, BrushOperation::Grab);
+            assert!(pending.valid());
+            assert!((pending.points[1].distance(pending.points[0]) - 0.24).abs() < 1e-5);
+            assert_ne!(draft.mesh.as_ref().unwrap().to_data(), original);
+        };
+        pull(&mut ed);
+        ed.cancel_drag();
+        redraw(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), original);
+
+        pull(&mut ed);
+        ed.pointer_moved(start);
+        ed.pointer_released();
+        redraw(&mut ed);
+        assert!(ed.sdf_draft.as_ref().unwrap().brushes.strokes.is_empty());
+
+        pull(&mut ed);
+        ed.pointer_released();
+        redraw(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().brushes.strokes.len(), 1);
+        ed.undo();
+        redraw(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), original);
+        ed.redo();
+        redraw(&mut ed);
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        let stroke = draft.brushes.strokes[0].clone();
+        assert_ne!(draft.mesh.as_ref().unwrap().to_data(), original);
+        super::super::save_model(&mut ed);
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        ed.scene = oxy_doc::Scene::from_data(saved).unwrap();
+        super::super::open(&mut ed);
+        redraw(&mut ed);
+        let reopened = ed.sdf_draft.as_ref().unwrap();
+        assert_eq!(reopened.brushes.strokes, [stroke]);
+        assert_ne!(reopened.mesh.as_ref().unwrap().to_data(), original);
+    }
 
     #[test]
     fn volume_mask_uses_draft_history_and_reopens_without_baking_mesh_weights() {
