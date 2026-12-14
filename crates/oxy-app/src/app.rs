@@ -959,12 +959,18 @@ impl App {
         let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
         let sdf_target = ed.sdf_draft.as_ref().filter(|_| !comparing).and_then(crate::sdf_ui::Draft::preview_target);
         let covered_sdf_source = crate::oxyremesh_ui::covered_sdf_source(ed);
-        let covered_boolean_tool = crate::live_boolean_ui::viewport_pair(ed).map(|[_, tool]| tool);
+        let covered_boolean_tools = crate::live_boolean_ui::viewport_setup(ed).map(|setup| {
+            let mut tools = [None; oxy_doc::live_boolean::MAX_OPERATIONS];
+            for (slot, tool) in tools.iter_mut().zip(&setup.tools) {
+                *slot = tool.piece;
+            }
+            tools
+        });
         let shown = |p: &oxy_doc::Piece| {
             !patch_compare
                 && sdf_target != Some(p.id)
                 && covered_sdf_source != Some(p.id)
-                && covered_boolean_tool != Some(p.id)
+                && !covered_boolean_tools.as_ref().is_some_and(|tools| tools.contains(&Some(p.id)))
                 && compare.map_or(p.visible, |pair| pair.contains(&p.id))
         };
         let ids: Vec<u64> = ed.scene.pieces.iter().filter(|p| shown(p)).map(|p| p.id).collect();

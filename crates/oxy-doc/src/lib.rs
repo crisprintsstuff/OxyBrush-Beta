@@ -8,6 +8,7 @@
 pub mod autosave;
 pub mod cameras;
 pub mod format;
+pub mod live_boolean;
 pub mod sculpt_patch;
 pub mod sdf;
 pub mod splats;
@@ -969,6 +970,7 @@ pub struct SceneData {
     pub cameras: cameras::ShotCameras,
     pub oxymorph: Option<SavedMorph>,
     pub vdm_base: Option<vdm::SavedVdmBase>,
+    pub live_boolean: Option<live_boolean::Setup<u32>>,
 }
 
 /// An unfinished OxyMorph mix, indexed by the saved pieces and their
@@ -1042,6 +1044,7 @@ pub struct Scene {
     pub splat_reference: Option<splats::SplatReference>,
     pub cameras: cameras::ShotCameras,
     active: usize,
+    pub live_boolean: Option<live_boolean::Setup<u64>>,
     solo_visibility: Option<std::collections::HashMap<u64, bool>>,
 }
 
@@ -1053,6 +1056,7 @@ impl Scene {
             references: Vec::new(),
             splat_reference: None,
             cameras: Default::default(),
+            live_boolean: None,
             solo_visibility: None,
         }
     }
@@ -1066,6 +1070,7 @@ impl Scene {
             references: Vec::new(),
             splat_reference: None,
             cameras: Default::default(),
+            live_boolean: None,
             solo_visibility: None,
         }
     }
@@ -1289,6 +1294,10 @@ impl Scene {
             cameras: self.cameras.clone(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: self
+                .live_boolean
+                .as_ref()
+                .map(|setup| setup.map_pieces(|id| u32::try_from(self.index_of(id)?).ok())),
         }
     }
 
@@ -1308,6 +1317,7 @@ impl Scene {
                 references: data.references,
                 splat_reference: data.splat_reference,
                 cameras: data.cameras,
+                live_boolean: data.live_boolean.map(|setup| setup.map_pieces(|_| None)),
                 ..Self::empty()
             });
         }
@@ -1319,6 +1329,8 @@ impl Scene {
             data.pieces.iter().map(|p| p.spheres.as_deref().and_then(|r| r.generated_mesh)).collect();
         let skins_of: Vec<Option<Box<ArmatureRecipe>>> = data.pieces.iter_mut().map(|p| p.skin_of.take()).collect();
         let mut pieces: Vec<Piece> = data.pieces.into_iter().map(PieceData::into_piece).collect();
+        let live_boolean =
+            data.live_boolean.map(|setup| setup.map_pieces(|index| pieces.get(index as usize).map(|p| p.id)));
         if let Some((index, binding)) = saved_binding
             && let Some(scan) = &mut data.splat_reference
         {
@@ -1390,6 +1402,7 @@ impl Scene {
             references: Vec::new(),
             splat_reference: None,
             cameras: Default::default(),
+            live_boolean: None,
             solo_visibility: None,
         };
         let mut safe_parents = Vec::new();
@@ -1421,6 +1434,7 @@ impl Scene {
             references: data.references,
             splat_reference: data.splat_reference,
             cameras: data.cameras,
+            live_boolean,
             solo_visibility: None,
         })
     }

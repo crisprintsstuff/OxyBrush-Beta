@@ -34,8 +34,8 @@ pub use quad_skin::{
 };
 pub use remesh::{
     DEFAULT_BOOLEAN_BLEND, MAX_RESOLUTION, RemeshEngine, RemeshError, RemeshOptions, Shell, ShellSide,
-    VdbRemeshOptions, boolean_difference, boolean_intersection, boolean_mesh, boolean_union, regular_grid_remesh,
-    vdb_remesh, voxel_remesh,
+    VdbRemeshOptions, boolean_difference, boolean_intersection, boolean_mesh, boolean_stack, boolean_union,
+    regular_grid_remesh, vdb_remesh, voxel_remesh,
 };
 pub use skin::{SkinOptions, skin_armature};
 pub use transfer::{SurfaceProjector, transfer_attributes};

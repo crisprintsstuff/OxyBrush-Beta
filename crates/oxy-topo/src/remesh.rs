@@ -454,14 +454,46 @@ pub fn boolean_mesh(
 
     oxy_vdb::csg_operation_blended(&mut target_grid, &tool_grid, op, blend * h);
 
-    let mut mesh = oxy_vdb::volume_to_mesh(
-        &target_grid,
-        oxy_vdb::VolumeToMeshOptions { isovalue: 0.0, adaptivity: 0.0, smooth_passes: 1 },
-    )
-    .ok_or(RemeshError::NoSurface)?;
+    let mut mesh = contour_boolean(&target_grid)?;
     keep_away_from_seam(&mut mesh, [target, tool], [&target_before, &tool_grid], h, blend);
     crate::transfer_attributes(&[target, tool], &mut mesh);
     Ok(mesh)
+}
+
+/// Evaluate an ordered stack on a shared lattice. Contouring only the last
+/// result avoids resampling intermediate surfaces and lets later operations
+/// run even when an earlier intersection leaves the field empty.
+pub fn boolean_stack(
+    base: &Mesh,
+    operations: &[(&Mesh, oxy_vdb::BooleanOp)],
+    resolution: u32,
+) -> Result<Mesh, RemeshError> {
+    let bounds = operations.iter().fold(base.bounds(), |bounds, (mesh, _)| bounds.union(&mesh.bounds()));
+    let h = (bounds.extent().max_element() / resolution.clamp(8, MAX_RESOLUTION) as f32).max(1e-5);
+    if let [(tool, op)] = operations {
+        return boolean_mesh(base, tool, *op, Some(h), 0.0);
+    }
+    if operations.is_empty() {
+        return Err(RemeshError::Empty);
+    }
+
+    let mut grid = union_level_set(&[base], h, None)?;
+    let mut sources = vec![base];
+    for &(tool, op) in operations {
+        let field = union_level_set(&[tool], h, None)?;
+        oxy_vdb::csg_operation(&mut grid, &field, op);
+        if !sources.iter().any(|&mesh| std::ptr::eq(mesh, tool)) {
+            sources.push(tool);
+        }
+    }
+    let mut mesh = contour_boolean(&grid)?;
+    crate::transfer_attributes(&sources, &mut mesh);
+    Ok(mesh)
+}
+
+fn contour_boolean(grid: &oxy_vdb::VdbFloatGrid) -> Result<Mesh, RemeshError> {
+    oxy_vdb::volume_to_mesh(grid, oxy_vdb::VolumeToMeshOptions { isovalue: 0.0, adaptivity: 0.0, smooth_passes: 1 })
+        .ok_or(RemeshError::NoSurface)
 }
 
 /// Put the parts of a Boolean's result away from the new seam back where
@@ -1318,6 +1350,27 @@ mod tests {
                 assert!((far - outer).abs() < 0.04, "{side:?} {engine:?}: outer radius {far}");
             }
         }
+    }
+
+    #[test]
+    fn ordered_boolean_stack_keeps_two_cuts_in_the_final_mesh() {
+        let base = oxy_mesh::primitives::cube(4, 2.0);
+        let make_tool = |x| {
+            let mut tool = oxy_mesh::primitives::cylinder(32, 0.24, 3.0);
+            for p in &mut tool.positions {
+                p.x += x;
+            }
+            tool.refresh_all();
+            tool
+        };
+        let left = make_tool(-0.45);
+        let right = make_tool(0.45);
+        let cut = oxy_vdb::BooleanOp::Difference;
+        let mesh = boolean_stack(&base, &[(&left, cut), (&right, cut)], 64).unwrap();
+        for x in [-0.45, 0.45] {
+            assert!(mesh.raycast(Vec3::new(x, 2.0, 0.0), Vec3::NEG_Y).is_none(), "cut at {x} should be open");
+        }
+        assert!(mesh.raycast(Vec3::new(0.0, 2.0, 0.0), Vec3::NEG_Y).is_some(), "the wall between the cuts remains");
     }
 
     #[test]

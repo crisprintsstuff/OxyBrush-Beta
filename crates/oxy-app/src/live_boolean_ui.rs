@@ -1,9 +1,13 @@
-//! Background Boolean previews over two editable scene pieces.
+//! Saved Boolean operands and transient background previews.
+
 use crate::document::Document;
 use crate::editor::{Editor, JobResult};
+use oxy_doc::live_boolean::{MAX_OPERATIONS, MAX_RESOLUTION, MIN_RESOLUTION, Operation, Setup, Tool};
 use oxy_doc::{Piece, Scene};
+use oxy_history::Step;
 use oxy_mesh::Mesh;
 use oxy_topo::{BooleanOp, RemeshError};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const JOB: &str = "Live Boolean preview";
@@ -29,29 +33,47 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Inputs {
-    sources: [Source; 2],
-    op: BooleanOp,
-    resolution: u32,
+    setup: Setup<u64>,
+    base: Source,
+    tools: Vec<Source>,
 }
 
 impl Inputs {
-    fn same_operation(self, other: Self) -> bool {
-        self.sources.map(|source| source.id) == other.sources.map(|source| source.id)
-            && self.op == other.op
-            && self.resolution == other.resolution
+    fn capture(scene: &Scene, setup: &Setup<u64>) -> Option<Self> {
+        let base = source(scene, setup.base)?;
+        if setup.tools.is_empty() || setup.tools.len() > MAX_OPERATIONS {
+            return None;
+        }
+        let tools = setup
+            .tools
+            .iter()
+            .map(|tool| {
+                let piece = source(scene, tool.piece)?;
+                (piece.id != base.id).then(|| Source::capture(piece))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { setup: setup.clone(), base: Source::capture(base), tools })
+    }
+
+    fn matches(&self, scene: &Scene, setup: &Setup<u64>) -> bool {
+        let unchanged = |old: &Source| source(scene, Some(old.id)).is_some_and(|piece| Source::capture(piece) == *old);
+        &self.setup == setup && unchanged(&self.base) && self.tools.iter().all(unchanged)
     }
 }
 
 pub(crate) struct Draft {
     id: u64,
-    pieces: [u64; 2],
-    op: BooleanOp,
-    resolution: u32,
     show_result: bool,
     requested: Option<Inputs>,
     preview: Option<Preview>,
+}
+
+impl Draft {
+    fn new() -> Self {
+        Self { id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed), show_result: true, requested: None, preview: None }
+    }
 }
 
 pub(crate) struct Preview {
@@ -64,26 +86,26 @@ fn eligible(piece: &Piece) -> bool {
     piece.visible && !piece.is_armature() && (1..=MAX_TRIANGLES).contains(&piece.mesh.triangle_count())
 }
 
-impl Draft {
-    fn inputs(&self, scene: &Scene) -> Option<Inputs> {
-        let [base, tool] = self.pieces;
-        let (base, tool) = (scene.get(base)?, scene.get(tool)?);
-        (base.id != tool.id && eligible(base) && eligible(tool)).then(|| Inputs {
-            sources: [Source::capture(base), Source::capture(tool)],
-            op: self.op,
-            resolution: self.resolution,
-        })
-    }
+fn source(scene: &Scene, id: Option<u64>) -> Option<&Piece> {
+    scene.get(id?).filter(|piece| eligible(piece))
+}
 
-    fn ready(&self, inputs: Option<Inputs>) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|preview| Some(preview.inputs) == inputs && matches!(preview.result, Ok(Some(_))))
-    }
+pub(crate) fn restore(ed: &mut Editor) {
+    ed.live_boolean_draft = ed.scene.live_boolean.as_ref().map(|_| Draft::new());
+}
+
+fn change_setup(ed: &mut Editor, setup: Option<Setup<u64>>, label: &str) {
+    ed.pointer_up();
+    let previous = std::mem::replace(&mut ed.scene.live_boolean, setup);
+    ed.history.record(label, Step::LiveBoolean { previous });
 }
 
 pub(crate) fn open(ed: &mut Editor) {
     if ed.live_boolean_draft.is_some() || ed.job_blocks_active() {
+        return;
+    }
+    if ed.scene.live_boolean.is_some() {
+        restore(ed);
         return;
     }
     ed.pointer_up();
@@ -102,15 +124,13 @@ pub(crate) fn open(ed: &mut Editor) {
         ed.status = "Live Boolean needs a second visible mesh with at most 500,000 triangles".into();
         return;
     };
-    ed.live_boolean_draft = Some(Draft {
-        id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
-        pieces: [base.id, tool.id],
-        op: BooleanOp::Difference,
+    let setup = Setup {
+        base: Some(base.id),
         resolution: 64,
-        show_result: true,
-        requested: None,
-        preview: None,
-    });
+        tools: vec![Tool { piece: Some(tool.id), operation: Operation::Difference }],
+    };
+    change_setup(ed, Some(setup), "Create Live Boolean");
+    restore(ed);
 }
 
 fn schedule(ed: &mut Editor) {
@@ -118,20 +138,40 @@ fn schedule(ed: &mut Editor) {
         return;
     }
     let Some(draft) = &ed.live_boolean_draft else { return };
-    let Some(inputs) = draft.inputs(&ed.scene) else { return };
-    if draft.requested == Some(inputs) || draft.preview.as_ref().is_some_and(|preview| preview.inputs == inputs) {
+    let Some(setup) = &ed.scene.live_boolean else { return };
+    if draft.requested.as_ref().is_some_and(|inputs| inputs.matches(&ed.scene, setup))
+        || draft.preview.as_ref().is_some_and(|p| p.inputs.matches(&ed.scene, setup))
+    {
         return;
     }
+    let Some(inputs) = Inputs::capture(&ed.scene, setup) else { return };
     let id = draft.id;
-    let [base, tool] = inputs.sources.map(|source| ed.scene.get(source.id).unwrap().mesh.clone());
-    ed.live_boolean_draft.as_mut().unwrap().requested = Some(inputs);
+    let base = ed.scene.get(inputs.base.id).unwrap().mesh.clone();
+    let mut tools = HashMap::new();
+    for source in &inputs.tools {
+        tools.entry(source.id).or_insert_with(|| ed.scene.get(source.id).unwrap().mesh.clone());
+    }
+    let draft = ed.live_boolean_draft.as_mut().unwrap();
+    draft.requested = Some(inputs.clone());
     ed.start_draft_job(JOB.into(), move || {
-        let extent = base.bounds().union(&tool.bounds()).extent().max_element();
-        let spacing = (extent / inputs.resolution as f32).max(1e-5);
-        let result = match oxy_topo::boolean_mesh(&base, &tool, inputs.op, Some(spacing), 0.0) {
+        let operations: Vec<_> = inputs
+            .setup
+            .tools
+            .iter()
+            .zip(&inputs.tools)
+            .map(|(tool, source)| {
+                let operation = match tool.operation {
+                    Operation::Difference => BooleanOp::Difference,
+                    Operation::Union => BooleanOp::Union,
+                    Operation::Intersection => BooleanOp::Intersection,
+                };
+                (&tools[&source.id], operation)
+            })
+            .collect();
+        let result = match oxy_topo::boolean_stack(&base, &operations, inputs.setup.resolution) {
             Ok(mesh) => Ok(Some(mesh)),
             Err(RemeshError::NoSurface) => Ok(None),
-            Err(RemeshError::NotClosed) => Err("Both operands must enclose a volume.".into()),
+            Err(RemeshError::NotClosed) => Err("All operands must enclose a volume.".into()),
             Err(error) => Err(error.to_string()),
         };
         Ok(JobResult::LiveBooleanPreview(Box::new(Preview { draft: id, inputs, result })))
@@ -143,12 +183,12 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     if draft.id != preview.draft {
         return "Live Boolean draft changed".into();
     }
-    let current = draft.inputs(&doc.scene);
-    if current != Some(preview.inputs) {
+    let current = doc.scene.live_boolean.as_ref().and_then(|setup| Inputs::capture(&doc.scene, setup));
+    if current.as_ref() != Some(&preview.inputs) {
         draft.requested = None;
-        // Show a recent result during continuous transforms. Bake still
-        // checks every source version against the current operands.
-        if current.is_some_and(|inputs| inputs.same_operation(preview.inputs)) && preview.result.is_ok() {
+        // A recent result can stay visible during a transform. Bake checks
+        // the versions of all operands as well as the full operation order.
+        if current.is_some_and(|inputs| inputs.setup == preview.inputs.setup) && preview.result.is_ok() {
             draft.preview = Some(preview);
         }
         return "Updating Live Boolean".into();
@@ -162,7 +202,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     status
 }
 
-pub(crate) fn viewport_pair(ed: &Editor) -> Option<[u64; 2]> {
+pub(crate) fn viewport_setup(ed: &Editor) -> Option<&Setup<u64>> {
     let draft = ed.live_boolean_draft.as_ref()?;
     if !draft.show_result
         || ed.sdf_draft.is_some()
@@ -183,10 +223,13 @@ pub(crate) fn viewport_pair(ed: &Editor) -> Option<[u64; 2]> {
     {
         return None;
     }
-    let current = draft.inputs(&ed.scene)?;
+    let setup = ed.scene.live_boolean.as_ref()?;
     let preview = draft.preview.as_ref()?;
-    // Keep the last result on screen while the same operands are moving.
-    (current.same_operation(preview.inputs) && preview.result.is_ok()).then_some(draft.pieces)
+    (setup == &preview.inputs.setup
+        && preview.result.is_ok()
+        && source(&ed.scene, setup.base).is_some()
+        && setup.tools.iter().all(|tool| source(&ed.scene, tool.piece).is_some()))
+    .then_some(setup)
 }
 
 pub(crate) fn preview_mesh(doc: &mut Document) -> Option<&mut Mesh> {
@@ -196,66 +239,151 @@ pub(crate) fn preview_mesh(doc: &mut Document) -> Option<&mut Mesh> {
 fn bake(ed: &mut Editor) {
     ed.pointer_up();
     ed.restore_light_pieces(None);
-    let Some(draft) = &ed.live_boolean_draft else { return };
-    if !draft.ready(draft.inputs(&ed.scene)) || ed.job_blocks_active() {
+    let (Some(draft), Some(setup)) = (&ed.live_boolean_draft, &ed.scene.live_boolean) else { return };
+    let inputs = Inputs::capture(&ed.scene, setup);
+    let Some(inputs) = inputs else { return };
+    if ed.job_blocks_active()
+        || !draft
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.inputs == inputs && matches!(preview.result, Ok(Some(_))))
+    {
         return;
     }
-    let Draft { pieces, preview, .. } = ed.live_boolean_draft.take().unwrap();
-    let mesh = preview.unwrap().result.unwrap().unwrap();
+    let sources: Vec<u64> = std::iter::once(inputs.base.id).chain(inputs.tools.iter().map(|piece| piece.id)).collect();
+    let draft = ed.live_boolean_draft.take().unwrap();
+    let mesh = draft.preview.unwrap().result.unwrap().unwrap();
     let name = ed.scene.unique_name("Live Boolean");
     let mut piece = Piece::new(name, mesh);
-    piece.material.clone_from(&ed.scene.get(pieces[0]).unwrap().material);
-    ed.add_piece_hiding_sources(piece, "Bake live Boolean", &pieces);
-    ed.status = "Baked a new Boolean piece. Undo restores both operands.".into();
+    piece.material.clone_from(&ed.scene.get(inputs.base.id).unwrap().material);
+    let mut steps = ed.insert_piece_hiding_sources(piece, &sources);
+    steps.push(Step::LiveBoolean { previous: ed.scene.live_boolean.take() });
+    ed.history.record_compound("Bake live Boolean", steps);
+    ed.status = "Baked a new Boolean piece. Undo restores the setup and operands.".into();
+}
+
+fn choose_piece(ui: &mut egui::Ui, scene: &Scene, selected: &mut Option<u64>, allow: impl Fn(u64) -> bool) {
+    let name = selected.and_then(|id| scene.get(id)).map_or("Choose a piece", |piece| piece.name.as_str());
+    egui::ComboBox::from_id_salt("piece").selected_text(name).show_ui(ui, |ui| {
+        for piece in scene.pieces.iter().filter(|piece| eligible(piece) && allow(piece.id)) {
+            ui.selectable_value(selected, Some(piece.id), &piece.name);
+        }
+    });
+}
+
+fn operation_label(op: Operation) -> &'static str {
+    match op {
+        Operation::Difference => "Subtract",
+        Operation::Union => "Union",
+        Operation::Intersection => "Intersect",
+    }
+}
+
+fn edit_stack(ui: &mut egui::Ui, scene: &Scene, setup: &mut Setup<u64>) {
+    ui.push_id("base", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Base");
+            choose_piece(ui, scene, &mut setup.base, |id| setup.tools.iter().all(|tool| tool.piece != Some(id)));
+            if let [tool] = &mut setup.tools[..]
+                && ui.small_button("Swap").on_hover_text("Swap base and tool").clicked()
+            {
+                std::mem::swap(&mut setup.base, &mut tool.piece);
+            }
+        });
+    });
+    let mut remove = None;
+    let mut move_to = None;
+    let count = setup.tools.len();
+    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        for (index, tool) in setup.tools.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("operation").selected_text(operation_label(tool.operation)).show_ui(
+                        ui,
+                        |ui| {
+                            for op in [Operation::Difference, Operation::Union, Operation::Intersection] {
+                                ui.selectable_value(&mut tool.operation, op, operation_label(op));
+                            }
+                        },
+                    );
+                    choose_piece(ui, scene, &mut tool.piece, |id| setup.base != Some(id));
+                    if ui.add_enabled(index > 0, egui::Button::new("↑")).on_hover_text("Move operation up").clicked()
+                    {
+                        move_to = Some((index, index - 1));
+                    }
+                    if ui
+                        .add_enabled(index + 1 < count, egui::Button::new("↓"))
+                        .on_hover_text("Move operation down")
+                        .clicked()
+                    {
+                        move_to = Some((index, index + 1));
+                    }
+                    if ui.small_button("×").on_hover_text("Remove operation").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            });
+        }
+    });
+    if let Some(index) = remove {
+        setup.tools.remove(index);
+    } else if let Some((from, to)) = move_to {
+        setup.tools.swap(from, to);
+    }
+
+    let mut candidates = scene.pieces.iter().filter(|piece| Some(piece.id) != setup.base && eligible(piece));
+    let next = candidates
+        .clone()
+        .find(|piece| setup.tools.iter().all(|tool| tool.piece != Some(piece.id)))
+        .or_else(|| candidates.next());
+    if ui.add_enabled(count < MAX_OPERATIONS && next.is_some(), egui::Button::new("Add operation")).clicked() {
+        setup.tools.push(Tool { piece: next.map(|piece| piece.id), operation: Operation::Difference });
+    }
 }
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     if ed.live_boolean_draft.is_none() {
         return;
     }
+    let Some(mut setup) = ed.scene.live_boolean.clone() else {
+        ed.live_boolean_draft = None;
+        return;
+    };
     let mut open_window = true;
     let mut bake_result = false;
+    let mut clear = false;
     let busy = ed.job_blocks_active();
     let calculating = ed.job.as_ref().is_some_and(|job| job.label == JOB);
     let doc = &mut ed.documents[ed.active_document];
     let draft = doc.live_boolean_draft.as_mut().unwrap();
     egui::Window::new("Live Boolean (Beta)").open(&mut open_window).show(ctx, |ui| {
-        for (index, label) in [(0, "Base"), (1, "Tool")] {
-            let other = draft.pieces[1 - index];
-            let name = doc.scene.get(draft.pieces[index]).map_or("Choose a piece", |piece| piece.name.as_str());
-            egui::ComboBox::from_id_salt(label).selected_text(format!("{label} · {name}")).show_ui(ui, |ui| {
-                for piece in doc.scene.pieces.iter().filter(|p| eligible(p) && p.id != other) {
-                    ui.selectable_value(&mut draft.pieces[index], piece.id, &piece.name);
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut draft.op, BooleanOp::Difference, "Subtract");
-            ui.selectable_value(&mut draft.op, BooleanOp::Union, "Union");
-            ui.selectable_value(&mut draft.op, BooleanOp::Intersection, "Intersect");
-            if ui.small_button("Swap").on_hover_text("Swap base and tool").clicked() {
-                draft.pieces.swap(0, 1);
-            }
-        });
-        ui.add(crate::widgets::Bar(egui::Slider::new(&mut draft.resolution, 24..=128).text("Resolution")));
+        edit_stack(ui, &doc.scene, &mut setup);
+        ui.add(crate::widgets::Bar(
+            egui::Slider::new(&mut setup.resolution, MIN_RESOLUTION..=MAX_RESOLUTION).text("Resolution"),
+        ));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut draft.show_result, true, "Result");
             ui.selectable_value(&mut draft.show_result, false, "Operands");
         });
-        if draft.show_result {
-            ui.label("Select a piece in Pieces to move it. Switch to Operands to sculpt it.");
-        }
-        let inputs = draft.inputs(&doc.scene);
-        if inputs.is_none() {
-            ui.label("Choose two visible meshes with up to 500,000 triangles each.");
+        let current = draft.preview.as_ref().filter(|p| p.inputs.matches(&doc.scene, &setup));
+        if setup.tools.is_empty() {
+            ui.label("Add an operation to preview the result.");
+        } else if source(&doc.scene, setup.base).is_none()
+            || setup.tools.iter().any(|tool| source(&doc.scene, tool.piece).is_none())
+        {
+            ui.label("Choose visible operands with up to 500,000 triangles each.");
         } else if calculating {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Updating preview…");
             });
-        } else if let Some(preview) = draft.preview.as_ref().filter(|preview| Some(preview.inputs) == inputs) {
+        } else if let Some(preview) = current {
             match &preview.result {
-                Ok(Some(_)) => {}
+                Ok(Some(_)) => {
+                    if draft.show_result {
+                        ui.label("Select a piece in Pieces to move it. Switch to Operands to sculpt it.");
+                    }
+                }
                 Ok(None) => {
                     ui.label("No surface at this resolution.");
                 }
@@ -264,8 +392,24 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 }
             }
         }
-        bake_result = ui.add_enabled(!busy && draft.ready(inputs), egui::Button::new("Bake result")).clicked();
+        ui.horizontal(|ui| {
+            bake_result = ui
+                .add_enabled(
+                    !busy && current.is_some_and(|preview| matches!(preview.result, Ok(Some(_)))),
+                    egui::Button::new("Bake result"),
+                )
+                .clicked();
+            clear = ui.button("Clear setup").clicked();
+        });
     });
+    if clear {
+        change_setup(ed, None, "Clear Live Boolean");
+        ed.live_boolean_draft = None;
+        return;
+    }
+    if ed.scene.live_boolean.as_ref() != Some(&setup) {
+        change_setup(ed, Some(setup), "Edit Live Boolean");
+    }
     if !open_window {
         ed.live_boolean_draft = None;
     } else if bake_result {
@@ -274,7 +418,6 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         schedule(ed);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,19 +449,23 @@ mod tests {
         move_tool(&mut ed, tool, 0.4);
         let original_base = ed.scene.pieces[0].mesh.positions.clone();
         open(&mut ed);
-        let draft = ed.live_boolean_draft.as_mut().unwrap();
-        draft.op = BooleanOp::Intersection;
-        draft.resolution = 32;
+        let setup = ed.scene.live_boolean.as_mut().unwrap();
+        setup.tools[0].operation = Operation::Intersection;
+        setup.resolution = 32;
         schedule(&mut ed);
         move_tool(&mut ed, tool, 0.2);
         wait(&mut ed);
-        assert_eq!(viewport_pair(&ed), Some([base, tool]), "show the last completed transform preview");
+        assert_eq!(
+            viewport_setup(&ed).and_then(|setup| setup.base),
+            Some(base),
+            "show the last completed transform preview"
+        );
         bake(&mut ed);
         assert_eq!(ed.scene.pieces.len(), 2, "an outdated background result cannot be baked");
 
         schedule(&mut ed);
         wait(&mut ed);
-        assert_eq!(viewport_pair(&ed), Some([base, tool]), "{}", ed.status);
+        assert_eq!(viewport_setup(&ed).and_then(|setup| setup.base), Some(base), "{}", ed.status);
         let first = ed.preview_mesh_mut().unwrap().bounds();
         assert!(first.extent().x < 0.6);
 
@@ -342,18 +489,87 @@ mod tests {
         ed.undo();
         assert_eq!(ed.scene.pieces.len(), 2);
         assert!(ed.scene.pieces.iter().all(|piece| piece.visible));
+        assert_eq!(ed.scene.live_boolean.as_ref().unwrap().tools[0].piece, Some(tool));
 
         ed.scene.set_active(0);
         move_tool(&mut ed, tool, 2.0);
         open(&mut ed);
-        let draft = ed.live_boolean_draft.as_mut().unwrap();
-        draft.op = BooleanOp::Intersection;
-        draft.resolution = 32;
+        let setup = ed.scene.live_boolean.as_mut().unwrap();
+        setup.tools[0].operation = Operation::Intersection;
+        setup.resolution = 32;
         schedule(&mut ed);
         wait(&mut ed);
-        assert_eq!(viewport_pair(&ed), Some([base, tool]), "{}", ed.status);
+        assert_eq!(viewport_setup(&ed).and_then(|setup| setup.base), Some(base), "{}", ed.status);
         assert!(ed.preview_mesh_mut().is_none());
         bake(&mut ed);
         assert_eq!(ed.scene.pieces.len(), 2, "no surface to bake");
+    }
+
+    #[test]
+    fn saved_stack_reopens_recomputes_and_uses_the_current_order() {
+        let mut ed = Editor::for_tests();
+        let make = |name| Piece::new(name, oxy_mesh::primitives::cube(2, 1.0));
+        ed.scene.pieces = vec![make("Base"), make("Outside"), make("New solid")];
+        ed.scene.set_active(0);
+        let base = ed.scene.pieces[0].id;
+        let outside = ed.scene.pieces[1].id;
+        let solid = ed.scene.pieces[2].id;
+        move_tool(&mut ed, outside, 2.0);
+        move_tool(&mut ed, solid, -2.0);
+        open(&mut ed);
+        change_setup(
+            &mut ed,
+            Some(Setup {
+                base: Some(base),
+                resolution: 48,
+                tools: vec![
+                    Tool { piece: Some(outside), operation: Operation::Intersection },
+                    Tool { piece: Some(solid), operation: Operation::Union },
+                ],
+            }),
+            "Edit Live Boolean",
+        );
+        assert!(ed.is_modified());
+
+        // Closing the panel before saving keeps the real project setup.
+        ed.live_boolean_draft = None;
+        ed.scene.pieces.swap(0, 2);
+        let path = std::env::temp_dir().join(format!("oxy-live-boolean-stack-{}.oxb", std::process::id()));
+        let expected = ed.scene_data().live_boolean.unwrap();
+        assert!(ed.save(&path), "{}", ed.status);
+        let mut reopened = Editor::for_tests();
+        assert!(reopened.open_project(&path), "{}", reopened.status);
+        std::fs::remove_file(path).unwrap();
+        assert!(!reopened.is_modified());
+        assert_eq!(reopened.scene_data().live_boolean, Some(expected));
+        assert!(reopened.live_boolean_draft.is_some(), "reopen the saved window");
+        assert!(reopened.preview_mesh_mut().is_none(), "preview must be rebuilt");
+
+        schedule(&mut reopened);
+        wait(&mut reopened);
+        let result = reopened.preview_mesh_mut().expect("later union restores an empty intermediate");
+        assert!(result.bounds().center().x < -1.8);
+        let before = reopened.scene.live_boolean.clone().unwrap();
+        let mut reversed = before.clone();
+        reversed.tools.swap(0, 1);
+        change_setup(&mut reopened, Some(reversed), "Edit Live Boolean");
+        bake(&mut reopened);
+        assert_eq!(reopened.scene.pieces.len(), 3, "changed operation order invalidates the bake");
+        schedule(&mut reopened);
+        wait(&mut reopened);
+        assert!(viewport_setup(&reopened).is_some());
+        assert!(reopened.preview_mesh_mut().is_none(), "intersection now runs last");
+
+        reopened.undo();
+        assert_eq!(reopened.scene.live_boolean.as_ref(), Some(&before));
+        schedule(&mut reopened);
+        wait(&mut reopened);
+        bake(&mut reopened);
+        assert_eq!(reopened.scene.pieces.len(), 4);
+        assert!(reopened.scene.pieces[..3].iter().all(|piece| !piece.visible));
+        assert!(reopened.scene.live_boolean.is_none());
+        reopened.undo();
+        assert_eq!(reopened.scene.live_boolean, Some(before));
+        assert!(reopened.scene.pieces.iter().all(|piece| piece.visible));
     }
 }

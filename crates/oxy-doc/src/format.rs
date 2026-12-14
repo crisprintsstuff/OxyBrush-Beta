@@ -144,6 +144,7 @@
 //!   and bits 5–6 hold horizontal and vertical flips. Earlier readers ignore
 //!   those bits.
 //! - `RROT` (optional): f32 fine rotation in radians for the immediately preceding REFI.
+//! - `LBOL` (optional): a Live Boolean setup and its ordered tool references.
 //! - `OMPH` (optional): OxyMorph source indices, saved vertex correspondence,
 //!   keep weights, paint settings, and comparison view. Version 2 adds
 //!   appearance blending flags and projected triangle correspondence.
@@ -695,6 +696,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         && scene.pieces.get(base.piece as usize).is_some_and(|piece| base.matches(&piece.mesh))
     {
         sections.push((*b"VDMB", encode_vdm_base(base)));
+    }
+    if let Some(raw) = scene.live_boolean.as_ref().and_then(|setup| setup.encode(scene.pieces.len())) {
+        sections.push((*b"LBOL", raw));
     }
     if let Some(morph) = &scene.oxymorph {
         sections.push((*b"OMPH", encode_morph(morph)));
@@ -1566,6 +1570,7 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
     let mut scene = SceneData::default();
     let mut reference_bytes = 0;
     let mut rotation_target = None;
+    let mut live_boolean = None;
     for _ in 0..count {
         let tag: [u8; 4] = r.take(4)?.try_into().expect("4 bytes");
         let target = rotation_target.take();
@@ -1573,6 +1578,7 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let packed_len = r.u64()?;
         let crc = r.u32()?;
         let morph = &tag == b"OMPH";
+        let boolean = &tag == b"LBOL";
         let vdm_base = &tag == b"VDMB";
         let cameras = &tag == b"CAMR";
         let render_material = &tag == b"PMAT";
@@ -1605,6 +1611,7 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             || sdf_model
             || checkpoint
             || morph
+            || boolean
             || vdm_base
             || cameras
             || splats
@@ -1667,6 +1674,10 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             && (raw_len > (VDM_HEADER_BYTES + 12 * crate::vdm::MAX_VDM_PLANE_SIZE) as u64 || scene.vdm_base.is_some())
         {
             log::warn!("ignoring oversized or repeated VDM bake reference");
+            continue;
+        }
+        if boolean && (raw_len > crate::live_boolean::MAX_BYTES as u64 || live_boolean.is_some()) {
+            log::warn!("ignoring oversized or repeated Live Boolean setup");
             continue;
         }
         if morph && raw_len > (MORPH_HEADER_BYTES + 1 + MAX_MORPH_VERTICES * MORPH_PROJECTED_BYTES) as u64 {
@@ -2415,6 +2426,7 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                     log::warn!("ignoring unsupported or damaged VDM bake reference");
                 }
             }
+            b"LBOL" => live_boolean = Some(raw),
             b"OMPH" => match decode_morph(&raw) {
                 Some(saved) => scene.oxymorph = Some(saved),
                 None => log::warn!("ignoring unsupported or damaged OxyMorph session"),
@@ -2440,6 +2452,12 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
     {
         log::warn!("ignoring VDM bake reference that does not match its saved target");
         scene.vdm_base = None;
+    }
+    if let Some(raw) = live_boolean {
+        scene.live_boolean = crate::live_boolean::Setup::decode(&raw, scene.pieces.len());
+        if scene.live_boolean.is_none() {
+            log::warn!("ignoring unsupported or damaged Live Boolean setup");
+        }
     }
     // No `PIEC` sections is an empty scene, not a damaged file.
     Ok(scene)
@@ -5105,6 +5123,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         }
     }
 
@@ -5168,6 +5187,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let bytes = encode(&data);
         assert_eq!(bytes.windows(4).filter(|w| w == b"CAGE").count(), 1);
@@ -5218,6 +5238,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PLYC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5253,6 +5274,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PLYC").count(), 0);
     }
@@ -5329,6 +5351,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"STRK").count(), 1);
         let decoded = decode(&bytes).unwrap().pieces.remove(0);
@@ -5402,6 +5425,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"CRSE").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5451,6 +5475,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PINS").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5473,6 +5498,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PINS").count(), 0);
     }
@@ -5596,6 +5622,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBE").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5648,6 +5675,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBX").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5707,6 +5735,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5738,6 +5767,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert!(!bytes.windows(4).any(|w| w == b"TUBC"));
     }
@@ -5784,6 +5814,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBP").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5850,6 +5881,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TPRC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5875,6 +5907,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert!(!bytes.windows(4).any(|w| w == b"TPRC"));
     }
@@ -5990,6 +6023,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let bytes = encode(&scene);
         let back = decode(&bytes).unwrap();
@@ -6029,6 +6063,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         let mut reopened = decode(&bytes).unwrap().pieces.remove(0).into_piece();
         let stack = reopened.multires.as_mut().unwrap();
@@ -6069,6 +6104,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let bytes = encode(&scene);
         assert_eq!(bytes.windows(4).filter(|w| w == b"MRPT").count(), 1);
@@ -6113,6 +6149,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let bytes = encode(&scene);
         assert_eq!(bytes.windows(4).filter(|w| w == b"MRCC").count(), 1);
@@ -6181,6 +6218,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let points_at_theirs = |p: &Piece| {
             let map = p.current_origin().expect("origin while topology is unchanged");
@@ -6201,6 +6239,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let bytes = encode(&saved);
         assert_eq!(bytes.windows(4).filter(|w| w == b"VMAP").count(), 1);
@@ -6259,6 +6298,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"MATL").count(), 1);
         let back = decode(&bytes).unwrap();
@@ -6416,6 +6456,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let bytes = encode(&scene);
         let back = decode(&bytes).unwrap();

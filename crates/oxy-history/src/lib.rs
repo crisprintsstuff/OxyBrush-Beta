@@ -36,6 +36,7 @@ enum Change {
     SplatPlacement(oxy_doc::splats::SplatPlacement),
     SplatBinding(Option<oxy_doc::splats::SplatBinding>),
     Cameras(oxy_doc::cameras::ShotCameras),
+    LiveBoolean(Option<oxy_doc::live_boolean::Setup<u64>>),
     Rig {
         piece: u64,
         previous: Option<Box<oxy_mesh::rig::Rig>>,
@@ -162,6 +163,9 @@ pub enum Step {
         previous: oxy_mesh::rig::Rig,
         weight_bytes: usize,
     },
+    LiveBoolean {
+        previous: Option<oxy_doc::live_boolean::Setup<u64>>,
+    },
     Cameras {
         previous: oxy_doc::cameras::ShotCameras,
     },
@@ -284,6 +288,7 @@ impl From<Step> for Change {
             Step::SkinWeights { piece, previous, weight_bytes } => {
                 Change::Rig { piece, previous: Some(Box::new(previous)), weight_bytes }
             }
+            Step::LiveBoolean { previous } => Change::LiveBoolean(previous),
             Step::Cameras { previous } => Change::Cameras(previous),
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
@@ -397,7 +402,8 @@ impl Change {
             | Change::SplatReference(_)
             | Change::SplatPlacement(_)
             | Change::SplatBinding(_)
-            | Change::Cameras(_) => None,
+            | Change::Cameras(_)
+            | Change::LiveBoolean(_) => None,
             Change::Compound(c) => {
                 let first = c.first()?.single_piece()?;
                 c.iter().all(|x| x.single_piece() == Some(first)).then_some(first)
@@ -436,7 +442,8 @@ impl Change {
             | Change::SplatReference(_)
             | Change::SplatPlacement(_)
             | Change::SplatBinding(_)
-            | Change::Cameras(_) => false,
+            | Change::Cameras(_)
+            | Change::LiveBoolean(_) => false,
             Change::Compound(c) => c.iter().any(|x| x.touches(id)),
         }
     }
@@ -511,6 +518,7 @@ impl Change {
                 s.points.len() * 56 + 256 + s.binding.as_ref().map_or(0, oxy_doc::splats::SplatBinding::bytes)
             }),
             Change::References(refs) => refs.iter().map(|r| r.pixels.len() + 128).sum::<usize>() + 32,
+            Change::LiveBoolean(setup) => setup.as_ref().map_or(0, |s| std::mem::size_of_val(s.tools.as_slice())),
             Change::Cameras(cameras) => cameras.shots.iter().map(|shot| shot.name.capacity() + 128).sum(),
             Change::Compound(c) => c.iter().map(Change::bytes).sum(),
         }
@@ -520,6 +528,10 @@ impl Change {
     fn swap(&mut self, scene: &mut Scene) -> Option<u64> {
         self.ensure_uncompressed();
         match self {
+            Change::LiveBoolean(previous) => {
+                std::mem::swap(previous, &mut scene.live_boolean);
+                None
+            }
             Change::Cameras(previous) => {
                 std::mem::swap(previous, &mut scene.cameras);
                 None
@@ -1274,6 +1286,25 @@ mod tests {
         s.pieces.push(Piece::new("B", primitives::icosphere(2, 1.0)));
         let b = s.pieces[1].id;
         (s, a, b)
+    }
+
+    #[test]
+    fn clearing_a_live_boolean_setup_is_undoable() {
+        use oxy_doc::live_boolean::{Operation, Setup, Tool};
+        let (mut scene, base, tool) = two_pieces();
+        let setup = Setup {
+            base: Some(base),
+            resolution: 64,
+            tools: vec![Tool { piece: Some(tool), operation: Operation::Difference }],
+        };
+        scene.live_boolean = Some(setup.clone());
+        let mut history = History::default();
+        history.record("Clear Live Boolean", Step::LiveBoolean { previous: scene.live_boolean.take() });
+
+        assert_eq!(history.undo(&mut scene).as_deref(), Some("Clear Live Boolean"));
+        assert_eq!(scene.live_boolean, Some(setup));
+        assert_eq!(history.redo(&mut scene).as_deref(), Some("Clear Live Boolean"));
+        assert!(scene.live_boolean.is_none());
     }
 
     #[test]

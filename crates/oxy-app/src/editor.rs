@@ -6545,6 +6545,7 @@ impl Editor {
         self.oxymorph = None;
         self.measure = None;
         self.scene = scene;
+        crate::live_boolean_ui::restore(self);
         self.performance_operation = None;
         if comparison {
             self.apply_pane_canvas();
@@ -8057,10 +8058,15 @@ impl Editor {
     }
 
     pub(crate) fn add_piece_hiding_source(&mut self, piece: Piece, label: &str, source: Option<u64>) {
-        self.add_piece_hiding_sources(piece, label, source.as_slice());
+        let mut steps = self.insert_piece_hiding_sources(piece, source.as_slice());
+        if steps.len() == 1 {
+            self.history.record(label, steps.pop().unwrap());
+        } else {
+            self.history.record_compound(label, steps);
+        }
     }
 
-    pub(crate) fn add_piece_hiding_sources(&mut self, mut piece: Piece, label: &str, sources: &[u64]) {
+    pub(crate) fn insert_piece_hiding_sources(&mut self, mut piece: Piece, sources: &[u64]) -> Vec<Step> {
         self.pointer_up();
         ensure_symmetry_center(&mut piece);
         let index = self.scene.pieces.len();
@@ -8073,13 +8079,8 @@ impl Editor {
             }
         }
         self.scene.set_active(index);
-        let inserted = Step::Inserted { index };
-        if steps.is_empty() {
-            self.history.record(label, inserted);
-        } else {
-            steps.push(inserted);
-            self.history.record_compound(label, steps);
-        }
+        steps.push(Step::Inserted { index });
+        steps
     }
 
     pub fn add_primitive(&mut self, which: &str) {
@@ -9057,7 +9058,7 @@ impl Editor {
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
     /// or a curve stroke), if any.
     pub fn preview_mesh_mut(&mut self) -> Option<&mut Mesh> {
-        if crate::live_boolean_ui::viewport_pair(self).is_some() {
+        if crate::live_boolean_ui::viewport_setup(self).is_some() {
             return crate::live_boolean_ui::preview_mesh(&mut self.documents[self.active_document]);
         }
         if self.current_patch_preview().is_some() {
@@ -9139,7 +9140,7 @@ impl Editor {
 
     /// The piece replaced by a preview that keeps the piece's material.
     pub fn preview_in_place(&self) -> Option<u64> {
-        if let Some([base, _]) = crate::live_boolean_ui::viewport_pair(self) {
+        if let Some(base) = crate::live_boolean_ui::viewport_setup(self).and_then(|setup| setup.base) {
             return Some(base);
         }
         if let Some(review) = self.current_patch_preview() {
@@ -23699,6 +23700,8 @@ mod tests {
         let mut e = editor();
         e.add_primitive("cube");
         assert!(e.is_modified());
+        crate::live_boolean_ui::open(&mut e);
+        let setup = e.scene_data().live_boolean.unwrap();
         assert!(e.save(&dir.join("test")));
         assert!(!e.is_modified());
         assert!(e.title().starts_with("test.oxb"));
@@ -23708,6 +23711,8 @@ mod tests {
         assert_eq!(f.scene.pieces.len(), 2);
         assert_eq!(f.scene.pieces[1].name, "Cube");
         assert!(!f.history.can_undo());
+        assert_eq!(f.scene_data().live_boolean, Some(setup));
+        assert!(f.live_boolean_draft.is_some());
 
         // Unsaved changes require confirmation before opening another file.
         f.add_primitive("plane");
