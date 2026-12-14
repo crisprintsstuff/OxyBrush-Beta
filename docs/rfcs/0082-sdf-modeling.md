@@ -350,6 +350,26 @@ surface cannot discard that work.
 The [Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
 mesh to a block-shaped copy through its own workflow.
 
+## Direct viewport rendering
+
+[Stable issue #697](https://github.com/crisprintsstuff/OxyBrush/issues/697)
+also asks for real-time ray marching. The current viewport displays a
+contoured mesh and updates its local pages as the field changes. Direct
+rendering is still planned.
+
+Start with bounded ray marching of the analytic sphere and box stack.
+Use the same transforms and combination rules as the editor. Write the
+hit depth into the viewport so polygon pieces in front of the SDF
+occlude it correctly. Keep the existing surface extraction for exports
+and for material or hardware paths that need it. A later pass can
+render sparse edited tiles directly and upload only the tiles a brush
+changes.
+
+Compare silhouettes and depth against the contoured preview in both
+camera modes. Include rays that start inside a shape, thin cuts, and
+overlapping polygon pieces. Measure frame time and GPU memory during
+transforms and brush drags before making direct rendering the default.
+
 ## Beta availability
 
 OxyBrush 6.0.0-beta.5.5 includes depth-limited carving, chisel profiles,

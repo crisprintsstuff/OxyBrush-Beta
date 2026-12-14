@@ -272,6 +272,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             |e| e.show_color_filter = true,
         ),
         cmd(ed, Cmd::DeformFit, "unify normalize size centre center scale", Editor::deform_fit_standard_size),
+        cmd(ed, Cmd::LiveBoolean, "non-destructive CSG union subtract intersect", crate::live_boolean_ui::open),
         cmd(ed, Cmd::Decimate, "topology reduce polygons triangles simplify", crate::decimate_ui::open),
         cmd(ed, Cmd::SdfModeling, "volume voxel boolean primitives signed distance field", crate::sdf_ui::open),
         cmd(ed, Cmd::NewSdfModel, "pieces add new sdf volume model", crate::sdf_ui::open_new),
