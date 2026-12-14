@@ -850,6 +850,10 @@ impl App {
         let mut action = None;
         let mut canvas = egui::Rect::NOTHING;
         let ed = &mut self.editor;
+        let allow_volume_pages = !ed.view.wireframe || ed.view.wireframe_opacity <= 0.001;
+        if let Some(draft) = &mut ed.sdf_draft {
+            draft.enable_viewport_pages = allow_volume_pages;
+        }
         let mut out = self.egui_ctx.run_ui(raw, |ui| {
             (action, canvas) = ui::draw(ui, ed);
         });
@@ -1008,9 +1012,13 @@ impl App {
         };
         let kept_proxies: Vec<u64> = ed.documents[ed.active_document].proxies.keys().map(|&id| proxy_id(id)).collect();
         let keep_navigation_preview = ed.progressive_viewport && g.navigation_preview.mesh().is_some();
+        let mut volume_page_ids: Vec<_> =
+            ed.sdf_draft.iter().flat_map(crate::sdf_ui::Draft::retained_page_ids).collect();
+        volume_page_ids.sort_unstable();
         g.viewport.retain(|id| {
             ids.contains(&id)
                 || draft_ids.contains(&id)
+                || volume_page_ids.binary_search(&id).is_ok()
                 || sources.contains(&id)
                 || (previewing && !single_mix && id == PREVIEW_ID)
                 || (morph_pair.is_some() && id == MIX_ID)
@@ -1478,9 +1486,10 @@ impl App {
         }
 
         if !draft_ids.is_empty() {
-            let mut draw_draft = |id, mesh: &mut oxy_mesh::Mesh| {
-                let wire = all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
-                g.viewport.sync(&g.device, &g.queue, id, mesh, hard_edge_angle, wire);
+            let mut draw_draft = |id, mesh: &mut oxy_mesh::Mesh, page: bool| {
+                let wire = !page && all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
+                let angle = if page { 180.0 } else { hard_edge_angle };
+                g.viewport.sync(&g.device, &g.queue, id, mesh, angle, wire);
                 items.push(oxy_render::DrawItem {
                     id,
                     active: true,
@@ -1495,11 +1504,17 @@ impl App {
             };
             if draft_count > 0 {
                 for (id, draft) in (DRAFT_ID..sdf_id).zip(ed.plugin_draft_mut()) {
-                    draw_draft(id, &mut draft.mesh);
+                    draw_draft(id, &mut draft.mesh, false);
                 }
             }
-            if sdf_preview && let Some(mesh) = ed.sdf_draft.as_mut().and_then(|draft| draft.mesh.as_mut()) {
-                draw_draft(sdf_id, mesh);
+            if sdf_preview && let Some(draft) = ed.sdf_draft.as_mut() {
+                if let Some(pages) = draft.live_pages() {
+                    for (id, mesh) in pages.values_mut() {
+                        draw_draft(*id, mesh, true);
+                    }
+                } else if let Some(mesh) = draft.mesh.as_mut() {
+                    draw_draft(sdf_id, mesh, false);
+                }
             }
         }
 

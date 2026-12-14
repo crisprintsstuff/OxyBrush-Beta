@@ -266,7 +266,8 @@ the contour around the former stroke footprint. A full-resolution
 cache also reuses unaffected tiles across commits when a stroke was
 previewed at lower resolution. Cold builds use the full contourer
 when there is no live stroke. Assemble the result into one mesh for
-topology cleanup and viewport upload. This adapts Kizamu’s local
+topology cleanup and viewport upload. [Voxel Sculpt](0085-voxel-sculpt.md)
+updates its viewport pages directly during a drag. This adapts Kizamu’s local
 triangle regeneration to the existing dual contourer.
 [Kizamu, §6.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 

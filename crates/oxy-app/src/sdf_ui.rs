@@ -11,13 +11,19 @@ use oxy_doc::sdf::SdfModel;
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
-use oxy_topo::sdf_model::{self, BrushOperation, MeshSource, Operation, Primitive, Shape, StrokePreviewCache};
+use oxy_topo::sdf_model::{
+    self, BrushOperation, MeshSource, Operation, PreviewPages, Primitive, Shape, StrokePreviewCache,
+};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PREVIEW_JOB: &str = "SDF preview";
 const DRAG_RESOLUTION: u32 = 40;
 static NEXT_DRAFT: AtomicU64 = AtomicU64::new(1);
+static NEXT_VOLUME_PAGE: AtomicU64 = AtomicU64::new(1 << 59);
+
+pub(crate) type ViewportPages = BTreeMap<[i32; 3], (u64, Mesh)>;
 
 pub(crate) struct Draft {
     id: u64,
@@ -38,6 +44,9 @@ pub(crate) struct Draft {
     requested: Option<u64>,
     completed: Option<u64>,
     preview_caches: [StrokePreviewCache; 2],
+    pub(crate) enable_viewport_pages: bool,
+    gpu_pages: [ViewportPages; 2],
+    live_page_slot: Option<usize>,
     pub(crate) mesh: Option<Mesh>,
     error: Option<&'static str>,
 }
@@ -48,7 +57,12 @@ pub struct Preview {
     interactive: bool,
     cache_slot: usize,
     cache: StrokePreviewCache,
-    result: Result<Option<Mesh>, &'static str>,
+    result: Result<DraftPreview, &'static str>,
+}
+
+enum DraftPreview {
+    Mesh(Option<Box<Mesh>>),
+    Pages(PreviewPages),
 }
 
 struct ShapeDrag {
@@ -79,6 +93,9 @@ impl Draft {
             requested: None,
             completed: None,
             preview_caches: Default::default(),
+            enable_viewport_pages: false,
+            gpu_pages: Default::default(),
+            live_page_slot: None,
             mesh: None,
             error: None,
         }
@@ -116,6 +133,31 @@ impl Draft {
     fn changed(&mut self) {
         self.revision += 1;
         self.error = None;
+    }
+
+    pub(crate) fn retained_page_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.gpu_pages.iter().flat_map(|pages| pages.values().map(|(id, _)| *id))
+    }
+
+    pub(crate) fn live_pages(&mut self) -> Option<&mut ViewportPages> {
+        let slot = self.live_page_slot?;
+        (self.enable_viewport_pages && self.brushes.drag.is_some()).then(|| &mut self.gpu_pages[slot])
+    }
+
+    fn apply_pages(&mut self, slot: usize, preview: PreviewPages) {
+        let pages = &mut self.gpu_pages[slot];
+        if preview.reset {
+            pages.clear();
+        }
+        for (origin, mesh) in preview.updates {
+            if let Some(mesh) = mesh {
+                let id =
+                    pages.get(&origin).map_or_else(|| NEXT_VOLUME_PAGE.fetch_add(1, Ordering::Relaxed), |(id, _)| *id);
+                pages.insert(origin, (id, mesh));
+            } else {
+                pages.remove(&origin);
+            }
+        }
     }
 
     pub(crate) fn preview_target(&self) -> Option<u64> {
@@ -282,6 +324,7 @@ fn schedule(ed: &mut Editor) {
     let strokes = draft.brushes.strokes.clone();
     let pending = draft.brushes.pending();
     let show_mask = draft.brushes.has_mask() || pending.as_ref().is_some_and(|s| s.operation.is_mask());
+    let page_preview = draft.voxel_sculpt && draft.enable_viewport_pages && draft.brushes.drag.is_some() && !show_mask;
     let interactive = draft.previewing();
     let dragging = draft.interacting();
     let adaptive_detail = draft.adaptive_detail && !dragging;
@@ -291,16 +334,22 @@ fn schedule(ed: &mut Editor) {
     let mut cache = std::mem::take(&mut draft.preview_caches[cache_slot]);
     draft.requested = Some(revision);
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
-        let result = cache
-            .mesh_with_source(source.as_ref(), &shapes, &strokes, pending.as_ref(), resolution, adaptive_detail)
-            .map(|mesh| {
-                mesh.map(|mut mesh| {
-                    if show_mask {
-                        sdf_model::tint_volume_mask(&mut mesh, &strokes, pending.as_ref());
-                    }
-                    mesh
+        let result = if page_preview {
+            cache
+                .pages_with_source(source.as_ref(), &shapes, &strokes, pending.as_ref(), resolution)
+                .map(DraftPreview::Pages)
+        } else {
+            cache
+                .mesh_with_source(source.as_ref(), &shapes, &strokes, pending.as_ref(), resolution, adaptive_detail)
+                .map(|mesh| {
+                    DraftPreview::Mesh(mesh.map(|mut mesh| {
+                        if show_mask {
+                            sdf_model::tint_volume_mask(&mut mesh, &strokes, pending.as_ref());
+                        }
+                        Box::new(mesh)
+                    }))
                 })
-            });
+        };
         Ok(JobResult::SdfPreview(Box::new(Preview { draft: id, revision, interactive, cache_slot, cache, result })))
     });
 }
@@ -312,10 +361,24 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     // A superseded mesh may still have useful committed samples. The cache
     // checks the lattice and stroke prefix before it reuses any field.
     draft.preview_caches[preview.cache_slot] = preview.cache;
+    let result = match preview.result {
+        Ok(DraftPreview::Pages(pages)) => {
+            // Consume every delta for this draft, even if the pointer has
+            // moved on. Changes from the next worker build on these pages.
+            draft.apply_pages(preview.cache_slot, pages);
+            if draft.brushes.drag.is_some() {
+                draft.live_page_slot = Some(preview.cache_slot);
+                return "Brushing SDF volume".into();
+            }
+            return "SDF preview superseded".into();
+        }
+        Ok(DraftPreview::Mesh(mesh)) => Ok(mesh.map(|mesh| *mesh)),
+        Err(error) => Err(error),
+    };
     if preview.interactive && draft.brushes.editing_curve() {
         if preview.revision == draft.revision {
             draft.completed = Some(preview.revision);
-            match preview.result {
+            match result {
                 Ok(mesh) => draft.mesh = mesh,
                 Err(error) => draft.error = Some(error),
             }
@@ -325,7 +388,8 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     if preview.interactive && draft.interacting() {
         // Keep the preview moving even if the pointer already requested the next pose.
         // These meshes are only for inspection. Save waits for the final revision.
-        if let Ok(Some(mesh)) = preview.result {
+        if let Ok(Some(mesh)) = result {
+            draft.live_page_slot = None;
             let previous = draft.mesh.replace(mesh);
             if let Some(drag) = &mut draft.brushes.drag
                 && drag.source.is_none()
@@ -339,7 +403,8 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
         return "SDF preview superseded".into();
     }
     draft.completed = Some(preview.revision);
-    let (mesh, error) = match preview.result {
+    draft.live_page_slot = None;
+    let (mesh, error) = match result {
         Ok(mesh) => (mesh, None),
         Err(error) if draft.voxel_sculpt => {
             // Keep the last preview visible while the user undoes a stroke
@@ -835,6 +900,54 @@ mod tests {
     }
 
     #[test]
+    fn live_voxel_pages_keep_the_settled_mesh_until_release() {
+        use crate::editor::PointerButton;
+
+        let mut ed = Editor::for_tests();
+        ed.scene = Scene::empty();
+        open_voxel(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let center = ed.canvas_size() * 0.5;
+        let depth = ed.canvas_size().y * 0.30;
+        let (origin, ray) = ed.camera.ray(center, ed.canvas_size());
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.enable_viewport_pages = true;
+        let solid = draft.mesh.as_ref().unwrap().topology_version();
+        let draw = |ed: &mut Editor, fraction: f32| {
+            ed.pointer_moved(center + Vec2::Y * depth * fraction);
+            schedule(ed);
+            wait_preview(ed);
+        };
+        ed.pointer_moved(center);
+        ed.pointer_down(PointerButton::Primary);
+        draw(&mut ed, 1.0);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert_eq!(draft.mesh.as_ref().unwrap().topology_version(), solid);
+        let pages = draft.live_pages().unwrap();
+        assert!(pages.len() > 1);
+        assert!(pages.values().all(|(_, mesh)| mesh.raycast(origin, ray).is_none()));
+        let ids: Vec<_> = pages.values().map(|(id, _)| *id).collect();
+        draw(&mut ed, 0.0);
+        let pages = ed.sdf_draft.as_mut().unwrap().live_pages().unwrap();
+        assert!(pages.values().any(|(_, mesh)| mesh.raycast(origin, ray).is_some()));
+        assert!(pages.values().any(|(id, _)| ids.contains(id)));
+
+        draw(&mut ed, 1.0);
+        ed.pointer_released();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert!(draft.live_pages().is_none());
+        assert!(draft.ready());
+        assert!(draft.mesh.as_ref().unwrap().raycast(origin, ray).is_none());
+        ed.undo();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        assert!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().raycast(origin, ray).is_some());
+    }
+
+    #[test]
     fn converted_mesh_sculpts_and_reopens_without_the_original_piece() {
         use crate::editor::PointerButton;
 
@@ -1161,7 +1274,7 @@ mod tests {
             interactive: false,
             cache_slot: 0,
             cache: Default::default(),
-            result: Ok(Some(oxy_mesh::primitives::icosphere(1, 1.0))),
+            result: Ok(DraftPreview::Mesh(Some(Box::new(oxy_mesh::primitives::icosphere(1, 1.0))))),
         };
         draft.shapes[0].center = Vec3::X;
         draft.revision += 1;

@@ -383,6 +383,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         path: vec![hit.point],
     });
     let draft = ed.sdf_draft.as_mut().expect("brush started on a draft");
+    draft.live_page_slot = None;
     draft.brushes.drag = Some(BrushDrag {
         stroke,
         source: None,

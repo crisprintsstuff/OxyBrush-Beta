@@ -9,6 +9,7 @@ use glam::{IVec3, Quat, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod coarse;
@@ -284,6 +285,27 @@ pub fn sculpted_mesh(
 #[derive(Default)]
 pub struct StrokePreviewCache {
     checkpoint: Option<Checkpoint>,
+    history: VecDeque<(usize, Checkpoint)>,
+    #[cfg(test)]
+    replay_start: usize,
+}
+
+/// Updates to the viewport's independently drawable contour pages.
+pub struct PreviewPages {
+    /// The consumer must discard pages from the previous lattice.
+    pub reset: bool,
+    /// A missing mesh removes the page at the supplied origin.
+    pub updates: Vec<([i32; 3], Option<Mesh>)>,
+}
+
+enum PreviewMode {
+    Mesh { adaptive_detail: bool },
+    Pages,
+}
+
+enum PreviewResult {
+    Mesh(Option<Box<Mesh>>),
+    Pages(PreviewPages),
 }
 
 struct Checkpoint {
@@ -349,6 +371,19 @@ impl TiledSurface {
 }
 
 impl Checkpoint {
+    fn snapshot(&self) -> Self {
+        Self {
+            layout: self.layout,
+            first_sampled: self.first_sampled,
+            coarse_sampling: self.coarse_sampling,
+            source: self.source.clone(),
+            primitives: self.primitives.clone(),
+            strokes: self.strokes.clone(),
+            field: self.field.clone(),
+            surface: None,
+        }
+    }
+
     fn append_strokes(&mut self, strokes: &[BrushStroke]) -> FxHashSet<IVec3> {
         let mut changed = FxHashSet::default();
         let appended = &strokes[self.strokes.len()..];
@@ -396,12 +431,11 @@ impl Checkpoint {
         changed
     }
 
-    fn tiled_mesh(
+    fn update_surface(
         &mut self,
         overlay: &FxHashMap<IVec3, FieldTile>,
-        fine_tiles: Option<&FxHashSet<IVec3>>,
         mut changed: FxHashSet<IVec3>,
-    ) -> Option<Mesh> {
+    ) -> &mut TiledSurface {
         let fresh = self.surface.is_none();
         let surface = self.surface.get_or_insert_with(|| TiledSurface::new(&self.field, self.layout));
         surface.apply_overlay(&self.field, overlay, self.layout.dense, &mut changed);
@@ -411,7 +445,7 @@ impl Checkpoint {
         if !changed.is_empty() {
             surface.tiles.update(&surface.band, &changed);
         }
-        surface.tiles.mesh(surface.band.transform, fine_tiles)
+        surface
     }
 }
 
@@ -489,6 +523,37 @@ impl StrokePreviewCache {
         resolution: u32,
         adaptive_detail: bool,
     ) -> Result<Option<Mesh>, &'static str> {
+        match self.evaluate(source, primitives, strokes, pending, resolution, PreviewMode::Mesh { adaptive_detail })? {
+            PreviewResult::Mesh(mesh) => Ok(mesh.map(|mesh| *mesh)),
+            PreviewResult::Pages(_) => unreachable!(),
+        }
+    }
+
+    /// Regenerate only changed drawable pages for an interactive preview.
+    pub fn pages_with_source(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        primitives: &[Primitive],
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+    ) -> Result<PreviewPages, &'static str> {
+        match self.evaluate(source, primitives, strokes, pending, resolution, PreviewMode::Pages)? {
+            PreviewResult::Pages(pages) => Ok(pages),
+            PreviewResult::Mesh(_) => unreachable!(),
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        primitives: &[Primitive],
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        mode: PreviewMode,
+    ) -> Result<PreviewResult, &'static str> {
+        let adaptive_detail = matches!(mode, PreviewMode::Mesh { adaptive_detail: true });
         if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
@@ -513,7 +578,11 @@ impl StrokePreviewCache {
             .fold(source.map_or(Aabb::EMPTY, |source| source.bounds()), |bounds, next| bounds.union(&next));
         if bounds.is_empty() {
             self.checkpoint = None;
-            return Ok(None);
+            self.history.clear();
+            return Ok(match mode {
+                PreviewMode::Mesh { .. } => PreviewResult::Mesh(None),
+                PreviewMode::Pages => PreviewResult::Pages(PreviewPages { reset: true, updates: Vec::new() }),
+            });
         }
 
         // Reserve the same space for every target within this grab's reach.
@@ -550,9 +619,9 @@ impl StrokePreviewCache {
         }
         let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
         let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64;
-        // Extending the set of addressable tiles does not change the lattice.
-        // Undo, primitive edits or a new lattice seed a new field.
-        let matched = self.checkpoint.as_ref().is_some_and(|saved| {
+        // Match the lattice and the entire stored stroke prefix before
+        // reusing a field, including after undo or a divergent edit.
+        let matches = |saved: &Checkpoint| {
             saved.layout == (SamplingLayout { expand: saved.layout.expand, ..layout })
                 && saved.first_sampled == first_sampled
                 && saved.coarse_sampling == coarse_sampling
@@ -563,35 +632,53 @@ impl StrokePreviewCache {
                 }
                 && saved.primitives == primitives
                 && strokes.starts_with(&saved.strokes)
-        });
+        };
+        let matched = self.checkpoint.as_ref().is_some_and(matches);
         if !matched {
-            let seed_len = first_sampled.into_iter().chain(first_clay).fold(strokes.len(), usize::min);
-            let seed = &strokes[..seed_len];
-            let field = match source {
-                Some(source) => sample_mesh_grid(source, primitives, layout)?,
-                None => sample_grid(primitives, seed.iter(), layout, coarse_sampling),
-            };
-            self.checkpoint = Some(Checkpoint {
-                layout,
-                first_sampled,
-                coarse_sampling,
-                source: source.cloned(),
-                primitives: primitives.to_vec(),
-                strokes: seed.to_vec(),
-                field,
-                surface: None,
-            });
+            self.checkpoint = Some(
+                if let Some((_, saved)) =
+                    self.history.iter().filter(|(_, saved)| matches(saved)).max_by_key(|(_, saved)| saved.strokes.len())
+                {
+                    saved.snapshot()
+                } else {
+                    let seed_len = first_sampled.into_iter().chain(first_clay).fold(strokes.len(), usize::min);
+                    let seed = &strokes[..seed_len];
+                    let field = match source {
+                        Some(source) => sample_mesh_grid(source, primitives, layout)?,
+                        None => sample_grid(primitives, seed.iter(), layout, coarse_sampling),
+                    };
+                    Checkpoint {
+                        layout,
+                        first_sampled,
+                        coarse_sampling,
+                        source: source.cloned(),
+                        primitives: primitives.to_vec(),
+                        strokes: seed.to_vec(),
+                        field,
+                        surface: None,
+                    }
+                },
+            );
         }
         let saved = self.checkpoint.as_mut().expect("stroke checkpoint initialized");
         saved.layout = layout;
+        let appended = saved.strokes.len() < strokes.len();
+        #[cfg(test)]
+        {
+            self.replay_start = saved.strokes.len();
+        }
         let changed = saved.append_strokes(strokes);
-        if pending.is_none() && !matched {
+        if matched && appended {
+            remember_field(&mut self.history, saved, matches);
+        }
+        if pending.is_none() && !matched && matches!(mode, PreviewMode::Mesh { .. }) {
             // Cold builds and one-shot baking avoid building a tile cache.
-            return Ok(if layout.dense {
+            let mesh = if layout.dense {
                 contour(&narrow_grid(&saved.field), fine_tiles.as_ref())
             } else {
                 contour(&saved.field.grid, fine_tiles.as_ref())
-            });
+            };
+            return Ok(PreviewResult::Mesh(mesh.map(Box::new)));
         }
 
         let overlay = if let Some(pending) = pending.filter(|stroke| !stroke.operation.is_mask()) {
@@ -608,8 +695,45 @@ impl StrokePreviewCache {
         } else {
             FxHashMap::default()
         };
-        Ok(saved.tiled_mesh(&overlay, fine_tiles.as_ref(), changed))
+        let surface = saved.update_surface(&overlay, changed);
+        Ok(match mode {
+            PreviewMode::Mesh { .. } => {
+                PreviewResult::Mesh(surface.tiles.mesh(surface.band.transform, fine_tiles.as_ref()).map(Box::new))
+            }
+            PreviewMode::Pages => PreviewResult::Pages(surface.tiles.take_pages(&surface.band)),
+        })
     }
+}
+
+fn remember_field(
+    history: &mut VecDeque<(usize, Checkpoint)>,
+    current: &Checkpoint,
+    matches: impl Fn(&Checkpoint) -> bool,
+) {
+    // Limit both the replay interval and retained copy size. Save working
+    // fields only, following Kizamu §§4.3 and 5.3. GPU pages and contour
+    // overlays remain specific to the active preview.
+    const INTERVAL: usize = 8;
+    const MAX_SNAPSHOTS: usize = 4;
+    const MAX_BYTES: usize = 24 * 1024 * 1024;
+    let count = current.strokes.len();
+    if count == 0
+        || !count.is_multiple_of(INTERVAL)
+        || history.iter().any(|(_, entry)| entry.strokes.len() == count && matches(entry))
+    {
+        return;
+    }
+    let bytes = current.field.snapshot_bytes()
+        + current.strokes.iter().map(|stroke| stroke.points.len() + stroke.normals.len()).sum::<usize>()
+            * size_of::<Vec3>()
+        + count * size_of::<BrushStroke>();
+    if bytes > MAX_BYTES {
+        return;
+    }
+    while history.len() >= MAX_SNAPSHOTS || history.iter().map(|(bytes, _)| *bytes).sum::<usize>() + bytes > MAX_BYTES {
+        history.pop_front();
+    }
+    history.push_back((bytes, current.snapshot()));
 }
 
 fn check_growth_budget<'a>(
@@ -1000,6 +1124,155 @@ mod tests {
 
     fn sphere(operation: Operation) -> Primitive {
         Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation }
+    }
+
+    #[test]
+    fn live_pages_change_locally_and_match_the_settled_surface() {
+        let shapes = [sphere(Operation::Add)];
+        let resolution = 40;
+        let history = [BrushStroke::new(
+            BrushOperation::AddClay,
+            0.32,
+            0.0,
+            (0..=36).map(|step| Vec3::NEG_X * (0.9 + 0.25 * step as f32)).collect(),
+        )];
+        let mut cache = StrokePreviewCache::default();
+        let mut pages = FxHashMap::default();
+        let apply = |pages: &mut FxHashMap<_, _>, update: PreviewPages| {
+            if update.reset {
+                pages.clear();
+            }
+            for (key, mesh) in update.updates {
+                if let Some(mesh) = mesh {
+                    pages.insert(key, mesh);
+                } else {
+                    pages.remove(&key);
+                }
+            }
+        };
+        let upload_bytes = |mesh: &Mesh| mesh.vertex_count() * 36 + mesh.triangle_count() * 12;
+        apply(&mut pages, cache.pages_with_source(None, &shapes, &history, None, resolution).unwrap());
+        let initial_pages = pages.len();
+        let original = cache.mesh(&shapes, &history, None, resolution).unwrap().unwrap();
+        let mut page_us = Vec::new();
+        let mut full_us = Vec::new();
+        let mut page_bytes = Vec::new();
+        let mut whole = StrokePreviewCache::default();
+        whole.mesh(&shapes, &history, None, resolution).unwrap();
+        whole.mesh(&shapes, &history, None, resolution).unwrap();
+        for step in 0..15 {
+            let cut = BrushStroke::new(
+                BrushOperation::Subtract,
+                0.14,
+                0.0,
+                vec![Vec3::new(0.75 + 0.005 * step as f32, 0.0, 0.68)],
+            );
+            let time = std::time::Instant::now();
+            let update = cache.pages_with_source(None, &shapes, &history, Some(&cut), resolution).unwrap();
+            page_us.push(time.elapsed().as_micros());
+            assert!(!update.reset);
+            assert!(update.updates.len() < initial_pages);
+            page_bytes
+                .push(update.updates.iter().filter_map(|(_, mesh)| mesh.as_ref()).map(upload_bytes).sum::<usize>());
+            apply(&mut pages, update);
+            let time = std::time::Instant::now();
+            let full = whole.mesh(&shapes, &history, Some(&cut), resolution).unwrap().unwrap();
+            full_us.push(time.elapsed().as_micros());
+            let mut faces: Vec<_> = pages.values().flat_map(oriented_facets).collect();
+            faces.sort_unstable();
+            assert!(faces == oriented_facets(&full), "page faces diverged at drag sample {step}");
+        }
+        // Every duplicated seam vertex should carry the same field normal.
+        let mut normals = FxHashMap::default();
+        let mut duplicates = 0;
+        for mesh in pages.values() {
+            for (point, normal) in mesh.positions.iter().zip(&mesh.normals) {
+                if let Some(previous) = normals.insert(point.to_array().map(f32::to_bits), *normal) {
+                    duplicates += 1;
+                    assert_eq!(previous, *normal);
+                }
+            }
+        }
+        assert!(duplicates > 0);
+        apply(&mut pages, cache.pages_with_source(None, &shapes, &history, None, resolution).unwrap());
+        let mut restored: Vec<_> = pages.values().flat_map(oriented_facets).collect();
+        restored.sort_unstable();
+        assert!(restored == oriented_facets(&original), "retracting the preview left stale faces");
+
+        let lengthen = BrushStroke::new(
+            BrushOperation::AddClay,
+            0.32,
+            0.0,
+            (0..=16).map(|step| Vec3::NEG_X * (9.8 + 0.25 * step as f32)).collect(),
+        );
+        apply(&mut pages, cache.pages_with_source(None, &shapes, &history, Some(&lengthen), resolution).unwrap());
+        assert!(pages.len() > initial_pages, "growth should create new viewport pages");
+        apply(&mut pages, cache.pages_with_source(None, &shapes, &history, None, resolution).unwrap());
+        assert_eq!(pages.len(), initial_pages, "cancel must remove newly created pages");
+
+        page_us.sort_unstable();
+        full_us.sort_unstable();
+        page_bytes.sort_unstable();
+        eprintln!(
+            "Live volume preview p95 at {resolution} cells, pages/full: {} / {} us, {} / {} estimated geometry bytes",
+            page_us[14],
+            full_us[14],
+            page_bytes[14],
+            upload_bytes(&original),
+        );
+    }
+
+    #[test]
+    fn long_session_restores_a_field_prefix_for_undo_redo_and_forks() {
+        let shapes = [sphere(Operation::Add)];
+        let mut cache = StrokePreviewCache::default();
+        let mut strokes = Vec::new();
+        for i in 0..56 {
+            let angle = i as f32 * 0.2;
+            strokes.push(BrushStroke::new(
+                BrushOperation::Smooth,
+                0.42,
+                0.2,
+                vec![Vec3::new(angle.cos(), angle.sin(), 0.0)],
+            ));
+            cache.mesh(&shapes, &strokes, None, 56).unwrap();
+        }
+        assert!(cache.history.len() <= 4);
+        assert!(cache.history.iter().map(|(bytes, _)| bytes).sum::<usize>() <= 24 * 1024 * 1024);
+        let undo = &strokes[..55];
+        let began = std::time::Instant::now();
+        let warm = cache.mesh(&shapes, undo, None, 56).unwrap().unwrap();
+        let warm_time = began.elapsed();
+        assert_eq!(cache.replay_start, 48);
+        let began = std::time::Instant::now();
+        let cold = sculpted_mesh(&shapes, undo, 56).unwrap().unwrap();
+        let cold_time = began.elapsed();
+        assert_eq!(oriented_facets(&warm), oriented_facets(&cold));
+        let redone = cache.mesh(&shapes, &strokes, None, 56).unwrap().unwrap();
+        assert_eq!(cache.replay_start, 55);
+        assert_eq!(oriented_facets(&redone), oriented_facets(&sculpted_mesh(&shapes, &strokes, 56).unwrap().unwrap()));
+        strokes[51].points[0] = Vec3::Z;
+        let forked = cache.mesh(&shapes, &strokes, None, 56).unwrap().unwrap();
+        assert_eq!(cache.replay_start, 48);
+        assert_eq!(oriented_facets(&forked), oriented_facets(&sculpted_mesh(&shapes, &strokes, 56).unwrap().unwrap()));
+        // Alternate warm and cold runs so one scheduler pause does not
+        // dominate the comparison. Leave mesh equality checks outside the
+        // timed section.
+        let mut warm_times = vec![warm_time];
+        let mut cold_times = vec![cold_time];
+        for _ in 0..4 {
+            cache.mesh(&shapes, &strokes, None, 56).unwrap();
+            let began = std::time::Instant::now();
+            sculpted_mesh(&shapes, &strokes[..55], 56).unwrap();
+            cold_times.push(began.elapsed());
+            let began = std::time::Instant::now();
+            cache.mesh(&shapes, &strokes[..55], None, 56).unwrap();
+            warm_times.push(began.elapsed());
+            assert_eq!(cache.replay_start, 48);
+        }
+        warm_times.sort_unstable();
+        cold_times.sort_unstable();
+        eprintln!("56-stroke undo at 56 cells, median checkpoint/full: {:?} / {:?}", warm_times[2], cold_times[2]);
     }
 
     #[test]
