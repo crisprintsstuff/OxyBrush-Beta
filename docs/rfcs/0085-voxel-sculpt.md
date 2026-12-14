@@ -1,13 +1,13 @@
 # RFC 0085 · Voxel Sculpt
 
-**Status** · First desktop Beta milestone
+**Status** · Bore and Add Clay in desktop Beta
 
 ## Direction
 
-Treat the volume as clay that can grow into empty space. A later Add
-brush should allocate tiles where material is added and keep the sampling
-detail of existing areas as the sculpt grows. Sparse allocation gives
-artists room to build outward within the machine's memory budget.
+Treat the volume as clay that can grow into empty space. Add Clay
+allocates tiles along the brush path and keeps the original voxel
+spacing as the sculpt grows. Sparse allocation gives artists room to
+build outward within the tile budget.
 
 ## Workflow
 
@@ -19,7 +19,12 @@ the cut. The depth readout tracks the cutter through the interior.
 For a through-hole, drag until the cutter clears the back, then release
 and orbit to inspect both openings.
 
-Release to keep one stroke. Press Escape to cancel the active bore.
+Switch to **Add Clay**, press an existing surface, and draw past its
+silhouette. The brush stays at the depth of the first hit, so you can
+curve the stroke in the view plane into empty space. Orbit and start a
+new stroke to build in another direction.
+
+Release to keep one stroke. Press Escape to cancel the active stroke.
 **Undo stroke** and **Redo stroke** work inside the draft. **Save model**
 keeps the volume editable in the project, and **Bake mesh** creates a
 polygon piece. Reopen an editable piece using the same Voxel Sculpt command.
@@ -39,8 +44,21 @@ show the cut as it develops. The displayed triangles come from the
 volume and reflect its changing topology without a manual remesh step.
 Store the absolute cutter path as a subtract stroke in the project's
 existing editable volume recipe. The first milestone uses a straight,
-view-aligned bore. Free-space paths that turn inside the volume and
-adding clay beyond the current surface remain follow-up work.
+view-aligned bore. Free-space paths that turn in depth remain a
+follow-up.
+
+## Add Clay milestone
+
+Sweep a round addition through a view plane anchored at the first hit.
+Keep the origin and voxel spacing of the volume before its first clay
+stroke. Sample additional tiles along each segment, and regenerate
+contour tiles only around changed samples. The preview uses a lower
+resolution while dragging and restores the chosen resolution on release.
+The radius, path length, and tile budget bound each edit. Use **Undo stroke**
+to recover from a budget error.
+
+Save the Add Clay path in the optional editable volume recipe. An older
+version can still open the piece's polygon mesh.
 
 ## Acceptance
 
@@ -48,3 +66,8 @@ Start with a solid sphere. Bore through it in one gesture and verify that
 both ends open onto the same tunnel. Undo to restore the solid sphere,
 redo the cut, then save and reopen the editable piece. The same tunnel
 should remain when the volume is rebuilt at the saved resolution.
+
+With the tunnel still open, draw one connected clay arm beyond the
+sphere's starting bounds. Both tunnel openings should stay clear, and
+undo, redo, save, and reopen should preserve the edits. At the same
+resolution, the untouched tunnel triangles should match the original.

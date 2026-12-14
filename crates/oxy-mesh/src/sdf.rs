@@ -127,6 +127,7 @@ pub enum BrushOperation {
     Chisel(ChiselProfile),
     HeightAdd,
     Grab,
+    AddClay,
 }
 
 /// Bound the stretch of a single soft Grab Volume move.
@@ -138,7 +139,7 @@ impl BrushOperation {
     }
 
     pub fn is_additive(self) -> bool {
-        matches!(self, Self::Add | Self::HeightAdd)
+        matches!(self, Self::Add | Self::HeightAdd | Self::AddClay)
     }
 }
 
@@ -186,6 +187,7 @@ impl BrushStroke {
             && (self.surface_limit().is_none() || self.amount > 0.0)
             && self.valid_normals()
             && (!self.operation.is_mask() || self.amount == 0.0)
+            && (self.operation != BrushOperation::AddClay || self.amount == 0.0)
             && (self.operation != BrushOperation::Grab
                 || self.amount == 0.0
                     && matches!(self.points.as_slice(), [start, target]

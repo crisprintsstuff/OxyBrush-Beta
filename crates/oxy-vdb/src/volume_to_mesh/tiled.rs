@@ -7,7 +7,7 @@ use crate::tree::{LEAF_DIM, LEAF_VOXELS, LeafNode, Transform, VdbFloatGrid};
 use glam::{IVec3, Vec3};
 use oxy_mesh::Mesh;
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 const VERTICES_PER_TILE: u32 = (LEAF_VOXELS * MAX_PIECES) as u32;
 
@@ -35,35 +35,62 @@ impl Tile {
     }
 }
 
-/// The lattice size is fixed for the lifetime of this cache. References in
-/// cached triangles pack a tile index and an index into that tile's vertices.
+/// References in cached triangles pack a slot and a vertex within that tile.
+/// The starting lattice supports direct indexing. Surface tiles outside it
+/// get slots on demand.
 pub(crate) struct TileContour {
     blocks: IVec3,
     tiles: Vec<Option<Tile>>,
+    outside: FxHashMap<IVec3, usize>,
+    vacant: Vec<usize>,
 }
 
 impl TileContour {
     pub(crate) fn new(blocks: IVec3) -> Self {
         let count = (blocks.x * blocks.y * blocks.z) as usize;
-        Self { blocks, tiles: std::iter::repeat_with(|| None).take(count).collect() }
+        Self {
+            blocks,
+            tiles: std::iter::repeat_with(|| None).take(count).collect(),
+            outside: FxHashMap::default(),
+            vacant: Vec::new(),
+        }
     }
 
-    fn tile_index(&self, origin: IVec3) -> Option<usize> {
+    fn fixed_slot(&self, origin: IVec3) -> Option<usize> {
         let c = origin / LEAF_DIM;
-        if c.cmplt(IVec3::ZERO).any() || c.cmpge(self.blocks).any() {
-            return None;
+        (c.cmpge(IVec3::ZERO).all() && c.cmplt(self.blocks).all())
+            .then(|| (c.x + self.blocks.x * (c.y + self.blocks.y * c.z)) as usize)
+    }
+
+    fn slot(&self, origin: IVec3) -> Option<usize> {
+        self.fixed_slot(origin).or_else(|| self.outside.get(&origin).copied())
+    }
+
+    fn replace(&mut self, origin: IVec3, tile: Option<Tile>) {
+        if let Some(slot) = self.fixed_slot(origin) {
+            self.tiles[slot] = tile;
+        } else if let Some(tile) = tile {
+            let slot = self.outside.entry(origin).or_insert_with(|| {
+                self.vacant.pop().unwrap_or_else(|| {
+                    self.tiles.push(None);
+                    self.tiles.len() - 1
+                })
+            });
+            self.tiles[*slot] = Some(tile);
+        } else if let Some(slot) = self.outside.remove(&origin) {
+            self.tiles[slot] = None;
+            self.vacant.push(slot);
         }
-        Some((c.x + self.blocks.x * (c.y + self.blocks.y * c.z)) as usize)
     }
 
     #[cfg(test)]
     pub(crate) fn tile_cells_address(&self, origin: IVec3) -> Option<usize> {
-        let tile = self.tiles[self.tile_index(origin)?].as_ref()?;
+        let tile = self.tiles[self.slot(origin)?].as_ref()?;
         Some(tile.cells.as_ptr() as usize)
     }
 
     fn vertex(&self, base: IVec3, edge: usize) -> Option<(u32, Vec3)> {
-        let tile_index = self.tile_index(VdbFloatGrid::leaf_origin(base))?;
+        let tile_index = self.slot(VdbFloatGrid::leaf_origin(base))?;
         let tile = self.tiles[tile_index].as_ref()?;
         let cell_index = tile.cell_indices[LeafNode::offset_of(base)] as usize;
         let cell = tile.cells.get(cell_index)?;
@@ -82,14 +109,13 @@ impl TileContour {
         let changed_cells = halo(changed, -1);
         let cells: Vec<_> = changed_cells
             .par_iter()
-            .filter_map(|&origin| {
-                let index = self.tile_index(origin)?;
+            .map(|&origin| {
                 let tile = grid.leaves.get(&origin).and_then(|leaf| Tile::new(contour_leaf(grid, leaf, 0.0)));
-                Some((index, tile))
+                (origin, tile)
             })
             .collect();
-        for (index, tile) in cells {
-            self.tiles[index] = tile;
+        for (origin, tile) in cells {
+            self.replace(origin, tile);
         }
 
         // An edge's face owner lies in or above its four cells. Referencing
@@ -98,7 +124,7 @@ impl TileContour {
         let faces: Vec<_> = changed_faces
             .par_iter()
             .filter_map(|&origin| {
-                let index = self.tile_index(origin)?;
+                let index = self.slot(origin)?;
                 let tile = self.tiles[index].as_ref()?;
                 let mut triangles = Vec::new();
                 for cell in &tile.cells {
