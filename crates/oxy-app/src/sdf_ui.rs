@@ -93,7 +93,7 @@ impl Draft {
     }
 
     fn ready(&self) -> bool {
-        !self.previewing() && self.completed == Some(self.revision) && self.mesh.is_some()
+        !self.previewing() && self.completed == Some(self.revision) && self.error.is_none() && self.mesh.is_some()
     }
 
     fn interacting(&self) -> bool {
@@ -341,6 +341,12 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     draft.completed = Some(preview.revision);
     let (mesh, error) = match preview.result {
         Ok(mesh) => (mesh, None),
+        Err(error) if draft.voxel_sculpt => {
+            // Keep the last preview visible while the user undoes a stroke
+            // that went over budget at the final resolution.
+            draft.error = Some(error);
+            return error.into();
+        }
         Err(error) => (None, Some(error)),
     };
     draft.mesh = mesh;
@@ -348,7 +354,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     match (&draft.mesh, error) {
         (Some(mesh), _) => format!("SDF preview ready ({} triangles)", mesh.triangle_count()),
         (None, Some(error)) => error.into(),
-        (None, None) if draft.voxel_sculpt => "No surface. Undo a bore to restore the volume.".into(),
+        (None, None) if draft.voxel_sculpt => "No surface. Undo a stroke to restore the volume.".into(),
         (None, None) => "No surface. Add a shape or move a cutter.".into(),
     }
 }
@@ -562,7 +568,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label("Cells along longest side");
+                        let fixed_voxel_spacing = draft.voxel_sculpt
+                            || draft.brushes.strokes.iter().any(|stroke| stroke.operation == BrushOperation::AddClay);
+                        ui.label(if fixed_voxel_spacing {
+                            "Cells along starting volume"
+                        } else {
+                            "Cells along longest side"
+                        });
                         changed |= ui
                             .add(
                                 DragValue::new(&mut draft.resolution)
@@ -592,7 +604,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             } else if let Some(mesh) = &draft.mesh {
                 ui.label(format!("{} triangles", mesh.triangle_count()));
             } else if draft.voxel_sculpt {
-                ui.label("No surface. Undo a bore to restore the volume.");
+                ui.label("No surface. Undo a stroke to restore the volume.");
             } else if draft.brushes.tool.is_some() {
                 ui.label("No surface. Undo a stroke or switch to Shapes.");
             } else {

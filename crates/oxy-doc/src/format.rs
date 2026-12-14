@@ -2870,14 +2870,17 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_STROKE_HEADER_BYTES * oxy_mesh::sdf::MAX_BRUSH_STROKES
     + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS
     + 1 // SDFM v8 detail flag
-    + 8 + 24 * oxy_mesh::sdf::MAX_SOURCE_ELEMENTS; // SDFM v11 mesh counts and records
+    + 8 + 24 * oxy_mesh::sdf::MAX_SOURCE_ELEMENTS // SDFM v11 mesh counts and records
+    + 1; // SDFM v12 source flag
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
 
     let rotated =
         model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.source.is_some() {
+    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::AddClay) {
+        12
+    } else if model.source.is_some() {
         11
     } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::Grab) {
         10
@@ -2939,6 +2942,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 BrushOperation::Chisel(ChiselProfile::VGroove) => 8,
                 BrushOperation::HeightAdd => 9,
                 BrushOperation::Grab => 10,
+                BrushOperation::AddClay => 11,
             });
             raw.extend_from_slice(&stroke.radius.to_le_bytes());
             if version >= 4 {
@@ -2952,6 +2956,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     }
     if version >= 8 {
         raw.push(u8::from(model.adaptive_detail));
+    }
+    if version >= 12 {
+        raw.push(u8::from(model.source.is_some()));
     }
     if let Some(source) = &model.source {
         raw.extend_from_slice(&(source.positions().len() as u32).to_le_bytes());
@@ -2977,7 +2984,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let version = r.u32()?;
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        2..=11 => SDF_ROTATED_PRIMITIVE_BYTES,
+        2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3033,6 +3040,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 8 if version >= 7 => BrushOperation::Chisel(ChiselProfile::VGroove),
                 9 if version >= 9 => BrushOperation::HeightAdd,
                 10 if version >= 10 => BrushOperation::Grab,
+                11 if version >= 12 => BrushOperation::AddClay,
                 _ => return Err(invalid()),
             };
             let radius = r.f32()?;
@@ -3064,7 +3072,16 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     } else {
         false
     };
-    let source = if version >= 11 {
+    let has_source = if version >= 12 {
+        match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid()),
+        }
+    } else {
+        version == 11
+    };
+    let source = if has_source {
         let positions = r.u32()? as usize;
         let faces = r.u32()? as usize;
         if positions > MAX_SOURCE_ELEMENTS || faces > MAX_SOURCE_ELEMENTS {
@@ -4476,6 +4493,23 @@ mod tests {
         let last_corner = raw.len() - 4;
         raw[last_corner..].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn sdf_add_clay_keeps_an_optional_source_in_the_recipe() {
+        use oxy_mesh::sdf::{BrushOperation, BrushStroke, MeshSource, Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let sphere = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let mut model = crate::sdf::SdfModel::new(vec![sphere], 64, &mesh);
+        model.brush_strokes.push(BrushStroke::new(BrushOperation::AddClay, 0.25, 0.0, vec![Vec3::X, Vec3::X * 1.4]));
+        let raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &12_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        assert!(decode_sdf_model(&raw[..raw.len() - 1]).is_err());
+        model.primitives.clear();
+        model.source = Some(std::sync::Arc::new(MeshSource::new(mesh.positions, mesh.triangles).unwrap()));
+        assert_eq!(decode_sdf_model(&encode_sdf_model(&model)).unwrap(), model);
     }
 
     #[test]
