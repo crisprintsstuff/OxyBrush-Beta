@@ -1309,6 +1309,7 @@ pub enum JobResult {
         source: [u64; 3],
     },
     DecimationPreview(Box<crate::decimate_ui::Preview>),
+    LiveBooleanPreview(Box<crate::live_boolean_ui::Preview>),
     OxyRemeshPreview(Box<crate::oxyremesh_ui::Preview>),
     SdfPreview(Box<crate::sdf_ui::Preview>),
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
@@ -8055,21 +8056,29 @@ impl Editor {
         self.add_piece_hiding_source(piece, label, None);
     }
 
-    pub(crate) fn add_piece_hiding_source(&mut self, mut piece: Piece, label: &str, source: Option<u64>) {
+    pub(crate) fn add_piece_hiding_source(&mut self, piece: Piece, label: &str, source: Option<u64>) {
+        self.add_piece_hiding_sources(piece, label, source.as_slice());
+    }
+
+    pub(crate) fn add_piece_hiding_sources(&mut self, mut piece: Piece, label: &str, sources: &[u64]) {
         self.pointer_up();
         ensure_symmetry_center(&mut piece);
         let index = self.scene.pieces.len();
         self.scene.pieces.push(piece);
-        let hidden = source.and_then(|id| self.scene.get_mut(id)).filter(|p| p.visible).map(|p| {
-            p.visible = false;
-            Step::Visible { piece: p.id, previous: true }
-        });
+        let mut steps = Vec::new();
+        for &id in sources {
+            if let Some(piece) = self.scene.get_mut(id).filter(|piece| piece.visible) {
+                piece.visible = false;
+                steps.push(Step::Visible { piece: id, previous: true });
+            }
+        }
         self.scene.set_active(index);
         let inserted = Step::Inserted { index };
-        if let Some(hidden) = hidden {
-            self.history.record_compound(label, vec![hidden, inserted]);
-        } else {
+        if steps.is_empty() {
             self.history.record(label, inserted);
+        } else {
+            steps.push(inserted);
+            self.history.record_compound(label, steps);
         }
     }
 
@@ -9048,6 +9057,9 @@ impl Editor {
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
     /// or a curve stroke), if any.
     pub fn preview_mesh_mut(&mut self) -> Option<&mut Mesh> {
+        if crate::live_boolean_ui::viewport_pair(self).is_some() {
+            return crate::live_boolean_ui::preview_mesh(&mut self.documents[self.active_document]);
+        }
         if self.current_patch_preview().is_some() {
             return self.patches.review.as_mut().map(|r| &mut r.mesh);
         }
@@ -9127,6 +9139,9 @@ impl Editor {
 
     /// The piece replaced by a preview that keeps the piece's material.
     pub fn preview_in_place(&self) -> Option<u64> {
+        if let Some([base, _]) = crate::live_boolean_ui::viewport_pair(self) {
+            return Some(base);
+        }
         if let Some(review) = self.current_patch_preview() {
             return Some(review.piece);
         }
@@ -10774,6 +10789,9 @@ impl Editor {
         }
         let is_active = doc_idx == self.active_document;
         match result {
+            Ok(JobResult::LiveBooleanPreview(preview)) => {
+                crate::live_boolean_ui::finish(&mut self.documents[doc_idx], *preview)
+            }
             Ok(JobResult::DecimationPreview(preview)) => {
                 crate::decimate_ui::finish(&mut self.documents[doc_idx], *preview)
             }

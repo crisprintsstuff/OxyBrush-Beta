@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Live Boolean preview (Beta).** Preview subtract, union, and intersect as two mesh pieces change. Bake a separate result and keep both original pieces. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
+
 ## [6.0.0-beta.5.8] - 2026-12-14
 
 ### Added
