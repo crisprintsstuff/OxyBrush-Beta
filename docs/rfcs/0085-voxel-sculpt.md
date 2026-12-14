@@ -1,6 +1,6 @@
 # RFC 0085 · Voxel Sculpt
 
-**Status** · Bore and Add Clay in desktop Beta
+**Status** · Bore, Carve Path, and Add Clay in desktop Beta
 
 ## Direction
 
@@ -19,10 +19,11 @@ the cut. The depth readout tracks the cutter through the interior.
 For a through-hole, drag until the cutter clears the back, then release
 and orbit to inspect both openings.
 
-Switch to **Add Clay**, press an existing surface, and draw past its
-silhouette. The brush stays at the depth of the first hit, so you can
-curve the stroke in the view plane into empty space. Orbit and start a
-new stroke to build in another direction.
+Choose **Carve Path** to cut a curved tunnel or **Add Clay** to build
+outward. Start on the surface. While still dragging, hold **Shift** and
+move up to push the tip deeper or down to pull it closer. Release
+**Shift** and keep drawing at that depth. The highlighted ring shows the
+tool tip and the depth readout measures from the first hit.
 
 Release to keep one stroke. Press Escape to cancel the active stroke.
 **Undo stroke** and **Redo stroke** work inside the draft. **Save model**
@@ -43,13 +44,13 @@ Use the [SDF field sampler and contour cache](0082-sdf-modeling.md) to
 show the cut as it develops. The displayed triangles come from the
 volume and reflect its changing topology without a manual remesh step.
 Store the absolute cutter path as a subtract stroke in the project's
-existing editable volume recipe. The first milestone uses a straight,
-view-aligned bore. Free-space paths that turn in depth remain a
-follow-up.
+existing editable volume recipe. Bore follows a straight ray through
+the first hit.
 
 ## Add Clay milestone
 
-Sweep a round addition through a view plane anchored at the first hit.
+Sweep a round addition through the volume, starting in the view plane
+at the first hit.
 Keep the origin and voxel spacing of the volume before its first clay
 stroke. Sample additional tiles along each segment, and regenerate
 contour tiles only around changed samples. The preview uses a lower
@@ -62,7 +63,7 @@ version can still open the piece's polygon mesh.
 
 ## Live previews and stroke history
 
-During a Bore or Add Clay drag, group the contour tiles into independently
+During a Voxel Sculpt drag, group the contour tiles into independently
 drawable viewport pages. Update the pages touched by the new and old
 brush footprints, including the neighboring tiles whose faces share
 edited samples. Use field normals at shared vertices to keep page
@@ -77,6 +78,15 @@ matches the source and sampling parameters and replay the remaining
 strokes. Snapshots live in memory. The project still stores the editable
 recipe. [Kizamu, §§4.3 and 5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
+## Depth-controlled paths
+
+Carve Path and Add Clay accumulate a continuous sweep. During a depth
+adjustment the tip stays on its current screen ray. Once Shift is
+released, lateral motion resumes from the tip at its new depth. This
+keeps the path continuous when switching between the two motions.
+Record the path in world space so both edits replay with the existing
+volume recipe. [Kizamu, §§4.2 and 4.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
 ## Acceptance
 
 Start with a solid sphere. Bore through it in one gesture and verify that
@@ -88,3 +98,7 @@ With the tunnel still open, draw one connected clay arm beyond the
 sphere's starting bounds. Both tunnel openings should stay clear, and
 undo, redo, save, and reopen should preserve the edits. At the same
 resolution, the untouched tunnel triangles should match the original.
+
+Start a fresh sphere and cut a tunnel with one bend. Push Carve Path to
+the middle, then release Shift and exit through a side. Verify both
+openings and the solid rear wall through undo, redo, save, and reopen.

@@ -1277,6 +1277,10 @@ impl Keymap {
         rows.push((format!("{} (hold)", self.smooth.label()), "Smooth brush".into()));
         rows.push((format!("{} (hold)", self.mask.label()), "Mask brush".into()));
         rows.push((format!("{} (hold)", self.invert.label()), "Invert the brush (carve)".into()));
+        rows.push((
+            "Hold Shift while dragging vertically".into(),
+            "Adjust depth with Voxel Sculpt’s Carve Path or Add Clay".into(),
+        ));
         match self.mask_empty {
             MaskEmpty::Box => {
                 rows.push((

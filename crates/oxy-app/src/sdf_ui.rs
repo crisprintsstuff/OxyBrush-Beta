@@ -113,6 +113,10 @@ impl Draft {
         !self.previewing() && self.completed == Some(self.revision) && self.error.is_none() && self.mesh.is_some()
     }
 
+    fn brush_operation(&self) -> Option<BrushOperation> {
+        if self.voxel_sculpt { Some(self.brushes.voxel_tool.operation()) } else { self.brushes.tool }
+    }
+
     fn interacting(&self) -> bool {
         self.drag.is_some() || self.brushes.drag.is_some() || self.brushes.holding_curve()
     }
@@ -273,7 +277,6 @@ pub(crate) fn open_voxel(ed: &mut Editor) {
     open(ed);
     if let Some(draft) = &mut ed.sdf_draft {
         draft.voxel_sculpt = true;
-        draft.brushes.tool = Some(oxy_topo::sdf_model::BrushOperation::Subtract);
     }
 }
 
@@ -628,7 +631,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             let changed = ui
                 .add_enabled_ui(!draft.interacting(), |ui| {
                     let mut changed = brush::controls(ui, draft);
-                    if draft.brushes.tool.is_none() {
+                    if draft.brush_operation().is_none() {
                         changed |= shape_controls(ui, draft);
                     }
                     ui.separator();
@@ -670,7 +673,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label(format!("{} triangles", mesh.triangle_count()));
             } else if draft.voxel_sculpt {
                 ui.label("No surface. Undo a stroke to restore the volume.");
-            } else if draft.brushes.tool.is_some() {
+            } else if draft.brush_operation().is_some() {
                 ui.label("No surface. Undo a stroke or switch to Shapes.");
             } else {
                 ui.label("No surface. Add a shape or move a cutter.");
@@ -729,7 +732,7 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
     let Some(draft) = ed.sdf_draft.as_ref().filter(|_| viewport_active(ed)) else {
         return;
     };
-    if let Some(operation) = draft.brushes.tool {
+    if let Some(operation) = draft.brush_operation() {
         if !crate::measure_ui::active(ed) {
             brush::overlay(ui, ed, canvas, draft, operation);
         }
@@ -776,7 +779,7 @@ pub(crate) fn dragging(ed: &Editor) -> bool {
 }
 
 pub(crate) fn gizmo_layout(ed: &Editor) -> Option<(GizmoMode, pose::Layout)> {
-    let draft = ed.sdf_draft.as_ref().filter(|draft| draft.brushes.tool.is_none())?;
+    let draft = ed.sdf_draft.as_ref().filter(|draft| draft.brush_operation().is_none())?;
     let shape = draft.shapes.get(draft.selected)?;
     let mode = draft.gizmo;
     let axes = if mode == GizmoMode::Move { Mat3::IDENTITY } else { Mat3::from_quat(shape.shape.rotation()) };
@@ -792,7 +795,7 @@ pub(crate) fn start_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     if !ed.pointer_in_canvas() {
         return false;
     }
-    if ed.sdf_draft.as_ref().is_some_and(|draft| draft.brushes.tool.is_some()) {
+    if ed.sdf_draft.as_ref().is_some_and(|draft| draft.brush_operation().is_some()) {
         return brush::start(ed, pixel);
     }
     let Some((mode, layout)) = gizmo_layout(ed) else { return false };
@@ -869,7 +872,7 @@ pub(crate) fn brush_history(ed: &mut Editor, redo: bool) -> bool {
     if !viewport_active(ed) {
         return false;
     }
-    let Some(draft) = ed.sdf_draft.as_mut().filter(|draft| draft.brushes.tool.is_some()) else { return false };
+    let Some(draft) = ed.sdf_draft.as_mut().filter(|draft| draft.brush_operation().is_some()) else { return false };
     if draft.brushes.drag.is_some() || draft.brushes.editing_curve() {
         if !redo {
             brush::cancel(draft);
@@ -881,7 +884,7 @@ pub(crate) fn brush_history(ed: &mut Editor, redo: bool) -> bool {
 }
 
 pub(crate) fn can_step_brush(ed: &Editor, redo: bool) -> Option<bool> {
-    let draft = ed.sdf_draft.as_ref().filter(|d| d.brushes.tool.is_some() && viewport_active(ed))?;
+    let draft = ed.sdf_draft.as_ref().filter(|d| d.brush_operation().is_some() && viewport_active(ed))?;
     Some(draft.brushes.can_step(redo))
 }
 
