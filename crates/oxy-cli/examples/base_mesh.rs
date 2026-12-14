@@ -53,6 +53,7 @@ fn main() {
         cameras: Default::default(),
         oxymorph: None,
         vdm_base: None,
+        live_boolean: None,
     };
     oxy_doc::format::save(&scene, std::path::Path::new(out)).expect("save");
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);

@@ -281,6 +281,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         a.start(scene.clone());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -344,6 +345,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
 
         let p1 = a.path_for(1).unwrap();
@@ -422,6 +424,7 @@ mod tests {
             cameras: Default::default(),
             oxymorph: None,
             vdm_base: None,
+            live_boolean: None,
         };
         let origin = PathBuf::from("/tmp/project_one.oxb");
         a.start_for(7, scene.clone(), Some(origin.clone()));

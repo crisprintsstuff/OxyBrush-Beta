@@ -50,7 +50,7 @@
 
 | | |
 |---|---|
-| **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) starts with a two-piece preview and a separate bake. Saved Boolean stacks and faster updates for larger pieces remain open. |
+| **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) supports saved, ordered Boolean operations and a separate bake. Reusing fields across preview updates and larger-mesh benchmarks are next. |
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
 | **Latest Beta release** | v6.0.0-beta.5.8 (2026-12-14). Convert closed meshes to editable volumes, sculpt with live Voxel Sculpt, and reset brush settings. [Release notes](releases/v6.0.0-beta.5.8.md) |
 | **Browser preview** | The static [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/) runs the shared sculpt engine locally with masking, drag-and-drop OBJ and OxyBrush projects, OBJ export, and local recovery. Published Beta releases build a matching WebAssembly package. [RFC 0077](rfcs/0077-browser-sculpt-preview.md) |
