@@ -52,6 +52,7 @@ pub(super) enum VoxelTool {
     Bore,
     CarvePath,
     AddClay,
+    Smooth,
 }
 
 impl VoxelTool {
@@ -59,7 +60,12 @@ impl VoxelTool {
         match self {
             Self::Bore | Self::CarvePath => BrushOperation::Subtract,
             Self::AddClay => BrushOperation::AddClay,
+            Self::Smooth => BrushOperation::Smooth,
         }
+    }
+
+    fn adjusts_depth(self) -> bool {
+        matches!(self, Self::CarvePath | Self::AddClay)
     }
 }
 
@@ -235,19 +241,24 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::Bore, "Bore");
             ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::CarvePath, "Carve Path");
             ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::AddClay, "Add Clay");
+            ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::Smooth, "Smooth Volume");
         });
         let tool = draft.brushes.voxel_tool;
         ui.label(match tool {
             VoxelTool::Bore => "Press the surface and drag away to bore along the view ray.",
             VoxelTool::CarvePath => "Start on the surface and drag to cut a path.",
             VoxelTool::AddClay => "Drag from the surface into empty space to build clay.",
+            VoxelTool::Smooth => "Brush over clay joins or cut edges to soften them.",
         });
-        if tool != VoxelTool::Bore {
+        if tool.adjusts_depth() {
             ui.label("While dragging, hold Shift. Move up to push deeper or down to pull closer.");
         }
         ui.horizontal(|ui| {
             ui.label("Radius");
             ui.add(DragValue::new(&mut draft.brushes.radius).range(MIN_SIZE..=MAX_SIZE).speed(0.01));
+            if tool == VoxelTool::Smooth {
+                return;
+            }
             let depth = draft.brushes.drag.as_ref().map_or(0.0, |drag| {
                 let points = &drag.stroke.points;
                 let offset = points[points.len() - 1] - points[0];
@@ -257,6 +268,9 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 if tool == VoxelTool::Bore { format!("Depth {depth:.3}") } else { format!("Depth {depth:+.3}") };
             ui.label(label).on_hover_text("Distance from the first hit in model units. Positive goes away from you.");
         });
+        if tool == VoxelTool::Smooth {
+            smooth_strength(ui, &mut draft.brushes.strength);
+        }
         return history_controls(ui, draft);
     }
     if let Some(curve) = &draft.brushes.curve {
@@ -341,18 +355,23 @@ pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             }
         });
     } else if operation != BrushOperation::Grab && draft.brushes.surface_limit().is_none() {
-        let (value, label, help) = if operation == BrushOperation::Smooth {
-            (&mut draft.brushes.strength, "Strength", "Smooth surface detail inside the brush radius.")
+        if operation == BrushOperation::Smooth {
+            smooth_strength(ui, &mut draft.brushes.strength);
         } else {
-            (&mut draft.brushes.blend, "Blend", "Round the join with the existing volume. Zero makes a sharp join.")
-        };
-        ui.add(crate::widgets::Bar(Slider::new(value, 0.0..=1.0).text(label))).on_hover_text(help);
+            ui.add(crate::widgets::Bar(Slider::new(&mut draft.brushes.blend, 0.0..=1.0).text("Blend")))
+                .on_hover_text("Round the join with the existing volume. Zero makes a sharp join.");
+        }
     }
     if supports_curve(operation) {
         ui.checkbox(&mut draft.brushes.draw_curve, "Draw curve")
             .on_hover_text("Draw a path, drag its control points, then apply it as one volume stroke.");
     }
     changed | history_controls(ui, draft)
+}
+
+fn smooth_strength(ui: &mut Ui, strength: &mut f32) {
+    ui.add(crate::widgets::Bar(Slider::new(strength, 0.0..=1.0).text("Strength")))
+        .on_hover_text("Smooth surface detail inside the brush radius.");
 }
 
 fn history_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
@@ -415,14 +434,14 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
             travel_pixels: (size.y * 0.28).max(1.0),
         }
     });
-    let (operation, amount) = if draft.voxel_sculpt {
+    let (operation, amount) = if operation == BrushOperation::Smooth {
+        (operation, draft.brushes.strength)
+    } else if draft.voxel_sculpt {
         (operation, 0.0)
     } else if let Some((limited, limit)) = draft.brushes.surface_limit() {
         (limited, limit / radius)
     } else if operation == BrushOperation::PaintMask {
         (if draft.brushes.erase_mask { BrushOperation::EraseMask } else { operation }, 0.0)
-    } else if operation == BrushOperation::Smooth {
-        (operation, draft.brushes.strength)
     } else if operation == BrushOperation::Grab {
         (operation, 0.0)
     } else {
@@ -442,7 +461,8 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         return true;
     }
 
-    let path = (draft.voxel_sculpt && !is_bore).then(|| PathDrag::new(camera, size, local, hit.point, origin));
+    let path = (draft.voxel_sculpt && draft.brushes.voxel_tool.adjusts_depth())
+        .then(|| PathDrag::new(camera, size, local, hit.point, origin));
     let curve_track = (!draft.voxel_sculpt && draft.brushes.draw_curve && supports_curve(operation))
         .then(|| CurveTrack { camera, size, path: vec![hit.point] });
     let draft = ed.sdf_draft.as_mut().expect("brush started on a draft");
@@ -918,6 +938,113 @@ mod tests {
         open_voxel(&mut ed);
         refresh(&mut ed);
         check(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap());
+    }
+
+    #[test]
+    fn voxel_smooth_follows_clay_and_tunnel_rims_and_saves_the_result() {
+        let mut ed = Editor::for_tests();
+        ed.scene = oxy_doc::Scene::empty();
+        open_voxel(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let refresh = |ed: &mut Editor| {
+            schedule(ed);
+            wait_preview(ed);
+        };
+        let sweep = |operation, radius, start: Vec3, end| {
+            BrushStroke::new(operation, radius, 0.0, (0..=8).map(|i| start.lerp(end, i as f32 / 8.0)).collect())
+        };
+        let strength = 0.85;
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.brushes.strokes = vec![
+            sweep(BrushOperation::Subtract, 0.25, Vec3::Z * 1.25, Vec3::NEG_Z * 1.25),
+            sweep(BrushOperation::AddClay, 0.24, Vec3::new(0.76, 0.0, 0.52), Vec3::new(1.65, 0.0, 0.52)),
+        ];
+        draft.brushes.voxel_tool = VoxelTool::Smooth;
+        draft.brushes.radius = 0.22;
+        draft.brushes.strength = strength;
+        draft.enable_viewport_pages = true;
+        draft.changed();
+        refresh(&mut ed);
+
+        let depth = |mesh: &Mesh, x| mesh.raycast(Vec3::new(x, 0.0, 5.0), Vec3::NEG_Z).map(|hit| hit.point.z);
+        let original = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+        let tip = depth(original, 1.55).unwrap();
+        let seam = depth(original, 0.67).unwrap();
+        let rim = depth(original, 0.28).unwrap();
+        let baseline = original.to_data();
+        let verify_openings = |mesh: &Mesh| {
+            assert!(depth(mesh, 0.0).is_none());
+            assert!(mesh.raycast(Vec3::NEG_Z * 5.0, Vec3::Z).is_none());
+            assert!((depth(mesh, 1.55).unwrap() - tip).abs() < 1e-4);
+        };
+
+        let smooth_at = |ed: &mut Editor, x, z| {
+            let size = ed.canvas_size();
+            let start = ed.camera.project(Vec3::new(x, -0.09, z), size).unwrap();
+            let end = ed.camera.project(Vec3::new(x, 0.09, z), size).unwrap();
+            ed.pointer_moved(start);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(ed.pointer_moved(end));
+            refresh(ed);
+            let draft = ed.sdf_draft.as_mut().unwrap();
+            let pending = draft.brushes.pending().unwrap();
+            assert_eq!(pending.operation, BrushOperation::Smooth);
+            assert_eq!(pending.amount, strength);
+            assert!(pending.points.len() > 1);
+            assert!(draft.brushes.drag.as_ref().unwrap().path.is_none());
+            assert!(draft.live_pages().is_some_and(|pages| !pages.is_empty()));
+        };
+
+        smooth_at(&mut ed, 0.67, seam);
+        ed.cancel_drag();
+        refresh(&mut ed);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().to_data(), baseline);
+
+        smooth_at(&mut ed, 0.67, seam);
+        ed.pointer_released();
+        refresh(&mut ed);
+        let joined = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+        assert!((depth(joined, 0.67).unwrap() - seam).abs() > 1e-4);
+        verify_openings(joined);
+        let joined_rim = depth(joined, 0.28).unwrap();
+        let joined_seam = depth(joined, 0.67).unwrap();
+
+        smooth_at(&mut ed, 0.28, rim);
+        ed.pointer_released();
+        refresh(&mut ed);
+        let smoothed = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+        let smoothed_rim = depth(smoothed, 0.28).unwrap();
+        assert!((smoothed_rim - joined_rim).abs() > 1e-4);
+        verify_openings(smoothed);
+        let verify_smoothed = |mesh: &Mesh| {
+            assert!((depth(mesh, 0.28).unwrap() - smoothed_rim).abs() < 1e-5);
+            assert!((depth(mesh, 0.67).unwrap() - joined_seam).abs() < 1e-5);
+            verify_openings(mesh);
+        };
+
+        ed.undo();
+        refresh(&mut ed);
+        let undone = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+        assert!((depth(undone, 0.28).unwrap() - joined_rim).abs() < 1e-5);
+        assert!((depth(undone, 0.67).unwrap() - joined_seam).abs() < 1e-5);
+        verify_openings(undone);
+        ed.redo();
+        refresh(&mut ed);
+        verify_smoothed(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap());
+        super::super::save_model(&mut ed);
+        let save = oxy_doc::format::encode(&ed.scene.to_data());
+        ed.scene = oxy_doc::Scene::from_data(oxy_doc::format::decode(&save).unwrap()).unwrap();
+        let model = ed.scene.active().sdf_model.as_ref().unwrap();
+        assert_eq!(model.brush_strokes.len(), 4);
+        assert!(model.brush_strokes[2..].iter().all(|stroke| stroke.operation == BrushOperation::Smooth));
+        let rebuilt = oxy_topo::sdf_model::sculpted_mesh(&model.primitives, &model.brush_strokes, model.resolution)
+            .unwrap()
+            .unwrap();
+        verify_smoothed(&rebuilt);
+        open_voxel(&mut ed);
+        refresh(&mut ed);
+        verify_smoothed(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap());
     }
 
     #[test]

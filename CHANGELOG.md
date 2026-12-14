@@ -10,6 +10,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Grab Volume.** Pull a soft region of an editable SDF model in the viewport. Volume masks protect the surface, and each move saves with the model as one undoable stroke. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 - **Add Volume height limit.** Build rounded ridges to a chosen height with freehand and curve strokes, and keep the recipe when saving an editable SDF model. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 - **Voxel Sculpt.** Bore through a volume or use **Add Clay** to build into empty space at the starting volume's voxel spacing. Both brushes support undo and editable project saves. [RFC 0085](docs/rfcs/0085-voxel-sculpt.md)
+- **Smooth Volume in Voxel Sculpt.** Brush over clay joins and cut edges with adjustable Radius and Strength. The edit previews live and saves as an editable volume stroke. [RFC 0085](docs/rfcs/0085-voxel-sculpt.md)
 - **Live Voxel Sculpt previews.** Update only changed viewport regions during a brush drag and reuse recent field checkpoints when undoing a long sequence of strokes. [RFC 0085](docs/rfcs/0085-voxel-sculpt.md)
 - **Voxel Sculpt depth control.** Draw a bent tunnel with **Carve Path** or change depth with **Add Clay**. Hold **Shift** during a stroke and drag up to push deeper or down to pull closer. [RFC 0085](docs/rfcs/0085-voxel-sculpt.md)
 
