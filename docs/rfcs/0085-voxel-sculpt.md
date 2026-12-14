@@ -1,6 +1,6 @@
 # RFC 0085 · Voxel Sculpt
 
-**Status** · Bore, Carve Path, and Add Clay in desktop Beta
+**Status** · Bore, Carve Path, Add Clay, and Smooth Volume in desktop Beta
 
 ## Direction
 
@@ -24,6 +24,10 @@ outward. Start on the surface. While still dragging, hold **Shift** and
 move up to push the tip deeper or down to pull it closer. Release
 **Shift** and keep drawing at that depth. The highlighted ring shows the
 tool tip and the depth readout measures from the first hit.
+
+Choose **Smooth Volume** and brush over the surface to soften clay joins
+and cut edges. Adjust **Radius** to cover the area you want to round and
+**Strength** to control the amount of smoothing.
 
 Release to keep one stroke. Press Escape to cancel the active stroke.
 **Undo stroke** and **Redo stroke** work inside the draft. **Save model**
@@ -87,6 +91,14 @@ keeps the path continuous when switching between the two motions.
 Record the path in world space so both edits replay with the existing
 volume recipe. [Kizamu, §§4.2 and 4.4](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
+## Surface smoothing
+
+Smooth Volume follows the surface at the start of the stroke and uses
+the same local field averaging as [SDF modeling](0082-sdf-modeling.md).
+After the first smoothing stroke initializes the sampled field, live
+previews use the existing tile cache. The brush keeps the voxel spacing
+of the starting volume and saves in the existing edit recipe.
+
 ## Acceptance
 
 Start with a solid sphere. Bore through it in one gesture and verify that
@@ -102,3 +114,7 @@ resolution, the untouched tunnel triangles should match the original.
 Start a fresh sphere and cut a tunnel with one bend. Push Carve Path to
 the middle, then release Shift and exit through a side. Verify both
 openings and the solid rear wall through undo, redo, save, and reopen.
+
+Smooth a clay seam and the rim of a tunnel. Verify that smoothing is
+visible along the stroke, both openings stay clear, and undo, redo, and
+reopening preserve the edits.
