@@ -236,6 +236,8 @@ commands! {
     SettingsPanel => "Show / hide settings panel", "Shift+Tab", "Show or hide just the settings panel, for more room around the model. The brush shelf and view strip stay. Width is remembered; Focus layout keeps only Pieces and Brush in the panel.";
     Palette => "Command palette", "Ctrl+K", "Type part of any command, brush, file or guide topic and run it.";
     FindBrush => "Find brush", "Space", "Type part of a brush name and pick it.";
+    ResetCurrentBrush => "Reset Current Brush", "", "Restore the selected brush’s defaults and keep the shared size. Shared brush settings also reset when Settings per brush is off.";
+    ResetAllBrushes => "Reset All Brushes…", "", "Restore all brush defaults across open projects. Saved presets are kept.";
     Shortcuts => "Shortcuts", "F1", "Show every keyboard and mouse shortcut.";
     Guide => "Guide", "F2", "Open the built-in guide. It works offline.";
     Welcome => "Welcome screen", "", "Open the welcome window.";

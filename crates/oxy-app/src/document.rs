@@ -13,7 +13,7 @@ use glam::{Mat3, Vec3};
 use oxy_doc::Scene;
 use oxy_history::History;
 use oxy_render::{Camera, MatcapPreset};
-use oxy_sculpt::{Alpha, BrushKind, BuiltinAlpha, Falloff, InsertShape, Symmetry};
+use oxy_sculpt::{Alpha, BrushKind, BrushPreset, BuiltinAlpha, Falloff, InsertShape, Symmetry};
 
 use crate::bridge::Bridge;
 use crate::editor::{CurveEdit, ExtractPreview, HoldWatch, ImportFinding, Job, LastStroke, Link, MeshKey, StrokeMode};
@@ -226,6 +226,34 @@ pub struct Document {
 
 #[allow(dead_code)]
 impl Document {
+    /// Apply the controls shared by presets and brush selection. Size,
+    /// strength, gravity and alpha selection have their own policies.
+    pub(crate) fn apply_brush_controls(&mut self, preset: &BrushPreset) {
+        self.falloff = preset.falloff;
+        self.focal_shift = preset.focal_shift;
+        self.spacing = preset.spacing;
+        self.pressure_strength = preset.pressure_strength;
+        self.pressure_radius = preset.pressure_radius;
+        self.front_faces_only = preset.front_faces_only;
+        self.auto_smooth = preset.auto_smooth;
+        self.spray = preset.spray;
+        self.noise_scale = preset.noise_scale;
+        self.crease_pinch = preset.crease_pinch;
+        self.insert_shape = preset.insert_shape;
+        self.stroke_mode = StrokeMode::from_key(&preset.stroke_mode).unwrap_or_default();
+        self.stabilizer_pt = preset.stabilizer_pt;
+        self.alpha_rotation_deg = preset.alpha_rotation_deg;
+        self.alpha_follow_stroke = preset.alpha_follow_stroke;
+        self.alpha_invert = preset.alpha_invert;
+        self.alpha_mid_value = preset.alpha_mid_value;
+        self.alpha_tile = preset.alpha_tile;
+        self.alpha_tile_repeats = preset.alpha_tile_repeats;
+        self.alpha_roll = preset.alpha_roll;
+        self.alpha_roll_distance = preset.alpha_roll_distance;
+        self.alpha_rotate_jitter_deg = preset.alpha_rotate_jitter_deg;
+        self.alpha_rotate_jitter_per_dab = preset.alpha_rotate_jitter_per_dab;
+    }
+
     /// Create a new document with given id, scene, and camera pose.
     pub fn new(id: u64, scene: Scene, camera: Camera) -> Self {
         let mut strengths = [0.0; BrushKind::ALL.len()];

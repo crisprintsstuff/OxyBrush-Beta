@@ -11,7 +11,7 @@
 //! so the swap happens in [`Editor::sync_brush_look`], every frame and
 //! before a stroke, rather than at each of them.
 
-use crate::editor::{Editor, StrokeMode};
+use crate::editor::Editor;
 use oxy_sculpt::{BrushKind, BrushPreset, KelvinGrabMode, PaintJitter, SmoothMode};
 
 impl Editor {
@@ -45,6 +45,39 @@ impl Editor {
         look.strength = self.strength(kind);
         look.gravity = self.gravity(kind);
         look
+    }
+
+    pub(crate) fn reset_current_brush(&mut self) {
+        let kind = self.brush_kind;
+        let mut defaults = BrushPreset::new(kind.label(), kind);
+        let reset_size = self.settings_per_brush && self.size_per_brush;
+        if !reset_size {
+            defaults.radius_pt = self.brush_radius_pt;
+        }
+        defaults.pressure_gamma = self.pressure_gamma;
+        self.apply_preset(&defaults);
+        if reset_size {
+            self.brush_radius_world = 0.0;
+            self.sync_model_radius();
+        }
+        self.status = format!("{} brush settings reset", kind.label());
+    }
+
+    pub(crate) fn reset_all_brushes(&mut self) {
+        self.brush_looks.clear();
+        self.look_kind = Some(self.brush_kind);
+        let strengths = BrushKind::ALL.map(BrushKind::default_strength);
+        for doc in &mut self.documents {
+            let defaults = BrushPreset::new(doc.brush_kind.label(), doc.brush_kind);
+            doc.apply_brush_controls(&defaults);
+            doc.brush_radius_pt = defaults.radius_pt;
+            doc.brush_radius_world = 0.0;
+            doc.strengths = strengths;
+            doc.gravities.fill(0.0);
+            doc.alpha = None;
+        }
+        self.sync_model_radius();
+        self.status = "All brush settings reset".into();
     }
 
     /// Keep the settings in effect as brush `kind`'s.
@@ -174,12 +207,7 @@ impl Editor {
         }
         // The per-brush strengths array already holds the live value.
         *self.gravity_mut(k) = p.gravity;
-        self.falloff = p.falloff;
-        self.focal_shift = p.focal_shift;
-        self.spacing = p.spacing;
-        self.pressure_strength = p.pressure_strength;
-        self.pressure_radius = p.pressure_radius;
-        self.front_faces_only = p.front_faces_only;
+        self.apply_brush_controls(p);
         if k.supports_also_paint() {
             if let Some(look) = self.brush_looks.get_mut(&k) {
                 look.also_paint = p.also_paint;
@@ -190,23 +218,6 @@ impl Editor {
                 self.brush_looks.insert(k, look);
             }
         }
-        self.auto_smooth = p.auto_smooth;
-        self.spray = p.spray;
-        self.noise_scale = p.noise_scale;
-        self.crease_pinch = p.crease_pinch;
-        self.insert_shape = p.insert_shape;
-        self.stroke_mode = StrokeMode::from_key(&p.stroke_mode).unwrap_or_default();
-        self.stabilizer_pt = p.stabilizer_pt;
-        self.alpha_rotation_deg = p.alpha_rotation_deg;
-        self.alpha_follow_stroke = p.alpha_follow_stroke;
-        self.alpha_invert = p.alpha_invert;
-        self.alpha_mid_value = p.alpha_mid_value;
-        self.alpha_tile = p.alpha_tile;
-        self.alpha_tile_repeats = p.alpha_tile_repeats;
-        self.alpha_roll = p.alpha_roll;
-        self.alpha_roll_distance = p.alpha_roll_distance;
-        self.alpha_rotate_jitter_deg = p.alpha_rotate_jitter_deg;
-        self.alpha_rotate_jitter_per_dab = p.alpha_rotate_jitter_per_dab;
         // An alpha this project hasn't loaded leaves the brush without one.
         self.alpha =
             p.alpha.as_ref().and_then(|name| self.alphas.iter().position(|a| a.name.eq_ignore_ascii_case(name)));

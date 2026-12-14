@@ -8142,14 +8142,26 @@ fn presets_popup(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn brush_section(ui: &mut Ui, ed: &mut Editor) {
-    let r = tips::hover(ui.button("Presets…"), plain::PRESETS);
-    if egui::Popup::from_toggle_button_response(&r)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| presets_popup(ui, ed))
-        .is_none()
-    {
-        ui.data_mut(|d| d.remove::<Option<(bool, String)>>(egui::Id::unique("preset_actions")));
-    }
+    ui.horizontal_wrapped(|ui| {
+        let r = tips::hover(ui.button("Presets…"), plain::PRESETS);
+        if egui::Popup::from_toggle_button_response(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| presets_popup(ui, ed))
+            .is_none()
+        {
+            ui.data_mut(|d| d.remove::<Option<(bool, String)>>(egui::Id::unique("preset_actions")));
+        }
+        ui.menu_button("Reset", |ui| {
+            if tips::button(ui, Cmd::ResetCurrentBrush.label(), Cmd::ResetCurrentBrush).clicked() {
+                ed.reset_current_brush();
+                ui.close();
+            }
+            if tips::button(ui, Cmd::ResetAllBrushes.label(), Cmd::ResetAllBrushes).clicked() {
+                ed.confirm_reset_brushes = true;
+                ui.close();
+            }
+        });
+    });
     ui.label(RichText::new(widgets::brush_description(ed.brush_kind)).weak().small());
     ui.add_space(2.0);
     // Always-on essentials; the rest sits under Brush options.
@@ -9209,6 +9221,26 @@ fn dialogs(ui: &mut Ui, ed: &mut Editor, action: &mut Option<UiAction>) {
         welcome(&ctx, ed, action);
     }
 
+    if ed.confirm_reset_brushes {
+        let dialog = egui::Modal::new(egui::Id::unique("reset_all_brushes")).show(&ctx, |ui| {
+            ui.set_max_width(340.0);
+            ui.heading("Reset all brushes?");
+            ui.label("Restore brush defaults in all open projects and clear remembered brush adjustments. Saved presets and shelves are kept.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Reset All Brushes").clicked() {
+                    ed.reset_all_brushes();
+                    ed.confirm_reset_brushes = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    ed.confirm_reset_brushes = false;
+                }
+            });
+        });
+        if dialog.should_close() {
+            ed.confirm_reset_brushes = false;
+        }
+    }
     if let Some(message) = ed.save_error.clone() {
         egui::Modal::new(egui::Id::unique("save_error")).show(&ctx, |ui| {
             ui.set_max_width(460.0);
@@ -11355,6 +11387,36 @@ mod tests {
         assert_eq!(cyan.len(), 1, "the controls stay open after enabling the overlay");
         click_at(&mut ed, &ctx, cyan[0].center());
         assert_eq!(ed.view.wireframe_color, [0.22, 0.74, 0.97]);
+    }
+
+    #[test]
+    fn brush_reset_menu_and_palette_use_the_same_defaults() {
+        let mut ed = Editor::default();
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let reset = widgets_labelled(&mut ed, &ctx, "Reset")[0].center();
+        ed.falloff = oxy_sculpt::Falloff::Constant;
+        click_at(&mut ed, &ctx, reset);
+        let current = widgets_labelled(&mut ed, &ctx, Cmd::ResetCurrentBrush.label())[0].center();
+        click_at(&mut ed, &ctx, current);
+        assert_eq!(ed.falloff, oxy_sculpt::Falloff::Smooth);
+
+        let kind = ed.brush_kind;
+        *ed.strength_mut(kind) = 0.17;
+        assert!(crate::palette::run_cmd(&mut ed, Cmd::ResetAllBrushes).is_some());
+        let cancel = widgets_labelled(&mut ed, &ctx, "Cancel")[0].center();
+        click_at(&mut ed, &ctx, cancel);
+        assert_eq!(ed.strength(kind), 0.17);
+        assert!(!ed.confirm_reset_brushes);
+
+        click_at(&mut ed, &ctx, reset);
+        let all = widgets_labelled(&mut ed, &ctx, Cmd::ResetAllBrushes.label())[0].center();
+        click_at(&mut ed, &ctx, all);
+        assert_eq!(ed.strength(kind), 0.17, "settings are kept while asking");
+        let confirm = widgets_labelled(&mut ed, &ctx, "Reset All Brushes")[0].center();
+        click_at(&mut ed, &ctx, confirm);
+        assert_eq!(ed.strength(kind), kind.default_strength());
+        assert!(!ed.confirm_reset_brushes);
     }
 
     #[test]
