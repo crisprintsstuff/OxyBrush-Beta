@@ -187,6 +187,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 - **Accumulate** in brush settings controls whether overlapping dabs build on one another in Draw, Inflate, Clay, and Clay Strips. It starts **on** for those brushes (and Soft clay buildup). With it off, buildup is capped at the strongest dab per point until you lift the brush (flat-topped strokes).
 - **Gravity:** give any brush a Gravity setting (each brush keeps its own) and the surface sags downward as you sculpt, for drapery and hanging folds.
 - **Brush presets:** save any brush (kind, size, strength, falloff, stroke, alpha, gravity) as a preset, and share it as a one-line code (`oxyb1:…`) or an `.oxbrush` file. Five starter presets are included.
+- **Brush defaults:** choose **Reset Current Brush** or **Reset All Brushes…** from **Brush > Reset**, or search for either in **Find Command**. Resetting all brushes applies across open projects. The current-brush reset keeps your radius when size is shared. If **Settings per brush** is off, shared stroke and alpha settings reset too. Saved presets and tablet calibration are kept.
 - **Symmetry:** X, Y and Z mirroring that blends smoothly across the middle, plus radial symmetry (up to 64 copies around any axis). Each piece mirrors about its own centre, chosen from its shape when it's opened, with **Recentre** and **World origin** buttons to change it.
 - **Quick menu at the cursor:** right-click or hold **Q** on the viewport for Raise/Carve, size, strength and the brush's own settings.
 

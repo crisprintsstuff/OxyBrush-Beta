@@ -1544,6 +1544,7 @@ pub struct Editor {
     pub(crate) brush_looks: std::collections::HashMap<BrushKind, oxy_sculpt::BrushPreset>,
     /// The brush whose settings are the ones in effect.
     pub(crate) look_kind: Option<BrushKind>,
+    pub(crate) confirm_reset_brushes: bool,
     /// Ctrl+Z (Undo and Redo) works on the active piece only, instead of
     /// the whole scene.
     pub undo_per_piece: bool,
@@ -2025,6 +2026,7 @@ impl Default for Editor {
             size_per_brush: false,
             brush_looks: Default::default(),
             look_kind: None,
+            confirm_reset_brushes: false,
             undo_per_piece: false,
             gizmo_done_reverts: false,
             gizmo_pivot_follows: true,
@@ -4338,31 +4340,9 @@ impl Editor {
         self.brush_looks.insert(p.kind, p.clone());
         self.brush_radius_pt = p.radius_pt;
         *self.strength_mut(p.kind) = p.strength;
-        self.falloff = p.falloff;
-        self.focal_shift = p.focal_shift;
-        self.spacing = p.spacing;
-        self.pressure_strength = p.pressure_strength;
-        self.pressure_radius = p.pressure_radius;
-        self.front_faces_only = p.front_faces_only;
-        self.auto_smooth = p.auto_smooth;
         *self.gravity_mut(p.kind) = p.gravity;
-        self.spray = p.spray;
-        self.noise_scale = p.noise_scale;
-        self.crease_pinch = p.crease_pinch;
-        self.insert_shape = p.insert_shape;
-        self.stroke_mode = StrokeMode::from_key(&p.stroke_mode).unwrap_or_default();
-        self.stabilizer_pt = p.stabilizer_pt;
+        self.apply_brush_controls(p);
         self.pressure_gamma = p.pressure_gamma;
-        self.alpha_rotation_deg = p.alpha_rotation_deg;
-        self.alpha_follow_stroke = p.alpha_follow_stroke;
-        self.alpha_invert = p.alpha_invert;
-        self.alpha_mid_value = p.alpha_mid_value;
-        self.alpha_tile = p.alpha_tile;
-        self.alpha_tile_repeats = p.alpha_tile_repeats;
-        self.alpha_roll = p.alpha_roll;
-        self.alpha_roll_distance = p.alpha_roll_distance;
-        self.alpha_rotate_jitter_deg = p.alpha_rotate_jitter_deg;
-        self.alpha_rotate_jitter_per_dab = p.alpha_rotate_jitter_per_dab;
         if let Some(map) = &p.vdm {
             self.vdm_stamp = Some(crate::vdm_import::Loaded { name: p.name.clone(), map: map.clone() });
             self.stroke_mode = StrokeMode::VdmStamp;
@@ -17637,6 +17617,85 @@ mod tests {
             assert_eq!((reopened.falloff, reopened.alpha), (Falloff::Smooth, None), "{kind:?}");
         }
         assert_eq!(reopened.gravity(BrushKind::Grab), 0.3);
+    }
+
+    #[test]
+    fn resetting_current_brush_preserves_other_brushes_and_shared_size() {
+        use oxy_sculpt::BrushPreset;
+
+        let mut ed = editor();
+        ed.remember_brushes = true;
+        let mut smooth = BrushPreset::new("Surface smooth", BrushKind::Smooth);
+        smooth.smooth_mode = oxy_sculpt::SmoothMode::Surface;
+        smooth.strength = 0.42;
+        ed.apply_preset(&smooth);
+        let mut clay = BrushPreset::new("Square clay", BrushKind::Clay);
+        clay.falloff = Falloff::Constant;
+        clay.alpha = Some("Square".into());
+        clay.radius_pt = 77.0;
+        clay.strength = 0.65;
+        clay.gravity = 0.4;
+        clay.pressure_gamma = 1.6;
+        clay.pressure_curves[0] = Some([0.2, 0.3, 0.7, 0.9]);
+        clay.accumulate = true;
+        clay.stroke_mode = StrokeMode::Stamp.key().into();
+        ed.apply_preset(&clay);
+        ed.presets.push(clay.clone());
+        ed.reset_current_brush();
+
+        let prefs = crate::settings::Settings::from_text(&ed.settings().to_text());
+        let mut reopened = editor();
+        reopened.apply_settings(&prefs);
+        let mut expected = BrushPreset::new("Clay defaults", BrushKind::Clay);
+        expected.radius_pt = clay.radius_pt;
+        expected.pressure_gamma = clay.pressure_gamma;
+        assert_eq!(reopened.capture_preset("Clay defaults"), expected);
+        assert_eq!(reopened.strength(BrushKind::Smooth), smooth.strength);
+        assert_eq!(reopened.smooth_mode(BrushKind::Smooth), smooth.smooth_mode);
+        assert_eq!(ed.presets, [clay]);
+        assert!(!ed.is_modified());
+    }
+
+    #[test]
+    fn resetting_all_brushes_clears_remembered_overrides() {
+        use oxy_sculpt::BrushPreset;
+
+        let mut ed = editor();
+        ed.remember_brushes = true;
+        ed.size_per_brush = true;
+        let mut clay = BrushPreset::new("Square clay", BrushKind::Clay);
+        clay.radius_pt = 77.0;
+        clay.falloff = Falloff::Constant;
+        clay.alpha = Some("Square".into());
+        ed.apply_preset(&clay);
+        ed.presets.push(clay);
+        let other = ed.add_tab("empty");
+        ed.pick_brush_from_key(BrushKind::Grab);
+        ed.sync_brush_look();
+        *ed.strength_mut(BrushKind::Grab) = 0.92;
+        *ed.gravity_mut(BrushKind::Grab) = 0.5;
+        *ed.strength_mut(BrushKind::Smooth) = 0.11;
+        ed.brush_radius_pt = 91.0;
+
+        ed.reset_all_brushes();
+        let prefs = crate::settings::Settings::from_text(&ed.settings().to_text());
+        assert!(prefs.brush_looks.is_empty());
+        let mut reopened = editor();
+        reopened.apply_settings(&prefs);
+        assert_eq!(reopened.brush_kind, BrushKind::Grab);
+        for kind in BrushKind::ALL {
+            reopened.pick_brush_from_key(kind);
+            reopened.sync_brush_look();
+            assert_eq!(reopened.capture_preset("Defaults"), BrushPreset::new("Defaults", kind));
+        }
+        ed.switch_tab(0);
+        ed.sync_brush_look();
+        assert_eq!(ed.capture_preset("Defaults"), BrushPreset::new("Defaults", BrushKind::Clay));
+        ed.switch_tab(other);
+        ed.sync_brush_look();
+        assert_eq!(ed.capture_preset("Defaults"), BrushPreset::new("Defaults", BrushKind::Grab));
+        assert_eq!(ed.presets.len(), 1);
+        assert!(ed.size_per_brush && ed.remember_brushes);
     }
 
     #[test]

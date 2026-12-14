@@ -40,7 +40,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-14 (depth control for Voxel Sculpt paths)
+> **Last updated:** 2026-12-14 (depth control for Voxel Sculpt paths and brush reset commands)
 
 
 
@@ -79,6 +79,7 @@ Workspace, CI (Windows/Linux/macOS), wgpu matcap renderer, chunked mesh core, he
 ### Phase 1 — Sculpt core ✅ (one item open)
 - ✅ Stroke engine with spacing, symmetry, per-chunk undo
 - ✅ Brushes: Draw, Clay, Smooth, Inflate, Flatten, Amplify, Scene Project, Grab, Mask
+- ✅ Restore default settings for the selected brush or every brush from the Brush panel or Find Command.
 - 🚧 **Pen pressure**: wired through winit touch/pen force; **not yet verified** with Windows Ink or Linux (libinput/Wayland tablet-v2) tablets. Needs alpha-tester feedback; may need a dedicated tablet input layer.
 
 ### Phase 2 — Topology and documents ✅ (first pass)
