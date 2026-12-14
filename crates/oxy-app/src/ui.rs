@@ -9127,7 +9127,7 @@ fn dialogs(ui: &mut Ui, ed: &mut Editor, action: &mut Option<UiAction>) {
     let mut shortcuts_open = ed.show_shortcuts;
     egui::Window::new("Shortcuts").open(&mut shortcuts_open).resizable(false).show(&ctx, |ui| {
         egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-            ui.label(RichText::new("Change any of these in Settings > Keymap.").weak().small());
+            ui.label(RichText::new("Customize key bindings in Settings > Keymap.").weak().small());
             egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
                 for (k, v) in &shortcut_rows {
                     ui.label(RichText::new(k).monospace());

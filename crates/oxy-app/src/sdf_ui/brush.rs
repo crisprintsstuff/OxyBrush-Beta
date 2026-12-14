@@ -15,6 +15,7 @@ use oxy_topo::sdf_model::{
 
 pub(super) struct Brushes {
     pub(super) tool: Option<BrushOperation>,
+    pub(super) voxel_tool: VoxelTool,
     radius: f32,
     blend: f32,
     strength: f32,
@@ -39,17 +40,76 @@ pub(super) struct BrushDrag {
     curve_track: Option<CurveTrack>,
     grab_axes: Option<[Vec3; 2]>,
     bore: Option<BoreDrag>,
-    clay_plane_normal: Option<Vec3>,
+    path: Option<PathDrag>,
     last_pixel: Vec2,
     last_hit: Vec3,
     ended: bool,
     point_limit: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VoxelTool {
+    Bore,
+    CarvePath,
+    AddClay,
+}
+
+impl VoxelTool {
+    pub(super) fn operation(self) -> BrushOperation {
+        match self {
+            Self::Bore | Self::CarvePath => BrushOperation::Subtract,
+            Self::AddClay => BrushOperation::AddClay,
+        }
+    }
+}
+
 struct BoreDrag {
     axis: Vec3,
     reach: f32,
     travel_pixels: f32,
+}
+
+#[derive(Clone, Copy)]
+struct PathDrag {
+    camera: Camera,
+    viewport: Vec2,
+    pixel: Vec2,
+    depth: f32,
+    min_depth: f32,
+    depth_per_pixel: f32,
+}
+
+impl PathDrag {
+    fn new(camera: Camera, viewport: Vec2, pixel: Vec2, hit: Vec3, near: Vec3) -> Self {
+        Self {
+            camera,
+            viewport,
+            pixel,
+            depth: 0.0,
+            min_depth: ((near - hit).dot(camera.forward()) * 0.95).min(0.0),
+            depth_per_pixel: 2.0 * camera.world_per_pixel(hit, viewport.y),
+        }
+    }
+
+    fn advance(&mut self, delta: Vec2, adjust_depth: bool, anchor: Vec3) -> Option<Vec3> {
+        let mut next = *self;
+        // Keep a virtual pointer while Shift controls depth so releasing
+        // Shift resumes from the visible brush tip without a lateral jump.
+        if adjust_depth {
+            next.depth = (self.depth - delta.y * self.depth_per_pixel).max(self.min_depth);
+        } else {
+            next.pixel = (self.pixel + delta).clamp(Vec2::ZERO, self.viewport);
+        }
+        let normal = self.camera.forward();
+        let (origin, ray) = self.camera.ray(next.pixel, self.viewport);
+        let travel = ((anchor - origin).dot(normal) + next.depth) / ray.dot(normal);
+        let point = origin + ray * travel;
+        if !BrushStroke::valid_point(point) {
+            return None;
+        }
+        *self = next;
+        Some(point)
+    }
 }
 
 struct CurveTrack {
@@ -63,6 +123,7 @@ impl Brushes {
         let radius = (span * 0.12).clamp(MIN_SIZE, MAX_SIZE);
         Self {
             tool: None,
+            voxel_tool: VoxelTool::Bore,
             radius,
             blend: 0.35,
             strength: 0.7,
@@ -170,26 +231,31 @@ fn supports_curve(operation: BrushOperation) -> bool {
 
 pub(super) fn controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     if draft.voxel_sculpt {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::Subtract), "Bore");
-            ui.selectable_value(&mut draft.brushes.tool, Some(BrushOperation::AddClay), "Add Clay");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::Bore, "Bore");
+            ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::CarvePath, "Carve Path");
+            ui.selectable_value(&mut draft.brushes.voxel_tool, VoxelTool::AddClay, "Add Clay");
         });
-        let clay = draft.brushes.tool == Some(BrushOperation::AddClay);
-        ui.label(if clay {
-            "Start on the surface and drag into empty space to build clay."
-        } else {
-            "Press the surface and drag away to bore along the view ray."
+        let tool = draft.brushes.voxel_tool;
+        ui.label(match tool {
+            VoxelTool::Bore => "Press the surface and drag away to bore along the view ray.",
+            VoxelTool::CarvePath => "Start on the surface and drag to cut a path.",
+            VoxelTool::AddClay => "Drag from the surface into empty space to build clay.",
         });
+        if tool != VoxelTool::Bore {
+            ui.label("While dragging, hold Shift. Move up to push deeper or down to pull closer.");
+        }
         ui.horizontal(|ui| {
             ui.label("Radius");
             ui.add(DragValue::new(&mut draft.brushes.radius).range(MIN_SIZE..=MAX_SIZE).speed(0.01));
-            if !clay {
-                let depth = draft.brushes.drag.as_ref().map_or(0.0, |drag| {
-                    let points = &drag.stroke.points;
-                    points[0].distance(points[points.len() - 1])
-                });
-                ui.label(format!("Depth {depth:.3}"));
-            }
+            let depth = draft.brushes.drag.as_ref().map_or(0.0, |drag| {
+                let points = &drag.stroke.points;
+                let offset = points[points.len() - 1] - points[0];
+                if let Some(path) = &drag.path { offset.dot(path.camera.forward()) } else { offset.length() }
+            });
+            let label =
+                if tool == VoxelTool::Bore { format!("Depth {depth:.3}") } else { format!("Depth {depth:+.3}") };
+            ui.label(label).on_hover_text("Distance from the first hit in model units. Positive goes away from you.");
         });
         return history_controls(ui, draft);
     }
@@ -299,8 +365,7 @@ fn history_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             changed |= history(draft, true);
         }
     });
-    let required_points =
-        if draft.voxel_sculpt && draft.brushes.tool == Some(BrushOperation::Subtract) { 2 } else { 1 };
+    let required_points = if draft.voxel_sculpt && draft.brushes.voxel_tool == VoxelTool::Bore { 2 } else { 1 };
     if draft.brushes.strokes.len() >= MAX_BRUSH_STROKES || draft.brushes.points_remaining() < required_points {
         ui.label("Brush stroke limit reached. Undo a stroke to continue.");
     } else if draft.brushes.drag.as_ref().is_some_and(|drag| drag.stroke.points.len() == drag.point_limit) {
@@ -327,7 +392,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         return curve.pick(&camera, size, local, dpi);
     }
     let Some(draft) = ed.sdf_draft.as_ref() else { return false };
-    let Some(operation) = draft.brushes.tool else { return false };
+    let Some(operation) = draft.brush_operation() else { return false };
     let Some(mesh) = draft.mesh.as_ref() else { return false };
     let (origin, dir) = camera.ray(local, size);
     let Some(hit) = mesh.raycast(origin, dir) else { return false };
@@ -336,7 +401,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
     }
     let point_limit = draft.brushes.points_remaining().min(MAX_STROKE_POINTS);
     let radius = draft.brushes.radius;
-    let is_bore = draft.voxel_sculpt && operation == BrushOperation::Subtract;
+    let is_bore = draft.voxel_sculpt && draft.brushes.voxel_tool == VoxelTool::Bore;
     if is_bore && point_limit < 2 {
         return true;
     }
@@ -350,7 +415,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
             travel_pixels: (size.y * 0.28).max(1.0),
         }
     });
-    let (operation, amount) = if is_bore || operation == BrushOperation::AddClay {
+    let (operation, amount) = if draft.voxel_sculpt {
         (operation, 0.0)
     } else if let Some((limited, limit)) = draft.brushes.surface_limit() {
         (limited, limit / radius)
@@ -377,11 +442,9 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         return true;
     }
 
-    let curve_track = (bore.is_none() && draft.brushes.draw_curve && supports_curve(operation)).then(|| CurveTrack {
-        camera,
-        size,
-        path: vec![hit.point],
-    });
+    let path = (draft.voxel_sculpt && !is_bore).then(|| PathDrag::new(camera, size, local, hit.point, origin));
+    let curve_track = (!draft.voxel_sculpt && draft.brushes.draw_curve && supports_curve(operation))
+        .then(|| CurveTrack { camera, size, path: vec![hit.point] });
     let draft = ed.sdf_draft.as_mut().expect("brush started on a draft");
     draft.live_page_slot = None;
     draft.brushes.drag = Some(BrushDrag {
@@ -390,7 +453,7 @@ pub(super) fn start(ed: &mut Editor, pixel: Vec2) -> bool {
         curve_track,
         grab_axes,
         bore,
-        clay_plane_normal: (operation == BrushOperation::AddClay).then(|| camera.forward()),
+        path,
         last_pixel: pixel,
         last_hit: hit.point,
         ended: false,
@@ -421,6 +484,7 @@ pub(super) fn move_to(ed: &mut Editor, pixel: Vec2) -> bool {
     }
     let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
     let dpi = ed.pixels_per_point;
+    let adjust_depth = ed.active_modifiers().shift;
     let Some(draft) = ed.sdf_draft.as_mut() else { return false };
     let Some(drag) = draft.brushes.drag.as_mut() else { return false };
     if let Some(bore) = &drag.bore {
@@ -457,19 +521,15 @@ pub(super) fn move_to(ed: &mut Editor, pixel: Vec2) -> bool {
     if drag.ended || drag.stroke.points.len() >= drag.point_limit {
         return true;
     }
-    if let Some(normal) = drag.clay_plane_normal {
+    if let Some(path) = &mut drag.path {
         if local.cmplt(Vec2::ZERO).any() || local.cmpge(size).any() {
             drag.ended = true;
             return true;
         }
-        // Keep the depth of the first hit when the pointer leaves the
-        // silhouette. This makes the sweep continuous into empty space.
-        let (origin, dir) = camera.ray(local, size);
-        let depth = (drag.stroke.points[0] - origin).dot(normal) / dir.dot(normal);
-        let target = origin + dir * depth;
-        if !BrushStroke::valid_point(target) {
+        let last_pixel = std::mem::replace(&mut drag.last_pixel, pixel);
+        let Some(target) = path.advance(pixel - last_pixel, adjust_depth, drag.stroke.points[0]) else {
             return true;
-        }
+        };
         let last = *drag.stroke.points.last().unwrap();
         let distance = last.distance(target);
         if distance >= 0.15 * drag.stroke.radius {
@@ -631,12 +691,17 @@ pub(super) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect, draft: &Draft, operati
         }
         return;
     }
-    if let Some(drag) = draft.brushes.drag.as_ref().filter(|drag| drag.clay_plane_normal.is_some()) {
+    if let Some(drag) = draft.brushes.drag.as_ref().filter(|drag| drag.path.is_some()) {
         let tip = *drag.stroke.points.last().unwrap();
         if let Some(at) = ed.camera.project(tip, ed.canvas_size()) {
             let center = pos2(at.x + x, at.y + y) / ppp;
             let radius = drag.stroke.radius / (ed.camera.world_per_pixel(tip, h) * ppp);
-            painter.circle_stroke(center, radius, Stroke::new(1.2, ui.visuals().selection.stroke.color));
+            let color =
+                if operation == BrushOperation::Subtract { carve_color } else { ui.visuals().selection.stroke.color };
+            if center.distance(point) > 3.0 {
+                painter.line_segment([center, point], Stroke::new(1.0, color.gamma_multiply(0.55)));
+            }
+            painter.circle_stroke(center, radius, Stroke::new(1.2, color));
         }
         return;
     }
@@ -669,6 +734,102 @@ mod tests {
     use crate::editor::PointerButton;
 
     #[test]
+    fn voxel_depth_modifier_keeps_the_tip_anchored_in_both_projections() {
+        for orthographic in [false, true] {
+            let camera = Camera { orthographic, ..Camera::default() };
+            let size = Vec2::new(800.0, 600.0);
+            let anchor = Vec3::new(0.4, 0.2, 0.8);
+            let start = camera.project(anchor, size).unwrap();
+            let near = camera.ray(start, size).0;
+            let mut path = PathDrag::new(camera, size, start, anchor, near);
+
+            let pushed = path.advance(Vec2::new(25.0, -70.0), true, anchor).unwrap();
+            assert!((pushed - anchor).dot(camera.forward()) > 0.25);
+            assert!(camera.project(pushed, size).unwrap().distance(start) < 0.01);
+            let held = path.advance(Vec2::ZERO, false, anchor).unwrap();
+            assert_eq!(held, pushed);
+            let sideways = path.advance(Vec2::X * 40.0, false, anchor).unwrap();
+            assert!((sideways - pushed).dot(camera.forward()).abs() < 1e-4);
+            assert!(camera.project(sideways, size).unwrap().distance(start + Vec2::X * 40.0) < 0.01);
+            let pulled = path.advance(Vec2::Y * 70.0, true, anchor).unwrap();
+            assert!((pulled - anchor).dot(camera.forward()).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn voxel_depth_carves_a_bent_tunnel_in_one_stroke() {
+        let mut ed = Editor::for_tests();
+        ed.scene = oxy_doc::Scene::empty();
+        open_voxel(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let size = ed.canvas_size();
+        let start = size * 0.5;
+        let (origin, forward) = ed.camera.ray(start, size);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.brushes.voxel_tool = VoxelTool::CarvePath;
+        draft.brushes.radius = 0.18;
+        draft.enable_viewport_pages = true;
+        let solid = draft.mesh.as_ref().unwrap();
+        let hit = solid.raycast(origin, forward).unwrap().point;
+        let corner = hit + forward * 0.95;
+        assert!(solid.raycast(corner, Vec3::X).is_some());
+        let deeper = start - Vec2::Y * (0.95 / (2.0 * ed.camera.world_per_pixel(hit, size.y)));
+        let exit = ed.camera.project(corner + Vec3::X * 1.45, size).unwrap();
+        let refresh = |ed: &mut Editor| {
+            schedule(ed);
+            wait_preview(ed);
+        };
+        ed.pointer_moved(start);
+        ed.pointer_down(PointerButton::Primary);
+        ed.modifiers.shift = true;
+        assert!(ed.pointer_moved(deeper));
+        let leg = ed.sdf_draft.as_ref().unwrap().brushes.pending().unwrap();
+        assert!(leg.points.last().unwrap().distance(corner) < 1e-4);
+        ed.modifiers.shift = false;
+        ed.pointer_moved(deeper);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().brushes.pending(), Some(leg));
+        assert!(ed.pointer_moved(deeper + (exit - start)));
+        refresh(&mut ed);
+        let two_openings = |mesh: &Mesh| {
+            assert!(mesh.raycast(corner, -forward).is_none(), "the entrance should be open");
+            assert!(mesh.raycast(corner, Vec3::X).is_none(), "the tunnel should turn and exit the side");
+            assert!(mesh.raycast(corner, forward).is_some(), "the rear wall should remain");
+        };
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert!(draft.brushes.strokes.is_empty());
+        let pages = draft.live_pages().unwrap();
+        assert!(!pages.is_empty());
+        assert!(pages.values().all(|(_, mesh)| mesh.raycast(corner, -forward).is_none()));
+        assert!(pages.values().all(|(_, mesh)| mesh.raycast(corner, Vec3::X).is_none()));
+        assert!(pages.values().any(|(_, mesh)| mesh.raycast(corner, forward).is_some()));
+        ed.pointer_released();
+        refresh(&mut ed);
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        assert_eq!(draft.brushes.strokes.len(), 1);
+        assert_eq!(draft.brushes.strokes[0].operation, BrushOperation::Subtract);
+        two_openings(draft.mesh.as_ref().unwrap());
+
+        ed.undo();
+        refresh(&mut ed);
+        assert!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().raycast(corner, Vec3::X).is_some());
+        ed.redo();
+        refresh(&mut ed);
+        two_openings(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap());
+        super::super::save_model(&mut ed);
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        ed.scene = oxy_doc::Scene::from_data(saved).unwrap();
+        let model = ed.scene.active().sdf_model.as_ref().unwrap();
+        let rebuilt = oxy_topo::sdf_model::sculpted_mesh(&model.primitives, &model.brush_strokes, model.resolution)
+            .unwrap()
+            .unwrap();
+        two_openings(&rebuilt);
+        open_voxel(&mut ed);
+        refresh(&mut ed);
+        two_openings(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap());
+    }
+
+    #[test]
     fn voxel_add_clay_draws_off_the_surface_and_reopens_with_the_tunnel() {
         let mut ed = Editor::for_tests();
         ed.scene = oxy_doc::Scene::empty();
@@ -691,7 +852,7 @@ mod tests {
         refresh(&mut ed);
         let draft = ed.sdf_draft.as_mut().unwrap();
         let base = draft.mesh.as_ref().unwrap().to_data();
-        draft.brushes.tool = Some(BrushOperation::AddClay);
+        draft.brushes.voxel_tool = VoxelTool::AddClay;
         draft.brushes.radius = 0.19;
         let start = ed.camera.project(Vec3::new(0.70, 0.0, 0.71), size).unwrap();
         let end = Vec2::new(size.x * 0.94, size.y * 0.46);
@@ -703,10 +864,16 @@ mod tests {
             ed.pointer_moved(start);
             ed.pointer_down(PointerButton::Primary);
             assert!(ed.pointer_moved(end));
+            let in_plane = ed.sdf_draft.as_ref().unwrap().brushes.pending().unwrap();
+            ed.modifiers.shift = true;
+            assert!(ed.pointer_moved(end + Vec2::Y * 60.0));
+            ed.modifiers.shift = false;
             refresh(ed);
             let draft = ed.sdf_draft.as_ref().unwrap();
             assert_eq!(draft.brushes.strokes.len(), 1);
-            assert_eq!(draft.brushes.pending().unwrap().operation, BrushOperation::AddClay);
+            let bent = draft.brushes.pending().unwrap();
+            assert_eq!(bent.operation, BrushOperation::AddClay);
+            assert!((*bent.points.last().unwrap() - *in_plane.points.last().unwrap()).dot(direction) < -0.25);
             assert!(draft.mesh.as_ref().unwrap().raycast(air, air_ray).is_some());
         };
         grow(&mut ed);

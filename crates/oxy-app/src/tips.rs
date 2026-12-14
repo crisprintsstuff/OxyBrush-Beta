@@ -158,7 +158,7 @@ commands! {
     ProjectDetail => "Project detail", "", "Project the active piece onto the other visible pieces. Masked areas stay put and a soft mask reduces movement. Enable Mesh > Transfer vertex color to carry paint. The topology and subdivision levels stay intact. Runs in the background with one undo step. For one source, use Mesh > Project onto…";
     SubdivideProject => "Subdivide and project…", "", "Add finer levels to the selected piece and project them onto another surface. Existing levels stay in place. Uses the target mask and can transfer vertex color.";
     Measure => "Measure…", "", "Measure the distance or angle between points on visible meshes in scene units.";
-    VoxelSculpt => "Voxel Sculpt", "", "Bore through a volume or build clay into empty space from the viewport.";
+    VoxelSculpt => "Voxel Sculpt", "", "Bore through a volume, carve a path, or build clay. Hold Shift during a Carve Path or Add Clay stroke to adjust depth.";
     Decimate => "Decimate", "", "Preview a lower triangle count and compare against the original shape.";
     SdfModeling => "SDF modeling", "", "Compose spheres and boxes, or reopen the selected SDF model. Save the editable stack or bake a separate mesh.";
     NewSdfModel => "New SDF model", "", "Start a new SDF model with a sphere.";
