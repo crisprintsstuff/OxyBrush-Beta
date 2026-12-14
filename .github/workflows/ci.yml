@@ -50,7 +50,8 @@ jobs:
 
   screenshot:
     name: headless render smoke test
-    runs-on: ubuntu-latest
+    # This job installs the software Vulkan and X11 packages from Ubuntu.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.99.1
