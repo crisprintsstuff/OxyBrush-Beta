@@ -60,6 +60,23 @@ to recover from a budget error.
 Save the Add Clay path in the optional editable volume recipe. An older
 version can still open the piece's polygon mesh.
 
+## Live previews and stroke history
+
+During a Bore or Add Clay drag, group the contour tiles into independently
+drawable viewport pages. Update the pages touched by the new and old
+brush footprints, including the neighboring tiles whose faces share
+edited samples. Use field normals at shared vertices to keep page
+boundaries smooth. Wireframe and volume mask previews use the ordinary
+mesh path. Release builds the full contour for picking, saving, and
+baking. [Kizamu, §6.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
+On a stable sampling lattice, keep a sampled field every eight committed
+strokes. The preview worker holds up to four snapshots within an estimated
+24 MiB field budget per resolution. Undo or redo can restore the longest saved prefix that
+matches the source and sampling parameters and replay the remaining
+strokes. Snapshots live in memory. The project still stores the editable
+recipe. [Kizamu, §§4.3 and 5.3](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
+
 ## Acceptance
 
 Start with a solid sphere. Bore through it in one gesture and verify that

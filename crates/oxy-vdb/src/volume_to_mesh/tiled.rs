@@ -10,6 +10,12 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 const VERTICES_PER_TILE: u32 = (LEAF_VOXELS * MAX_PIECES) as u32;
+const PAGE_LEAVES: i32 = 4;
+const PAGE_DIM: i32 = LEAF_DIM * PAGE_LEAVES;
+
+fn page_origin(tile: IVec3) -> IVec3 {
+    tile & IVec3::splat(!(PAGE_DIM - 1))
+}
 
 struct Tile {
     cells: Vec<CellVertices>,
@@ -43,6 +49,8 @@ pub(crate) struct TileContour {
     tiles: Vec<Option<Tile>>,
     outside: FxHashMap<IVec3, usize>,
     vacant: Vec<usize>,
+    pages_initialized: bool,
+    dirty_pages: FxHashSet<IVec3>,
 }
 
 impl TileContour {
@@ -53,6 +61,8 @@ impl TileContour {
             tiles: std::iter::repeat_with(|| None).take(count).collect(),
             outside: FxHashMap::default(),
             vacant: Vec::new(),
+            pages_initialized: false,
+            dirty_pages: FxHashSet::default(),
         }
     }
 
@@ -121,6 +131,9 @@ impl TileContour {
         // An edge's face owner lies in or above its four cells. Referencing
         // even a moved vertex can change which diagonal is shorter.
         let changed_faces = halo(&changed_cells, 1);
+        if self.pages_initialized {
+            self.dirty_pages.extend(changed_faces.iter().copied().map(page_origin));
+        }
         let faces: Vec<_> = changed_faces
             .par_iter()
             .filter_map(|&origin| {
@@ -136,6 +149,75 @@ impl TileContour {
         for (index, faces) in faces {
             self.tiles[index].as_mut().unwrap().triangles = faces;
         }
+    }
+
+    pub(crate) fn take_pages(&mut self, grid: &VdbFloatGrid) -> crate::model::PreviewPages {
+        let reset = !std::mem::replace(&mut self.pages_initialized, true);
+        if reset {
+            self.dirty_pages.extend(grid.leaves.keys().copied().map(page_origin));
+        }
+        let dirty = std::mem::take(&mut self.dirty_pages);
+        let updates = dirty.into_par_iter().map(|origin| (origin.to_array(), self.page(grid, origin))).collect();
+        crate::model::PreviewPages { reset, updates }
+    }
+
+    fn page(&self, grid: &VdbFloatGrid, origin: IVec3) -> Option<Mesh> {
+        let mut ids = FxHashMap::default();
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for z in 0..PAGE_LEAVES {
+            for y in 0..PAGE_LEAVES {
+                for x in 0..PAGE_LEAVES {
+                    let key = origin + IVec3::new(x, y, z) * LEAF_DIM;
+                    let Some(tile) = self.slot(key).and_then(|id| self.tiles[id].as_ref()) else { continue };
+                    triangles.extend(tile.triangles.iter().map(|face| {
+                        face.map(|index| {
+                            *ids.entry(index).or_insert_with(|| {
+                                let owner = self.tiles[(index / VERTICES_PER_TILE) as usize].as_ref().unwrap();
+                                let offset = (index % VERTICES_PER_TILE) as u16;
+                                let cell = owner.vertex_offsets.partition_point(|&start| start <= offset) - 1;
+                                let vertex = (offset - owner.vertex_offsets[cell]) as usize;
+                                let id = positions.len() as u32;
+                                positions.push(owner.cells[cell].pieces.points[vertex]);
+                                id
+                            })
+                        })
+                    }));
+                }
+            }
+        }
+        if triangles.is_empty() {
+            return None;
+        }
+        let mut mesh = Mesh::new(positions, triangles);
+        // Shared vertices use the same field normal in every GPU page, even
+        // when their neighboring faces are drawn by a different page.
+        for (normal, &point) in mesh.normals.iter_mut().zip(&mesh.positions) {
+            let index = grid.transform.world_to_continuous_index(point);
+            let base = index.floor().as_ivec3();
+            let t = index - base.as_vec3();
+            let [a, b, c, d, e, f, g, h] = [
+                IVec3::ZERO,
+                IVec3::X,
+                IVec3::Y,
+                IVec3::X + IVec3::Y,
+                IVec3::Z,
+                IVec3::X + IVec3::Z,
+                IVec3::Y + IVec3::Z,
+                IVec3::ONE,
+            ]
+            .map(|offset| grid.get_value(base + offset));
+            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            let gradient = Vec3::new(
+                lerp(lerp(b - a, d - c, t.y), lerp(f - e, h - g, t.y), t.z),
+                lerp(lerp(c - a, d - b, t.x), lerp(g - e, h - f, t.x), t.z),
+                lerp(lerp(e - a, f - b, t.x), lerp(g - c, h - d, t.x), t.y),
+            );
+            if let Some(value) = gradient.try_normalize() {
+                *normal = value;
+            }
+        }
+        Some(mesh)
     }
 
     pub(crate) fn mesh(&self, transform: Transform, fine_tiles: Option<&FxHashSet<IVec3>>) -> Option<Mesh> {

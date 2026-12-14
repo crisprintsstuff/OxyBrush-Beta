@@ -130,11 +130,13 @@ fn interpolate(samples: &[f32; COARSE_SAMPLES], offset: IVec3) -> f32 {
     lerp(slice(low.z), slice(high.z), t.z)
 }
 
+#[derive(Clone)]
 enum TileSource {
     Analytic(Source),
     Edited(Box<[f32; BOUNDARY_SAMPLES]>),
 }
 
+#[derive(Clone)]
 pub(super) struct CoarseTile {
     source: TileSource,
     samples: [f32; COARSE_SAMPLES],

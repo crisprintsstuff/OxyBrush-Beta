@@ -32,6 +32,7 @@ impl FieldTile {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct SampledField {
     // The grid holds only explicit leaves. The contourer never needs
     // the saturated tiles, whose absolute values exceed the surface band.
@@ -47,6 +48,15 @@ pub(super) struct SampledField {
 impl SampledField {
     pub(super) fn new(grid: VdbFloatGrid) -> Self {
         Self { grid, inside: FxHashSet::default(), coarse: FxHashMap::default(), keep_fine: FxHashSet::default() }
+    }
+
+    pub(super) fn snapshot_bytes(&self) -> usize {
+        // Allow for hash-table overhead and the separately allocated samples.
+        let samples = self.grid.leaves.len() + self.coarse.len();
+        let buckets = self.grid.leaves.capacity() + self.coarse.capacity();
+        samples * (size_of::<[f32; LEAF_VOXELS]>() + size_of::<CoarseTile>())
+            + buckets * (size_of::<LeafNode>() + 32)
+            + (self.inside.capacity() + self.keep_fine.capacity()) * 32
     }
 
     pub(super) fn replace(&mut self, origin: IVec3, tile: FieldTile) {
