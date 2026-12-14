@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.5.8" date="2026-12-14" type="development">
+      <description>
+        <p>Convert closed meshes to editable volumes, sculpt with live Voxel Sculpt, and reset brush settings.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.5.8</url>
+    </release>
     <release version="6.0.0~beta.5.7" date="2026-12-12" type="development">
       <description>
         <p>Guide and preview quad remeshing, review Sculpt Patches stroke by stroke, and set a neutral gray for brush alphas.</p>

@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.5.8] - 2026-12-14
+
 ### Added
 
 - **Convert mesh to SDF.** Open a closed mesh as an editable volume and sculpt it with volume brushes. Saving creates a separate model with the starting geometry embedded in the project. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
