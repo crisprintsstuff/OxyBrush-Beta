@@ -117,6 +117,11 @@ submenu. Search by command name or menu path. Drag the grip to reorder
 entries within their menu, or use the move buttons. The **Custom** menu
 is in the desktop menu bar, including the macOS system menu bar.
 
+Drag the grip beside a command or submenu onto another menu’s name to
+move it inside. The destination highlights when it can accept the drop.
+A moved submenu keeps its contents and shortcut. Drag over the other
+controls in the same list to reorder rows.
+
 Under **Menu contents**, choose **Set shortcut…** and press a key
 combination to open that menu or submenu at the pointer. Press Escape
 to cancel recording or close the menu. The shortcut belongs to the
