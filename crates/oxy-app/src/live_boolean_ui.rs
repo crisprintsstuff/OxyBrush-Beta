@@ -6,6 +6,7 @@ use oxy_doc::live_boolean::{MAX_OPERATIONS, MAX_RESOLUTION, MIN_RESOLUTION, Oper
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
+use oxy_topo::remesh::BooleanStackCache;
 use oxy_topo::{BooleanOp, RemeshError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,11 +69,18 @@ pub(crate) struct Draft {
     show_result: bool,
     requested: Option<Inputs>,
     preview: Option<Preview>,
+    fields: BooleanStackCache<Source>,
 }
 
 impl Draft {
     fn new() -> Self {
-        Self { id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed), show_result: true, requested: None, preview: None }
+        Self {
+            id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
+            show_result: true,
+            requested: None,
+            preview: None,
+            fields: BooleanStackCache::default(),
+        }
     }
 }
 
@@ -80,6 +88,7 @@ pub(crate) struct Preview {
     draft: u64,
     inputs: Inputs,
     result: Result<Option<Mesh>, String>,
+    fields: BooleanStackCache<Source>,
 }
 
 fn eligible(piece: &Piece) -> bool {
@@ -153,6 +162,7 @@ fn schedule(ed: &mut Editor) {
     }
     let draft = ed.live_boolean_draft.as_mut().unwrap();
     draft.requested = Some(inputs.clone());
+    let mut fields = std::mem::take(&mut draft.fields);
     ed.start_draft_job(JOB.into(), move || {
         let operations: Vec<_> = inputs
             .setup
@@ -165,24 +175,27 @@ fn schedule(ed: &mut Editor) {
                     Operation::Union => BooleanOp::Union,
                     Operation::Intersection => BooleanOp::Intersection,
                 };
-                (&tools[&source.id], operation)
+                ((*source, &tools[&source.id]), operation)
             })
             .collect();
-        let result = match oxy_topo::boolean_stack(&base, &operations, inputs.setup.resolution) {
+        let result = match fields.evaluate((inputs.base, &base), &operations, inputs.setup.resolution) {
             Ok(mesh) => Ok(Some(mesh)),
             Err(RemeshError::NoSurface) => Ok(None),
             Err(RemeshError::NotClosed) => Err("All operands must enclose a volume.".into()),
             Err(error) => Err(error.to_string()),
         };
-        Ok(JobResult::LiveBooleanPreview(Box::new(Preview { draft: id, inputs, result })))
+        Ok(JobResult::LiveBooleanPreview(Box::new(Preview { draft: id, inputs, result, fields })))
     });
 }
 
-pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
+pub(crate) fn finish(doc: &mut Document, mut preview: Preview) -> String {
     let Some(draft) = &mut doc.live_boolean_draft else { return "Live Boolean closed".into() };
     if draft.id != preview.draft {
         return "Live Boolean draft changed".into();
     }
+    // A completed job can supply unchanged fields even when its mesh is
+    // already stale. The next job checks the lattice and each field's key.
+    draft.fields = std::mem::take(&mut preview.fields);
     let current = doc.scene.live_boolean.as_ref().and_then(|setup| Inputs::capture(&doc.scene, setup));
     if current.as_ref() != Some(&preview.inputs) {
         draft.requested = None;

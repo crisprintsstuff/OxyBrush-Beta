@@ -22,6 +22,7 @@ use glam::{UVec3, Vec3};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The seam blend [`boolean_union`] and friends use, in voxels: enough
@@ -448,47 +449,115 @@ pub fn boolean_mesh(
     // It also tells how far each result vertex is from either input, out
     // to past where `keep_away_from_seam` hands over.
     let band = blend + 3.5;
-    let mut target_grid = union_level_set_band(&[target], h, None, band)?;
+    let target_grid = union_level_set_band(&[target], h, None, band)?;
     let tool_grid = union_level_set_band(&[tool], h, None, band)?;
-    let target_before = target_grid.clone();
+    finish_boolean_pair([target, tool], [&target_grid, &tool_grid], op, h, blend)
+}
 
-    oxy_vdb::csg_operation_blended(&mut target_grid, &tool_grid, op, blend * h);
-
-    let mut mesh = contour_boolean(&target_grid)?;
-    keep_away_from_seam(&mut mesh, [target, tool], [&target_before, &tool_grid], h, blend);
-    crate::transfer_attributes(&[target, tool], &mut mesh);
+fn finish_boolean_pair(
+    meshes: [&Mesh; 2],
+    fields: [&oxy_vdb::VdbFloatGrid; 2],
+    op: oxy_vdb::BooleanOp,
+    h: f32,
+    blend: f32,
+) -> Result<Mesh, RemeshError> {
+    let mut combined = fields[0].clone();
+    oxy_vdb::csg_operation_blended(&mut combined, fields[1], op, blend * h);
+    let mut mesh = contour_boolean(&combined)?;
+    keep_away_from_seam(&mut mesh, meshes, fields, h, blend);
+    crate::transfer_attributes(&meshes, &mut mesh);
     Ok(mesh)
 }
 
-/// Evaluate an ordered stack on a shared lattice. Contouring only the last
-/// result avoids resampling intermediate surfaces and lets later operations
-/// run even when an earlier intersection leaves the field empty.
+/// Evaluate an ordered stack once. Use [`BooleanStackCache`] for repeated previews.
 pub fn boolean_stack(
     base: &Mesh,
     operations: &[(&Mesh, oxy_vdb::BooleanOp)],
     resolution: u32,
 ) -> Result<Mesh, RemeshError> {
-    let bounds = operations.iter().fold(base.bounds(), |bounds, (mesh, _)| bounds.union(&mesh.bounds()));
-    let h = (bounds.extent().max_element() / resolution.clamp(8, MAX_RESOLUTION) as f32).max(1e-5);
-    if let [(tool, op)] = operations {
-        return boolean_mesh(base, tool, *op, Some(h), 0.0);
+    let input = |mesh| (std::ptr::from_ref(mesh), mesh);
+    let operations: Vec<_> = operations.iter().map(|&(mesh, op)| (input(mesh), op)).collect();
+    BooleanStackCache { budget: 0, ..BooleanStackCache::default() }.evaluate(input(base), &operations, resolution)
+}
+
+const BOOLEAN_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+struct CachedBooleanField<K> {
+    version: K,
+    field: Arc<oxy_vdb::VdbFloatGrid>,
+    bytes: usize,
+}
+
+/// Retains the individual operands' fields between evaluations on the same lattice.
+/// Keys must identify both the operand and its geometry revision. The caller
+/// owns the cache for one live preview, and changes the key if a mesh changes.
+pub struct BooleanStackCache<K> {
+    budget: usize,
+    voxel_size: f32,
+    fields: Vec<CachedBooleanField<K>>,
+}
+
+impl<K> Default for BooleanStackCache<K> {
+    fn default() -> Self {
+        Self { budget: BOOLEAN_CACHE_BYTES, voxel_size: 0.0, fields: Vec::new() }
     }
-    if operations.is_empty() {
-        return Err(RemeshError::Empty);
+}
+
+impl<K: Copy + Eq> BooleanStackCache<K> {
+    fn field(&mut self, version: K, mesh: &Mesh) -> Result<Arc<oxy_vdb::VdbFloatGrid>, RemeshError> {
+        if let Some(entry) = self.fields.iter().find(|entry| entry.version == version) {
+            return Ok(Arc::clone(&entry.field));
+        }
+        let field = Arc::new(union_level_set(&[mesh], self.voxel_size, None)?);
+        let bytes = std::mem::size_of::<oxy_vdb::VdbFloatGrid>()
+            + field.leaves.capacity() * (std::mem::size_of::<(glam::IVec3, oxy_vdb::LeafNode)>() + 1)
+            + field.leaf_count() * std::mem::size_of::<[f32; oxy_vdb::LEAF_VOXELS]>();
+        if bytes + self.fields.iter().map(|entry| entry.bytes).sum::<usize>() <= self.budget {
+            self.fields.push(CachedBooleanField { version, field: Arc::clone(&field), bytes });
+        }
+        Ok(field)
     }
 
-    let mut grid = union_level_set(&[base], h, None)?;
-    let mut sources = vec![base];
-    for &(tool, op) in operations {
-        let field = union_level_set(&[tool], h, None)?;
-        oxy_vdb::csg_operation(&mut grid, &field, op);
-        if !sources.iter().any(|&mesh| std::ptr::eq(mesh, tool)) {
-            sources.push(tool);
+    /// Fold the operations in order and contour the final field once. A later
+    /// Union can add geometry after an earlier intersection leaves no surface.
+    pub fn evaluate(
+        &mut self,
+        (base_version, base): (K, &Mesh),
+        operations: &[((K, &Mesh), oxy_vdb::BooleanOp)],
+        resolution: u32,
+    ) -> Result<Mesh, RemeshError> {
+        if operations.is_empty() {
+            return Err(RemeshError::Empty);
         }
+        let bounds = operations.iter().fold(base.bounds(), |bounds, ((_, mesh), _)| bounds.union(&mesh.bounds()));
+        let h = (bounds.extent().max_element() / resolution.clamp(8, MAX_RESOLUTION) as f32).max(1e-5);
+        if h != self.voxel_size {
+            self.fields.clear();
+            self.voxel_size = h;
+        } else {
+            self.fields.retain(|entry| {
+                entry.version == base_version || operations.iter().any(|((version, _), _)| *version == entry.version)
+            });
+        }
+        let base_field = self.field(base_version, base)?;
+        if let [((version, tool), op)] = operations {
+            let tool_field = self.field(*version, tool)?;
+            return finish_boolean_pair([base, tool], [&base_field, &tool_field], *op, h, 0.0);
+        }
+
+        let mut grid = Arc::unwrap_or_clone(base_field);
+        let mut sources = vec![base];
+        for &((version, tool), op) in operations {
+            let field = self.field(version, tool)?;
+            oxy_vdb::csg_operation(&mut grid, &field, op);
+            if !sources.iter().any(|&mesh| std::ptr::eq(mesh, tool)) {
+                sources.push(tool);
+            }
+        }
+        let mut mesh = contour_boolean(&grid)?;
+        crate::transfer_attributes(&sources, &mut mesh);
+        Ok(mesh)
     }
-    let mut mesh = contour_boolean(&grid)?;
-    crate::transfer_attributes(&sources, &mut mesh);
-    Ok(mesh)
 }
 
 fn contour_boolean(grid: &oxy_vdb::VdbFloatGrid) -> Result<Mesh, RemeshError> {
@@ -1371,6 +1440,45 @@ mod tests {
             assert!(mesh.raycast(Vec3::new(x, 2.0, 0.0), Vec3::NEG_Y).is_none(), "cut at {x} should be open");
         }
         assert!(mesh.raycast(Vec3::new(0.0, 2.0, 0.0), Vec3::NEG_Y).is_some(), "the wall between the cuts remains");
+    }
+
+    #[test]
+    fn boolean_cache_reuses_only_current_operand_fields_on_the_same_lattice() {
+        let base = primitives::cube(4, 2.0);
+        let cutter = |x| {
+            let mut mesh = primitives::cylinder(24, 0.22, 2.8);
+            for vertex in &mut mesh.positions {
+                vertex.x += x;
+            }
+            mesh.refresh_all();
+            mesh
+        };
+        let cut = oxy_vdb::BooleanOp::Difference;
+        let fixed = cutter(-0.5);
+        let first = cutter(0.25);
+        let moved = cutter(0.65);
+        let mut cache = BooleanStackCache::default();
+        cache.evaluate((0, &base), &[((1, &fixed), cut), ((2, &first), cut)], 48).unwrap();
+        let old_fields: Vec<_> = cache.fields.iter().map(|entry| Arc::clone(&entry.field)).collect();
+        let same_field = |cache: &BooleanStackCache<_>, i: usize| {
+            cache.fields.iter().any(|entry| Arc::ptr_eq(&old_fields[i], &entry.field))
+        };
+
+        cache.evaluate((0, &base), &[((2, &first), cut), ((1, &fixed), cut)], 48).unwrap();
+        assert!((0..3).all(|i| same_field(&cache, i)), "reordering can reuse every operand field");
+
+        let stack = [((3, &moved), cut), ((1, &fixed), cut)];
+        let result = cache.evaluate((0, &base), &stack, 48).unwrap();
+        assert!(same_field(&cache, 0) && same_field(&cache, 1));
+        assert!(!same_field(&cache, 2), "a revised cutter must be voxelized again");
+        let hits = |x| result.raycast(Vec3::new(x, 2.0, 0.0), Vec3::NEG_Y).is_some();
+        assert!(hits(0.25) && !hits(0.65) && !hits(-0.5));
+        let rebuilt = boolean_stack(&base, &[(&moved, cut), (&fixed, cut)], 48).unwrap();
+        assert_eq!(result.triangle_count(), rebuilt.triangle_count());
+        assert!((result.signed_volume() - rebuilt.signed_volume()).abs() < 1e-5);
+
+        cache.evaluate((0, &base), &stack, 64).unwrap();
+        assert!((0..3).all(|i| !same_field(&cache, i)), "changing the lattice invalidates all fields");
     }
 
     #[test]

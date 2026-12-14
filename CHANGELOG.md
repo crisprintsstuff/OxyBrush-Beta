@@ -8,6 +8,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Live Boolean stacks (Beta).** Preview ordered subtract, union, and intersect operations on editable mesh pieces. Save the setup in the project and continue after reopening. Bake a separate result and keep the original pieces. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
 
+### Changed
+
+- **Live Boolean previews.** Reuse unchanged pieces' distance fields as you move a tool, sculpt an operand, or reorder the stack at the same voxel spacing. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
+
 ## [6.0.0-beta.5.8] - 2026-12-14
 
 ### Added
