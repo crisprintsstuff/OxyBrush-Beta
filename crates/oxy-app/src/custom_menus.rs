@@ -69,6 +69,13 @@ impl Entry {
         if name.trim().is_empty() { "Untitled menu" } else { name.trim() }
     }
 
+    fn menu_depth(&self) -> usize {
+        match self {
+            Self::Menu { items, .. } => 1 + items.iter().map(Self::menu_depth).max().unwrap_or(0),
+            Self::Command(_) => 0,
+        }
+    }
+
     fn count(&self) -> usize {
         match self {
             Self::Menu { items, .. } => 1 + items.iter().map(Self::count).sum::<usize>(),
@@ -267,8 +274,15 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     ui.separator();
                 }
                 let entries = ed.workspace.custom_menus_mut();
-                let mut remaining = MAX_ITEMS - entries.iter().map(Entry::count).sum::<usize>();
-                edit_entries(ui, entries, &choices, &mut remaining, 0, &mut shortcuts);
+                let mut edit = MenuEditor {
+                    choices: &choices,
+                    remaining: MAX_ITEMS - entries.iter().map(Entry::count).sum::<usize>(),
+                    move_into: None,
+                };
+                edit.draw(ui, entries, &[], &mut shortcuts);
+                if let Some((source, target)) = edit.move_into {
+                    move_into_menu(entries, &source, target);
+                }
             });
         },
     );
@@ -384,10 +398,49 @@ pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::u
     });
 }
 
-#[derive(Clone, Copy)]
 struct DragEntry {
-    list: Id,
-    index: usize,
+    path: Vec<usize>,
+    menu_depth: usize,
+}
+
+impl DragEntry {
+    fn can_drop_into(&self, menu: &[usize]) -> bool {
+        !menu.starts_with(&self.path) && menu.len() + self.menu_depth <= MAX_DEPTH
+    }
+}
+
+fn menu_items<'a>(entries: &'a [Entry], path: &[usize]) -> Option<&'a [Entry]> {
+    let Some((&index, tail)) = path.split_first() else { return Some(entries) };
+    let Entry::Menu { items, .. } = entries.get(index)? else { return None };
+    menu_items(items, tail)
+}
+
+fn menu_items_mut<'a>(entries: &'a mut Vec<Entry>, path: &[usize]) -> Option<&'a mut Vec<Entry>> {
+    let Some((&index, tail)) = path.split_first() else { return Some(entries) };
+    let Entry::Menu { items, .. } = entries.get_mut(index)? else { return None };
+    menu_items_mut(items, tail)
+}
+
+fn move_into_menu(entries: &mut Vec<Entry>, source: &[usize], mut target: Vec<usize>) {
+    let Some((&index, parent)) = source.split_last() else { return };
+    let Some(entry) = menu_items(entries, parent).and_then(|list| list.get(index)) else { return };
+    if target.is_empty()
+        || target.starts_with(source)
+        || target.len() + entry.menu_depth() > MAX_DEPTH
+        || menu_items(entries, &target).is_none()
+    {
+        return;
+    }
+
+    let entry = menu_items_mut(entries, parent).unwrap().remove(index);
+    // Removing a sibling shifts the target's path at that level.
+    if target.starts_with(parent)
+        && let Some(sibling) = target.get_mut(parent.len())
+        && *sibling > index
+    {
+        *sibling -= 1;
+    }
+    menu_items_mut(entries, &target).unwrap().push(entry);
 }
 
 enum Change {
@@ -395,104 +448,160 @@ enum Change {
     Move { from: usize, to: usize },
 }
 
-fn edit_entries(
-    ui: &mut Ui,
-    entries: &mut Vec<Entry>,
-    choices: &[CommandChoice],
-    remaining: &mut usize,
-    depth: usize,
-    shortcuts: &mut ShortcutEditor<'_>,
-) {
-    let list = ui.scope_id().with("custom_menu_entries");
-    let count = entries.len();
-    let mut change = None;
-    for (index, entry) in entries.iter_mut().enumerate() {
-        ui.push_id(index, |ui| {
-            let row = ui.horizontal(|ui| {
-                ui.dnd_drag_source(ui.scope_id().with("move"), DragEntry { list, index }, |ui| {
-                    ui.label("⠿").on_hover_text("Drag to reorder");
+struct MenuEditor<'a> {
+    choices: &'a [CommandChoice],
+    remaining: usize,
+    move_into: Option<(Vec<usize>, Vec<usize>)>,
+}
+
+impl MenuEditor<'_> {
+    fn draw(&mut self, ui: &mut Ui, entries: &mut Vec<Entry>, parent: &[usize], shortcuts: &mut ShortcutEditor<'_>) {
+        let depth = parent.len();
+        let count = entries.len();
+        let mut change = None;
+        for (index, entry) in entries.iter_mut().enumerate() {
+            let mut path = parent.to_vec();
+            path.push(index);
+            ui.push_id(index, |ui| {
+                let row = ui.horizontal(|ui| {
+                    let drag = DragEntry { path: path.clone(), menu_depth: entry.menu_depth() };
+                    ui.dnd_drag_source(ui.scope_id().with("move"), drag, |ui| {
+                        ui.label("⠿").on_hover_text("Drag to reorder or drop on another menu’s name");
+                    });
+                    if ui.add_enabled(index > 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() {
+                        change = Some(Change::Move { from: index, to: index - 1 });
+                    }
+                    if ui.add_enabled(index + 1 < count, egui::Button::new("↓")).on_hover_text("Move later").clicked()
+                    {
+                        change = Some(Change::Move { from: index, to: index + 1 });
+                    }
+                    if ui.small_button("×").on_hover_text("Remove entry").clicked() {
+                        change = Some(Change::Remove(index));
+                    }
+                    match entry {
+                        Entry::Menu { name, .. } => {
+                            let target = ui
+                                .add(
+                                    egui::TextEdit::singleline(name)
+                                        .desired_width(170.0)
+                                        .char_limit(MAX_NAME)
+                                        .hint_text("Menu name"),
+                                )
+                                .on_hover_text("Menu name. Drop a command or submenu here to move it inside.");
+                            if target.dnd_hover_payload::<DragEntry>().is_some_and(|drag| drag.can_drop_into(&path)) {
+                                ui.painter().rect_stroke(
+                                    target.rect,
+                                    4.0,
+                                    ui.visuals().selection.stroke,
+                                    egui::StrokeKind::Outside,
+                                );
+                                if let Some(drag) = target.dnd_release_payload::<DragEntry>() {
+                                    self.move_into = Some((drag.path.clone(), path.clone()));
+                                }
+                            }
+                            name.retain(|ch| !ch.is_control());
+                        }
+                        Entry::Command(id) => {
+                            let label = match Cmd::from_stable_id(id) {
+                                Some(command) => command.label(),
+                                None => id.as_str(),
+                            };
+                            ui.label(label);
+                        }
+                    }
                 });
-                if ui.add_enabled(index > 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() {
-                    change = Some(Change::Move { from: index, to: index - 1 });
+                if let Some(source) = row.response.dnd_release_payload::<DragEntry>()
+                    && let Some((&from, list)) = source.path.split_last()
+                    && list == parent
+                    && from < count
+                {
+                    change = Some(Change::Move { from, to: index });
                 }
-                if ui.add_enabled(index + 1 < count, egui::Button::new("↓")).on_hover_text("Move later").clicked() {
-                    change = Some(Change::Move { from: index, to: index + 1 });
-                }
-                if ui.small_button("×").on_hover_text("Remove entry").clicked() {
-                    change = Some(Change::Remove(index));
-                }
-                match entry {
-                    Entry::Menu { name, .. } => {
-                        ui.add(
-                            egui::TextEdit::singleline(name)
-                                .desired_width(170.0)
-                                .char_limit(MAX_NAME)
-                                .hint_text("Menu name"),
-                        )
-                        .on_hover_text("Menu name");
-                        name.retain(|ch| !ch.is_control());
-                    }
-                    Entry::Command(id) => {
-                        let label = match Cmd::from_stable_id(id) {
-                            Some(command) => command.label(),
-                            None => id.as_str(),
-                        };
-                        ui.label(label);
-                    }
+                if let Entry::Menu { items, shortcut, .. } = entry {
+                    ui.collapsing("Menu contents", |ui| {
+                        shortcuts.draw(ui, shortcut);
+                        self.draw(ui, items, &path, shortcuts);
+                    });
                 }
             });
-            if let Some(source) = row.response.dnd_release_payload::<DragEntry>()
-                && source.list == list
-                && source.index < count
-            {
-                change = Some(Change::Move { from: source.index, to: index });
+        }
+        match change {
+            Some(Change::Remove(index)) => {
+                self.remaining += entries.remove(index).count();
             }
-            if let Entry::Menu { items, shortcut, .. } = entry {
-                ui.collapsing("Menu contents", |ui| {
-                    shortcuts.draw(ui, shortcut);
-                    edit_entries(ui, items, choices, remaining, depth + 1, shortcuts);
-                });
+            Some(Change::Move { from, to }) => {
+                let entry = entries.remove(from);
+                entries.insert(to, entry);
+            }
+            None => {}
+        }
+        ui.horizontal(|ui| {
+            let label = if depth == 0 { "New menu" } else { "New submenu" };
+            if depth < MAX_DEPTH && ui.add_enabled(self.remaining != 0, egui::Button::new(label)).clicked() {
+                entries.push(Entry::Menu { name: "Untitled menu".into(), items: Vec::new(), shortcut: None });
+                self.remaining -= 1;
+            }
+            if depth > 0 && self.remaining > 0 {
+                egui::ComboBox::from_id_salt("add_command")
+                    .selected_text("Add command…")
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show_ui(ui, |ui| {
+                        let id = ui.scope_id().with("custom_command_filter");
+                        let mut filter = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+                        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Find command").desired_width(220.0));
+                        ui.data_mut(|data| data.insert_temp(id, filter.clone()));
+                        let query = filter.to_lowercase();
+                        egui::ScrollArea::vertical().max_height(245.0).show(ui, |ui| {
+                            for choice in self
+                                .choices
+                                .iter()
+                                .filter(|choice| query.split_whitespace().all(|q| choice.search.contains(q)))
+                            {
+                                if ui.selectable_label(false, &choice.path).clicked() && self.remaining > 0 {
+                                    entries.push(Entry::Command(choice.command.stable_id().into()));
+                                    self.remaining -= 1;
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
             }
         });
     }
-    match change {
-        Some(Change::Remove(index)) => {
-            *remaining += entries.remove(index).count();
-        }
-        Some(Change::Move { from, to }) => {
-            let entry = entries.remove(from);
-            entries.insert(to, entry);
-        }
-        None => {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(name: &str, items: Vec<Entry>) -> Entry {
+        Entry::Menu { name: name.into(), items, shortcut: None }
     }
-    ui.horizontal(|ui| {
-        let label = if depth == 0 { "New menu" } else { "New submenu" };
-        if depth < MAX_DEPTH && ui.add_enabled(*remaining != 0, egui::Button::new(label)).clicked() {
-            entries.push(Entry::Menu { name: "Untitled menu".into(), items: Vec::new(), shortcut: None });
-            *remaining -= 1;
-        }
-        if depth > 0 && *remaining > 0 {
-            egui::ComboBox::from_id_salt("add_command")
-                .selected_text("Add command…")
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show_ui(ui, |ui| {
-                    let id = ui.scope_id().with("custom_command_filter");
-                    let mut filter = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
-                    ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Find command").desired_width(220.0));
-                    ui.data_mut(|data| data.insert_temp(id, filter.clone()));
-                    let query = filter.to_lowercase();
-                    egui::ScrollArea::vertical().max_height(245.0).show(ui, |ui| {
-                        for choice in
-                            choices.iter().filter(|choice| query.split_whitespace().all(|q| choice.search.contains(q)))
-                        {
-                            if ui.selectable_label(false, &choice.path).clicked() && *remaining > 0 {
-                                entries.push(Entry::Command(choice.command.stable_id().into()));
-                                *remaining -= 1;
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-        }
-    });
+
+    #[test]
+    fn moving_submenu_keeps_commands_and_shortcut() {
+        let command = Entry::Command(Cmd::Decimate.stable_id().into());
+        let nested =
+            Entry::Menu { name: "Cleanup".into(), items: vec![command.clone()], shortcut: Some("ctrl+shift+k".into()) };
+        let mut entries = vec![nested.clone(), menu("Model", vec![menu("Tools", vec![])])];
+        move_into_menu(&mut entries, &[0], vec![1, 0]);
+        assert_eq!(menu_items(&entries, &[0, 0]), Some([nested].as_slice()));
+
+        move_into_menu(&mut entries, &[0, 0, 0, 0], vec![0]);
+        assert_eq!(menu_items(&entries, &[0]).unwrap().last(), Some(&command));
+        let text = serde_json::to_string(&entries).unwrap();
+        assert_eq!(Entry::parse(&text).unwrap(), entries);
+    }
+
+    #[test]
+    fn moving_submenu_rejects_its_descendants_and_excessive_depth() {
+        let mut entries = vec![
+            menu("A", vec![menu("Child", vec![])]),
+            menu("B", vec![menu("C", vec![menu("D", vec![menu("E", vec![])])])]),
+        ];
+        let before = entries.clone();
+        move_into_menu(&mut entries, &[0], vec![0, 0]);
+        move_into_menu(&mut entries, &[0], vec![1, 0, 0]);
+        assert_eq!(entries, before);
+    }
 }
