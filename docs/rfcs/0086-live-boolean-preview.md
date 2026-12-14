@@ -1,6 +1,6 @@
 # RFC 0086 · Live Boolean preview
 
-**Status** · Saved, ordered stacks in desktop Beta development
+**Status** · Saved, ordered stacks with cached previews in desktop Beta development
 
 [Beta request](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/268) · [Stable tracking](https://github.com/crisprintsstuff/OxyBrush/issues/727)
 
@@ -29,6 +29,13 @@ versions. Run one background evaluation at a time. Keep displaying the
 last surface while the same setup's operands move. Bake requires the
 result to match current geometry and operation order.
 
+Keep up to an estimated 64 MiB of operand distance fields per open Live
+Boolean panel. Reuse fields when changing the operation or order and
+when editing another operand on the same voxel lattice. Rebuild a
+field when its mesh changes, and rebuild all fields if the combined
+operand bounds or resolution change the voxel spacing. The cache is temporary
+and the final surface and its attributes are rebuilt for every result.
+
 Use a common voxel spacing for all operands in a stack. Apply operations
 to the combined field and extract the final surface once. This lets a
 later Union add geometry after an empty intermediate result. A single
@@ -47,8 +54,15 @@ missing references as empty selectors. Save the original meshes and
 rebuild the live preview after reopening. Older readers can skip
 `LBOL` and open the source meshes.
 
+## Preview timings
+
+A Linux benchmark at resolution 96 used a 327,680-triangle base and two
+81,920-triangle cutters. With two Rayon threads, the median of five
+updates went from 2.61 s to 0.64 s for a move, from 2.28 s to 0.80 s for a
+local surface edit, and from 2.64 s to 0.54 s for reordering. These timings
+cover field evaluation, surface extraction, and attribute transfer.
+
 ## Follow-up
 
-Reuse the distance fields of unchanged operands across preview updates.
-Measure the cost of moving and sculpting larger operands before raising
-the preview limit.
+Test peak memory and latency with more complex operands on supported
+systems before raising the preview limit.
