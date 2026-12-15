@@ -373,7 +373,8 @@ pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::u
         let items = menu_model::toolbar_items(ed);
         let pins = ed.workspace.toolbar().to_vec();
         let workspace = ed.workspace.selected;
-        let (row, drop) = ui.dnd_drop_zone::<ToolbarDrag, _>(egui::Frame::new(), |ui| {
+        let inactive = ui.visuals().widgets.inactive;
+        let row = egui::Frame::new().fill(inactive.bg_fill).stroke(inactive.bg_stroke).show(ui, |ui| {
             ui.horizontal(|ui| {
                 if items.is_empty() {
                     ui.label("Pin commands here");
@@ -411,10 +412,12 @@ pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::u
             })
             .inner
         });
-        if let Some(drag) = drop
-            && drag.workspace == ed.workspace.selected
-        {
-            ed.workspace.place_toolbar_command(&drag.id, row.inner);
+        // A release consumes the payload even if its type does not match.
+        if row.response.dnd_hover_payload::<ToolbarDrag>().is_some_and(|drag| drag.workspace == workspace) {
+            highlight_drop(ui, &row.response);
+            if let Some(drag) = row.response.dnd_release_payload::<ToolbarDrag>() {
+                ed.workspace.place_toolbar_command(&drag.id, row.inner);
+            }
         }
         drop_menu_command(ui, &row.response, &mut ed.workspace, row.inner);
     });
@@ -617,11 +620,12 @@ impl MenuEditor<'_> {
                         }
                     }
                 });
-                if let Some(source) = row.response.dnd_release_payload::<DragEntry>()
+                if let Some(source) = row.response.dnd_hover_payload::<DragEntry>()
                     && source.workspace == self.workspace
                     && let Some((&from, list)) = source.path.split_last()
                     && list == parent
                     && from < count
+                    && row.response.dnd_release_payload::<DragEntry>().is_some()
                 {
                     change = Some(Change::Move { from, to: index });
                 }
@@ -736,6 +740,50 @@ mod tests {
         loaded.import_layout(workspace, &layout.export_layout(workspace)).unwrap();
         assert_eq!(loaded.custom_menus(), layout.custom_menus());
         assert_eq!(loaded.toolbar(), layout.toolbar());
+    }
+
+    #[test]
+    fn toolbar_releases_a_dragged_menu_command_into_its_pins() {
+        let mut ed = Editor::for_tests();
+        ed.show_custom_menus = true;
+        let workspace = ed.workspace.selected;
+        let id = Cmd::Decimate.stable_id().to_owned();
+        ed.workspace.custom_menus_mut().push(menu("Tools", vec![Entry::Command(id.clone())]));
+        ed.workspace.place_toolbar_command("Undo", 0);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |ed: &mut Editor, events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| toolbar(ui, ed, &mut None))
+        };
+        frame(&mut ed, Vec::new()).drop_without_applying_deltas();
+        let out = frame(&mut ed, Vec::new());
+        let button = out
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| (node.label() == Some("Undo")).then(|| node.bounds()).flatten())
+            .expect("toolbar pin bounds");
+        let destination = egui::pos2(((button.x0 + button.x1) / 2.0) as f32, ((button.y0 + button.y1) / 2.0) as f32);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let origin = destination + egui::vec2(200.0, 100.0);
+        frame(&mut ed, vec![egui::Event::PointerMoved(origin), button(origin, true)]).drop_without_applying_deltas();
+        egui::DragAndDrop::set_payload(
+            &ctx,
+            DragEntry { workspace, path: vec![0, 0], menu_depth: 0, command: Some(id.clone()) },
+        );
+        frame(&mut ed, vec![egui::Event::PointerMoved(destination), button(destination, false)])
+            .drop_without_applying_deltas();
+
+        assert_eq!(ed.workspace.toolbar(), [id.as_str(), "Undo"]);
+        assert!(menu_items(ed.workspace.custom_menus(), &[0]).unwrap().is_empty());
     }
 
     #[test]
