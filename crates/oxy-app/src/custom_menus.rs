@@ -4,6 +4,7 @@ use crate::editor::Editor;
 use crate::keymap::{Chord, KeyId, Keymap};
 use crate::menu_model;
 use crate::tips::Cmd;
+use crate::workspace::{MAX_PINNED_COMMANDS, Workspace, WorkspaceSettings};
 use egui::{Id, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -269,19 +270,30 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         |ui| {
             ui.label(format!("Workspace · {}", workspace.label()));
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-                if ed.layout == crate::settings::UiLayout::Workspaces && ed.workspace.addon().is_none() {
-                    ui.collapsing("Toolbar", |ui| edit_toolbar(ui, &mut ed.workspace, &choices));
+                let has_toolbar = ed.layout == crate::settings::UiLayout::Workspaces && ed.workspace.addon().is_none();
+                if has_toolbar {
+                    let toolbar = ui.collapsing("Toolbar", |ui| edit_toolbar(ui, &mut ed.workspace, &choices));
+                    let target = toolbar.header_response.on_hover_text("Drop a menu command here to append it.");
+                    let end = ed.workspace.toolbar().len();
+                    drop_menu_command(ui, &target, &mut ed.workspace, end);
                     ui.separator();
                 }
+                let pins = if has_toolbar { ed.workspace.toolbar().to_vec() } else { Vec::new() };
                 let entries = ed.workspace.custom_menus_mut();
                 let mut edit = MenuEditor {
                     choices: &choices,
+                    workspace,
+                    pins: &pins,
                     remaining: MAX_ITEMS - entries.iter().map(Entry::count).sum::<usize>(),
                     move_into: None,
+                    pin_to_menu: None,
                 };
                 edit.draw(ui, entries, &[], &mut shortcuts);
                 if let Some((source, target)) = edit.move_into {
                     move_into_menu(entries, &source, target);
+                }
+                if let Some((pin, target)) = edit.pin_to_menu {
+                    move_toolbar_command_to_menu(&mut ed.workspace, &pin, &target);
                 }
             });
         },
@@ -294,16 +306,21 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
 
 #[derive(Clone)]
 struct ToolbarDrag {
-    workspace: crate::workspace::Workspace,
+    workspace: Workspace,
     id: String,
+    pinned: bool,
 }
 
-fn edit_toolbar(ui: &mut Ui, layout: &mut crate::workspace::WorkspaceSettings, choices: &[CommandChoice]) {
+fn edit_toolbar(ui: &mut Ui, layout: &mut WorkspaceSettings, choices: &[CommandChoice]) {
     let pins = layout.toolbar().to_vec();
     for (index, id) in pins.iter().enumerate() {
         ui.push_id(id, |ui| {
             ui.horizontal(|ui| {
                 let label = Cmd::from_stable_id(id).map_or(id.as_str(), |cmd| cmd.label());
+                let drag = ToolbarDrag { workspace: layout.selected, id: id.clone(), pinned: true };
+                ui.dnd_drag_source(ui.scope_id().with("move"), drag, |ui| {
+                    ui.label("⠿").on_hover_text(format!("Drag {label} onto a menu’s name"));
+                });
                 if ui.small_button("×").on_hover_text(format!("Remove {label} from toolbar")).clicked() {
                     layout.remove_toolbar_command(id);
                 }
@@ -318,7 +335,7 @@ fn edit_toolbar(ui: &mut Ui, layout: &mut crate::workspace::WorkspaceSettings, c
             })
         });
     }
-    if pins.len() == crate::workspace::MAX_PINNED_COMMANDS {
+    if pins.len() == MAX_PINNED_COMMANDS {
         ui.label("Remove a button to pin another.");
         return;
     }
@@ -342,7 +359,7 @@ fn edit_toolbar(ui: &mut Ui, layout: &mut crate::workspace::WorkspaceSettings, c
                 layout.place_toolbar_command(id, pins.len());
             }
             if response.drag_started() {
-                response.dnd_set_drag_payload(ToolbarDrag { workspace: layout.selected, id: id.into() });
+                response.dnd_set_drag_payload(ToolbarDrag { workspace: layout.selected, id: id.into(), pinned: false });
             }
         }
     });
@@ -380,7 +397,11 @@ pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::u
                                     *action = Some(next);
                                 }
                                 if response.drag_started() {
-                                    response.dnd_set_drag_payload(ToolbarDrag { workspace, id: id.clone() });
+                                    response.dnd_set_drag_payload(ToolbarDrag {
+                                        workspace,
+                                        id: id.clone(),
+                                        pinned: true,
+                                    });
                                 }
                             });
                         }
@@ -395,12 +416,15 @@ pub(crate) fn toolbar(ui: &mut Ui, ed: &mut Editor, action: &mut Option<crate::u
         {
             ed.workspace.place_toolbar_command(&drag.id, row.inner);
         }
+        drop_menu_command(ui, &row.response, &mut ed.workspace, row.inner);
     });
 }
 
 struct DragEntry {
+    workspace: Workspace,
     path: Vec<usize>,
     menu_depth: usize,
+    command: Option<String>,
 }
 
 impl DragEntry {
@@ -419,6 +443,66 @@ fn menu_items_mut<'a>(entries: &'a mut Vec<Entry>, path: &[usize]) -> Option<&'a
     let Some((&index, tail)) = path.split_first() else { return Some(entries) };
     let Entry::Menu { items, .. } = entries.get_mut(index)? else { return None };
     menu_items_mut(items, tail)
+}
+
+fn can_move_to_toolbar(layout: &WorkspaceSettings, drag: &DragEntry) -> bool {
+    let Some(id) = &drag.command else { return false };
+    let Some((&index, parent)) = drag.path.split_last() else { return false };
+    drag.workspace == layout.selected
+        && layout.toolbar().len() < MAX_PINNED_COMMANDS
+        && valid_command_id(id)
+        && !layout.toolbar().contains(id)
+        && matches!(menu_items(layout.custom_menus(), parent).and_then(|items| items.get(index)),
+            Some(Entry::Command(current)) if current == id)
+}
+
+fn move_menu_command_to_toolbar(layout: &mut WorkspaceSettings, drag: &DragEntry, destination: usize) {
+    if can_move_to_toolbar(layout, drag) {
+        let (&index, parent) = drag.path.split_last().unwrap();
+        let Entry::Command(id) = menu_items_mut(layout.custom_menus_mut(), parent).unwrap().remove(index) else {
+            unreachable!("validated command source")
+        };
+        layout.place_toolbar_command(&id, destination);
+    }
+}
+
+fn highlight_drop(ui: &Ui, target: &egui::Response) {
+    ui.painter().rect_stroke(target.rect, 4.0, ui.visuals().selection.stroke, egui::StrokeKind::Outside);
+}
+
+fn drop_menu_command(ui: &Ui, target: &egui::Response, layout: &mut WorkspaceSettings, destination: usize) {
+    if target.dnd_hover_payload::<DragEntry>().is_some_and(|drag| can_move_to_toolbar(layout, &drag)) {
+        highlight_drop(ui, target);
+        if let Some(drag) = target.dnd_release_payload::<DragEntry>() {
+            move_menu_command_to_toolbar(layout, &drag, destination);
+        }
+    }
+}
+
+fn can_move_to_menu(
+    drag: &ToolbarDrag,
+    workspace: Workspace,
+    pins: &[String],
+    items: &[Entry],
+    remaining: usize,
+) -> bool {
+    drag.pinned
+        && drag.workspace == workspace
+        && remaining != 0
+        && pins.contains(&drag.id)
+        && !items.iter().any(|entry| matches!(entry, Entry::Command(id) if *id == drag.id))
+}
+
+fn move_toolbar_command_to_menu(layout: &mut WorkspaceSettings, drag: &ToolbarDrag, target: &[usize]) {
+    let entries = layout.custom_menus();
+    let remaining = MAX_ITEMS.saturating_sub(entries.iter().map(Entry::count).sum());
+    if !target.is_empty()
+        && menu_items(entries, target)
+            .is_some_and(|items| can_move_to_menu(drag, layout.selected, layout.toolbar(), items, remaining))
+    {
+        menu_items_mut(layout.custom_menus_mut(), target).unwrap().push(Entry::Command(drag.id.clone()));
+        layout.remove_toolbar_command(&drag.id);
+    }
 }
 
 fn move_into_menu(entries: &mut Vec<Entry>, source: &[usize], mut target: Vec<usize>) {
@@ -450,8 +534,11 @@ enum Change {
 
 struct MenuEditor<'a> {
     choices: &'a [CommandChoice],
+    workspace: Workspace,
+    pins: &'a [String],
     remaining: usize,
     move_into: Option<(Vec<usize>, Vec<usize>)>,
+    pin_to_menu: Option<(std::sync::Arc<ToolbarDrag>, Vec<usize>)>,
 }
 
 impl MenuEditor<'_> {
@@ -464,9 +551,23 @@ impl MenuEditor<'_> {
             path.push(index);
             ui.push_id(index, |ui| {
                 let row = ui.horizontal(|ui| {
-                    let drag = DragEntry { path: path.clone(), menu_depth: entry.menu_depth() };
+                    let command = match entry {
+                        Entry::Command(id) => Some(id.clone()),
+                        Entry::Menu { .. } => None,
+                    };
+                    let tooltip = if command.is_some() {
+                        "Drag to reorder or move to another menu or the toolbar"
+                    } else {
+                        "Drag to reorder or drop on another menu’s name"
+                    };
+                    let drag = DragEntry {
+                        workspace: self.workspace,
+                        path: path.clone(),
+                        menu_depth: entry.menu_depth(),
+                        command,
+                    };
                     ui.dnd_drag_source(ui.scope_id().with("move"), drag, |ui| {
-                        ui.label("⠿").on_hover_text("Drag to reorder or drop on another menu’s name");
+                        ui.label("⠿").on_hover_text(tooltip);
                     });
                     if ui.add_enabled(index > 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() {
                         change = Some(Change::Move { from: index, to: index - 1 });
@@ -479,7 +580,7 @@ impl MenuEditor<'_> {
                         change = Some(Change::Remove(index));
                     }
                     match entry {
-                        Entry::Menu { name, .. } => {
+                        Entry::Menu { name, items, .. } => {
                             let target = ui
                                 .add(
                                     egui::TextEdit::singleline(name)
@@ -488,15 +589,21 @@ impl MenuEditor<'_> {
                                         .hint_text("Menu name"),
                                 )
                                 .on_hover_text("Menu name. Drop a command or submenu here to move it inside.");
-                            if target.dnd_hover_payload::<DragEntry>().is_some_and(|drag| drag.can_drop_into(&path)) {
-                                ui.painter().rect_stroke(
-                                    target.rect,
-                                    4.0,
-                                    ui.visuals().selection.stroke,
-                                    egui::StrokeKind::Outside,
-                                );
+                            if target
+                                .dnd_hover_payload::<DragEntry>()
+                                .is_some_and(|drag| drag.workspace == self.workspace && drag.can_drop_into(&path))
+                            {
+                                highlight_drop(ui, &target);
                                 if let Some(drag) = target.dnd_release_payload::<DragEntry>() {
                                     self.move_into = Some((drag.path.clone(), path.clone()));
+                                }
+                            }
+                            if target.dnd_hover_payload::<ToolbarDrag>().is_some_and(|drag| {
+                                can_move_to_menu(&drag, self.workspace, self.pins, items, self.remaining)
+                            }) {
+                                highlight_drop(ui, &target);
+                                if let Some(drag) = target.dnd_release_payload::<ToolbarDrag>() {
+                                    self.pin_to_menu = Some((drag, path.clone()));
                                 }
                             }
                             name.retain(|ch| !ch.is_control());
@@ -511,6 +618,7 @@ impl MenuEditor<'_> {
                     }
                 });
                 if let Some(source) = row.response.dnd_release_payload::<DragEntry>()
+                    && source.workspace == self.workspace
                     && let Some((&from, list)) = source.path.split_last()
                     && list == parent
                     && from < count
@@ -603,5 +711,67 @@ mod tests {
         move_into_menu(&mut entries, &[0], vec![0, 0]);
         move_into_menu(&mut entries, &[0], vec![1, 0, 0]);
         assert_eq!(entries, before);
+    }
+
+    #[test]
+    fn moving_commands_between_menus_and_toolbar_round_trips_in_a_workspace_layout() {
+        let mut ed = Editor::for_tests();
+        let layout = &mut ed.workspace;
+        let workspace = layout.selected;
+        let id = Cmd::Decimate.stable_id().to_owned();
+        let command = Entry::Command(id.clone());
+        layout.custom_menus_mut().extend([menu("Source", vec![command.clone()]), menu("Target", vec![])]);
+        layout.place_toolbar_command("Undo", 0);
+        let source = DragEntry { workspace, path: vec![0, 0], menu_depth: 0, command: Some(id.clone()) };
+        move_menu_command_to_toolbar(layout, &source, 0);
+        assert_eq!(layout.toolbar(), [id.as_str(), "Undo"]);
+        assert!(menu_items(layout.custom_menus(), &[0]).unwrap().is_empty());
+
+        let pin = ToolbarDrag { workspace, id, pinned: true };
+        move_toolbar_command_to_menu(layout, &pin, &[1]);
+        assert_eq!(layout.toolbar(), ["Undo"]);
+        assert_eq!(menu_items(layout.custom_menus(), &[1]).unwrap(), &[command]);
+
+        let mut loaded = WorkspaceSettings::default();
+        loaded.import_layout(workspace, &layout.export_layout(workspace)).unwrap();
+        assert_eq!(loaded.custom_menus(), layout.custom_menus());
+        assert_eq!(loaded.toolbar(), layout.toolbar());
+    }
+
+    #[test]
+    fn invalid_cross_drops_keep_the_original_command() {
+        let mut layout = WorkspaceSettings::default();
+        let workspace = layout.selected;
+        let id = Cmd::Decimate.stable_id().to_owned();
+        layout.custom_menus_mut().push(menu("Menu", vec![Entry::Command(id.clone())]));
+        layout.place_toolbar_command(&id, 0);
+        let entry = DragEntry { workspace, path: vec![0, 0], menu_depth: 0, command: Some(id.clone()) };
+        let pin = ToolbarDrag { workspace, id: id.clone(), pinned: true };
+        let before = layout.clone();
+        move_menu_command_to_toolbar(&mut layout, &entry, 0);
+        move_toolbar_command_to_menu(&mut layout, &pin, &[0]);
+        move_toolbar_command_to_menu(&mut layout, &pin, &[1]);
+        assert_eq!(layout, before);
+
+        layout.remove_toolbar_command(&id);
+        for i in 0..MAX_PINNED_COMMANDS {
+            layout.place_toolbar_command(&format!("Command{i}"), i);
+        }
+        let before = layout.clone();
+        move_menu_command_to_toolbar(&mut layout, &entry, 0);
+        assert_eq!(layout, before);
+
+        layout.remove_toolbar_command("Command0");
+        let wrong_workspace = DragEntry { workspace: Workspace::Paint, ..entry };
+        let before = layout.clone();
+        move_menu_command_to_toolbar(&mut layout, &wrong_workspace, 0);
+        assert_eq!(layout, before);
+
+        let items = menu_items_mut(layout.custom_menus_mut(), &[0]).unwrap();
+        items.resize(MAX_ITEMS - 1, Entry::Command(id));
+        let pin = ToolbarDrag { workspace, id: "Command1".into(), pinned: true };
+        let before = layout.clone();
+        move_toolbar_command_to_menu(&mut layout, &pin, &[0]);
+        assert_eq!(layout, before);
     }
 }
