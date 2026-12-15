@@ -76,6 +76,7 @@ mod svg_ui;
 mod text_geometry_ui;
 mod texture_bake;
 mod texture_paint;
+mod texture_projection;
 mod texture_raster;
 mod texture_retouch;
 mod texture_stencil;

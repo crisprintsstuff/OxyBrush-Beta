@@ -98,6 +98,25 @@ previews mask strokes as you paint, and the committed result is available
 in Presentation and PNG export. Adding or removing a mask and each stroke
 can be undone.
 
+## Projection paint
+
+Open **Paint > Texture paint > Projection paint** with a visible piece
+that has UVs. Choose a visible Paint layer, or start with an empty stack
+to create one when you apply. Drag with the current base color, size,
+strength, and pen pressure. The brush projects from the current camera
+across UV seams, previews every stroke, and respects the sculpt mask and
+visible occluders. No stencil image is required.
+
+In the Texture layers panel, **Apply** writes all previewed strokes to the
+editable Paint layer in one Undo step. **Cancel** or Escape discards the
+draft. Apply before moving the camera or changing the target. Saving a
+project before applying saves the previously committed texture.
+
+The first pass uses a single active piece, a single viewport, and the same
+single-tile UV and triangle limits as projected stencils. It caches visible
+UV texels in screen bins, sweeps the brush between pointer events, and
+pads UV gutters by one texel. Overlapping UVs share pixels.
+
 ## Projected stencils
 
 In **Paint > Texture paint > Stencil**, load a PNG or JPEG. Position

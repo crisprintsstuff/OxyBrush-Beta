@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Projection paint.** Preview base-color strokes across UV seams in the Paint workspace. Apply the draft to an editable texture layer in one Undo step.
+
 ## [6.0.0-beta.5.9] - 2026-12-15
 
 ### Added
