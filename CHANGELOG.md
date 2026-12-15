@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.5.9] - 2026-12-15
+
 ### Added
 
 - **Primitive preview tint.** Turn off **Preview tint** to see the viewport material in Add Primitive or the target piece’s material while using Insert Primitive.
