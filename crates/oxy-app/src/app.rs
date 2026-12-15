@@ -1459,16 +1459,28 @@ impl App {
             }
         }
         let patch_overlap = ed.patch_overlap_map();
+        let untinted_primitive = ed.untinted_primitive();
+        let mut untinted_preview = None;
         if let Some(preview) = ed.preview_mesh_mut() {
             let preview_id = if single_mix { MIX_ID } else { PREVIEW_ID };
-            if Some(preview.topology_version()) == poly_preview_version {
+            let version = preview.topology_version();
+            let primitive_material = if let Some((topology, material_piece)) = untinted_primitive
+                && topology == version
+            {
+                untinted_preview = Some(preview_id);
+                material_piece
+            } else {
+                None
+            };
+            if Some(version) == poly_preview_version {
                 poly_preview_draw = Some(preview_id);
             }
             let preview_wire = ((all_wires && poly_preview_draw.is_none()) || force_preview_wire)
                 && preview.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
             g.viewport.sync(&g.device, &g.queue, preview_id, preview, hard_edge_angle, preview_wire);
-            // A piece shown in place (a curve stroke) keeps its material.
-            let material = if single_mix { mix_slot } else { curve_piece.map_or(0, slot_of) };
+            // An in-place edit or untinted insertion can inherit a piece's material.
+            let material_piece = curve_piece.or(primitive_material);
+            let material = if single_mix { mix_slot } else { material_piece.map_or(0, slot_of) };
             let item = oxy_render::DrawItem {
                 id: preview_id,
                 active: true,
@@ -1478,7 +1490,7 @@ impl App {
                 wireframe: force_preview_wire,
                 color_map: single_mix && morph_map || patch_overlap,
                 fur_colors: None,
-                glass: if single_mix { mix_glass } else { curve_piece.and_then(|id| glass.get(&id).copied()) },
+                glass: if single_mix { mix_glass } else { material_piece.and_then(|id| glass.get(&id).copied()) },
             };
             if patch_compare {
                 compare_items[1] = Some(item);
@@ -1562,6 +1574,7 @@ impl App {
 
         let mut encoder = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let mut view_settings = oxy_render::ViewSettings {
+            untinted_preview,
             scene_bounds: {
                 let b =
                     ed.oxymorph_compare_bounds().unwrap_or_else(|| ed.scene.bounds().union(&ed.plugin_draft_bounds()));

@@ -1531,6 +1531,7 @@ pub struct Editor {
     pub request_export_alpha: bool,
     pub(crate) screenshot_options: Option<crate::snapshot::Options>,
     pub view: ViewSettings,
+    pub primitive_preview_tint: bool,
     /// Keep the brush and its settings for the next session (Preferences).
     pub remember_brushes: bool,
     /// Each brush keeps its own settings (#305); see `brush_looks`.
@@ -2020,6 +2021,7 @@ impl Default for Editor {
             request_export_alpha: false,
             screenshot_options: None,
             view: ViewSettings::default(),
+            primitive_preview_tint: true,
             remember_brushes: false,
             settings_per_brush: true,
             lighter_inactive: false,
@@ -2605,6 +2607,7 @@ impl Editor {
             inactive_color: self.view.inactive_color,
             xray_scope: self.view.xray_scope,
             wireframe: self.view.wireframe,
+            primitive_preview_tint: self.primitive_preview_tint,
             wireframe_opacity: self.view.wireframe_opacity,
             wireframe_color: self.view.wireframe_color,
             stroke_from_empty: self.stroke_from_empty,
@@ -2941,6 +2944,7 @@ impl Editor {
         self.view.inactive_color = s.inactive_color;
         self.view.xray_scope = s.xray_scope;
         self.view.wireframe = s.wireframe;
+        self.primitive_preview_tint = s.primitive_preview_tint;
         self.view.wireframe_opacity = s.wireframe_opacity;
         self.view.wireframe_color = s.wireframe_color;
         self.view.background_style = s.background_style;
@@ -9053,6 +9057,16 @@ impl Editor {
             || crate::oxyremesh_ui::preview_piece(&self.documents[self.active_document]).is_some_and(|piece| {
                 self.preview_in_place() == Some(piece) && crate::oxyremesh_ui::viewport_active(self)
             })
+    }
+
+    /// Identifies an untinted draft and the piece whose material it inherits.
+    pub(crate) fn untinted_primitive(&self) -> Option<(u64, Option<u64>)> {
+        if self.primitive_preview_tint {
+            return None;
+        }
+        self.primitive_edit.as_ref().map(|edit| (edit.preview.topology_version(), None)).or_else(|| {
+            self.insert_preview.as_ref().map(|mesh| (mesh.topology_version(), self.scene.try_active().map(|p| p.id)))
+        })
     }
 
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
@@ -20541,6 +20555,25 @@ mod tests {
     }
 
     #[test]
+    fn primitive_material_preview_tracks_only_the_live_primitive() {
+        let mut e = editor();
+        e.open_primitive("sphere");
+        assert!(e.untinted_primitive().is_none());
+
+        e.primitive_preview_tint = false;
+        let draft = e.preview_mesh_mut().unwrap().topology_version();
+        assert_eq!(e.untinted_primitive(), Some((draft, None)));
+        assert!(e.preview_forces_wireframe());
+        e.cancel_primitive();
+        assert!(e.untinted_primitive().is_none());
+
+        e.insert_preview = Some(primitives::cube(1, 1.0));
+        let inserted = e.preview_mesh_mut().unwrap().topology_version();
+        assert_eq!(e.untinted_primitive(), Some((inserted, Some(e.scene.active().id))));
+        assert_ne!(draft, inserted);
+    }
+
+    #[test]
     fn parametric_primitives_are_low_poly_unless_remeshed() {
         let mut e = editor();
         // The Add menu opens a window with a low-poly preview; nothing is added yet.
@@ -23975,6 +24008,7 @@ mod tests {
             inactive_color: [0.8, 0.1, 0.1],
             xray_scope: oxy_render::XrayScope::Active,
             wireframe: true,
+            primitive_preview_tint: false,
             wireframe_opacity: 0.8,
             wireframe_color: [0.2, 0.22, 0.25],
             stroke_from_empty: true,
