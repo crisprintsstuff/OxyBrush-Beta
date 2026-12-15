@@ -20,6 +20,7 @@
   <a href="https://crisprintsstuff.github.io/OxyBrush-Beta/"><b>Try in browser</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
+  <a href="#whats-in-beta">What's in Beta</a> ·
   <a href="docs/TESTING_GUIDE.md">Testing guide</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
@@ -47,7 +48,30 @@ OxyBrush is a free, open-source sculpting app for concept artists, character art
 >
 > **View > Shading…** opens a movable panel. The browser build includes masking, OBJ exchange, and local project recovery.
 
-**Highlights**
+## What's in Beta
+
+Here are the main workflows available to test in desktop Beta compared with [OxyBrush Stable 5.5.0](https://github.com/crisprintsstuff/OxyBrush/releases/tag/v5.5.0).
+
+| Feature | What to try in Beta |
+| --- | --- |
+| **Live Boolean stacks** | In **Mesh > Live Boolean…**, combine pieces with ordered Subtract, Union, and Intersect operations. Move or sculpt the source pieces, save and reopen the editable stack, or bake a separate result. [Live Boolean guide](docs/rfcs/0086-live-boolean-preview.md) |
+| **SDF modeling and Voxel Sculpt** | In **Tools > SDF modeling…**, build shapes from editable volumes or use **Convert mesh to SDF…** on a closed mesh. Open **Voxel Sculpt…** to bore tunnels, add clay into empty space, and smooth the volume. [SDF modeling](docs/rfcs/0082-sdf-modeling.md) · [Voxel Sculpt](docs/rfcs/0085-voxel-sculpt.md) |
+| **OxyRemesh flow guides** | In **Mesh > OxyRemesh flow guides…**, draw and adjust several guides on the surface and preview the quad flow before applying. [Flow guide workflow](docs/rfcs/0044-auto-retopology.md#flow-guides-and-quad-preview) |
+| **Text, SVG, and primitive previews** | In **Pieces > Add**, extrude text or SVG paths, curve them along a baseline, or fit them to a sculpt. Turn off **Preview tint** to see the material while shaping a primitive. [Text and SVG guide](docs/rfcs/0074-text-and-svg-geometry.md) |
+| **VDM stamps and Space strokes** | Import a signed RGB EXR with **Stroke > Load VDM EXR…** or bake a stamp from a sculpted UV-mapped plane. Try **Stroke > Mode > Space** for evenly spaced dabs. [VDM guide](docs/rfcs/0084-vdm-stamps.md) · [Space stroke test](docs/TESTING_GUIDE.md#freehand-and-space-stroke-smoke-test) |
+| **OxyPose rigging** | In **Tools > OxyPose (Beta)…**, bind a sculpt with subdivision levels, paint joint weights, attach props, and save poses in the Pose library. FBX supports rig exchange. [Rigging guide](docs/rfcs/0069-sculpt-pose-rigs.md) · [Pose authoring](docs/rfcs/0071-pose-authoring.md) |
+| **Sculpt Patches** | In **Tools > Sculpt versions > Sculpt patches (Beta)…**, export strokes since a checkpoint as an `.oxypatch`. Review incoming edits, blend overlaps, or replay supported strokes onto a rebuilt surface. [Sculpt Patches guide](docs/rfcs/0070-sculpt-patches.md) |
+| **UV and texture painting** | In the **Paint** workspace, mark UV seams and unwrap, then use editable paint and fill layers for base color, roughness, and metallic. Try layer masks, projected stencils, and baking vertex color to a paint layer. [Texture paint guide](docs/rfcs/0067-texture-paint.md) |
+| **Presentation** | Save camera shots, set per-piece render materials, and export a viewport image or a rendered PNG or HDR. [Presentation guide](docs/rfcs/0066-path-traced-presentation.md) |
+| **Workspaces and custom menus** | Arrange and share workspace layouts. In **Custom > Edit custom menus…**, assign a shortcut to open a menu at the pointer, and move commands between custom menus and the toolbar. [Workspaces guide](docs/rfcs/0062-desktop-workspaces.md) |
+| **Dense sculpt viewport** | Test a dense piece by orbiting, editing, and duplicating it. Beta can share GPU mesh pages between duplicates and reload off-screen pages as needed under memory pressure. [Performance testing guide](docs/TESTING_GUIDE.md#profiling-dense-mesh-open-duplication-and-editing) |
+| **Fur grooming beyond the silhouette** | In **Materials > Fur**, comb, grab, smooth, pinch, trim, shave, or extend free strands even when the pointer is outside the mesh. [Fur guide](docs/rfcs/0059-surface-fur.md) |
+| **Gaussian scan references** | In **View > References > Import Gaussian PLY**, place and crop a scan in the viewport, then convert it to a mesh or bind it to a piece to follow sculpt edits. [Gaussian scan guide](docs/rfcs/0021-gaussian-splats.md) |
+| **Viewport Measure** | In **Tools > Measure…**, pick surface points to read a distance or angle in project units. [Measure guide](docs/rfcs/0080-viewport-measure.md) |
+
+You can also try sculpting and masking in the [Web Preview](#try-in-browser). For changes in a specific build, see the [Beta release notes](https://github.com/crisprintsstuff/OxyBrush-Beta/releases).
+
+### Highlights
 
 - **21 sculpting brushes** plus masking, painting, cutting and primitive tools, with stroke stabilizer, editable curve strokes, alphas and pen pressure. Use **Manage brush shelves…** in the brush picker to save named sets of brushes and presets.
 - **Smooth:** click the strength number to enter values up to 4.00. Choose **Surface** in the Smooth brush settings to limit shrinkage on curved surfaces. Hold Shift to use the same Smooth strength and mode with other sculpt brushes.
