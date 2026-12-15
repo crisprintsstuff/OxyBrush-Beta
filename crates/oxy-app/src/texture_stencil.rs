@@ -50,18 +50,44 @@ struct Source {
 }
 
 #[derive(PartialEq)]
-pub(crate) struct Target {
+struct Target {
+    destination: Destination,
+    view: View,
+}
+
+impl Target {
+    fn capture(ed: &Editor) -> Option<Self> {
+        Some(Self { destination: Destination::capture(ed)?, view: View::capture(ed) })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct View {
+    camera: Camera,
+    pub(crate) viewport: Vec2,
+}
+
+impl View {
+    pub(crate) fn capture(ed: &Editor) -> Self {
+        Self { camera: ed.camera, viewport: ed.canvas_size() }
+    }
+
+    pub(crate) fn matrix(self) -> Mat4 {
+        self.camera.view_projection(self.viewport.x / self.viewport.y)
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct Destination {
     doc: u64,
     piece: u64,
     layer: Option<usize>,
     history: u64,
-    camera: Camera,
-    pub(crate) viewport: Vec2,
     meshes: Vec<(u64, u64, u64, u64, u64)>,
 }
 
-impl Target {
-    pub(crate) fn capture(ed: &Editor) -> Option<Self> {
+impl Destination {
+    fn piece(ed: &Editor) -> Option<&oxy_doc::Piece> {
         if !ed.texture_paint_active()
             || ed.split.is_split()
             || ed.oxymorph_comparison().is_some()
@@ -70,29 +96,35 @@ impl Target {
         {
             return None;
         }
-        let piece = ed.scene.try_active().filter(|p| p.visible && p.mesh.has_uvs())?;
+        ed.scene.try_active().filter(|p| p.visible && p.mesh.has_uvs())
+    }
+
+    fn meshes(ed: &Editor) -> impl Iterator<Item = (u64, u64, u64, u64, u64)> {
+        ed.scene.pieces.iter().filter(|p| p.visible).map(|p| {
+            let m = &p.mesh;
+            (p.id, m.topology_version(), m.edit_version(), m.face_version(), m.uv_version())
+        })
+    }
+
+    pub(crate) fn capture(ed: &Editor) -> Option<Self> {
+        let piece = Self::piece(ed)?;
         Some(Self {
             doc: ed.id,
             piece: piece.id,
             layer: piece.render_textures.base_color_layers.as_ref().map(|s| s.selected),
             history: ed.history.revision(),
-            camera: ed.camera,
-            viewport: ed.canvas_size(),
-            meshes: ed
-                .scene
-                .pieces
-                .iter()
-                .filter(|p| p.visible)
-                .map(|p| {
-                    let m = &p.mesh;
-                    (p.id, m.topology_version(), m.edit_version(), m.face_version(), m.uv_version())
-                })
-                .collect(),
+            meshes: Self::meshes(ed).collect(),
         })
     }
 
-    pub(crate) fn view(&self) -> Mat4 {
-        self.camera.view_projection(self.viewport.x / self.viewport.y)
+    pub(crate) fn matches(&self, ed: &Editor) -> bool {
+        self.doc == ed.id
+            && self.history == ed.history.revision()
+            && Self::piece(ed).is_some_and(|piece| {
+                self.piece == piece.id
+                    && self.layer == piece.render_textures.base_color_layers.as_ref().map(|s| s.selected)
+            })
+            && self.meshes.iter().copied().eq(Self::meshes(ed))
     }
 }
 
@@ -176,8 +208,8 @@ impl Stencil {
         if self.mode == Some(Mode::Brush)
             && let Some(target) = &mut self.target
         {
-            target.history = revision;
-            target.layer = Some(layer);
+            target.destination.history = revision;
+            target.destination.layer = Some(layer);
         }
     }
 }
@@ -203,9 +235,9 @@ pub(crate) fn prepare(ed: &mut Editor, mode: Mode) {
         ed.status = "Show at most one million triangles for stencil projection".into();
         return;
     };
-    let placement = ed.texture_stencil.placement.transform(target.viewport, source.image.size);
+    let placement = ed.texture_stencil.placement.transform(target.view.viewport, source.image.size);
     let image = source.image.clone();
-    let view = target.view();
+    let view = target.view.matrix();
     let (tx, receiver) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancelled);

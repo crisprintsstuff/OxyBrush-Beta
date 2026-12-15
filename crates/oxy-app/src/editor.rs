@@ -15720,6 +15720,19 @@ mod tests {
         assert!(ed.scene.active().render_textures.base_color.is_none());
     }
 
+    fn wait_for_projection_paint(ed: &mut Editor, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            crate::texture_projection::tick(ed, ctx);
+            let Some(session) = &ed.projection_paint else { panic!("{}", ed.status) };
+            if session.ready() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn projection_paint_previews_two_strokes_across_a_bent_seam_and_applies_once() {
         use crate::texture_projection as projection;
@@ -15735,12 +15748,7 @@ mod tests {
         let prepare = |ed: &mut Editor| {
             let start = std::time::Instant::now();
             assert!(projection::start(ed), "{}", ed.status);
-            while ed.projection_paint.as_ref().is_some_and(|session| !session.ready()) {
-                projection::tick(ed, &ctx);
-                assert!(start.elapsed() < std::time::Duration::from_secs(10), "{}", ed.status);
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            assert!(ed.projection_paint.is_some(), "{}", ed.status);
+            wait_for_projection_paint(ed, &ctx);
             eprintln!("1024 px projection prepared in {:?}", start.elapsed());
         };
         let stroke = |ed: &mut Editor, y, color| {
@@ -15792,7 +15800,88 @@ mod tests {
     }
 
     #[test]
-    fn projection_paint_escape_and_view_changes_discard_the_draft() {
+    fn projection_paint_paints_a_newly_visible_side_and_undoes_both_views_together() {
+        use crate::texture_projection as projection;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.orbit_around = crate::settings::OrbitAround::Centre;
+        ed.brush_radius_pt = 24.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let corner = mesh.positions.iter().map(|&p| Vec3::new(p.x.min(0.0), p.y, -p.x.max(0.0))).collect();
+        mesh.replace_positions(corner);
+        ed.camera.orthographic = true;
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        let ctx = egui::Context::default();
+        assert!(projection::start(&mut ed));
+        wait_for_projection_paint(&mut ed, &ctx);
+
+        let dab = |ed: &mut Editor, point, color| {
+            ed.paint_color = color;
+            ed.pointer = ed.camera.project(point, ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::ProjectionPaint));
+            ed.pointer_released();
+        };
+        let snapshot = |ed: &Editor| {
+            let Some(oxy_render::BaseColorPreview::Stroke { rgb, revision, .. }) = projection::preview(ed) else {
+                panic!("paint should stay visible");
+            };
+            (rgb.to_vec(), revision)
+        };
+        let texel = |rgb: &[u8], x: usize| rgb.as_chunks::<3>().0[512 * 1024 + x];
+        let front = Vec3::new(-0.5, 0.0, 0.0);
+        let side = Vec3::new(0.0, 0.0, -0.5);
+        dab(&mut ed, front, Vec3::X);
+        let (first, revision) = snapshot(&ed);
+        assert_eq!(texel(&first, 204), [255, 0, 0]);
+        assert_eq!(texel(&first, 819), [255; 3], "the side faces away from the initial view");
+
+        let empty = Vec2::new(700.0, 20.0);
+        ed.pointer = Some(empty);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::Orbit), "drag empty space to orbit");
+        let quarter_turn = std::f32::consts::FRAC_PI_2 / 0.008;
+        ed.pointer_moved(empty - Vec2::X * (quarter_turn * 0.5));
+        projection::tick(&mut ed, &ctx);
+        assert_eq!(snapshot(&ed), (first.clone(), revision));
+        ed.pointer_moved(empty - Vec2::X * quarter_turn);
+        projection::tick(&mut ed, &ctx);
+        ed.pointer_released();
+        assert!(!ed.projection_paint.as_ref().unwrap().ready());
+
+        // A press on the newly visible face cannot use the previous view's bins.
+        ed.pointer = ed.camera.project(side, ed.canvas_size());
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::None));
+        ed.pointer_released();
+        assert_eq!(snapshot(&ed), (first, revision));
+
+        let refresh = std::time::Instant::now();
+        wait_for_projection_paint(&mut ed, &ctx);
+        eprintln!("1024 px projection refreshed after orbit in {:?}", refresh.elapsed());
+        dab(&mut ed, side, Vec3::Z);
+        let (both, _) = snapshot(&ed);
+        assert_eq!(texel(&both, 204), [255, 0, 0]);
+        assert_eq!(texel(&both, 819), [0, 0, 255]);
+        assert!(!ed.can_undo());
+        assert!(ed.scene.active().render_textures.is_empty());
+
+        // Applying existing paint is available even while another view is refreshing.
+        ed.camera.distance *= 1.1;
+        projection::tick(&mut ed, &ctx);
+        assert!(!ed.projection_paint.as_ref().unwrap().ready());
+        assert!(projection::apply(&mut ed));
+        assert_eq!(ed.scene.active().render_textures.base_color.as_ref().unwrap().rgb.as_ref(), both);
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+        assert!(ed.scene.active().render_textures.is_empty());
+    }
+
+    #[test]
+    fn projection_paint_cancel_or_changed_geometry_discards_a_pending_draft() {
         use crate::texture_projection as projection;
 
         let mut ed = editor_with_uv_card();
@@ -15800,20 +15889,21 @@ mod tests {
         ed.paint_color = Vec3::X;
         let ctx = egui::Context::default();
         let before = ed.scene.active().render_textures.clone();
-        for change_view in [false, true] {
+        for change_mesh in [false, true] {
+            ed.camera.snap(0.0, 0.0);
             assert!(projection::start(&mut ed));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while ed.projection_paint.as_ref().is_some_and(|session| !session.ready()) {
-                projection::tick(&mut ed, &ctx);
-                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            wait_for_projection_paint(&mut ed, &ctx);
             ed.pointer = ed.camera.project(Vec3::ZERO, ed.canvas_size());
             ed.pointer_down(PointerButton::Primary);
             ed.pointer_released();
             assert!(projection::preview(&ed).is_some());
-            if change_view {
-                ed.camera.yaw += 0.01;
+            ed.camera.yaw += 0.1;
+            projection::tick(&mut ed, &ctx);
+            assert!(projection::preview(&ed).is_some());
+            if change_mesh {
+                let mesh = &mut ed.scene.active_mut().mesh;
+                let moved = mesh.positions.iter().map(|&position| position + Vec3::Z * 0.01).collect();
+                mesh.replace_positions(moved);
                 assert!(!projection::apply(&mut ed));
                 projection::tick(&mut ed, &ctx);
             } else {

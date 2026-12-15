@@ -43,10 +43,10 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 ## Projection paint smoke test
 
-1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep over the seam with two different base colors. Both strokes should stay visible after release.
-2. Mask part of the sculpt or place a second piece in front of it before starting another projection. The covered texels should stay untouched.
+1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.
+2. Drag empty space to orbit. The first stroke should stay visible while the projection refreshes. Paint a different color on a newly exposed side, then orbit back to review both strokes.
 3. Click **Apply**. One Undo should remove both strokes. Redo, save and reopen the project, then verify that the paint can be edited in **Texture layers**.
-4. Start a new draft and press Escape. Check that the committed paint is restored. Start again, change the view, and check that the stale draft cannot be applied.
+4. Start another draft with a sculpt mask or a second piece blocking part of the target. The covered texels should stay untouched. Orbit and press Escape while the brush refreshes to check that the committed paint is restored.
 
 ## Retopology strip smoke test
 

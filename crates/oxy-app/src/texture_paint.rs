@@ -392,10 +392,10 @@ impl Editor {
     }
 
     pub(crate) fn begin_texture_paint(&mut self, position: Vec2) -> bool {
+        let Some((hit, direction)) = self.texture_hit(position) else { return false };
         if crate::texture_projection::press(self, position) {
             return true;
         }
-        let Some((hit, direction)) = self.texture_hit(position) else { return false };
         if crate::texture_bake::click(self, hit.triangle) {
             return true;
         }

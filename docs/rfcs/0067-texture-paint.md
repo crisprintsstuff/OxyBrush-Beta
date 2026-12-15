@@ -107,15 +107,20 @@ strength, and pen pressure. The brush projects from the current camera
 across UV seams, previews every stroke, and respects the sculpt mask and
 visible occluders. No stencil image is required.
 
-In the Texture layers panel, **Apply** writes all previewed strokes to the
-editable Paint layer in one Undo step. **Cancel** or Escape discards the
-draft. Apply before moving the camera or changing the target. Saving a
-project before applying saves the previously committed texture.
+Drag empty space to orbit, or use your usual pan and zoom controls. The
+draft stays visible while the brush prepares the new view. Once it is
+ready, start the next stroke on the visible surface of the active piece.
+
+In the Texture layers panel, **Apply** writes the strokes from every view
+to the editable Paint layer in one Undo step. **Cancel** or Escape
+discards the draft. Apply before switching the target piece or layer.
+Saving the project during a draft saves the committed texture.
 
 The first pass uses a single active piece, a single viewport, and the same
-single-tile UV and triangle limits as projected stencils. It caches visible
-UV texels in screen bins, sweeps the brush between pointer events, and
-pads UV gutters by one texel. Overlapping UVs share pixels.
+single-tile UV and triangle limits as projected stencils. The worker
+reuses the source geometry and refreshes the screen bins after the view
+settles. The brush sweeps between pointer events and pads UV gutters
+by one texel. Overlapping UVs share pixels.
 
 ## Projected stencils
 
