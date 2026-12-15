@@ -901,6 +901,11 @@ impl App {
         ed.pixels_per_point = ppp;
         ed.canvas_full = [canvas.min.x * ppp, canvas.min.y * ppp, canvas.width() * ppp, canvas.height() * ppp];
         ed.apply_pane_canvas();
+        // Opening the Texture layers panel can resize the canvas this frame.
+        if std::mem::take(&mut ed.projection_paint_requested) {
+            crate::texture_projection::start(ed);
+        }
+        crate::texture_projection::tick(ed, &self.egui_ctx);
 
         let (active_matcap, active_custom) = ed.preview_matcap.unwrap_or((ed.matcap, ed.custom_matcap));
         let custom = active_custom.and_then(|i| ed.custom_matcaps.get(i));
@@ -1121,8 +1126,10 @@ impl App {
             g.viewport.clear_base_color_preview();
         }
         let stencil_preview = crate::texture_stencil::preview_active(ed);
+        let projection_preview = crate::texture_projection::preview(ed).is_some();
         let mask_preview = crate::texture_bake::active(ed);
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
+            .or_else(|| projection_preview.then(|| ed.projection_paint.as_ref()?.preview()).flatten())
             .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten())
             .or_else(|| mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.preview())).flatten());
         let material_stroke = crate::texture_paint::live_material_preview(&ed.drag, ed.id, active).or_else(|| {

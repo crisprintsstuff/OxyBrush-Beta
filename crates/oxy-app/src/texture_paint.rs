@@ -336,7 +336,7 @@ pub(crate) fn paint_stack(textures: &RenderTextures, mesh: &Mesh) -> Result<Base
     paint_uvs(mesh)?;
     let mut stack = stack_for_stroke(textures)?;
     if !visible_paint_layer(&stack) {
-        return Err("Select a visible Paint layer for stencil projection");
+        return Err("Select a visible Paint layer for projection");
     }
     stack.layers[stack.selected].color_enabled = true;
     Ok(stack)
@@ -392,6 +392,9 @@ impl Editor {
     }
 
     pub(crate) fn begin_texture_paint(&mut self, position: Vec2) -> bool {
+        if crate::texture_projection::press(self, position) {
+            return true;
+        }
         let Some((hit, direction)) = self.texture_hit(position) else { return false };
         if crate::texture_bake::click(self, hit.triangle) {
             return true;
@@ -701,6 +704,10 @@ pub(crate) fn edit_layers(ed: &mut Editor, label: &'static str, edit: impl FnOnc
 const FILL_LAYER_HINT: &str = "Choose “Add paint” for local changes, or use a mask to reveal the layers below.";
 
 pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
+    if ed.projection_paint.is_some() {
+        crate::texture_projection::controls(ui, ed);
+        return;
+    }
     let Some(piece) = ed.scene.try_active() else { return };
     let piece_id = piece.id;
     let has_uvs = piece.mesh.has_uvs();
@@ -958,16 +965,25 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         ed.texture_retouch.tool = Tool::Paint;
     }
     let changed = ui.selectable_value(&mut ed.texture_paint, true, "Texture paint").changed();
+    let projection_opened = ed.texture_paint
+        && ed.material_brush.channel.is_none()
+        && ui.selectable_label(ed.projection_paint.is_some(), "Projection paint").clicked()
+        && !crate::texture_projection::cancel(ed);
+    if projection_opened {
+        ed.show_panels = true;
+        ed.projection_paint_requested = true;
+    }
     let stencil_opened = ed.texture_paint
         && ed.material_brush.channel.is_none()
         && ui.toggle_value(&mut ed.texture_stencil.open, "Stencil").changed()
         && ed.texture_stencil.open;
     if stencil_opened {
+        crate::texture_projection::cancel(ed);
         ed.texture_bake = None;
         ed.set_texture_mask_mode(None);
         ed.texture_retouch.tool = Tool::Paint;
     }
-    if ed.texture_paint && (ui.button("Texture layers").clicked() || changed || stencil_opened) {
+    if ed.texture_paint && (ui.button("Texture layers").clicked() || changed || stencil_opened || projection_opened) {
         use crate::workspace::Panel;
         ed.show_inspector = true;
         ed.workspace.select_tab(&[Panel::Brush, Panel::Stroke, Panel::Alpha, Panel::Symmetry], Some(Panel::Brush));

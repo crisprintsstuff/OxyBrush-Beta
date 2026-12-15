@@ -870,6 +870,7 @@ pub enum Drag {
     OxyRemeshGuide,
     OxyMorphPaint,
     TexturePaint(Box<crate::texture_paint::Stroke>),
+    ProjectionPaint,
     ClothPull,
     FurComb(Box<crate::fur::CombStroke>),
     /// A Paint Groups stroke: painting face group `group` on `piece`, whose
@@ -1729,6 +1730,8 @@ pub struct Editor {
     pub(crate) uv_view: crate::uv_view::UvView,
     pub(crate) export_paint_texture: Option<bool>,
     pub(crate) texture_stencil: crate::texture_stencil::Stencil,
+    pub(crate) projection_paint: Option<crate::texture_projection::Session>,
+    pub(crate) projection_paint_requested: bool,
     pub(crate) vertex_paint_image: Option<oxy_doc::ReferenceImage>,
     pub(crate) load_vertex_paint_image: bool,
     pub(crate) texture_retouch: crate::texture_retouch::Retouch,
@@ -2137,6 +2140,8 @@ impl Default for Editor {
             uv_view: Default::default(),
             export_paint_texture: None,
             texture_stencil: crate::texture_stencil::Stencil::default(),
+            projection_paint: None,
+            projection_paint_requested: false,
             vertex_paint_image: None,
             load_vertex_paint_image: false,
             texture_retouch: crate::texture_retouch::Retouch::default(),
@@ -2470,6 +2475,7 @@ impl Editor {
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
                 | Drag::TexturePaint(_)
+                | Drag::ProjectionPaint
                 | Drag::ClothPull
                 | Drag::FurComb(_)
         )
@@ -2487,6 +2493,7 @@ impl Editor {
                 | Drag::GroupPaint { .. }
                 | Drag::OxyMorphPaint
                 | Drag::TexturePaint(_)
+                | Drag::ProjectionPaint
                 | Drag::ClothPull
                 | Drag::FurComb(_)
                 | Drag::Gizmo(_)
@@ -3286,7 +3293,10 @@ impl Editor {
             };
             return;
         }
-        if matches!(self.drag, Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_) | Drag::RigWeight(_)) {
+        if matches!(
+            self.drag,
+            Drag::OxyMorphPaint | Drag::FurComb(_) | Drag::TexturePaint(_) | Drag::ProjectionPaint | Drag::RigWeight(_)
+        ) {
             self.pointer_up();
         }
         let comparison = self.oxymorph_comparison().is_some();
@@ -4741,6 +4751,10 @@ impl Editor {
                 true
             }
             Drag::TexturePaint(_) => self.move_texture_paint(pos),
+            Drag::ProjectionPaint => {
+                crate::texture_projection::paint_to(self, pos);
+                true
+            }
             Drag::OxyRemeshGuide => {
                 crate::oxyremesh_ui::pointer_moved(self, pos);
                 true
@@ -5242,6 +5256,10 @@ impl Editor {
             self.finish_texture_paint(false);
             return;
         }
+        if matches!(self.drag, Drag::ProjectionPaint) {
+            crate::texture_projection::finish_stroke(self);
+            return;
+        }
         if std::mem::take(&mut self.split_dragging) {
             return;
         }
@@ -5487,6 +5505,9 @@ impl Editor {
         }
         if matches!(self.drag, Drag::TexturePaint(_)) {
             self.finish_texture_paint(true);
+            return;
+        }
+        if matches!(self.drag, Drag::None | Drag::ProjectionPaint) && crate::texture_projection::cancel(self) {
             return;
         }
         if matches!(self.drag, Drag::None) && crate::texture_bake::cancel(self) {
@@ -15697,6 +15718,111 @@ mod tests {
         ed.undo_scene();
         assert!(!ed.can_undo());
         assert!(ed.scene.active().render_textures.base_color.is_none());
+    }
+
+    #[test]
+    fn projection_paint_previews_two_strokes_across_a_bent_seam_and_applies_once() {
+        use crate::texture_projection as projection;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 20.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let bent = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, -p.x.abs() * 0.4)).collect();
+        mesh.replace_positions(bent);
+        let ctx = egui::Context::default();
+        let prepare = |ed: &mut Editor| {
+            let start = std::time::Instant::now();
+            assert!(projection::start(ed), "{}", ed.status);
+            while ed.projection_paint.as_ref().is_some_and(|session| !session.ready()) {
+                projection::tick(ed, &ctx);
+                assert!(start.elapsed() < std::time::Duration::from_secs(10), "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(ed.projection_paint.is_some(), "{}", ed.status);
+            eprintln!("1024 px projection prepared in {:?}", start.elapsed());
+        };
+        let stroke = |ed: &mut Editor, y, color| {
+            ed.paint_color = color;
+            let left = ed.camera.project(Vec3::new(-0.55, y, -0.22), ed.canvas_size()).unwrap();
+            let right = ed.camera.project(Vec3::new(0.55, y, -0.22), ed.canvas_size()).unwrap();
+            let start = std::time::Instant::now();
+            ed.pointer = Some(left);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::ProjectionPaint));
+            let press = start.elapsed();
+            let movement = std::time::Instant::now();
+            ed.pointer_moved(right);
+            eprintln!("1024 px projection brush: press {press:?}, sweep {:?}", movement.elapsed());
+            ed.pointer_released();
+            assert!(matches!(ed.drag, Drag::None));
+        };
+        let before = ed.scene.active().render_textures.clone();
+        let texel = |rgb: &[u8], x: usize, y: usize| rgb.as_chunks::<3>().0[y * 1024 + x];
+        prepare(&mut ed);
+        stroke(&mut ed, 0.0, Vec3::X);
+        stroke(&mut ed, 0.44, Vec3::Z);
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = projection::preview(&ed) else {
+            panic!("both strokes remain visible after pen-up");
+        };
+        for (x, y, channel) in [(399, 512, 1), (625, 512, 1), (399, 287, 0), (625, 287, 0)] {
+            assert!(texel(rgb, x, y)[channel] < 100, "the sweep covers both sides of the seam");
+        }
+        assert!(texel(rgb, 410, 512)[1] < 100, "the seam is padded for bilinear filtering");
+        assert_eq!(texel(rgb, 512, 512), [255; 3], "the space between UV charts remains empty");
+        assert_eq!(ed.scene.active().render_textures, before);
+        assert!(!ed.can_undo());
+        let expected = rgb.to_vec();
+        assert!(projection::apply(&mut ed));
+        let applied = ed.scene.active().render_textures.clone();
+        assert_eq!(applied.base_color.as_ref().unwrap().rgb.as_ref(), expected);
+        let stack = applied.base_color_layers.as_ref().unwrap();
+        assert!(matches!(
+            stack.layers[stack.selected].source,
+            oxy_mesh::render_material::BaseColorLayerSource::Paint(_)
+        ));
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(saved.pieces[0].render_textures, applied);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, before);
+        assert!(!ed.can_undo(), "both strokes are one undo step");
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_textures, applied);
+    }
+
+    #[test]
+    fn projection_paint_escape_and_view_changes_discard_the_draft() {
+        use crate::texture_projection as projection;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.paint_color = Vec3::X;
+        let ctx = egui::Context::default();
+        let before = ed.scene.active().render_textures.clone();
+        for change_view in [false, true] {
+            assert!(projection::start(&mut ed));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while ed.projection_paint.as_ref().is_some_and(|session| !session.ready()) {
+                projection::tick(&mut ed, &ctx);
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            ed.pointer = ed.camera.project(Vec3::ZERO, ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+            assert!(projection::preview(&ed).is_some());
+            if change_view {
+                ed.camera.yaw += 0.01;
+                assert!(!projection::apply(&mut ed));
+                projection::tick(&mut ed, &ctx);
+            } else {
+                ed.cancel_drag();
+            }
+            assert!(ed.projection_paint.is_none());
+            assert_eq!(ed.scene.active().render_textures, before);
+            assert!(!ed.can_undo());
+        }
     }
 
     #[test]

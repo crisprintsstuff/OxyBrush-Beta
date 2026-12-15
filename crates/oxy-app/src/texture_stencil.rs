@@ -50,18 +50,18 @@ struct Source {
 }
 
 #[derive(PartialEq)]
-struct Target {
+pub(crate) struct Target {
     doc: u64,
     piece: u64,
     layer: Option<usize>,
     history: u64,
     camera: Camera,
-    viewport: Vec2,
+    pub(crate) viewport: Vec2,
     meshes: Vec<(u64, u64, u64, u64, u64)>,
 }
 
 impl Target {
-    fn capture(ed: &Editor) -> Option<Self> {
+    pub(crate) fn capture(ed: &Editor) -> Option<Self> {
         if !ed.texture_paint_active()
             || ed.split.is_split()
             || ed.oxymorph_comparison().is_some()
@@ -89,6 +89,10 @@ impl Target {
                 })
                 .collect(),
         })
+    }
+
+    pub(crate) fn view(&self) -> Mat4 {
+        self.camera.view_projection(self.viewport.x / self.viewport.y)
     }
 }
 
@@ -195,27 +199,20 @@ pub(crate) fn prepare(ed: &mut Editor, mode: Mode) {
             return;
         }
     };
-    // Bound snapshot and depth index work across visible occluders as well as the target.
-    let pieces = ed.scene.pieces.iter().filter(|p| p.visible);
-    if pieces.clone().map(|p| p.mesh.triangle_count()).sum::<usize>() > MAX_TEXTURE_PAINT_TRIANGLES * 2 {
+    let Some(geometry) = Geometry::capture(ed) else {
         ed.status = "Show at most one million triangles for stencil projection".into();
         return;
-    }
-    let active = ed.scene.active();
-    let mut geometry = Vec::with_capacity(target.meshes.len());
-    geometry.push(Surface::from_mesh(&active.mesh));
-    geometry.extend(pieces.filter(|p| p.id != active.id).map(|p| Surface::from_mesh(&p.mesh)));
-    let masks = active.mesh.mask.clone();
-    let uv = active.mesh.uvs().to_vec();
+    };
     let placement = ed.texture_stencil.placement.transform(target.viewport, source.image.size);
     let image = source.image.clone();
-    let view = target.camera.view_projection(target.viewport.x / target.viewport.y);
+    let view = target.view();
     let (tx, receiver) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancelled);
     std::thread::spawn(move || {
-        let raster = UvRaster { uv: &uv, masks: &masks, size: stack.size };
-        let Some(ink) = project(view, &geometry, raster, placement, &image, &stop) else { return };
+        let Some(ink) = project(view, &geometry.surfaces, geometry.raster(stack.size), placement, &image, &stop) else {
+            return;
+        };
         let result = if ink.rgba.iter().all(|pixel| pixel[3] == 0) {
             Err("The stencil does not cover any unmasked, visible texels".into())
         } else {
@@ -426,6 +423,47 @@ struct Surface {
     hidden: Vec<bool>,
 }
 
+pub(crate) struct Geometry {
+    surfaces: Vec<Surface>,
+    masks: Vec<f32>,
+    uv: Vec<[Vec2; 3]>,
+}
+
+impl Geometry {
+    pub(crate) fn capture(ed: &Editor) -> Option<Self> {
+        // Bound the snapshot and depth index across the target and its occluders.
+        let pieces = ed.scene.pieces.iter().filter(|p| p.visible);
+        if pieces.clone().map(|p| p.mesh.triangle_count()).sum::<usize>() > MAX_TEXTURE_PAINT_TRIANGLES * 2 {
+            return None;
+        }
+        let active = ed.scene.active();
+        let surfaces = std::iter::once(Surface::from_mesh(&active.mesh))
+            .chain(pieces.filter(|p| p.id != active.id).map(|p| Surface::from_mesh(&p.mesh)))
+            .collect();
+        Some(Self { surfaces, masks: active.mesh.mask.clone(), uv: active.mesh.uvs().to_vec() })
+    }
+
+    fn raster(&self, size: [u32; 2]) -> UvRaster<'_> {
+        UvRaster { uv: &self.uv, masks: &self.masks, size }
+    }
+
+    /// Visit texels on front-facing, unmasked surfaces visible from this view.
+    /// The returned coverage marks all UV islands, including occluded ones.
+    pub(crate) fn visit(
+        &self,
+        view: Mat4,
+        size: [u32; 2],
+        cancelled: &AtomicBool,
+        mut sample: impl FnMut(usize, Vec3, f32),
+    ) -> Option<Vec<bool>> {
+        visit_projected_texels(view, &self.surfaces, self.raster(size), cancelled, |index, point, mask, depth, face| {
+            if !depth.occluded(point, face) {
+                sample(index, point, mask);
+            }
+        })
+    }
+}
+
 impl Surface {
     fn from_mesh(mesh: &oxy_mesh::Mesh) -> Self {
         Self { positions: mesh.positions.clone(), triangles: mesh.triangles.clone(), hidden: mesh.hidden().to_vec() }
@@ -552,6 +590,33 @@ fn project(
     image: &ReferenceImage,
     cancelled: &AtomicBool,
 ) -> Option<StencilPixels> {
+    let size = raster.size;
+    let (center, axes) = placement;
+    let inverse = axes.inverse();
+    let mut texels = vec![[0; 4]; size[0] as usize * size[1] as usize];
+    let occupied = visit_projected_texels(view, surfaces, raster, cancelled, |index, point, unmasked, depth, face| {
+        let sample = inverse * (point.truncate() - center) + Vec2::splat(0.5);
+        if sample.cmplt(Vec2::ZERO).any() || sample.cmpgt(Vec2::ONE).any() {
+            return;
+        }
+        let rgb = bilinear(image, sample);
+        let alpha = (rgb.w * unmasked).round() as u8;
+        let dst = &mut texels[index];
+        if alpha > dst[3] && !depth.occluded(point, face) {
+            *dst = [rgb.x.round() as u8, rgb.y.round() as u8, rgb.z.round() as u8, alpha];
+        }
+    })?;
+    let padding = pad_gutter(&mut texels, &occupied, size);
+    Some(StencilPixels { rgba: texels, padding })
+}
+
+fn visit_projected_texels(
+    view: Mat4,
+    surfaces: &[Surface],
+    raster: UvRaster<'_>,
+    cancelled: &AtomicBool,
+    mut sample: impl FnMut(usize, Vec3, f32, &DepthIndex, usize),
+) -> Option<Vec<bool>> {
     let UvRaster { uv, masks, size } = raster;
     let mut depth = DepthIndex::new();
     let mut target = vec![None; uv.len()];
@@ -571,11 +636,11 @@ fn project(
             }
         }
     }
-    let (center, axes) = placement;
-    let inverse = axes.inverse();
-    let mut texels = vec![[0; 4]; size[0] as usize * size[1] as usize];
-    let mut occupied = vec![false; texels.len()];
+    let mut occupied = vec![false; size[0] as usize * size[1] as usize];
     for (face, &corners) in uv.iter().enumerate() {
+        if face % 256 == 0 && cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         let mask = Vec3::from_array(surfaces[0].triangles[face].map(|v| masks[v as usize]));
         texture_raster::visit_triangle(size, corners, cancelled, |index, weight| {
             occupied[index] = true;
@@ -590,20 +655,10 @@ fn project(
             {
                 return;
             }
-            let sample = inverse * (point.truncate() - center) + Vec2::splat(0.5);
-            if sample.cmplt(Vec2::ZERO).any() || sample.cmpgt(Vec2::ONE).any() {
-                return;
-            }
-            let rgb = bilinear(image, sample);
-            let alpha = (rgb.w * unmasked).round() as u8;
-            let dst = &mut texels[index];
-            if alpha > dst[3] && !depth.occluded(point, face) {
-                *dst = [rgb.x.round() as u8, rgb.y.round() as u8, rgb.z.round() as u8, alpha];
-            }
+            sample(index, point, unmasked, &depth, face);
         })?;
     }
-    let padding = pad_gutter(&mut texels, &occupied, size);
-    Some(StencilPixels { rgba: texels, padding })
+    Some(occupied)
 }
 
 fn pad_gutter(texels: &mut [[u8; 4]], occupied: &[bool], size: [u32; 2]) -> Vec<u8> {

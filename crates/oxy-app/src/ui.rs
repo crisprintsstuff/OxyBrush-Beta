@@ -10338,7 +10338,7 @@ fn draw_brush_cursor(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
             return;
         }
         crate::texture_retouch::draw_source(&painter, ed, canvas);
-        if !ed.hide_cursor_during_stroke || !matches!(ed.drag, Drag::TexturePaint(_)) {
+        if !ed.hide_cursor_during_stroke || !matches!(ed.drag, Drag::TexturePaint(_) | Drag::ProjectionPaint) {
             painter.circle_stroke(pos, ed.brush_radius_pt, EStroke::new(1.0, ed.accent_color()));
         }
         return;
