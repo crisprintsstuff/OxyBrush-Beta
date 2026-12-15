@@ -1311,8 +1311,10 @@ pub enum JobResult {
     },
     DecimationPreview(Box<crate::decimate_ui::Preview>),
     LiveBooleanPreview(Box<crate::live_boolean_ui::Preview>),
+    LiveBooleanBake(Box<crate::live_boolean_ui::Bake>),
     OxyRemeshPreview(Box<crate::oxyremesh_ui::Preview>),
     SdfPreview(Box<crate::sdf_ui::Preview>),
+    SdfBake(Box<crate::sdf_ui::Bake>),
     /// A new mesh (remesh, merge, decimate); subdivision levels are dropped.
     Mesh(Mesh),
     Remeshed {
@@ -8083,29 +8085,13 @@ impl Editor {
     }
 
     pub(crate) fn add_piece_hiding_source(&mut self, piece: Piece, label: &str, source: Option<u64>) {
-        let mut steps = self.insert_piece_hiding_sources(piece, source.as_slice());
+        self.pointer_up();
+        let mut steps = insert_piece_hiding_sources(&mut self.scene, piece, source.as_slice());
         if steps.len() == 1 {
             self.history.record(label, steps.pop().unwrap());
         } else {
             self.history.record_compound(label, steps);
         }
-    }
-
-    pub(crate) fn insert_piece_hiding_sources(&mut self, mut piece: Piece, sources: &[u64]) -> Vec<Step> {
-        self.pointer_up();
-        ensure_symmetry_center(&mut piece);
-        let index = self.scene.pieces.len();
-        self.scene.pieces.push(piece);
-        let mut steps = Vec::new();
-        for &id in sources {
-            if let Some(piece) = self.scene.get_mut(id).filter(|piece| piece.visible) {
-                piece.visible = false;
-                steps.push(Step::Visible { piece: id, previous: true });
-            }
-        }
-        self.scene.set_active(index);
-        steps.push(Step::Inserted { index });
-        steps
     }
 
     pub fn add_primitive(&mut self, which: &str) {
@@ -10083,13 +10069,19 @@ impl Editor {
     }
 
     pub(crate) fn oxyremesh_options(&self, use_last_stroke: bool) -> oxy_topo::AutoRetopoOptions {
-        let mesh = &self.scene.active().mesh;
-        let target = self.oxyremesh_target_faces.clamp(64, 100_000);
+        self.oxyremesh_options_for(self.active_document, use_last_stroke)
+    }
+
+    pub(crate) fn oxyremesh_options_for(&self, doc_idx: usize, use_last_stroke: bool) -> oxy_topo::AutoRetopoOptions {
+        let doc = &self.documents[doc_idx];
+        let piece = doc.scene.active();
+        let mesh = &piece.mesh;
+        let target = doc.oxyremesh_target_faces.clamp(64, 100_000);
         let mut orientation_constraints = Vec::new();
         if use_last_stroke
-            && self.oxyremesh_guide_last_stroke
-            && let Some(last) = self.last_stroke.as_ref()
-            && last.piece == self.scene.active().id
+            && doc.oxyremesh_guide_last_stroke
+            && let Some(last) = doc.last_stroke.as_ref()
+            && last.piece == piece.id
             && let Some(recipe) = last.recipe.as_ref()
         {
             let pts = stroke_path_points(recipe);
@@ -10103,7 +10095,7 @@ impl Editor {
             }
         }
         let mut singularity_attractors = Vec::new();
-        if self.oxyremesh_attract_mask {
+        if doc.oxyremesh_attract_mask {
             let masked: Vec<Vec3> =
                 mesh.positions.iter().zip(mesh.mask.iter()).filter(|(_, m)| **m > 0.5).map(|(p, _)| *p).collect();
             if !masked.is_empty() {
@@ -10114,8 +10106,8 @@ impl Editor {
         }
         oxy_topo::AutoRetopoOptions {
             target_faces: target,
-            adaptivity: self.oxyremesh_adaptivity.clamp(0.0, 1.0),
-            anisotropy: self.oxyremesh_anisotropy.clamp(0.0, 1.0),
+            adaptivity: doc.oxyremesh_adaptivity.clamp(0.0, 1.0),
+            anisotropy: doc.oxyremesh_anisotropy.clamp(0.0, 1.0),
             orientation_constraints,
             singularity_attractors,
             ..Default::default()
@@ -10828,6 +10820,7 @@ impl Editor {
             Ok(JobResult::LiveBooleanPreview(preview)) => {
                 crate::live_boolean_ui::finish(&mut self.documents[doc_idx], *preview)
             }
+            Ok(JobResult::LiveBooleanBake(bake)) => crate::live_boolean_ui::finish_bake(self, doc_idx, *bake),
             Ok(JobResult::DecimationPreview(preview)) => {
                 crate::decimate_ui::finish(&mut self.documents[doc_idx], *preview)
             }
@@ -10835,6 +10828,7 @@ impl Editor {
                 crate::oxyremesh_ui::finish(&mut self.documents[doc_idx], *preview)
             }
             Ok(JobResult::SdfPreview(preview)) => crate::sdf_ui::finish(&mut self.documents[doc_idx], *preview),
+            Ok(JobResult::SdfBake(bake)) => crate::sdf_ui::finish_bake(self, doc_idx, *bake),
             Ok(JobResult::PatchReplay(result)) => {
                 if !is_active {
                     return "Reopen the sculpt patch on this piece to preview it again".into();
@@ -12819,6 +12813,22 @@ fn ensure_symmetry_center(piece: &mut Piece) {
     if piece.symmetry_center.is_none() {
         piece.symmetry_center = Some(oxy_sculpt::estimate_symmetry_center(&piece.mesh.positions));
     }
+}
+
+pub(crate) fn insert_piece_hiding_sources(scene: &mut Scene, mut piece: Piece, sources: &[u64]) -> Vec<Step> {
+    ensure_symmetry_center(&mut piece);
+    let index = scene.pieces.len();
+    scene.pieces.push(piece);
+    let mut steps = Vec::new();
+    for &id in sources {
+        if let Some(piece) = scene.get_mut(id).filter(|piece| piece.visible) {
+            piece.visible = false;
+            steps.push(Step::Visible { piece: id, previous: true });
+        }
+    }
+    scene.set_active(index);
+    steps.push(Step::Inserted { index });
+    steps
 }
 
 fn symmetric_planes(

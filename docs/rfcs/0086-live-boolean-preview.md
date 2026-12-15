@@ -18,7 +18,10 @@ surfaces. The preview updates as you edit the operands, order, operation,
 or resolution.
 
 **Bake result** makes a new mesh and hides the originals. Undo removes
-the baked result and restores the setup and source visibility. Closing
+the baked result and restores the setup and source visibility. Choose
+**Match preview** or use **Bake resolution** to resample the operands at
+**128**, **256**, **384**, or **512** cells in the background. The live
+preview uses the separate **Preview resolution** setting up to 128. Closing
 the window keeps the setup. **Clear setup** removes it in one scene Undo
 step. A deleted operand leaves a row you can replace or remove.
 
@@ -27,7 +30,10 @@ step. A deleted operand leaves a row you can replace or remove.
 Capture the order, operations, resolution, and each operand's mesh
 versions. Run one background evaluation at a time. Keep displaying the
 last surface while the same setup's operands move. Bake requires the
-result to match current geometry and operation order.
+result to match current geometry and operation order. A bake at a
+separate resolution evaluates the full stack on a fresh lattice. It can
+resolve features absent from a coarse preview. The bake checks its raster
+budget before allocating the triangle bins.
 
 Keep up to an estimated 64 MiB of operand distance fields per open Live
 Boolean panel. Reuse fields when changing the operation or order and
