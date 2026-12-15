@@ -420,8 +420,8 @@ pub struct Settings {
     pub xray_scope: oxy_render::XrayScope,
     /// Overlay polygon edges atop shaded surfaces.
     pub wireframe: bool,
-    /// Show the blue tint on Add Primitive and Insert Primitive previews.
-    pub primitive_preview_tint: bool,
+    /// Show the blue tint on modeling previews. The settings file keeps the original key.
+    pub modeling_preview_tint: bool,
     /// Wireframe line opacity (0.0 to 1.0).
     pub wireframe_opacity: f32,
     /// Wireframe line color (linear RGB).
@@ -1220,7 +1220,7 @@ impl Default for Settings {
             inactive_color: [0.25, 0.35, 0.6],
             xray_scope: oxy_render::XrayScope::default(),
             wireframe: false,
-            primitive_preview_tint: true,
+            modeling_preview_tint: true,
             wireframe_opacity: 0.7,
             wireframe_color: view.wireframe_color,
             stroke_from_empty: false,
@@ -1482,7 +1482,7 @@ impl Settings {
             + &format!("orbit_around = {}\n", self.orbit_around.key())
             + &format!("units = {}\nscene_unit_mm = {}\n", self.units.key(), self.scene_unit_mm)
             + &format!("show_vertex_color = {}\n", self.show_vertex_color)
-            + &format!("primitive_preview_tint = {}\n", self.primitive_preview_tint)
+            + &format!("primitive_preview_tint = {}\n", self.modeling_preview_tint)
             + &format!(
                 "inactive_look = {}\ninactive_strength = {}\ninactive_color = {}, {}, {}\nxray_scope = {}\n",
                 self.inactive_look.key(),
@@ -1702,7 +1702,7 @@ impl Settings {
                     }
                 }
                 "wireframe" => s.wireframe = v.parse().unwrap_or(s.wireframe),
-                "primitive_preview_tint" => s.primitive_preview_tint = v.parse().unwrap_or(s.primitive_preview_tint),
+                "primitive_preview_tint" => s.modeling_preview_tint = v.parse().unwrap_or(s.modeling_preview_tint),
                 "wireframe_opacity" => {
                     if let Ok(x) = v.parse::<f32>()
                         && (0.0..=1.0).contains(&x)
@@ -2225,7 +2225,7 @@ mod tests {
             inactive_color: [0.1, 0.2, 0.3],
             xray_scope: oxy_render::XrayScope::AllVisible,
             wireframe: true,
-            primitive_preview_tint: false,
+            modeling_preview_tint: false,
             wireframe_opacity: 0.85,
             wireframe_color: [0.15, 0.2, 0.25],
             stroke_from_empty: true,

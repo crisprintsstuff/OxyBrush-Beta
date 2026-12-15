@@ -6,7 +6,7 @@ use crate::navigation_preview::{self, Frame as NavigationFrame};
 use crate::navigation_timing;
 use crate::ui::{self, UiAction};
 use glam::Vec2;
-use oxy_render::{MatcapPreset, ViewportRenderer};
+use oxy_render::{DrawKind, MatcapPreset, ViewportRenderer};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -963,6 +963,12 @@ impl App {
         let fur_style_preview = ed.fur_style_preview();
         let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
         let sdf_target = ed.sdf_draft.as_ref().filter(|_| !comparing).and_then(crate::sdf_ui::Draft::preview_target);
+        let model_preview = ed.untinted_modeling_preview();
+        let volume_material = if sdf_preview && !ed.modeling_preview_tint {
+            ed.sdf_draft.as_ref().and_then(crate::sdf_ui::Draft::preview_material_piece)
+        } else {
+            None
+        };
         let covered_sdf_source = crate::oxyremesh_ui::covered_sdf_source(ed);
         let covered_boolean_tools = crate::live_boolean_ui::viewport_setup(ed).map(|setup| {
             let mut tools = [None; oxy_doc::live_boolean::MAX_OPERATIONS];
@@ -1057,7 +1063,10 @@ impl App {
         if let Some(key) = morph_material.as_ref().filter(|key| matcap_key(key)) {
             wanted.push(key.clone());
         }
-        for p in ed.scene.pieces.iter().filter(|p| shown(p) || Some(p.id) == curve_piece || sources.contains(&p.id)) {
+        let draft_material = model_preview.and_then(|(_, source)| source);
+        for p in ed.scene.pieces.iter().filter(|p| {
+            shown(p) || [curve_piece, draft_material, volume_material].contains(&Some(p.id)) || sources.contains(&p.id)
+        }) {
             if let Some(k) = piece_key(p)
                 && matcap_key(&k)
                 && !wanted.contains(&k)
@@ -1318,7 +1327,7 @@ impl App {
                 compare_items[if p.id == a { 0 } else { 2 }] = Some(oxy_render::DrawItem {
                     id: p.id,
                     active: true,
-                    preview: false,
+                    kind: DrawKind::Piece,
                     material: slot_of(p.id),
                     instances: None,
                     wireframe: false,
@@ -1335,7 +1344,7 @@ impl App {
                     items.push(oxy_render::DrawItem {
                         id: RIG_WEIGHT_ID,
                         active: true,
-                        preview: false,
+                        kind: DrawKind::Piece,
                         material: 0,
                         instances: None,
                         wireframe: false,
@@ -1356,7 +1365,7 @@ impl App {
                 items.push(oxy_render::DrawItem {
                     id: shown,
                     active: p.id == active,
-                    preview: false,
+                    kind: DrawKind::Piece,
                     material,
                     instances: None,
                     wireframe: Some(p.id) == tool_wire,
@@ -1410,7 +1419,7 @@ impl App {
             items.push(oxy_render::DrawItem {
                 id: d.source,
                 active: d.host == active,
-                preview: false,
+                kind: DrawKind::Piece,
                 material: slot_of(strand_host.unwrap_or(d.source)),
                 instances: Some(d.key),
                 wireframe: false,
@@ -1437,7 +1446,7 @@ impl App {
             compare_items[1] = Some(oxy_render::DrawItem {
                 id: MIX_ID,
                 active: true,
-                preview: false,
+                kind: DrawKind::Piece,
                 material: mix_slot,
                 instances: None,
                 wireframe: false,
@@ -1455,7 +1464,7 @@ impl App {
                 compare_items[pane] = Some(oxy_render::DrawItem {
                     id,
                     active: true,
-                    preview: false,
+                    kind: DrawKind::Piece,
                     material: slot_of(active),
                     instances: None,
                     wireframe: false,
@@ -1466,18 +1475,16 @@ impl App {
             }
         }
         let patch_overlap = ed.patch_overlap_map();
-        let untinted_primitive = ed.untinted_primitive();
-        let mut untinted_preview = None;
         if let Some(preview) = ed.preview_mesh_mut() {
             let preview_id = if single_mix { MIX_ID } else { PREVIEW_ID };
             let version = preview.topology_version();
-            let primitive_material = if let Some((topology, material_piece)) = untinted_primitive
-                && topology == version
-            {
-                untinted_preview = Some(preview_id);
-                material_piece
+            let untinted = model_preview.filter(|(topology, _)| *topology == version);
+            let kind = if curve_piece.is_some() || single_mix {
+                DrawKind::Piece
+            } else if untinted.is_some() {
+                DrawKind::MaterialPreview
             } else {
-                None
+                DrawKind::TintedPreview
             };
             if Some(version) == poly_preview_version {
                 poly_preview_draw = Some(preview_id);
@@ -1485,13 +1492,13 @@ impl App {
             let preview_wire = ((all_wires && poly_preview_draw.is_none()) || force_preview_wire)
                 && preview.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
             g.viewport.sync(&g.device, &g.queue, preview_id, preview, hard_edge_angle, preview_wire);
-            // An in-place edit or untinted insertion can inherit a piece's material.
-            let material_piece = curve_piece.or(primitive_material);
+            // In-place edits and untinted drafts can inherit a piece's material.
+            let material_piece = curve_piece.or(untinted.and_then(|(_, source)| source));
             let material = if single_mix { mix_slot } else { material_piece.map_or(0, slot_of) };
             let item = oxy_render::DrawItem {
                 id: preview_id,
                 active: true,
-                preview: curve_piece.is_none() && !single_mix,
+                kind,
                 material,
                 instances: None,
                 wireframe: force_preview_wire,
@@ -1513,34 +1520,36 @@ impl App {
         }
 
         if !draft_ids.is_empty() {
-            let mut draw_draft = |id, mesh: &mut oxy_mesh::Mesh, page: bool| {
+            let volume_kind =
+                if ed.modeling_preview_tint { DrawKind::TintedPreview } else { DrawKind::MaterialPreview };
+            let mut draw_draft = |id, mesh: &mut oxy_mesh::Mesh, page: bool, kind, material_piece: Option<u64>| {
                 let wire = !page && all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
                 let angle = if page { 180.0 } else { hard_edge_angle };
                 g.viewport.sync(&g.device, &g.queue, id, mesh, angle, wire);
                 items.push(oxy_render::DrawItem {
                     id,
                     active: true,
-                    preview: true,
-                    material: 0,
+                    kind,
+                    material: material_piece.map_or(0, slot_of),
                     instances: None,
                     wireframe: false,
                     color_map: false,
                     fur_colors: None,
-                    glass: None,
+                    glass: material_piece.and_then(|id| glass.get(&id).copied()),
                 });
             };
             if draft_count > 0 {
                 for (id, draft) in (DRAFT_ID..sdf_id).zip(ed.plugin_draft_mut()) {
-                    draw_draft(id, &mut draft.mesh, false);
+                    draw_draft(id, &mut draft.mesh, false, DrawKind::TintedPreview, None);
                 }
             }
             if sdf_preview && let Some(draft) = ed.sdf_draft.as_mut() {
                 if let Some(pages) = draft.live_pages() {
                     for (id, mesh) in pages.values_mut() {
-                        draw_draft(*id, mesh, true);
+                        draw_draft(*id, mesh, true, volume_kind, volume_material);
                     }
                 } else if let Some(mesh) = draft.mesh.as_mut() {
-                    draw_draft(sdf_id, mesh, false);
+                    draw_draft(sdf_id, mesh, false, volume_kind, volume_material);
                 }
             }
         }
@@ -1581,7 +1590,6 @@ impl App {
 
         let mut encoder = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let mut view_settings = oxy_render::ViewSettings {
-            untinted_preview,
             scene_bounds: {
                 let b =
                     ed.oxymorph_compare_bounds().unwrap_or_else(|| ed.scene.bounds().union(&ed.plugin_draft_bounds()));

@@ -97,7 +97,7 @@ fn xray_and_glass_respect_opaque_depth() {
     let item = DrawItem {
         id: 1,
         active: true,
-        preview: false,
+        kind: oxy_render::DrawKind::Piece,
         material: 0,
         instances: None,
         wireframe: false,
@@ -213,11 +213,11 @@ fn xray_and_glass_respect_opaque_depth() {
     let ghost = render(&xray, &[item], None);
     let center = |frame: &[u8]| sample(frame, SIDE / 2, SIDE / 2).to_vec();
     let jade_item = DrawItem { material: 1, ..item };
-    let primitive = DrawItem { preview: true, ..jade_item };
+    let primitive = DrawItem { kind: oxy_render::DrawKind::TintedPreview, ..jade_item };
     let jade_center = center(&render(&settings, &[jade_item], None));
     assert_ne!(center(&render(&settings, &[primitive], None)), jade_center, "primitive previews normally tint blue");
-    let untinted = ViewSettings { untinted_preview: Some(primitive.id), ..settings };
-    assert_eq!(center(&render(&untinted, &[primitive], None)), jade_center, "untinted previews keep the material");
+    let untinted = DrawItem { kind: oxy_render::DrawKind::MaterialPreview, ..primitive };
+    assert_eq!(center(&render(&settings, &[untinted], None)), jade_center, "untinted previews keep the material");
     let culled = ViewSettings { backface_culling: true, ..settings };
     let front_card = DrawItem { id: 4, ..item };
     assert_ne!(center(&render(&culled, &[front_card], None)), center(&bg), "front faces remain visible");

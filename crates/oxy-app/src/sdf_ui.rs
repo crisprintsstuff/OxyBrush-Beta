@@ -192,6 +192,10 @@ impl Draft {
             .or(self.source_piece)
             .filter(|_| self.mesh.is_some() || (self.completed.is_some() && self.error.is_none()))
     }
+
+    pub(crate) fn preview_material_piece(&self) -> Option<u64> {
+        self.target.map(|(id, _)| id)
+    }
 }
 
 pub(crate) fn open(ed: &mut Editor) {
@@ -687,6 +691,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.documents.iter().any(|doc| doc.job.is_some());
     let can_open_guides = crate::oxyremesh_ui::can_open_after_sdf_bake(ed);
     let baking = ed.job.as_ref().is_some_and(|job| job.label == BAKE_JOB);
+    let mut preview_tint = ed.modeling_preview_tint;
     let doc = ed.active_doc_mut();
     let Some(draft) = &mut doc.sdf_draft else { return };
     let scene = &doc.scene;
@@ -702,6 +707,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .open(&mut open_window)
         .default_width(330.0)
         .show(ctx, |ui| {
+            crate::widgets::preview_tint_checkbox(ui, &mut preview_tint);
             let changed = ui
                 .add_enabled_ui(!draft.interacting(), |ui| {
                     let mut changed = brush::controls(ui, draft);
@@ -806,6 +812,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     } else {
         schedule(ed);
     }
+    ed.modeling_preview_tint = preview_tint;
 }
 
 /// Retain a visible position and size guide even when the selected cutter

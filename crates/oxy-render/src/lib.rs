@@ -277,8 +277,6 @@ impl BackgroundStyle {
 pub struct ViewSettings {
     pub show_mask: bool,
     pub show_groups: bool,
-    /// Preview draw ID to shade with its material instead of the blue glaze.
-    pub untinted_preview: Option<u64>,
     /// Tint the surface with vertex color (painted or imported). Off shows
     /// the plain material; the colors are kept.
     pub show_vertex_color: bool,
@@ -393,16 +391,6 @@ impl FloorGrid {
 }
 
 impl ViewSettings {
-    fn piece_shading_code(&self, item: &DrawItem, multiple: bool) -> f32 {
-        if item.preview && self.untinted_preview != Some(item.id) {
-            2.0
-        } else if item.preview || item.active || !multiple {
-            1.0
-        } else {
-            0.0
-        }
-    }
-
     /// Put the backdrop back to the built-in gradient and its colors.
     pub fn reset_background(&mut self) {
         let d = Self::default();
@@ -417,7 +405,6 @@ impl Default for ViewSettings {
         Self {
             show_mask: true,
             show_groups: false,
-            untinted_preview: None,
             show_vertex_color: true,
             inactive_look: InactiveLook::GreyOut,
             inactive_strength: 1.0,
@@ -498,7 +485,7 @@ impl XrayScope {
     }
 
     fn includes(self, item: &DrawItem) -> bool {
-        !item.preview
+        !item.kind.is_preview()
             && match self {
                 Self::AllVisible => true,
                 Self::Active => item.active,
@@ -507,14 +494,26 @@ impl XrayScope {
     }
 }
 
-/// One piece to draw this frame.
+/// Scene surfaces and the two shading options for temporary drafts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawKind {
+    Piece,
+    TintedPreview,
+    MaterialPreview,
+}
+
+impl DrawKind {
+    fn is_preview(self) -> bool {
+        self != Self::Piece
+    }
+}
+
+/// One piece or temporary preview to draw this frame.
 #[derive(Debug, Clone, Copy)]
 pub struct DrawItem {
     pub id: u64,
     pub active: bool,
-    /// Something not yet in the scene, such as an inserted primitive or a
-    /// mask extract being adjusted. Tint it unless the view requests its material.
-    pub preview: bool,
+    pub kind: DrawKind,
     /// Which matcap the piece is shown with: 0 the scene's, 1 to
     /// [`MATERIAL_SLOTS`] one set with [`Viewport::set_material_slot`].
     pub material: u32,
@@ -531,6 +530,16 @@ pub struct DrawItem {
     /// For an instanced strand mesh with local y from root (0) to tip (1).
     pub fur_colors: Option<oxy_mesh::fur::Colors>,
     pub glass: Option<GlassMaterial>,
+}
+
+impl DrawItem {
+    fn shading_code(&self, multiple: bool) -> f32 {
+        match self.kind {
+            DrawKind::TintedPreview => 2.0,
+            DrawKind::Piece if multiple && !self.active => 0.0,
+            DrawKind::MaterialPreview | DrawKind::Piece => 1.0,
+        }
+    }
 }
 
 /// Opacity of a piece's edges shown with [`DrawItem::wireframe`] while the
@@ -2372,7 +2381,7 @@ impl ViewportRenderer {
             }
             if let Some(pipeline) = uv_pipeline
                 && item.instances.is_none()
-                && !item.preview
+                && !item.kind.is_preview()
                 && !item.color_map
                 && let Some((_, uv)) = self.uv_preview.mesh.as_ref().filter(|(id, _)| *id == item.id)
             {
@@ -2528,7 +2537,7 @@ impl ViewportRenderer {
                 let flags = [
                     if settings.show_groups { 1.0 } else { 0.0 },
                     // 2 = preview glaze, 1 = active, 0 = inactive (dimmed).
-                    settings.piece_shading_code(item, multiple),
+                    item.shading_code(multiple),
                     if settings.wireframe || item.wireframe { 1.0 } else { 0.0 },
                     if settings.wireframe {
                         settings.wireframe_opacity
@@ -2648,7 +2657,7 @@ impl ViewportRenderer {
             let mut instanced = None;
             for item in opaque() {
                 let Some(gpu) = self.meshes.get(&item.id) else { continue };
-                if gpu.partitions.is_empty() || item.preview {
+                if gpu.partitions.is_empty() || item.kind.is_preview() {
                     continue;
                 }
                 let Some(count) = self.bind_instances(
@@ -3552,7 +3561,7 @@ mod tests {
         let preview = DrawItem {
             id: 10,
             active: true,
-            preview: true,
+            kind: DrawKind::TintedPreview,
             material: 0,
             instances: None,
             wireframe: true,
@@ -3560,12 +3569,10 @@ mod tests {
             fur_colors: None,
             glass: None,
         };
-        let other = DrawItem { id: 11, ..preview };
-        assert_eq!(ViewSettings::default().piece_shading_code(&preview, true), 2.0);
-
-        let view = ViewSettings { untinted_preview: Some(preview.id), ..Default::default() };
-        assert_eq!(view.piece_shading_code(&preview, true), 1.0);
-        assert_eq!(view.piece_shading_code(&other, true), 2.0);
+        let untinted = DrawItem { id: 11, kind: DrawKind::MaterialPreview, ..preview };
+        assert_eq!(preview.shading_code(true), 2.0);
+        assert_eq!(untinted.shading_code(true), 1.0);
+        assert!(!XrayScope::AllVisible.includes(&untinted));
         assert!(!XrayScope::AllVisible.includes(&preview));
     }
 

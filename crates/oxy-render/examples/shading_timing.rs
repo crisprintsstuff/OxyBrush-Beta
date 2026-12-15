@@ -50,7 +50,7 @@ fn main() {
     let item = DrawItem {
         id: 1,
         active: true,
-        preview: false,
+        kind: oxy_render::DrawKind::Piece,
         material: 0,
         instances: None,
         wireframe: false,

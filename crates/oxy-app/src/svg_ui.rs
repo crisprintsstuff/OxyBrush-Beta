@@ -369,6 +369,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) -> Option<FileKind> {
     let mut cancelled = false;
     let mut file = None;
     egui::Window::new(title).open(&mut open).resizable(false).show(ctx, |ui| {
+        crate::widgets::preview_tint_checkbox(ui, &mut ed.modeling_preview_tint);
         let draft = ed.svg_draft.as_mut().unwrap();
         if draft.poll_preview() {
             ctx.request_repaint();
@@ -628,6 +629,9 @@ mod tests {
         }
         assert!(draft.can_apply());
         let mesh = draft.mesh.to_data();
+        let version = draft.mesh.topology_version();
+        ed.modeling_preview_tint = false;
+        assert_eq!(ed.untinted_modeling_preview(), Some((version, None)));
         assert_eq!(mesh.positions.len() as isize - mesh.triangles.len() as isize / 2, -2);
         apply(&mut ed);
         assert_eq!(ed.scene.active().mesh.to_data(), mesh);
@@ -671,7 +675,11 @@ mod tests {
         draft.depth = 0.4;
         draft.settings.rotation.z = 30.0;
         draft.rebuild();
-        let preview = ed.preview_mesh_mut().unwrap().to_data();
+        let preview = ed.preview_mesh_mut().unwrap();
+        let version = preview.topology_version();
+        let preview = preview.to_data();
+        ed.modeling_preview_tint = false;
+        assert_eq!(ed.untinted_modeling_preview(), Some((version, None)));
         assert_eq!(ed.scene.pieces.len(), pieces);
         assert_eq!(ed.history.undo_labels().count(), history);
 

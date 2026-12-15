@@ -236,14 +236,9 @@ impl Editor {
     }
 }
 
-pub(crate) fn preview_tint_checkbox(ui: &mut egui::Ui, enabled: &mut bool) {
-    ui.checkbox(enabled, "Preview tint")
-        .on_hover_text("Tint primitive previews blue. Turn off to see the material the geometry will use.");
-}
-
 /// The primitive's parameters, with Accept and Cancel (Enter / Esc).
 pub fn window(ctx: &egui::Context, ed: &mut Editor) {
-    let mut preview_tint = ed.primitive_preview_tint;
+    let mut preview_tint = ed.modeling_preview_tint;
     let Some(edit) = &mut ed.primitive_edit else { return };
     let (enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
     let mut accept = enter && !ctx.egui_wants_keyboard_input();
@@ -379,7 +374,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
                     ui.end_row();
                 }
             });
-            preview_tint_checkbox(ui, &mut preview_tint);
+            crate::widgets::preview_tint_checkbox(ui, &mut preview_tint);
             ui.label(
                 RichText::new(if p.remesh {
                     format!("{tris} triangles before remeshing")
@@ -395,7 +390,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
                 cancel |= ui.button("Cancel").on_hover_text("Discard it (Esc)").clicked();
             });
         });
-    ed.primitive_preview_tint = preview_tint;
+    ed.modeling_preview_tint = preview_tint;
     if cancel {
         ed.cancel_primitive();
     } else if accept {
