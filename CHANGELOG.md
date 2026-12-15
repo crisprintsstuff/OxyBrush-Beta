@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Primitive preview tint.** Turn off **Preview tint** to see the viewport material in Add Primitive or the target piece’s material while using Insert Primitive.
 - **Live Boolean stacks (Beta).** Preview ordered subtract, union, and intersect operations on editable mesh pieces. Save the setup in the project and continue after reopening. Bake a separate result and keep the original pieces. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
 
 ### Changed
