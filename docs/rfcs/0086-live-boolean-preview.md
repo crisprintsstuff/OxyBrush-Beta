@@ -62,7 +62,31 @@ updates went from 2.61 s to 0.64 s for a move, from 2.28 s to 0.80 s for a
 local surface edit, and from 2.64 s to 0.54 s for reordering. These timings
 cover field evaluation, surface extraction, and attribute transfer.
 
+### Near-limit operands
+
+A release-mode Linux probe on Beta commit `47b6f97` used two Rayon threads
+and four subdivided quad spheres of 480,000 triangles each. The base was
+stretched along X and three overlapping cutters were subtracted in order.
+The table shows wall time in milliseconds. Each update is a median of
+three runs. The cold result is the first solve in each process.
+
+| Action | Resolution 96 | Resolution 128 |
+| --- | ---: | ---: |
+| Cold preview | 1,811 | 1,938 |
+| Reorder cutters | 216 | 257 |
+| Move one cutter at fixed voxel spacing | 520 | 631 |
+| Deform a small area on one cutter | 542 | 596 |
+| Move a cutter far enough to grow the combined bounds | 1,614 | 1,807 |
+
+At resolution 128, a typical fixed-spacing move spent 373 ms on operand
+fields, 8 ms combining them, 37 ms extracting the surface, and 216 ms
+transferring attributes. When the bounds changed the spacing, the field
+stage rose to 1,533 ms. Peak process RSS was 247 MiB at resolution 96 and
+248 MiB at 128. RSS includes the test meshes, caches, and temporary CPU
+working data. The probe covers the Boolean evaluator in isolation.
+
 ## Follow-up
 
-Test peak memory and latency with more complex operands on supported
-systems before raising the preview limit.
+Reduce whole-stack field rebuilds during drags that change the bounds.
+Measure peak desktop memory and latency with detailed production meshes
+on supported systems before raising the 500,000-triangle per-operand limit.

@@ -11,6 +11,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Changed
 
 - **Live Boolean previews.** Reuse unchanged pieces' distance fields as you move a tool, sculpt an operand, or reorder the stack at the same voxel spacing. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
+- **Custom menus and toolbar.** Drag commands from a custom menu onto the toolbar, or move pinned commands back into a menu. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
 
 ## [6.0.0-beta.5.8] - 2026-12-14
 

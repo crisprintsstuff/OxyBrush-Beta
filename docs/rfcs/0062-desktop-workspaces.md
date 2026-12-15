@@ -143,6 +143,13 @@ Drag a pinned button to reorder it. The editor also offers move and remove
 buttons. The toolbar scrolls horizontally when space runs out, and buttons
 follow the enabled and checked states of the original commands.
 
+To move a command out of a custom menu, drag its grip onto the toolbar at
+the position you want, or onto the editor’s **Toolbar** heading to append it.
+To move a pinned command into a menu, drag the toolbar button or its grip in
+the editor onto the destination menu’s name. The destination highlights when
+it can accept the move. A full list or an existing copy in the destination
+keeps the source in place.
+
 Version 3 layout files also carry the custom toolbar. **Reset this
 workspace** restores its default panels and clears its menus and toolbar.
 
@@ -159,6 +166,8 @@ workspace** restores its default panels and clears its menus and toolbar.
 - Switching workspaces and restarting restore the corresponding arrangement.
 - Save the Sculpt layout, switch to Paint, and load the saved layout.
   Restart and confirm that Paint restored the imported arrangement.
+- Drag a menu command to the toolbar, then drag the pin onto another menu’s
+  name. Check both locations after saving and loading the layout.
 - Cancel the file chooser or load an invalid layout file. Confirm the
   current layout stays in place.
 - Existing sliders and commands keep their behavior, including Retopology,
