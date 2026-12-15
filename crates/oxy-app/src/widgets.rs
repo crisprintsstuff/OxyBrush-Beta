@@ -22,6 +22,22 @@ const CLAY_EDGE: Color32 = Color32::from_rgb(0xF2, 0xC2, 0xA4);
 #[allow(dead_code)]
 const GHOST: Color32 = Color32::from_gray(150);
 
+pub(crate) fn bake_resolution(ui: &mut Ui, resolution: &mut Option<u32>, max: u32) {
+    ui.horizontal(|ui| {
+        ui.label("Bake resolution");
+        egui::ComboBox::from_id_salt("bake-resolution")
+            .selected_text(resolution.map_or_else(|| "Match preview".into(), |cells| cells.to_string()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(resolution, None, "Match preview");
+                for cells in [128, 256, 384, 512].into_iter().filter(|&cells| cells <= max) {
+                    ui.selectable_value(resolution, Some(cells), cells.to_string());
+                }
+            })
+            .response
+            .on_hover_text("Cells along the bake grid’s longest side. Higher values take longer and use more memory.");
+    });
+}
+
 /// One-line explanation of each brush, shown in tooltips.
 pub fn brush_description(k: BrushKind) -> &'static str {
     match k {

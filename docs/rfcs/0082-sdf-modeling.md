@@ -308,6 +308,11 @@ model** replaces the generated mesh and stack in a single undo step.
 **Bake mesh** creates a separate sculptable piece. **Bake + flow guides…**
 bakes the same copy and opens [OxyRemesh flow guides](0044-auto-retopology.md)
 on that piece. Draw guides and preview the quad flow before applying.
+**Bake resolution** offers **Match preview**, **128**, **256**, **384**, and
+**512** cells. Choosing a number rebuilds the original shapes, source
+mesh, and brush strokes on a fresh grid in the background. The interactive
+preview and editable model use their existing 32–128 cell setting. The
+bake still uses the mesh conversion and voxel growth budgets.
 The viewport hides a coincident saved source during guide review.
 Save or update the model before baking if you want to keep the current
 recipe editable. Baking and applying the quad preview are separate Undo

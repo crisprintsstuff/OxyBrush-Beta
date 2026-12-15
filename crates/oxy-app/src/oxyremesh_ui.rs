@@ -155,21 +155,22 @@ pub(crate) fn open(ed: &mut Editor) {
         ed.status = "Use the current mesh in the flow guides panel to start a new draft".into();
         return;
     }
-    start_draft(ed, false, None);
+    let doc_idx = ed.active_document;
+    start_draft(ed, doc_idx, false, None);
 }
 
 pub(crate) fn can_open_after_sdf_bake(ed: &Editor) -> bool {
     ed.oxyremesh_draft.is_none() && !conflicting_tool_active(ed)
 }
 
-pub(crate) fn open_after_sdf_bake(ed: &mut Editor, covered_sdf_source: Option<u64>) {
-    start_draft(ed, true, covered_sdf_source);
+pub(crate) fn open_after_sdf_bake(ed: &mut Editor, doc_idx: usize, covered_sdf_source: Option<u64>) {
+    start_draft(ed, doc_idx, true, covered_sdf_source);
 }
 
-fn start_draft(ed: &mut Editor, prefer_source_mesh: bool, covered_sdf_source: Option<u64>) {
-    let doc = &ed.documents[ed.active_document];
-    let options = AutoRetopoOptions { prefer_source_mesh, ..ed.oxyremesh_options(false) };
-    ed.oxyremesh_draft = Some(Draft {
+fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covered_sdf_source: Option<u64>) {
+    let options = AutoRetopoOptions { prefer_source_mesh, ..ed.oxyremesh_options_for(doc_idx, false) };
+    let doc = &mut ed.documents[doc_idx];
+    doc.oxyremesh_draft = Some(Draft {
         id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
         source: Source::capture(doc),
         covered_sdf_source,
@@ -598,7 +599,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     if cancelled || !open_window {
         discard(ed);
     } else if reset {
-        start_draft(ed, false, None);
+        let doc_idx = ed.active_document;
+        start_draft(ed, doc_idx, false, None);
     } else if preview {
         calculate(ed);
     } else if accepted {

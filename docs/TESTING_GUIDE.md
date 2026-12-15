@@ -41,6 +41,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
 
+## High-resolution volume bake smoke test
+
+1. In **SDF modeling**, keep the preview at 64 cells and add a small cutter. Save the editable model, reopen it, set **Bake resolution** to 512, and choose **Bake mesh**. Check the finer cut and confirm that Undo removes the baked copy.
+2. In **Mesh > Live Boolean…**, build a stack with two visible operands. Keep **Preview resolution** at 64 and select **Bake resolution** 512. Bake and check that the result has more triangles than the preview. Undo should restore the setup and show both operands.
+3. Repeat with **Match preview** to bake at the interactive resolution.
+
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.

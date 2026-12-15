@@ -32,6 +32,9 @@ pub const DEFAULT_BOOLEAN_BLEND: f32 = 2.0;
 /// Largest supported resolution for dense regular grid mode.
 pub const MAX_RESOLUTION: u32 = 320;
 
+/// Largest supported resolution for sparse ordered Boolean stacks.
+pub const MAX_BOOLEAN_STACK_RESOLUTION: u32 = 512;
+
 /// Volumetric engine used for remeshing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RemeshEngine {
@@ -166,6 +169,7 @@ pub enum RemeshError {
     NoSurface,
     /// Nothing to fill: an open sheet, with Shell off.
     NotClosed,
+    BooleanRasterBudget,
 }
 
 impl std::fmt::Display for RemeshError {
@@ -175,6 +179,9 @@ impl std::fmt::Display for RemeshError {
             RemeshError::NoSurface => write!(f, "remesh produced no surface (try a higher resolution)"),
             RemeshError::NotClosed => {
                 write!(f, "this surface doesn't enclose anything to fill: turn on Shell to give it a thickness")
+            }
+            RemeshError::BooleanRasterBudget => {
+                write!(f, "This Boolean exceeds the raster budget. Choose a lower bake resolution.")
             }
         }
     }
@@ -475,9 +482,39 @@ pub fn boolean_stack(
     operations: &[(&Mesh, oxy_vdb::BooleanOp)],
     resolution: u32,
 ) -> Result<Mesh, RemeshError> {
+    if operations.is_empty() {
+        return Err(RemeshError::Empty);
+    }
+    let h = stack_spacing(base, operations.iter().map(|&(mesh, _)| mesh), resolution);
+    for mesh in std::iter::once(base).chain(operations.iter().map(|&(mesh, _)| mesh)) {
+        check_boolean_raster_budget(mesh, h)?;
+    }
     let input = |mesh| (std::ptr::from_ref(mesh), mesh);
     let operations: Vec<_> = operations.iter().map(|&(mesh, op)| (input(mesh), op)).collect();
     BooleanStackCache { budget: 0, ..BooleanStackCache::default() }.evaluate(input(base), &operations, resolution)
+}
+
+fn stack_spacing<'a>(base: &Mesh, tools: impl Iterator<Item = &'a Mesh>, resolution: u32) -> f32 {
+    let bounds = tools.fold(base.bounds(), |bounds, mesh| bounds.union(&mesh.bounds()));
+    (bounds.extent().max_element() / resolution.clamp(8, MAX_BOOLEAN_STACK_RESOLUTION) as f32).max(1e-5)
+}
+
+fn check_boolean_raster_budget(mesh: &Mesh, h: f32) -> Result<(), RemeshError> {
+    // A long triangle can touch many leaves, even in a low-poly mesh. Bound
+    // the triangle-to-leaf list before the rasterizer allocates it. Its two
+    // cells of padding on each side and any leaf alignment fit this bound.
+    const MAX_PAIRS: f32 = 8_000_000.0;
+    let mut pairs = 0.0;
+    for face in &mesh.triangles {
+        let [a, b, c] = face.map(|v| mesh.positions[v as usize]);
+        let extent = a.max(b).max(c) - a.min(b).min(c);
+        let leaves = ((extent / h + Vec3::splat(4.0)) / oxy_vdb::LEAF_DIM as f32).ceil() + Vec3::ONE;
+        pairs += leaves.element_product();
+        if pairs > MAX_PAIRS {
+            return Err(RemeshError::BooleanRasterBudget);
+        }
+    }
+    Ok(())
 }
 
 const BOOLEAN_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -529,8 +566,7 @@ impl<K: Copy + Eq> BooleanStackCache<K> {
         if operations.is_empty() {
             return Err(RemeshError::Empty);
         }
-        let bounds = operations.iter().fold(base.bounds(), |bounds, ((_, mesh), _)| bounds.union(&mesh.bounds()));
-        let h = (bounds.extent().max_element() / resolution.clamp(8, MAX_RESOLUTION) as f32).max(1e-5);
+        let h = stack_spacing(base, operations.iter().map(|&((_, mesh), _)| mesh), resolution);
         if h != self.voxel_size {
             self.fields.clear();
             self.voxel_size = h;
@@ -1440,6 +1476,21 @@ mod tests {
             assert!(mesh.raycast(Vec3::new(x, 2.0, 0.0), Vec3::NEG_Y).is_none(), "cut at {x} should be open");
         }
         assert!(mesh.raycast(Vec3::new(0.0, 2.0, 0.0), Vec3::NEG_Y).is_some(), "the wall between the cuts remains");
+    }
+
+    #[test]
+    fn high_resolution_boolean_rejects_a_raster_that_would_exceed_its_budget() {
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..48 {
+            let first = positions.len() as u32;
+            let offset = Vec3::splat(i as f32 * 0.0001);
+            positions.extend([offset, Vec3::new(1.0, 1.0, 0.0) + offset, Vec3::new(0.0, 1.0, 1.0) + offset]);
+            triangles.push([first, first + 1, first + 2]);
+        }
+        let mesh = Mesh::new(positions, triangles);
+        let result = boolean_stack(&mesh, &[(&mesh, oxy_vdb::BooleanOp::Union)], MAX_BOOLEAN_STACK_RESOLUTION);
+        assert_eq!(result.err(), Some(RemeshError::BooleanRasterBudget));
     }
 
     #[test]

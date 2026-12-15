@@ -272,6 +272,30 @@ pub fn mesh(primitives: &[Primitive], resolution: u32) -> Result<Option<Mesh>, &
     sculpted_mesh(primitives, &[], resolution)
 }
 
+/// Largest grid offered by the one-shot SDF bake.
+pub const MAX_BAKE_RESOLUTION: u32 = 512;
+
+/// Resample the saved recipe on a fresh lattice for a mesh bake.
+pub fn bake_mesh(
+    source: Option<&Arc<MeshSource>>,
+    primitives: &[Primitive],
+    strokes: &[BrushStroke],
+    resolution: u32,
+    adaptive_detail: bool,
+) -> Result<Option<Mesh>, &'static str> {
+    match StrokePreviewCache::default().evaluate(
+        source,
+        primitives,
+        strokes,
+        None,
+        resolution,
+        PreviewMode::Mesh { adaptive_detail, max_resolution: MAX_BAKE_RESOLUTION },
+    )? {
+        PreviewResult::Mesh(mesh) => Ok(mesh.map(|mesh| *mesh)),
+        PreviewResult::Pages(_) => unreachable!(),
+    }
+}
+
 /// Apply brush sweeps in stroke order after the primitive stack.
 pub fn sculpted_mesh(
     primitives: &[Primitive],
@@ -299,7 +323,7 @@ pub struct PreviewPages {
 }
 
 enum PreviewMode {
-    Mesh { adaptive_detail: bool },
+    Mesh { adaptive_detail: bool, max_resolution: u32 },
     Pages,
 }
 
@@ -523,7 +547,14 @@ impl StrokePreviewCache {
         resolution: u32,
         adaptive_detail: bool,
     ) -> Result<Option<Mesh>, &'static str> {
-        match self.evaluate(source, primitives, strokes, pending, resolution, PreviewMode::Mesh { adaptive_detail })? {
+        match self.evaluate(
+            source,
+            primitives,
+            strokes,
+            pending,
+            resolution,
+            PreviewMode::Mesh { adaptive_detail, max_resolution: MAX_RESOLUTION },
+        )? {
             PreviewResult::Mesh(mesh) => Ok(mesh.map(|mesh| *mesh)),
             PreviewResult::Pages(_) => unreachable!(),
         }
@@ -553,8 +584,11 @@ impl StrokePreviewCache {
         resolution: u32,
         mode: PreviewMode,
     ) -> Result<PreviewResult, &'static str> {
-        let adaptive_detail = matches!(mode, PreviewMode::Mesh { adaptive_detail: true });
-        if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&resolution) {
+        let (adaptive_detail, max_resolution) = match mode {
+            PreviewMode::Mesh { adaptive_detail, max_resolution } => (adaptive_detail, max_resolution),
+            PreviewMode::Pages => (false, MAX_RESOLUTION),
+        };
+        if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=max_resolution).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
         if primitives.iter().any(|p| !p.valid()) {
@@ -2255,5 +2289,6 @@ mod tests {
         assert!(mesh(&[cutter, solid], 32).unwrap().is_some());
         assert!(mesh(&[Primitive { center: Vec3::NAN, ..solid }], 32).is_err());
         assert!(mesh(&[solid], MAX_RESOLUTION + 1).is_err());
+        assert!(bake_mesh(None, &[solid], &[], MAX_BAKE_RESOLUTION + 1, false).is_err());
     }
 }

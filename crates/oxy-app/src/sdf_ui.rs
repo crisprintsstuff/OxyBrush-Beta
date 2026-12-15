@@ -3,7 +3,7 @@
 mod brush;
 
 use crate::document::Document;
-use crate::editor::{Editor, JobResult};
+use crate::editor::{Editor, JobResult, insert_piece_hiding_sources};
 use crate::pose::{self, GizmoMode};
 use egui::{Button, DragValue, Rect, Stroke, Ui, pos2, vec2};
 use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PREVIEW_JOB: &str = "SDF preview";
+const BAKE_JOB: &str = "Baking SDF mesh";
 const DRAG_RESOLUTION: u32 = 40;
 static NEXT_DRAFT: AtomicU64 = AtomicU64::new(1);
 static NEXT_VOLUME_PAGE: AtomicU64 = AtomicU64::new(1 << 59);
@@ -39,6 +40,7 @@ pub(crate) struct Draft {
     drag: Option<ShapeDrag>,
     brushes: brush::Brushes,
     resolution: u32,
+    bake_resolution: Option<u32>,
     adaptive_detail: bool,
     revision: u64,
     requested: Option<u64>,
@@ -58,6 +60,15 @@ pub struct Preview {
     cache_slot: usize,
     cache: StrokePreviewCache,
     result: Result<DraftPreview, &'static str>,
+}
+
+pub struct Bake {
+    draft: u64,
+    revision: u64,
+    history: u64,
+    resolution: u32,
+    guides: bool,
+    mesh: Mesh,
 }
 
 enum DraftPreview {
@@ -88,6 +99,7 @@ impl Draft {
             drag: None,
             brushes: brush::Brushes::new(span),
             resolution: 64,
+            bake_resolution: None,
             adaptive_detail: false,
             revision: 0,
             requested: None,
@@ -111,6 +123,14 @@ impl Draft {
 
     fn ready(&self) -> bool {
         !self.previewing() && self.completed == Some(self.revision) && self.error.is_none() && self.mesh.is_some()
+    }
+
+    fn bake_ready(&self) -> bool {
+        if self.bake_resolution.is_some() {
+            !self.previewing() && self.completed == Some(self.revision)
+        } else {
+            self.ready()
+        }
     }
 
     fn brush_operation(&self) -> Option<BrushOperation> {
@@ -441,7 +461,7 @@ fn ready_count(ed: &mut Editor) -> Option<usize> {
 }
 
 pub(crate) fn bake(ed: &mut Editor) {
-    bake_mesh(ed);
+    bake_mesh(ed, false);
 }
 
 pub(crate) fn bake_for_flow_guides(ed: &mut Editor) {
@@ -449,22 +469,75 @@ pub(crate) fn bake_for_flow_guides(ed: &mut Editor) {
         ed.status = "Close the active viewport tool before baking for flow guides".into();
         return;
     }
-    let source = ed.sdf_draft.as_ref().and_then(Draft::preview_target);
-    if bake_mesh(ed) {
-        crate::oxyremesh_ui::open_after_sdf_bake(ed, source);
-        ed.status = "Baked the SDF mesh. Draw flow guides or preview the quad flow.".into();
-    }
+    bake_mesh(ed, true);
 }
 
-fn bake_mesh(ed: &mut Editor) -> bool {
-    let Some(count) = ready_count(ed) else { return false };
-    let draft = ed.sdf_draft.take().unwrap();
-    let mut mesh = draft.mesh.unwrap();
+fn bake_mesh(ed: &mut Editor, guides: bool) {
+    if ed.documents.iter().any(|doc| doc.job.is_some()) {
+        return;
+    }
+    let Some(draft) = ed.sdf_draft.as_ref().filter(|draft| draft.bake_ready()) else { return };
+    if let Some(resolution) = draft.bake_resolution {
+        let (id, revision, history) = (draft.id, draft.revision, ed.history.revision());
+        let (source, shapes, strokes) = (draft.source.clone(), draft.shapes.clone(), draft.brushes.strokes.clone());
+        let adaptive_detail = draft.adaptive_detail;
+        ed.start_draft_job(BAKE_JOB.into(), move || {
+            let mesh = sdf_model::bake_mesh(source.as_ref(), &shapes, &strokes, resolution, adaptive_detail)?
+                .ok_or("The SDF model has no surface at this bake resolution")?;
+            Ok(JobResult::SdfBake(Box::new(Bake { draft: id, revision, history, resolution, guides, mesh })))
+        });
+        return;
+    }
+    if ready_count(ed).is_none() {
+        return;
+    }
+    let doc_idx = ed.active_document;
+    let mesh = ed.sdf_draft.as_mut().unwrap().mesh.take().unwrap();
+    ed.status = commit_bake(ed, doc_idx, mesh, guides);
+}
+
+pub(crate) fn finish_bake(ed: &mut Editor, doc_idx: usize, bake: Bake) -> String {
+    if doc_idx == ed.active_document && ed.agent_input_busy() {
+        return "SDF bake discarded during an edit".into();
+    }
+    let doc = &ed.documents[doc_idx];
+    if !doc.sdf_draft.as_ref().is_some_and(|draft| {
+        draft.id == bake.draft
+            && draft.revision == bake.revision
+            && draft.bake_resolution == Some(bake.resolution)
+            && draft.bake_ready()
+    }) || doc.history.revision() != bake.history
+    {
+        return "SDF bake discarded because the model or project changed".into();
+    }
+    if ed.max_triangles > 0 && bake.mesh.triangle_count() > ed.max_triangles {
+        return "The baked SDF mesh exceeds the triangle limit. Choose a lower bake resolution.".into();
+    }
+    let guides = bake.guides
+        && doc.oxyremesh_draft.is_none()
+        && (doc_idx != ed.active_document || crate::oxyremesh_ui::can_open_after_sdf_bake(ed));
+    commit_bake(ed, doc_idx, bake.mesh, guides)
+}
+
+fn commit_bake(ed: &mut Editor, doc_idx: usize, mut mesh: Mesh, guides: bool) -> String {
+    let doc = &mut ed.documents[doc_idx];
+    let draft = doc.sdf_draft.take().unwrap();
+    let covered = draft.preview_target();
+    let count = mesh.triangle_count();
     mesh.mask.fill(0.0);
-    let name = ed.scene.unique_name("SDF mesh");
-    ed.add_piece_hiding_source(Piece::new(name, mesh), "Bake SDF model", draft.source_piece);
-    ed.status = format!("Baked one SDF mesh with {count} triangles");
-    true
+    let name = doc.scene.unique_name("SDF mesh");
+    let mut steps = insert_piece_hiding_sources(&mut doc.scene, Piece::new(name, mesh), draft.source_piece.as_slice());
+    if steps.len() == 1 {
+        doc.history.record("Bake SDF model", steps.pop().unwrap());
+    } else {
+        doc.history.record_compound("Bake SDF model", steps);
+    }
+    if guides {
+        crate::oxyremesh_ui::open_after_sdf_bake(ed, doc_idx, covered);
+        format!("Baked {count} triangles. Draw flow guides or preview the quad flow.")
+    } else {
+        format!("Baked one SDF mesh with {count} triangles")
+    }
 }
 
 pub(crate) fn save_model(ed: &mut Editor) {
@@ -613,6 +686,7 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let busy = ed.documents.iter().any(|doc| doc.job.is_some());
     let can_open_guides = crate::oxyremesh_ui::can_open_after_sdf_bake(ed);
+    let baking = ed.job.as_ref().is_some_and(|job| job.label == BAKE_JOB);
     let doc = ed.active_doc_mut();
     let Some(draft) = &mut doc.sdf_draft else { return };
     let scene = &doc.scene;
@@ -639,9 +713,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         let fixed_voxel_spacing = draft.voxel_sculpt
                             || draft.brushes.strokes.iter().any(|stroke| stroke.operation == BrushOperation::AddClay);
                         ui.label(if fixed_voxel_spacing {
-                            "Cells along starting volume"
+                            "Preview cells along starting volume"
                         } else {
-                            "Cells along longest side"
+                            "Preview cells along longest side"
                         });
                         changed |= ui
                             .add(
@@ -662,7 +736,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if changed {
                 draft.changed();
             }
-            if draft.completed != Some(draft.revision) {
+            if baking {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Baking SDF mesh…");
+                });
+            } else if draft.completed != Some(draft.revision) {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Building preview…");
@@ -681,6 +760,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             if draft.copy {
                 ui.label("The original has surface edits or is unavailable. Save this as a new model.");
             }
+            ui.add_enabled_ui(!baking && !draft.interacting(), |ui| {
+                crate::widgets::bake_resolution(ui, &mut draft.bake_resolution, sdf_model::MAX_BAKE_RESOLUTION);
+            });
             ui.horizontal_wrapped(|ui| {
                 frame = ui
                     .add_enabled(draft.mesh.is_some() || !draft.shapes.is_empty(), Button::new("Frame preview"))
@@ -692,11 +774,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         Button::new(label).fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked();
-                bake_plain = ui.add_enabled(!busy && draft.ready(), Button::new("Bake mesh")).clicked();
+                bake_plain = ui.add_enabled(!busy && draft.bake_ready(), Button::new("Bake mesh")).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
             bake_guided = ui
-                .add_enabled(!busy && draft.ready() && can_open_guides, Button::new("Bake + flow guides…"))
+                .add_enabled(!busy && draft.bake_ready() && can_open_guides, Button::new("Bake + flow guides…"))
                 .on_hover_text("Create a mesh copy and open OxyRemesh flow guides on it.")
                 .on_disabled_hover_text(if can_open_guides {
                     "Wait for a finished surface preview."
@@ -900,6 +982,56 @@ mod tests {
             ed.poll_job();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn high_resolution_sdf_bake_keeps_the_saved_model_and_opens_flow_guides() {
+        let mut ed = Editor::for_tests();
+        ed.scene = Scene::empty();
+        let shape = Primitive {
+            shape: Shape::Box { size: Vec3::new(1.0, 0.04, 0.04), degrees: Vec3::ZERO },
+            center: Vec3::ZERO,
+            operation: Operation::Add,
+        };
+        // Position the cutter between the 64-cell grid samples.
+        let cutter = Primitive {
+            shape: Shape::Box { size: Vec3::new(0.012, 0.012, 0.1), degrees: Vec3::ZERO },
+            center: Vec3::new(0.0078125, 0.0034375, 0.0),
+            operation: Operation::Subtract,
+        };
+        let mut draft = Draft::new(Vec3::ZERO, vec![shape, cutter], 1.0);
+        draft.resolution = 64;
+        ed.sdf_draft = Some(draft);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        save_model(&mut ed);
+        let model = ed.scene.active().id;
+        let model_data = ed.scene.active().sdf_model.clone().unwrap();
+        let preview_count = ed.scene.active().mesh.triangle_count();
+        let ray_origin = cutter.center + Vec3::Z;
+        assert!(ed.scene.active().mesh.raycast(ray_origin, Vec3::NEG_Z).is_some());
+
+        open(&mut ed);
+        ed.sdf_draft.as_mut().unwrap().bake_resolution = Some(sdf_model::MAX_BAKE_RESOLUTION);
+        let started = std::time::Instant::now();
+        bake_for_flow_guides(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 1);
+        assert_eq!(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap().triangle_count(), preview_count);
+        wait_preview(&mut ed);
+
+        assert_eq!(ed.scene.pieces.len(), 2, "{}", ed.status);
+        let count = ed.scene.active().mesh.triangle_count();
+        eprintln!("SDF 512-cell bake: {preview_count} preview → {count} baked triangles in {:?}", started.elapsed());
+        assert!(count > 30 * preview_count, "expected the 512 grid: {count} vs {preview_count}");
+        assert!(ed.scene.active().mesh.raycast(ray_origin, Vec3::NEG_Z).is_none(), "the fine bake resolves the hole");
+        assert!(ed.scene.active().sdf_model.is_none());
+        assert_eq!(ed.scene.get(model).unwrap().sdf_model.as_deref(), Some(model_data.as_ref()));
+        assert_eq!(ed.scene.get(model).unwrap().mesh.triangle_count(), preview_count);
+        assert!(crate::oxyremesh_ui::viewport_active(&ed));
+        assert_eq!(crate::oxyremesh_ui::covered_sdf_source(&ed), Some(model));
+        ed.undo();
+        assert_eq!(ed.scene.pieces.len(), 1);
+        assert_eq!(ed.scene.get(model).unwrap().sdf_model.as_deref(), Some(model_data.as_ref()));
     }
 
     #[test]
