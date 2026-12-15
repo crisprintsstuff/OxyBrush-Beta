@@ -18,7 +18,7 @@ choice and a clear Apply step.
 
 ## Decision
 
-Add **Tools > Surface Noise…** (command palette too): a window that
+Add **Tools > Surface detail > Surface Noise…**, also available in the command palette. The window
 displaces the active piece along its normals using 3D procedural noise.
 
 ### Phase 1 controls

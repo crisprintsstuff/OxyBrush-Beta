@@ -203,6 +203,14 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
 - Every change is one undo step. Exports don't include the copies: Make real first.",
     },
     Topic {
+        title: "Surface Noise",
+        keywords: "displace displacement procedural texture grit pores alpha projection emboss invert",
+        body: "Select a piece and open Tools > Surface detail > Surface Noise…, or find Surface Noise in the command palette (Ctrl+K). The preview moves vertices along the surface normals. Mask areas you want to protect before opening the panel, then leave Use mask enabled. Hidden vertices stay in place.\n\n\
+- Choose Smooth, Turbulent, or Cellular. Larger Scale makes broader features. Strength sets the amount of displacement. Octaves adds fine detail to Smooth and Turbulent. New seed gives a different pattern at the same scale.\n\
+- To tile an image across the piece, choose Load alpha…, select a Projection plane (XY, XZ, or YZ), and adjust Scale, the offsets, and Rotation. Choose Use procedural to return to noise. Invert reverses the displacement for either source.\n\
+- Click Apply to bake the current preview in one Undo step. The window stays open for another pass. Cancel preview or Escape restores the surface as it was after your last Apply, or when you opened the tool.",
+    },
+    Topic {
         title: "Scale cover",
         keywords: "scale cover dino mode scales plates armor teardrop diamond spike ridge scatter mask face group instances",
         body: "Scale cover (Tools > Surface detail > Scale cover…; Discord nickname “Dino mode”) places overlapping scale plates on the active piece using surface instances.\n\n\
@@ -222,6 +230,22 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
 - Color is saved in projects, follows subdivision levels, and is kept through remesh and decimate.\n\
 - Painted models from other apps come in with their colors: import an OBJ (colors after each vertex, or the #MRGB comment blocks some sculpting apps write) or a PLY with vertex colors. Nothing needs turning on; paint over them as usual. OBJ, PLY and glTF exports carry the colors back out.\n\
 - View > Shading > Show vertex color (also in the Vertex color menu) hides the colors to see the form in plain clay, and shows them again. They're kept while hidden; painting or filling shows them again.",
+    },
+    Topic {
+        title: "UV editing",
+        keywords: "uvs uv editor unwrap unwrapping seams charts islands pack checker layout mapping texturing",
+        body: "Open the Paint workspace and turn on UV view. If the Paint tab is missing, choose Workspaces in Preferences > Appearance > Layout & Scale. Select a visible piece. If the UV pane is out of view, widen the window or close a side panel. Use a single-level mesh with up to 500,000 triangles to edit seams and unwrap.\n\n\
+- Choose Mark seam and click interior edges on the model where you want the UV layout to split. Use Clear seam to remove a mark. Seam marks save with the project and each mark or clear can be undone.\n\
+- Choose Unwrap and pack… to preview packed islands and a checker on the model. OxyBrush may add cuts to open the charts. Click Apply UV layout to commit the coordinates as one Undo step, or Cancel to return to the previous layout. A new layout changes where existing textures appear on the model.\n\
+- In Inspect, select an island in the UV pane to see it on the model. Enable Pick islands to select from the model, and Checker to check for stretching. Turn off Pick islands and Checker when you are ready to paint. See Texture painting.",
+    },
+    Topic {
+        title: "Texture painting",
+        keywords: "uv image layer mask pbr basecolor roughness metallic stencil projection bake export png",
+        body: "In the Paint workspace, select a piece with UVs in one tile and choose Texture paint. Open Texture layers to add and arrange layers. For a new UV layout, see UV editing.\n\n\
+- Add paint for local strokes. Add fill for a uniform base color, roughness, or metallic value. Select the channel you want to edit before painting. Add mask on a layer and brush with Hide or Reveal to control where it shows.\n\
+- For base color from the current view, use Projection paint. Drag on the model, orbit to another side, and wait for the brush to refresh before painting again. Apply saves the draft to an editable layer in one Undo step. Use Stencil to project an image.\n\
+- Layers save in the .oxb project. Export base color PNG… or Export metallic-roughness PNG… from Texture layers to use the composited map elsewhere.",
     },
     Topic {
         title: "Posing and the transform gizmo",
@@ -365,7 +389,7 @@ OxyBrush also autosaves every couple of minutes (Settings > Autosave). If it eve
     Topic {
         title: "Importing and exporting",
         keywords: "export import obj stl gltf glb ply 3mf 3d print file other programs game engine lod split cli units scale size millimetres mtl material",
-        body: "Ctrl+I imports one or more glTF (.glb, .gltf), OBJ, STL or PLY files. Shift-click or Ctrl/Cmd-click in the dialog to pick several, or drop several files on the window. Each object in an OBJ file, and each mesh in a glTF scene (placed where the scene puts it), becomes its own piece, and every file from one import is a single undo step. A file that can't be read is skipped and named in the status bar; the others still come in. Files are added in name order, because the file dialog doesn't promise the order you clicked. Materials and textures are ignored, but UVs (texture coordinates) are kept: through sculpting and saving, and in OBJ and glTF exports, so the model can go on to texturing. Rebuilding the triangles (voxel remesh, dynamic detail, decimate, subdivision levels, Close holes) drops UVs for now; a note says so and Undo brings them back. glTF files compressed with meshopt or quantization open as usual; Draco-compressed ones can't be read, so export those without Draco.\n\nMesh files don't say what units they use. If an import is more than 8 times larger or smaller than what's already in the scene (a model in millimetres, say), it's scaled by a power of ten to fit, and later imports into the same project get the same scale so parts still fit together. Several files imported together share that one factor, taken from the whole batch's size, so a small part stays the right size next to a large one. One Undo keeps the original size.\n\n Ctrl+E exports every visible piece (hidden faces are left out): glTF/GLB keeps each piece as its own object for game engines and other 3D tools, OBJ writes one object per piece, and STL and PLY combine them (STL is the usual choice for 3D printing).\n\n\
+        body: "Ctrl+I imports one or more glTF (.glb, .gltf), OBJ, STL or PLY files. Shift-click or Ctrl/Cmd-click in the dialog to pick several, or drop several files on the window. Each object in an OBJ file, and each mesh in a glTF scene (placed where the scene puts it), becomes its own piece, and every file from one import is a single undo step. A file that can't be read is skipped and named in the status bar; the others still come in. Files are added in name order, because the file dialog doesn't promise the order you clicked. UVs (texture coordinates) from OBJ and glTF are kept through sculpting, saving, and subdivision levels. OBJ and glTF export use the active level’s UVs. Changes such as voxel remesh and decimation can remove UVs. Undo restores the earlier layout. See UV editing to create a new layout. glTF files compressed with meshopt or quantization open as usual; Draco-compressed ones can't be read, so export those without Draco.\n\nMesh files don't say what units they use. If an import is more than 8 times larger or smaller than what's already in the scene (a model in millimetres, say), it's scaled by a power of ten to fit, and later imports into the same project get the same scale so parts still fit together. Several files imported together share that one factor, taken from the whole batch's size, so a small part stays the right size next to a large one. One Undo keeps the original size.\n\n Ctrl+E exports every visible piece (hidden faces are left out): glTF/GLB keeps each piece as its own object for game engines and other 3D tools, OBJ writes one object per piece, and STL and PLY combine them (STL is the usual choice for 3D printing).\n\n\
 - Pieces > Make LOD chain adds lighter copies at 1/2, 1/4 and 1/8 of the triangles.\n\
 - Pieces > Split by face groups or Split into loose parts turns one piece into several.\n\
 - The oxybrush-cli command-line tool converts, remeshes, decimates, makes LODs and splits files without opening the app.\n\nImport inspection checks each imported piece for open and non-manifold edges, inconsistent winding, and duplicate or degenerate triangles. When it finds something, click Inspect import in the status bar. Frame piece takes you to that piece. Open edges can be intentional on a sheet. Repair faces removes duplicates and zero-area triangles and corrects winding. Choose Close holes separately to patch open edges on a suitable piece. Each repair updates the report and takes one Undo step.",
@@ -373,7 +397,7 @@ OxyBrush also autosaves every couple of minutes (Settings > Autosave). If it eve
     Topic {
         title: "Layouts and panels",
         keywords: "interface layout touch compact tablet arrange panels scale theme",
-        body: "Settings > Layout switches between Standard, Compact (small screens), Touch friendly (bigger controls and on-screen Smooth/Mask/Invert buttons for tablets), Workstation, and Focus (Pieces + Brush only in the settings panel). Settings > Arrange panels moves the brush shelf, the settings panel and the size/strength bar.\n\n\
+        body: "Settings > Layout switches between Standard, Compact (small screens), Touch friendly (bigger controls and on-screen Smooth/Mask/Invert buttons for tablets), Workstation, Focus (Pieces + Brush only in the settings panel), and Workspaces. Choose Workspaces to show the Paint tab and open UV view from it. Settings > Arrange panels moves the brush shelf, the settings panel and the size/strength bar.\n\n\
 View > Theme… holds everything about the look in one window: the themes (including Studio, flat neutral greys with bar sliders, the navy Midnight theme and a high-contrast theme) and looks that set a theme with matching colors and corners, a Mix that takes the colors, the controls (Studio's bar sliders, Sculptor's clay sliders and card tiles) and the shadows each from any theme, the accent color, a custom button color, the brush icons' color (clay, your accent or your own) and the viewport background, the interface scale, corner rounding and slider thickness (Thick bars are easier to hit with a pen). All of these are remembered.\n\n\
 The Touch layout has no mouse hover. Press and hold a control to read what it does.",
     },
@@ -552,6 +576,20 @@ mod tests {
         assert!(search("stl export").iter().any(|&i| TOPICS[i].title == "Importing and exporting"));
         assert!(search("cursor").iter().any(|&i| TOPICS[i].title == "Brush cursor"));
         assert!(search("zzzz nothing").is_empty());
+    }
+
+    #[test]
+    fn guide_search_finds_uv_and_surface_detail_workflows() {
+        for (query, expected) in [
+            ("uv editing", "UV editing"),
+            ("unwrap and pack", "UV editing"),
+            ("texture painting", "Texture painting"),
+            ("surface noise", "Surface Noise"),
+            ("alpha displacement", "Surface Noise"),
+        ] {
+            let hits = search(query);
+            assert!(hits.iter().any(|&index| TOPICS[index].title == expected), "{query}");
+        }
     }
 
     #[test]

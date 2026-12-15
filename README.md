@@ -126,6 +126,8 @@ The first time OxyBrush starts, a welcome window helps you pick a starting shape
 4. **Save** with **Ctrl+S** (an `.oxb` project). **Ctrl+E** exports glTF/GLB, OBJ, STL, PLY or 3MF for game engines, other 3D apps or 3D printing.
 5. **Find anything:** **Ctrl+K** finds any command by typing part of its name, **Space** finds a brush, **F1** lists every shortcut and **F2** opens the built-in guide (searchable, works offline). **Ctrl+,** opens Preferences.
 
+Search the guide for **UV editing**, **Texture painting**, or **Surface Noise** for tool locations and steps. [Painting and UVs](https://github.com/crisprintsstuff/OxyBrush-Beta/wiki/Painting-and-UVs) · [Surface Noise](https://github.com/crisprintsstuff/OxyBrush-Beta/wiki/Cloth-Fur-and-Surface-Details#add-detail-with-surface-noise)
+
 ### Make it yours
 
 **Layouts** (Preferences > General, or in the welcome window):
@@ -290,7 +292,7 @@ Testers are the most useful contribution right now, especially with **pen tablet
 ### Files and pipeline
 
 - **Projects & tabs:** work across multiple open `.oxb` projects in **tabs** (session restore on launch can be toggled in **Preferences > General**), with **Copy piece / Paste piece** (`Ctrl+C` / `Ctrl+V`) across tabs including living strokes. `.oxb` files are versioned, checksummed, compressed and saved safely (a crash mid-save never damages the old file). Open one by double-clicking it or dropping it on the window. **Per-tab autosave** every 2 minutes (adjustable) and **multi-tab crash recovery** on the next launch.
-- **UVs** from OBJ and glTF files are kept per face corner through sculpting, saving and export (OBJ, glTF/GLB), so a model can go on to texturing or baking; rebuilding the triangles (remesh, dynamic detail, subdivision levels for now) drops them, with a note.
+- **UVs** from OBJ and glTF files are kept per face corner through sculpting, saving, and subdivision levels. OBJ and glTF exports use the active level’s UVs. Changes such as voxel remesh and decimation can remove UVs.
 - **FBX rigs (Beta).** Import an FBX 7.x character through **File > Import mesh as piece…** and pose its named joints in **OxyPose**. Choose **File > Export type > FBX (editable bind pose)**, then **Export visible…** to exchange one armature with its visible skinned meshes. **Add subdivision level** retains the skin's existing weights and current pose on the new stack. Subdivided skins export their base level. OxySpheres exports include a bone for each distinct guide link. In Blender’s FBX import options, enable **Armature > Ignore Leaf Bones** to use the final spheres as bone endpoints. In OxyPose, expand branches in the **Joint** picker to find a joint. [RFC 0076](docs/rfcs/0076-fbx-rig-interchange.md)
 - **Import:** glTF (`.glb`, `.gltf`; each mesh in the scene becomes a piece where the scene places it, including meshopt- and quantization-compressed files; not Draco), OBJ, STL, PLY and Autodesk FBX (`.fbx`; both 7.x binary/ASCII and legacy 5.8/6.x ASCII/binary, with transforms, UVs and material face groups preserved; each mesh becomes its own piece; broken material files don't stop an import). The Import dialog and a drop onto the window can take several files at once (Shift-click or Ctrl/Cmd-click): each file's objects become pieces, in one undo step, in name order, and a file that can't be read is skipped and named. Vertex colors come in too: OBJ colors after each vertex (`v x y z r g b`, 0–1 or 0–255) or in `#MRGB` comment blocks, and PLY `red green blue`; and ZBrush `.ztl` and `.zpr` files (each object becomes a piece, its groups become face groups). An import far larger or smaller than the scene, such as one in millimetres, is scaled to fit; several files imported together share that one factor so their relative sizes stay. One Undo keeps the original size.
 - **Export:** all visible pieces to glTF 2.0 (`.glb`/`.gltf`), OBJ, binary STL, binary PLY or 3MF (`.3mf`, millimetres from the scene unit size), one object per piece.
@@ -373,7 +375,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |
 | Parallel | 3D-print tools · tablet input · ZBrush file research ([rules](docs/formats/zbrush/README.md)) | ✅ · 🚧 · ✅ `.ztl`/`.zpr` import |
-| Advanced modeling | OxyRemesh, OxySpheres, and Poly Edit are available. Live booleans, armature binding, and UV editing remain planned. | 🚧 |
+| Advanced modeling | Available in Beta: OxyRemesh, OxySpheres, Poly Edit, Live Boolean stacks, OxyPose armature binding, and UV editing. | 🚧 |
 
 ## For developers
 
