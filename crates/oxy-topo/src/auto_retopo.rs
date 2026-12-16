@@ -168,6 +168,7 @@ pub struct AutoRetopoResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoRetopoMethod {
     Field,
+    LockedLoop,
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },

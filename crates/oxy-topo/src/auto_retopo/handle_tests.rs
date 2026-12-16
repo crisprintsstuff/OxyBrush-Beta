@@ -3,7 +3,7 @@ use crate::sdf_model::{self, Operation, Primitive, Shape};
 use glam::Vec3;
 use oxy_mesh::Mesh;
 
-fn sdf_handle() -> Mesh {
+pub(super) fn sdf_handle() -> Mesh {
     let shapes = [
         Primitive { center: Vec3::ZERO, operation: Operation::Add, shape: Shape::Sphere { radius: 1.25 } },
         Primitive {
