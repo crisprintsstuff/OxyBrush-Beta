@@ -1137,7 +1137,11 @@ impl App {
         if uv_piece.is_none() || !ed.scene.get(active).is_some_and(shown) {
             g.viewport.clear_base_color_preview();
         }
-        let stencil_preview = crate::texture_stencil::preview_active(ed);
+        let stencil_previews = if crate::texture_stencil::preview_active(ed) {
+            ed.texture_stencil.previews()
+        } else {
+            oxy_render::TexturePreviews::default()
+        };
         let projection_previews = ed
             .projection_paint
             .as_ref()
@@ -1146,10 +1150,11 @@ impl App {
         let mask_preview = crate::texture_bake::active(ed);
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
             .or(projection_previews.base_color)
-            .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten())
+            .or(stencil_previews.base_color)
             .or_else(|| mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.preview())).flatten());
         let material_stroke = crate::texture_paint::live_material_preview(&ed.drag, ed.id, active)
             .or(projection_previews.material)
+            .or(stencil_previews.material)
             .or_else(|| {
                 mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.material_preview())).flatten()
             });

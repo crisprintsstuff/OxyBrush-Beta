@@ -15698,7 +15698,7 @@ mod tests {
         };
         let texel = |rgb: &[u8], x: usize| rgb.as_chunks::<3>().0[512 * 1024 + x];
         ready(&mut ed, Mode::Stamp);
-        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = ed.texture_stencil.preview() else {
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = ed.texture_stencil.previews().base_color else {
             panic!("ready stamp should have a viewport preview");
         };
         assert_eq!(texel(rgb, 399), [255, 20, 40]);
@@ -15742,6 +15742,97 @@ mod tests {
         ed.undo_scene();
         assert!(!ed.can_undo());
         assert!(ed.scene.active().render_textures.base_color.is_none());
+    }
+
+    #[test]
+    fn stencil_stamps_and_brushes_packed_material_channels_on_one_layer() {
+        use crate::texture_stencil::{self, ImageChannel, Mode};
+        use oxy_mesh::render_material::MaterialChannel;
+        use oxy_render::BaseColorPreview;
+        use std::time::{Duration, Instant};
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 60.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        ed.scene.active_mut().render_material.roughness = 0.6;
+        ed.scene.active_mut().render_material.metallic = 0.0;
+        let original = ed.scene.active().render_textures.clone();
+        let ctx = egui::Context::default();
+        ed.texture_stencil.load(ed.id, texture_stencil::test_image([100, 40, 216, 128]));
+        let prepare = |ed: &mut Editor, mode| {
+            let start = Instant::now();
+            texture_stencil::prepare(ed, mode);
+            loop {
+                texture_stencil::tick(ed, &ctx);
+                if texture_stencil::preview_active(ed) || texture_stencil::brush_ink(ed).is_some() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(15), "{}", ed.status);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            eprintln!("1024 px material stencil prepared in {:?} ({mode:?})", start.elapsed());
+        };
+        let texel = |rgb: &[u8], x: usize| rgb.as_chunks::<3>().0[512 * 1024 + x];
+        ed.material_brush.channel = Some(MaterialChannel::Roughness);
+        ed.texture_stencil.material_input = ImageChannel::Green;
+        prepare(&mut ed, Mode::Stamp);
+        let preview = ed.texture_stencil.previews();
+        assert!(preview.base_color.is_none());
+        let Some(BaseColorPreview::Stroke { rgb, .. }) = preview.material else {
+            panic!("expected a packed material preview");
+        };
+        assert_eq!(texel(rgb, 399), [255, 96, 0]);
+        assert_eq!(texel(rgb, 625), [255, 96, 0]);
+        assert_eq!(texel(rgb, 512), [255, 153, 0]);
+        assert_eq!(ed.scene.active().render_textures, original);
+        ed.texture_stencil.material_input = ImageChannel::Red;
+        assert!(!texture_stencil::apply(&mut ed), "a source channel change invalidates the preview");
+        assert!(!ed.can_undo());
+        ed.texture_stencil.material_input = ImageChannel::Green;
+        prepare(&mut ed, Mode::Stamp);
+        assert!(texture_stencil::apply(&mut ed));
+        let stamped = ed.scene.active().render_textures.clone();
+        assert!(stamped.base_color.is_none());
+        assert_eq!(texel(&stamped.metallic_roughness.as_ref().unwrap().rgb, 399), [255, 96, 0]);
+
+        ed.texture_stencil.open = true;
+        ed.material_brush.channel = Some(MaterialChannel::Metallic);
+        ed.texture_stencil.material_input = ImageChannel::Blue;
+        prepare(&mut ed, Mode::Brush);
+        let center = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+        ed.pointer = Some(center);
+        let start = Instant::now();
+        ed.pointer_down(PointerButton::Primary);
+        let press = start.elapsed();
+        let start = Instant::now();
+        ed.pointer_moved(center + Vec2::new(0.0, 14.0));
+        eprintln!("1024 px material stencil brush: press {press:?}, drag {:?}", start.elapsed());
+        let Some(BaseColorPreview::Stroke { rgb, .. }) =
+            crate::texture_paint::live_material_preview(&ed.drag, ed.id, ed.scene.active().id)
+        else {
+            panic!("expected a packed material stroke preview");
+        };
+        let [_, roughness, metallic] = texel(rgb, 399);
+        assert_eq!(roughness, 96);
+        assert!(metallic > 75);
+        ed.pointer_released();
+        assert!(texture_stencil::brush_ink(&ed).is_some());
+        let painted = ed.scene.active().render_textures.clone();
+        assert!(painted.base_color.is_none());
+        let map = painted.metallic_roughness.as_ref().unwrap();
+        assert_eq!(texel(&map.rgb, 399), [255, roughness, metallic]);
+        assert_eq!(texel(&map.rgb, 512), [255, 153, 0]);
+        let stack = painted.base_color_layers.as_ref().unwrap();
+        assert_eq!(stack.layers.len(), 1);
+        assert!(stack.layers[0].material.iter().all(Option::is_some));
+        let reopened = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(reopened.pieces[0].render_textures, painted);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, stamped);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, original);
+        assert!(!ed.can_undo());
     }
 
     fn wait_for_projection_paint(ed: &mut Editor, ctx: &egui::Context) {

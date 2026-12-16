@@ -131,13 +131,21 @@ In **Paint > Texture paint > Stencil**, load a PNG or JPEG. Position
 the image in the current view with **Horizontal**, **Vertical**, **Scale**,
 **Rotation**, and the flip controls. **Overlay opacity** adjusts the guide.
 
+Choose **Base color**, **Roughness**, or **Metallic** in the texture paint
+toolbar. For a material channel, **Image channel** reads **Brightness** from
+a grayscale image or a single **Red**, **Green**, or **Blue** component
+from a packed image. The selected value ranges from 0 at black to 1 at white.
+Image alpha controls opacity. For a packed glTF texture, use **Green** for
+roughness and **Blue** for metallic. The image keeps its placement when you
+switch channels.
+
 **Preview stamp** shows the projected result on the model. **Apply** writes
 it to the selected visible Paint layer, or creates a Paint layer if the
 piece has no layers. **Cancel** discards the preview. **Brush through**
 prepares the same projection and lets you brush parts of it onto the
 layer using the current size and strength. An applied stamp or each
-brush stroke is one Undo step. Changes to the view, mesh, or target layer
-require a fresh projection. The stencil image is a session tool and the
+brush stroke is one Undo step. Prepare a fresh projection after changing
+the view, mesh, target layer, or source or destination channel. The stencil image is a session tool and the
 applied paint saves in the same layer stack as other texture paint.
 
 A worker maps per-corner UV texels into the view, tests depth against the

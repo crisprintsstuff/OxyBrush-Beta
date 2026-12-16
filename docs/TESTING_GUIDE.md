@@ -53,6 +53,7 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 2. Drag empty space to orbit. The first stroke should stay visible while the projection refreshes. Choose **Roughness**, set a value, and paint the newly exposed side. Choose **Metallic** and paint over a different part of the seam.
 3. Click **Apply**. One Undo should remove the strokes from all channels. Redo, save and reopen the project, then verify that the three channels are editable on the same Paint layer. Export a packed metallic-roughness PNG from **Texture layers**.
 4. Start another draft with a sculpt mask or a second piece blocking part of the target. The covered texels should stay untouched. Orbit and press Escape while the brush refreshes to check that the committed paint is restored.
+5. Open **Stencil** and load a PNG with different green and blue values. Select **Roughness** and **Image channel > Green**, then **Preview stamp** and **Apply**. Reopen **Stencil**, switch to **Metallic** and **Image channel > Blue**, and use **Brush through** over part of the stamp. Export the packed PNG and check both channels. Undo once to remove the metallic stroke and again to remove the roughness stamp.
 
 ## Retopology strip smoke test
 
