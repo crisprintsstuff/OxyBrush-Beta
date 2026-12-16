@@ -121,36 +121,36 @@ then share integer grid vertices along adjoining sides. This keeps flat
 faces and straight creases on rotated boxes and thin slabs. Flow guides,
 painted density, and deformed or beveled boxes use the general solver.
 
-### Lock one edge loop
+### Lock edge loops
 
-Draw a guide around the area and finish near its starting point. Select it
-and choose **Lock as edge loop** to close the small gap. The other guides
-still steer the overall flow. **Preview** tries to fit one connected row of
-edges along the locked guide and highlights the fitted edges in **Quad flow**.
-If it cannot fit the loop, edit its shape, raise the face target, or choose
-**Unlock edge loop** and preview again. **Apply** requires a successful fit
-while the lock is active.
+Draw a guide around an area and finish near its starting point. Select that
+guide and choose **Lock as edge loop**. Repeat on another area of the same
+mesh, such as the other eyelid. Each guide keeps its own lock as you select
+and edit the others. The remaining guides steer the overall flow.
 
-This pass searches existing polygon edges in a band around the guide.
-It walks forward by arc length and closes the cycle through its start.
-The worker projects the selected edge vertices onto the source near the
-guide and checks the full cycle's coverage and the neighboring triangle
-orientations before accepting the fit.
+**Preview** highlights each fitted edge row in **Quad flow** and reports the
+result for each locked guide. A guide that crosses or overlaps another
+locked guide needs to be moved or unlocked. For a missed loop, edit its
+shape, raise the face target, or choose **Unlock edge loop**, then preview
+again. **Apply** requires a separate closed row for every locked guide and
+commits the whole cage in one Undo step.
+
+The fitter searches existing polygon edges near each guide in arc-length
+order. The rows use distinct vertices. The worker projects the vertices
+onto the source and checks coverage and neighboring triangle orientations.
 
 If the first cage misses, OxyRemesh can rebuild a closed, connected source
-of up to 120,000 triangles around a reserved edge row. Before fixing that
-row, it contracts short consecutive edges when the replacement still
-follows the guide. It also keeps samples of nearby sharp source creases
+of up to 120,000 triangles around all the reserved rows at the same face
+target. Before fixing the rows, it contracts short consecutive edges
+when the replacement still follows the guide. It also keeps samples of nearby sharp source creases
 and their corners during cage reduction. After splitting the cage into
 quads, it redistributes nearby vertices along the source, aligns creases
 with sharp source edges and chooses the diagonal of warped quads to reduce
-shading pinches. The fitted row stays fixed. When coarsening fails the
+shading pinches. Each fitted row stays fixed. When coarsening fails the
 geometry checks, OxyRemesh can still try the original denser row.
 The result must stay near the face target, cover the source surface, and
-keep the same number of through-holes. The preview labels this route
-**Rebuilt around the locked loop**. The other guides' alignment scores are
-still available to review. Very small or tightly
-crossing curves may need a denser result.
+keep the same number of through-holes. Very small loops or tightly spaced
+guides may need a denser result.
 
 ### Size around thin parts
 

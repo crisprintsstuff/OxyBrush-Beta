@@ -1,4 +1,4 @@
-//! Fit one closed guide to a verified cycle of real output polygon edges.
+//! Fit closed guides to separate cycles of real output polygon edges.
 
 use super::{
     AutoRetopoOptions, Extracted, Sizing, closed_euler, component_tri_sizes, covers_source_samples, guide_pairs,
@@ -18,6 +18,7 @@ pub struct GuidePoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     OpenGuide,
+    Overlap,
     NoFit,
 }
 
@@ -111,30 +112,52 @@ pub fn fit(source: &Mesh, output: &mut Mesh, points: &[GuidePoint]) -> Result<Ve
     if !can_close(points) {
         return Err(Failure::OpenGuide);
     }
-    let guide = Guide::new(points);
+    let (cycle, positions) = fit_existing(
+        source,
+        output,
+        &Guide::new(points),
+        face_spacing(source, output),
+        &[],
+        &output.positions,
+        &mut None,
+    )
+    .ok_or(Failure::NoFit)?;
+    output.replace_positions(positions);
+    Ok(cycle)
+}
+
+fn face_spacing(source: &Mesh, output: &Mesh) -> f32 {
     let (quads, triangles) = output.quad_and_triangle_counts();
-    let spacing = (surface_area(source) / (quads + triangles).max(1) as f32).sqrt().max(1e-6);
-    let mut rays = None;
-    let (cycle, positions) = find_cycle(output, &guide, spacing, |targets| {
+    (surface_area(source) / (quads + triangles).max(1) as f32).sqrt().max(1e-6)
+}
+
+fn fit_existing(
+    source: &Mesh,
+    output: &Mesh,
+    guide: &Guide,
+    spacing: f32,
+    occupied: &[bool],
+    fitted: &[Vec3],
+    rays: &mut Option<RaycastIndex>,
+) -> Option<(Vec<u32>, Vec<Vec3>)> {
+    find_cycle(output, guide, spacing, occupied, |targets| {
         fit_positions(
             source,
             rays.get_or_insert_with(|| RaycastIndex::new(source)),
             output,
-            &guide,
-            targets,
+            &[(guide, targets)],
             spacing,
             false,
+            fitted,
         )
     })
-    .ok_or(Failure::NoFit)?;
-    output.replace_positions(positions);
-    Ok(cycle)
 }
 
 fn find_cycle<T>(
     mesh: &Mesh,
     guide: &Guide,
     spacing: f32,
+    occupied: &[bool],
     mut accept: impl FnMut(&[(usize, f32)]) -> Option<T>,
 ) -> Option<(Vec<u32>, T)> {
     let reach = 0.85 * spacing;
@@ -144,8 +167,9 @@ fn find_cycle<T>(
         .positions
         .iter()
         .zip(&mesh.normals)
-        .map(|(&point, &normal)| {
-            (bounds.distance_sq(point) <= reach * reach)
+        .enumerate()
+        .map(|(i, (&point, &normal))| {
+            (!occupied.get(i).copied().unwrap_or_default() && bounds.distance_sq(point) <= reach * reach)
                 .then(|| guide.nearest(point, normal))
                 .flatten()
                 .filter(|sample| sample.distance_sq <= reach * reach)
@@ -224,14 +248,141 @@ pub fn fit_preview(
     points: &[GuidePoint],
     options: &AutoRetopoOptions,
 ) -> Result<(Vec<u32>, bool), Failure> {
-    match fit(source, output, points) {
-        Ok(cycle) => Ok((cycle, false)),
-        Err(Failure::OpenGuide) => Err(Failure::OpenGuide),
-        Err(Failure::NoFit) => {
-            let (mesh, cycle) = rebuild(source, points, options).ok_or(Failure::NoFit)?;
-            *output = mesh;
-            Ok((cycle, true))
+    let (mut cycles, rebuilt) = fit_preview_loops(source, output, &[points], options);
+    cycles.pop().unwrap().map(|cycle| (cycle, rebuilt))
+}
+
+/// Fit the locked guides in input order. Each successful row uses distinct
+/// vertices, and rebuilding reduces a single cage around all its rows.
+pub fn fit_preview_loops(
+    source: &Mesh,
+    output: &mut Mesh,
+    points: &[&[GuidePoint]],
+    options: &AutoRetopoOptions,
+) -> (Vec<Result<Vec<u32>, Failure>>, bool) {
+    if points.is_empty() {
+        return (Vec::new(), false);
+    }
+    let guides: Vec<_> = points.iter().map(|path| can_close(path).then(|| Guide::new(path))).collect();
+    let spacing = face_spacing(source, output);
+    let mut overlap = vec![false; guides.len()];
+    for (i, guide) in guides.iter().enumerate() {
+        let Some(guide) = guide else { continue };
+        for (j, other) in guides[..i].iter().enumerate() {
+            if other.as_ref().is_some_and(|other| guides_overlap(guide, other, spacing * 0.1)) {
+                overlap[i] = true;
+                overlap[j] = true;
+            }
         }
+    }
+    let mut occupied = vec![false; output.vertex_count()];
+    let mut rays = None;
+    let mut eligible = Vec::new();
+    let mut results = Vec::new();
+    let mut fitted = None;
+    for (i, guide) in guides.iter().enumerate() {
+        let result = match guide {
+            None => Err(Failure::OpenGuide),
+            Some(_) if overlap[i] => Err(Failure::Overlap),
+            Some(guide) => {
+                eligible.push((i, guide));
+                fit_existing(
+                    source,
+                    output,
+                    guide,
+                    spacing,
+                    &occupied,
+                    fitted.as_deref().unwrap_or(&output.positions),
+                    &mut rays,
+                )
+                .and_then(|(cycle, positions)| {
+                    if results
+                        .iter()
+                        .filter_map(|result: &Result<Vec<u32>, Failure>| result.as_ref().ok())
+                        .any(|row| fitted_loops_overlap(&cycle, row, &positions, &output.normals, spacing * 0.04))
+                    {
+                        return None;
+                    }
+                    for &vertex in &cycle {
+                        occupied[vertex as usize] = true;
+                    }
+                    fitted = Some(positions);
+                    Some(cycle)
+                })
+                .ok_or(Failure::NoFit)
+            }
+        };
+        results.push(result);
+    }
+    if results.contains(&Err(Failure::NoFit)) {
+        let rebuild_guides: Vec<_> = eligible.iter().map(|&(_, guide)| guide).collect();
+        if let Some((mesh, cycles)) = rebuild(source, &rebuild_guides, options) {
+            *output = mesh;
+            for ((i, _), cycle) in eligible.into_iter().zip(cycles) {
+                results[i] = Ok(cycle);
+            }
+            return (results, true);
+        }
+    }
+    if let Some(positions) = fitted {
+        output.replace_positions(positions);
+    }
+    (results, false)
+}
+
+fn fitted_loops_overlap(a: &[u32], b: &[u32], positions: &[Vec3], normals: &[Vec3], reach: f32) -> bool {
+    let points = |cycle: &[u32]| -> Vec<_> {
+        cycle.iter().map(|&v| GuidePoint { position: positions[v as usize], normal: normals[v as usize] }).collect()
+    };
+    guides_overlap(&Guide::new(&points(a)), &Guide::new(&points(b)), reach)
+}
+
+fn guides_overlap(a: &Guide, b: &Guide, reach: f32) -> bool {
+    let bounds = |guide: &Guide| Aabb::from_points(guide.segments.iter().map(|segment| segment.from.position));
+    let (bounds_a, bounds_b) = (bounds(a), bounds(b));
+    if (bounds_a.min - bounds_b.max).max_element() > reach || (bounds_b.min - bounds_a.max).max_element() > reach {
+        return false;
+    }
+    a.segments.iter().any(|a| b.segments.iter().any(|b| segments_overlap(a, b, reach)))
+}
+
+fn segments_overlap(a: &Segment, b: &Segment, reach: f32) -> bool {
+    let close = |p: GuidePoint, q: GuidePoint| {
+        p.normal.dot(q.normal) > 0.15 && p.position.distance_squared(q.position) <= reach * reach
+    };
+    let near_segment = |point: GuidePoint, segment: &Segment| {
+        let edge = segment.to.position - segment.from.position;
+        let t = ((point.position - segment.from.position).dot(edge) / edge.length_squared()).clamp(0.0, 1.0);
+        close(point, segment.at(t))
+    };
+    if near_segment(a.from, b) || near_segment(a.to, b) || near_segment(b.from, a) || near_segment(b.to, a) {
+        return true;
+    }
+    // A crossing can be in the middle of both strokes, between samples.
+    let (u, v) = (a.to.position - a.from.position, b.to.position - b.from.position);
+    let cross = u.cross(v);
+    let denom = cross.length_squared();
+    if denom <= 1e-6 * u.length_squared() * v.length_squared() {
+        return false;
+    }
+    let delta = b.from.position - a.from.position;
+    let s = delta.cross(v).dot(cross) / denom;
+    let t = delta.cross(u).dot(cross) / denom;
+    (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) && close(a.at(s), b.at(t))
+}
+
+struct Row {
+    vertices: Vec<u32>,
+    arcs: Vec<f32>,
+}
+
+impl Row {
+    fn targets(&self) -> Vec<(usize, f32)> {
+        self.vertices.iter().zip(&self.arcs).map(|(&vertex, &arc)| (vertex as usize, arc)).collect()
+    }
+
+    fn remap(&self, mesh: &Mesh, original_vertices: usize) -> Option<Self> {
+        Some(Self { vertices: remap_cycle(mesh, &self.vertices, original_vertices)?, arcs: self.arcs.clone() })
     }
 }
 
@@ -239,7 +390,7 @@ pub fn fit_preview(
 // leave multi-piece or open meshes on the regular fitting path.
 const MAX_SOURCE_TRIANGLES: usize = 120_000;
 
-fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) -> Option<(Mesh, Vec<u32>)> {
+fn rebuild(source: &Mesh, guides: &[&Guide], options: &AutoRetopoOptions) -> Option<(Mesh, Vec<Vec<u32>>)> {
     if source.triangle_count() > MAX_SOURCE_TRIANGLES
         || !crate::check_watertight(source)
         || component_tri_sizes(source).0 != 1
@@ -256,31 +407,40 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
     cage.set_quad_diagonals(Default::default());
     cage.set_ngon_edges(Default::default());
 
-    let guide = Guide::new(points);
-    // Search at the requested output scale. The source often has much
-    // shorter edges, which can trace the bend before cage reduction.
+    // Reserve disjoint rows on the source at the requested output scale.
+    // The source often has shorter edges that can trace a tight bend.
     let rays = RaycastIndex::new(source);
-    let (seam, (arcs, positions)) = find_cycle(&cage, &guide, spacing, |targets| {
-        let positions = fit_positions(source, &rays, &cage, &guide, targets, spacing, true)?;
-        Some((targets.iter().map(|&(_, arc)| arc).collect::<Vec<_>>(), positions))
-    })?;
-    cage.replace_positions(positions);
+    let mut occupied = vec![false; cage.vertex_count()];
+    let mut seams = Vec::new();
+    let mut fitted = cage.positions.clone();
+    for &guide in guides {
+        let (vertices, (arcs, positions)) = find_cycle(&cage, guide, spacing, &occupied, |targets| {
+            let positions = fit_positions(source, &rays, &cage, &[(guide, targets)], spacing, true, &fitted)?;
+            Some((targets.iter().map(|&(_, arc)| arc).collect::<Vec<_>>(), positions))
+        })?;
+        fitted = positions;
+        for &vertex in &vertices {
+            occupied[vertex as usize] = true;
+        }
+        seams.push(Row { vertices, arcs });
+    }
+    cage.replace_positions(fitted);
     let sizing = Sizing::new(source, true, area, options);
     let source_euler = closed_euler(source);
-    let try_cage = |cage: &Mesh, seam: &[u32], arcs: &[f32], crease: &[u32], redistribute: bool| {
+    let try_cage = |cage: &Mesh, seams: &[Row], crease: &[u32], redistribute: bool| {
         let mut frequency = sizing.frequencies(cage);
         // Keep a length term even with even density. Geometry error alone
         // permits long thin faces where the surface is flat beside the rim.
         if redistribute && frequency.is_empty() {
             frequency.resize(cage.vertex_count(), 1.0);
         }
-        let fixed: Vec<_> = seam.iter().chain(crease).copied().collect();
+        let fixed: Vec<_> = seams.iter().flat_map(|row| &row.vertices).chain(crease).copied().collect();
         let reduced = crate::decimate::with_fixed_vertices(cage, triangle_target, frequency, &fixed);
         let count = reduced.triangle_count() * 3;
         if count.abs_diff(target) > (target / 10).max(6) {
             return None;
         }
-        let seam = remap_cycle(&reduced, seam, cage.vertex_count())?;
+        let seams = seams.iter().map(|row| row.remap(&reduced, cage.vertex_count())).collect::<Option<Vec<_>>>()?;
         let crease = remap_cycle(&reduced, crease, cage.vertex_count())?;
         let reduced_vertices = reduced.vertex_count();
         let mut output = mesh_from_polygons(
@@ -291,20 +451,32 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
             true,
         )
         .ok()?;
-        let seam = remap_cycle(&output, &seam, reduced_vertices)?;
-        let crease = remap_cycle(&output, &crease, reduced_vertices)?;
-        let mut cycle = Vec::with_capacity(seam.len() * 2);
-        for (&a, &b) in seam.iter().zip(seam.iter().cycle().skip(1)) {
-            // A retained cage edge splits into two real edges at its midpoint.
-            let a_neighbors = output.polygon_neighbors(a);
-            let b_neighbors = output.polygon_neighbors(b);
-            let mut midpoints = a_neighbors.iter().copied().filter(|m| b_neighbors.contains(m));
-            let midpoint = midpoints.next()?;
-            if midpoints.next().is_some() {
-                return None;
+        let mut rows = Vec::new();
+        for (&guide, seam) in guides.iter().zip(&seams) {
+            let row = seam.remap(&output, reduced_vertices)?;
+            let mut vertices = Vec::with_capacity(row.vertices.len() * 2);
+            for (&a, &b) in row.vertices.iter().zip(row.vertices.iter().cycle().skip(1)) {
+                // A retained cage edge splits into two real edges at its midpoint.
+                let a_neighbors = output.polygon_neighbors(a);
+                let b_neighbors = output.polygon_neighbors(b);
+                let mut midpoints = a_neighbors.iter().copied().filter(|m| b_neighbors.contains(m));
+                let midpoint = midpoints.next()?;
+                if midpoints.next().is_some() {
+                    return None;
+                }
+                vertices.extend([a, midpoint]);
             }
-            cycle.extend([a, midpoint]);
+            let arcs = row
+                .arcs
+                .iter()
+                .zip(row.arcs.iter().cycle().skip(1))
+                .flat_map(|(&start, &end)| {
+                    [start, (start + 0.5 * (end - start).rem_euclid(guide.length)).rem_euclid(guide.length)]
+                })
+                .collect();
+            rows.push(Row { vertices, arcs });
         }
+        let crease = remap_cycle(&output, &crease, reduced_vertices)?;
         if options.snap_to_surface {
             let sources = [source];
             let projector = crate::SurfaceProjector::new(&sources);
@@ -312,77 +484,87 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
                 return None;
             }
         }
-        let targets: Vec<_> = arcs
-            .iter()
-            .zip(arcs.iter().cycle().skip(1))
-            .flat_map(|(&start, &end)| [start, start + 0.5 * (end - start).rem_euclid(guide.length)])
-            .zip(&cycle)
-            .map(|(arc, &vertex)| (vertex as usize, arc.rem_euclid(guide.length)))
-            .collect();
-        let positions = fit_positions(source, &rays, &output, &guide, &targets, spacing, true)?;
+        let targets: Vec<_> = rows.iter().map(Row::targets).collect();
+        let fits: Vec<_> = guides.iter().copied().zip(targets.iter().map(Vec::as_slice)).collect();
+        let positions = fit_positions(source, &rays, &output, &fits, spacing, true, &output.positions)?;
         output.replace_positions(positions);
+        let mut cycles: Vec<_> = rows.into_iter().map(|row| row.vertices).collect();
         if redistribute && options.snap_to_surface {
-            relax_rim(source, &mut output, &mut cycle, &crease, spacing, options.sharp_angle_deg);
+            relax_rim(source, &mut output, &mut cycles, &crease, spacing, options.sharp_angle_deg);
         }
-        if !crate::check_watertight(&output)
+        if cycles.iter().enumerate().any(|(i, cycle)| {
+            cycles[..i]
+                .iter()
+                .any(|other| fitted_loops_overlap(cycle, other, &output.positions, &output.normals, spacing * 0.04))
+        }) || !crate::check_watertight(&output)
             || closed_euler(&output) != source_euler
             || component_tri_sizes(&output).0 != 1
             || !covers_source_samples(source, &output, spacing * 2.0)
         {
             return None;
         }
-        Some((output, cycle))
+        Some((output, cycles))
     };
 
-    if guide.length >= 2.0 * spacing {
-        let mut triangles = cage.triangles.clone();
-        let kept = crate::decimate::thin_loop(&cage.positions, &mut triangles, &seam, |[a, _, b], limit| {
-            let span = (arcs[b] - arcs[a]).rem_euclid(guide.length);
+    let mut triangles = cage.triangles.clone();
+    let mut thinned_rows = Vec::new();
+    for (&guide, seam) in guides.iter().zip(&seams) {
+        if guide.length < 2.0 * spacing {
+            thinned_rows.push(Row { vertices: seam.vertices.clone(), arcs: seam.arcs.clone() });
+            continue;
+        }
+        let kept = crate::decimate::thin_loop(&cage.positions, &mut triangles, &seam.vertices, |[a, _, b], limit| {
+            let start = seam.arcs[a];
+            let span = (seam.arcs[b] - start).rem_euclid(guide.length);
             span <= (limit * spacing).min(0.26 * guide.length)
                 && guide.follows_arc(
-                    arcs[a],
+                    start,
                     span,
-                    cage.positions[seam[a] as usize],
-                    cage.positions[seam[b] as usize],
+                    cage.positions[seam.vertices[a] as usize],
+                    cage.positions[seam.vertices[b] as usize],
                     0.27 * spacing,
                 )
         });
-        if kept.len() < seam.len() {
-            let thinned = Mesh::from_data(mesh_data_from(cage.positions.clone(), triangles));
-            let kept_vertices: Vec<_> = kept.iter().map(|&i| seam[i]).collect();
-            let kept_arcs: Vec<_> = kept.iter().map(|&i| arcs[i]).collect();
-            if let Some(kept) = remap_cycle(&thinned, &kept_vertices, cage.vertex_count()) {
-                let mut source_to_cage = vec![None; source.vertex_count()];
-                for (new, &old) in thinned.source_vertices().iter().enumerate() {
-                    source_to_cage[cage.source_vertices()[old as usize] as usize] = Some(new as u32);
-                }
-                let crease = nearby_crease_anchors(
-                    source,
-                    &guide,
-                    spacing,
-                    options.sharp_angle_deg,
-                    (triangle_target / 16).clamp(4, 64),
-                )
-                .into_iter()
-                .filter_map(|vertex| {
-                    let v = source_to_cage[vertex as usize]?;
-                    (thinned.positions[v as usize] == source.positions[vertex as usize] && !kept.contains(&v))
-                        .then_some(v)
-                })
-                .collect::<Vec<_>>();
-                if !crease.is_empty()
-                    && let Some(result) = try_cage(&thinned, &kept, &kept_arcs, &crease, true)
-                {
-                    return Some(result);
-                }
-                if let Some(result) = try_cage(&thinned, &kept, &kept_arcs, &[], true) {
-                    return Some(result);
-                }
-            }
+        thinned_rows.push(Row {
+            vertices: kept.iter().map(|&i| seam.vertices[i]).collect(),
+            arcs: kept.iter().map(|&i| seam.arcs[i]).collect(),
+        });
+    }
+    if triangles.len() < cage.triangle_count() {
+        let thinned = Mesh::from_data(mesh_data_from(cage.positions.clone(), triangles));
+        let Some(rows) =
+            thinned_rows.iter().map(|row| row.remap(&thinned, cage.vertex_count())).collect::<Option<Vec<_>>>()
+        else {
+            return try_cage(&cage, &seams, &[], false);
+        };
+        let mut source_to_cage = vec![None; source.vertex_count()];
+        for (new, &old) in thinned.source_vertices().iter().enumerate() {
+            source_to_cage[cage.source_vertices()[old as usize] as usize] = Some(new as u32);
+        }
+        let limit = (triangle_target / 16).clamp(4, 64).div_ceil(guides.len());
+        let mut crease: Vec<_> = guides
+            .iter()
+            .flat_map(|guide| nearby_crease_anchors(source, guide, spacing, options.sharp_angle_deg, limit))
+            .filter_map(|vertex| {
+                let v = source_to_cage[vertex as usize]?;
+                (thinned.positions[v as usize] == source.positions[vertex as usize]
+                    && rows.iter().all(|row| !row.vertices.contains(&v)))
+                .then_some(v)
+            })
+            .collect();
+        crease.sort_unstable();
+        crease.dedup();
+        if !crease.is_empty()
+            && let Some(result) = try_cage(&thinned, &rows, &crease, true)
+        {
+            return Some(result);
+        }
+        if let Some(result) = try_cage(&thinned, &rows, &[], true) {
+            return Some(result);
         }
     }
     // A short loop or a tight corner can need every fitted source vertex.
-    try_cage(&cage, &seam, &arcs, &[], false)
+    try_cage(&cage, &seams, &[], false)
 }
 
 /// Sample nearby sharp creases along the guide, with priority to corners. These are separate from the locked row, which can
@@ -428,11 +610,19 @@ fn nearby_crease_anchors(source: &Mesh, guide: &Guide, spacing: f32, sharp: f32,
 /// Fair the nearby quads with the fitted row held fixed. Only accept a
 /// surface-projected step that improves the neighboring triangles, and
 /// keep vertices on the same side of a sharp source crease.
-fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, crease: &[u32], spacing: f32, sharp_angle: f32) {
+fn relax_rim(
+    source: &Mesh,
+    mesh: &mut Mesh,
+    cycles: &mut Vec<Vec<u32>>,
+    crease: &[u32],
+    spacing: f32,
+    sharp_angle: f32,
+) {
     let Some(lookup) = SurfaceLookup::new(&source.positions, &source.triangles) else { return };
-    let mut near = cycle.to_vec();
+    let mut near: Vec<_> = cycles.iter().flatten().copied().collect();
+    let rim_count = near.len();
     let mut seen = vec![false; mesh.vertex_count()];
-    for &vertex in cycle.iter() {
+    for &vertex in &near {
         seen[vertex as usize] = true;
     }
     let mut start = 0;
@@ -493,7 +683,7 @@ fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, crease: &[u32
     };
     let mut positions = mesh.positions.clone();
     for _ in 0..4 {
-        for &vertex in &near[cycle.len()..] {
+        for &vertex in &near[rim_count..] {
             if crease.contains(&vertex) {
                 continue;
             }
@@ -541,10 +731,10 @@ fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, crease: &[u32
         face_penalty(points, normal, reference)
     };
     if let Some(updated) = improve_rim_diagonals(mesh, &seen, score)
-        && let Some(remapped) = remap_cycle(&updated, cycle, mesh.vertex_count())
+        && let Some(remapped) = cycles.iter().map(|cycle| remap_cycle(&updated, cycle, mesh.vertex_count())).collect()
     {
         *mesh = updated;
-        *cycle = remapped;
+        *cycles = remapped;
     }
 }
 
@@ -614,26 +804,29 @@ fn fit_positions(
     source: &Mesh,
     rays: &RaycastIndex,
     output: &Mesh,
-    guide: &Guide,
-    targets: &[(usize, f32)],
+    fits: &[(&Guide, &[(usize, f32)])],
     spacing: f32,
     shorten_steps: bool,
+    fitted: &[Vec3],
 ) -> Option<Vec<Vec3>> {
     let reach = 0.32 * spacing;
-    let mut positions = output.positions.clone();
-    for &(i, arc) in targets {
-        let point = guide.at(arc);
-        let hit = rays.first_view_hit(source, point.position + point.normal * reach, -point.normal, 2.0 * reach)?;
-        if hit.normal.dot(point.normal) <= 0.15 || hit.point.distance_squared(positions[i]) > spacing * spacing {
-            return None;
+    let mut positions = fitted.to_vec();
+    for &(guide, targets) in fits {
+        for &(i, arc) in targets {
+            let point = guide.at(arc);
+            let hit = rays.first_view_hit(source, point.position + point.normal * reach, -point.normal, 2.0 * reach)?;
+            if hit.normal.dot(point.normal) <= 0.15 || hit.point.distance_squared(positions[i]) > spacing * spacing {
+                return None;
+            }
+            positions[i] = hit.point;
         }
-        positions[i] = hit.point;
     }
+    let vertices = || fits.iter().flat_map(|(_, targets)| targets.iter().map(|&(vertex, _)| vertex));
     let mut shorten = if shorten_steps { vec![false; positions.len()] } else { Vec::new() };
     let rounds = if shorten_steps { 8 } else { 0 };
     for round in 0..=rounds {
         let mut flipped = false;
-        for &(vertex, _) in targets {
+        for vertex in vertices() {
             for face in output.vertex_triangles(vertex as u32) {
                 let corners = output.triangles[face as usize];
                 let [a, b, c] = corners.map(|v| positions[v as usize]);
@@ -651,18 +844,19 @@ fn fit_positions(
             }
         }
         if !flipped {
-            return targets
+            return fits
                 .iter()
-                .zip(targets.iter().cycle().skip(1))
-                .all(|(&(a, start), &(b, end))| {
-                    let span = (end - start).rem_euclid(guide.length);
-                    positions[a].distance(guide.at(start).position) <= reach
-                        && guide.follows_arc(start, span, positions[a], positions[b], reach)
+                .all(|&(guide, targets)| {
+                    targets.iter().zip(targets.iter().cycle().skip(1)).all(|(&(a, start), &(b, end))| {
+                        let span = (end - start).rem_euclid(guide.length);
+                        positions[a].distance(guide.at(start).position) <= reach
+                            && guide.follows_arc(start, span, positions[a], positions[b], reach)
+                    })
                 })
                 .then_some(positions);
         }
         // Shorten only moves touching a face that would fold or collapse.
-        for &(vertex, _) in targets {
+        for vertex in vertices() {
             if std::mem::take(&mut shorten[vertex]) {
                 positions[vertex] = output.positions[vertex].lerp(positions[vertex], 0.5);
             }
@@ -718,6 +912,11 @@ mod tests {
         assert!(short_edges * 2 < cycle.len(), "{short_edges} short edges in a {}-edge loop", cycle.len());
         let mean_error = mean_rim_normal_error(source, &output, &cycle, spacing);
         assert!(mean_error < max_mean_normal_error, "mean source-normal error {mean_error:.1}°");
+        assert_cycle_along(&output, &cycle, points, spacing);
+        output
+    }
+
+    fn assert_cycle_along(output: &Mesh, cycle: &[u32], points: &[GuidePoint], spacing: f32) {
         for (&a, &b) in cycle.iter().zip(cycle.iter().cycle().skip(1)) {
             assert!(output.polygon_neighbors(a).contains(&b));
             let pa = output.positions[a as usize];
@@ -744,7 +943,6 @@ mod tests {
                 .unwrap();
             assert!(distance <= spacing * 0.33);
         }
-        output
     }
 
     fn mean_rim_normal_error(source: &Mesh, output: &Mesh, cycle: &[u32], spacing: f32) -> f32 {
@@ -770,26 +968,84 @@ mod tests {
         point.distance(start + t * edge)
     }
 
-    #[test]
-    fn rebuilds_a_closed_loop_around_an_eyelid() {
+    fn raised_eyelids(centers: &[f32]) -> (Mesh, Vec<Vec<GuidePoint>>) {
         let mut head = primitives::quad_sphere(36, 1.0);
         let raised = head
             .positions
             .iter()
             .map(|&p| {
-                let r = ((p.x - 0.24) / 0.26).hypot((p.y - 0.20 - 0.25 * (p.x - 0.24)) / 0.12);
-                p + Vec3::Z * (0.045 * (-((r - 1.0) / 0.22).powi(2)).exp() * p.z.max(0.0))
+                let height = centers
+                    .iter()
+                    .map(|&center| {
+                        let r = ((p.x - center) / 0.26).hypot((p.y - 0.20 - 0.25 * (p.x - center)) / 0.12);
+                        0.045 * (-((r - 1.0) / 0.22).powi(2)).exp()
+                    })
+                    .sum::<f32>();
+                p + Vec3::Z * (height * p.z.max(0.0))
             })
             .collect();
         head.replace_positions(raised);
-        let eyelid: Vec<_> = (0..64)
-            .map(|i| {
-                let (y, x) = (std::f32::consts::TAU * i as f32 / 64.0).sin_cos();
-                let hit = head.raycast(Vec3::new(0.24 + 0.26 * x, 0.20 + 0.12 * y + 0.065 * x, 3.0), -Vec3::Z).unwrap();
-                GuidePoint { position: hit.point, normal: hit.normal }
+        let guides = centers
+            .iter()
+            .map(|&center| {
+                (0..64)
+                    .map(|i| {
+                        let (y, x) = (std::f32::consts::TAU * i as f32 / 64.0).sin_cos();
+                        let xy = Vec3::new(center + 0.26 * x, 0.20 + 0.12 * y + 0.065 * x, 3.0);
+                        let hit = head.raycast(xy, -Vec3::Z).unwrap();
+                        GuidePoint { position: hit.point, normal: hit.normal }
+                    })
+                    .collect()
             })
             .collect();
-        assert_curved_recovery(&head, &eyelid, 600, 2, 25.0);
+        (head, guides)
+    }
+
+    #[test]
+    fn rebuilds_a_closed_loop_around_an_eyelid() {
+        let (head, guides) = raised_eyelids(&[0.24]);
+        assert_curved_recovery(&head, &guides[0], 600, 2, 25.0);
+    }
+
+    #[test]
+    fn rebuilds_two_eyelids_in_one_quad_cage() {
+        let (head, guides) = raised_eyelids(&[-0.35, 0.35]);
+        let paths: Vec<_> = guides.iter().map(Vec::as_slice).collect();
+        let mut output = primitives::quad_sphere(2, 1.0);
+        let options = AutoRetopoOptions { target_faces: 1200, ..Default::default() };
+        let (loops, rebuilt) = fit_preview_loops(&head, &mut output, &paths, &options);
+        assert!(rebuilt, "{loops:?}");
+        assert_eq!(output.quad_and_triangle_counts(), (1200, 0));
+        assert!(crate::check_watertight(&output));
+        assert_eq!(closed_euler(&output), 2);
+        let spacing = face_spacing(&head, &output);
+        let mut seen = HashSet::new();
+        for (cycle, guide) in loops.into_iter().zip(paths) {
+            let cycle = cycle.unwrap();
+            assert!(cycle.len() >= 8);
+            assert!(cycle.iter().all(|&vertex| seen.insert(vertex)));
+            assert_cycle_along(&output, &cycle, guide, spacing);
+        }
+    }
+
+    #[test]
+    fn crossing_locked_guides_are_reported_without_moving_the_preview() {
+        let source = primitives::plane(16, 2.0);
+        let mut output = primitives::plane(8, 2.0);
+        let before = output.to_data();
+        let square = |x: f32, z: f32| {
+            [(-0.4, -0.4), (0.4, -0.4), (0.4, 0.4), (-0.4, 0.4), (-0.4, -0.4)]
+                .map(|(u, v)| GuidePoint { position: Vec3::new(x + u, 0.0, z + v), normal: Vec3::Y })
+        };
+        let (loops, rebuilt) = fit_preview_loops(
+            &source,
+            &mut output,
+            &[&square(-0.2, 0.0), &square(0.2, 0.25)],
+            &AutoRetopoOptions::default(),
+        );
+        assert_eq!(loops, vec![Err(Failure::Overlap); 2]);
+        assert!(!rebuilt);
+        assert_eq!(output.to_data(), before);
     }
 
     #[test]
