@@ -168,6 +168,7 @@ pub struct AutoRetopoResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoRetopoMethod {
     Field,
+    LockedLoop,
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
@@ -490,6 +491,10 @@ fn extract_field_mesh(
 fn mesh_from_polygons(polygons: &Extracted, pure_quad: bool) -> Result<Mesh, AutoRetopoError> {
     let (data, diagonals) =
         if pure_quad { polygons_to_pure_quads(polygons)? } else { polygons_to_quad_dominant(polygons)? };
+    Ok(mesh_from_triangles_and_diagonals(data, diagonals))
+}
+
+fn mesh_from_triangles_and_diagonals(data: MeshData, diagonals: HashSet<[u32; 2]>) -> Mesh {
     let out = Mesh::from_data(data);
     if diagonals.is_empty() {
         out.set_quad_diagonals(diagonals);
@@ -516,7 +521,7 @@ fn mesh_from_polygons(polygons: &Extracted, pure_quad: bool) -> Result<Mesh, Aut
     }
     // Mark these as explicit polygons so OXB keeps the quad diagonals.
     out.set_ngon_edges(Default::default());
-    Ok(out)
+    out
 }
 
 fn boundary_edge_count(m: &Mesh) -> usize {

@@ -257,7 +257,14 @@ pub(crate) fn calculate(ed: &mut Editor) {
         let mut remesh_options = options.clone();
         remesh_options.transfer_attributes &= locked.is_none();
         let mut output = oxy_topo::auto_retopo_with_report(&mesh, remesh_options).map_err(|err| err.to_string())?;
-        let locked_loop = locked.as_ref().map(|points| locked_loop::fit(&mesh, &mut output.mesh, points));
+        let locked_loop = locked.as_ref().map(|points| {
+            locked_loop::fit_preview(&mesh, &mut output.mesh, points, &options).map(|(cycle, rebuilt)| {
+                if rebuilt {
+                    output.method = AutoRetopoMethod::LockedLoop;
+                }
+                cycle
+            })
+        });
         if locked.is_some() && options.transfer_attributes {
             oxy_topo::transfer_attributes(&[&mesh], &mut output.mesh);
         }
@@ -285,7 +292,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
         }
     } else {
         match preview.output.method {
-            AutoRetopoMethod::Field => "OxyRemesh preview ready",
+            AutoRetopoMethod::Field | AutoRetopoMethod::LockedLoop => "OxyRemesh preview ready",
             AutoRetopoMethod::RadialCharts { .. } => "OxyRemesh fit quads to the guide charts",
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
             AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
@@ -692,6 +699,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 }
                 match &preview.output.method {
                     AutoRetopoMethod::Field => {}
+                    AutoRetopoMethod::LockedLoop => {
+                        ui.small("Rebuilt around the locked loop");
+                    }
                     AutoRetopoMethod::RadialCharts { field_error } => {
                         let label = if draft.options.adaptivity > 0.0 || draft.options.mask_density {
                             "Radial guide charts · even spacing"

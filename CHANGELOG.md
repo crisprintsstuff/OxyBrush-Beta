@@ -17,6 +17,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **OxyRemesh locked loops on curved meshes.** If the first cage misses the loop, the preview can rebuild a closed, connected mesh around the guide while keeping the output near the face target and preserving through-holes. Recovery spaces out the rim edges and relaxes nearby quads to reduce pinching.
 - **OxyRemesh voxel recovery.** Prefer a valid surface closer to the requested face count and check it again after projection.
 
 - **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.

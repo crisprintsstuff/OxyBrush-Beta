@@ -126,9 +126,21 @@ This pass searches existing polygon edges in a band around the guide.
 It walks forward by arc length and closes the cycle through its start.
 The worker projects the selected edge vertices onto the source near the
 guide and checks the full cycle's coverage and the neighboring triangle
-orientations before accepting the fit. The selected row uses the current
-face budget. Very small or tightly crossing curves may need a denser
-result or more control over the chart layout.
+orientations before accepting the fit.
+
+If the first cage misses, OxyRemesh can rebuild a closed, connected source
+of up to 120,000 triangles around a reserved edge row. Before fixing that
+row, it contracts short consecutive edges when the replacement still
+follows the guide. After splitting the cage into quads, it redistributes
+nearby vertices along the source, aligns nearby creases with sharp source
+edges and chooses the diagonal of warped quads to reduce shading pinches.
+The fitted row stays fixed. When coarsening
+fails the geometry checks, OxyRemesh can still try the original denser row.
+The result must stay near the face target, cover the source surface, and
+keep the same number of through-holes. The preview
+labels this route **Rebuilt around the locked loop**. The other guides'
+alignment scores are still available to review. Very small or tightly
+crossing curves may need a denser result.
 
 ### Size around thin parts
 
