@@ -89,6 +89,15 @@ impl Guide {
         let segment = &self.segments[index];
         segment.at(((arc - segment.offset) / segment.length).clamp(0.0, 1.0))
     }
+
+    fn follows_arc(&self, start: f32, span: f32, a: Vec3, b: Vec3, reach: f32) -> bool {
+        // Between guide corners both curves are linear, so matching every
+        // corner and endpoint bounds the distance along the fitted edge.
+        self.segments.iter().all(|segment| {
+            let offset = (segment.offset - start).rem_euclid(self.length);
+            offset >= span || a.lerp(b, offset / span).distance(segment.from.position) <= reach
+        })
+    }
 }
 
 /// Fit one connected closed row of polygon edges with the existing face
@@ -101,6 +110,7 @@ pub fn fit(source: &Mesh, output: &mut Mesh, points: &[GuidePoint]) -> Result<Ve
     let (quads, triangles) = output.quad_and_triangle_counts();
     let spacing = (surface_area(source) / (quads + triangles).max(1) as f32).sqrt().max(1e-6);
     let reach = 0.85 * spacing;
+    let fit_reach = 0.32 * spacing;
     let bounds = Aabb::from_points(points.iter().map(|p| p.position));
     let samples: Vec<_> = output
         .positions
@@ -119,6 +129,7 @@ pub fn fit(source: &Mesh, output: &mut Mesh, points: &[GuidePoint]) -> Result<Ve
     let mut closing = Vec::new();
     for &a in &order {
         let from = samples[a].unwrap();
+        let start = guide.at(from.arc).position;
         for &neighbor in &output.polygon_neighbors(a as u32) {
             let b = neighbor as usize;
             let Some(to) = samples[b] else { continue };
@@ -126,7 +137,12 @@ pub fn fit(source: &Mesh, output: &mut Mesh, points: &[GuidePoint]) -> Result<Ve
             if !(0.025 * spacing..=(2.0 * spacing).min(0.26 * guide.length)).contains(&advance) {
                 continue;
             }
-            let cost = advance * (1.0 + (from.distance_sq + to.distance_sq) / (spacing * spacing));
+            let end = guide.at(to.arc).position;
+            if !guide.follows_arc(from.arc, advance, start, end, fit_reach) {
+                continue;
+            }
+            let length_change = (output.positions[a].distance(output.positions[b]) - start.distance(end)).powi(2);
+            let cost = advance * (1.0 + (from.distance_sq + to.distance_sq + length_change) / (spacing * spacing));
             if to.arc > from.arc {
                 edges[a].push((b, cost));
             } else {
@@ -203,13 +219,8 @@ fn fit_positions(
     for (&a, &b) in cycle.iter().zip(cycle.iter().cycle().skip(1)) {
         let start = samples[a]?.arc;
         let span = (samples[b]?.arc - start).rem_euclid(guide.length);
-        // Each interval between guide corners is linear. Checking the
-        // corners bounds the distance across the entire fitted edge.
-        for segment in &guide.segments {
-            let offset = (segment.offset - start).rem_euclid(guide.length);
-            if offset < span && positions[a].lerp(positions[b], offset / span).distance(segment.from.position) > reach {
-                return None;
-            }
+        if !guide.follows_arc(start, span, positions[a], positions[b], reach) {
+            return None;
         }
     }
     // An intact edge cycle is useful only if moving it leaves the adjacent
@@ -272,5 +283,31 @@ mod tests {
         assert_eq!(fit(&source, &mut output, &equator[..20]), Err(Failure::OpenGuide));
         assert_eq!(fit(&source, &mut output, &latitude(0.999)), Err(Failure::NoFit));
         assert_eq!(output.to_data(), before);
+    }
+
+    #[test]
+    fn a_square_guide_keeps_its_corners_on_the_fitted_cycle() {
+        let source = primitives::plane(24, 2.0);
+        let mut output = primitives::plane(12, 2.0);
+        let corners = [
+            Vec3::new(-0.47, 0.0, -0.48),
+            Vec3::new(0.53, 0.0, -0.48),
+            Vec3::new(0.53, 0.0, 0.52),
+            Vec3::new(-0.47, 0.0, 0.52),
+        ];
+        let points: Vec<_> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .flat_map(|(&a, &b)| {
+                (0..6).map(move |i| GuidePoint { position: a.lerp(b, i as f32 / 6.0), normal: Vec3::Y })
+            })
+            .collect();
+        let cycle = fit(&source, &mut output, &points).expect("a row around an offset square");
+        for corner in corners {
+            assert!(cycle.iter().any(|&v| output.positions[v as usize].distance(corner) < 0.04));
+        }
+        for (&a, &b) in cycle.iter().zip(cycle.iter().cycle().skip(1)) {
+            assert!(output.polygon_neighbors(a).contains(&b));
+        }
     }
 }
