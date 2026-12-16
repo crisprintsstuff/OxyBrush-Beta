@@ -17,6 +17,7 @@
 mod guide_pairs;
 #[cfg(test)]
 mod handle_tests;
+pub mod preview;
 mod radial_charts;
 
 use crate::remesh::voxel_remesh_geometry;
@@ -279,12 +280,15 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
             } else {
                 // Recover a closed surface when neither field extraction nor
                 // pairing its source cage could preserve full coverage.
-                let Some(mut fallback) = voxel_fallback(source, area, target, min_tris, opts.pure_quad, keeps_openings)
+                let finalize = |mesh: &mut Mesh| {
+                    (!opts.snap_to_surface || guide_pairs::snap_without_flips(mesh, snap))
+                        && check_coverage(mesh).is_ok()
+                };
+                let Some(fallback) =
+                    voxel_fallback(source, area, target, min_tris, opts.pure_quad, keeps_openings, finalize)
                 else {
                     return Err(error);
                 };
-                snap(&mut fallback);
-                check_coverage(&fallback)?;
                 (fallback, AutoRetopoMethod::Voxel { field_error: error })
             }
         }
@@ -330,6 +334,7 @@ fn voxel_fallback(
     min_tris: usize,
     pure_quad: bool,
     keeps_openings: impl Fn(&Mesh) -> bool,
+    finalize: impl Fn(&mut Mesh) -> bool,
 ) -> Option<Mesh> {
     // Dual contouring emits roughly a pair of triangles per grid crossing.
     // Allow for slopes and for splitting each triangle into three quads.
@@ -339,28 +344,55 @@ fn voxel_fallback(
     let long = source.bounds().extent().max_element();
     let base = ((long / edge).round() as u32).clamp(8, 192);
     let min_faces = min_tris.div_ceil(triangles_per_face);
-    let max_faces = (target * 4.0).max(64.0) as usize;
+    let target = target.round() as usize;
+    let max_faces = target.saturating_mul(4).max(64);
+    let triangle_target = ((target + faces_per_triangle) / (2 * faces_per_triangle) * 2).max(4);
+    let mut best = None;
+    let mut best_error = usize::MAX;
     for resolution in [base, base * 3 / 2, base * 2].into_iter().filter(|&res| res <= 192) {
         let opts = crate::RemeshOptions { resolution, preserve_volume: true, ..Default::default() };
-        let Ok(mut mesh) = voxel_remesh_geometry(&[source], opts) else { continue };
-        let triangle_budget = max_faces / faces_per_triangle;
-        if mesh.triangle_count() > triangle_budget {
-            mesh = crate::decimate(&mesh, triangle_budget);
-        }
-        if (min_faces..=max_faces).contains(&(mesh.triangle_count() * faces_per_triangle))
-            && crate::check_watertight(&mesh)
-            && component_tri_sizes(&mesh).0 == 1
-            && keeps_openings(&mesh)
-        {
-            if !pure_quad {
-                return Some(mesh);
+        let Ok(raw) = voxel_remesh_geometry(&[source], opts) else { continue };
+        // Reduce toward the requested count, keeping the raw candidate if the
+        // reduction cannot preserve its topology or has a worse fit.
+        let reduced = (raw.triangle_count() > triangle_target)
+            .then(|| crate::decimate(&raw, triangle_target))
+            .filter(|mesh| closed_euler(mesh) == closed_euler(&raw));
+        for mesh in reduced.into_iter().chain([raw]) {
+            let faces = mesh.triangle_count() * faces_per_triangle;
+            let error = target.abs_diff(faces);
+            if error >= best_error
+                || !(min_faces..=max_faces).contains(&faces)
+                || !crate::check_watertight(&mesh)
+                || component_tri_sizes(&mesh).0 != 1
+                || !keeps_openings(&mesh)
+            {
+                continue;
             }
-            let polygons =
-                Extracted { positions: mesh.positions, faces: mesh.triangles.iter().map(|tri| tri.to_vec()).collect() };
-            return mesh_from_polygons(&polygons, true).ok();
+            let mut candidate = if pure_quad {
+                let polygons = Extracted {
+                    positions: mesh.positions,
+                    faces: mesh.triangles.iter().map(|tri| tri.to_vec()).collect(),
+                };
+                let Ok(converted) = mesh_from_polygons(&polygons, true) else { continue };
+                converted
+            } else {
+                mesh.set_quad_diagonals(HashSet::new());
+                mesh.set_ngon_edges(HashSet::new());
+                mesh
+            };
+            if !finalize(&mut candidate) {
+                continue;
+            }
+            // Triangle reduction on a closed surface changes the count in
+            // pairs. Stop within one such step of the requested budget.
+            if error < 2 * faces_per_triangle {
+                return Some(candidate);
+            }
+            best = Some(candidate);
+            best_error = error;
         }
     }
-    None
+    best
 }
 
 fn extract_field_mesh(
@@ -2259,7 +2291,7 @@ mod tests {
         let source = primitives::icosphere(2, 1.0);
         for target in [250, 1000] {
             let min_tris = (target / 8).max(32);
-            let out = voxel_fallback(&source, surface_area(&source), target as f32, min_tris, true, |_| true)
+            let out = voxel_fallback(&source, surface_area(&source), target as f32, min_tris, true, |_| true, |_| true)
                 .expect("closed sphere fallback");
             let (quads, triangles) = out.quad_and_triangle_counts();
             assert!((min_tris.div_ceil(2)..=4 * target).contains(&quads));
@@ -2268,6 +2300,44 @@ mod tests {
             assert!(crate::check_watertight(&out));
             assert_eq!(connected_components(&out), 1);
             assert!(covers_source_bounds(source.bounds(), out.bounds(), 0.4));
+        }
+    }
+
+    #[test]
+    fn voxel_recovery_tracks_cube_and_thin_ring_budgets() {
+        let cube = primitives::cube(24, 2.0);
+        let thin_ring = primitives::torus(96, 24, 1.0, 0.065);
+        for (name, source) in [("cube", cube), ("thin ring", thin_ring)] {
+            let sources = [&source];
+            let projector = crate::SurfaceProjector::new(&sources);
+            let original_euler = closed_euler(&source);
+            let area = surface_area(&source);
+            for target in [1000_usize, 3000] {
+                let start = std::time::Instant::now();
+                let spacing = (4.0 * area / target as f32).sqrt();
+                let out = voxel_fallback(
+                    &source,
+                    area,
+                    target as f32,
+                    target / 8,
+                    true,
+                    |mesh| closed_euler(mesh) == original_euler,
+                    |mesh| {
+                        guide_pairs::snap_without_flips(mesh, |mesh| projector.project(mesh))
+                            && covers_source_bounds(source.bounds(), mesh.bounds(), spacing)
+                    },
+                )
+                .expect("closed fallback");
+                let (quads, triangles) = out.quad_and_triangle_counts();
+                eprintln!("{name}: {target} requested, {quads} quads in {:?}", start.elapsed());
+                assert!(quads.abs_diff(target) <= target / 10, "{name}: {quads} of {target}");
+                assert_eq!(triangles, 0);
+                assert!(crate::check_watertight(&out));
+                assert_eq!(closed_euler(&out), original_euler);
+                if name == "thin ring" {
+                    assert!(out.raycast(Vec3::Y * 3.0, Vec3::NEG_Y).is_none());
+                }
+            }
         }
     }
 
