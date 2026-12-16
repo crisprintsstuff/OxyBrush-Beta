@@ -112,6 +112,15 @@ can fit guides to that contour first when its triangle count is within
 eight times the face target. This avoids another voxel resampling pass
 when the first fit succeeds and limits the extra solve on dense bakes.
 
+### Planar box charts
+
+At even density, a closed rectangular solid can be charted directly. Verify
+six outward-facing planes and complete coverage of each side in the
+solid's local frame. Choose one spacing across the three dimensions,
+then share integer grid vertices along adjoining sides. This keeps flat
+faces and straight creases on rotated boxes and thin slabs. Flow guides,
+painted density, and deformed or beveled boxes use the general solver.
+
 ### Lock one edge loop
 
 Draw a guide around the area and finish near its starting point. Select it
@@ -131,15 +140,16 @@ orientations before accepting the fit.
 If the first cage misses, OxyRemesh can rebuild a closed, connected source
 of up to 120,000 triangles around a reserved edge row. Before fixing that
 row, it contracts short consecutive edges when the replacement still
-follows the guide. After splitting the cage into quads, it redistributes
-nearby vertices along the source, aligns nearby creases with sharp source
-edges and chooses the diagonal of warped quads to reduce shading pinches.
-The fitted row stays fixed. When coarsening
-fails the geometry checks, OxyRemesh can still try the original denser row.
+follows the guide. It also keeps samples of nearby sharp source creases
+and their corners during cage reduction. After splitting the cage into
+quads, it redistributes nearby vertices along the source, aligns creases
+with sharp source edges and chooses the diagonal of warped quads to reduce
+shading pinches. The fitted row stays fixed. When coarsening fails the
+geometry checks, OxyRemesh can still try the original denser row.
 The result must stay near the face target, cover the source surface, and
-keep the same number of through-holes. The preview
-labels this route **Rebuilt around the locked loop**. The other guides'
-alignment scores are still available to review. Very small or tightly
+keep the same number of through-holes. The preview labels this route
+**Rebuilt around the locked loop**. The other guides' alignment scores are
+still available to review. Very small or tightly
 crossing curves may need a denser result.
 
 ### Size around thin parts
