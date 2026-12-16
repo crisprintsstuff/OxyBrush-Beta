@@ -438,8 +438,7 @@ fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32],
     }
     heap.heapify();
 
-    let mut neighbors_a = Vec::new();
-    let mut neighbors_b = Vec::new();
+    let mut rings = [Vec::new(), Vec::new()];
     while alive_count > target_triangles {
         let Some(c) = heap.pop() else { break };
         let (mut a, mut b) = (c.a, c.b);
@@ -453,32 +452,7 @@ fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32],
         }
         // Same inputs as when queued (stamps match), so the same result.
         let Some((_, target)) = best(a, b, pos, &quadrics, &locked) else { continue };
-        // Edge must still exist.
-        if !vt[a as usize].iter().any(|&t| tris[t as usize].contains(&b)) {
-            continue;
-        }
-        // Link condition: exactly two shared neighbors for an interior edge.
-        ring(&vt[a as usize], tris, a, &mut neighbors_a);
-        ring(&vt[b as usize], tris, b, &mut neighbors_b);
-        let shared = neighbors_a.iter().filter(|v| neighbors_b.contains(v)).count();
-        if shared != 2 {
-            continue;
-        }
-        // Reject normal flips and slivers among the surviving triangles.
-        let flips = |v: u32, other: u32| {
-            vt[v as usize].iter().any(|&t| {
-                let tri = tris[t as usize];
-                if tri.contains(&other) {
-                    return false;
-                }
-                let p = tri.map(|i| pos[i as usize]);
-                let before = (p[1] - p[0]).cross(p[2] - p[0]);
-                let q = tri.map(|i| if i == v { target } else { pos[i as usize] });
-                let after = (q[1] - q[0]).cross(q[2] - q[0]);
-                before.dot(after) <= 0.0 || after.length_squared() < 1e-6 * before.length_squared()
-            })
-        };
-        if flips(a, b) || flips(b, a) {
+        if !can_collapse(pos, tris, &vt, a, b, target, &mut rings) {
             continue;
         }
 
@@ -491,34 +465,12 @@ fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32],
         let qb = quadrics[b as usize];
         quadrics[a as usize].add(&qb);
         locked[a as usize] |= locked[b as usize];
-        let b_tris = std::mem::take(&mut vt[b as usize]);
-        for t in b_tris {
-            if !alive[t as usize] {
-                continue;
-            }
-            let tri = &mut tris[t as usize];
-            if tri.contains(&a) {
-                alive[t as usize] = false;
-                alive_count -= 1;
-                for &v in tri.iter() {
-                    if v != b {
-                        vt[v as usize].retain(|&x| x != t);
-                    }
-                }
-            } else {
-                for v in tri.iter_mut() {
-                    if *v == b {
-                        *v = a;
-                    }
-                }
-                vt[a as usize].push(t);
-            }
-        }
+        alive_count -= merge_triangles(tris, &mut vt, &mut alive, a, b);
         // Only edges touching `a` changed cost; other heap entries stay valid.
         stamp[a as usize] += 1;
         stamp[b as usize] += 1;
-        ring(&vt[a as usize], tris, a, &mut neighbors_a);
-        for &n in &neighbors_a {
+        ring(&vt[a as usize], tris, a, &mut rings[0]);
+        for &n in &rings[0] {
             if let Some((cost, cand)) = candidate(a.min(n), a.max(n), pos, &quadrics, &locked, &stamp, frequency) {
                 heap.push(cost, cand);
             }
@@ -526,6 +478,123 @@ fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32],
     }
 
     alive
+}
+
+/// Contract short consecutive edges in a closed triangle cage before
+/// decimation locks the surviving loop vertices. The caller checks whether
+/// the replacement edge can still trace its section of the guide.
+pub(crate) fn thin_loop(
+    positions: &[Vec3],
+    triangles: &mut Vec<[u32; 3]>,
+    cycle: &[u32],
+    can_skip: impl Fn([usize; 3], f32) -> bool,
+) -> Vec<usize> {
+    let positions: Vec<_> = positions.iter().map(|p| p.as_dvec3()).collect();
+    let mut incident = vec![Vec::new(); positions.len()];
+    for (face, tri) in triangles.iter().enumerate() {
+        for &vertex in tri {
+            incident[vertex as usize].push(face as u32);
+        }
+    }
+    let mut alive = vec![true; triangles.len()];
+    let mut rings = [Vec::new(), Vec::new()];
+    let len = cycle.len();
+    let mut prev: Vec<_> = (0..len).map(|i| (i + len - 1) % len).collect();
+    let mut next: Vec<_> = (0..len).map(|i| (i + 1) % len).collect();
+    let mut remaining = len;
+    for limit in [0.6, 1.1, 1.7] {
+        for (i, &vertex) in cycle.iter().enumerate() {
+            if remaining <= 4 {
+                break;
+            }
+            let (left, right) = (prev[i], next[i]);
+            if left == usize::MAX || !can_skip([left, i, right], limit) {
+                continue;
+            }
+            let mut ends = [cycle[left], cycle[right]];
+            ends.sort_by(|&a, &b| {
+                let p = positions[vertex as usize];
+                p.distance_squared(positions[a as usize]).total_cmp(&p.distance_squared(positions[b as usize]))
+            });
+            for end in ends {
+                let target = positions[end as usize];
+                if can_collapse(&positions, triangles, &incident, end, vertex, target, &mut rings) {
+                    merge_triangles(triangles, &mut incident, &mut alive, end, vertex);
+                    next[left] = right;
+                    prev[right] = left;
+                    prev[i] = usize::MAX;
+                    remaining -= 1;
+                    break;
+                }
+            }
+        }
+    }
+    let mut face = 0;
+    triangles.retain(|_| {
+        let keep = alive[face];
+        face += 1;
+        keep
+    });
+    (0..len).filter(|&i| prev[i] != usize::MAX).collect()
+}
+
+fn can_collapse(
+    pos: &[DVec3],
+    tris: &[[u32; 3]],
+    incident: &[Vec<u32>],
+    a: u32,
+    b: u32,
+    target: DVec3,
+    rings: &mut [Vec<u32>; 2],
+) -> bool {
+    if !incident[a as usize].iter().any(|&t| tris[t as usize].contains(&b)) {
+        return false;
+    }
+    // Link condition and orientation checks keep the closed surface intact.
+    ring(&incident[a as usize], tris, a, &mut rings[0]);
+    ring(&incident[b as usize], tris, b, &mut rings[1]);
+    if rings[0].iter().filter(|v| rings[1].contains(v)).count() != 2 {
+        return false;
+    }
+    [(a, b), (b, a)].into_iter().all(|(v, other)| {
+        incident[v as usize].iter().all(|&t| {
+            let tri = tris[t as usize];
+            if tri.contains(&other) {
+                return true;
+            }
+            let p = tri.map(|i| pos[i as usize]);
+            let before = (p[1] - p[0]).cross(p[2] - p[0]);
+            let q = tri.map(|i| if i == v { target } else { pos[i as usize] });
+            let after = (q[1] - q[0]).cross(q[2] - q[0]);
+            before.dot(after) > 0.0 && after.length_squared() >= 1e-6 * before.length_squared()
+        })
+    })
+}
+
+/// Merge b into a and return the number of deleted faces.
+fn merge_triangles(tris: &mut [[u32; 3]], incident: &mut [Vec<u32>], alive: &mut [bool], a: u32, b: u32) -> usize {
+    let mut removed = 0;
+    for face in std::mem::take(&mut incident[b as usize]) {
+        if !alive[face as usize] {
+            continue;
+        }
+        let tri = &mut tris[face as usize];
+        if tri.contains(&a) {
+            alive[face as usize] = false;
+            removed += 1;
+            for &v in tri.iter() {
+                if v != b {
+                    incident[v as usize].retain(|&t| t != face);
+                }
+            }
+        } else {
+            for v in tri.iter_mut().filter(|v| **v == b) {
+                *v = a;
+            }
+            incident[a as usize].push(face);
+        }
+    }
+    removed
 }
 
 fn ring(vt: &[u32], tris: &[[u32; 3]], v: u32, out: &mut Vec<u32>) {

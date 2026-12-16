@@ -129,10 +129,14 @@ guide and checks the full cycle's coverage and the neighboring triangle
 orientations before accepting the fit.
 
 If the first cage misses, OxyRemesh can rebuild a closed, connected source
-of up to 120,000 triangles around a reserved edge row. It reduces the source
-with that row fixed, splits the cage into quads and checks the final row
-against the guide. The result must stay near the face target, cover the
-source surface, and keep the same number of through-holes. The preview
+of up to 120,000 triangles around a reserved edge row. Before fixing that
+row, it contracts short consecutive edges when the replacement still
+follows the guide. After splitting the cage into quads, it redistributes
+nearby vertices along the source and chooses the diagonal of warped quads
+to reduce shading pinches. The fitted row stays fixed. When coarsening
+fails the geometry checks, OxyRemesh can still try the original denser row.
+The result must stay near the face target, cover the source surface, and
+keep the same number of through-holes. The preview
 labels this route **Rebuilt around the locked loop**. The other guides'
 alignment scores are still available to review. Very small or tightly
 crossing curves may need a denser result.

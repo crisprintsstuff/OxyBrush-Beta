@@ -2,8 +2,9 @@
 
 use super::{
     AutoRetopoOptions, Extracted, Sizing, closed_euler, component_tri_sizes, covers_source_samples, guide_pairs,
-    mesh_data_from, mesh_from_polygons, surface_area,
+    mesh_data_from, mesh_from_polygons, mesh_from_triangles_and_diagonals, surface_area,
 };
+use crate::transfer::SurfaceLookup;
 use glam::Vec3;
 use oxy_mesh::{Aabb, Mesh, raycast::RaycastIndex};
 
@@ -263,56 +264,222 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
         Some((targets.iter().map(|&(_, arc)| arc).collect::<Vec<_>>(), positions))
     })?;
     cage.replace_positions(positions);
-    let frequency = Sizing::new(source, true, area, options).frequencies(&cage);
-    let reduced = crate::decimate::with_fixed_vertices(&cage, triangle_target, frequency, &seam);
-    let count = reduced.triangle_count() * 3;
-    if count.abs_diff(target) > (target / 10).max(6) {
-        return None;
-    }
-    let seam = remap_cycle(&reduced, &seam, cage.vertex_count())?;
-    let reduced_vertices = reduced.vertex_count();
-    let mut output = mesh_from_polygons(
-        &Extracted { positions: reduced.positions, faces: reduced.triangles.iter().map(|tri| tri.to_vec()).collect() },
-        true,
-    )
-    .ok()?;
-    let seam = remap_cycle(&output, &seam, reduced_vertices)?;
-    let mut cycle = Vec::with_capacity(seam.len() * 2);
-    for (&a, &b) in seam.iter().zip(seam.iter().cycle().skip(1)) {
-        // A retained cage edge splits into two real edges at its midpoint.
-        let a_neighbors = output.polygon_neighbors(a);
-        let b_neighbors = output.polygon_neighbors(b);
-        let mut midpoints = a_neighbors.iter().copied().filter(|m| b_neighbors.contains(m));
-        let midpoint = midpoints.next()?;
-        if midpoints.next().is_some() {
+    let sizing = Sizing::new(source, true, area, options);
+    let try_cage = |cage: &Mesh, seam: &[u32], arcs: &[f32], redistribute: bool| {
+        let mut frequency = sizing.frequencies(cage);
+        // Keep a length term even with even density. Geometry error alone
+        // permits long thin faces where the surface is flat beside the rim.
+        if redistribute && frequency.is_empty() {
+            frequency.resize(cage.vertex_count(), 1.0);
+        }
+        let reduced = crate::decimate::with_fixed_vertices(cage, triangle_target, frequency, seam);
+        let count = reduced.triangle_count() * 3;
+        if count.abs_diff(target) > (target / 10).max(6) {
             return None;
         }
-        cycle.extend([a, midpoint]);
-    }
-    if options.snap_to_surface {
-        let sources = [source];
-        let projector = crate::SurfaceProjector::new(&sources);
-        if !guide_pairs::snap_without_flips(&mut output, |mesh| projector.project(mesh)) {
+        let seam = remap_cycle(&reduced, seam, cage.vertex_count())?;
+        let reduced_vertices = reduced.vertex_count();
+        let mut output = mesh_from_polygons(
+            &Extracted {
+                positions: reduced.positions,
+                faces: reduced.triangles.iter().map(|tri| tri.to_vec()).collect(),
+            },
+            true,
+        )
+        .ok()?;
+        let seam = remap_cycle(&output, &seam, reduced_vertices)?;
+        let mut cycle = Vec::with_capacity(seam.len() * 2);
+        for (&a, &b) in seam.iter().zip(seam.iter().cycle().skip(1)) {
+            // A retained cage edge splits into two real edges at its midpoint.
+            let a_neighbors = output.polygon_neighbors(a);
+            let b_neighbors = output.polygon_neighbors(b);
+            let mut midpoints = a_neighbors.iter().copied().filter(|m| b_neighbors.contains(m));
+            let midpoint = midpoints.next()?;
+            if midpoints.next().is_some() {
+                return None;
+            }
+            cycle.extend([a, midpoint]);
+        }
+        if options.snap_to_surface {
+            let sources = [source];
+            let projector = crate::SurfaceProjector::new(&sources);
+            if !guide_pairs::snap_without_flips(&mut output, |mesh| projector.project(mesh)) {
+                return None;
+            }
+        }
+        let targets: Vec<_> = arcs
+            .iter()
+            .zip(arcs.iter().cycle().skip(1))
+            .flat_map(|(&start, &end)| [start, start + 0.5 * (end - start).rem_euclid(guide.length)])
+            .zip(&cycle)
+            .map(|(arc, &vertex)| (vertex as usize, arc.rem_euclid(guide.length)))
+            .collect();
+        let positions = fit_positions(source, &rays, &output, &guide, &targets, spacing, true)?;
+        output.replace_positions(positions);
+        if redistribute && options.snap_to_surface {
+            relax_rim(source, &mut output, &mut cycle, spacing, options.sharp_angle_deg);
+        }
+        if !crate::check_watertight(&output)
+            || closed_euler(&output) != closed_euler(source)
+            || component_tri_sizes(&output).0 != 1
+            || !covers_source_samples(source, &output, spacing * 2.0)
+        {
             return None;
         }
+        Some((output, cycle))
+    };
+
+    if guide.length >= 2.0 * spacing {
+        let mut triangles = cage.triangles.clone();
+        let kept = crate::decimate::thin_loop(&cage.positions, &mut triangles, &seam, |[a, _, b], limit| {
+            let span = (arcs[b] - arcs[a]).rem_euclid(guide.length);
+            span <= (limit * spacing).min(0.26 * guide.length)
+                && guide.follows_arc(
+                    arcs[a],
+                    span,
+                    cage.positions[seam[a] as usize],
+                    cage.positions[seam[b] as usize],
+                    0.27 * spacing,
+                )
+        });
+        if kept.len() < seam.len() {
+            let thinned = Mesh::from_data(mesh_data_from(cage.positions.clone(), triangles));
+            let kept_vertices: Vec<_> = kept.iter().map(|&i| seam[i]).collect();
+            let kept_arcs: Vec<_> = kept.iter().map(|&i| arcs[i]).collect();
+            if let Some(kept) = remap_cycle(&thinned, &kept_vertices, cage.vertex_count())
+                && let Some(result) = try_cage(&thinned, &kept, &kept_arcs, true)
+            {
+                return Some(result);
+            }
+        }
     }
-    let targets: Vec<_> = arcs
-        .iter()
-        .zip(arcs.iter().cycle().skip(1))
-        .flat_map(|(&start, &end)| [start, start + 0.5 * (end - start).rem_euclid(guide.length)])
-        .zip(&cycle)
-        .map(|(arc, &vertex)| (vertex as usize, arc.rem_euclid(guide.length)))
-        .collect();
-    let positions = fit_positions(source, &rays, &output, &guide, &targets, spacing, true)?;
-    output.replace_positions(positions);
-    if !crate::check_watertight(&output)
-        || closed_euler(&output) != closed_euler(source)
-        || component_tri_sizes(&output).0 != 1
-        || !covers_source_samples(source, &output, spacing * 2.0)
+    // A short loop or a tight corner can need every fitted source vertex.
+    try_cage(&cage, &seam, &arcs, false)
+}
+
+/// Fair the nearby quads with the fitted row held fixed. Only accept a
+/// surface-projected step that improves the neighboring triangles, and
+/// keep vertices on the same side of a sharp source crease.
+fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, spacing: f32, sharp_angle: f32) {
+    let Some(lookup) = SurfaceLookup::new(&source.positions, &source.triangles) else { return };
+    let mut near = cycle.to_vec();
+    let mut seen = vec![false; mesh.vertex_count()];
+    for &vertex in cycle.iter() {
+        seen[vertex as usize] = true;
+    }
+    let mut start = 0;
+    for _ in 0..2 {
+        let end = near.len();
+        for i in start..end {
+            for &neighbor in &mesh.polygon_neighbors(near[i]) {
+                if !std::mem::replace(&mut seen[neighbor as usize], true) {
+                    near.push(neighbor);
+                }
+            }
+        }
+        start = end;
+    }
+    let sharp = sharp_angle.clamp(15.0, 60.0).to_radians().cos();
+    let reach = 0.5 * spacing;
+    let source_normal = |corner: [u32; 3]| {
+        let [a, b, c] = corner.map(|v| source.positions[v as usize]);
+        (b - a).cross(c - a).normalize_or_zero()
+    };
+    let mut positions = mesh.positions.clone();
+    for _ in 0..4 {
+        for &vertex in &near[cycle.len()..] {
+            let i = vertex as usize;
+            let current = positions[i];
+            let Some(at) = lookup.closest(current, reach) else { continue };
+            let normal = source_normal(at.vertices);
+            let neighbors = mesh.polygon_neighbors(vertex);
+            let average = neighbors.iter().map(|&v| positions[v as usize]).sum::<Vec3>() / neighbors.len() as f32;
+            let delta = average - current;
+            let tangent = (delta - delta.dot(normal) * normal).clamp_length_max(spacing);
+            for fraction in [0.4, 0.2] {
+                let query = current + fraction * tangent;
+                let Some(hit) = lookup.closest(query, reach) else { continue };
+                if source_normal(hit.vertices).dot(normal) < sharp {
+                    continue;
+                }
+                let proposed = hit.sample(&source.positions);
+                let mut change = 0.0;
+                for face in mesh.vertex_triangles(vertex) {
+                    let corners = mesh.triangles[face as usize];
+                    let before = corners.map(|v| positions[v as usize]);
+                    let center = before.iter().sum::<Vec3>() / 3.0;
+                    let reference = lookup.closest(center, spacing).map_or(normal, |hit| source_normal(hit.vertices));
+                    let after = corners.map(|v| if v == vertex { proposed } else { positions[v as usize] });
+                    let old_normal = (before[1] - before[0]).cross(before[2] - before[0]);
+                    let new_normal = (after[1] - after[0]).cross(after[2] - after[0]);
+                    if new_normal.dot(old_normal) <= 0.2 * old_normal.length_squared() {
+                        change = f32::INFINITY;
+                        break;
+                    }
+                    change += face_penalty(after, new_normal, reference) - face_penalty(before, old_normal, reference);
+                }
+                if change < -1e-3 {
+                    positions[i] = proposed;
+                    break;
+                }
+            }
+        }
+    }
+    mesh.replace_positions(positions);
+    let score = |points: [Vec3; 3], normal: Vec3| {
+        let center = points.iter().sum::<Vec3>() / 3.0;
+        let reference = lookup.closest(center, spacing).map_or(normal.normalize(), |hit| source_normal(hit.vertices));
+        face_penalty(points, normal, reference)
+    };
+    if let Some(updated) = improve_rim_diagonals(mesh, &seen, score)
+        && let Some(remapped) = remap_cycle(&updated, cycle, mesh.vertex_count())
     {
-        return None;
+        *mesh = updated;
+        *cycle = remapped;
     }
-    Some((output, cycle))
+}
+
+/// A warped quad can shade very differently across its two diagonals.
+/// Choose the split with better-shaped triangles and source-facing
+/// normals without changing any real edge or vertex.
+fn improve_rim_diagonals(mesh: &Mesh, near: &[bool], score: impl Fn([Vec3; 3], Vec3) -> f32) -> Option<Mesh> {
+    let mut diagonals = mesh.quad_diagonals();
+    let mut triangles = mesh.triangles.clone();
+    let mut changed = false;
+    let face = |tri: [u32; 3]| {
+        let points @ [a, b, c] = tri.map(|v| mesh.positions[v as usize]);
+        (points, (b - a).cross(c - a))
+    };
+    for (corners, faces) in oxy_mesh::instances::polygons(mesh) {
+        let (&[a, b, c, d], &[left, right]) = (corners.as_slice(), faces.as_slice()) else { continue };
+        let edge = [a.min(c), a.max(c)];
+        if !corners.iter().any(|&v| near[v as usize]) || diagonals.contains(&edge) || mesh.neighbors(a).contains(&c) {
+            continue;
+        }
+        let (left, right) = (left as usize, right as usize);
+        let (p, n) = face(triangles[left]);
+        let (q, m) = face(triangles[right]);
+        let split = [[a, b, c], [a, c, d]];
+        let (u, k) = face(split[0]);
+        let (v, l) = face(split[1]);
+        let normal = n + m;
+        if k.dot(normal) > 0.0 && l.dot(normal) > 0.0 && score(u, k) + score(v, l) + 1e-3 < score(p, n) + score(q, m) {
+            triangles[left] = split[0];
+            triangles[right] = split[1];
+            diagonals.remove(&[b.min(d), b.max(d)]);
+            diagonals.insert(edge);
+            changed = true;
+        }
+    }
+    changed.then(|| mesh_from_triangles_and_diagonals(mesh_data_from(mesh.positions.clone(), triangles), diagonals))
+}
+
+fn face_penalty([a, b, c]: [Vec3; 3], cross: Vec3, reference: Vec3) -> f32 {
+    let area_twice = cross.length();
+    // Inverse triangle mean ratio, plus disagreement with the source
+    // normal so a nicer aspect ratio cannot excuse a fold near the rim.
+    (a.distance_squared(b) + b.distance_squared(c) + c.distance_squared(a)) / area_twice
+        + 4.0 * (1.0 - cross.dot(reference) / area_twice)
 }
 
 fn remap_cycle(mesh: &Mesh, cycle: &[u32], original_vertices: usize) -> Option<Vec<u32>> {
@@ -398,7 +565,13 @@ mod tests {
     use oxy_mesh::primitives;
     use std::collections::HashSet;
 
-    fn assert_curved_recovery(source: &Mesh, points: &[GuidePoint], target_faces: u32, euler: i64) -> Mesh {
+    fn assert_curved_recovery(
+        source: &Mesh,
+        points: &[GuidePoint],
+        target_faces: u32,
+        euler: i64,
+        max_mean_normal_error: f32,
+    ) -> Mesh {
         use super::super::{OrientationConstraint, auto_retopo_with_report};
 
         let options = AutoRetopoOptions {
@@ -425,6 +598,14 @@ mod tests {
         assert!(crate::check_watertight(&output));
         assert_eq!(closed_euler(&output), euler);
         let spacing = (surface_area(source) / quads as f32).sqrt();
+        let short_edges = cycle
+            .iter()
+            .zip(cycle.iter().cycle().skip(1))
+            .filter(|&(&a, &b)| output.positions[a as usize].distance(output.positions[b as usize]) < 0.35 * spacing)
+            .count();
+        assert!(short_edges * 2 < cycle.len(), "{short_edges} short edges in a {}-edge loop", cycle.len());
+        let mean_error = mean_rim_normal_error(source, &output, &cycle, spacing);
+        assert!(mean_error < max_mean_normal_error, "mean source-normal error {mean_error:.1}°");
         for (&a, &b) in cycle.iter().zip(cycle.iter().cycle().skip(1)) {
             assert!(output.polygon_neighbors(a).contains(&b));
             let pa = output.positions[a as usize];
@@ -454,6 +635,23 @@ mod tests {
         output
     }
 
+    fn mean_rim_normal_error(source: &Mesh, output: &Mesh, cycle: &[u32], spacing: f32) -> f32 {
+        let lookup = SurfaceLookup::new(&source.positions, &source.triangles).unwrap();
+        let faces: HashSet<_> = cycle.iter().flat_map(|&v| output.vertex_triangles(v)).collect();
+        let error: f32 = faces
+            .iter()
+            .map(|&face| {
+                let [a, b, c] = output.triangles[face as usize].map(|v| output.positions[v as usize]);
+                let hit = lookup.closest((a + b + c) / 3.0, spacing).unwrap();
+                let [u, v, w] = hit.vertices.map(|v| source.positions[v as usize]);
+                let normal = (b - a).cross(c - a).normalize();
+                let reference = (v - u).cross(w - u).normalize();
+                normal.dot(reference).clamp(-1.0, 1.0).acos().to_degrees()
+            })
+            .sum();
+        error / faces.len() as f32
+    }
+
     fn segment_distance(point: Vec3, start: Vec3, end: Vec3) -> f32 {
         let edge = end - start;
         let t = ((point - start).dot(edge) / edge.length_squared()).clamp(0.0, 1.0);
@@ -479,7 +677,7 @@ mod tests {
                 GuidePoint { position: hit.point, normal: hit.normal }
             })
             .collect();
-        assert_curved_recovery(&head, &eyelid, 600, 2);
+        assert_curved_recovery(&head, &eyelid, 600, 2, 25.0);
     }
 
     #[test]
@@ -493,7 +691,7 @@ mod tests {
                 GuidePoint { position: hit.point, normal: hit.normal }
             })
             .collect();
-        let output = assert_curved_recovery(&source, &rim, 1200, 0);
+        let output = assert_curved_recovery(&source, &rim, 1200, 0, 45.0);
         for (x, z) in [(0.0, 0.0), (0.25, -0.25), (-0.25, 0.25)] {
             assert!(output.raycast(Vec3::new(x, 3.0, z), -Vec3::Y).is_none());
         }
