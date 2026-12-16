@@ -9,6 +9,7 @@ use oxy_mesh::Mesh;
 use oxy_topo::auto_retopo::locked_loop::{self, Failure, GuidePoint};
 use oxy_topo::auto_retopo::preview::{self, Quality};
 use oxy_topo::{AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const JOB: &str = "OxyRemesh preview";
@@ -64,7 +65,7 @@ pub(crate) struct Draft {
     options: AutoRetopoOptions,
     guides: Vec<Vec<GuidePoint>>,
     selected: Option<usize>,
-    locked: Option<usize>,
+    locked: BTreeSet<usize>,
     tool: Tool,
     gesture: Option<Gesture>,
     preview: Option<Preview>,
@@ -77,13 +78,13 @@ pub struct Preview {
     generation: u64,
     output: AutoRetopoResult,
     quality: Quality,
-    locked_loop: Option<Result<Vec<u32>, Failure>>,
+    locked_loops: Vec<(usize, Result<Vec<u32>, Failure>)>,
     scan: Option<RemeshRebind>,
 }
 
 impl Preview {
     fn can_apply(&self) -> bool {
-        self.locked_loop.as_ref().is_none_or(Result::is_ok)
+        self.locked_loops.iter().all(|(_, result)| result.is_ok())
     }
 }
 
@@ -99,7 +100,7 @@ impl Draft {
             .iter()
             .enumerate()
             .flat_map(|(index, path)| {
-                let closing = (self.locked == Some(index)).then(|| [*path.last().unwrap(), path[0]]);
+                let closing = self.locked.contains(&index).then(|| [*path.last().unwrap(), path[0]]);
                 path.windows(2).map(|p| [p[0], p[1]]).chain(closing).filter_map(|[a, b]| {
                     let direction = b.position - a.position;
                     (direction.length_squared() > 1e-12)
@@ -110,12 +111,11 @@ impl Draft {
     }
 
     fn toggle_lock(&mut self, index: usize) {
-        if self.locked == Some(index) {
-            self.locked = None;
-        } else if locked_loop::can_close(&self.guides[index]) {
-            self.locked = Some(index);
-        } else {
-            return;
+        if !self.locked.remove(&index) {
+            if !locked_loop::can_close(&self.guides[index]) {
+                return;
+            }
+            self.locked.insert(index);
         }
         self.invalidate();
     }
@@ -123,8 +123,12 @@ impl Draft {
     fn delete_selected(&mut self) {
         if let Some(index) = self.selected {
             self.guides.remove(index);
-            self.locked =
-                self.locked.and_then(|locked| (locked != index).then(|| locked - usize::from(locked > index)));
+            self.locked = self
+                .locked
+                .iter()
+                .filter(|&&locked| locked != index)
+                .map(|&locked| locked - usize::from(locked > index))
+                .collect();
             self.selected = index.checked_sub(1).or_else(|| (!self.guides.is_empty()).then_some(0));
             self.invalidate();
         }
@@ -199,7 +203,7 @@ fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covere
         options,
         guides: Vec::new(),
         selected: None,
-        locked: None,
+        locked: BTreeSet::new(),
         tool: Tool::Draw,
         gesture: None,
         preview: None,
@@ -241,11 +245,11 @@ pub(crate) fn calculate(ed: &mut Editor) {
         .iter()
         .enumerate()
         .map(|(index, path)| {
-            let closing = path.first().filter(|_| draft.locked == Some(index));
+            let closing = path.first().filter(|_| draft.locked.contains(&index));
             path.iter().chain(closing).map(|point| point.position).collect()
         })
         .collect::<Vec<_>>();
-    let locked = draft.locked.map(|index| draft.guides[index].clone());
+    let locked: Vec<_> = draft.locked.iter().map(|&index| (index, draft.guides[index].clone())).collect();
     let (session, generation) = (draft.id, draft.generation);
     let piece = ed.scene.active();
     // A dense contour costs more to parameterize. Keep the usual
@@ -255,22 +259,20 @@ pub(crate) fn calculate(ed: &mut Editor) {
     let scan = BoundScan::capture(&ed.scene, Some(piece.id));
     ed.start_draft_job(JOB.into(), move || {
         let mut remesh_options = options.clone();
-        remesh_options.transfer_attributes &= locked.is_none();
+        remesh_options.transfer_attributes &= locked.is_empty();
         let mut output = oxy_topo::auto_retopo_with_report(&mesh, remesh_options).map_err(|err| err.to_string())?;
-        let locked_loop = locked.as_ref().map(|points| {
-            locked_loop::fit_preview(&mesh, &mut output.mesh, points, &options).map(|(cycle, rebuilt)| {
-                if rebuilt {
-                    output.method = AutoRetopoMethod::LockedLoop;
-                }
-                cycle
-            })
-        });
-        if locked.is_some() && options.transfer_attributes {
+        let paths: Vec<_> = locked.iter().map(|(_, path)| path.as_slice()).collect();
+        let (cycles, rebuilt) = locked_loop::fit_preview_loops(&mesh, &mut output.mesh, &paths, &options);
+        let locked_loops = locked.iter().map(|&(index, _)| index).zip(cycles).collect();
+        if rebuilt {
+            output.method = AutoRetopoMethod::LockedLoop;
+        }
+        if !locked.is_empty() && options.transfer_attributes {
             oxy_topo::transfer_attributes(&[&mesh], &mut output.mesh);
         }
         let quality = preview::measure(&mesh, &output.mesh, &guides, &options);
         let scan = scan.map(|source| crate::splat_ui::remesh_rebind(source, &mesh, &output.mesh));
-        Ok(JobResult::OxyRemeshPreview(Box::new(Preview { session, generation, output, quality, locked_loop, scan })))
+        Ok(JobResult::OxyRemeshPreview(Box::new(Preview { session, generation, output, quality, locked_loops, scan })))
     });
 }
 
@@ -284,12 +286,17 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
         return "OxyRemesh preview expired. Preview the current guides again.".into();
     }
     let draft = doc.oxyremesh_draft.as_mut().unwrap();
-    let status = if let Some(result) = &preview.locked_loop {
-        match result {
-            Ok(_) => "OxyRemesh fitted the locked edge loop",
-            Err(Failure::OpenGuide) => "Bring both ends of the locked guide together",
-            Err(Failure::NoFit) => "OxyRemesh couldn't fit the locked edge loop",
+    let status = if let Some((index, Err(reason))) = preview.locked_loops.iter().find(|(_, result)| result.is_err()) {
+        let guide = index + 1;
+        match reason {
+            Failure::OpenGuide => format!("Bring both ends of locked guide {guide} together"),
+            Failure::Overlap => format!("Locked guide {guide} overlaps another locked guide"),
+            Failure::NoFit => format!("OxyRemesh couldn't fit locked guide {guide}"),
         }
+    } else if preview.locked_loops.len() == 1 {
+        "OxyRemesh fitted the locked edge loop".into()
+    } else if preview.locked_loops.len() > 1 {
+        format!("OxyRemesh fitted {} locked edge loops", preview.locked_loops.len())
     } else {
         match preview.output.method {
             AutoRetopoMethod::Field | AutoRetopoMethod::LockedLoop => "OxyRemesh preview ready",
@@ -298,10 +305,11 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
             AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
         }
+        .into()
     };
     draft.show_result = true;
     draft.preview = Some(preview);
-    status.into()
+    status
 }
 
 pub(crate) fn apply(ed: &mut Editor) {
@@ -485,13 +493,6 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
         return;
     }
     let draft = ed.oxyremesh_draft.as_ref().unwrap();
-    let fitted = draft
-        .preview
-        .as_ref()
-        .and_then(|preview| preview.locked_loop.as_ref()?.as_ref().ok().map(|cycle| (cycle, &preview.output.mesh)));
-    if draft.show_result && fitted.is_none() {
-        return;
-    }
     let pending = match &draft.gesture {
         Some(Gesture::Draw { path, .. }) => Some(path.as_slice()),
         _ => None,
@@ -512,14 +513,23 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
                 .map(|p| pos2((x + p.x) / ppp, (y + p.y) / ppp))
         };
         if draft.show_result {
-            let (cycle, mesh) = fitted.unwrap();
-            for (&a, &b) in cycle.iter().zip(cycle.iter().cycle().skip(1)) {
-                let [a, b] = [a, b].map(|v| {
-                    project(GuidePoint { position: mesh.positions[v as usize], normal: mesh.normals[v as usize] })
-                });
-                if let (Some(a), Some(b)) = (a, b) {
-                    painter.line_segment([a, b], Stroke::new(4.5, Color32::BLACK));
-                    painter.line_segment([a, b], Stroke::new(2.5, accent));
+            if let Some(preview) = &draft.preview {
+                let mesh = &preview.output.mesh;
+                for (index, result) in &preview.locked_loops {
+                    let Ok(cycle) = result else { continue };
+                    let width = if draft.selected == Some(*index) { 2.5 } else { 1.7 };
+                    for (&a, &b) in cycle.iter().zip(cycle.iter().cycle().skip(1)) {
+                        let [a, b] = [a, b].map(|v| {
+                            project(GuidePoint {
+                                position: mesh.positions[v as usize],
+                                normal: mesh.normals[v as usize],
+                            })
+                        });
+                        if let (Some(a), Some(b)) = (a, b) {
+                            painter.line_segment([a, b], Stroke::new(width + 2.0, Color32::BLACK));
+                            painter.line_segment([a, b], Stroke::new(width, accent));
+                        }
+                    }
                 }
             }
             continue;
@@ -545,7 +555,7 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
         }
         for (index, path) in draft.guides.iter().map(Vec::as_slice).chain(pending).enumerate() {
             let selected = draft.selected == Some(index) || index == draft.guides.len();
-            let locked = draft.locked == Some(index);
+            let locked = draft.locked.contains(&index);
             let color = if selected || locked { accent } else { ui.visuals().text_color() };
             let closing = path.first().filter(|_| locked);
             let mut last = None;
@@ -625,7 +635,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     let coverage = draft.preview.as_ref().map(|result| &result.quality.guides);
                     let label = |index: usize| {
                         let number = index + 1;
-                        if draft.locked == Some(index) {
+                        if draft.locked.contains(&index) {
                             return format!("Guide {number} · locked");
                         }
                         coverage
@@ -654,13 +664,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                 });
                 if let Some(index) = draft.selected {
-                    let locked = draft.locked == Some(index);
+                    let locked = draft.locked.contains(&index);
                     let can_lock = locked || locked_loop::can_close(&draft.guides[index]);
                     let label = if locked { "Unlock edge loop" } else { "Lock as edge loop" };
                     if ui
                         .add_enabled(can_lock, Button::new(label))
                         .on_disabled_hover_text("Draw a loop and finish near its starting point to lock it.")
-                        .on_hover_text("Require a closed row of mesh edges along this guide. One guide can be locked.")
+                        .on_hover_text("Require a separate closed row of mesh edges along this guide.")
                         .clicked()
                     {
                         draft.toggle_lock(index);
@@ -704,7 +714,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small("Planar box charts");
                     }
                     AutoRetopoMethod::LockedLoop => {
-                        ui.small("Rebuilt around the locked loop");
+                        let fitted = preview.locked_loops.iter().filter(|(_, result)| result.is_ok()).count();
+                        let label = if fitted == 1 {
+                            "Rebuilt around the locked loop"
+                        } else {
+                            "Rebuilt around the locked loops"
+                        };
+                        ui.small(label);
                     }
                     AutoRetopoMethod::RadialCharts { field_error } => {
                         let label = if draft.options.adaptivity > 0.0 || draft.options.mask_density {
@@ -722,15 +738,17 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small(label).on_hover_text(field_error.to_string());
                     }
                 }
-                if let Some(locked) = &preview.locked_loop {
-                    match locked {
+                for (index, result) in &preview.locked_loops {
+                    let number = index + 1;
+                    match result {
                         Ok(cycle) => {
-                            ui.small(format!("Locked loop fitted · {} edges", cycle.len()));
+                            ui.small(format!("Guide {number} · fitted loop · {} edges", cycle.len()));
                         }
                         Err(reason) => {
                             let text = match reason {
-                                Failure::OpenGuide => "Locked guide is open. Bring its ends together.",
-                                Failure::NoFit => "Locked loop missed. Edit it, raise the face target, or unlock it.",
+                                Failure::OpenGuide => format!("Guide {number} is open. Bring its ends together."),
+                                Failure::Overlap => format!("Guide {number} overlaps another locked guide."),
+                                Failure::NoFit => format!("Guide {number} missed. Edit it, raise the face target, or unlock it."),
                             };
                             ui.colored_label(ui.visuals().warn_fg_color, text);
                         }
@@ -849,7 +867,7 @@ mod tests {
                 generation: draft.generation,
                 output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
                 quality: Quality::default(),
-                locked_loop: None,
+                locked_loops: Vec::new(),
                 scan: None,
             }
         };
@@ -871,46 +889,123 @@ mod tests {
         assert_eq!(ed.history.undo_labels().count(), 0);
     }
 
+    fn eyelids(mesh: &Mesh) -> Vec<Vec<GuidePoint>> {
+        [-0.36, 0.36]
+            .into_iter()
+            .map(|center| {
+                (0..32)
+                    .map(|i| {
+                        let (y, x) = (std::f32::consts::TAU * i as f32 / 32.0).sin_cos();
+                        let hit =
+                            mesh.raycast(Vec3::new(center + 0.23 * x, 0.15 + 0.12 * y, 3.0), Vec3::NEG_Z).unwrap();
+                        GuidePoint { position: hit.point, normal: hit.normal }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
-    fn missed_locked_loop_blocks_apply_and_unlock_expires_the_preview() {
+    fn editing_a_locked_loop_preserves_the_other_lock() {
+        let mut ed = editor();
+        let before = eyelids(&ed.scene.active().mesh);
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        draft.guides = before.clone();
+        draft.toggle_lock(0);
+        draft.toggle_lock(1);
+        draft.selected = Some(1);
+        draft.tool = Tool::Edit;
+        let handle = ed.camera.project(before[0][4].position, ed.canvas_size()).unwrap();
+        ed.pointer = Some(handle);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::OxyRemeshGuide));
+        ed.pointer_moved(handle + Vec2::Y * 7.0);
+        ed.pointer_released();
+
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        assert_eq!(draft.selected, Some(0));
+        assert_eq!(draft.locked, BTreeSet::from([0, 1]));
+        assert!(draft.guides[0][4] != before[0][4]);
+        assert!(draft.guides[1] == before[1]);
+        draft.delete_selected();
+        assert_eq!(draft.locked, BTreeSet::from([0]));
+        assert!(draft.guides[0] == before[1]);
+    }
+
+    #[test]
+    fn a_missed_loop_blocks_apply_even_when_the_other_loop_fits() {
         let mut ed = editor();
         let original = ed.scene.active().mesh.to_data();
         draw(&mut ed, 270.0);
+        let guides = eyelids(&ed.scene.active().mesh);
         let draft = ed.oxyremesh_draft.as_mut().unwrap();
         assert!(!locked_loop::can_close(&draft.guides[0]));
         draft.toggle_lock(0);
-        assert_eq!(draft.locked, None);
+        assert!(draft.locked.is_empty());
 
-        let curve = (0..20)
-            .map(|i| {
-                let (y, x) = (std::f32::consts::TAU * i as f32 / 20.0).sin_cos();
-                GuidePoint { position: Vec3::new(0.18 * x, 0.18 * y, 1.0), normal: Vec3::Z }
-            })
-            .collect();
-        draft.guides.push(curve);
+        draft.guides.extend(guides);
         draft.toggle_lock(1);
-        assert_eq!(draft.locked, Some(1));
-        assert_eq!(draft.constraints().len(), draft.guides[0].len() - 1 + draft.guides[1].len());
+        draft.toggle_lock(2);
+        assert_eq!(draft.locked, BTreeSet::from([1, 2]));
+        assert_eq!(draft.constraints().len(), draft.guides.iter().map(Vec::len).sum::<usize>() - 1);
         draft.selected = Some(0);
         draft.delete_selected();
-        assert_eq!(draft.locked, Some(0));
+        assert_eq!(draft.locked, BTreeSet::from([0, 1]));
         let failed = Preview {
             session: draft.id,
             generation: draft.generation,
             output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
             quality: Quality::default(),
-            locked_loop: Some(Err(Failure::NoFit)),
+            locked_loops: vec![(0, Ok(vec![0, 1, 2, 3])), (1, Err(Failure::NoFit))],
             scan: None,
         };
-        assert!(finish(&mut ed.documents[0], failed).contains("couldn't fit"));
+        assert!(finish(&mut ed.documents[0], failed).contains("couldn't fit locked guide 2"));
         assert!(ed.preview_in_place().is_some());
         apply(&mut ed);
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         assert_eq!(ed.history.undo_labels().count(), 0);
         let draft = ed.oxyremesh_draft.as_mut().unwrap();
-        draft.toggle_lock(0);
-        assert_eq!(draft.locked, None);
+        draft.toggle_lock(1);
+        assert_eq!(draft.locked, BTreeSet::from([0]));
         assert!(draft.preview.is_none());
+    }
+
+    #[test]
+    fn both_locked_loops_preview_apply_and_undo_together() {
+        use std::time::{Duration, Instant};
+
+        let mut ed = Editor::for_tests();
+        let source = oxy_mesh::primitives::quad_sphere(32, 1.0);
+        let guides = eyelids(&source);
+        let original = source.to_data();
+        ed.scene.active_mut().replace_mesh(source);
+        open(&mut ed);
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        draft.guides = guides;
+        draft.options.target_faces = 1200;
+        draft.options.iterations_per_level = 2;
+        draft.options.resample = false;
+        draft.toggle_lock(0);
+        draft.toggle_lock(1);
+
+        calculate(&mut ed);
+        let start = Instant::now();
+        while ed.documents[0].job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(45), "{}", ed.status);
+            ed.poll_job();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        let preview = ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status);
+        assert!(preview.can_apply(), "{}", ed.status);
+        assert_eq!(preview.locked_loops.len(), 2);
+        assert_eq!(preview.output.mesh.quad_and_triangle_counts(), (1200, 0));
+        let staged = preview.output.mesh.to_data();
+        apply(&mut ed);
+        assert_eq!(ed.history.undo_labels().count(), 1);
+        assert_eq!(ed.scene.active().mesh.to_data(), staged);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
     }
 
     #[test]
