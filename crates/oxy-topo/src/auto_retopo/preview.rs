@@ -52,9 +52,9 @@ fn junctions(mesh: &Mesh) -> Junctions {
     }
     let stride = report.markers.len().div_ceil(MAX_HIGHLIGHTS);
     if stride > 1 {
-        let mut index = 0;
+        let mut index = 0usize;
         report.markers.retain(|_| {
-            let keep = index % stride == 0;
+            let keep = index.is_multiple_of(stride);
             index += 1;
             keep
         });
@@ -212,10 +212,14 @@ mod tests {
 
     #[test]
     fn junctions_count_polygon_edges_and_exclude_open_borders() {
-        let closed = junctions(&primitives::cube(6, 1.0));
+        let cube = primitives::cube(6, 1.0);
+        let options = AutoRetopoOptions { target_faces: 216, ..Default::default() };
+        let closed = junctions(&super::super::box_charts::extract(&cube, &options).unwrap());
         assert_eq!((closed.three_way, closed.five_plus), (8, 0));
         assert_eq!(closed.markers.len(), 8);
-        let open = junctions(&primitives::plane(8, 1.0));
+        let plane = primitives::plane(8, 1.0);
+        plane.set_ngon_edges(Default::default());
+        let open = junctions(&plane);
         assert!(open.markers.is_empty());
         let triangles = junctions(&primitives::icosphere(1, 1.0));
         assert_eq!(triangles.three_way, 0);

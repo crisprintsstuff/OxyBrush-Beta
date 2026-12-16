@@ -376,23 +376,69 @@ fn voxel_fallback(
     let triangle_target = ((target + faces_per_triangle) / (2 * faces_per_triangle) * 2).max(4);
     let mut best = None;
     let mut best_error = usize::MAX;
+    // A paired triangle contributes two quads. Leave area in the budget
+    // for unpaired triangles, which each contribute three.
+    let mut paired_target = (((target as u64 * 15).div_ceil(64) * 2) as usize).max(4);
+    let source_lookup = OnceCell::new();
+    let spacing = (area / target as f32).sqrt();
+    // A fold guard may shorten a projection. A paired candidate has to
+    // reach the source before it can displace the regular fallback.
+    let snapped = |candidate: &Mesh| {
+        !options.snap_to_surface
+            || source_lookup
+                .get_or_init(|| crate::transfer::SurfaceLookup::new(&source.positions, &source.triangles))
+                .as_ref()
+                .is_some_and(|lookup| {
+                    candidate.positions.iter().all(|&p| lookup.closest(p, spacing * 0.0001).is_some())
+                })
+    };
+    let valid_cage =
+        |mesh: &Mesh| crate::check_watertight(mesh) && component_tri_sizes(mesh).0 == 1 && keeps_openings(mesh);
     for resolution in [base, base * 3 / 2, base * 2].into_iter().filter(|&res| res <= 192) {
         let opts = crate::RemeshOptions { resolution, preserve_volume: true, ..Default::default() };
         let Ok(raw) = voxel_remesh_geometry(&[source], opts) else { continue };
+        let frequency = OnceCell::new();
+        let reduce = |budget| {
+            crate::decimate::with_density(&raw, budget, frequency.get_or_init(|| sizing.frequencies(&raw)).clone())
+        };
+        if options.pure_quad && raw.triangle_count() * 3 >= target.saturating_sub(target / 20) && valid_cage(&raw) {
+            let reduced = (raw.triangle_count() > paired_target).then(|| reduce(paired_target));
+            let cage = reduced.as_ref().unwrap_or(&raw);
+            if valid_cage(cage)
+                && let Some(faces) = guide_pairs::pair_voxel_faces(cage, options.sharp_angle_deg)
+            {
+                let paired_quads = faces.iter().map(Vec::len).sum::<usize>();
+                let enough_pairs = faces.iter().filter(|face| face.len() == 4).count() * 8 >= cage.triangle_count();
+                paired_target = (((target as u64 * cage.triangle_count() as u64).div_ceil(2 * paired_quads as u64) * 2)
+                    as usize)
+                    .max(4);
+                if enough_pairs
+                    && paired_quads.abs_diff(target) <= (target / 20).max(4)
+                    && (min_faces..=max_faces).contains(&paired_quads)
+                {
+                    let polygons = Extracted { positions: cage.positions.clone(), faces };
+                    if let Ok(mut candidate) = mesh_from_polygons(&polygons, true)
+                        && finalize(&mut candidate)
+                        && snapped(&candidate)
+                        && covers_source_samples(source, &candidate, 2.0 * spacing)
+                    {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        if best_error < 2 * faces_per_triangle {
+            continue;
+        }
         // Reduce toward the requested count, keeping the raw candidate if the
         // reduction cannot preserve its topology or has a worse fit.
         let reduced = (raw.triangle_count() > triangle_target)
-            .then(|| crate::decimate::with_density(&raw, triangle_target, sizing.frequencies(&raw)))
+            .then(|| reduce(triangle_target))
             .filter(|mesh| closed_euler(mesh) == closed_euler(&raw));
         for mesh in reduced.into_iter().chain([raw]) {
             let faces = mesh.triangle_count() * faces_per_triangle;
             let error = target.abs_diff(faces);
-            if error >= best_error
-                || !(min_faces..=max_faces).contains(&faces)
-                || !crate::check_watertight(&mesh)
-                || component_tri_sizes(&mesh).0 != 1
-                || !keeps_openings(&mesh)
-            {
+            if error >= best_error || !(min_faces..=max_faces).contains(&faces) || !valid_cage(&mesh) {
                 continue;
             }
             let mut candidate = if options.pure_quad {
@@ -412,7 +458,7 @@ fn voxel_fallback(
             }
             // Triangle reduction on a closed surface changes the count in
             // pairs. Stop within one such step of the requested budget.
-            if error < 2 * faces_per_triangle {
+            if error < 2 * faces_per_triangle && !options.pure_quad {
                 return Some(candidate);
             }
             best = Some(candidate);
@@ -2442,9 +2488,10 @@ mod tests {
         assert!(crate::check_watertight(&out));
         assert_eq!(closed_euler(&out), 2);
         let report = preview::measure(&source, &out, &[], &options).junctions;
-        assert!(report.three_way >= 8);
-        assert!(report.five_plus > 0);
-        eprintln!("{quads} quads, {} three-way, {} five-plus", report.three_way, report.five_plus);
+        // Splitting every fallback triangle gave 400 three-way junctions
+        // and 194 vertices with five or more edges at this face target.
+        assert!(report.three_way < 150, "{} three-way junctions", report.three_way);
+        assert!(report.five_plus < 120, "{} high-degree junctions", report.five_plus);
     }
 
     #[test]
