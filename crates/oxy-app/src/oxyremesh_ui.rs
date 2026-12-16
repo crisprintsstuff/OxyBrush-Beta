@@ -6,6 +6,7 @@ use crate::splat_ui::{BoundScan, RemeshRebind};
 use egui::{Button, Color32, DragValue, Rect, Stroke, Ui, pos2};
 use glam::{Vec2, Vec3};
 use oxy_mesh::Mesh;
+use oxy_topo::auto_retopo::preview::{self, Quality};
 use oxy_topo::{AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -72,12 +73,14 @@ pub(crate) struct Draft {
     gesture: Option<Gesture>,
     preview: Option<Preview>,
     show_result: bool,
+    show_missed_edges: bool,
 }
 
 pub struct Preview {
     session: u64,
     generation: u64,
     output: AutoRetopoResult,
+    quality: Quality,
     scan: Option<RemeshRebind>,
 }
 
@@ -182,6 +185,7 @@ fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covere
         gesture: None,
         preview: None,
         show_result: false,
+        show_missed_edges: false,
     });
 }
 
@@ -213,6 +217,7 @@ pub(crate) fn calculate(ed: &mut Editor) {
     let draft = ed.oxyremesh_draft.as_ref().unwrap();
     let mut options = draft.options.clone();
     options.orientation_constraints = draft.constraints();
+    let guides = draft.guides.iter().map(|path| path.iter().map(|point| point.position).collect()).collect::<Vec<_>>();
     let (session, generation) = (draft.id, draft.generation);
     let piece = ed.scene.active();
     // A dense contour costs more to parameterize. Keep the usual
@@ -221,9 +226,10 @@ pub(crate) fn calculate(ed: &mut Editor) {
     let mesh = piece.mesh.clone();
     let scan = BoundScan::capture(&ed.scene, Some(piece.id));
     ed.start_draft_job(JOB.into(), move || {
-        let output = oxy_topo::auto_retopo_with_report(&mesh, options).map_err(|err| err.to_string())?;
+        let output = oxy_topo::auto_retopo_with_report(&mesh, options.clone()).map_err(|err| err.to_string())?;
+        let quality = preview::measure(&mesh, &output.mesh, &guides, &options);
         let scan = scan.map(|source| crate::splat_ui::remesh_rebind(source, &mesh, &output.mesh));
-        Ok(JobResult::OxyRemeshPreview(Box::new(Preview { session, generation, output, scan })))
+        Ok(JobResult::OxyRemeshPreview(Box::new(Preview { session, generation, output, quality, scan })))
     });
 }
 
@@ -445,6 +451,25 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
     for (camera, [x, y, w, h]) in cameras.into_iter().zip(panes).take(count) {
         let pane = Rect::from_min_size(pos2(x / ppp, y / ppp), egui::vec2(w / ppp, h / ppp));
         let painter = ui.painter_at(canvas.intersect(pane));
+        if draft.show_missed_edges
+            && let Some(preview) = &draft.preview
+        {
+            let warning = ui.visuals().warn_fg_color;
+            for edge in &preview.quality.missed_sharp_edges {
+                let midpoint = edge.points[0].lerp(edge.points[1], 0.5);
+                if !facing(camera, GuidePoint { position: midpoint, normal: edge.normal }) {
+                    continue;
+                }
+                let [Some(a), Some(b)] = edge
+                    .points
+                    .map(|p| camera.project(p, Vec2::new(w, h)).map(|p| pos2((x + p.x) / ppp, (y + p.y) / ppp)))
+                else {
+                    continue;
+                };
+                painter.line_segment([a, b], Stroke::new(3.5, Color32::BLACK));
+                painter.line_segment([a, b], Stroke::new(1.8, warning));
+            }
+        }
         for (index, path) in draft.guides.iter().map(Vec::as_slice).chain(pending).enumerate() {
             let selected = draft.selected == Some(index) || index == draft.guides.len();
             let color = if selected { accent } else { ui.visuals().text_color() };
@@ -525,14 +550,22 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             ui.small(hint);
             ui.add_enabled_ui(draft.gesture.is_none(), |ui| {
                 ui.horizontal(|ui| {
+                    let coverage = draft.preview.as_ref().map(|result| &result.quality.guides);
+                    let label = |index: usize| {
+                        coverage
+                            .and_then(|scores| scores.get(index).copied().flatten())
+                            .map_or_else(
+                                || format!("Guide {}", index + 1),
+                                |percent| format!("Guide {} · {percent}% aligned", index + 1),
+                            )
+                    };
                     egui::ComboBox::from_id_salt("flow guide selection")
-                        .selected_text(
-                            draft.selected.map_or_else(|| "No guides".into(), |index| format!("Guide {}", index + 1)),
-                        )
+                        .selected_text(draft.selected.map_or_else(|| "No guides".into(), label))
                         .show_ui(ui, |ui| {
                             for index in 0..draft.guides.len() {
                                 if ui
-                                    .selectable_value(&mut draft.selected, Some(index), format!("Guide {}", index + 1))
+                                    .selectable_value(&mut draft.selected, Some(index), label(index))
+                                    .on_hover_text("Share of the guide near an output edge running in its direction.")
                                     .clicked()
                                 {
                                     draft.tool = Tool::Edit;
@@ -562,7 +595,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 });
             }
             if let Some(preview) = &draft.preview {
-                ui.label(format!("{} quads", preview.output.mesh.quad_count()));
+                let (quads, triangles) = preview.output.mesh.quad_and_triangle_counts();
+                if triangles == 0 {
+                    ui.label(format!("{quads} quads · {} requested", draft.options.target_faces));
+                } else {
+                    ui.label(format!("{quads} quads, {triangles} triangles · {} faces requested", draft.options.target_faces));
+                }
                 match &preview.output.method {
                     AutoRetopoMethod::Field => {}
                     AutoRetopoMethod::RadialCharts { field_error } => {
@@ -572,7 +610,19 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small("Paired faces along guides").on_hover_text(field_error.to_string());
                     }
                     AutoRetopoMethod::Voxel { field_error } => {
-                        ui.small("Voxel fallback. Flow guides were skipped.").on_hover_text(field_error.to_string());
+                        let label = if draft.guides.is_empty() { "Voxel fallback" } else { "Voxel fallback. Flow guides were skipped." };
+                        ui.small(label).on_hover_text(field_error.to_string());
+                    }
+                }
+                if let Some(percent) = preview.quality.sharp_edges {
+                    ui.small(format!("Sharp edge coverage · {percent}%")).on_hover_text(
+                        "Estimated length of source creases with a nearby sharp output edge running in the same direction.",
+                    );
+                    if !preview.quality.missed_sharp_edges.is_empty()
+                        && ui.checkbox(&mut draft.show_missed_edges, "Show missed sharp edges").changed()
+                        && draft.show_missed_edges
+                    {
+                        draft.show_result = false;
                     }
                 }
             }
@@ -673,6 +723,7 @@ mod tests {
                 session: draft.id,
                 generation: draft.generation,
                 output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
+                quality: Quality::default(),
                 scan: None,
             }
         };
@@ -728,7 +779,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(ed.scene.active().mesh.to_data(), original);
-        let preview = &ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status).output;
+        let ready = ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status);
+        assert_eq!(ready.quality.guides.len(), 2);
+        assert!(ready.quality.guides.iter().all(Option::is_some));
+        let preview = &ready.output;
         assert!(matches!(preview.method, AutoRetopoMethod::Field | AutoRetopoMethod::GuidePairs { .. }));
         assert!(oxy_topo::check_watertight(&preview.mesh));
         assert!(preview.mesh.raycast(Vec3::Y * 3.0, Vec3::NEG_Y).is_none());

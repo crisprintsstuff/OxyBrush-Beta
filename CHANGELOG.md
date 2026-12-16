@@ -11,8 +11,11 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Projection paint.** Preview base-color strokes across UV seams in the Paint workspace. Apply the draft to an editable texture layer in one Undo step.
 - **Roughness and metallic projection.** Switch between base color, roughness, and metallic in one projection draft, then apply all painted channels together.
 - **Material stencils.** Stamp or brush through a PNG or JPEG into Roughness or Metallic. Use image brightness or pick a channel from a packed texture.
+- **OxyRemesh preview diagnostics.** Compare the output count with the target, check alignment beside each flow guide, and highlight sampled sharp edges the output missed.
 
 ### Changed
+
+- **OxyRemesh voxel recovery.** Prefer a valid surface closer to the requested face count and check it again after projection.
 
 - **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.
 

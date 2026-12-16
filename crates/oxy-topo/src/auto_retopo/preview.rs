@@ -1,0 +1,166 @@
+//! Sample where the output's polygon edges follow guides and source creases.
+
+use super::{AutoRetopoOptions, surface_area};
+use crate::transfer::SurfaceLookup;
+use glam::Vec3;
+use oxy_mesh::{EdgeSet, Mesh};
+
+const MAX_SOURCE_FACES: usize = 100_000;
+const MAX_HIGHLIGHTS: usize = 2048;
+const MIN_ALIGNMENT: f32 = 0.866_025_4; // cos(30°), in either edge direction
+
+#[derive(Default)]
+pub struct Quality {
+    pub guides: Vec<Option<u8>>,
+    pub sharp_edges: Option<u8>,
+    pub missed_sharp_edges: Vec<MissedEdge>,
+}
+
+pub struct MissedEdge {
+    pub points: [Vec3; 2],
+    pub normal: Vec3,
+}
+
+pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &AutoRetopoOptions) -> Quality {
+    let Some(lookup) = SurfaceLookup::new(&output.positions, &output.triangles) else {
+        return Quality::default();
+    };
+    let spacing = (surface_area(source).max(1e-8) / options.target_faces.max(4) as f32).sqrt();
+    let angle = oxy_mesh::hard_edges::clamp_split_angle(options.sharp_angle_deg);
+    let mut quality = Quality::default();
+    for guide in guides {
+        let mut coverage = Coverage::default();
+        for points in guide.windows(2) {
+            coverage.sample([points[0], points[1]], spacing, &lookup, output, None, |_| {});
+        }
+        quality.guides.push(coverage.percent());
+    }
+    if angle < 180.0 {
+        let cos_sharp = angle.to_radians().cos();
+        let source_stride = source.triangle_count().div_ceil(MAX_SOURCE_FACES).max(1);
+        let mut output_sharp = EdgeSet::new();
+        for_each_crease(output, 1, cos_sharp, |edge, _| {
+            output_sharp.insert(edge);
+        });
+        let mut coverage = Coverage::default();
+        for_each_crease(source, source_stride, cos_sharp, |edge, normal| {
+            let points = edge.map(|v| source.positions[v as usize]);
+            coverage.sample(points, spacing, &lookup, output, Some(&output_sharp), |points| {
+                if quality.missed_sharp_edges.len() < MAX_HIGHLIGHTS {
+                    quality.missed_sharp_edges.push(MissedEdge { points, normal });
+                }
+            });
+        });
+        quality.sharp_edges = coverage.percent();
+    }
+    quality
+}
+
+#[derive(Default)]
+struct Coverage {
+    total: f32,
+    matched: f32,
+}
+
+impl Coverage {
+    fn percent(&self) -> Option<u8> {
+        (self.total > 0.0).then(|| ((100.0 * self.matched / self.total).round() as u8).min(100))
+    }
+
+    fn sample(
+        &mut self,
+        [start, end]: [Vec3; 2],
+        spacing: f32,
+        lookup: &SurfaceLookup<'_>,
+        output: &Mesh,
+        sharp_edges: Option<&EdgeSet>,
+        mut miss: impl FnMut([Vec3; 2]),
+    ) {
+        let span = end - start;
+        let Some(direction) = span.try_normalize() else { return };
+        let length = span.length();
+        let count = (length / (spacing * 0.5)).ceil().clamp(1.0, 16.0) as u32;
+        let step = count as f32;
+        let reach_sq = (spacing * 0.4).powi(2);
+        let weight = length / step;
+        for i in 0..count {
+            let point = start.lerp(end, (i as f32 + 0.5) / step);
+            let matched = lookup.any_face_near(point, reach_sq, |[a, b, c]| {
+                [[a, b], [b, c], [c, a]].into_iter().any(|[u, v]| {
+                    let edge = [u.min(v), u.max(v)];
+                    if sharp_edges.map_or_else(|| output.is_inner_edge(edge), |edges| !edges.contains(&edge)) {
+                        return false;
+                    }
+                    let [p, q] = edge.map(|v| output.positions[v as usize]);
+                    let span = q - p;
+                    let Some(tangent) = span.try_normalize() else { return false };
+                    let along = (point - p).dot(tangent).clamp(0.0, span.length());
+                    direction.dot(tangent).abs() >= MIN_ALIGNMENT
+                        && point.distance_squared(p + tangent * along) <= reach_sq
+                })
+            });
+            self.total += weight;
+            if matched {
+                self.matched += weight;
+            } else {
+                miss([start.lerp(end, i as f32 / step), start.lerp(end, (i + 1) as f32 / step)]);
+            }
+        }
+    }
+}
+
+fn for_each_crease(mesh: &Mesh, stride: usize, cos_sharp: f32, mut visit: impl FnMut([u32; 2], Vec3)) {
+    let polygons = mesh.known_polygons();
+    for (face, &[a, b, c]) in mesh.triangles.iter().enumerate().step_by(stride) {
+        let Some(normal) = mesh.face_normal_unnormalized(face as u32).try_normalize() else { continue };
+        for [u, v] in [[a, b], [b, c], [c, a]] {
+            let edge = [u.min(v), u.max(v)];
+            if polygons.is_some_and(|(quads, ngons)| quads.contains(&edge) || ngons.contains(&edge)) {
+                continue;
+            }
+            let mut incident = mesh
+                .vertex_triangles(u)
+                .into_iter()
+                .map(|i| i as usize)
+                .filter(|&i| i != face && mesh.triangles[i].contains(&v));
+            let Some(other) = incident.next() else { continue };
+            // Compare the two incident faces once. Open and non-manifold
+            // edges have no single dihedral angle to assess here.
+            if (other < face && other.is_multiple_of(stride)) || incident.next().is_some() {
+                continue;
+            }
+            if let Some(across) = mesh.face_normal_unnormalized(other as u32).try_normalize()
+                && normal.dot(across) + 1e-5 < cos_sharp
+            {
+                visit(edge, (normal + across).normalize_or(normal));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxy_mesh::primitives;
+
+    #[test]
+    fn preview_compares_polygon_edges_and_reports_missing_creases() {
+        let cube = primitives::cube(1, 2.0);
+        let options = AutoRetopoOptions { target_faces: 48, ..Default::default() };
+        let edge = |a, b| vec![Vec3::from_array(a), Vec3::from_array(b)];
+        let guides = [edge([-1.0, 1.0, 1.0], [1.0, 1.0, 1.0]), edge([-0.55, -0.55, 1.0], [0.55, 0.55, 1.0])];
+        let exact = measure(&cube, &cube, &guides, &options);
+        assert_eq!(exact.guides, [Some(100), Some(0)]);
+        assert_eq!(exact.sharp_edges, Some(100));
+        assert!(exact.missed_sharp_edges.is_empty());
+        let smooth = primitives::icosphere(2, 1.3);
+        let missed = measure(&cube, &smooth, &guides, &options);
+        assert_eq!(missed.sharp_edges, Some(0));
+        assert!(!missed.missed_sharp_edges.is_empty());
+        assert!(
+            missed.missed_sharp_edges.iter().all(|edge| {
+                edge.points.iter().all(|p| p.to_array().iter().filter(|v| v.abs() == 1.0).count() >= 2)
+            })
+        );
+    }
+}

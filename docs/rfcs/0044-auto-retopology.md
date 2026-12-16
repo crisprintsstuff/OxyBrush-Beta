@@ -94,6 +94,16 @@ The preview labels this route **Paired faces along guides**. A **Voxel
 fallback** result follows the voxel grid and skips the guides. Hover over
 a recovery label for the field extractor's reason. Changes to the guides or
 target invalidate the preview.
+
+The result shows the actual quad and triangle counts alongside the requested
+face count. The guide list reports the sampled percentage of each guide with
+a nearby output edge pointing along it. Sharp edge coverage samples interior
+creases at the **Sharp angle** setting and looks for nearby sharp output edges.
+**Show missed sharp edges** highlights missed sections on the **Original**
+view. The comparison uses polygon edges, including the edges of standalone
+triangles. The samples estimate local alignment. Connected edge loops remain
+part of the chart solver work.
+
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
 command still runs a remesh directly. In SDF Modeling, **Bake + flow
@@ -184,9 +194,13 @@ the face target. Accept
 the fallback only if it is closed, connected, and within the face budget.
 Check that a closed, connected candidate reaches both ends of each axis
 of the source bounds before and after projection. An extraction that closes
-around only part of the original sculpt can fall back to voxels. Reduce an
-oversized voxel result before quad conversion so low face targets can use
-the fallback too.
+around only part of the original sculpt can fall back to voxels. Try a bounded
+range of voxel resolutions. When a candidate exceeds the requested face count,
+try reducing its triangles before quad conversion and check that the reduction
+keeps the raw candidate's topology. Prefer the closest count among valid
+candidates, and stop early within one closed-surface reduction step. Check
+source bounds and guard against face flips during projection of the selected
+candidate.
 In pure-quad mode, split the voxel triangles into quads and account for the
 split when estimating voxel spacing. Save explicit quad boundaries with the
 existing OXB polygon section.

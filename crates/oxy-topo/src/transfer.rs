@@ -54,6 +54,12 @@ impl<'a> SurfaceLookup<'a> {
         self.tree.closest(point, self.source, &self.faces, &mut best);
         best.1
     }
+
+    /// Visit faces whose bounds reach the query, stopping at the first match.
+    /// The caller tests the exact distance to the feature it is looking for.
+    pub(crate) fn any_face_near(&self, point: Vec3, reach_sq: f32, matches: impl Fn([u32; 3]) -> bool) -> bool {
+        self.tree.any_face_near(point, reach_sq, &self.faces, &matches)
+    }
 }
 
 struct Face {
@@ -72,6 +78,20 @@ enum TriangleContents {
 }
 
 impl TriangleNode {
+    fn any_face_near(&self, point: Vec3, reach_sq: f32, faces: &[Face], matches: &impl Fn([u32; 3]) -> bool) -> bool {
+        if self.bounds.distance_sq(point) > reach_sq {
+            return false;
+        }
+        match &self.contents {
+            TriangleContents::Leaf(range) => faces[range.clone()]
+                .iter()
+                .any(|face| face.bounds.distance_sq(point) <= reach_sq && matches(face.vertices)),
+            TriangleContents::Branch(children) => {
+                children.iter().any(|child| child.any_face_near(point, reach_sq, faces, matches))
+            }
+        }
+    }
+
     fn build(faces: &mut [Face], start: usize) -> Self {
         let bounds = faces.iter().fold(Aabb::EMPTY, |bounds, face| bounds.union(&face.bounds));
         let contents = if faces.len() <= 8 {
