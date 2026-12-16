@@ -166,15 +166,30 @@ const PARALLEL_ABOVE: usize = 200_000;
 /// cracks open; a last pass over the whole mesh, with nothing extra
 /// locked, then reaches the target, mostly along the part borders.
 pub fn decimate(mesh: &Mesh, target_triangles: usize) -> Mesh {
-    decimate_with(mesh, target_triangles, true, Vec::new())
+    decimate_with(mesh, target_triangles, true, Vec::new(), &[])
 }
 
 pub(crate) fn with_density(mesh: &Mesh, target_triangles: usize, frequency: Vec<f32>) -> Mesh {
     let uniform = frequency.is_empty();
-    decimate_with(mesh, target_triangles, uniform, frequency)
+    decimate_with(mesh, target_triangles, uniform, frequency, &[])
 }
 
-fn decimate_with(mesh: &Mesh, target_triangles: usize, allow_parallel: bool, mut frequency: Vec<f32>) -> Mesh {
+/// Keep the given vertices fixed while allowing other vertices to merge into them.
+pub(crate) fn with_fixed_vertices(mesh: &Mesh, target_triangles: usize, frequency: Vec<f32>, vertices: &[u32]) -> Mesh {
+    let mut fixed = vec![false; mesh.vertex_count()];
+    for &vertex in vertices {
+        fixed[vertex as usize] = true;
+    }
+    decimate_with(mesh, target_triangles, false, frequency, &fixed)
+}
+
+fn decimate_with(
+    mesh: &Mesh,
+    target_triangles: usize,
+    allow_parallel: bool,
+    mut frequency: Vec<f32>,
+    fixed: &[bool],
+) -> Mesh {
     let data = mesh.to_data();
     let vcount = data.positions.len();
     let n = data.triangles.len();
@@ -239,7 +254,7 @@ fn decimate_with(mesh: &Mesh, target_triangles: usize, allow_parallel: bool, mut
                 };
                 let pinned: Vec<bool> = globals.iter().map(|&v| shared[v as usize]).collect();
                 let target = ((r.len() as f64) * ratio) as usize;
-                let alive = collapse(&mut part, &pinned, target, &mut []);
+                let alive = collapse(&mut part, &pinned, target, &mut [], &[]);
                 let mut tris = Vec::new();
                 let mut groups = Vec::new();
                 let mut part_hidden = Vec::new();
@@ -276,7 +291,7 @@ fn decimate_with(mesh: &Mesh, target_triangles: usize, allow_parallel: bool, mut
     }
 
     let nothing_pinned = vec![false; w.pos.len()];
-    let alive = collapse(&mut w, &nothing_pinned, target_triangles, &mut frequency);
+    let alive = collapse(&mut w, &nothing_pinned, target_triangles, &mut frequency, fixed);
     let mut out = MeshData {
         positions: w.pos.iter().map(|p| p.as_vec3()).collect::<Vec<Vec3>>(),
         mask: w.mask,
@@ -299,7 +314,7 @@ fn decimate_with(mesh: &Mesh, target_triangles: usize, allow_parallel: bool, mut
 /// triangles are left or nothing more can go. No edge touching a `pinned`
 /// vertex collapses; open boundaries and face-group borders don't move.
 /// Returns which triangles are left.
-fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32]) -> Vec<bool> {
+fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32], fixed: &[bool]) -> Vec<bool> {
     let Work { pos, mask, tris, groups } = w;
     let groups: &[u32] = groups;
     let vcount = pos.len();
@@ -319,6 +334,9 @@ fn collapse(w: &mut Work, pinned: &[bool], target: usize, frequency: &mut [f32])
 
     // Lock open-boundary and group-border vertices.
     let mut locked = pinned.to_vec();
+    for (locked, &fixed) in locked.iter_mut().zip(fixed) {
+        *locked |= fixed;
+    }
     {
         // Sort the half-edges by edge so each edge's triangles are adjacent:
         // an edge not shared by exactly two triangles is an open boundary
@@ -572,7 +590,7 @@ mod tests {
         let mean_error =
             |m: &Mesh| m.positions.iter().map(|p| (p.length() - 1.0).abs()).sum::<f32>() / m.vertex_count() as f32;
         let parallel = decimate(&s, target);
-        let serial = decimate_with(&s, target, false, Vec::new());
+        let serial = decimate_with(&s, target, false, Vec::new(), &[]);
         let f = parallel.triangle_count();
         assert!(f <= target + target / 20 && f > target * 9 / 10, "{f}");
         // Closed, with every edge shared by exactly two triangles: no
