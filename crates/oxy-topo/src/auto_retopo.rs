@@ -17,6 +17,7 @@
 mod guide_pairs;
 #[cfg(test)]
 mod handle_tests;
+pub mod locked_loop;
 pub mod preview;
 mod radial_charts;
 mod sizing;

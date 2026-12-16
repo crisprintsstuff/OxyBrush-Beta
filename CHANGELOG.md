@@ -13,6 +13,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Material stencils.** Stamp or brush through a PNG or JPEG into Roughness or Metallic. Use image brightness or pick a channel from a packed texture.
 - **OxyRemesh preview diagnostics.** Compare the output count with the target, check alignment beside each flow guide, and highlight sampled sharp edges the output missed.
 - **OxyRemesh detail density.** Adaptivity gives narrow regions more of the face budget. Enable **Use mask for density** to place extra quads with the sculpt mask.
+- **Locked OxyRemesh loop.** Draw one closed guide and require a connected row of mesh edges along it. Inspect the fitted loop in the preview before applying.
 
 ### Changed
 
