@@ -68,6 +68,7 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 7. On a closed head, repeat the two-eyelid preview with the inner corners of the guides close together. Keep the face target fixed. Check whether the preview can fit two closed rows, and confirm that crossing the guides still reports an overlap.
 8. On a curved shoulder, draw several guides along the upper arm and preview. Enable **Show junctions** in **Quad flow**. Look for circles at three-way junctions and diamonds at vertices with five or more edges. Orbit to verify the markers follow the surface. Switch to **Original** to inspect the guides and back to **Quad flow** to compare.
 9. Draw two open guides along the same curved area, with their ends roughly opposite each other. Enable **Fit grid between guides** and preview. Check for a joined grid and examine its four boundaries. Try guides that cross or face opposite sides and check that an unsuccessful grid fit is reported.
+10. Import a closed quad mesh with several disconnected islands in one piece. Request roughly five times its current quad count and run **OxyRemesh** without guides. Check the refinement status, count, silhouette, and each island. Undo once to restore the original mesh.
 
 ### Manual retopology
 
