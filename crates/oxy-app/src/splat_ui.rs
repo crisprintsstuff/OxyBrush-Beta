@@ -340,10 +340,9 @@ pub(crate) struct RemeshRebind {
     pub result: Result<SplatBinding, &'static str>,
 }
 
-pub(crate) fn remeshed(source: Option<BoundScan>, before: &Mesh, mesh: Mesh) -> JobResult {
-    let Some(source) = source else { return JobResult::Mesh(mesh) };
-    let scan = Box::new(remesh_rebind(source, before, &mesh));
-    JobResult::Remeshed { mesh, scan }
+pub(crate) fn remeshed(source: Option<BoundScan>, before: &Mesh, mesh: Mesh, source_refined: bool) -> JobResult {
+    let scan = source.map(|source| Box::new(remesh_rebind(source, before, &mesh)));
+    JobResult::Remeshed { mesh, scan, source_refined }
 }
 
 pub(crate) fn remesh_rebind(source: BoundScan, before: &Mesh, mesh: &Mesh) -> RemeshRebind {

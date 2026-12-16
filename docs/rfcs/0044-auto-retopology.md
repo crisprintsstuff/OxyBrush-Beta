@@ -286,6 +286,16 @@ surface and is within five percent of the requested count. The regular
 triangle split is still available when that candidate fails. Save explicit quad boundaries with the
 existing OXB polygon section.
 
+At a target that can be reached by splitting the authored faces once,
+OxyRemesh can refine a closed quad mesh directly when field and voxel
+recovery fail. It can also refine separate closed islands in the same
+piece before a single-cage solve drops them. An authored quad produces
+four quads when kept together or six when its original triangles are
+split separately. OxyRemesh uses the requested target and local density
+to choose how many pairs to keep. The new triangles lie on the original
+surface, including across warped quads. This route retains the source
+edge directions and is available without flow guides or pole attractors.
+
 ## Verification
 
 - `cargo test -p oxy-topo auto_retopo`

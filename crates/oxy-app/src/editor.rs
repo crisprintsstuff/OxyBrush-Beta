@@ -1319,7 +1319,8 @@ pub enum JobResult {
     Mesh(Mesh),
     Remeshed {
         mesh: Mesh,
-        scan: Box<crate::splat_ui::RemeshRebind>,
+        scan: Option<Box<crate::splat_ui::RemeshRebind>>,
+        source_refined: bool,
     },
     ProjectedDetail {
         mesh: Mesh,
@@ -10053,7 +10054,7 @@ impl Editor {
         let opts = self.remesh_options();
         self.start_job(format!("Remesh ({})", opts.resolution), Vec::new(), move || {
             oxy_topo::voxel_remesh(&[&mesh], opts)
-                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built))
+                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built, false))
                 .map_err(|e| e.to_string())
         });
     }
@@ -10076,8 +10077,11 @@ impl Editor {
         let opts = self.oxyremesh_options(true);
         let target = opts.target_faces;
         self.start_job(format!("OxyRemesh (~{target} faces)"), Vec::new(), move || {
-            oxy_topo::auto_retopo(&mesh, opts)
-                .map(|built| crate::splat_ui::remeshed(scan, &mesh, built))
+            oxy_topo::auto_retopo_with_report(&mesh, opts)
+                .map(|built| {
+                    let source_refined = built.method == oxy_topo::AutoRetopoMethod::SourceRefinement;
+                    crate::splat_ui::remeshed(scan, &mesh, built.mesh, source_refined)
+                })
                 .map_err(|e| e.to_string())
         });
     }
@@ -11175,13 +11179,15 @@ impl Editor {
                 };
                 let mut remesh_scan = None;
                 let mut projected_levels = None;
+                let mut refined_quads = None;
                 let mesh = match result {
                     JobResult::Mesh(mesh) => mesh,
-                    JobResult::Remeshed { mesh, scan } => {
-                        if !scan.source.matches_host(&doc.scene) {
+                    JobResult::Remeshed { mesh, scan, source_refined } => {
+                        if scan.as_ref().is_some_and(|scan| !scan.source.matches_host(&doc.scene)) {
                             return "Remesh discarded because the host changed".into();
                         }
-                        remesh_scan = Some(*scan);
+                        remesh_scan = scan.map(|scan| *scan);
+                        refined_quads = source_refined.then(|| mesh.quad_count());
                         mesh
                     }
                     JobResult::ProjectedDetail { mesh, source, recolored, multires } => {
@@ -11232,7 +11238,11 @@ impl Editor {
                 let binding_status = crate::splat_ui::install_remesh_binding(doc, remesh_scan, &mut steps);
                 doc.scene.set_active(target_index);
                 doc.history.record_compound(job.label.clone(), steps);
-                format!("{}: {tris} triangles in {secs:.1} s{binding_status}", job.label)
+                if let Some(quads) = refined_quads {
+                    format!("OxyRemesh refined the source surface · {quads} quads in {secs:.1} s{binding_status}")
+                } else {
+                    format!("{}: {tris} triangles in {secs:.1} s{binding_status}", job.label)
+                }
             }
             Ok(JobResult::ImportRepair(done)) => {
                 let ImportRepairResult { piece: id, source, repair } = *done;
@@ -26475,6 +26485,36 @@ Connections: {
             e.undo();
             assert_eq!(e.scene.active().mesh.triangle_count(), before);
         }
+    }
+
+    #[test]
+    fn oxyremesh_reports_source_refinement_and_undo_restores_the_mesh() {
+        let mut ed = editor();
+        let ball = oxy_mesh::primitives::quad_sphere(3, 1.0);
+        let mut cage = oxy_mesh::polyedit::recover_polygon_cage(&ball);
+        let offset = cage.positions.len() as u32;
+        let copy = cage.clone();
+        cage.positions.extend(copy.positions.into_iter().map(|p| 0.25 * p + 2.0 * Vec3::X));
+        cage.faces.extend(copy.faces.into_iter().map(|mut face| {
+            for vertex in &mut face.corners {
+                *vertex += offset;
+            }
+            face
+        }));
+        let source = cage.build_mesh().unwrap();
+        ed.oxyremesh_target_faces = source.quad_count() as u32 * 5;
+        let original = source.to_data();
+        ed.scene.active_mut().replace_mesh(source);
+
+        ed.oxyremesh_active();
+        wait_job_with_timeout(&mut ed, Duration::from_secs(15));
+        let output = &ed.scene.active().mesh;
+        assert_eq!(output.quad_and_triangle_counts(), (ed.oxyremesh_target_faces as usize, 0));
+        assert_eq!(output.island_ids().into_iter().max(), Some(1));
+        assert!(ed.status.contains("refined the source surface"), "{}", ed.status);
+        assert_eq!(ed.history.undo_labels().count(), 1);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
     }
 
     #[test]

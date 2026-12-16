@@ -23,6 +23,7 @@ pub mod locked_loop;
 pub mod preview;
 mod radial_charts;
 mod sizing;
+mod source_refine;
 
 use sizing::Sizing;
 
@@ -176,6 +177,7 @@ pub enum AutoRetopoMethod {
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
+    SourceRefinement,
 }
 
 pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
@@ -208,6 +210,16 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let source_bounds = source.bounds();
     let connected = OnceCell::new();
     let single_source = || *connected.get_or_init(|| component_tri_sizes(source).0 == 1);
+    let pair_budget = input_watertight.then(|| source_refine::pair_budget(source, &opts)).flatten();
+    let refine = || pair_budget.and_then(|pairs| source_refine::refine(source, &sizing, pairs));
+    // The field path retains one connected output cage. At a requested
+    // refinement density, use the authored surface to keep all its islands.
+    if pair_budget.is_some()
+        && !single_source()
+        && let Some(mesh) = refine()
+    {
+        return Ok(finish(mesh, AutoRetopoMethod::SourceRefinement));
+    }
     let source_euler = OnceCell::new();
     let keeps_openings = |out: &Mesh| {
         !input_watertight
@@ -281,6 +293,8 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     } else {
         fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
     };
+    let refine_source =
+        |field_error| refine().map(|mesh| (mesh, AutoRetopoMethod::SourceRefinement)).ok_or(field_error);
     let (out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight && single_source() => {
@@ -322,7 +336,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
                 {
                     (charts, AutoRetopoMethod::RadialCharts { field_error: error })
                 } else {
-                    return Err(error);
+                    refine_source(error)?
                 }
             }
         }
@@ -2099,7 +2113,18 @@ fn push_quad(triangles: &mut Vec<[u32; 3]>, diagonals: &mut HashSet<[u32; 2]>, a
 /// Catmull–Clark topology without smoothing: every n-gon becomes n quads
 /// via a face point and edge midpoints.
 fn polygons_to_pure_quads(ex: &Extracted) -> Result<(MeshData, HashSet<[u32; 2]>), AutoRetopoError> {
-    let mut positions = ex.positions.clone();
+    let faces = ex.faces.iter().filter(|face| face.len() >= 3).map(|face| {
+        let center = face.iter().map(|&vertex| ex.positions[vertex as usize]).sum::<Vec3>() / face.len() as f32;
+        (face.as_slice(), center)
+    });
+    split_polygons(&ex.positions, faces)
+}
+
+fn split_polygons<'a>(
+    source_positions: &[Vec3],
+    faces: impl Iterator<Item = (&'a [u32], Vec3)>,
+) -> Result<(MeshData, HashSet<[u32; 2]>), AutoRetopoError> {
+    let mut positions = source_positions.to_vec();
     let mut edge_mid: HashMap<[u32; 2], u32> = HashMap::new();
     let mut mid_of = |positions: &mut Vec<Vec3>, a: u32, b: u32| -> u32 {
         let key = [a.min(b), a.max(b)];
@@ -2115,18 +2140,10 @@ fn polygons_to_pure_quads(ex: &Extracted) -> Result<(MeshData, HashSet<[u32; 2]>
 
     let mut triangles = Vec::new();
     let mut diagonals = HashSet::new();
-    for face in &ex.faces {
+    for (face, center) in faces {
         let n = face.len();
-        if n < 3 {
-            continue;
-        }
-        let mut centroid = Vec3::ZERO;
-        for &v in face {
-            centroid += positions[v as usize];
-        }
-        centroid /= n as f32;
         let face_pt = positions.len() as u32;
-        positions.push(centroid);
+        positions.push(center);
 
         for i in 0..n {
             let a = face[i];

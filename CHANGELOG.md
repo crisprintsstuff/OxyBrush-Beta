@@ -24,6 +24,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Closely spaced OxyRemesh locks.** The overlap check accounts for the requested face density. When nearby guides compete for the same row, the preview can try the missed guide first.
 - **OxyRemesh voxel recovery.** Prefer a valid surface closer to the requested face count and check it again after projection.
 - **Fewer OxyRemesh junctions.** Voxel recovery can pair neighboring triangles before converting to quads. Guided pairing can replace an earlier match to join two leftover triangles.
+- **OxyRemesh refinement for dense closed pieces.** If the field and voxel routes fail, OxyRemesh can subdivide the existing polygons at a compatible face target. It also uses this route to keep separate closed islands together in one piece.
 
 - **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.
 
