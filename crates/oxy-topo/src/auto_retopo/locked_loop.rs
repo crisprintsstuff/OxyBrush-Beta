@@ -50,6 +50,7 @@ impl Segment {
 struct Guide {
     segments: Vec<Segment>,
     length: f32,
+    bounds: Aabb,
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +72,13 @@ impl Guide {
                 (span > 0.0).then_some(Segment { from, to, offset, length: span })
             })
             .collect();
-        Self { segments, length }
+        let bounds = Aabb::from_points(points.iter().map(|p| p.position));
+        Self { segments, length, bounds }
+    }
+
+    fn near(&self, other: &Self, reach: f32) -> bool {
+        (self.bounds.min - other.bounds.max).max_element() <= reach
+            && (other.bounds.min - self.bounds.max).max_element() <= reach
     }
 
     fn nearest(&self, p: Vec3, normal: Vec3) -> Option<Sample> {
@@ -112,45 +119,17 @@ pub fn fit(source: &Mesh, output: &mut Mesh, points: &[GuidePoint]) -> Result<Ve
     if !can_close(points) {
         return Err(Failure::OpenGuide);
     }
-    let (cycle, positions) = fit_existing(
-        source,
-        output,
-        &Guide::new(points),
-        face_spacing(source, output),
-        &[],
-        &output.positions,
-        &mut None,
-    )
-    .ok_or(Failure::NoFit)?;
+    let guide = Guide::new(points);
+    let mut fit = fit_rows(source, output, &[&guide], face_spacing(surface_area(source), output), &mut None, false);
+    let row = fit.rows.pop().flatten().ok_or(Failure::NoFit)?;
+    let positions = fit.positions.ok_or(Failure::NoFit)?;
     output.replace_positions(positions);
-    Ok(cycle)
+    Ok(row.vertices)
 }
 
-fn face_spacing(source: &Mesh, output: &Mesh) -> f32 {
+fn face_spacing(area: f32, output: &Mesh) -> f32 {
     let (quads, triangles) = output.quad_and_triangle_counts();
-    (surface_area(source) / (quads + triangles).max(1) as f32).sqrt().max(1e-6)
-}
-
-fn fit_existing(
-    source: &Mesh,
-    output: &Mesh,
-    guide: &Guide,
-    spacing: f32,
-    occupied: &[bool],
-    fitted: &[Vec3],
-    rays: &mut Option<RaycastIndex>,
-) -> Option<(Vec<u32>, Vec<Vec3>)> {
-    find_cycle(output, guide, spacing, occupied, |targets| {
-        fit_positions(
-            source,
-            rays.get_or_insert_with(|| RaycastIndex::new(source)),
-            output,
-            &[(guide, targets)],
-            spacing,
-            false,
-            fitted,
-        )
-    })
+    (area / (quads + triangles).max(1) as f32).sqrt().max(1e-6)
 }
 
 fn find_cycle<T>(
@@ -162,14 +141,13 @@ fn find_cycle<T>(
 ) -> Option<(Vec<u32>, T)> {
     let reach = 0.85 * spacing;
     let fit_reach = 0.32 * spacing;
-    let bounds = Aabb::from_points(guide.segments.iter().map(|segment| segment.from.position));
     let samples: Vec<_> = mesh
         .positions
         .iter()
         .zip(&mesh.normals)
         .enumerate()
         .map(|(i, (&point, &normal))| {
-            (!occupied.get(i).copied().unwrap_or_default() && bounds.distance_sq(point) <= reach * reach)
+            (!occupied.get(i).copied().unwrap_or_default() && guide.bounds.distance_sq(point) <= reach * reach)
                 .then(|| guide.nearest(point, normal))
                 .flatten()
                 .filter(|sample| sample.distance_sq <= reach * reach)
@@ -252,8 +230,8 @@ pub fn fit_preview(
     cycles.pop().unwrap().map(|cycle| (cycle, rebuilt))
 }
 
-/// Fit the locked guides in input order. Each successful row uses distinct
-/// vertices, and rebuilding reduces a single cage around all its rows.
+/// Report rows in guide order. Each successful row uses distinct vertices,
+/// and rebuilding reduces a single cage around all its rows.
 pub fn fit_preview_loops(
     source: &Mesh,
     output: &mut Mesh,
@@ -264,67 +242,55 @@ pub fn fit_preview_loops(
         return (Vec::new(), false);
     }
     let guides: Vec<_> = points.iter().map(|path| can_close(path).then(|| Guide::new(path))).collect();
-    let spacing = face_spacing(source, output);
+    let area = surface_area(source);
+    let spacing = face_spacing(area, output);
+    // A coarse preview can miss a tight pair, but it must not make two
+    // separated guides look overlapping at the requested face density.
+    let requested_spacing = (area / options.target_faces.max(4) as f32).sqrt().max(1e-6);
+    let overlap_reach = spacing.min(requested_spacing) * 0.1;
     let mut overlap = vec![false; guides.len()];
     for (i, guide) in guides.iter().enumerate() {
         let Some(guide) = guide else { continue };
         for (j, other) in guides[..i].iter().enumerate() {
-            if other.as_ref().is_some_and(|other| guides_overlap(guide, other, spacing * 0.1)) {
+            if other.as_ref().is_some_and(|other| guides_overlap(guide, other, overlap_reach)) {
                 overlap[i] = true;
                 overlap[j] = true;
             }
         }
     }
-    let mut occupied = vec![false; output.vertex_count()];
-    let mut rays = None;
-    let mut eligible = Vec::new();
     let mut results = Vec::new();
-    let mut fitted = None;
+    let mut eligible = Vec::new();
     for (i, guide) in guides.iter().enumerate() {
-        let result = match guide {
-            None => Err(Failure::OpenGuide),
-            Some(_) if overlap[i] => Err(Failure::Overlap),
+        let failure = match guide {
+            None => Failure::OpenGuide,
+            Some(_) if overlap[i] => Failure::Overlap,
             Some(guide) => {
                 eligible.push((i, guide));
-                fit_existing(
-                    source,
-                    output,
-                    guide,
-                    spacing,
-                    &occupied,
-                    fitted.as_deref().unwrap_or(&output.positions),
-                    &mut rays,
-                )
-                .and_then(|(cycle, positions)| {
-                    if results
-                        .iter()
-                        .filter_map(|result: &Result<Vec<u32>, Failure>| result.as_ref().ok())
-                        .any(|row| fitted_loops_overlap(&cycle, row, &positions, &output.normals, spacing * 0.04))
-                    {
-                        return None;
-                    }
-                    for &vertex in &cycle {
-                        occupied[vertex as usize] = true;
-                    }
-                    fitted = Some(positions);
-                    Some(cycle)
-                })
-                .ok_or(Failure::NoFit)
+                Failure::NoFit
             }
         };
-        results.push(result);
+        results.push(Err(failure));
     }
-    if results.contains(&Err(Failure::NoFit)) {
-        let rebuild_guides: Vec<_> = eligible.iter().map(|&(_, guide)| guide).collect();
-        if let Some((mesh, cycles)) = rebuild(source, &rebuild_guides, options) {
-            *output = mesh;
-            for ((i, _), cycle) in eligible.into_iter().zip(cycles) {
-                results[i] = Ok(cycle);
-            }
-            return (results, true);
+    if eligible.is_empty() {
+        return (results, false);
+    }
+    let guides: Vec<_> = eligible.iter().map(|&(_, guide)| guide).collect();
+    let fit = fit_rows(source, output, &guides, spacing, &mut None, false);
+    if fit.fitted_count() < guides.len()
+        && let Some((mesh, cycles)) = rebuild(source, &guides, options)
+    {
+        *output = mesh;
+        for ((i, _), cycle) in eligible.into_iter().zip(cycles) {
+            results[i] = Ok(cycle);
+        }
+        return (results, true);
+    }
+    for ((i, _), row) in eligible.into_iter().zip(fit.rows) {
+        if let Some(row) = row {
+            results[i] = Ok(row.vertices);
         }
     }
-    if let Some(positions) = fitted {
+    if let Some(positions) = fit.positions {
         output.replace_positions(positions);
     }
     (results, false)
@@ -338,9 +304,7 @@ fn fitted_loops_overlap(a: &[u32], b: &[u32], positions: &[Vec3], normals: &[Vec
 }
 
 fn guides_overlap(a: &Guide, b: &Guide, reach: f32) -> bool {
-    let bounds = |guide: &Guide| Aabb::from_points(guide.segments.iter().map(|segment| segment.from.position));
-    let (bounds_a, bounds_b) = (bounds(a), bounds(b));
-    if (bounds_a.min - bounds_b.max).max_element() > reach || (bounds_b.min - bounds_a.max).max_element() > reach {
+    if !a.near(b, reach) {
         return false;
     }
     a.segments.iter().any(|a| b.segments.iter().any(|b| segments_overlap(a, b, reach)))
@@ -386,6 +350,89 @@ impl Row {
     }
 }
 
+struct FittedRows {
+    rows: Vec<Option<Row>>,
+    positions: Option<Vec<Vec3>>,
+}
+
+impl FittedRows {
+    fn fitted_count(&self) -> usize {
+        self.rows.iter().flatten().count()
+    }
+}
+
+fn fit_rows(
+    source: &Mesh,
+    mesh: &Mesh,
+    guides: &[&Guide],
+    spacing: f32,
+    rays: &mut Option<RaycastIndex>,
+    shorten_steps: bool,
+) -> FittedRows {
+    let mut order: Vec<_> = (0..guides.len()).collect();
+    let first = fit_rows_in_order(source, mesh, guides, &order, spacing, rays, shorten_steps);
+    // A missed guide can have fewer choices than a nearby guide that
+    // already claimed a row. Try those missed guides before the others.
+    let competed = first.rows.iter().enumerate().any(|(i, row)| {
+        row.is_none()
+            && first.rows[..i]
+                .iter()
+                .zip(&guides[..i])
+                .any(|(earlier, other)| earlier.is_some() && guides[i].near(other, 1.7 * spacing))
+    });
+    if competed {
+        order.sort_by_key(|&i| first.rows[i].is_some());
+        let retry = fit_rows_in_order(source, mesh, guides, &order, spacing, rays, shorten_steps);
+        if retry.fitted_count() > first.fitted_count() {
+            return retry;
+        }
+    }
+    first
+}
+
+fn fit_rows_in_order(
+    source: &Mesh,
+    mesh: &Mesh,
+    guides: &[&Guide],
+    order: &[usize],
+    spacing: f32,
+    rays: &mut Option<RaycastIndex>,
+    shorten_steps: bool,
+) -> FittedRows {
+    let mut fit = FittedRows { rows: (0..guides.len()).map(|_| None).collect(), positions: None };
+    let mut occupied = vec![false; mesh.vertex_count()];
+    for &i in order {
+        let guide = guides[i];
+        if let Some((vertices, (arcs, positions))) = find_cycle(mesh, guide, spacing, &occupied, |targets| {
+            let positions = fit_positions(
+                source,
+                rays.get_or_insert_with(|| RaycastIndex::new(source)),
+                mesh,
+                &[(guide, targets)],
+                spacing,
+                shorten_steps,
+                fit.positions.as_deref().unwrap_or(&mesh.positions),
+            )?;
+            if fit.positions.is_some() {
+                let vertices: Vec<_> = targets.iter().map(|&(vertex, _)| vertex as u32).collect();
+                if fit.rows.iter().flatten().any(|row| {
+                    fitted_loops_overlap(&vertices, &row.vertices, &positions, &mesh.normals, 0.04 * spacing)
+                }) {
+                    return None;
+                }
+            }
+            Some((targets.iter().map(|&(_, arc)| arc).collect(), positions))
+        }) {
+            for &vertex in &vertices {
+                occupied[vertex as usize] = true;
+            }
+            fit.positions = Some(positions);
+            fit.rows[i] = Some(Row { vertices, arcs });
+        }
+    }
+    fit
+}
+
 // The source pass is serial at the decimator. Keep its cost bounded and
 // leave multi-piece or open meshes on the regular fitting path.
 const MAX_SOURCE_TRIANGLES: usize = 120_000;
@@ -409,22 +456,11 @@ fn rebuild(source: &Mesh, guides: &[&Guide], options: &AutoRetopoOptions) -> Opt
 
     // Reserve disjoint rows on the source at the requested output scale.
     // The source often has shorter edges that can trace a tight bend.
-    let rays = RaycastIndex::new(source);
-    let mut occupied = vec![false; cage.vertex_count()];
-    let mut seams = Vec::new();
-    let mut fitted = cage.positions.clone();
-    for &guide in guides {
-        let (vertices, (arcs, positions)) = find_cycle(&cage, guide, spacing, &occupied, |targets| {
-            let positions = fit_positions(source, &rays, &cage, &[(guide, targets)], spacing, true, &fitted)?;
-            Some((targets.iter().map(|&(_, arc)| arc).collect::<Vec<_>>(), positions))
-        })?;
-        fitted = positions;
-        for &vertex in &vertices {
-            occupied[vertex as usize] = true;
-        }
-        seams.push(Row { vertices, arcs });
-    }
-    cage.replace_positions(fitted);
+    let mut rays = None;
+    let fit = fit_rows(source, &cage, guides, spacing, &mut rays, true);
+    let seams = fit.rows.into_iter().collect::<Option<Vec<_>>>()?;
+    cage.replace_positions(fit.positions?);
+    let rays = rays.as_ref()?;
     let sizing = Sizing::new(source, true, area, options);
     let source_euler = closed_euler(source);
     let try_cage = |cage: &Mesh, seams: &[Row], crease: &[u32], redistribute: bool| {
@@ -486,7 +522,7 @@ fn rebuild(source: &Mesh, guides: &[&Guide], options: &AutoRetopoOptions) -> Opt
         }
         let targets: Vec<_> = rows.iter().map(Row::targets).collect();
         let fits: Vec<_> = guides.iter().copied().zip(targets.iter().map(Vec::as_slice)).collect();
-        let positions = fit_positions(source, &rays, &output, &fits, spacing, true, &output.positions)?;
+        let positions = fit_positions(source, rays, &output, &fits, spacing, true, &output.positions)?;
         output.replace_positions(positions);
         let mut cycles: Vec<_> = rows.into_iter().map(|row| row.vertices).collect();
         if redistribute && options.snap_to_surface {
@@ -1009,22 +1045,65 @@ mod tests {
 
     #[test]
     fn rebuilds_two_eyelids_in_one_quad_cage() {
-        let (head, guides) = raised_eyelids(&[-0.35, 0.35]);
-        let paths: Vec<_> = guides.iter().map(Vec::as_slice).collect();
-        let mut output = primitives::quad_sphere(2, 1.0);
-        let options = AutoRetopoOptions { target_faces: 1200, ..Default::default() };
-        let (loops, rebuilt) = fit_preview_loops(&head, &mut output, &paths, &options);
-        assert!(rebuilt, "{loops:?}");
-        assert_eq!(output.quad_and_triangle_counts(), (1200, 0));
-        assert!(crate::check_watertight(&output));
-        assert_eq!(closed_euler(&output), 2);
-        let spacing = face_spacing(&head, &output);
+        // The tighter pair used to be rejected as overlapping at the
+        // spacing of the coarse starting preview.
+        for center in [0.35, 0.27] {
+            let (head, guides) = raised_eyelids(&[-center, center]);
+            let paths: Vec<_> = guides.iter().map(Vec::as_slice).collect();
+            let mut output = primitives::quad_sphere(2, 1.0);
+            let options = AutoRetopoOptions { target_faces: 1200, ..Default::default() };
+            let (loops, rebuilt) = fit_preview_loops(&head, &mut output, &paths, &options);
+            assert!(rebuilt, "{loops:?}");
+            assert_eq!(output.quad_and_triangle_counts(), (1200, 0));
+            assert!(crate::check_watertight(&output));
+            assert_eq!(closed_euler(&output), 2);
+            let spacing = face_spacing(surface_area(&head), &output);
+            let mut seen = HashSet::new();
+            for (cycle, guide) in loops.into_iter().zip(paths) {
+                let cycle = cycle.unwrap();
+                assert!(cycle.len() >= 8);
+                assert!(cycle.iter().all(|&vertex| seen.insert(vertex)));
+                assert_cycle_along(&output, &cycle, guide, spacing);
+            }
+        }
+    }
+
+    #[test]
+    fn retries_a_missed_ring_before_its_neighbor() {
+        let cylinder = primitives::cylinder_with(64, 24, 0.75, 2.0, true);
+        let mut output = primitives::cylinder_with(32, 12, 0.75, 2.0, true);
+        let ring = |y: f32| {
+            (0..64)
+                .map(|i| {
+                    let (z, x) = (i as f32 * std::f32::consts::TAU / 64.0).sin_cos();
+                    let normal = Vec3::new(x, 0.0, z);
+                    GuidePoint { position: Vec3::new(0.75 * x, y, 0.75 * z), normal }
+                })
+                .collect::<Vec<_>>()
+        };
+        let lower = ring(-0.075);
+        let upper = ring(0.007);
+        let spacing = face_spacing(surface_area(&cylinder), &output);
+        let first = fit_rows_in_order(
+            &cylinder,
+            &output,
+            &[&Guide::new(&lower), &Guide::new(&upper)],
+            &[0, 1],
+            spacing,
+            &mut None,
+            false,
+        );
+        assert!(first.rows[0].is_some());
+        assert!(first.rows[1].is_none());
+        let options = AutoRetopoOptions { target_faces: 448, ..Default::default() };
+        let (loops, rebuilt) = fit_preview_loops(&cylinder, &mut output, &[&lower, &upper], &options);
+        assert!(!rebuilt);
+        assert_eq!(output.quad_and_triangle_counts(), (384, 64));
         let mut seen = HashSet::new();
-        for (cycle, guide) in loops.into_iter().zip(paths) {
+        for (cycle, guide) in loops.into_iter().zip([lower, upper]) {
             let cycle = cycle.unwrap();
-            assert!(cycle.len() >= 8);
             assert!(cycle.iter().all(|&vertex| seen.insert(vertex)));
-            assert_cycle_along(&output, &cycle, guide, spacing);
+            assert_cycle_along(&output, &cycle, &guide, spacing);
         }
     }
 
