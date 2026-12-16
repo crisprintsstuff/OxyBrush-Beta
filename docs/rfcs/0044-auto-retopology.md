@@ -102,8 +102,7 @@ a nearby output edge pointing along it. Sharp edge coverage samples interior
 creases at the **Sharp angle** setting and looks for nearby sharp output edges.
 **Show missed sharp edges** highlights missed sections on the **Original**
 view. The comparison uses polygon edges, including the edges of standalone
-triangles. The samples estimate local alignment. Connected edge loops remain
-part of the chart solver work.
+triangles. The samples estimate local alignment.
 
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
@@ -112,6 +111,24 @@ guides…** opens the guide draft on a separate baked piece. The remesher
 can fit guides to that contour first when its triangle count is within
 eight times the face target. This avoids another voxel resampling pass
 when the first fit succeeds and limits the extra solve on dense bakes.
+
+### Lock one edge loop
+
+Draw a guide around the area and finish near its starting point. Select it
+and choose **Lock as edge loop** to close the small gap. The other guides
+still steer the overall flow. **Preview** tries to fit one connected row of
+edges along the locked guide and highlights the fitted edges in **Quad flow**.
+If it cannot fit the loop, edit its shape, raise the face target, or choose
+**Unlock edge loop** and preview again. **Apply** requires a successful fit
+while the lock is active.
+
+This pass searches existing polygon edges in a band around the guide.
+It walks forward by arc length and closes the cycle through its start.
+The worker projects the selected edge vertices onto the source near the
+guide and checks the full cycle's coverage and the neighboring triangle
+orientations before accepting the fit. The selected row uses the current
+face budget. Very small or tightly crossing curves may need a denser
+result or more control over the chart layout.
 
 ### Size around thin parts
 
