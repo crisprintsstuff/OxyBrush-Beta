@@ -23,40 +23,114 @@ pub(super) fn extract(source: &Mesh, opts: &AutoRetopoOptions, spacing: f32, siz
         return None;
     }
     let directions = nearby_directions(&graph, pins, spacing * 2.5);
+    let faces = pair_faces(&cage, &graph.normals, &directions, opts.sharp_angle_deg)?;
+    let mesh = mesh_from_polygons(&Extracted { positions: cage.positions, faces }, opts.pure_quad).ok()?;
+    crate::check_watertight(&mesh).then_some(mesh)
+}
+
+pub(super) fn pair_voxel_faces(cage: &Mesh, sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
+    pair_faces(cage, &[], &[], sharp_angle)
+}
+
+struct Pair {
+    faces: [usize; 2],
+    corners: [u32; 4],
+    quality: f32,
+    guided: bool,
+}
+
+impl Pair {
+    fn other(&self, face: usize) -> usize {
+        self.faces[0] ^ self.faces[1] ^ face
+    }
+}
+
+fn pair_faces(cage: &Mesh, normals: &[Vec3], directions: &[Option<Vec3>], sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
     let mut incident = HashMap::with_capacity(cage.triangle_count() * 2);
     let mut candidates = Vec::new();
-    let sharp = opts.sharp_angle_deg.clamp(0.0, 60.0).to_radians().cos();
+    let sharp = sharp_angle.clamp(0.0, 60.0).to_radians().cos();
     for (face, tri) in cage.triangles.iter().copied().enumerate() {
         for i in 0..3 {
             let [a, b, c] = [tri[i], tri[(i + 1) % 3], tri[(i + 2) % 3]];
             if let Some((other, d)) = incident.remove(&[b, a]) {
                 let corners = [a, d, b, c];
-                if let Some((quality, guided)) = pair_quality(&graph, &directions, corners, sharp) {
-                    candidates.push((quality, face, other, corners, guided));
+                if let Some((quality, guided)) = pair_quality(&cage.positions, normals, directions, corners, sharp) {
+                    candidates.push(Pair { faces: [face, other], corners, quality, guided });
                 }
             } else {
                 incident.insert([a, b], (face, c));
             }
         }
     }
-    candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
-    let mut used = vec![false; cage.triangle_count()];
-    let mut faces = Vec::with_capacity(cage.triangle_count());
-    let mut used_guides = false;
-    for (_, a, b, corners, guided) in candidates {
-        if !used[a] && !used[b] {
-            used[a] = true;
-            used[b] = true;
-            used_guides |= guided;
-            faces.push(corners.to_vec());
-        }
-    }
-    if !used_guides {
+    candidates.sort_unstable_by(|a, b| b.quality.total_cmp(&a.quality).then_with(|| a.faces.cmp(&b.faces)));
+    let matches = match_faces(cage.triangle_count(), &candidates);
+    let used_guides = matches.iter().flatten().any(|&pair| candidates[pair].guided);
+    if (!directions.is_empty() && !used_guides) || matches.iter().all(Option::is_none) {
         return None;
     }
-    faces.extend(cage.triangles.iter().zip(used).filter(|(_, used)| !used).map(|(tri, _)| tri.to_vec()));
-    let mesh = mesh_from_polygons(&Extracted { positions: cage.positions, faces }, opts.pure_quad).ok()?;
-    crate::check_watertight(&mesh).then_some(mesh)
+    let faces = matches
+        .iter()
+        .enumerate()
+        .filter_map(|(i, pair)| match pair {
+            Some(pair) => {
+                let candidate = &candidates[*pair];
+                (candidate.faces[0] == i).then(|| candidate.corners.to_vec())
+            }
+            None => Some(cage.triangles[i].to_vec()),
+        })
+        .collect();
+    Some(faces)
+}
+
+fn match_faces(count: usize, candidates: &[Pair]) -> Vec<Option<usize>> {
+    let mut matched = vec![None; count];
+    let mut neighbors = vec![[usize::MAX; 3]; count];
+    for (i, pair) in candidates.iter().enumerate() {
+        let [a, b] = pair.faces;
+        for face in [a, b] {
+            if let Some(slot) = neighbors[face].iter_mut().find(|slot| **slot == usize::MAX) {
+                *slot = i;
+            }
+        }
+        if matched[a].is_none() && matched[b].is_none() {
+            matched[a] = Some(i);
+            matched[b] = Some(i);
+        }
+    }
+    // Pair two leftover triangles through one already matched pair. Both
+    // replacement quads passed the same shape and crease tests as the first
+    // pass. Keep guide coverage when the old pair was guided.
+    for a in 0..count {
+        if matched[a].is_some() {
+            continue;
+        }
+        let mut best: Option<(f32, [usize; 5])> = None;
+        for &ab in neighbors[a].iter().take_while(|&&i| i != usize::MAX) {
+            let b = candidates[ab].other(a);
+            let Some(bc) = matched[b] else { continue };
+            let c = candidates[bc].other(b);
+            for &cd in neighbors[c].iter().take_while(|&&i| i != usize::MAX) {
+                let d = candidates[cd].other(c);
+                if d == a || matched[d].is_some() {
+                    continue;
+                }
+                if candidates[bc].guided && !candidates[ab].guided && !candidates[cd].guided {
+                    continue;
+                }
+                let gain = candidates[ab].quality + candidates[cd].quality - candidates[bc].quality;
+                if gain > 0.0 && best.is_none_or(|(score, ..)| gain > score) {
+                    best = Some((gain, [ab, b, c, cd, d]));
+                }
+            }
+        }
+        if let Some((_, [ab, b, c, cd, d])) = best {
+            matched[a] = Some(ab);
+            matched[b] = Some(ab);
+            matched[c] = Some(cd);
+            matched[d] = Some(cd);
+        }
+    }
+    matched
 }
 
 /// Carry a nearby pin along the cage's edges. This keeps a hint on its
@@ -95,9 +169,15 @@ fn nearby_directions(graph: &Graph, pins: HashMap<usize, Vec3>, reach: f32) -> V
     field.into_iter().map(|sample| sample.map(|(_, direction)| direction)).collect()
 }
 
-fn pair_quality(graph: &Graph, guides: &[Option<Vec3>], corners: [u32; 4], sharp: f32) -> Option<(f32, bool)> {
+fn pair_quality(
+    positions: &[Vec3],
+    normals: &[Vec3],
+    guides: &[Option<Vec3>],
+    corners: [u32; 4],
+    sharp: f32,
+) -> Option<(f32, bool)> {
     let ids = corners.map(|v| v as usize);
-    let p = ids.map(|i| graph.positions[i]);
+    let p = ids.map(|i| positions[i]);
     let n0 = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
     let n1 = (p[2] - p[0]).cross(p[3] - p[0]).normalize_or_zero();
     let flatness = n0.dot(n1);
@@ -115,8 +195,8 @@ fn pair_quality(graph: &Graph, guides: &[Option<Vec3>], corners: [u32; 4], sharp
             return None;
         }
         shape += (1.0 - incoming.dot(outgoing).abs()) * 0.25;
-        if let Some(guide) = guides[ids[i]] {
-            let across = graph.normals[ids[i]].cross(guide);
+        if let Some(&guide) = guides.get(ids[i]).and_then(Option::as_ref) {
+            let across = normals[ids[i]].cross(guide);
             let score = |edge: Vec3| edge.dot(guide).powi(2).max(edge.dot(across).powi(2));
             alignment += 0.5 * (score(incoming) + score(outgoing));
             samples += 1;

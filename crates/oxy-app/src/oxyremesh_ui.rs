@@ -6,6 +6,8 @@ use crate::splat_ui::{BoundScan, RemeshRebind};
 use egui::{Button, Color32, DragValue, Rect, Stroke, Ui, pos2};
 use glam::Vec2;
 use oxy_mesh::Mesh;
+use oxy_mesh::raycast::RaycastIndex;
+use oxy_topo::auto_retopo::guide_grid;
 use oxy_topo::auto_retopo::locked_loop::{self, Failure, GuidePoint};
 use oxy_topo::auto_retopo::preview::{self, Quality};
 use oxy_topo::{AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
@@ -71,6 +73,8 @@ pub(crate) struct Draft {
     preview: Option<Preview>,
     show_result: bool,
     show_missed_edges: bool,
+    show_junctions: bool,
+    fit_guide_grid: bool,
 }
 
 pub struct Preview {
@@ -78,6 +82,8 @@ pub struct Preview {
     generation: u64,
     output: AutoRetopoResult,
     quality: Quality,
+    junction_rays: Option<RaycastIndex>,
+    grid_missed: bool,
     locked_loops: Vec<(usize, Result<Vec<u32>, Failure>)>,
     scan: Option<RemeshRebind>,
 }
@@ -89,6 +95,12 @@ impl Preview {
 }
 
 impl Draft {
+    fn can_fit_grid(&self) -> bool {
+        self.guides.len() == 2
+            && self.locked.is_empty()
+            && self.guides.iter().all(|guide| guide.len() >= 2 && !locked_loop::can_close(guide))
+    }
+
     fn invalidate(&mut self) {
         self.generation += 1;
         self.preview = None;
@@ -209,6 +221,8 @@ fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covere
         preview: None,
         show_result: false,
         show_missed_edges: false,
+        show_junctions: false,
+        fit_guide_grid: false,
     });
 }
 
@@ -250,6 +264,8 @@ pub(crate) fn calculate(ed: &mut Editor) {
         })
         .collect::<Vec<_>>();
     let locked: Vec<_> = draft.locked.iter().map(|&index| (index, draft.guides[index].clone())).collect();
+    let grid =
+        (draft.fit_guide_grid && draft.can_fit_grid()).then(|| [draft.guides[0].clone(), draft.guides[1].clone()]);
     let (session, generation) = (draft.id, draft.generation);
     let piece = ed.scene.active();
     // A dense contour costs more to parameterize. Keep the usual
@@ -259,7 +275,8 @@ pub(crate) fn calculate(ed: &mut Editor) {
     let scan = BoundScan::capture(&ed.scene, Some(piece.id));
     ed.start_draft_job(JOB.into(), move || {
         let mut remesh_options = options.clone();
-        remesh_options.transfer_attributes &= locked.is_empty();
+        let refit = !locked.is_empty() || grid.is_some();
+        remesh_options.transfer_attributes &= !refit;
         let mut output = oxy_topo::auto_retopo_with_report(&mesh, remesh_options).map_err(|err| err.to_string())?;
         let paths: Vec<_> = locked.iter().map(|(_, path)| path.as_slice()).collect();
         let (cycles, rebuilt) = locked_loop::fit_preview_loops(&mesh, &mut output.mesh, &paths, &options);
@@ -267,12 +284,31 @@ pub(crate) fn calculate(ed: &mut Editor) {
         if rebuilt {
             output.method = AutoRetopoMethod::LockedLoop;
         }
-        if !locked.is_empty() && options.transfer_attributes {
+        let mut grid_missed = false;
+        if let Some([a, b]) = grid {
+            if let Some(result) = guide_grid::fit(&mesh, &output.mesh, [&a, &b], &options) {
+                output.mesh = result;
+                output.method = AutoRetopoMethod::GuideGrid;
+            } else {
+                grid_missed = true;
+            }
+        }
+        if refit && options.transfer_attributes {
             oxy_topo::transfer_attributes(&[&mesh], &mut output.mesh);
         }
         let quality = preview::measure(&mesh, &output.mesh, &guides, &options);
+        let junction_rays = (!quality.junctions.markers.is_empty()).then(|| RaycastIndex::new(&output.mesh));
         let scan = scan.map(|source| crate::splat_ui::remesh_rebind(source, &mesh, &output.mesh));
-        Ok(JobResult::OxyRemeshPreview(Box::new(Preview { session, generation, output, quality, locked_loops, scan })))
+        Ok(JobResult::OxyRemeshPreview(Box::new(Preview {
+            session,
+            generation,
+            output,
+            quality,
+            junction_rays,
+            grid_missed,
+            locked_loops,
+            scan,
+        })))
     });
 }
 
@@ -300,6 +336,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     } else {
         match preview.output.method {
             AutoRetopoMethod::Field | AutoRetopoMethod::LockedLoop => "OxyRemesh preview ready",
+            AutoRetopoMethod::GuideGrid => "OxyRemesh fit a grid between the guides",
             AutoRetopoMethod::BoxCharts => "OxyRemesh built a quad grid along the box edges",
             AutoRetopoMethod::RadialCharts { .. } => "OxyRemesh fit quads to the guide charts",
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
@@ -531,6 +568,36 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
                         }
                     }
                 }
+                if draft.show_junctions
+                    && let Some(rays) = &preview.junction_rays
+                {
+                    let eye = camera.eye();
+                    let forward = camera.forward();
+                    let outline = Stroke::new(1.0, Color32::BLACK);
+                    let warning = ui.visuals().warn_fg_color;
+                    for marker in &preview.quality.junctions.markers {
+                        let vertex = marker.vertex as usize;
+                        let position = mesh.positions[vertex];
+                        let point = GuidePoint { position, normal: mesh.normals[vertex] };
+                        let Some(pixel) = project(point).filter(|p| painter.clip_rect().contains(*p)) else {
+                            continue;
+                        };
+                        let offset = position - eye;
+                        let ray = if camera.orthographic { forward * offset.dot(forward) } else { offset };
+                        let distance = ray.length();
+                        let reach = distance - camera.world_per_pixel(position, h) * 1.25;
+                        if distance <= 0.0 || rays.blocks_view(mesh, position - ray, ray / distance, reach) {
+                            continue;
+                        }
+                        if marker.three_way {
+                            painter.circle(pixel, 3.0, warning, outline);
+                        } else {
+                            let offsets = [(0.0, -4.0), (4.0, 0.0), (0.0, 4.0), (-4.0, 0.0)];
+                            let points = offsets.map(|(x, y)| pixel + egui::vec2(x, y));
+                            painter.add(egui::Shape::convex_polygon(points.to_vec(), accent, outline));
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -691,6 +758,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     .checkbox(&mut draft.options.mask_density, "Use mask for density")
                     .on_hover_text("Paint a sculpt mask before opening Flow guides to request smaller quads.")
                     .changed();
+                if draft.can_fit_grid() {
+                    changed |= ui
+                        .checkbox(&mut draft.fit_guide_grid, "Fit grid between guides")
+                        .on_hover_text("Use two open guides on the same surface as the outer rows of a quad grid.")
+                        .changed();
+                }
                 if changed {
                     draft.invalidate();
                 }
@@ -722,6 +795,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         };
                         ui.small(label);
                     }
+                    AutoRetopoMethod::GuideGrid => {
+                        ui.small("Grid fitted between guides");
+                    }
                     AutoRetopoMethod::RadialCharts { field_error } => {
                         let label = if draft.options.adaptivity > 0.0 || draft.options.mask_density {
                             "Radial guide charts · even spacing"
@@ -738,6 +814,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small(label).on_hover_text(field_error.to_string());
                     }
                 }
+                if preview.grid_missed {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Couldn’t fit a grid between these guides.");
+                }
                 for (index, result) in &preview.locked_loops {
                     let number = index + 1;
                     match result {
@@ -752,6 +831,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                             };
                             ui.colored_label(ui.visuals().warn_fg_color, text);
                         }
+                    }
+                }
+                let junctions = &preview.quality.junctions;
+                if draft.show_result {
+                    ui.checkbox(&mut draft.show_junctions, "Show junctions");
+                    if draft.show_junctions {
+                        ui.small(format!("● {} three-way · ◆ {} five or more", junctions.three_way, junctions.five_plus))
+                            .on_hover_text("Counts interior vertices by their polygon edges. Four-way vertices are regular. Dense previews show a sample of the markers.");
                     }
                 }
                 if let Some(percent) = preview.quality.sharp_edges {
@@ -821,6 +908,20 @@ mod tests {
     }
 
     #[test]
+    fn guide_grid_is_available_for_two_open_guides() {
+        let mut ed = editor();
+        draw(&mut ed, 270.0);
+        assert!(!ed.oxyremesh_draft.as_ref().unwrap().can_fit_grid());
+        draw(&mut ed, 330.0);
+        assert!(ed.oxyremesh_draft.as_ref().unwrap().can_fit_grid());
+        draw(&mut ed, 300.0);
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        assert!(!draft.can_fit_grid());
+        draft.delete_selected();
+        assert!(draft.can_fit_grid());
+    }
+
+    #[test]
     fn move_and_delete_independent_guides_without_sculpting() {
         let mut ed = editor();
         let original = ed.scene.active().mesh.to_data();
@@ -867,6 +968,8 @@ mod tests {
                 generation: draft.generation,
                 output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
                 quality: Quality::default(),
+                junction_rays: None,
+                grid_missed: false,
                 locked_loops: Vec::new(),
                 scan: None,
             }
@@ -956,6 +1059,8 @@ mod tests {
             generation: draft.generation,
             output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
             quality: Quality::default(),
+            junction_rays: None,
+            grid_missed: false,
             locked_loops: vec![(0, Ok(vec![0, 1, 2, 3])), (1, Err(Failure::NoFit))],
             scan: None,
         };

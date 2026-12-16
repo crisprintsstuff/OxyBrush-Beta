@@ -12,6 +12,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Roughness and metallic projection.** Switch between base color, roughness, and metallic in one projection draft, then apply all painted channels together.
 - **Material stencils.** Stamp or brush through a PNG or JPEG into Roughness or Metallic. Use image brightness or pick a channel from a packed texture.
 - **OxyRemesh preview diagnostics.** Compare the output count with the target, check alignment beside each flow guide, and highlight sampled sharp edges the output missed.
+- **OxyRemesh junction overlay.** Show where three or five or more polygon edges meet in **Quad flow**.
+- **OxyRemesh grids between guides.** Fit a shared quad grid between two open guides on a curved surface when the boundary fits the cage.
 - **OxyRemesh detail density.** Adaptivity gives narrow regions more of the face budget. Enable **Use mask for density** to place extra quads with the sculpt mask.
 - **Locked OxyRemesh loops.** Lock and edit several closed guides independently on one mesh. Preview their separate edge rows at one face target and apply them together.
 
@@ -21,6 +23,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **OxyRemesh locked loops on curved meshes.** If the first cage misses the loop, the preview can rebuild a closed, connected mesh around the guide while keeping the output near the face target and preserving through-holes. Recovery spaces out the rim edges, retains nearby crease samples, and relaxes neighboring quads to reduce pinching.
 - **Closely spaced OxyRemesh locks.** The overlap check accounts for the requested face density. When nearby guides compete for the same row, the preview can try the missed guide first.
 - **OxyRemesh voxel recovery.** Prefer a valid surface closer to the requested face count and check it again after projection.
+- **Fewer OxyRemesh junctions.** Voxel recovery can pair neighboring triangles before converting to quads. Guided pairing can replace an earlier match to join two leftover triangles.
 
 - **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.
 
