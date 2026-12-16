@@ -6,6 +6,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::uv_cut::UvCutTopology;
 
+mod projected;
 mod review;
 pub use review::{UnwrapReview, review_layout};
 
@@ -35,9 +36,8 @@ pub struct Unwrapped {
     pub cut_edges: Vec<[u32; 2]>,
 }
 
-/// Respect marked seams. When the resulting charts aren't disks, first cut
-/// between dominant normal directions, then complete any remaining cuts with
-/// a spanning forest. Coordinates are returned in the original corner order.
+/// Respect marked seams and grow connected projected charts where automatic
+/// cuts are needed. Coordinates are returned in the original corner order.
 pub fn unwrap_and_pack(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -62,6 +62,10 @@ pub fn unwrap_and_pack(
         return Ok(result);
     }
     drop(marked);
+
+    if let Some(result) = projected::unwrap(positions, triangles, &normals, seams, marked_count) {
+        return Ok(result);
+    }
 
     // Normal-direction charts leave annuli on some closed surfaces, such as
     // the top of a torus. Spatial cuts break those rings and limit the length
@@ -186,7 +190,7 @@ fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize
         charts[chart_of[face[0]]].faces.push(face.map(|v| local[v]));
     }
 
-    let Some(mut flat) = charts
+    let Some(flat) = charts
         .into_iter()
         .map(|chart| {
             let vertices: Vec<_> =
@@ -207,7 +211,11 @@ fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize
     else {
         return Err(UnwrapError::FlatteningFailed);
     };
-    let packed = pack(&mut flat, count).ok_or(UnwrapError::PackingFailed)?;
+    pack_cut(flat, cut, marked_count)
+}
+
+fn pack_cut(mut flat: Vec<FlatChart>, cut: &UvCutTopology, marked_count: usize) -> Result<Unwrapped, UnwrapError> {
+    let packed = pack(&mut flat, cut.source_vertices.len()).ok_or(UnwrapError::PackingFailed)?;
     let corners: Vec<_> = cut.triangles.iter().map(|t| t.map(|v| packed[v])).collect();
     if corners.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 0.0) {
         return Err(UnwrapError::PackingFailed);
@@ -259,7 +267,7 @@ fn disk_border(faces: &[[usize; 3]], vertex_count: usize) -> Option<Vec<usize>> 
 
 fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<FlatChart> {
     let border = disk_border(&chart.faces, points.len())?;
-    let mut uv = planar_chart(points, &chart.faces, &border).or_else(|| harmonic_chart(points, rows, &border))?;
+    let uv = planar_chart(points, &chart.faces, &border).or_else(|| harmonic_chart(points, rows, &border))?;
     let mut surface_area = 0.0;
     let mut uv_area = 0.0;
     for &[a, b, c] in &chart.faces {
@@ -270,7 +278,10 @@ fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<
         uv_area += area;
         surface_area += (points[b] - points[a]).cross(points[c] - points[a]).length();
     }
-    let scale = (surface_area / uv_area).sqrt();
+    flat_chart(chart.vertices, uv, (surface_area / uv_area).sqrt())
+}
+
+fn flat_chart(vertices: Vec<usize>, mut uv: Vec<DVec2>, scale: f64) -> Option<FlatChart> {
     let (min, max) = bounds(&uv);
     if (max - min).y > (max - min).x {
         for p in &mut uv {
@@ -282,11 +293,7 @@ fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<
         *p = (*p - min) * scale;
     }
     let size = (max - min) * scale;
-    (size.is_finite() && size.min_element() > 0.0).then_some(FlatChart {
-        vertices: chart.vertices,
-        coordinates: uv,
-        size,
-    })
+    (size.is_finite() && size.min_element() > 0.0).then_some(FlatChart { vertices, coordinates: uv, size })
 }
 
 fn bounds(points: &[DVec2]) -> (DVec2, DVec2) {
@@ -481,7 +488,20 @@ mod tests {
         assert!(out.corners.iter().flatten().all(|uv| uv.min_element() > 0.0 && uv.max_element() < 1.0));
     }
     #[test]
-    fn dense_torus_uses_spatial_cuts_to_pack_without_collapsed_corners() {
+    fn projected_charts_open_a_curved_torus_and_keep_the_marked_seam() {
+        let mesh = oxy_mesh::primitives::torus(64, 28, 0.75, 0.3);
+        let [a, b, _] = mesh.triangles[0];
+        let seam = [a.min(b), a.max(b)];
+        let out = unwrap_and_pack(&mesh.positions, &mesh.triangles, &[seam]).unwrap();
+        assert!(out.cut_edges.contains(&seam));
+        assert!(out.automatic_cuts > 0 && out.automatic_cuts < mesh.triangle_count() / 4);
+        let review = review_layout(&mesh.positions, &mesh.triangles, &out.corners);
+        assert!(review.stretched.is_empty());
+        assert!(review.overlap_complete && review.overlapping.is_empty());
+    }
+
+    #[test]
+    fn dense_torus_packs_without_collapsed_corners() {
         let mesh = oxy_mesh::primitives::torus(256, 96, 0.75, 0.3);
         let out = unwrap_and_pack(&mesh.positions, &mesh.triangles, &[]).unwrap();
         assert_eq!(out.corners.len(), mesh.triangle_count());

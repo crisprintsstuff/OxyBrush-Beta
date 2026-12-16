@@ -31,8 +31,12 @@ pub fn review_layout(positions: &[Vec3], triangles: &[[u32; 3]], corners: &[[Vec
                 .then_some(face)
         })
         .collect();
-    let (overlapping, overlap_complete) = find_overlaps(corners, corners.len().saturating_mul(64).max(1_000_000));
+    let (overlapping, overlap_complete) = check_overlaps(corners);
     UnwrapReview { stretched, overlapping, overlap_complete }
+}
+
+pub(super) fn check_overlaps(corners: &[[Vec2; 3]]) -> (Vec<usize>, bool) {
+    find_overlaps(corners, corners.len().saturating_mul(64).max(1_000_000))
 }
 
 type Bounds = [Vec2; 2];
@@ -153,7 +157,7 @@ fn find_overlaps(corners: &[[Vec2; 3]], mut budget: usize) -> (Vec<usize>, bool)
     (overlaps.into_iter().enumerate().filter_map(|(i, overlap)| overlap.then_some(i)).collect(), complete)
 }
 
-fn overlaps_area(a: [DVec2; 3], b: [DVec2; 3]) -> bool {
+pub(super) fn overlaps_area(a: [DVec2; 3], b: [DVec2; 3]) -> bool {
     // A separating axis for triangles is perpendicular to an edge of one
     // of them. Including points exactly on that axis allows shared borders.
     let separated = |[a, b, c]: [DVec2; 3], other: [DVec2; 3]| {

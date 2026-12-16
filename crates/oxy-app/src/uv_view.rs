@@ -36,6 +36,7 @@ fn seam_editable(piece: &oxy_doc::Piece) -> bool {
 #[derive(Default)]
 pub(crate) struct UvView {
     pub open: bool,
+    auto_unwrap_requested: bool,
     shown: bool,
     checker: bool,
     pick: bool,
@@ -185,6 +186,10 @@ fn drawable(uv: [Vec2; 3]) -> bool {
 }
 
 impl UvView {
+    pub(crate) fn request_auto_unwrap(&mut self) {
+        self.open = true;
+        self.auto_unwrap_requested = true;
+    }
     fn sync(&mut self, target: Option<(Target, &Mesh)>, ctx: &egui::Context) {
         let key = target.map(|(key, _)| key);
         if self.target != key {
@@ -289,8 +294,8 @@ impl UvView {
                     ui.label("Finishing previous unwrap…");
                 }
             } else if ui
-                .add_enabled(enabled, egui::Button::new("Unwrap and pack…"))
-                .on_hover_text("Preview a packed UV layout from the marked seams")
+                .add_enabled(enabled, egui::Button::new("Auto Unwrap…"))
+                .on_hover_text("Preview packed UV islands and use any marked seams")
                 .clicked()
             {
                 action = Some(UnwrapAction::Preview);
@@ -467,9 +472,8 @@ impl UvView {
 }
 
 impl Editor {
-    fn uv_view_active(&self) -> bool {
-        self.uv_view.open
-            && self.show_panels
+    fn uv_workspace_active(&self) -> bool {
+        self.show_panels
             && self.layout == UiLayout::Workspaces
             && self.workspace.selected == Workspace::Paint
             && self.workspace.addon().is_none()
@@ -477,11 +481,22 @@ impl Editor {
             && self.viewing_shot().is_none()
     }
 
+    fn uv_view_active(&self) -> bool {
+        self.uv_view.open && self.uv_workspace_active()
+    }
+
     pub(crate) fn uv_view_canvas(&mut self, ui: &mut Ui, mut canvas: Rect) -> Rect {
         self.uv_view.shown = self.uv_view_active() && canvas.width() >= 360.0 && canvas.height() >= 135.0;
         let unwrap_target = self.unwrap_target();
         if let Some(error) = self.uv_view.sync_unwrap(unwrap_target, ui.ctx()) {
             self.status = error;
+        }
+        if std::mem::take(&mut self.uv_view.auto_unwrap_requested) {
+            if self.uv_view.shown {
+                self.begin_unwrap(ui.ctx());
+            } else {
+                self.status = "Expand the viewport to open the Auto Unwrap preview".into();
+            }
         }
         if !self.uv_view.shown {
             return canvas;
@@ -615,7 +630,7 @@ impl Editor {
             topology: piece.mesh.topology_version(),
             previous: draft.layout.corners,
         };
-        self.history.record("Unwrap and pack UVs", step);
+        self.history.record("Auto Unwrap UVs", step);
         self.uv_view.checker = true;
         self.status = "Applied packed UV layout".into();
         true
@@ -623,8 +638,19 @@ impl Editor {
 
     fn uv_seam_piece(&self) -> Option<&oxy_doc::Piece> {
         self.uv_target()?;
+        self.seam_editable_piece()
+    }
+
+    fn seam_editable_piece(&self) -> Option<&oxy_doc::Piece> {
         let piece = self.scene.try_active()?;
         (self.poly_edit.is_none() && self.retopo.is_none() && seam_editable(piece)).then_some(piece)
+    }
+
+    pub(crate) fn can_start_auto_unwrap(&self) -> bool {
+        self.uv_workspace_active()
+            && !self.job_blocks_active()
+            && self.uv_view.unwrap_job.is_none()
+            && self.seam_editable_piece().is_some()
     }
 
     pub(crate) fn uv_seam_wire_piece(&self) -> Option<u64> {

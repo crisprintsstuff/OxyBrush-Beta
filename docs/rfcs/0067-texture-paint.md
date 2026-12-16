@@ -68,10 +68,10 @@ marks as cuts. Marks are stored separately from coordinates
 and textures. Rebuilding the topology can remove marks, and Undo restores
 the seam marks with the original mesh.
 
-## Unwrap and pack
+## Auto Unwrap
 
-In **Paint > UV view**, click **Unwrap and pack…** on a visible,
-single-level mesh. A worker prepares the layout using the marked seams.
+In **Paint**, click **Auto Unwrap…** to open UV view with a draft for a visible,
+single-level mesh. With UV view open, use the same action after marking seams. A worker prepares the layout using the marked seams.
 If the cuts do not form disk charts, the unwrap adds cuts and reports them
 in the preview. A checker appears on the model and the new islands show
 in the UV pane. **Apply UV layout** stores the coordinates in one Undo
@@ -85,7 +85,7 @@ nondegenerate triangles.
 
 ### Review an unwrap
 
-During **Unwrap and pack**, show the proposed automatic seams in cyan and the
+During **Auto Unwrap**, show the proposed automatic seams in cyan and the
 artist's marked seams in orange in both the UV pane and the viewport. The UV
 pane flags triangles with more than 2:1 directional stretch and triangles that
 share UV area with another triangle. Toggle each highlight to inspect it on
@@ -95,6 +95,15 @@ reaches its search limit, show that its result is partial.
 **Cancel** returns to the saved layout so the artist can adjust seam marks and
 preview again. **Apply UV layout** commits the coordinates in one Undo step.
 Automatic seams are preview feedback, and the artist's marks remain editable.
+
+### Keep automatic islands connected
+
+When the marked seams leave a surface that needs automatic cuts, grow charts
+along mesh edges. Start with the largest remaining face and keep neighbors
+whose projection stays within a directional stretch bound and clears the
+faces already in the chart. Keep marked edges at chart boundaries. Pack the
+result using the existing padding and relative surface area rules. The prior
+unwrap remains a fallback if the projected layout fails validation.
 
 ## Paintable layer masks
 

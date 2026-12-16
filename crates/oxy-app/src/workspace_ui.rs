@@ -776,6 +776,17 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
         }
         Workspace::Paint => {
             ui.toggle_value(&mut ed.uv_view.open, "UV view");
+            if !ed.uv_view.open
+                && ui
+                    .add_enabled(ed.can_start_auto_unwrap(), egui::Button::new("Auto Unwrap…"))
+                    .on_hover_text("Open UV view and preview an automatically packed layout")
+                    .on_disabled_hover_text(
+                        "Select a visible single-level mesh of up to 500,000 triangles and finish any active edit",
+                    )
+                    .clicked()
+            {
+                ed.uv_view.request_auto_unwrap();
+            }
             crate::texture_paint::controls(ui, ed);
             if !ed.texture_paint {
                 if tips::button(ui, "Color Filter…", Cmd::ColorFilterWindow).clicked() {
