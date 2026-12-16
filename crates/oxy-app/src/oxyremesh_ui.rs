@@ -4,7 +4,7 @@ use crate::editor::{Drag, Editor, JobResult, PointerButton};
 use crate::keymap::{NavAction, NavButton};
 use crate::splat_ui::{BoundScan, RemeshRebind};
 use egui::{Button, Color32, DragValue, Rect, Stroke, Ui, pos2};
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 use oxy_mesh::Mesh;
 use oxy_topo::auto_retopo::locked_loop::{self, Failure, GuidePoint};
 use oxy_topo::auto_retopo::preview::{self, Quality};
@@ -771,6 +771,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
 
     fn editor() -> Editor {
         let mut ed = Editor::for_tests();
