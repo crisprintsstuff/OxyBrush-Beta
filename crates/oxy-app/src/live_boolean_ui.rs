@@ -100,7 +100,7 @@ pub struct Bake {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     Result,
     Operands,
     SculptOperand,
@@ -186,7 +186,7 @@ pub(crate) fn open(ed: &mut Editor) {
     restore(ed);
 }
 
-fn schedule(ed: &mut Editor) {
+pub(crate) fn schedule(ed: &mut Editor) {
     if ed.documents.iter().any(|doc| doc.job.is_some()) {
         return;
     }
@@ -213,6 +213,19 @@ fn schedule(ed: &mut Editor) {
         };
         Ok(JobResult::LiveBooleanPreview(Box::new(Preview { draft: id, inputs, result, fields })))
     });
+}
+
+pub(crate) fn preview_running(ed: &Editor) -> bool {
+    ed.job.as_ref().is_some_and(|job| job.label == JOB)
+}
+
+pub(crate) fn set_view(ed: &mut Editor, view: View) {
+    if let Some(draft) = &mut ed.live_boolean_draft
+        && draft.view != view
+    {
+        draft.view = view;
+        ed.pointer_up();
+    }
 }
 
 pub(crate) fn finish(doc: &mut Document, mut preview: Preview) -> String {
@@ -451,7 +464,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut bake_result = false;
     let mut clear = false;
     let busy = ed.documents.iter().any(|doc| doc.job.is_some());
-    let calculating = ed.job.as_ref().is_some_and(|job| job.label == JOB);
+    let calculating = preview_running(ed);
     let baking = ed.job.as_ref().is_some_and(|job| job.label == BAKE_JOB);
     let doc = &mut ed.documents[ed.active_document];
     let draft = doc.live_boolean_draft.as_mut().unwrap();
@@ -525,10 +538,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             clear = ui.button("Clear setup").clicked();
         });
     });
-    if draft.view != view {
-        draft.view = view;
-        ed.pointer_up();
-    }
+    set_view(ed, view);
     if clear {
         change_setup(ed, None, "Clear Live Boolean");
         ed.live_boolean_draft = None;
@@ -564,80 +574,6 @@ mod tests {
             assert!(Instant::now() < deadline, "Boolean preview timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
-    }
-
-    #[test]
-    fn sculpt_operand_carves_the_selected_cutter_while_the_result_updates() {
-        use crate::editor::{Drag, PointerButton};
-        use glam::{Vec2, Vec3};
-        use oxy_sculpt::BrushKind;
-
-        let mut ed = Editor::for_tests();
-        ed.show_welcome = false;
-        ed.canvas_full = ed.canvas;
-        ed.camera.snap(0.0, 0.0);
-        ed.brush_kind = BrushKind::Draw;
-        ed.brush_radius_pt = 70.0;
-        ed.scene.pieces = vec![
-            Piece::new("Base", oxy_mesh::primitives::icosphere(3, 0.85)),
-            Piece::new("Cutter", oxy_mesh::primitives::icosphere(3, 0.67)),
-        ];
-        ed.scene.set_active(0);
-        let base = ed.scene.active().id;
-        let cutter = ed.scene.pieces[1].id;
-        let positions = ed.scene.pieces[1].mesh.positions.iter().map(|&p| p - Vec3::Z * 0.43).collect();
-        ed.scene.pieces[1].mesh.replace_positions(positions);
-        let original_base = ed.scene.pieces[0].mesh.positions.clone();
-        let original_cutter = ed.scene.pieces[1].mesh.positions.clone();
-        open(&mut ed);
-        ed.scene.live_boolean.as_mut().unwrap().resolution = 32;
-        schedule(&mut ed);
-        wait(&mut ed);
-        let result_before = ed.preview_mesh_mut().unwrap().topology_version();
-
-        ed.scene.set_active(1);
-        ed.live_boolean_draft.as_mut().unwrap().view = View::SculptOperand;
-        assert_eq!(sculpt_operand(&ed), Some(cutter));
-        assert_eq!(ed.preview_in_place(), Some(base));
-        let center = Vec2::new(400.0, 300.0);
-        let (origin, direction) = ed.camera.ray(center, ed.canvas_size());
-        assert_eq!(ed.pick_piece(origin, direction).unwrap().0, 0, "the base is in front");
-        assert!(ed.surface_hit_at(center).is_some());
-
-        // Invert carves the selected cutter even when the base is nearer.
-        ed.modifiers.alt = true;
-        ed.pointer_moved(center);
-        ed.pointer_down(PointerButton::Primary);
-        assert_eq!(ed.scene.active().id, cutter);
-        assert!(matches!(ed.drag, Drag::Stroke { .. }), "{}", ed.status);
-        ed.pointer_moved(center + Vec2::new(25.0, 0.0));
-        let started = Instant::now();
-        schedule(&mut ed);
-        assert!(ed.job.is_some());
-        assert!(!ed.job_blocks_active());
-        assert_eq!(ed.preview_mesh_mut().unwrap().topology_version(), result_before);
-
-        ed.pointer_moved(center + Vec2::new(50.0, 15.0));
-        ed.pointer_up();
-        assert_eq!(ed.scene.pieces[0].mesh.positions, original_base);
-        assert_ne!(ed.scene.pieces[1].mesh.positions, original_cutter);
-        wait(&mut ed);
-        schedule(&mut ed);
-        if ed.job.is_some() {
-            wait(&mut ed);
-        }
-        eprintln!("Boolean stroke preview settled in {:?}", started.elapsed());
-        assert_ne!(ed.preview_mesh_mut().unwrap().topology_version(), result_before);
-        let setup = ed.scene.live_boolean.as_ref().unwrap();
-        let preview = ed.live_boolean_draft.as_ref().unwrap().preview.as_ref().unwrap();
-        assert!(preview.inputs.matches(&ed.scene, setup));
-
-        ed.undo();
-        assert_eq!(ed.scene.pieces[1].mesh.positions, original_cutter);
-        assert_eq!(ed.scene.pieces.len(), 2);
-        ed.live_boolean_draft.as_mut().unwrap().view = View::Result;
-        assert!(sculpt_operand(&ed).is_none());
-        assert_eq!(ed.preview_in_place(), Some(base));
     }
 
     #[test]

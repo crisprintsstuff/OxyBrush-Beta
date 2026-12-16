@@ -20,8 +20,8 @@ Alt/Option reverses the brush on the selected operand. Switch to
 
 While sculpting, the preview shows the latest completed result. It
 recomputes in the background as you edit the operands, order, operation,
-or resolution. Undo restores the source mesh and the next preview uses
-that restored shape.
+or resolution. Undo and Redo work while the preview recalculates. The
+next preview uses the restored source shape.
 
 **Bake result** makes a new mesh and hides the originals. Undo removes
 the baked result and restores the setup and source visibility. Choose
