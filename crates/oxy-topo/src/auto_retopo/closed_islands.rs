@@ -58,6 +58,7 @@ pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRe
     let mut diagonals = EdgeSet::new();
     let mut groups = Vec::new();
     let mut offset = 0;
+    let mut adaptivity_retries = 0;
     for (((id, shell), mut options), target) in shells.into_iter().zip(inputs).zip(targets) {
         options.target_faces = target;
         let uniform_group = shell
@@ -65,7 +66,20 @@ pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRe
             .first()
             .copied()
             .filter(|group| options.transfer_attributes && shell.groups.iter().all(|id| id == group));
-        let result = solve(&Mesh::from_data(shell), options, true)
+        let shell = Mesh::from_data(shell);
+        let result = solve(&shell, options.clone(), true)
+            .or_else(|reason| {
+                if options.adaptivity <= 0.0 {
+                    return Err(reason);
+                }
+                // A small face budget can leave too little room for the
+                // requested density variation. Retry only this island and
+                // keep its guides, mask and topology checks.
+                options.adaptivity = 0.0;
+                let result = solve(&shell, options, true).or(Err(reason))?;
+                adaptivity_retries += 1;
+                Ok(result)
+            })
             .map_err(|reason| AutoRetopoError::IslandFailed { island: id + 1, reason: Box::new(reason) })?;
         let mesh = result.mesh;
         diagonals.extend(mesh.quad_diagonals_ref().iter().map(|edge| edge.map(|v| v + offset)));
@@ -82,7 +96,7 @@ pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRe
     let mut data = MeshData::join(&parts);
     data.groups = groups;
     let mesh = mesh_from_triangles_and_diagonals(data, diagonals);
-    Ok(AutoRetopoResult { mesh, method: AutoRetopoMethod::ClosedIslands { count } })
+    Ok(AutoRetopoResult { mesh, method: AutoRetopoMethod::ClosedIslands { count, adaptivity_retries } })
 }
 
 fn face_targets(areas: impl Iterator<Item = f64> + Clone, target: u32, count: u32, reserve: u32) -> Vec<u32> {
@@ -129,7 +143,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out.method, AutoRetopoMethod::ClosedIslands { count: 2 });
+        assert_eq!(out.method, AutoRetopoMethod::ClosedIslands { count: 2, adaptivity_retries: 0 });
         let (quads, triangles) = out.mesh.quad_and_triangle_counts();
         assert_eq!(triangles, 0);
         assert!(quads.abs_diff(target_faces as usize) < 180, "{quads}");

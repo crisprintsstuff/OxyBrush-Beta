@@ -193,7 +193,7 @@ pub enum AutoRetopoMethod {
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
     SourceRefinement,
-    ClosedIslands { count: u32 },
+    ClosedIslands { count: u32, adaptivity_retries: u32 },
 }
 
 pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
@@ -365,7 +365,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
                 let method = if guided {
                     AutoRetopoMethod::GuidePairs { field_error: error }
                 } else {
-                    AutoRetopoMethod::ClosedIslands { count: 1 }
+                    AutoRetopoMethod::ClosedIslands { count: 1, adaptivity_retries: 0 }
                 };
                 (mesh, method)
             } else {

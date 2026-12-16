@@ -69,7 +69,7 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. On a curved shoulder, draw several guides along the upper arm and preview. Enable **Show junctions** in **Quad flow**. Look for circles at three-way junctions and diamonds at vertices with five or more edges. Orbit to verify the markers follow the surface. Switch to **Original** to inspect the guides and back to **Quad flow** to compare.
 9. Draw two open guides along the same curved area, with their ends roughly opposite each other. Enable **Fit grid between guides** and preview. Check for a joined grid and examine its four boundaries. Try guides that cross or face opposite sides and check that an unsuccessful grid fit is reported.
 10. Import a UV-mapped closed quad mesh with several disconnected islands in one piece. Request roughly five times its current quad count and run **OxyRemesh** without guides. Check the refinement status, count, silhouette, and each island. Compare the UV checker, including at a seam, before and after refining. Undo once to restore the original mesh and UV layout.
-11. On that same source, request fewer faces than it has. In **Quad flow**, check the rebuilt island count, inspect small islands and openings, and verify the source is intact in **Original**. Apply once and undo once to check that every island changes together.
+11. On that same source, request fewer faces than it has. In **Quad flow**, check the rebuilt island count, inspect small islands and openings, and verify the source is intact in **Original**. Repeat with Adaptivity 1. If Quad flow reports that an island used Adaptivity 0, check that it still has a closed cage. Apply once and undo once to check that every island changes together.
 
 ### Manual retopology
 

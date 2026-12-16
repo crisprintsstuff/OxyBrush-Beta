@@ -26,7 +26,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Fewer OxyRemesh junctions.** Voxel recovery can pair neighboring triangles before converting to quads. Guided pairing can replace an earlier match to join two leftover triangles.
 - **OxyRemesh refinement for dense closed pieces.** If the field and voxel routes fail, OxyRemesh can subdivide the existing polygons at a compatible face target. It also uses this route to keep separate closed islands together in one piece.
 - **UV preservation during OxyRemesh source refinement.** The refined surface keeps its texture coordinates and marked seams.
-- **OxyRemesh on closed islands.** Rebuild each island against its own source surface and preview all the results together. The islands share one face target and stay in one piece.
+- **OxyRemesh on closed islands.** Rebuild each island against its own source surface and preview all the results together. The islands share one face target and stay in one piece. An island can retry at Adaptivity 0 when adaptive sizing fails.
 
 - **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.
 

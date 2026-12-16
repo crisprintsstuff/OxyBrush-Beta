@@ -819,8 +819,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small("Refined the source surface")
                             .on_hover_text("Subdivided existing polygons to reach the face target while preserving the original surface and islands.");
                     }
-                    AutoRetopoMethod::ClosedIslands { count } => {
+                    AutoRetopoMethod::ClosedIslands { count, adaptivity_retries } => {
                         ui.small(format!("Rebuilt {count} closed islands"));
+                        if *adaptivity_retries > 0 {
+                            let islands = if *adaptivity_retries == 1 { "island" } else { "islands" };
+                            ui.small(format!("Used Adaptivity 0 on {adaptivity_retries} {islands}"));
+                        }
                     }
                 }
                 if preview.grid_missed {
