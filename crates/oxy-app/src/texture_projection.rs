@@ -1,11 +1,13 @@
-//! Screen-space base-color strokes on a temporary texture layer stack.
+//! Screen-space paint strokes on a temporary texture layer stack.
 
 use crate::editor::{Drag, Editor, NavigationInput};
-use crate::texture_paint::{blend_color, commit_layers, paint_stack, preview_revision};
+use crate::texture_paint::{blend_color, blend_material, commit_layers, material_base, paint_stack, preview_revision};
 use crate::texture_stencil::{Destination, Geometry, View};
 use glam::{Vec2, Vec3};
-use oxy_mesh::render_material::{BaseColorLayerSource, BaseColorLayers, RenderTexture};
-use oxy_render::BaseColorPreview;
+use oxy_mesh::render_material::{
+    BaseColorLayerSource, BaseColorLayers, MaterialChannel, MaterialLayerBase, MaterialLayerSource, RenderTexture,
+};
+use oxy_render::{BaseColorPreview, TexturePreviews};
 use oxy_sculpt::BrushKind;
 use std::sync::{
     Arc,
@@ -32,13 +34,16 @@ impl Session {
         matches!(self.projection.state, State::Ready(_))
     }
 
-    pub(crate) fn preview(&self) -> Option<BaseColorPreview<'_>> {
-        (self.draft.revision != 0).then_some(BaseColorPreview::Stroke {
-            size: self.draft.stack.size,
-            rgb: &self.draft.rgb,
-            revision: self.draft.revision,
-            baked_vertex_color: self.draft.stack.has_vertex_color_bake(),
-        })
+    pub(crate) fn matches(&self, ed: &Editor) -> bool {
+        available(ed) && self.destination.matches(ed)
+    }
+
+    pub(crate) fn previews(&self) -> TexturePreviews<'_> {
+        let stack = &self.draft.stack;
+        TexturePreviews {
+            base_color: self.draft.color.preview(stack.size, stack.has_vertex_color_bake()),
+            material: self.draft.material.preview(stack.size, false),
+        }
     }
 }
 
@@ -61,23 +66,35 @@ struct Pending {
 
 struct Prepared {
     bins: Vec<Vec<Texel>>,
-    initial_rgb: Option<Vec<u8>>,
+    initial_maps: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Projection {
     fn prepare(view: View, geometry: Arc<Geometry>, draft: &Draft) -> Self {
         let size = draft.stack.size;
-        let initial_stack = draft.rgb.is_empty().then(|| draft.stack.clone());
+        let initial = draft.color.rgb.is_empty().then(|| (draft.stack.clone(), draft.material_base.clone()));
         let (tx, result) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             let prepared = project_texels(size, view, &geometry, &worker_stop)
-                .map(|bins| Prepared { bins, initial_rgb: initial_stack.map(|stack| stack.composite().rgb.to_vec()) });
+                .map(|bins| Prepared { bins, initial_maps: initial.map(|(stack, base)| initial_maps(&stack, &base)) });
             let _ = tx.send(prepared);
         });
         Self { view, state: State::Preparing(Pending { stop, result }) }
     }
+}
+
+fn initial_maps(stack: &BaseColorLayers, base: &MaterialLayerBase) -> (Vec<u8>, Vec<u8>) {
+    let base = stack.material_base.as_ref().unwrap_or(base);
+    let count = stack.size[0] as usize * stack.size[1] as usize;
+    let material = if base.map.is_none() && !stack.has_material_channels() {
+        let [roughness, metallic] = base.values;
+        [255, roughness, metallic].repeat(count)
+    } else {
+        (0..count).flat_map(|index| stack.material_pixel(index, base)).collect()
+    };
+    (stack.composite().rgb.to_vec(), material)
 }
 
 impl Drop for Pending {
@@ -93,19 +110,48 @@ struct Texel {
     unmasked: f32,
 }
 
+#[derive(Clone, Copy)]
+enum Ink {
+    Color([f32; 3]),
+    Material(MaterialChannel, u8),
+}
+
 struct Stroke {
     source: Arc<[u8]>,
     last: Option<(Vec2, f32)>,
-    color: [f32; 3],
+    ink: Ink,
+    unused_channel: Option<MaterialChannel>,
+}
+
+#[derive(Default)]
+struct PreviewMap {
+    rgb: Vec<u8>,
+    revision: u64,
+}
+
+impl PreviewMap {
+    fn preview(&self, size: [u32; 2], baked_vertex_color: bool) -> Option<BaseColorPreview<'_>> {
+        (self.revision != 0).then_some(BaseColorPreview::Stroke {
+            size,
+            rgb: &self.rgb,
+            revision: self.revision,
+            baked_vertex_color,
+        })
+    }
+
+    fn into_texture(self, size: [u32; 2]) -> Option<RenderTexture> {
+        (self.revision != 0).then(|| RenderTexture { size, rgb: self.rgb.into() })
+    }
 }
 
 struct Draft {
     stack: BaseColorLayers,
-    rgb: Vec<u8>,
+    material_base: MaterialLayerBase,
+    color: PreviewMap,
+    material: PreviewMap,
     coverage: Vec<f32>,
     touched: Vec<usize>,
     stroke: Option<Stroke>,
-    revision: u64,
 }
 
 fn bin(position: Vec2, viewport: Vec2) -> [usize; 2] {
@@ -148,86 +194,159 @@ fn project_texels(size: [u32; 2], view: View, geometry: &Geometry, stop: &Atomic
     any.then_some(bins)
 }
 
+struct Sweep {
+    start: Vec2,
+    end: Vec2,
+    viewport: Vec2,
+    radius: f32,
+    strength: [f32; 2],
+}
+
+impl Sweep {
+    fn paint<const N: usize>(
+        &self,
+        bins: &[Vec<Texel>],
+        dst: &mut Arc<[u8]>,
+        source: &[u8],
+        coverage: &mut [f32],
+        touched: &mut Vec<usize>,
+        blend: impl Fn([u8; N], f32) -> [u8; N],
+    ) {
+        let [start_strength, strength] = self.strength;
+        if start_strength.max(strength) <= 0.0 {
+            return;
+        }
+        let reach = Vec2::splat(self.radius);
+        let [x0, y0] = bin(self.start.min(self.end) - reach, self.viewport);
+        let [x1, y1] = bin(self.start.max(self.end) + reach, self.viewport);
+        let delta = self.end - self.start;
+        let inv_length_sq = delta.length_squared().max(1e-6).recip();
+        let start_strength = if delta == Vec2::ZERO { strength } else { start_strength };
+        let strength_change = strength - start_strength;
+        let radius_sq = self.radius * self.radius;
+
+        let dst = Arc::make_mut(dst).as_chunks_mut::<N>().0;
+        let source = source.as_chunks::<N>().0;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for &Texel { index, position, unmasked } in &bins[y * BINS + x] {
+                    let offset = position - self.start;
+                    let along = (offset.dot(delta) * inv_length_sq).clamp(0.0, 1.0);
+                    let falloff = (1.0 - (offset - delta * along).length_squared() / radius_sq).max(0.0);
+                    let weight = falloff * falloff * (start_strength + along * strength_change) * unmasked;
+                    if weight <= coverage[index] {
+                        continue;
+                    }
+                    coverage[index] = weight;
+                    let pixel = blend(source[index], weight);
+                    if dst[index] != pixel {
+                        dst[index] = pixel;
+                        touched.push(index);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Draft {
-    fn new(stack: BaseColorLayers) -> Self {
+    fn new(stack: BaseColorLayers, material_base: MaterialLayerBase) -> Self {
         let [w, h] = stack.size;
         Self {
             stack,
-            rgb: Vec::new(),
+            material_base,
+            color: PreviewMap::default(),
+            material: PreviewMap::default(),
             coverage: vec![0.0; w as usize * h as usize],
             touched: Vec::new(),
             stroke: None,
-            revision: 0,
         }
     }
 
-    fn start_stroke(&mut self, color: [f32; 3]) {
-        let BaseColorLayerSource::Paint(rgba) = &self.stack.layers[self.stack.selected].source else {
-            unreachable!("projection targets a Paint layer");
+    fn start_stroke(&mut self, ink: Ink) -> bool {
+        self.finish_stroke();
+        let mut unused_channel = None;
+        let source = match ink {
+            Ink::Color(_) => {
+                let BaseColorLayerSource::Paint(rgba) = &self.stack.layers[self.stack.selected].source else {
+                    unreachable!("projection targets a Paint layer");
+                };
+                rgba
+            }
+            Ink::Material(channel, value) => {
+                let slot = channel.index();
+                if self.stack.layers[self.stack.selected].material[slot].is_none() {
+                    if !self.stack.enable_material_channel(channel, value, self.material_base.clone()) {
+                        return false;
+                    }
+                    unused_channel = Some(channel);
+                }
+                let Some(MaterialLayerSource::Paint(pixels)) = &self.stack.layers[self.stack.selected].material[slot]
+                else {
+                    unreachable!("projection targets a Paint layer");
+                };
+                pixels
+            }
         };
         self.coverage.fill(0.0);
-        self.stroke = Some(Stroke { source: Arc::clone(rgba), last: None, color });
+        self.stroke = Some(Stroke { source: Arc::clone(source), last: None, ink, unused_channel });
+        true
+    }
+
+    fn finish_stroke(&mut self) {
+        if let Some(channel) = self.stroke.take().and_then(|stroke| stroke.unused_channel) {
+            self.stack.layers[self.stack.selected].material[channel.index()] = None;
+            if !self.stack.has_material_channels() {
+                self.stack.material_base = None;
+            }
+        }
     }
 
     fn paint(&mut self, bins: &[Vec<Texel>], position: Vec2, viewport: Vec2, radius: f32, strength: f32) {
         let Some(stroke) = &mut self.stroke else { return };
         let (start, start_strength) = stroke.last.replace((position, strength)).unwrap_or((position, strength));
-        if start_strength.max(strength) <= 0.0 {
-            return;
-        }
-        let reach = Vec2::splat(radius);
-        let [x0, y0] = bin(start.min(position) - reach, viewport);
-        let [x1, y1] = bin(start.max(position) + reach, viewport);
-        let delta = position - start;
-        let inv_length_sq = delta.length_squared().max(1e-6).recip();
-        let start_strength = if delta == Vec2::ZERO { strength } else { start_strength };
-        let strength_change = strength - start_strength;
-        let radius_sq = radius * radius;
-
+        let sweep = Sweep { start, end: position, viewport, radius, strength: [start_strength, strength] };
         let layer = &mut self.stack.layers[self.stack.selected];
-        let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
-            unreachable!("projection targets a Paint layer");
-        };
-        let rgba = Arc::make_mut(rgba).as_chunks_mut::<4>().0;
-        let source = stroke.source.as_chunks::<4>().0;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for &Texel { index, position, unmasked } in &bins[y * BINS + x] {
-                    let offset = position - start;
-                    let along = (offset.dot(delta) * inv_length_sq).clamp(0.0, 1.0);
-                    let falloff = (1.0 - (offset - delta * along).length_squared() / radius_sq).max(0.0);
-                    let weight = falloff * falloff * (start_strength + along * strength_change) * unmasked;
-                    if weight <= self.coverage[index] {
-                        continue;
+        match stroke.ink {
+            Ink::Color(color) => {
+                let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+                    unreachable!("projection targets a Paint layer");
+                };
+                sweep.paint(bins, rgba, &stroke.source, &mut self.coverage, &mut self.touched, |old, weight| {
+                    blend_color(old, color, weight)
+                });
+                if !self.touched.is_empty() {
+                    layer.color_enabled = true;
+                    let rgb = self.color.rgb.as_chunks_mut::<3>().0;
+                    for index in self.touched.drain(..) {
+                        rgb[index] = self.stack.pixel(index);
                     }
-                    self.coverage[index] = weight;
-                    let pixel = blend_color(source[index], stroke.color, weight);
-                    if rgba[index] != pixel {
-                        rgba[index] = pixel;
-                        self.touched.push(index);
-                    }
+                    self.color.revision = preview_revision();
                 }
             }
-        }
-        if !self.touched.is_empty() {
-            let rgb = self.rgb.as_chunks_mut::<3>().0;
-            for index in self.touched.drain(..) {
-                rgb[index] = self.stack.pixel(index);
+            Ink::Material(channel, value) => {
+                let Some(MaterialLayerSource::Paint(pixels)) = &mut layer.material[channel.index()] else {
+                    unreachable!("projection targets a Paint layer");
+                };
+                sweep.paint(bins, pixels, &stroke.source, &mut self.coverage, &mut self.touched, |old, weight| {
+                    blend_material(old, value, weight)
+                });
+                if !self.touched.is_empty() {
+                    stroke.unused_channel = None;
+                    let base = self.stack.material_base.as_ref().expect("a material channel needs a base");
+                    let rgb = self.material.rgb.as_chunks_mut::<3>().0;
+                    for index in self.touched.drain(..) {
+                        rgb[index] = self.stack.material_pixel(index, base);
+                    }
+                    self.material.revision = preview_revision();
+                }
             }
-            self.revision = preview_revision();
         }
     }
 }
 
 fn available(ed: &Editor) -> bool {
-    ed.material_brush.channel.is_none()
-        && !ed.uv_picking()
-        && ed.uv_seam_wire_piece().is_none()
-        && !ed.job_blocks_active()
-}
-
-fn matches(ed: &Editor, session: &Session) -> bool {
-    available(ed) && session.destination.matches(ed)
+    !ed.uv_picking() && ed.uv_seam_wire_piece().is_none() && !ed.job_blocks_active()
 }
 
 pub(crate) fn start(ed: &mut Editor) -> bool {
@@ -248,7 +367,7 @@ pub(crate) fn start(ed: &mut Editor) -> bool {
         return false;
     };
     let geometry = Arc::new(geometry);
-    let draft = Draft::new(stack);
+    let draft = Draft::new(stack, material_base(piece));
     let projection = Projection::prepare(View::capture(ed), Arc::clone(&geometry), &draft);
 
     ed.texture_stencil.open = false;
@@ -272,7 +391,7 @@ pub(crate) fn cancel(ed: &mut Editor) -> bool {
 
 pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
     let Some(session) = &ed.projection_paint else { return };
-    if !matches(ed, session) {
+    if !session.matches(ed) {
         cancel(ed);
         ed.status = "Painting target changed. Projection paint discarded.".into();
         ctx.request_repaint();
@@ -300,8 +419,9 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
         }
         State::Preparing(pending) => match pending.result.try_recv() {
             Ok(Some(prepared)) => {
-                if let Some(rgb) = prepared.initial_rgb {
-                    session.draft.rgb = rgb;
+                if let Some((color, material)) = prepared.initial_maps {
+                    session.draft.color.rgb = color;
+                    session.draft.material.rgb = material;
                 }
                 session.projection.state = State::Ready(prepared.bins);
                 ed.status = "Paint on the model, then apply or cancel".into();
@@ -320,7 +440,7 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
 
 pub(crate) fn press(ed: &mut Editor, position: Vec2) -> bool {
     let Some(session) = &ed.projection_paint else { return false };
-    if !matches(ed, session) {
+    if !session.matches(ed) {
         cancel(ed);
         ed.status = "Painting target changed. Projection paint discarded.".into();
         return true;
@@ -328,8 +448,14 @@ pub(crate) fn press(ed: &mut Editor, position: Vec2) -> bool {
     if session.projection.view != View::capture(ed) || !session.ready() {
         return true;
     }
-    let color = (ed.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).to_array();
-    ed.projection_paint.as_mut().unwrap().draft.start_stroke(color);
+    let ink = match ed.material_brush.channel {
+        Some(channel) => Ink::Material(channel, ed.material_brush.value(channel)),
+        None => Ink::Color((ed.paint_color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).to_array()),
+    };
+    if !ed.projection_paint.as_mut().unwrap().draft.start_stroke(ink) {
+        ed.status = "This piece has reached its texture layer memory limit".into();
+        return true;
+    }
     ed.drag = Drag::ProjectionPaint;
     paint_to(ed, position);
     true
@@ -337,7 +463,7 @@ pub(crate) fn press(ed: &mut Editor, position: Vec2) -> bool {
 
 pub(crate) fn paint_to(ed: &mut Editor, position: Vec2) {
     let Some(session) = &ed.projection_paint else { return };
-    if !matches(ed, session) {
+    if !session.matches(ed) {
         cancel(ed);
         ed.status = "Painting target changed. Projection paint discarded.".into();
         return;
@@ -362,25 +488,41 @@ pub(crate) fn paint_to(ed: &mut Editor, position: Vec2) {
 
 pub(crate) fn finish_stroke(ed: &mut Editor) {
     if let Some(session) = &mut ed.projection_paint {
-        session.draft.stroke = None;
+        session.draft.finish_stroke();
     }
     if matches!(ed.drag, Drag::ProjectionPaint) {
         ed.drag = Drag::None;
     }
 }
 
-pub(crate) fn preview(ed: &Editor) -> Option<BaseColorPreview<'_>> {
-    let session = ed.projection_paint.as_ref()?;
-    matches(ed, session).then(|| session.preview()).flatten()
+pub(crate) fn previews(ed: &Editor) -> TexturePreviews<'_> {
+    ed.projection_paint
+        .as_ref()
+        .filter(|session| session.matches(ed))
+        .map_or_else(TexturePreviews::default, Session::previews)
+}
+
+fn can_apply(ed: &Editor) -> bool {
+    if !matches!(ed.drag, Drag::None) {
+        return false;
+    }
+    let previews = previews(ed);
+    previews.base_color.is_some() || previews.material.is_some()
 }
 
 pub(crate) fn apply(ed: &mut Editor) -> bool {
-    if !matches!(ed.drag, Drag::None) || preview(ed).is_none() {
+    if !can_apply(ed) {
         return false;
     }
     let draft = ed.projection_paint.take().unwrap().draft;
-    let map = RenderTexture { size: draft.stack.size, rgb: draft.rgb.into() };
-    commit_layers(ed, draft.stack, Some(map), None, "Apply projection paint");
+    let size = draft.stack.size;
+    commit_layers(
+        ed,
+        draft.stack,
+        draft.color.into_texture(size),
+        draft.material.into_texture(size),
+        "Apply projection paint",
+    );
     ed.status = "Applied projection paint to Paint layer".into();
     true
 }
@@ -400,8 +542,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         }
     });
     ui.horizontal(|ui| {
-        if ui.add_enabled(matches!(ed.drag, Drag::None) && preview(ed).is_some(), egui::Button::new("Apply")).clicked()
-        {
+        if ui.add_enabled(can_apply(ed), egui::Button::new("Apply")).clicked() {
             apply(ed);
         }
         if ui.button("Cancel").clicked() {

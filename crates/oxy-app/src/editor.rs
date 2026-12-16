@@ -15795,7 +15795,7 @@ mod tests {
         prepare(&mut ed);
         stroke(&mut ed, 0.0, Vec3::X);
         stroke(&mut ed, 0.44, Vec3::Z);
-        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = projection::preview(&ed) else {
+        let Some(oxy_render::BaseColorPreview::Stroke { rgb, .. }) = projection::previews(&ed).base_color else {
             panic!("both strokes remain visible after pen-up");
         };
         for (x, y, channel) in [(399, 512, 1), (625, 512, 1), (399, 287, 0), (625, 287, 0)] {
@@ -15821,6 +15821,128 @@ mod tests {
         assert!(!ed.can_undo(), "both strokes are one undo step");
         ed.redo_scene();
         assert_eq!(ed.scene.active().render_textures, applied);
+    }
+
+    #[test]
+    fn projection_paint_switches_color_and_material_channels_in_one_editable_draft() {
+        use crate::texture_projection as projection;
+        use oxy_mesh::render_material::MaterialChannel;
+        use oxy_render::BaseColorPreview;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 24.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        ed.material_brush.channel = Some(MaterialChannel::Roughness);
+        let ctx = egui::Context::default();
+        let before = ed.scene.active().render_textures.clone();
+        let start = Instant::now();
+        assert!(projection::start(&mut ed), "{}", ed.status);
+        wait_for_projection_paint(&mut ed, &ctx);
+        eprintln!("1024 px color and material projection prepared in {:?}", start.elapsed());
+        let sweep = |ed: &mut Editor, y, channel| {
+            ed.material_brush.channel = channel;
+            projection::tick(ed, &ctx);
+            assert!(ed.projection_paint.as_ref().unwrap().ready(), "reusing the same view projection");
+            let left = ed.camera.project(Vec3::new(-0.55, y, 0.0), ed.canvas_size()).unwrap();
+            let right = ed.camera.project(Vec3::new(0.55, y, 0.0), ed.canvas_size()).unwrap();
+            ed.pointer = Some(left);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::ProjectionPaint), "{}", ed.status);
+            let start = Instant::now();
+            ed.pointer_moved(right);
+            eprintln!("1024 px projection sweep on {channel:?}: {:?}", start.elapsed());
+            ed.pointer_released();
+        };
+        let texel = |rgb: &[u8], x: usize, y: usize| rgb.as_chunks::<3>().0[y * 1024 + x];
+
+        sweep(&mut ed, 0.0, Some(MaterialChannel::Roughness));
+        assert!(projection::previews(&ed).base_color.is_none());
+        sweep(&mut ed, 0.38, Some(MaterialChannel::Metallic));
+        ed.paint_color = Vec3::Y;
+        sweep(&mut ed, -0.4, None);
+
+        let previews = projection::previews(&ed);
+        let Some(BaseColorPreview::Stroke { rgb: color, .. }) = previews.base_color else { panic!("color preview") };
+        let Some(BaseColorPreview::Stroke { rgb: material, .. }) = previews.material else {
+            panic!("material preview")
+        };
+        for x in [399, 625] {
+            assert!(texel(material, x, 512)[1] < 140, "roughness covers both UV charts");
+            assert_eq!(texel(material, x, 512)[2], 0);
+            assert_eq!(texel(material, x, 317)[1], 166);
+            assert!(texel(material, x, 317)[2] > 225, "metallic covers both UV charts");
+            let [r, g, b] = texel(color, x, 716);
+            assert!(r < 20 && g == 255 && b < 20);
+        }
+        assert_eq!(texel(material, 512, 512), [255, 166, 0], "the chart gap stays untouched");
+        assert_eq!(ed.scene.active().render_textures, before);
+        assert!(!ed.can_undo());
+        let (expected_color, expected_material) = (color.to_vec(), material.to_vec());
+        assert!(projection::apply(&mut ed));
+        let after = ed.scene.active().render_textures.clone();
+        assert_eq!(after.base_color.as_ref().unwrap().rgb.as_ref(), expected_color);
+        assert_eq!(after.metallic_roughness.as_ref().unwrap().rgb.as_ref(), expected_material);
+        let stack = after.base_color_layers.as_ref().unwrap();
+        assert_eq!(stack.layers.len(), 1);
+        assert!(stack.layers[0].color_enabled && stack.layers[0].material.iter().all(Option::is_some));
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(saved.pieces[0].render_textures, after);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, before);
+        assert!(!ed.can_undo(), "one Apply commits all three channels");
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().render_textures, after);
+    }
+
+    #[test]
+    fn material_only_projection_preserves_the_imported_base_and_skips_empty_channels() {
+        use crate::texture_projection as projection;
+        use oxy_mesh::render_material::{MaterialChannel, RenderTexture};
+        use oxy_render::BaseColorPreview;
+
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.brush_radius_pt = 45.0;
+        *ed.strength_mut(BrushKind::Paint) = 1.0;
+        let piece = ed.scene.active_mut();
+        piece.render_material.roughness = 0.8;
+        piece.render_material.metallic = 0.5;
+        piece.render_textures.metallic_roughness = Some(RenderTexture { size: [1, 1], rgb: vec![255, 128, 64].into() });
+        let before = piece.render_textures.clone();
+        let ctx = egui::Context::default();
+        let point = ed.camera.project(Vec3::new(-0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
+        let dab = |ed: &mut Editor| {
+            ed.pointer = Some(point);
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::ProjectionPaint), "{}", ed.status);
+            ed.pointer_released();
+        };
+
+        ed.material_brush.channel = Some(MaterialChannel::Metallic);
+        assert!(projection::start(&mut ed), "{}", ed.status);
+        wait_for_projection_paint(&mut ed, &ctx);
+        dab(&mut ed);
+        ed.material_brush.channel = Some(MaterialChannel::Roughness);
+        *ed.strength_mut(BrushKind::Paint) = 0.0;
+        dab(&mut ed);
+        let previews = projection::previews(&ed);
+        assert!(previews.base_color.is_none());
+        let Some(BaseColorPreview::Stroke { rgb, .. }) = previews.material else { panic!("material preview") };
+        let pixels = rgb.as_chunks::<3>().0;
+        assert_eq!(pixels[0], [255, 102, 32], "untouched material retains its imported map and multipliers");
+        let painted = pixels[512 * 1024 + 204];
+        assert_eq!(painted[1], 102);
+        assert!(painted[2] > 235, "the projected metallic dab is editable");
+        assert!(projection::apply(&mut ed));
+        let after = &ed.scene.active().render_textures;
+        assert!(after.base_color.is_none(), "material-only projection leaves base color alone");
+        let stack = after.base_color_layers.as_ref().unwrap();
+        assert!(!stack.layers[0].color_enabled);
+        assert!(stack.layers[0].material[MaterialChannel::Roughness.index()].is_none());
+        assert!(stack.layers[0].material[MaterialChannel::Metallic.index()].is_some());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().render_textures, before);
     }
 
     #[test]
@@ -15850,7 +15972,8 @@ mod tests {
             ed.pointer_released();
         };
         let snapshot = |ed: &Editor| {
-            let Some(oxy_render::BaseColorPreview::Stroke { rgb, revision, .. }) = projection::preview(ed) else {
+            let Some(oxy_render::BaseColorPreview::Stroke { rgb, revision, .. }) = projection::previews(ed).base_color
+            else {
                 panic!("paint should stay visible");
             };
             (rgb.to_vec(), revision)
@@ -15920,10 +16043,10 @@ mod tests {
             ed.pointer = ed.camera.project(Vec3::ZERO, ed.canvas_size());
             ed.pointer_down(PointerButton::Primary);
             ed.pointer_released();
-            assert!(projection::preview(&ed).is_some());
+            assert!(projection::previews(&ed).base_color.is_some());
             ed.camera.yaw += 0.1;
             projection::tick(&mut ed, &ctx);
-            assert!(projection::preview(&ed).is_some());
+            assert!(projection::previews(&ed).base_color.is_some());
             if change_mesh {
                 let mesh = &mut ed.scene.active_mut().mesh;
                 let moved = mesh.positions.iter().map(|&position| position + Vec3::Z * 0.01).collect();
