@@ -203,6 +203,14 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
 - Every change is one undo step. Exports don't include the copies: Make real first.",
     },
     Topic {
+        title: "Live Boolean",
+        keywords: "subtract union intersect cutter operand stack carve bake mesh",
+        body: "Select a closed mesh and open Mesh > Live Boolean… to start a stack. Pick the base and cutters, choose Subtract, Union, or Intersect, and use Add operation or the arrows to build and reorder the stack.\n\n\
+- In Sculpt operand, select the base or a cutter in Pieces. The translucent overlay shows the original mesh under your brush while the Boolean result updates. Undo restores the source edit.\n\
+- Use Result to inspect the preview by itself or Operands to see all the source meshes. Save the .oxb to keep the editable stack.\n\
+- Bake result creates a separate mesh. Choose a higher Bake resolution for finer details while keeping the interactive preview at a lower resolution.",
+    },
+    Topic {
         title: "Surface Noise",
         keywords: "displace displacement procedural texture grit pores alpha projection emboss invert",
         body: "Select a piece and open Tools > Surface detail > Surface Noise…, or find Surface Noise in the command palette (Ctrl+K). The preview moves vertices along the surface normals. Mask areas you want to protect before opening the panel, then leave Use mask enabled. Hidden vertices stay in place.\n\n\

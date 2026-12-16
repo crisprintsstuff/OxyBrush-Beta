@@ -970,7 +970,9 @@ impl App {
             None
         };
         let covered_sdf_source = crate::oxyremesh_ui::covered_sdf_source(ed);
-        let covered_boolean_tools = crate::live_boolean_ui::viewport_setup(ed).map(|setup| {
+        let boolean_setup = crate::live_boolean_ui::viewport_setup(ed);
+        let sculpt_operand = boolean_setup.and_then(|_| crate::live_boolean_ui::sculpt_operand(ed));
+        let covered_boolean_tools = boolean_setup.map(|setup| {
             let mut tools = [None; oxy_doc::live_boolean::MAX_OPERATIONS];
             for (slot, tool) in tools.iter_mut().zip(&setup.tools) {
                 *slot = tool.piece;
@@ -981,7 +983,8 @@ impl App {
             !patch_compare
                 && sdf_target != Some(p.id)
                 && covered_sdf_source != Some(p.id)
-                && !covered_boolean_tools.as_ref().is_some_and(|tools| tools.contains(&Some(p.id)))
+                && (sculpt_operand == Some(p.id)
+                    || !covered_boolean_tools.as_ref().is_some_and(|tools| tools.contains(&Some(p.id))))
                 && compare.map_or(p.visible, |pair| pair.contains(&p.id))
         };
         let ids: Vec<u64> = ed.scene.pieces.iter().filter(|p| shown(p)).map(|p| p.id).collect();
@@ -1014,7 +1017,7 @@ impl App {
         let proxied: Vec<u64> = if comparing {
             Vec::new()
         } else {
-            ids.iter().copied().filter(|&id| ed.lighter_proxy_mut(id).is_some()).collect()
+            ids.iter().copied().filter(|&id| Some(id) != sculpt_operand && ed.lighter_proxy_mut(id).is_some()).collect()
         };
         let proxy_id = |id: u64| id | PROXY_FLAG;
         let draft_count = if !comparing { ed.plugin_draft().len() } else { 0 };
@@ -1336,7 +1339,7 @@ impl App {
                     glass: glass.get(&p.id).copied(),
                 });
             } else if p.visible
-                && Some(p.id) != curve_piece
+                && (Some(p.id) != curve_piece || Some(p.id) == sculpt_operand)
                 && Some(p.id) != retopo_piece
                 && !morph_pair.is_some_and(|pair| pair.contains(&p.id))
             {
@@ -1365,7 +1368,7 @@ impl App {
                 items.push(oxy_render::DrawItem {
                     id: shown,
                     active: p.id == active,
-                    kind: DrawKind::Piece,
+                    kind: if Some(p.id) == sculpt_operand { DrawKind::OperandPreview } else { DrawKind::Piece },
                     material,
                     instances: None,
                     wireframe: Some(p.id) == tool_wire,

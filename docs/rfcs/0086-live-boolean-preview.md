@@ -1,6 +1,6 @@
 # RFC 0086 · Live Boolean preview
 
-**Status** · Saved, ordered stacks with cached previews in desktop Beta development
+**Status** · Saved, ordered stacks with cached previews and operand sculpting in desktop Beta development
 
 [Beta request](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/268) · [Stable tracking](https://github.com/crisprintsstuff/OxyBrush/issues/727)
 
@@ -12,10 +12,16 @@ one or more tools. **Subtract** cuts the tool out of the current result,
 **Add operation** appends a row. Use the arrows to move rows up or down.
 The stack runs from top to bottom.
 
-**Result** draws the preview. Select any operand in Pieces to transform
-it with the gizmo, or switch to **Operands** to sculpt the original
-surfaces. The preview updates as you edit the operands, order, operation,
-or resolution.
+**Result** draws the preview. Select an operand in Pieces to transform it
+with the gizmo. Choose **Sculpt operand** to show the selected original
+mesh translucently over the result. Brush the overlay to edit that mesh.
+Alt/Option reverses the brush on the selected operand. Switch to
+**Operands** to see all the original surfaces at once.
+
+While sculpting, the preview shows the latest completed result. It
+recomputes in the background as you edit the operands, order, operation,
+or resolution. Undo and Redo work while the preview recalculates. The
+next preview uses the restored source shape.
 
 **Bake result** makes a new mesh and hides the originals. Undo removes
 the baked result and restores the setup and source visibility. Choose
@@ -29,7 +35,7 @@ step. A deleted operand leaves a row you can replace or remove.
 
 Capture the order, operations, resolution, and each operand's mesh
 versions. Run one background evaluation at a time. Keep displaying the
-last surface while the same setup's operands move. Bake requires the
+last surface while the same setup's operands move or are sculpted. Bake requires the
 result to match current geometry and operation order. A bake at a
 separate resolution evaluates the full stack on a fresh lattice. It can
 resolve features absent from a coarse preview. The bake checks its raster

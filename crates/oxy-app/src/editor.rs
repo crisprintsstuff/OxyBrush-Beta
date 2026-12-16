@@ -3527,6 +3527,7 @@ impl Editor {
         let active = self.scene.active_index();
         let active_visible = comparison || self.scene.active().visible;
         let active_hit = active_visible.then(|| self.scene.active().mesh.raycast(o, d)).flatten();
+        let sculpting_boolean = crate::live_boolean_ui::sculpt_operand(self).is_some();
 
         // When Gizmo is active, Ctrl+click on the active mesh snaps the gizmo pivot
         // to the hit point and aligns its primary axis to the surface normal.
@@ -3585,10 +3586,12 @@ impl Editor {
         // A click without dragging isolates the group under the cursor, or
         // shows everything on empty space.
         if m.ctrl && m.shift {
-            let click_group = self
-                .pick_piece(o, d)
-                .filter(|(i, _)| *i == active)
-                .map(|(_, hit)| self.scene.active().mesh.groups()[hit.triangle as usize]);
+            let hit = if sculpting_boolean {
+                active_hit
+            } else {
+                self.pick_piece(o, d).filter(|(i, _)| *i == active).map(|(_, hit)| hit)
+            };
+            let click_group = hit.map(|hit| self.scene.active().mesh.groups()[hit.triangle as usize]);
             let action = if m.alt { SelectAction::Hide } else { SelectAction::ShowOnly };
             self.drag =
                 Drag::Select { action, points: vec![p], shape: self.selection_shape, click_group, pan_from: None };
@@ -3626,6 +3629,7 @@ impl Editor {
         // An invert-key click selects the foreground piece on this ray, even
         // when the ray also hits the active piece farther back.
         if m.alt
+            && !sculpting_boolean
             && let Some((i, hit)) = self.pick_piece(o, d)
             && i != active
             && active_hit.is_none_or(|active_hit| hit.t < active_hit.t)
@@ -6437,7 +6441,7 @@ impl Editor {
             self.cancel_spheres();
         }
         self.pointer_up();
-        if self.job.is_some() {
+        if self.job.is_some() && !crate::live_boolean_ui::preview_running(self) {
             self.status =
                 format!("Wait for the running operation to finish before {}", if undo { "undoing" } else { "redoing" });
             return false;
@@ -17065,6 +17069,83 @@ mod tests {
         assert_eq!(ed.retopo_surface_at(pixel), Some(retopo_hit));
         ed.scene.active_mut().visible = false;
         assert!(ed.pick_piece(origin, direction).is_none());
+    }
+
+    #[test]
+    fn sculpt_operand_carves_the_selected_cutter_while_the_result_updates() {
+        use crate::live_boolean_ui::{View, open, schedule, sculpt_operand, set_view};
+
+        let mut ed = Editor::for_tests();
+        ed.show_welcome = false;
+        ed.canvas_full = ed.canvas;
+        ed.camera.snap(0.0, 0.0);
+        ed.brush_kind = BrushKind::Draw;
+        ed.brush_radius_pt = 70.0;
+        ed.scene.pieces = vec![
+            Piece::new("Base", oxy_mesh::primitives::icosphere(3, 0.85)),
+            Piece::new("Cutter", oxy_mesh::primitives::icosphere(3, 0.67)),
+        ];
+        ed.scene.set_active(0);
+        let base = ed.scene.active().id;
+        let cutter = ed.scene.pieces[1].id;
+        let positions = ed.scene.pieces[1].mesh.positions.iter().map(|&p| p - Vec3::Z * 0.43).collect();
+        ed.scene.pieces[1].mesh.replace_positions(positions);
+        let original_base = ed.scene.pieces[0].mesh.positions.clone();
+        let original_cutter = ed.scene.pieces[1].mesh.positions.clone();
+        open(&mut ed);
+        ed.scene.live_boolean.as_mut().unwrap().resolution = 32;
+        schedule(&mut ed);
+        wait_job(&mut ed);
+        let result_before = ed.preview_mesh_mut().unwrap().topology_version();
+
+        ed.scene.set_active(1);
+        set_view(&mut ed, View::SculptOperand);
+        assert_eq!(sculpt_operand(&ed), Some(cutter));
+        assert_eq!(ed.preview_in_place(), Some(base));
+        let center = Vec2::new(400.0, 300.0);
+        let (origin, direction) = ed.camera.ray(center, ed.canvas_size());
+        assert_eq!(ed.pick_piece(origin, direction).unwrap().0, 0, "the base is in front");
+        assert!(ed.surface_hit_at(center).is_some());
+
+        // Invert carves the selected cutter even when the base is nearer.
+        ed.modifiers.alt = true;
+        ed.pointer_moved(center);
+        ed.pointer_down(PointerButton::Primary);
+        assert_eq!(ed.scene.active().id, cutter);
+        assert!(matches!(ed.drag, Drag::Stroke { .. }), "{}", ed.status);
+        ed.pointer_moved(center + Vec2::new(25.0, 0.0));
+        let started = Instant::now();
+        schedule(&mut ed);
+        assert!(ed.job.is_some());
+        assert!(!ed.job_blocks_active());
+        assert_eq!(ed.preview_mesh_mut().unwrap().topology_version(), result_before);
+
+        ed.pointer_moved(center + Vec2::new(50.0, 15.0));
+        ed.pointer_up();
+        assert_eq!(ed.scene.pieces[0].mesh.positions, original_base);
+        let edited_cutter = ed.scene.pieces[1].mesh.positions.clone();
+        assert_ne!(edited_cutter, original_cutter);
+
+        ed.undo();
+        assert_eq!(ed.scene.pieces[1].mesh.positions, original_cutter);
+        assert!(ed.job.is_some(), "Undo does not have to wait for a read-only preview");
+        ed.redo();
+        assert_eq!(ed.scene.pieces[1].mesh.positions, edited_cutter);
+        wait_job(&mut ed);
+        schedule(&mut ed);
+        if ed.job.is_some() {
+            wait_job(&mut ed);
+        }
+        eprintln!("Boolean stroke preview settled in {:?}", started.elapsed());
+        assert_ne!(ed.preview_mesh_mut().unwrap().topology_version(), result_before);
+        assert!(ed.status.starts_with("Live Boolean ready"), "{}", ed.status);
+
+        ed.undo();
+        assert_eq!(ed.scene.pieces[1].mesh.positions, original_cutter);
+        assert_eq!(ed.scene.pieces.len(), 2);
+        set_view(&mut ed, View::Result);
+        assert!(sculpt_operand(&ed).is_none());
+        assert_eq!(ed.preview_in_place(), Some(base));
     }
 
     #[test]

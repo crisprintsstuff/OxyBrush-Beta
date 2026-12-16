@@ -44,7 +44,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-15 (OxyBrush 6.0.0-beta.5.9)
+> **Last updated:** 2026-12-16 (OxyBrush 6.0.0-beta.5.9)
 
 
 
@@ -52,7 +52,7 @@
 
 | | |
 |---|---|
-| **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) supports saved, ordered Boolean operations, bakes up to 512 cells, and reuse of unchanged operand fields across preview updates. A Linux probe ran four 480,000-triangle operands. Moves that change voxel spacing take the longest. |
+| **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) supports saved, ordered Boolean operations, bakes up to 512 cells, and sculpting an operand while the result updates. Preview updates reuse unchanged operand fields. A Linux probe ran four 480,000-triangle operands. Moves that change voxel spacing take the longest. |
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
 | **Latest Beta release** | v6.0.0-beta.5.9 (2026-12-15). Save and reorder Live Boolean stacks, move commands between custom menus and the toolbar, and preview primitives with their material. [Release notes](releases/v6.0.0-beta.5.9.md) |
 | **Browser preview** | The static [Web Preview](https://crisprintsstuff.github.io/OxyBrush-Beta/) runs the shared sculpt engine locally with masking, drag-and-drop OBJ and OxyBrush projects, OBJ export, and local recovery. Published Beta releases build a matching WebAssembly package. [RFC 0077](rfcs/0077-browser-sculpt-preview.md) |

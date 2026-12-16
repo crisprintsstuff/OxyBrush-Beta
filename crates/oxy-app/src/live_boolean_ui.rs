@@ -99,9 +99,16 @@ pub struct Bake {
     mesh: Mesh,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    Result,
+    Operands,
+    SculptOperand,
+}
+
 pub(crate) struct Draft {
     id: u64,
-    show_result: bool,
+    view: View,
     bake_resolution: Option<u32>,
     requested: Option<Inputs>,
     preview: Option<Preview>,
@@ -112,7 +119,7 @@ impl Draft {
     fn new() -> Self {
         Self {
             id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
-            show_result: true,
+            view: View::Result,
             bake_resolution: None,
             requested: None,
             preview: None,
@@ -179,7 +186,7 @@ pub(crate) fn open(ed: &mut Editor) {
     restore(ed);
 }
 
-fn schedule(ed: &mut Editor) {
+pub(crate) fn schedule(ed: &mut Editor) {
     if ed.documents.iter().any(|doc| doc.job.is_some()) {
         return;
     }
@@ -206,6 +213,19 @@ fn schedule(ed: &mut Editor) {
         };
         Ok(JobResult::LiveBooleanPreview(Box::new(Preview { draft: id, inputs, result, fields })))
     });
+}
+
+pub(crate) fn preview_running(ed: &Editor) -> bool {
+    ed.job.as_ref().is_some_and(|job| job.label == JOB)
+}
+
+pub(crate) fn set_view(ed: &mut Editor, view: View) {
+    if let Some(draft) = &mut ed.live_boolean_draft
+        && draft.view != view
+    {
+        draft.view = view;
+        ed.pointer_up();
+    }
 }
 
 pub(crate) fn finish(doc: &mut Document, mut preview: Preview) -> String {
@@ -237,7 +257,7 @@ pub(crate) fn finish(doc: &mut Document, mut preview: Preview) -> String {
 
 pub(crate) fn viewport_setup(ed: &Editor) -> Option<&Setup<u64>> {
     let draft = ed.live_boolean_draft.as_ref()?;
-    if !draft.show_result
+    if draft.view == View::Operands
         || ed.sdf_draft.is_some()
         || ed.oxymorph_preview_pair().is_some()
         || ed.oxymorph_comparison().is_some()
@@ -263,6 +283,28 @@ pub(crate) fn viewport_setup(ed: &Editor) -> Option<&Setup<u64>> {
         && source(&ed.scene, setup.base).is_some()
         && setup.tools.iter().all(|tool| source(&ed.scene, tool.piece).is_some()))
     .then_some(setup)
+}
+
+fn selected_operand<'a>(scene: &'a Scene, setup: &Setup<u64>) -> Option<&'a Piece> {
+    let piece = scene.try_active().filter(|piece| eligible(piece) && piece.link.is_none())?;
+    let id = Some(piece.id);
+    (setup.base == id || setup.tools.iter().any(|tool| tool.piece == id)).then_some(piece)
+}
+
+/// In Sculpt operand view, brush input goes to the selected original mesh.
+/// The Boolean result stays a derived preview.
+pub(crate) fn sculpt_operand(ed: &Editor) -> Option<u64> {
+    if ed.live_boolean_draft.as_ref()?.view != View::SculptOperand
+        || ed.poly_edit.is_some()
+        || ed.retopo.is_some()
+        || ed.weight_paint_active()
+        || ed.texture_paint_active()
+        || ed.fur_comb_active()
+    {
+        return None;
+    }
+    let setup = ed.scene.live_boolean.as_ref()?;
+    selected_operand(&ed.scene, setup).map(|piece| piece.id)
 }
 
 pub(crate) fn preview_mesh(doc: &mut Document) -> Option<&mut Mesh> {
@@ -422,19 +464,29 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut bake_result = false;
     let mut clear = false;
     let busy = ed.documents.iter().any(|doc| doc.job.is_some());
-    let calculating = ed.job.as_ref().is_some_and(|job| job.label == JOB);
+    let calculating = preview_running(ed);
     let baking = ed.job.as_ref().is_some_and(|job| job.label == BAKE_JOB);
     let doc = &mut ed.documents[ed.active_document];
     let draft = doc.live_boolean_draft.as_mut().unwrap();
+    let mut view = draft.view;
     egui::Window::new("Live Boolean (Beta)").open(&mut open_window).show(ctx, |ui| {
         edit_stack(ui, &doc.scene, &mut setup);
         ui.add(crate::widgets::Bar(
             egui::Slider::new(&mut setup.resolution, MIN_RESOLUTION..=MAX_RESOLUTION).text("Preview resolution"),
         ));
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut draft.show_result, true, "Result");
-            ui.selectable_value(&mut draft.show_result, false, "Operands");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut view, View::Result, "Result");
+            ui.selectable_value(&mut view, View::Operands, "Operands");
+            ui.selectable_value(&mut view, View::SculptOperand, "Sculpt operand")
+                .on_hover_text("Show the selected source over the result and sculpt it with your brush.");
         });
+        if view == View::SculptOperand {
+            if let Some(piece) = selected_operand(&doc.scene, &setup) {
+                ui.label(format!("Sculpting {}", piece.name));
+            } else {
+                ui.label("Select an editable base or cutter in Pieces.");
+            }
+        }
         let current = draft.preview.as_ref().filter(|p| p.inputs.matches(&doc.scene, &setup));
         let valid_operands = !setup.tools.is_empty()
             && source(&doc.scene, setup.base).is_some()
@@ -456,8 +508,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         } else if let Some(preview) = current {
             match &preview.result {
                 Ok(Some(_)) => {
-                    if draft.show_result {
-                        ui.label("Select a piece in Pieces to move it. Switch to Operands to sculpt it.");
+                    if view == View::Result {
+                        ui.label("Select an operand in Pieces to move it or choose Sculpt operand to brush it.");
                     }
                 }
                 Ok(None) => {
@@ -486,6 +538,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             clear = ui.button("Clear setup").clicked();
         });
     });
+    set_view(ed, view);
     if clear {
         change_setup(ed, None, "Clear Live Boolean");
         ed.live_boolean_draft = None;
