@@ -19,6 +19,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **OxyRemesh quad grids on boxes.** Closed rectangular solids get regular rows across their flat faces and along their sharp edges. This also works on rotated boxes and thin slabs.
 - **OxyRemesh locked loops on curved meshes.** If the first cage misses the loop, the preview can rebuild a closed, connected mesh around the guide while keeping the output near the face target and preserving through-holes. Recovery spaces out the rim edges, retains nearby crease samples, and relaxes neighboring quads to reduce pinching.
+- **Closely spaced OxyRemesh locks.** The overlap check accounts for the requested face density. When nearby guides compete for the same row, the preview can try the missed guide first.
 - **OxyRemesh voxel recovery.** Prefer a valid surface closer to the requested face count and check it again after projection.
 
 - **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.

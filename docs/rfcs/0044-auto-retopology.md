@@ -138,6 +138,9 @@ commits the whole cage in one Undo step.
 The fitter searches existing polygon edges near each guide in arc-length
 order. The rows use distinct vertices. The worker projects the vertices
 onto the source and checks coverage and neighboring triangle orientations.
+If a nearby guide has already claimed a suitable row, the worker retries
+with missed guides first. The overlap tolerance is capped by the requested
+face spacing so a coarse first cage can still be rebuilt around separate guides.
 
 If the first cage misses, OxyRemesh can rebuild a closed, connected source
 of up to 120,000 triangles around all the reserved rows at the same face

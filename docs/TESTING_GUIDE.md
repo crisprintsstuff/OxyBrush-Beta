@@ -65,6 +65,7 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 4. Draw a guide that returns to its start and choose **Lock as edge loop**. In **Quad flow**, check that the highlighted edges meet in one cycle. Try a much smaller loop or lower the target. If the loop is missed, Apply should be disabled. Edit or unlock the guide and check that the preview clears.
 5. On a closed head, draw and lock a guide around each eyelid. Preview both at the same face target and check that two separate closed edge rows appear. Select one guide in **Original**, move a point and verify the old result clears and the other guide keeps its lock. Move one guide across the other and preview to check the warning and disabled Apply. Separate the guides, Preview again, Apply once, and Undo once to restore the source.
 6. On a baked SDF handle, lock a guide just outside one rim. Check for an even edge row, a face count near the target, and a clear opening. Inspect the shading around the rim after applying, then undo to restore the source.
+7. On a closed head, repeat the two-eyelid preview with the inner corners of the guides close together. Keep the face target fixed. Check whether the preview can fit two closed rows, and confirm that crossing the guides still reports an overlap.
 
 ### Manual retopology
 
