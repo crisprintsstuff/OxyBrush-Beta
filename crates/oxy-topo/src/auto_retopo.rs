@@ -15,6 +15,7 @@
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
 mod box_charts;
+pub mod guide_grid;
 mod guide_pairs;
 #[cfg(test)]
 mod handle_tests;
@@ -171,6 +172,7 @@ pub enum AutoRetopoMethod {
     Field,
     BoxCharts,
     LockedLoop,
+    GuideGrid,
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
@@ -2446,18 +2448,49 @@ mod tests {
 
     fn shoulder() -> Mesh {
         let mut mesh = primitives::quad_sphere(28, 1.0);
-        let positions = mesh
-            .positions
-            .iter()
-            .map(|&p| {
-                let shoulder = (-((p.x + 0.22) / 0.34).powi(2)).exp();
-                let torso = (1.0 - p.x).clamp(0.0, 1.0);
-                let radius = 0.36 + 0.32 * torso + 0.25 * shoulder;
-                Vec3::new(1.85 * p.x, p.y * radius + 0.23 * shoulder - 0.16 * p.x, p.z * radius * 0.9)
-            })
-            .collect();
+        let positions = mesh.positions.iter().copied().map(shoulder_point).collect();
         mesh.replace_positions(positions);
         mesh
+    }
+
+    fn shoulder_point(p: Vec3) -> Vec3 {
+        let shoulder = (-((p.x + 0.22) / 0.34).powi(2)).exp();
+        let torso = (1.0 - p.x).clamp(0.0, 1.0);
+        let radius = 0.36 + 0.32 * torso + 0.25 * shoulder;
+        Vec3::new(1.85 * p.x, p.y * radius + 0.23 * shoulder - 0.16 * p.x, p.z * radius * 0.9)
+    }
+
+    #[test]
+    fn curved_shoulder_grid_shares_its_boundary_with_the_cage() {
+        let source = shoulder();
+        let mut cage = primitives::quad_sphere(14, 1.0);
+        cage.set_ngon_edges(Default::default());
+        let positions = cage.positions.iter().copied().map(shoulder_point).collect();
+        cage.replace_positions(positions);
+        let make_guide = |y: f32| {
+            (-4..=4)
+                .map(|x| {
+                    let angle = std::f32::consts::FRAC_PI_4;
+                    let front = Vec3::new((x as f32 * angle / 7.0).tan(), (y * angle / 7.0).tan(), 1.0).normalize();
+                    let p = shoulder_point(front);
+                    let hit = source.raycast(p + Vec3::Z, Vec3::NEG_Z).unwrap();
+                    locked_loop::GuidePoint { position: hit.point, normal: hit.normal }
+                })
+                .collect::<Vec<_>>()
+        };
+        let lower = make_guide(-3.0);
+        let mut upper = make_guide(3.0);
+        upper.reverse();
+        let options = AutoRetopoOptions { target_faces: 1176, ..Default::default() };
+        let grid = guide_grid::fit(&source, &cage, [&lower, &upper], &options).expect("shared grid between two curves");
+        let (quads, triangles) = grid.quad_and_triangle_counts();
+        assert_eq!(triangles, 0);
+        assert!(quads.abs_diff(1176) <= 1176 / 20, "{quads} quads");
+        assert_eq!(closed_euler(&grid), 2);
+        assert!(crate::check_watertight(&grid));
+        let guides = [lower, upper].map(|path| path.iter().map(|point| point.position).collect());
+        assert!(preview::measure(&source, &grid, &guides, &options).guides.iter().all(|&score| score >= Some(90)));
+        assert!(guide_grid::fit(&source, &cage, [&make_guide(1.0), &make_guide(1.0)], &options).is_none());
     }
 
     #[test]

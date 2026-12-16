@@ -109,6 +109,15 @@ branch or end. Circles mark interior vertices with three polygon edges.
 Diamonds mark vertices with five or more. The counts cover the whole
 preview. Dense results show a sample of the markers.
 
+With two open guides on the same curved area, enable **Fit grid between
+guides** to try a shared quad grid. OxyRemesh fits a four-sided boundary
+around the guides, using the guide ends to start the two connecting sides.
+Opposite sides need matching edge counts. The grid shares its perimeter
+with the surrounding cage and projects its interior points onto the source.
+The preview checks face count, surface coverage, orientation, and topology.
+If the grid cannot be fitted, the preview reports that and keeps the regular
+remesh available.
+
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
 command still runs a remesh directly. In SDF Modeling, **Bake + flow
@@ -269,8 +278,12 @@ keeps the raw candidate's topology. Prefer the closest count among valid
 candidates, and stop early within one closed-surface reduction step. Check
 source bounds and guard against face flips during projection of the selected
 candidate.
-In pure-quad mode, split the voxel triangles into quads and account for the
-split when estimating voxel spacing. Save explicit quad boundaries with the
+In pure-quad mode, first try pairing neighboring triangles on a suitably
+sized voxel cage. Pairing skips sharp creases and concave quads. A short
+reassignment can join two triangles left over after the first matching pass,
+including on the guided route. Use the paired result if it preserves the
+surface and is within five percent of the requested count. The regular
+triangle split is still available when that candidate fails. Save explicit quad boundaries with the
 existing OXB polygon section.
 
 ## Verification
