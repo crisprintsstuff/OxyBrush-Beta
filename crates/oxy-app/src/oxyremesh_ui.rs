@@ -660,8 +660,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     }) && !other_tool_active(ed);
     let selected_piece = ed.scene.get(draft.source.piece).map(|piece| piece.name.clone());
     let removes_levels = active_piece.is_some_and(|piece| piece.multires.is_some());
-    let removes_uvs =
-        active_piece.is_some_and(|piece| !piece.mesh.uvs().is_empty() || !piece.mesh.uv_seams().is_empty());
+    let had_uvs = active_piece.is_some_and(|piece| piece.mesh.has_uvs());
+    let had_seams = active_piece.is_some_and(|piece| !piece.mesh.uv_seams().is_empty());
     let mut open_window = true;
     let (mut reset, mut preview, mut accepted, mut cancelled) = (false, false, false, false);
     let window = egui::Window::new("OxyRemesh flow guides")
@@ -858,6 +858,10 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                 }
             }
+            let removes_uvs = draft.preview.as_ref().is_some_and(|preview| {
+                let result = &preview.output.mesh;
+                (had_uvs && !result.has_uvs()) || (had_seams && result.uv_seams().is_empty())
+            });
             if removes_levels || removes_uvs {
                 let removed = match (removes_levels, removes_uvs) {
                     (true, true) => "subdivision levels and UVs",

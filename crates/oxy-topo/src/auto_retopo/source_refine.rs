@@ -1,7 +1,9 @@
 //! Refine an existing closed polygon surface when rebuilding would change its topology.
 
 use super::{AutoRetopoOptions, Sizing, mesh_from_triangles_and_diagonals, split_polygons};
+use glam::Vec2;
 use oxy_mesh::Mesh;
+use std::collections::HashMap;
 
 struct Quad {
     corners: [u32; 4],
@@ -81,12 +83,66 @@ pub(super) fn refine(source: &Mesh, sizing: &Sizing<'_>, pairs: usize) -> Option
         let center = (source.positions[quad.corners[0] as usize] + source.positions[quad.corners[2] as usize]) * 0.5;
         (quad.corners.as_slice(), center)
     });
-    let triangle_faces = source.triangles.iter().zip(occupied).filter(|(_, paired)| !paired).map(|(face, _)| {
+    let triangle_faces = source.triangles.iter().zip(&occupied).filter(|(_, paired)| !**paired).map(|(face, _)| {
         let [a, b, c] = face.map(|v| source.positions[v as usize]);
         (face.as_slice(), (a + b + c) / 3.0)
     });
-    let (data, diagonals) = split_polygons(&source.positions, quad_faces.chain(triangle_faces)).ok()?;
+    let mut midpoints = HashMap::new();
+    let (mut data, diagonals) =
+        split_polygons(&source.positions, quad_faces.chain(triangle_faces), &mut midpoints).ok()?;
+    if source.has_uvs() {
+        data.uv.reserve(data.triangles.len());
+        for quad in &quads {
+            quad_uvs(source, quad, &mut data.uv);
+        }
+        for (&[a, b, c], paired) in source.uvs().iter().zip(occupied) {
+            if !paired {
+                let center = (a + b + c) / 3.0;
+                split_uvs(&[[a, b, center], [b, c, center], [c, a, center]], &mut data.uv);
+            }
+        }
+    }
+    if !source.uv_seams().is_empty() {
+        // The diagonal of a paired quad is split at its face point rather
+        // than through the shared edge midpoint table.
+        for (quad, triangles) in quads.iter().zip(data.triangles.chunks_exact(8)) {
+            let [a, _, b, _] = quad.corners;
+            midpoints.insert([a, b], triangles[0][2]);
+        }
+        data.uv_seams = source
+            .uv_seams()
+            .iter()
+            .filter_map(|edge| midpoints.get(edge).map(|&mid| [[edge[0], mid], [mid, edge[1]]]))
+            .flatten()
+            .collect();
+    }
     Some(mesh_from_triangles_and_diagonals(data, diagonals))
+}
+
+fn quad_uvs(source: &Mesh, quad: &Quad, output: &mut Vec<[Vec2; 3]>) {
+    let [a, d, b, c] = quad.corners;
+    let [first, second] = quad.triangles.map(|face| face as usize);
+    let uv = |face: usize, vertex: u32| {
+        let triangle = source.triangles[face];
+        source.uvs()[face][triangle.iter().position(|&v| v == vertex).expect("vertex belongs to the paired triangle")]
+    };
+    let [a0, b0, c0] = [a, b, c].map(|vertex| uv(first, vertex));
+    let [a1, d1, b1] = [a, d, b].map(|vertex| uv(second, vertex));
+    // Evaluate the diagonal midpoint on each side independently. Even an
+    // edge inside an authored quad can be a discontinuity in corner UVs.
+    let center0 = a0.lerp(b0, 0.5);
+    let center1 = a1.lerp(b1, 0.5);
+    split_uvs(&[[a1, d1, center1], [d1, b1, center1], [b0, c0, center0], [c0, a0, center0]], output);
+}
+
+fn split_uvs(sides: &[[Vec2; 3]], output: &mut Vec<[Vec2; 3]>) {
+    // Match the two triangles emitted at each corner by split_polygons.
+    for (&[a, b, center], &[previous, at_corner, previous_center]) in
+        sides.iter().zip(sides.iter().cycle().skip(sides.len() - 1))
+    {
+        output.push([a, a.lerp(b, 0.5), center]);
+        output.push([at_corner, previous_center, previous.lerp(at_corner, 0.5)]);
+    }
 }
 
 #[cfg(test)]
@@ -99,8 +155,7 @@ mod tests {
     use glam::Vec3;
     use oxy_mesh::{MeshData, primitives};
 
-    #[test]
-    fn dense_refinement_keeps_both_closed_islands_and_their_warped_surface() {
+    fn warped_islands() -> Mesh {
         let mut body = primitives::quad_sphere(3, 1.0);
         let warped = body.positions.iter().map(|&p| p + Vec3::X * (0.45 * p.y * p.z)).collect();
         body.replace_positions(warped);
@@ -113,7 +168,12 @@ mod tests {
             .iter()
             .flat_map(|&edge| [edge, edge.map(|v| v + body.vertex_count() as u32)])
             .collect();
-        let source = mesh_from_triangles_and_diagonals(MeshData::join(&[body.to_data(), accessory]), diagonals);
+        mesh_from_triangles_and_diagonals(MeshData::join(&[body.to_data(), accessory]), diagonals)
+    }
+
+    #[test]
+    fn dense_refinement_keeps_both_closed_islands_and_their_warped_surface() {
+        let source = warped_islands();
         let target_faces = 5 * source.quad_count() as u32;
         let mut options = AutoRetopoOptions { target_faces, adaptivity: 1.0, anisotropy: 1.0, ..Default::default() };
         let result = auto_retopo_with_report(&source, options.clone()).unwrap();
@@ -134,5 +194,58 @@ mod tests {
         options.orientation_constraints.clear();
         options.target_faces = source.quad_count() as u32;
         assert!(pair_budget(&source, &options).is_none());
+    }
+
+    #[test]
+    fn refinement_keeps_per_corner_uvs_and_splits_marked_seams() {
+        let mut source = warped_islands();
+        // Give each triangle its own chart, including the two sides of a
+        // stored quad diagonal. The chart origin encodes the parent face.
+        let mut uvs: Vec<_> = (0..source.triangle_count())
+            .map(|face| {
+                let origin = Vec2::new(4.0 * face as f32, -2.0);
+                [origin, origin + Vec2::X, origin + Vec2::Y]
+            })
+            .collect();
+        assert!(source.swap_uvs(&mut uvs));
+        let diagonal = *source.quad_diagonals_ref().iter().min().unwrap();
+        let side = source.triangles[0]
+            .into_iter()
+            .zip(source.triangles[0].into_iter().cycle().skip(1))
+            .map(|(a, b)| [a.min(b), a.max(b)])
+            .find(|&edge| !source.is_inner_edge(edge))
+            .unwrap();
+        for edge in [diagonal, side] {
+            assert!(source.set_uv_seam(edge, true));
+        }
+        for multiplier in [4, 5, 6] {
+            let options =
+                AutoRetopoOptions { target_faces: source.quad_count() as u32 * multiplier, ..Default::default() };
+            let result = auto_retopo_with_report(&source, options).unwrap();
+            assert_eq!(result.method, AutoRetopoMethod::SourceRefinement);
+            let mesh = &result.mesh;
+            assert_eq!(mesh.uvs().len(), mesh.triangle_count());
+            for (&face, &uv) in mesh.triangles.iter().zip(mesh.uvs()) {
+                let source_face = (uv[0].x / 4.0).floor() as usize;
+                let [a, b, c] = source.triangles[source_face].map(|v| source.positions[v as usize]);
+                for (vertex, uv) in face.into_iter().zip(uv) {
+                    assert_eq!((uv.x / 4.0).floor() as usize, source_face);
+                    let local = uv - source.uvs()[source_face][0];
+                    let expected = a + local.x * (b - a) + local.y * (c - a);
+                    assert!(expected.distance(mesh.positions[vertex as usize]) < 0.0001);
+                }
+            }
+            assert_eq!(mesh.uv_seams().len(), 4);
+            for edge in [diagonal, side] {
+                let [a, b] = edge.map(|v| source.positions[v as usize]);
+                let mid = (a + b) * 0.5;
+                for start in [a, b] {
+                    assert!(mesh.uv_seams().iter().any(|&edge| {
+                        let endpoints = edge.map(|v| mesh.positions[v as usize]);
+                        endpoints.contains(&start) && endpoints.contains(&mid)
+                    }));
+                }
+            }
+        }
     }
 }
