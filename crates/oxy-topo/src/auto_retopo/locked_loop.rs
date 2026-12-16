@@ -2,11 +2,12 @@
 
 use super::{
     AutoRetopoOptions, Extracted, Sizing, closed_euler, component_tri_sizes, covers_source_samples, guide_pairs,
-    mesh_data_from, mesh_from_polygons, mesh_from_triangles_and_diagonals, surface_area,
+    mesh_data_from, mesh_from_polygons, mesh_from_triangles_and_diagonals, preview, surface_area,
 };
 use crate::transfer::SurfaceLookup;
 use glam::Vec3;
-use oxy_mesh::{Aabb, Mesh, raycast::RaycastIndex};
+use oxy_mesh::{Aabb, EdgeSet, Mesh, raycast::RaycastIndex};
+use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct GuidePoint {
@@ -381,6 +382,44 @@ fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, spacing: f32,
     }
     let sharp = sharp_angle.clamp(15.0, 60.0).to_radians().cos();
     let reach = 0.5 * spacing;
+    let mut creases = EdgeSet::new();
+    preview::for_each_crease(source, 1, sharp, |edge, _| {
+        creases.insert(edge);
+    });
+    let mut crease_targets = vec![None; mesh.vertex_count()];
+    if !creases.is_empty() {
+        preview::for_each_crease(mesh, 1, sharp, |edge, _| {
+            let [a, b] = edge.map(|v| mesh.positions[v as usize]);
+            let Some(direction) = (b - a).try_normalize() else { return };
+            for vertex in edge.into_iter().filter(|&v| seen[v as usize]) {
+                let position = mesh.positions[vertex as usize];
+                let target = &mut crease_targets[vertex as usize];
+                let best = Cell::new(*target);
+                let distance = Cell::new(target.map_or((0.4 * spacing).powi(2), |p| position.distance_squared(p)));
+                lookup.any_face_near(position, (0.4 * spacing).powi(2), |[a, b, c]| {
+                    for [u, v] in [[a, b], [b, c], [c, a]] {
+                        if !creases.contains(&[u.min(v), u.max(v)]) {
+                            continue;
+                        }
+                        let [p, q] = [u, v].map(|v| source.positions[v as usize]);
+                        let span = q - p;
+                        let Some(tangent) = span.try_normalize() else { continue };
+                        if direction.dot(tangent).abs() < 0.866_025_4 {
+                            continue;
+                        }
+                        let point = p + tangent * (position - p).dot(tangent).clamp(0.0, span.length());
+                        let error = position.distance_squared(point);
+                        if error < distance.get() {
+                            distance.set(error);
+                            best.set(Some(point));
+                        }
+                    }
+                    false
+                });
+                *target = best.get();
+            }
+        });
+    }
     let source_normal = |corner: [u32; 3]| {
         let [a, b, c] = corner.map(|v| source.positions[v as usize]);
         (b - a).cross(c - a).normalize_or_zero()
@@ -396,14 +435,14 @@ fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, spacing: f32,
             let average = neighbors.iter().map(|&v| positions[v as usize]).sum::<Vec3>() / neighbors.len() as f32;
             let delta = average - current;
             let tangent = (delta - delta.dot(normal) * normal).clamp_length_max(spacing);
-            for fraction in [0.4, 0.2] {
-                let query = current + fraction * tangent;
-                let Some(hit) = lookup.closest(query, reach) else { continue };
-                if source_normal(hit.vertices).dot(normal) < sharp {
-                    continue;
-                }
-                let proposed = hit.sample(&source.positions);
-                let mut change = 0.0;
+            let crease = crease_targets[i];
+            let candidates = crease.into_iter().chain([0.4, 0.2].into_iter().filter_map(|fraction| {
+                let hit = lookup.closest(current + fraction * tangent, reach)?;
+                (source_normal(hit.vertices).dot(normal) >= sharp).then(|| hit.sample(&source.positions))
+            }));
+            for proposed in candidates {
+                let mut change =
+                    crease.map_or(0.0, |point| 8.0 * (proposed.distance(point) - current.distance(point)) / spacing);
                 for face in mesh.vertex_triangles(vertex) {
                     let corners = mesh.triangles[face as usize];
                     let before = corners.map(|v| positions[v as usize]);

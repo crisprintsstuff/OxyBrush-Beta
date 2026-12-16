@@ -109,7 +109,7 @@ impl Coverage {
     }
 }
 
-fn for_each_crease(mesh: &Mesh, stride: usize, cos_sharp: f32, mut visit: impl FnMut([u32; 2], Vec3)) {
+pub(super) fn for_each_crease(mesh: &Mesh, stride: usize, cos_sharp: f32, mut visit: impl FnMut([u32; 2], Vec3)) {
     let polygons = mesh.known_polygons();
     for (face, &[a, b, c]) in mesh.triangles.iter().enumerate().step_by(stride) {
         let Some(normal) = mesh.face_normal_unnormalized(face as u32).try_normalize() else { continue };

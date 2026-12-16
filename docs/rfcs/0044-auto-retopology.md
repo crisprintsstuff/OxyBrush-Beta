@@ -132,8 +132,9 @@ If the first cage misses, OxyRemesh can rebuild a closed, connected source
 of up to 120,000 triangles around a reserved edge row. Before fixing that
 row, it contracts short consecutive edges when the replacement still
 follows the guide. After splitting the cage into quads, it redistributes
-nearby vertices along the source and chooses the diagonal of warped quads
-to reduce shading pinches. The fitted row stays fixed. When coarsening
+nearby vertices along the source, aligns nearby creases with sharp source
+edges and chooses the diagonal of warped quads to reduce shading pinches.
+The fitted row stays fixed. When coarsening
 fails the geometry checks, OxyRemesh can still try the original denser row.
 The result must stay near the face target, cover the source surface, and
 keep the same number of through-holes. The preview
