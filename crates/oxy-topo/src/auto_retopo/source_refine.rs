@@ -105,7 +105,7 @@ pub(super) fn refine(source: &Mesh, sizing: &Sizing<'_>, pairs: usize) -> Option
     if !source.uv_seams().is_empty() {
         // The diagonal of a paired quad is split at its face point rather
         // than through the shared edge midpoint table.
-        for (quad, triangles) in quads.iter().zip(data.triangles.chunks_exact(8)) {
+        for (quad, triangles) in quads.iter().zip(data.triangles.as_chunks::<8>().0) {
             let [a, _, b, _] = quad.corners;
             midpoints.insert([a, b], triangles[0][2]);
         }
