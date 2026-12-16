@@ -6,6 +6,7 @@ use crate::splat_ui::{BoundScan, RemeshRebind};
 use egui::{Button, Color32, DragValue, Rect, Stroke, Ui, pos2};
 use glam::Vec2;
 use oxy_mesh::Mesh;
+use oxy_mesh::raycast::RaycastIndex;
 use oxy_topo::auto_retopo::locked_loop::{self, Failure, GuidePoint};
 use oxy_topo::auto_retopo::preview::{self, Quality};
 use oxy_topo::{AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
@@ -71,6 +72,7 @@ pub(crate) struct Draft {
     preview: Option<Preview>,
     show_result: bool,
     show_missed_edges: bool,
+    show_junctions: bool,
 }
 
 pub struct Preview {
@@ -78,6 +80,7 @@ pub struct Preview {
     generation: u64,
     output: AutoRetopoResult,
     quality: Quality,
+    junction_rays: Option<RaycastIndex>,
     locked_loops: Vec<(usize, Result<Vec<u32>, Failure>)>,
     scan: Option<RemeshRebind>,
 }
@@ -209,6 +212,7 @@ fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covere
         preview: None,
         show_result: false,
         show_missed_edges: false,
+        show_junctions: false,
     });
 }
 
@@ -271,8 +275,17 @@ pub(crate) fn calculate(ed: &mut Editor) {
             oxy_topo::transfer_attributes(&[&mesh], &mut output.mesh);
         }
         let quality = preview::measure(&mesh, &output.mesh, &guides, &options);
+        let junction_rays = (!quality.junctions.markers.is_empty()).then(|| RaycastIndex::new(&output.mesh));
         let scan = scan.map(|source| crate::splat_ui::remesh_rebind(source, &mesh, &output.mesh));
-        Ok(JobResult::OxyRemeshPreview(Box::new(Preview { session, generation, output, quality, locked_loops, scan })))
+        Ok(JobResult::OxyRemeshPreview(Box::new(Preview {
+            session,
+            generation,
+            output,
+            quality,
+            junction_rays,
+            locked_loops,
+            scan,
+        })))
     });
 }
 
@@ -531,6 +544,36 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
                         }
                     }
                 }
+                if draft.show_junctions
+                    && let Some(rays) = &preview.junction_rays
+                {
+                    let eye = camera.eye();
+                    let forward = camera.forward();
+                    let outline = Stroke::new(1.0, Color32::BLACK);
+                    let warning = ui.visuals().warn_fg_color;
+                    for marker in &preview.quality.junctions.markers {
+                        let vertex = marker.vertex as usize;
+                        let position = mesh.positions[vertex];
+                        let point = GuidePoint { position, normal: mesh.normals[vertex] };
+                        let Some(pixel) = project(point).filter(|p| painter.clip_rect().contains(*p)) else {
+                            continue;
+                        };
+                        let offset = position - eye;
+                        let ray = if camera.orthographic { forward * offset.dot(forward) } else { offset };
+                        let distance = ray.length();
+                        let reach = distance - camera.world_per_pixel(position, h) * 1.25;
+                        if distance <= 0.0 || rays.blocks_view(mesh, position - ray, ray / distance, reach) {
+                            continue;
+                        }
+                        if marker.three_way {
+                            painter.circle(pixel, 3.0, warning, outline);
+                        } else {
+                            let offsets = [(0.0, -4.0), (4.0, 0.0), (0.0, 4.0), (-4.0, 0.0)];
+                            let points = offsets.map(|(x, y)| pixel + egui::vec2(x, y));
+                            painter.add(egui::Shape::convex_polygon(points.to_vec(), accent, outline));
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -754,6 +797,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         }
                     }
                 }
+                let junctions = &preview.quality.junctions;
+                if draft.show_result {
+                    ui.checkbox(&mut draft.show_junctions, "Show junctions");
+                    if draft.show_junctions {
+                        ui.small(format!("● {} three-way · ◆ {} five or more", junctions.three_way, junctions.five_plus))
+                            .on_hover_text("Counts interior vertices by their polygon edges. Four-way vertices are regular. Dense previews show a sample of the markers.");
+                    }
+                }
                 if let Some(percent) = preview.quality.sharp_edges {
                     ui.small(format!("Sharp edge coverage · {percent}%")).on_hover_text(
                         "Estimated length of source creases with a nearby sharp output edge running in the same direction.",
@@ -867,6 +918,7 @@ mod tests {
                 generation: draft.generation,
                 output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
                 quality: Quality::default(),
+                junction_rays: None,
                 locked_loops: Vec::new(),
                 scan: None,
             }
@@ -956,6 +1008,7 @@ mod tests {
             generation: draft.generation,
             output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
             quality: Quality::default(),
+            junction_rays: None,
             locked_loops: vec![(0, Ok(vec![0, 1, 2, 3])), (1, Err(Failure::NoFit))],
             scan: None,
         };

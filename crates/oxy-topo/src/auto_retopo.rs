@@ -2398,6 +2398,55 @@ mod tests {
         }
     }
 
+    fn shoulder() -> Mesh {
+        let mut mesh = primitives::quad_sphere(28, 1.0);
+        let positions = mesh
+            .positions
+            .iter()
+            .map(|&p| {
+                let shoulder = (-((p.x + 0.22) / 0.34).powi(2)).exp();
+                let torso = (1.0 - p.x).clamp(0.0, 1.0);
+                let radius = 0.36 + 0.32 * torso + 0.25 * shoulder;
+                Vec3::new(1.85 * p.x, p.y * radius + 0.23 * shoulder - 0.16 * p.x, p.z * radius * 0.9)
+            })
+            .collect();
+        mesh.replace_positions(positions);
+        mesh
+    }
+
+    #[test]
+    fn curved_shoulder_fallback_reports_interior_junctions() {
+        let source = shoulder();
+        let options = AutoRetopoOptions { target_faces: 1200, ..Default::default() };
+        let area = surface_area(&source);
+        let spacing = (4.0 * area / options.target_faces as f32).sqrt();
+        let sources = [&source];
+        let projector = crate::SurfaceProjector::new(&sources);
+        let sizing = Sizing::new(&source, true, area, &options);
+        let out = voxel_fallback(
+            &source,
+            area,
+            &options,
+            150,
+            &sizing,
+            |mesh| closed_euler(mesh) == 2,
+            |mesh| {
+                guide_pairs::snap_without_flips(mesh, |mesh| projector.project(mesh))
+                    && covers_source_samples(&source, mesh, spacing)
+            },
+        )
+        .expect("watertight shoulder fallback");
+        let (quads, triangles) = out.quad_and_triangle_counts();
+        assert_eq!(triangles, 0);
+        assert!(quads.abs_diff(1200) <= 120, "{quads} quads");
+        assert!(crate::check_watertight(&out));
+        assert_eq!(closed_euler(&out), 2);
+        let report = preview::measure(&source, &out, &[], &options).junctions;
+        assert!(report.three_way >= 8);
+        assert!(report.five_plus > 0);
+        eprintln!("{quads} quads, {} three-way, {} five-plus", report.three_way, report.five_plus);
+    }
+
     #[test]
     fn a_watertight_fragment_does_not_cover_the_source_bounds() {
         let source = primitives::icosphere(2, 1.0);

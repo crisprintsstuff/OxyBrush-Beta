@@ -14,6 +14,52 @@ pub struct Quality {
     pub guides: Vec<Option<u8>>,
     pub sharp_edges: Option<u8>,
     pub missed_sharp_edges: Vec<MissedEdge>,
+    pub junctions: Junctions,
+}
+
+#[derive(Default)]
+pub struct Junctions {
+    pub three_way: usize,
+    pub five_plus: usize,
+    pub markers: Vec<Junction>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Junction {
+    pub vertex: u32,
+    pub three_way: bool,
+}
+
+fn junctions(mesh: &Mesh) -> Junctions {
+    let mut report = Junctions::default();
+    for vertex in 0..mesh.vertex_count() as u32 {
+        let degree = mesh.polygon_neighbors(vertex).len();
+        if degree < 3 || degree == 4 {
+            continue;
+        }
+        // An open boundary vertex can have three neighbors in a regular grid.
+        // In a closed triangle fan, the incident triangle and edge counts agree.
+        if mesh.vertex_triangles(vertex).len() != mesh.neighbors(vertex).len() {
+            continue;
+        }
+        let three_way = degree == 3;
+        if three_way {
+            report.three_way += 1;
+        } else {
+            report.five_plus += 1;
+        }
+        report.markers.push(Junction { vertex, three_way });
+    }
+    let stride = report.markers.len().div_ceil(MAX_HIGHLIGHTS);
+    if stride > 1 {
+        let mut index = 0;
+        report.markers.retain(|_| {
+            let keep = index % stride == 0;
+            index += 1;
+            keep
+        });
+    }
+    report
 }
 
 pub struct MissedEdge {
@@ -27,7 +73,7 @@ pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &Aut
     };
     let spacing = (surface_area(source).max(1e-8) / options.target_faces.max(4) as f32).sqrt();
     let angle = oxy_mesh::hard_edges::clamp_split_angle(options.sharp_angle_deg);
-    let mut quality = Quality::default();
+    let mut quality = Quality { junctions: junctions(output), ..Quality::default() };
     for guide in guides {
         let mut coverage = Coverage::default();
         for points in guide.windows(2) {
@@ -162,5 +208,18 @@ mod tests {
                 edge.points.iter().all(|p| p.to_array().iter().filter(|v| v.abs() == 1.0).count() >= 2)
             })
         );
+    }
+
+    #[test]
+    fn junctions_count_polygon_edges_and_exclude_open_borders() {
+        let closed = junctions(&primitives::cube(6, 1.0));
+        assert_eq!((closed.three_way, closed.five_plus), (8, 0));
+        assert_eq!(closed.markers.len(), 8);
+        let open = junctions(&primitives::plane(8, 1.0));
+        assert!(open.markers.is_empty());
+        let triangles = junctions(&primitives::icosphere(1, 1.0));
+        assert_eq!(triangles.three_way, 0);
+        assert_eq!(triangles.five_plus, triangles.markers.len());
+        assert!(triangles.five_plus > 0);
     }
 }

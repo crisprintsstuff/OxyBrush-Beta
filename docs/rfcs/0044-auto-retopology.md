@@ -104,6 +104,11 @@ creases at the **Sharp angle** setting and looks for nearby sharp output edges.
 view. The comparison uses polygon edges, including the edges of standalone
 triangles. The samples estimate local alignment.
 
+Turn on **Show junctions** in **Quad flow** to see where polygon rows
+branch or end. Circles mark interior vertices with three polygon edges.
+Diamonds mark vertices with five or more. The counts cover the whole
+preview. Dense results show a sample of the markers.
+
 **Apply** replaces the piece with the displayed result and creates one
 Undo step. **Cancel** discards the draft. The existing **OxyRemesh**
 command still runs a remesh directly. In SDF Modeling, **Bake + flow
