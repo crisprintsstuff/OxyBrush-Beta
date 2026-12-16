@@ -90,7 +90,7 @@ Workspace, CI (Windows/Linux/macOS), wgpu matcap renderer, chunked mesh core, he
 
 ### Phase 2 — Topology and documents ✅ (first pass)
 - ✅ Brushes: Clay Strips, Pinch, Crease, Layer, Snake Hook (12 total); radial symmetry
-- ✅ Add Primitive and Insert Primitive previews can show their final material with **Preview tint** off.
+- ✅ Add Primitive, Insert Primitive, Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt previews can show the viewport material with **Preview tint** off.
 - ✅ Multiple pieces per document; voxel remesh and merge (union); quadric decimation
 - ✅ Face groups, hide/isolate/delete hidden, group color overlay
 - ✅ `.oxb` project format, autosave, crash recovery, unsaved-changes prompt

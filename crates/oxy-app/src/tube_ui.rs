@@ -27,6 +27,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
         .pivot(egui::Align2::LEFT_BOTTOM)
         .default_pos(egui::pos2(screen.left() + 150.0, screen.bottom() - 48.0))
         .show(ctx, |ui| {
+            crate::widgets::preview_tint_checkbox(ui, &mut ed.modeling_preview_tint);
             let ed_target_id = ed.tube.as_ref().and_then(|t| t.into).or_else(|| ed.scene.try_active().map(|p| p.id));
             let ed_target_name =
                 ed_target_id.and_then(|id| ed.scene.index_of(id).map(|i| ed.scene.pieces[i].name.clone()));

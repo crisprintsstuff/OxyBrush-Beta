@@ -106,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let items = [DrawItem {
         id: MESH_ID,
         active: true,
-        preview: false,
+        kind: oxy_render::DrawKind::Piece,
         material: 0,
         instances: None,
         wireframe: false,

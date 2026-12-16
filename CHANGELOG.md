@@ -10,6 +10,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Modeling preview tint.** The saved **Preview tint** setting also covers Tube, OxySpheres, Text, SVG, SDF modeling, and Voxel Sculpt.
+
 - **Higher-resolution volume bakes.** SDF modeling, Voxel Sculpt, and Live Boolean can bake up to 512 cells with a separate preview resolution.
 
 - **Projection paint drafts follow the model while you orbit.** Brush another side after the projection refreshes, then apply all views together.

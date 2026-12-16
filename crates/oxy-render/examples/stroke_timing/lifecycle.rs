@@ -354,7 +354,7 @@ fn draw_item(id: u64, active: bool) -> DrawItem {
     DrawItem {
         id,
         active,
-        preview: false,
+        kind: oxy_render::DrawKind::Piece,
         material: 0,
         instances: None,
         wireframe: false,

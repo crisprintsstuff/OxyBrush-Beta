@@ -148,7 +148,7 @@ fn draw_frame(
     let items = [DrawItem {
         id,
         active: true,
-        preview: false,
+        kind: DrawKind::Piece,
         material: 0,
         instances: None,
         wireframe: false,

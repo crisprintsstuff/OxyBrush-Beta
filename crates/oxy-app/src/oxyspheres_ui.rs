@@ -36,6 +36,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
         .pivot(egui::Align2::LEFT_BOTTOM)
         .default_pos(egui::pos2(screen.left() + 150.0, screen.bottom() - 48.0))
         .show(ctx, |ui| {
+            crate::widgets::preview_tint_checkbox(ui, &mut ed.modeling_preview_tint);
             let Some(e) = &mut ed.spheres else { return };
             ui.set_max_width(320.0);
             ui.horizontal(|ui| {

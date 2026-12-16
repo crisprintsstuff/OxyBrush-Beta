@@ -1534,7 +1534,7 @@ pub struct Editor {
     pub request_export_alpha: bool,
     pub(crate) screenshot_options: Option<crate::snapshot::Options>,
     pub view: ViewSettings,
-    pub primitive_preview_tint: bool,
+    pub modeling_preview_tint: bool,
     /// Keep the brush and its settings for the next session (Preferences).
     pub remember_brushes: bool,
     /// Each brush keeps its own settings (#305); see `brush_looks`.
@@ -2026,7 +2026,7 @@ impl Default for Editor {
             request_export_alpha: false,
             screenshot_options: None,
             view: ViewSettings::default(),
-            primitive_preview_tint: true,
+            modeling_preview_tint: true,
             remember_brushes: false,
             settings_per_brush: true,
             lighter_inactive: false,
@@ -2616,7 +2616,7 @@ impl Editor {
             inactive_color: self.view.inactive_color,
             xray_scope: self.view.xray_scope,
             wireframe: self.view.wireframe,
-            primitive_preview_tint: self.primitive_preview_tint,
+            modeling_preview_tint: self.modeling_preview_tint,
             wireframe_opacity: self.view.wireframe_opacity,
             wireframe_color: self.view.wireframe_color,
             stroke_from_empty: self.stroke_from_empty,
@@ -2953,7 +2953,7 @@ impl Editor {
         self.view.inactive_color = s.inactive_color;
         self.view.xray_scope = s.xray_scope;
         self.view.wireframe = s.wireframe;
-        self.primitive_preview_tint = s.primitive_preview_tint;
+        self.modeling_preview_tint = s.modeling_preview_tint;
         self.view.wireframe_opacity = s.wireframe_opacity;
         self.view.wireframe_color = s.wireframe_color;
         self.view.background_style = s.background_style;
@@ -9066,14 +9066,24 @@ impl Editor {
             })
     }
 
-    /// Identifies an untinted draft and the piece whose material it inherits.
-    pub(crate) fn untinted_primitive(&self) -> Option<(u64, Option<u64>)> {
-        if self.primitive_preview_tint {
+    /// Identifies a modeling draft and its optional material source when tint is off.
+    pub(crate) fn untinted_modeling_preview(&self) -> Option<(u64, Option<u64>)> {
+        if self.modeling_preview_tint {
             return None;
         }
-        self.primitive_edit.as_ref().map(|edit| (edit.preview.topology_version(), None)).or_else(|| {
-            self.insert_preview.as_ref().map(|mesh| (mesh.topology_version(), self.scene.try_active().map(|p| p.id)))
-        })
+        if let Some(draft) = &self.svg_draft {
+            return Some((draft.mesh.topology_version(), None));
+        }
+        if let Some(tube) = &self.tube {
+            return Some((tube.preview.topology_version(), tube.into));
+        }
+        if let Some(spheres) = &self.spheres {
+            return Some((spheres.preview.topology_version(), spheres.replace.as_ref().map(|(id, _)| *id)));
+        }
+        if let Some(edit) = &self.primitive_edit {
+            return Some((edit.preview.topology_version(), None));
+        }
+        self.insert_preview.as_ref().map(|mesh| (mesh.topology_version(), self.scene.try_active().map(|p| p.id)))
     }
 
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
@@ -20781,22 +20791,35 @@ mod tests {
     }
 
     #[test]
-    fn primitive_material_preview_tracks_only_the_live_primitive() {
+    fn modeling_material_preview_uses_the_current_draft_and_its_material_source() {
         let mut e = editor();
         e.open_primitive("sphere");
-        assert!(e.untinted_primitive().is_none());
+        assert!(e.untinted_modeling_preview().is_none());
 
-        e.primitive_preview_tint = false;
+        e.modeling_preview_tint = false;
         let draft = e.preview_mesh_mut().unwrap().topology_version();
-        assert_eq!(e.untinted_primitive(), Some((draft, None)));
+        assert_eq!(e.untinted_modeling_preview(), Some((draft, None)));
         assert!(e.preview_forces_wireframe());
         e.cancel_primitive();
-        assert!(e.untinted_primitive().is_none());
+        assert!(e.untinted_modeling_preview().is_none());
 
         e.insert_preview = Some(primitives::cube(1, 1.0));
         let inserted = e.preview_mesh_mut().unwrap().topology_version();
-        assert_eq!(e.untinted_primitive(), Some((inserted, Some(e.scene.active().id))));
+        assert_eq!(e.untinted_modeling_preview(), Some((inserted, Some(e.scene.active().id))));
         assert_ne!(draft, inserted);
+
+        e.insert_preview = None;
+        let host = e.scene.active().id;
+        e.open_tube(vec![Vec3::ZERO, Vec3::Y], 0.1, Some(host));
+        let tube = e.preview_mesh_mut().unwrap().topology_version();
+        assert_eq!(e.untinted_modeling_preview(), Some((tube, Some(host))));
+        e.cancel_tube();
+
+        e.start_spheres();
+        let spheres = e.preview_mesh_mut().unwrap().topology_version();
+        assert_eq!(e.untinted_modeling_preview(), Some((spheres, None)));
+        e.modeling_preview_tint = true;
+        assert!(e.untinted_modeling_preview().is_none());
     }
 
     #[test]
@@ -24234,7 +24257,7 @@ mod tests {
             inactive_color: [0.8, 0.1, 0.1],
             xray_scope: oxy_render::XrayScope::Active,
             wireframe: true,
-            primitive_preview_tint: false,
+            modeling_preview_tint: false,
             wireframe_opacity: 0.8,
             wireframe_color: [0.2, 0.22, 0.25],
             stroke_from_empty: true,
