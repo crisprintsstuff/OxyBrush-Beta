@@ -61,6 +61,7 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 1. Open **Mesh > OxyRemesh flow guides…** on a subdivided cube. Try target counts of 1,000 and 3,000 and compare the actual quad counts. Switch to **Original** and enable **Show missed sharp edges** when the preview reports misses. Orbit to inspect the corners.
 2. On a thin torus or a baked SDF handle, draw a guide near the opening and choose **Preview**. Check the guide's alignment in the list and inspect the opening. Move a guide point and verify the old diagnostics clear. Preview again, apply, and Undo to restore the source.
+3. On a piece with a narrow tube, compare **Adaptivity** at 0 and 1 using the same target. Check the thin region in **Quad flow**. On a separate cube, paint a mask over one side before opening Flow guides. Enable **Use mask for density** and check that more of the faces land under that mask. Apply and Undo to check that the sculpt mask remains available.
 
 ### Manual retopology
 

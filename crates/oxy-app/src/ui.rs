@@ -8997,6 +8997,7 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         .id_salt("topo_oxyremesh_options")
         .default_open(
             ed.oxyremesh_adaptivity > 0.0
+                || ed.oxyremesh_mask_density
                 || ed.oxyremesh_anisotropy > 0.0
                 || ed.oxyremesh_guide_last_stroke
                 || ed.oxyremesh_attract_mask,
@@ -9006,9 +9007,15 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 ui.label("Adaptivity");
                 tips::hover(
                     ui.add(crate::widgets::Bar(egui::Slider::new(&mut ed.oxyremesh_adaptivity, 0.0..=1.0))),
-                    "Pack more quads into high-curvature areas (0 = even density).",
+                    "Give tight bends and thin parts more of the face budget.",
                 );
             });
+            tips::check_plain(
+                ui,
+                &mut ed.oxyremesh_mask_density,
+                "Use mask for density",
+                "Paint a sculpt mask where you want smaller quads.",
+            );
             ui.horizontal(|ui| {
                 ui.label("Anisotropy");
                 tips::hover(

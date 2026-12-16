@@ -1,15 +1,19 @@
 //! Pair adjacent triangles on a closed cage when field extraction cannot close.
-use super::{AutoRetopoOptions, Extracted, Graph, assign_constraints, component_tri_sizes, mesh_from_polygons};
+use super::{AutoRetopoOptions, Extracted, Graph, Sizing, assign_constraints, component_tri_sizes, mesh_from_polygons};
 use glam::{Quat, Vec3};
 use oxy_mesh::Mesh;
 use std::collections::HashMap;
 
-pub(super) fn extract(source: &Mesh, opts: &AutoRetopoOptions, spacing: f32) -> Option<Mesh> {
+pub(super) fn extract(source: &Mesh, opts: &AutoRetopoOptions, spacing: f32, sizing: &Sizing<'_>) -> Option<Mesh> {
     // Each triangle contributes at most three output quads, including when
     // no eligible neighbor can be paired. Simplify the source itself so
     // details do not have to survive another voxel grid.
     let budget = (opts.target_faces as usize / 3).max(8);
-    let cage = if source.triangle_count() > budget { crate::decimate(source, budget) } else { source.clone() };
+    let cage = if source.triangle_count() > budget {
+        crate::decimate::with_density(source, budget, sizing.frequencies(source))
+    } else {
+        source.clone()
+    };
     if cage.triangle_count() > budget * 2 || !crate::check_watertight(&cage) || component_tri_sizes(&cage).0 != 1 {
         return None;
     }

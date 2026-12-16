@@ -55,7 +55,8 @@ Controls:
 | Pure quad | Split every extracted polygon into quads (default on) |
 | Transfer attributes | Carry paint, mask and face groups (default on) |
 | Snap to surface | Project result onto the source mesh (default on) |
-| Adaptivity | 0..1 denser quads in high-curvature regions (Phase 3) |
+| Adaptivity | 0..1 denser quads at tight bends and around thin parts of closed meshes |
+| Use mask for density | Use the sculpt mask as a local density request |
 | Anisotropy | 0..1 stretch cells along the orientation field (Phase 3) |
 | Guide from last stroke | Soft orientation constraints from the last freehand stroke |
 | Attract poles to mask | Soft singularity attractor at the mask centroid |
@@ -111,6 +112,26 @@ guides…** opens the guide draft on a separate baked piece. The remesher
 can fit guides to that contour first when its triangle count is within
 eight times the face target. This avoids another voxel resampling pass
 when the first fit succeeds and limits the extra solve on dense bakes.
+
+### Size around thin parts
+
+Raise **Adaptivity** in the flow-guide window or in **Topology > OxyRemesh
+options** to give tight bends and narrow parts more faces. For painted
+density, paint a sculpt mask before opening the window and enable **Use mask
+for density**. Higher mask weights request smaller quads. The mask remains
+editable on the source and transfers with other attributes when applying.
+Either setting invalidates an existing preview.
+
+With Adaptivity on, sample inward rays on the original closed surface.
+The closest opposing wall gives a local thickness estimate before any
+voxel resampling. Try a source fit when the input is small enough and a
+thin feature or painted density needs it. Increase the voxel sampling
+resolution within the existing limits when the thin parts need more cells.
+Use the distance, curvature, and painted weights to normalize local
+lattice frequencies to the face budget. Recoveries that simplify a mesh
+prioritize retaining triangles in the same regions, then check that
+connected closed sources keep their opening count. Radial chart recovery
+can still supply an evenly spaced result when these attempts fail.
 
 ### Placement
 

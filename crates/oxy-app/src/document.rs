@@ -141,6 +141,7 @@ pub struct Document {
     pub oxyremesh_target_faces: u32,
     /// OxyRemesh adaptivity 0..1 (denser in high curvature).
     pub oxyremesh_adaptivity: f32,
+    pub oxyremesh_mask_density: bool,
     /// OxyRemesh anisotropy 0..1 (stretch along field).
     pub oxyremesh_anisotropy: f32,
     /// Use the last freehand stroke as an orientation guide.
@@ -349,6 +350,7 @@ impl Document {
             remesh_engine: oxy_topo::RemeshEngine::Vdb,
             oxyremesh_target_faces: 5_000,
             oxyremesh_adaptivity: 0.0,
+            oxyremesh_mask_density: false,
             oxyremesh_anisotropy: 0.0,
             oxyremesh_guide_last_stroke: false,
             oxyremesh_attract_mask: false,
