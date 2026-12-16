@@ -379,6 +379,8 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
         Err(mpsc::TryRecvError::Disconnected) => Err("Stencil projection interrupted".into()),
     };
     ed.texture_stencil.pending = None;
+    // The overlay polls after the inspector has drawn this frame's controls.
+    ctx.request_repaint();
     match result {
         Ok(projection) => {
             ed.status = if ed.texture_stencil.mode == Some(Mode::Brush) {
