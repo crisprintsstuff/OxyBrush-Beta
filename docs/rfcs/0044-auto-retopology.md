@@ -298,6 +298,16 @@ interpolated corner UVs from its source triangle. UV discontinuities and
 seam markings continue along the split edges. This route retains the
 source edge directions and is available without flow guides or pole attractors.
 
+When a piece has several closed islands and needs a new cage, OxyRemesh
+shares the target across the islands by surface area, with a minimum for
+each island. It assigns guide samples and pole attractors to the nearest
+source island. Each rebuild projects onto that island and checks that it
+stays closed and retains its through-holes. If the field misses, pairing
+faces on a reduced source cage can recover an island directly. A failed
+island stops the whole preview. The cages stay separate within one piece and apply in
+one step. Rebuilding creates new topology, so the remesh preview reports
+when applying will remove the old UV layout.
+
 ## Verification
 
 - `cargo test -p oxy-topo auto_retopo`

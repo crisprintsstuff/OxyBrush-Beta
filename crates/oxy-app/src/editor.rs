@@ -26528,6 +26528,35 @@ Connections: {
     }
 
     #[test]
+    fn oxyremesh_closed_island_preview_applies_and_undoes_all_shells_together() {
+        let mut ed = editor();
+        let base = oxy_mesh::primitives::cube(10, 1.0).to_data();
+        let mut detail = oxy_mesh::primitives::cube(10, 0.25).to_data();
+        for point in &mut detail.positions {
+            point.x += 0.7;
+        }
+        let source = Mesh::from_data(oxy_mesh::MeshData::join(&[base, detail]));
+        let original = source.to_data();
+        ed.scene.active_mut().replace_mesh(source);
+        ed.oxyremesh_target_faces = 350;
+
+        crate::oxyremesh_ui::open(&mut ed);
+        crate::oxyremesh_ui::calculate(&mut ed);
+        wait_job_with_timeout(&mut ed, Duration::from_secs(30));
+        assert!(ed.status.contains("rebuilt the closed islands"), "{}", ed.status);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        let preview = ed.preview_mesh_mut().unwrap().to_data();
+        assert!(preview.triangles.len() < original.triangles.len());
+
+        crate::oxyremesh_ui::apply(&mut ed);
+        assert_eq!(ed.scene.active().mesh.island_ids().into_iter().max(), Some(1));
+        assert_eq!(ed.scene.active().mesh.to_data(), preview);
+        assert_eq!(ed.history.undo_labels().count(), 1);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
     fn oxyremesh_flow_preview_applies_the_reviewed_quads_as_one_undo_step() {
         let mut ed = editor();
         ed.oxyremesh_target_faces = 400;

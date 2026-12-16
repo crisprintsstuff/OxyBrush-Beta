@@ -1894,9 +1894,12 @@ impl Mesh {
     /// vertices dropped (mask, groups and visibility carried along).
     pub fn extract(&self, keep: impl Fn(usize) -> bool) -> MeshData {
         let mut remap = vec![u32::MAX; self.positions.len()];
+        self.extract_indices((0..self.triangles.len()).filter(|&t| keep(t)), &mut remap, self.is_painted())
+    }
+
+    fn extract_indices(&self, faces: impl Iterator<Item = usize>, remap: &mut [u32], painted: bool) -> MeshData {
         let mut out = MeshData::default();
-        let painted = self.is_painted();
-        for t in (0..self.triangles.len()).filter(|&t| keep(t)) {
+        for t in faces {
             let tri = self.triangles[t].map(|v| {
                 let r = &mut remap[v as usize];
                 if *r == u32::MAX {
@@ -1928,10 +1931,24 @@ impl Mesh {
     /// Split into one mesh per value of `key(t)` (e.g. face group or island),
     /// ordered by key. Returns (key, data) pairs.
     pub fn split_by(&self, key: &[u32]) -> Vec<(u32, MeshData)> {
-        let mut keys: Vec<u32> = key.to_vec();
-        keys.sort_unstable();
-        keys.dedup();
-        keys.into_iter().map(|k| (k, self.extract(|t| key[t] == k))).collect()
+        let mut by_key = std::collections::BTreeMap::<u32, Vec<usize>>::new();
+        for (face, &key) in key.iter().enumerate() {
+            by_key.entry(key).or_default().push(face);
+        }
+        let mut remap = vec![u32::MAX; self.positions.len()];
+        let painted = self.is_painted();
+        by_key
+            .into_iter()
+            .map(|(key, faces)| {
+                let data = self.extract_indices(faces.iter().copied(), &mut remap, painted);
+                for face in faces {
+                    for &vertex in &self.triangles[face] {
+                        remap[vertex as usize] = u32::MAX;
+                    }
+                }
+                (key, data)
+            })
+            .collect()
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -3472,6 +3489,10 @@ mod tests {
         let red: Vec<bool> = parts.iter().map(|(_, d)| d.color.iter().all(|&c| c == Vec3::X)).collect();
         assert_eq!(red.iter().filter(|&&r| r).count(), 1, "paint carried to the right part");
         assert!(parts.iter().all(|(_, d)| d.color.len() == d.positions.len()));
+        let interleaved: Vec<_> = (0..m.triangle_count()).map(|face| (face % 2) as u32).collect();
+        for (key, part) in m.split_by(&interleaved) {
+            assert_eq!(part, m.extract(|face| interleaved[face] == key));
+        }
         assert!(m.extract(|_| false).triangles.is_empty());
     }
 
