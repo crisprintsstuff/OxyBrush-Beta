@@ -19,6 +19,9 @@ mod guide_pairs;
 mod handle_tests;
 pub mod preview;
 mod radial_charts;
+mod sizing;
+
+use sizing::Sizing;
 
 use crate::remesh::voxel_remesh_geometry;
 use glam::{Quat, Vec2, Vec3};
@@ -63,8 +66,10 @@ pub struct AutoRetopoOptions {
     pub transfer_attributes: bool,
     /// Snap result vertices onto the source surface after extraction.
     pub snap_to_surface: bool,
-    /// 0 = uniform density; 1 = much denser where curvature is high (Phase 3).
+    /// 0 = even density; 1 = denser around curvature and thin features.
     pub adaptivity: f32,
+    /// Use the sculpt mask to request extra faces per unit of surface area.
+    pub mask_density: bool,
     /// 0 = square cells; 1 = stretch along the orientation field (Phase 3).
     pub anisotropy: f32,
     /// Soft orientation stroke constraints (Phase 3 / paper §3.7).
@@ -91,6 +96,7 @@ impl Default for AutoRetopoOptions {
             transfer_attributes: true,
             snap_to_surface: true,
             adaptivity: 0.0,
+            mask_density: false,
             anisotropy: 0.0,
             orientation_constraints: Vec::new(),
             singularity_attractors: Vec::new(),
@@ -179,6 +185,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let target = opts.target_faces.max(4) as f32;
     let face_budget = if opts.pure_quad { (target / 4.0).max(4.0) } else { target };
     let rho_target = (area / face_budget).sqrt().max(1e-6);
+    let sizing = Sizing::new(source, input_watertight, area, &opts);
 
     let min_tris = (opts.target_faces.max(64) / 8).max(32) as usize;
     let source_bounds = source.bounds();
@@ -187,7 +194,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let source_euler = OnceCell::new();
     let keeps_openings = |out: &Mesh| {
         !input_watertight
-            || opts.orientation_constraints.is_empty()
+            || (opts.orientation_constraints.is_empty() && !sizing.has_detail())
             || !single_source()
             || closed_euler(out) == *source_euler.get_or_init(|| closed_euler(source))
     };
@@ -206,7 +213,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         }
     };
     let try_field = |mesh: &Mesh, rho: f32| {
-        let mut out = keep_largest_component(extract_field_mesh(mesh, &opts, rho, input_watertight)?)?;
+        let mut out = keep_largest_component(extract_field_mesh(mesh, &opts, rho, input_watertight, &sizing)?)?;
         if input_watertight && !crate::check_watertight(&out) {
             out = keep_largest_component(seal_open_extract(out))?;
             if !crate::check_watertight(&out) {
@@ -232,7 +239,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
             return None;
         }
         let long = source_bounds.extent().max_element().max(1e-6);
-        let resolution = ((long / rho_target).round() as u32).clamp(48, 192);
+        let resolution = ((long / rho_target).round() as u32).max(sizing.min_resolution).clamp(48, 192);
         let mesh = voxel_remesh_geometry(
             &[source],
             crate::RemeshOptions { resolution, preserve_volume: true, ..Default::default() },
@@ -249,7 +256,10 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
             }
         }))
     };
-    let candidate = if opts.prefer_source_mesh {
+    let source_first = opts.prefer_source_mesh
+        || (sizing.has_detail()
+            && source.triangle_count() <= (opts.target_faces as usize).saturating_mul(8).clamp(16_384, 120_000));
+    let candidate = if source_first {
         try_field(source, rho_target).or_else(|error| fit_resampled(true).unwrap_or(Err(error)))
     } else {
         fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
@@ -257,11 +267,14 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     let (mut out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight && single_source() => {
-            let charts = radial_charts::extract(source, &opts, rho_target).filter(|mesh| {
-                mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
-            });
+            let try_charts = || {
+                radial_charts::extract(source, &opts, rho_target).filter(|mesh| {
+                    mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
+                })
+            };
+            let charts = (!sizing.has_detail()).then(try_charts).flatten();
             let paired = (charts.is_none() && !opts.orientation_constraints.is_empty())
-                .then(|| guide_pairs::extract(source, &opts, rho_target))
+                .then(|| guide_pairs::extract(source, &opts, rho_target, &sizing))
                 .flatten()
                 .filter(|mesh| {
                     mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
@@ -284,12 +297,16 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
                     (!opts.snap_to_surface || guide_pairs::snap_without_flips(mesh, snap))
                         && check_coverage(mesh).is_ok()
                 };
-                let Some(fallback) =
-                    voxel_fallback(source, area, target, min_tris, opts.pure_quad, keeps_openings, finalize)
-                else {
+                if let Some(fallback) = voxel_fallback(source, area, &opts, min_tris, &sizing, keeps_openings, finalize)
+                {
+                    (fallback, AutoRetopoMethod::Voxel { field_error: error })
+                } else if sizing.has_detail()
+                    && let Some(charts) = try_charts()
+                {
+                    (charts, AutoRetopoMethod::RadialCharts { field_error: error })
+                } else {
                     return Err(error);
-                };
-                (fallback, AutoRetopoMethod::Voxel { field_error: error })
+                }
             }
         }
         Err(error) => return Err(error),
@@ -330,21 +347,21 @@ fn covers_source_bounds(source: Aabb, candidate: Aabb, target_spacing: f32) -> b
 fn voxel_fallback(
     source: &Mesh,
     area: f32,
-    target: f32,
+    options: &AutoRetopoOptions,
     min_tris: usize,
-    pure_quad: bool,
+    sizing: &Sizing<'_>,
     keeps_openings: impl Fn(&Mesh) -> bool,
     finalize: impl Fn(&mut Mesh) -> bool,
 ) -> Option<Mesh> {
     // Dual contouring emits roughly a pair of triangles per grid crossing.
     // Allow for slopes and for splitting each triangle into three quads.
-    let faces_per_triangle = if pure_quad { 3 } else { 1 };
-    let triangles_per_face = if pure_quad { 2 } else { 1 };
-    let edge = (3.0 * area * faces_per_triangle as f32 / target).sqrt();
+    let target = options.target_faces.max(4) as usize;
+    let faces_per_triangle = if options.pure_quad { 3 } else { 1 };
+    let triangles_per_face = if options.pure_quad { 2 } else { 1 };
+    let edge = (3.0 * area * faces_per_triangle as f32 / target as f32).sqrt();
     let long = source.bounds().extent().max_element();
-    let base = ((long / edge).round() as u32).clamp(8, 192);
+    let base = ((long / edge).round() as u32).max(sizing.min_resolution).clamp(8, 192);
     let min_faces = min_tris.div_ceil(triangles_per_face);
-    let target = target.round() as usize;
     let max_faces = target.saturating_mul(4).max(64);
     let triangle_target = ((target + faces_per_triangle) / (2 * faces_per_triangle) * 2).max(4);
     let mut best = None;
@@ -355,7 +372,7 @@ fn voxel_fallback(
         // Reduce toward the requested count, keeping the raw candidate if the
         // reduction cannot preserve its topology or has a worse fit.
         let reduced = (raw.triangle_count() > triangle_target)
-            .then(|| crate::decimate(&raw, triangle_target))
+            .then(|| crate::decimate::with_density(&raw, triangle_target, sizing.frequencies(&raw)))
             .filter(|mesh| closed_euler(mesh) == closed_euler(&raw));
         for mesh in reduced.into_iter().chain([raw]) {
             let faces = mesh.triangle_count() * faces_per_triangle;
@@ -368,7 +385,7 @@ fn voxel_fallback(
             {
                 continue;
             }
-            let mut candidate = if pure_quad {
+            let mut candidate = if options.pure_quad {
                 let polygons = Extracted {
                     positions: mesh.positions,
                     faces: mesh.triangles.iter().map(|tri| tri.to_vec()).collect(),
@@ -400,10 +417,24 @@ fn extract_field_mesh(
     opts: &AutoRetopoOptions,
     rho: f32,
     input_watertight: bool,
+    sizing: &Sizing<'_>,
 ) -> Result<Mesh, AutoRetopoError> {
     let mut graph = Graph::from_mesh(mesh, opts.sharp_angle_deg);
     let adaptivity = opts.adaptivity.clamp(0.0, 1.0);
     let anisotropy = opts.anisotropy.clamp(0.0, 1.0);
+    graph.frequency = sizing.frequencies(mesh);
+    if adaptivity > 0.0 {
+        if graph.frequency.is_empty() {
+            graph.frequency.resize(graph.len(), 1.0);
+        }
+        let peaks = mesh.curvature(false);
+        let cavities = mesh.curvature(true);
+        for ((rate, &peak), &cavity) in graph.frequency.iter_mut().zip(peaks.iter()).zip(cavities.iter()) {
+            let curvature = peak.max(cavity);
+            *rate = rate.max(1.0 + 4.0 * adaptivity * curvature.clamp(0.0, 1.0));
+        }
+    }
+    sizing::normalize(mesh, &mut graph.frequency);
 
     let hierarchy = build_hierarchy(&graph);
     let mut o = random_tangents(&graph);
@@ -426,7 +457,7 @@ fn extract_field_mesh(
         let attractors = if guided { assign_attractors(g, &opts.singularity_attractors, rho) } else { HashMap::new() };
         for _ in 0..opts.iterations_per_level.max(1) {
             smooth_orientation(g, &mut o, opts.extrinsic, &constraints, &attractors);
-            smooth_position(g, &o, &mut p, rho, opts.extrinsic, adaptivity, anisotropy);
+            smooth_position(g, &o, &mut p, rho, opts.extrinsic, anisotropy);
         }
         if level == 0 {
             graph = g.clone();
@@ -437,7 +468,7 @@ fn extract_field_mesh(
     let attractors = assign_attractors(&graph, &opts.singularity_attractors, rho);
     for _ in 0..opts.iterations_per_level.max(1) {
         smooth_orientation(&graph, &mut o, opts.extrinsic, &constraints, &attractors);
-        smooth_position(&graph, &o, &mut p, rho, opts.extrinsic, adaptivity, anisotropy);
+        smooth_position(&graph, &o, &mut p, rho, opts.extrinsic, anisotropy);
     }
 
     let extracted = extract_with_isoline(mesh, &graph, &o, &p, rho, input_watertight)?;
@@ -596,7 +627,7 @@ fn fit_field_charts(g: &Graph, orientations: &[Vec3], triangles: &[[u32; 3]], rh
     if field.residual_edges().next().is_some() {
         return None;
     }
-    let uv = fit_field_coordinates(&g.positions, field, rho);
+    let uv = fit_field_coordinates(&g.positions, &g.frequency, field, rho);
     Some(triangles.iter().map(|t| rebase_chart(t.map(|v| uv[v as usize]))).collect())
 }
 
@@ -605,10 +636,11 @@ fn rebase_chart(chart: [Vec2; 3]) -> [Vec2; 3] {
     chart.map(|uv| uv - offset)
 }
 
-fn fit_field_coordinates(positions: &[Vec3], field: CombedField, rho: f32) -> Vec<Vec2> {
+fn fit_field_coordinates(positions: &[Vec3], frequency: &[f32], field: CombedField, rho: f32) -> Vec<Vec2> {
     let CombedField { normals, frames, neighbors, traversal } = field;
     let edge_step = |i: usize, j: usize| {
-        let edge = (positions[j] - positions[i]) / rho;
+        let rate = 0.5 * (frequency.get(i).copied().unwrap_or(1.0) + frequency.get(j).copied().unwrap_or(1.0));
+        let edge = (positions[j] - positions[i]) * rate / rho;
         let along = (frames[i] + frames[j]) * 0.5;
         let across = (normals[i].cross(frames[i]) + normals[j].cross(frames[j])) * 0.5;
         Vec2::new(edge.dot(along), edge.dot(across))
@@ -650,6 +682,11 @@ fn fit_cut_charts(
     let positions = gather(&graph.positions);
     let normals = gather(&graph.normals);
     let orientations = gather(orientations);
+    let frequency = if graph.frequency.is_empty() {
+        Vec::new()
+    } else {
+        cut.source_vertices.iter().map(|&v| graph.rate(v as usize)).collect()
+    };
     let mut neighbors = vec![Vec::new(); positions.len()];
     for &[a, b, c] in &cut.triangles {
         for [a, b] in [[a, b], [b, c], [c, a]] {
@@ -662,7 +699,7 @@ fn fit_cut_charts(
         row.dedup();
     }
     let field = comb_field(&normals, &orientations, neighbors);
-    let initial = fit_field_coordinates(&positions, field, rho);
+    let initial = fit_field_coordinates(&positions, &frequency, field, rho);
     let fitted = cut.fit_automatic_seam_uvs(&initial)?;
     Some(cut.triangles.iter().map(|t| rebase_chart(t.map(|v| fitted[v]))).collect())
 }
@@ -936,8 +973,8 @@ struct Graph {
     crease: Vec<bool>,
     /// Sharp crease edges as `[low, high]`.
     crease_edges: HashSet<[u32; 2]>,
-    /// Absolute mean-curvature proxy in 0..1 (for adaptivity).
-    curvature: Vec<f32>,
+    /// Local lattice frequency relative to the uniform face budget.
+    frequency: Vec<f32>,
 }
 
 impl Graph {
@@ -1011,9 +1048,6 @@ impl Graph {
         }
 
         let neighbors: Vec<Vec<u32>> = neighbors.into_iter().map(|s| s.into_iter().collect()).collect();
-        let peak = mesh.curvature(false);
-        let cav = mesh.curvature(true);
-        let curvature: Vec<f32> = peak.iter().zip(cav.iter()).map(|(a, b)| (*a).max(*b)).collect();
         Self {
             positions: mesh.positions.clone(),
             normals,
@@ -1022,8 +1056,12 @@ impl Graph {
             parent: vec![None; n],
             crease: crease_vert,
             crease_edges,
-            curvature,
+            frequency: Vec::new(),
         }
+    }
+
+    fn rate(&self, i: usize) -> f32 {
+        self.frequency.get(i).copied().unwrap_or(1.0)
     }
 
     fn len(&self) -> usize {
@@ -1237,11 +1275,6 @@ fn assign_attractors(g: &Graph, attractors: &[Vec3], rho: f32) -> HashMap<usize,
     out
 }
 
-/// Integer translation of `p` along the position lattice of (n, o).
-fn local_rho(base: f32, curv: f32, adaptivity: f32) -> f32 {
-    (base / (1.0 + adaptivity * 4.0 * curv.clamp(0.0, 1.0))).max(base * 0.15)
-}
-
 fn aniso_scales(rho: f32, anisotropy: f32) -> (f32, f32) {
     // Stretch along orientation (axis 0), compress across (axis 1).
     let a = anisotropy.clamp(0.0, 1.0);
@@ -1281,7 +1314,7 @@ fn round_to_lattice(n: Vec3, o: Vec3, p: Vec3, v: Vec3, rho_u: f32, rho_v: f32) 
     best
 }
 
-fn smooth_position(g: &Graph, o: &[Vec3], p: &mut [Vec3], rho: f32, extrinsic: bool, adaptivity: f32, anisotropy: f32) {
+fn smooth_position(g: &Graph, o: &[Vec3], p: &mut [Vec3], rho: f32, extrinsic: bool, anisotropy: f32) {
     let n = g.len();
     let mut order: Vec<usize> = (0..n).collect();
     for i in 0..n {
@@ -1291,8 +1324,7 @@ fn smooth_position(g: &Graph, o: &[Vec3], p: &mut [Vec3], rho: f32, extrinsic: b
     for &i in &order {
         let ni = g.normals[i];
         let oi = o[i];
-        let curv = g.curvature.get(i).copied().unwrap_or(0.0);
-        let rho_i = local_rho(rho, curv, adaptivity);
+        let rho_i = rho / g.rate(i);
         let (rho_u, rho_v) = aniso_scales(rho_i, anisotropy);
         let mut acc = Vec3::ZERO;
         let mut wsum = 0.0f32;
@@ -1302,8 +1334,7 @@ fn smooth_position(g: &Graph, o: &[Vec3], p: &mut [Vec3], rho: f32, extrinsic: b
             let oj = o[j];
             let edge = [i.min(j) as u32, i.max(j) as u32];
             let w = if g.crease_edges.contains(&edge) { CREASE_WEIGHT } else { 1.0 };
-            let curv_j = g.curvature.get(j).copied().unwrap_or(0.0);
-            let rho_j = local_rho(rho, curv_j, adaptivity);
+            let rho_j = rho / g.rate(j);
             let (rho_ju, rho_jv) = aniso_scales(rho_j, anisotropy);
             let q = {
                 let mid = (g.positions[i] + g.positions[j]) * 0.5;
@@ -1373,7 +1404,7 @@ fn coarsen(g: &Graph) -> Graph {
     let mut new_normals = Vec::new();
     let mut new_area = Vec::new();
     let mut new_crease = Vec::new();
-    let mut new_curvature = Vec::new();
+    let mut new_frequency = Vec::new();
     let mut fine_to_coarse = vec![u32::MAX; n];
 
     for &(_, i, j) in &scores {
@@ -1398,7 +1429,9 @@ fn coarsen(g: &Graph) -> Graph {
         new_normals.push(if nml == Vec3::ZERO { g.normals[i] } else { nml });
         new_area.push(a);
         new_crease.push(g.crease[i] || g.crease[j]);
-        new_curvature.push((g.curvature[i] * ai + g.curvature[j] * aj) / a.max(1e-8));
+        if !g.frequency.is_empty() {
+            new_frequency.push((g.rate(i) * ai + g.rate(j) * aj) / a.max(1e-8));
+        }
         fine_to_coarse[i] = idx;
         fine_to_coarse[j] = idx;
         parent_of[i] = Some(idx);
@@ -1411,7 +1444,9 @@ fn coarsen(g: &Graph) -> Graph {
             new_normals.push(g.normals[i]);
             new_area.push(g.area[i]);
             new_crease.push(g.crease[i]);
-            new_curvature.push(g.curvature[i]);
+            if !g.frequency.is_empty() {
+                new_frequency.push(g.rate(i));
+            }
             fine_to_coarse[i] = idx;
             parent_of[i] = Some(idx);
         }
@@ -1442,7 +1477,7 @@ fn coarsen(g: &Graph) -> Graph {
         parent: vec![None; cn],
         crease: new_crease,
         crease_edges,
-        curvature: new_curvature,
+        frequency: new_frequency,
     }
 }
 
@@ -1518,14 +1553,16 @@ fn integer_jump(g: &Graph, o: &[Vec3], p: &[Vec3], rho: f32, i: usize, j: usize)
     let nj = g.normals[j];
     let oi = o[i];
     let oj = o[j];
+    let rho_i = rho / g.rate(i);
+    let rho_j = rho / g.rate(j);
     let mut best_t = [0i32; SP_AXES];
     let mut best_d = f32::MAX;
     for t0 in -2..=2 {
         for t1 in -2..=2 {
             for m0 in -2..=2 {
                 for m1 in -2..=2 {
-                    let pi_t = translate_pos(p[i], ni, oi, [t0, t1], rho, rho);
-                    let pj_t = translate_pos(p[j], nj, oj, [m0, m1], rho, rho);
+                    let pi_t = translate_pos(p[i], ni, oi, [t0, t1], rho_i, rho_i);
+                    let pj_t = translate_pos(p[j], nj, oj, [m0, m1], rho_j, rho_j);
                     let d = pi_t.distance_squared(pj_t);
                     if d < best_d {
                         best_d = d;
@@ -1810,15 +1847,16 @@ fn extract_faces(g: &Graph, o: &[Vec3], p: &[Vec3], rho: f32) -> Result<Extracte
 
     let mut zero_edges: Vec<(f32, u32, u32)> = Vec::new();
     let mut unit_edges: Vec<(u32, u32)> = Vec::new();
-    let unit_lo2 = (rho * 0.45).powi(2);
-    let unit_hi2 = (rho * 1.35).powi(2);
     for i in 0..n {
         for &j in &g.neighbors[i] {
             if (i as u32) < j {
                 let (t, dist2) = integer_jump(g, o, p, rho, i, j as usize);
-                if is_collapse_jump(t, dist2, rho) {
+                let edge_spacing = rho / (0.5 * (g.rate(i) + g.rate(j as usize)));
+                if is_collapse_jump(t, dist2, edge_spacing) {
                     zero_edges.push((p[i].distance(p[j as usize]), i as u32, j));
-                } else if is_unit_jump(t) || (dist2 >= unit_lo2 && dist2 <= unit_hi2) {
+                } else if is_unit_jump(t)
+                    || ((edge_spacing * 0.45).powi(2)..=(edge_spacing * 1.35).powi(2)).contains(&dist2)
+                {
                     unit_edges.push((i as u32, j));
                 }
             }
@@ -2291,7 +2329,10 @@ mod tests {
         let source = primitives::icosphere(2, 1.0);
         for target in [250, 1000] {
             let min_tris = (target / 8).max(32);
-            let out = voxel_fallback(&source, surface_area(&source), target as f32, min_tris, true, |_| true, |_| true)
+            let options = AutoRetopoOptions { target_faces: target as u32, ..Default::default() };
+            let area = surface_area(&source);
+            let sizing = Sizing::new(&source, true, area, &options);
+            let out = voxel_fallback(&source, area, &options, min_tris, &sizing, |_| true, |_| true)
                 .expect("closed sphere fallback");
             let (quads, triangles) = out.quad_and_triangle_counts();
             assert!((min_tris.div_ceil(2)..=4 * target).contains(&quads));
@@ -2315,12 +2356,14 @@ mod tests {
             for target in [1000_usize, 3000] {
                 let start = std::time::Instant::now();
                 let spacing = (4.0 * area / target as f32).sqrt();
+                let options = AutoRetopoOptions { target_faces: target as u32, ..Default::default() };
+                let sizing = Sizing::new(&source, true, area, &options);
                 let out = voxel_fallback(
                     &source,
                     area,
-                    target as f32,
+                    &options,
                     target / 8,
-                    true,
+                    &sizing,
                     |mesh| closed_euler(mesh) == original_euler,
                     |mesh| {
                         guide_pairs::snap_without_flips(mesh, |mesh| projector.project(mesh))

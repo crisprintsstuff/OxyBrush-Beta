@@ -577,13 +577,21 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         draft.delete_selected();
                     }
                 });
-                let changed = ui
+                let mut changed = ui
                     .horizontal(|ui| {
                         ui.label("Target faces");
                         ui.add(DragValue::new(&mut draft.options.target_faces).range(64..=100_000).speed(20.0))
                             .changed()
                     })
                     .inner;
+                changed |= ui
+                    .add(egui::Slider::new(&mut draft.options.adaptivity, 0.0..=1.0).text("Adaptivity"))
+                    .on_hover_text("Give tight bends and thin parts more of the face budget.")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut draft.options.mask_density, "Use mask for density")
+                    .on_hover_text("Paint a sculpt mask before opening Flow guides to request smaller quads.")
+                    .changed();
                 if changed {
                     draft.invalidate();
                 }
@@ -604,7 +612,12 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 match &preview.output.method {
                     AutoRetopoMethod::Field => {}
                     AutoRetopoMethod::RadialCharts { field_error } => {
-                        ui.small("Radial guide charts").on_hover_text(field_error.to_string());
+                        let label = if draft.options.adaptivity > 0.0 || draft.options.mask_density {
+                            "Radial guide charts · even spacing"
+                        } else {
+                            "Radial guide charts"
+                        };
+                        ui.small(label).on_hover_text(field_error.to_string());
                     }
                     AutoRetopoMethod::GuidePairs { field_error } => {
                         ui.small("Paired faces along guides").on_hover_text(field_error.to_string());

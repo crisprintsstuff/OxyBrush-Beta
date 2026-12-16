@@ -10121,6 +10121,7 @@ impl Editor {
         oxy_topo::AutoRetopoOptions {
             target_faces: target,
             adaptivity: doc.oxyremesh_adaptivity.clamp(0.0, 1.0),
+            mask_density: doc.oxyremesh_mask_density,
             anisotropy: doc.oxyremesh_anisotropy.clamp(0.0, 1.0),
             orientation_constraints,
             singularity_attractors,
