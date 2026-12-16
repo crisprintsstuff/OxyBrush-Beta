@@ -2,6 +2,7 @@
 
 use crate::editor::{Drag, Editor};
 use crate::texture_retouch::{self, Tool};
+use crate::texture_stencil::{self, MaterialTarget, StencilPixels};
 use crate::workspace::Workspace;
 use glam::{Vec2, Vec3};
 use oxy_mesh::render_material::{
@@ -34,9 +35,19 @@ enum Ink {
     Color(Vec3),
     Material(MaterialChannel, u8),
     Mask(MaskMode),
-    Stencil(Arc<crate::texture_stencil::StencilPixels>),
+    Stencil { pixels: Arc<StencilPixels>, material: Option<MaterialTarget> },
     Clone { source: RenderTexture, offset: [i32; 2] },
     Blur(Arc<[u8]>),
+}
+
+impl Ink {
+    fn material_channel(&self) -> Option<MaterialChannel> {
+        match self {
+            Self::Material(channel, _) => Some(*channel),
+            Self::Stencil { material: Some(target), .. } => Some(target.channel),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,20 +181,29 @@ impl Stroke {
                     |index, dst, weight| texture_retouch::blur_color(pixels, size, index, weight, dst),
                 );
             }
-            Ink::Stencil(ink) => {
-                ink.extend_dab(self.stack.size[0] as usize, &mut self.coverage, &mut self.touched);
-                let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
-                    unreachable!("a stencil stroke starts on a paint layer");
-                };
-                write_texels(
-                    Arc::make_mut(rgba).as_chunks_mut::<4>().0,
-                    &mut self.coverage,
-                    &mut self.touched,
-                    |index, dst, weight| {
-                        let [r, g, b, alpha] = ink.rgba[index];
-                        blend_color(dst, [r, g, b].map(f32::from), weight * f32::from(alpha) / 255.0)
-                    },
-                );
+            Ink::Stencil { pixels, material } => {
+                pixels.extend_dab(self.stack.size[0] as usize, &mut self.coverage, &mut self.touched);
+                if let Some(target) = material {
+                    let Some(MaterialLayerSource::Paint(values)) = &mut layer.material[target.channel.index()] else {
+                        unreachable!("a stencil stroke starts on a paint layer");
+                    };
+                    write_texels(
+                        Arc::make_mut(values).as_chunks_mut::<2>().0,
+                        &mut self.coverage,
+                        &mut self.touched,
+                        |index, dst, weight| target.blend(dst, pixels.rgba[index], weight),
+                    );
+                } else {
+                    let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+                        unreachable!("a stencil stroke starts on a paint layer");
+                    };
+                    write_texels(
+                        Arc::make_mut(rgba).as_chunks_mut::<4>().0,
+                        &mut self.coverage,
+                        &mut self.touched,
+                        |index, dst, weight| texture_stencil::blend_stencil_color(dst, pixels.rgba[index], weight),
+                    );
+                }
             }
         }
         if !self.touched.is_empty() {
@@ -191,9 +211,7 @@ impl Stroke {
                 if let Some(rgb) = &mut self.rgb {
                     rgb.as_chunks_mut::<3>().0[index] = self.stack.pixel(index);
                 }
-                if matches!(self.ink, Ink::Material(..) | Ink::Mask(_))
-                    && let (Some(rgb), Some(base)) = (&mut self.material_rgb, &self.stack.material_base)
-                {
+                if let (Some(rgb), Some(base)) = (&mut self.material_rgb, &self.stack.material_base) {
                     rgb.as_chunks_mut::<3>().0[index] = self.stack.material_pixel(index, base);
                 }
             }
@@ -238,7 +256,7 @@ impl Stroke {
             return;
         }
         // Projection already samples the sculpt mask at each texel.
-        let mask = if matches!(self.ink, Ink::Stencil(_)) { [0.0; 3] } else { indices.map(|i| mesh.mask[i]) };
+        let mask = if matches!(self.ink, Ink::Stencil { .. }) { [0.0; 3] } else { indices.map(|i| mesh.mask[i]) };
         let inv_det = det.recip();
         for y in lo.y as usize..=hi.y as usize {
             for x in lo.x as usize..=hi.x as usize {
@@ -431,8 +449,8 @@ impl Editor {
         let had_material = stack.has_material_channels();
         let layer = &stack.layers[stack.selected];
         let ink = if stencil {
-            let Some(ink) = crate::texture_stencil::brush_ink(self) else { return true };
-            Ink::Stencil(ink)
+            let Some((pixels, material)) = texture_stencil::brush_ink(self) else { return true };
+            Ink::Stencil { pixels, material }
         } else if let Some(mode) = self.texture_mask_mode() {
             if !layer.visible {
                 self.status = "Show the selected layer before painting its mask".into();
@@ -444,12 +462,7 @@ impl Editor {
                 self.status = "Select a visible Paint layer for this tool".into();
                 return true;
             }
-            let value = self.material_brush.value(channel);
-            if !stack.enable_material_channel(channel, value, material_base(piece)) {
-                self.status = "This piece has reached its texture layer memory limit".into();
-                return true;
-            }
-            Ink::Material(channel, value)
+            Ink::Material(channel, self.material_brush.value(channel))
         } else {
             let BaseColorLayerSource::Paint(rgba) = &layer.source else {
                 self.status = "Select a visible Paint layer for this tool".into();
@@ -476,12 +489,19 @@ impl Editor {
             self.status = "Select a visible Paint layer for this tool".into();
             return true;
         }
-        if matches!(ink, Ink::Color(_) | Ink::Clone { .. } | Ink::Stencil(_)) {
+        let channel = ink.material_channel();
+        if let Some(channel) = channel
+            && !stack.enable_material_channel(channel, 0, material_base(piece))
+        {
+            self.status = "This piece has reached its texture layer memory limit".into();
+            return true;
+        }
+        if matches!(ink, Ink::Color(_) | Ink::Clone { .. } | Ink::Stencil { material: None, .. }) {
             stack.layers[stack.selected].color_enabled = true;
         }
         let bytes = RenderTexture::byte_count(stack.size).expect("valid texture size");
         let material_rgb =
-            (stack.has_material_channels() && matches!(ink, Ink::Material(..) | Ink::Mask(_))).then(|| {
+            (stack.has_material_channels() && (channel.is_some() || matches!(ink, Ink::Mask(_)))).then(|| {
                 if had_material && let Some(map) = &piece.render_textures.metallic_roughness {
                     return map.rgb.to_vec();
                 }
@@ -496,7 +516,7 @@ impl Editor {
                 }
                 stack.composite_material().expect("a material layer has a flattened map").rgb.to_vec()
             });
-        let rgb = (!matches!(ink, Ink::Material(..)) && stack.has_color()).then(|| {
+        let rgb = (channel.is_none() && stack.has_color()).then(|| {
             piece
                 .render_textures
                 .base_color
@@ -600,7 +620,7 @@ impl Editor {
             Ink::Material(MaterialChannel::Roughness, _) => "Paint roughness",
             Ink::Material(MaterialChannel::Metallic, _) => "Paint metallic",
             Ink::Mask(_) => "Paint texture layer mask",
-            Ink::Stencil(_) => "Paint through stencil",
+            Ink::Stencil { .. } => "Paint through stencil",
             Ink::Clone { .. } => "Clone base color",
             Ink::Blur(_) => "Blur base color",
         };
@@ -610,7 +630,7 @@ impl Editor {
         commit_layers(self, stroke.stack, map, material, label);
         match stroke.ink {
             Ink::Mask(mode) => self.set_texture_mask_mode(Some(mode)),
-            Ink::Stencil(_) => self.texture_stencil.refresh_brush_history(self.history.revision(), layer),
+            Ink::Stencil { .. } => self.texture_stencil.refresh_brush_history(self.history.revision(), layer),
             Ink::Color(_) | Ink::Material(..) | Ink::Clone { .. } | Ink::Blur(_) => {}
         }
     }
@@ -827,9 +847,7 @@ pub(crate) fn layer_controls(ui: &mut egui::Ui, ed: &mut Editor) {
     if can_export && ui.button(export_label).clicked() {
         ed.export_paint_texture = Some(material);
     }
-    if channel.is_none() {
-        crate::texture_stencil::controls(ui, ed);
-    }
+    texture_stencil::controls(ui, ed);
 }
 
 fn selected_layer_actions(
@@ -972,7 +990,6 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
         ed.projection_paint_requested = true;
     }
     let stencil_opened = ed.texture_paint
-        && ed.material_brush.channel.is_none()
         && ui.toggle_value(&mut ed.texture_stencil.open, "Stencil").changed()
         && ed.texture_stencil.open;
     if stencil_opened {
@@ -1003,13 +1020,15 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     if previous != ed.material_brush.channel {
         ed.set_texture_mask_mode(None);
         ed.texture_retouch.tool = Tool::Paint;
-        ed.texture_stencil.open = false;
+        ed.texture_stencil.cancel();
     }
     if let Some(channel) = ed.material_brush.channel {
         ui.spacing_mut().slider_width = 36.0;
-        ui.add(
+        ui.add_enabled(
+            !ed.texture_stencil.owns_brush(ed.id),
             egui::Slider::new(&mut ed.material_brush.values[channel.index()], 0.0..=1.0).text("Value").max_decimals(2),
         )
+        .on_disabled_hover_text("The stencil image supplies the material value.")
         .on_hover_text(match channel {
             MaterialChannel::Roughness => "0 is smooth and glossy. 1 is rough and matte.",
             MaterialChannel::Metallic => "0 is dielectric. 1 is fully metallic.",

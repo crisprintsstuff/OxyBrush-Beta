@@ -1,11 +1,14 @@
-//! Camera projection into the active piece's base-color texture layer.
+//! Camera projection into the active piece's texture layers.
 use crate::editor::Editor;
-use crate::texture_paint::{blend_color, commit_layers, paint_stack};
+use crate::texture_paint::{blend_color, blend_material, commit_layers, material_base, paint_stack, preview_revision};
 use crate::texture_raster::{self, NEIGHBORS};
 use glam::{Mat2, Mat4, Vec2, Vec3, Vec4};
 use oxy_doc::ReferenceImage;
-use oxy_mesh::render_material::{BaseColorLayerSource, BaseColorLayers, MAX_TEXTURE_PAINT_TRIANGLES, RenderTexture};
-use oxy_render::{BaseColorPreview, Camera};
+use oxy_mesh::render_material::{
+    BaseColorLayerSource, BaseColorLayers, MAX_TEXTURE_PAINT_TRIANGLES, MaterialChannel, MaterialLayerBase,
+    MaterialLayerSource, RenderTexture,
+};
+use oxy_render::{BaseColorPreview, Camera, TexturePreviews};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -53,11 +56,19 @@ struct Source {
 struct Target {
     destination: Destination,
     view: View,
+    material: Option<MaterialTarget>,
 }
 
 impl Target {
     fn capture(ed: &Editor) -> Option<Self> {
-        Some(Self { destination: Destination::capture(ed)?, view: View::capture(ed) })
+        Some(Self {
+            destination: Destination::capture(ed)?,
+            view: View::capture(ed),
+            material: ed
+                .material_brush
+                .channel
+                .map(|channel| MaterialTarget { channel, input: ed.texture_stencil.material_input }),
+        })
     }
 }
 
@@ -134,8 +145,55 @@ pub(crate) enum Mode {
     Brush,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ImageChannel {
+    #[default]
+    Brightness,
+    Red,
+    Green,
+    Blue,
+}
+
+impl ImageChannel {
+    const ALL: [Self; 4] = [Self::Brightness, Self::Red, Self::Green, Self::Blue];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Brightness => "Brightness",
+            Self::Red => "Red",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+        }
+    }
+
+    fn value(self, [r, g, b, _]: [u8; 4]) -> u8 {
+        match self {
+            Self::Brightness => ((u16::from(r) * 54 + u16::from(g) * 183 + u16::from(b) * 19 + 128) >> 8) as u8,
+            Self::Red => r,
+            Self::Green => g,
+            Self::Blue => b,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MaterialTarget {
+    pub(crate) channel: MaterialChannel,
+    input: ImageChannel,
+}
+
+impl MaterialTarget {
+    pub(crate) fn blend(self, dst: [u8; 2], src: [u8; 4], weight: f32) -> [u8; 2] {
+        blend_material(dst, self.input.value(src), weight * f32::from(src[3]) / 255.0)
+    }
+}
+
+pub(crate) fn blend_stencil_color(dst: [u8; 4], [r, g, b, alpha]: [u8; 4], weight: f32) -> [u8; 4] {
+    blend_color(dst, [r, g, b].map(f32::from), weight * f32::from(alpha) / 255.0)
+}
+
 enum Projection {
-    Stamp { stack: BaseColorLayers, composite: RenderTexture, revision: u64 },
+    Stamp { stack: BaseColorLayers, composite: RenderTexture, material: bool, revision: u64 },
     Brush(Arc<StencilPixels>),
 }
 
@@ -176,6 +234,7 @@ impl Drop for Pending {
 pub(crate) struct Stencil {
     pub(crate) open: bool,
     pub(crate) load_requested: bool,
+    pub(crate) material_input: ImageChannel,
     source: Option<Source>,
     placement: Placement,
     overlay_opacity: Option<f32>,
@@ -238,6 +297,8 @@ pub(crate) fn prepare(ed: &mut Editor, mode: Mode) {
     let placement = ed.texture_stencil.placement.transform(target.view.viewport, source.image.size);
     let image = source.image.clone();
     let view = target.view.matrix();
+    let material = target.material;
+    let base = material.map(|_| material_base(ed.scene.active()));
     let (tx, receiver) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancelled);
@@ -248,13 +309,10 @@ pub(crate) fn prepare(ed: &mut Editor, mode: Mode) {
         let result = if ink.rgba.iter().all(|pixel| pixel[3] == 0) {
             Err("The stencil does not cover any unmasked, visible texels".into())
         } else {
-            Ok(match mode {
-                Mode::Stamp => {
-                    let (stack, composite) = stamp(stack, &ink.rgba);
-                    Projection::Stamp { stack, composite, revision: crate::texture_paint::preview_revision() }
-                }
-                Mode::Brush => Projection::Brush(Arc::new(ink)),
-            })
+            match mode {
+                Mode::Stamp => stamp(stack, &ink.rgba, material.zip(base)),
+                Mode::Brush => Ok(Projection::Brush(Arc::new(ink))),
+            }
         };
         let _ = tx.send(result);
     });
@@ -265,19 +323,40 @@ pub(crate) fn prepare(ed: &mut Editor, mode: Mode) {
     ed.status = "Preparing stencil projection…".into();
 }
 
-fn stamp(mut stack: BaseColorLayers, ink: &[[u8; 4]]) -> (BaseColorLayers, RenderTexture) {
-    let layer = &mut stack.layers[stack.selected];
-    layer.color_enabled = true;
-    let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
-        unreachable!("stencils target a paint layer");
-    };
-    for (dst, src) in Arc::make_mut(rgba).as_chunks_mut::<4>().0.iter_mut().zip(ink) {
-        if src[3] != 0 {
-            *dst = blend_color(*dst, [src[0], src[1], src[2]].map(f32::from), f32::from(src[3]) / 255.0);
+fn stamp(
+    mut stack: BaseColorLayers,
+    ink: &[[u8; 4]],
+    material: Option<(MaterialTarget, MaterialLayerBase)>,
+) -> Result<Projection, String> {
+    let is_material = material.is_some();
+    let composite = if let Some((target, base)) = material {
+        if !stack.enable_material_channel(target.channel, 0, base) {
+            return Err("This piece has reached its texture layer memory limit".into());
         }
-    }
-    let composite = stack.composite();
-    (stack, composite)
+        let layer = &mut stack.layers[stack.selected];
+        let Some(MaterialLayerSource::Paint(values)) = &mut layer.material[target.channel.index()] else {
+            unreachable!("stencils target a paint layer");
+        };
+        for (dst, &src) in Arc::make_mut(values).as_chunks_mut::<2>().0.iter_mut().zip(ink) {
+            if src[3] != 0 {
+                *dst = target.blend(*dst, src, 1.0);
+            }
+        }
+        stack.composite_material().expect("a material channel has a flattened map")
+    } else {
+        let layer = &mut stack.layers[stack.selected];
+        layer.color_enabled = true;
+        let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
+            unreachable!("stencils target a paint layer");
+        };
+        for (dst, &src) in Arc::make_mut(rgba).as_chunks_mut::<4>().0.iter_mut().zip(ink) {
+            if src[3] != 0 {
+                *dst = blend_stencil_color(*dst, src, 1.0);
+            }
+        }
+        stack.composite()
+    };
+    Ok(Projection::Stamp { stack, composite, material: is_material, revision: preview_revision() })
 }
 
 pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
@@ -316,13 +395,14 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
     }
 }
 
-pub(crate) fn brush_ink(ed: &Editor) -> Option<Arc<StencilPixels>> {
+pub(crate) fn brush_ink(ed: &Editor) -> Option<(Arc<StencilPixels>, Option<MaterialTarget>)> {
     let stencil = &ed.texture_stencil;
-    if stencil.mode != Some(Mode::Brush) || Target::capture(ed) != stencil.target {
+    let target = stencil.target.as_ref()?;
+    if stencil.mode != Some(Mode::Brush) || Target::capture(ed).as_ref() != Some(target) {
         return None;
     }
     let Projection::Brush(ink) = stencil.ready.as_ref()? else { return None };
-    Some(Arc::clone(ink))
+    Some((Arc::clone(ink), target.material))
 }
 
 pub(crate) fn preview_active(ed: &Editor) -> bool {
@@ -334,14 +414,21 @@ pub(crate) fn preview_active(ed: &Editor) -> bool {
 }
 
 impl Stencil {
-    pub(crate) fn preview(&self) -> Option<BaseColorPreview<'_>> {
-        let Projection::Stamp { stack, composite, revision } = self.ready.as_ref()? else { return None };
-        Some(BaseColorPreview::Stroke {
+    pub(crate) fn previews(&self) -> TexturePreviews<'_> {
+        let Some(Projection::Stamp { stack, composite, material, revision }) = self.ready.as_ref() else {
+            return TexturePreviews::default();
+        };
+        let preview = Some(BaseColorPreview::Stroke {
             size: composite.size,
             rgb: &composite.rgb,
             revision: *revision,
-            baked_vertex_color: stack.has_vertex_color_bake(),
-        })
+            baked_vertex_color: !material && stack.has_vertex_color_bake(),
+        });
+        if *material {
+            TexturePreviews { material: preview, base_color: None }
+        } else {
+            TexturePreviews { base_color: preview, material: None }
+        }
     }
 }
 
@@ -349,8 +436,11 @@ pub(crate) fn apply(ed: &mut Editor) -> bool {
     if ed.job_blocks_active() || !preview_active(ed) {
         return false;
     }
-    let Some(Projection::Stamp { stack, composite, .. }) = ed.texture_stencil.ready.take() else { return false };
-    commit_layers(ed, stack, Some(composite), None, "Apply stencil");
+    let Some(Projection::Stamp { stack, composite, material, .. }) = ed.texture_stencil.ready.take() else {
+        return false;
+    };
+    let (color, material) = if material { (None, Some(composite)) } else { (Some(composite), None) };
+    commit_layers(ed, stack, color, material, "Apply stencil");
     ed.texture_stencil.cancel();
     ed.texture_stencil.open = false;
     ed.status = "Applied stencil to Paint layer".into();
@@ -370,6 +460,20 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     let stencil = &mut ed.texture_stencil;
     ui.weak(&stencil.source.as_ref().unwrap().image.placement.name);
+    if ed.material_brush.channel.is_some() {
+        let before = stencil.material_input;
+        ui.horizontal(|ui| {
+            ui.label("Image channel");
+            egui::ComboBox::from_id_salt("stencil-image-channel").selected_text(before.label()).show_ui(ui, |ui| {
+                for input in ImageChannel::ALL {
+                    ui.selectable_value(&mut stencil.material_input, input, input.label());
+                }
+            });
+        });
+        if before != stencil.material_input {
+            stencil.cancel();
+        }
+    }
     let before = stencil.placement;
     let p = &mut stencil.placement;
     ui.add(egui::Slider::new(&mut p.center.x, 0.0..=1.0).text("Horizontal"));
@@ -749,6 +853,18 @@ pub(crate) fn test_image(pixel: [u8; 4]) -> ReferenceImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stencil_image_channels_keep_grayscale_and_sample_packed_bytes() {
+        for channel in ImageChannel::ALL {
+            assert_eq!(channel.value([123, 123, 123, 0]), 123);
+        }
+        let pixel = [24, 120, 232, 80];
+        assert_eq!(ImageChannel::ALL.map(|channel| channel.value(pixel)), [108, 24, 120, 232]);
+        let target = MaterialTarget { channel: MaterialChannel::Roughness, input: ImageChannel::Green };
+        assert_eq!(target.blend([0, 0], pixel, 0.5), [120, 40]);
+        assert_eq!(target.blend([127, 200], [24, 120, 232, 0], 1.0), [127, 200]);
+    }
 
     fn quad(x: [f32; 2], z: f32) -> Surface {
         Surface {

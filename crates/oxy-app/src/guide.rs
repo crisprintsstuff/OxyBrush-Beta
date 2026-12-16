@@ -252,7 +252,7 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
         keywords: "uv image layer mask pbr basecolor roughness metallic stencil projection bake export png",
         body: "In the Paint workspace, select a piece with UVs in one tile and choose Texture paint. Open Texture layers to add and arrange layers. For a new UV layout, see UV editing.\n\n\
 - Add paint for local strokes. Add fill for a uniform base color, roughness, or metallic value. Select the channel you want to edit before painting. Add mask on a layer and brush with Hide or Reveal to control where it shows.\n\
-- Use Projection paint to brush base color, roughness, or metallic from the current view. Switch channels between strokes or orbit to another side and wait for the brush to refresh. Apply saves all strokes in the draft to an editable layer in one Undo step. Use Stencil to project an image.\n\
+- Use Projection paint to brush base color, roughness, or metallic from the current view. Switch channels between strokes or orbit to another side and wait for the brush to refresh. Apply saves all strokes in the draft to an editable layer in one Undo step. Use Stencil to stamp or brush through an image. Choose an Image channel for roughness or metallic.\n\
 - Layers save in the .oxb project. Export base color PNG… or Export metallic-roughness PNG… from Texture layers to use the composited map elsewhere.",
     },
     Topic {

@@ -10,6 +10,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Projection paint.** Preview base-color strokes across UV seams in the Paint workspace. Apply the draft to an editable texture layer in one Undo step.
 - **Roughness and metallic projection.** Switch between base color, roughness, and metallic in one projection draft, then apply all painted channels together.
+- **Material stencils.** Stamp or brush through a PNG or JPEG into Roughness or Metallic. Use image brightness or pick a channel from a packed texture.
 
 ### Changed
 
