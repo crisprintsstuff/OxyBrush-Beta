@@ -4,11 +4,15 @@ use glam::{Quat, Vec3};
 use oxy_mesh::Mesh;
 use std::collections::HashMap;
 
-pub(super) fn extract(source: &Mesh, opts: &AutoRetopoOptions, spacing: f32, sizing: &Sizing<'_>) -> Option<Mesh> {
-    // Each triangle contributes at most three output quads, including when
-    // no eligible neighbor can be paired. Simplify the source itself so
-    // details do not have to survive another voxel grid.
-    let budget = (opts.target_faces as usize / 3).max(8);
+pub(super) fn extract(
+    source: &Mesh,
+    opts: &AutoRetopoOptions,
+    spacing: f32,
+    sizing: &Sizing<'_>,
+    budget: usize,
+) -> Option<Mesh> {
+    // Simplify the source itself so details do not have to survive another
+    // voxel grid.
     let cage = if source.triangle_count() > budget {
         crate::decimate::with_density(source, budget, sizing.frequencies(source))
     } else {
@@ -17,13 +21,17 @@ pub(super) fn extract(source: &Mesh, opts: &AutoRetopoOptions, spacing: f32, siz
     if cage.triangle_count() > budget * 2 || !crate::check_watertight(&cage) || component_tri_sizes(&cage).0 != 1 {
         return None;
     }
-    let graph = Graph::from_mesh(&cage, opts.sharp_angle_deg);
-    let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
-    if pins.is_empty() {
-        return None;
-    }
-    let directions = nearby_directions(&graph, pins, spacing * 2.5);
-    let faces = pair_faces(&cage, &graph.normals, &directions, opts.sharp_angle_deg)?;
+    let faces = if opts.orientation_constraints.is_empty() {
+        pair_faces(&cage, &[], &[], opts.sharp_angle_deg)
+    } else {
+        let graph = Graph::from_mesh(&cage, opts.sharp_angle_deg);
+        let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
+        if pins.is_empty() {
+            return None;
+        }
+        let directions = nearby_directions(&graph, pins, spacing * 2.5);
+        pair_faces(&cage, &graph.normals, &directions, opts.sharp_angle_deg)
+    }?;
     let mesh = mesh_from_polygons(&Extracted { positions: cage.positions, faces }, opts.pure_quad).ok()?;
     crate::check_watertight(&mesh).then_some(mesh)
 }

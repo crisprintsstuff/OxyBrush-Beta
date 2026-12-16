@@ -15,6 +15,7 @@
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
 mod box_charts;
+mod closed_islands;
 pub mod guide_grid;
 mod guide_pairs;
 #[cfg(test)]
@@ -118,8 +119,16 @@ pub enum AutoRetopoError {
     TooFewVertices,
     Degenerate,
     IncompleteSurface,
-    /// A closed, connected guided piece gained or lost a through-hole.
+    /// A closed surface gained or lost a through-hole.
     ChangedTopology,
+    IslandBudget {
+        islands: u32,
+        minimum: u32,
+    },
+    IslandFailed {
+        island: u32,
+        reason: Box<AutoRetopoError>,
+    },
     /// Face extraction produced disconnected islands instead of one surface (#551).
     Fragmented {
         components: usize,
@@ -142,6 +151,12 @@ impl std::fmt::Display for AutoRetopoError {
             }
             AutoRetopoError::ChangedTopology => {
                 write!(f, "OxyRemesh could not preserve the piece's openings. Try a higher face count.")
+            }
+            AutoRetopoError::IslandBudget { islands, minimum } => {
+                write!(f, "Raise the face target to at least {minimum} to rebuild all {islands} closed islands.")
+            }
+            AutoRetopoError::IslandFailed { island, reason } => {
+                write!(f, "Could not rebuild island {island} ({reason})")
             }
             AutoRetopoError::Fragmented { components } => write!(
                 f,
@@ -178,9 +193,14 @@ pub enum AutoRetopoMethod {
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
     SourceRefinement,
+    ClosedIslands { count: u32, adaptivity_retries: u32 },
 }
 
 pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
+    solve(source, opts, false)
+}
+
+fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Result<AutoRetopoResult, AutoRetopoError> {
     if source.triangle_count() == 0 {
         return Err(AutoRetopoError::Empty);
     }
@@ -200,6 +220,11 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     if input_watertight && let Some(mesh) = box_charts::extract(source, &opts) {
         return Ok(finish(mesh, AutoRetopoMethod::BoxCharts));
     }
+    let pair_budget = input_watertight.then(|| source_refine::pair_budget(source, &opts)).flatten();
+    let multiple_closed_islands = input_watertight && component_tri_sizes(source).0 > 1;
+    if multiple_closed_islands && pair_budget.is_none() {
+        return closed_islands::remesh(source, opts);
+    }
     let area = surface_area(source).max(1e-8);
     let target = opts.target_faces.max(4) as f32;
     let face_budget = if opts.pure_quad { (target / 4.0).max(4.0) } else { target };
@@ -208,27 +233,23 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
 
     let min_tris = (opts.target_faces.max(64) / 8).max(32) as usize;
     let source_bounds = source.bounds();
-    let connected = OnceCell::new();
-    let single_source = || *connected.get_or_init(|| component_tri_sizes(source).0 == 1);
-    let pair_budget = input_watertight.then(|| source_refine::pair_budget(source, &opts)).flatten();
     let refine = || pair_budget.and_then(|pairs| source_refine::refine(source, &sizing, pairs));
     // The field path retains one connected output cage. At a requested
     // refinement density, use the authored surface to keep all its islands.
-    if pair_budget.is_some()
-        && !single_source()
-        && let Some(mesh) = refine()
-    {
-        return Ok(finish(mesh, AutoRetopoMethod::SourceRefinement));
+    if multiple_closed_islands {
+        if let Some(mesh) = refine() {
+            return Ok(finish(mesh, AutoRetopoMethod::SourceRefinement));
+        }
+        return closed_islands::remesh(source, opts);
     }
     let source_euler = OnceCell::new();
     let keeps_openings = |out: &Mesh| {
         !input_watertight
-            || (opts.orientation_constraints.is_empty() && !sizing.has_detail())
-            || !single_source()
+            || (!preserve_island && opts.orientation_constraints.is_empty() && !sizing.has_detail())
             || closed_euler(out) == *source_euler.get_or_init(|| closed_euler(source))
     };
     let check_coverage = |out: &Mesh| {
-        if input_watertight && !covers_source_bounds(source_bounds, out.bounds(), rho_target) && single_source() {
+        if input_watertight && !covers_source_bounds(source_bounds, out.bounds(), rho_target) {
             Err(AutoRetopoError::IncompleteSurface)
         } else {
             Ok(())
@@ -297,30 +318,56 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         |field_error| refine().map(|mesh| (mesh, AutoRetopoMethod::SourceRefinement)).ok_or(field_error);
     let (out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
-        Err(error) if input_watertight && single_source() => {
+        Err(error) if input_watertight => {
             let try_charts = || {
                 radial_charts::extract(source, &opts, rho_target).filter(|mesh| {
                     mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
                 })
             };
             let charts = (!sizing.has_detail()).then(try_charts).flatten();
-            let paired = (charts.is_none() && !opts.orientation_constraints.is_empty())
-                .then(|| guide_pairs::extract(source, &opts, rho_target, &sizing))
-                .flatten()
-                .filter(|mesh| {
-                    mesh.triangle_count() >= min_tris && keeps_openings(mesh) && check_coverage(mesh).is_ok()
-                })
-                .and_then(|mut mesh| {
+            let guided = !opts.orientation_constraints.is_empty();
+            let pair_at_budget = |budget| {
+                guide_pairs::extract(source, &opts, rho_target, &sizing, budget).and_then(|mut mesh| {
+                    if mesh.triangle_count() < min_tris || !keeps_openings(&mesh) || check_coverage(&mesh).is_err() {
+                        return None;
+                    }
                     if opts.snap_to_surface && !guide_pairs::snap_without_flips(&mut mesh, snap) {
                         return None;
                     }
                     check_coverage(&mesh).ok()?;
                     covers_source_samples(source, &mesh, rho_target).then_some(mesh)
-                });
+                })
+            };
+            let paired = if charts.is_none() && (guided || (preserve_island && opts.singularity_attractors.is_empty()))
+            {
+                let target = opts.target_faces as usize;
+                let budget = (target / 3).max(8);
+                let first = pair_at_budget(budget);
+                if preserve_island && let Some(mesh) = &first {
+                    let count = |mesh: &Mesh| mesh.triangle_count() - mesh.quad_diagonals_ref().len();
+                    let misses = count(mesh).abs_diff(target);
+                    let adjusted =
+                        (budget.saturating_mul(target).div_ceil(count(mesh))).clamp(8, source.triangle_count().max(8));
+                    if misses > (target / 20).max(4) && adjusted != budget {
+                        pair_at_budget(adjusted).filter(|mesh| count(mesh).abs_diff(target) < misses).or(first)
+                    } else {
+                        first
+                    }
+                } else {
+                    first
+                }
+            } else {
+                None
+            };
             if let Some(mesh) = charts {
                 (mesh, AutoRetopoMethod::RadialCharts { field_error: error })
             } else if let Some(mesh) = paired {
-                (mesh, AutoRetopoMethod::GuidePairs { field_error: error })
+                let method = if guided {
+                    AutoRetopoMethod::GuidePairs { field_error: error }
+                } else {
+                    AutoRetopoMethod::ClosedIslands { count: 1, adaptivity_retries: 0 }
+                };
+                (mesh, method)
             } else {
                 // Recover a closed surface when neither field extraction nor
                 // pairing its source cage could preserve full coverage.

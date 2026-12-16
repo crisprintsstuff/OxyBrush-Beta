@@ -342,6 +342,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
             AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
             AutoRetopoMethod::SourceRefinement => "OxyRemesh refined the source surface",
+            AutoRetopoMethod::ClosedIslands { .. } => "OxyRemesh rebuilt the closed islands",
         }
         .into()
     };
@@ -817,6 +818,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     AutoRetopoMethod::SourceRefinement => {
                         ui.small("Refined the source surface")
                             .on_hover_text("Subdivided existing polygons to reach the face target while preserving the original surface and islands.");
+                    }
+                    AutoRetopoMethod::ClosedIslands { count, adaptivity_retries } => {
+                        ui.small(format!("Rebuilt {count} closed islands"));
+                        if *adaptivity_retries > 0 {
+                            let islands = if *adaptivity_retries == 1 { "island" } else { "islands" };
+                            ui.small(format!("Used Adaptivity 0 on {adaptivity_retries} {islands}"));
+                        }
                     }
                 }
                 if preview.grid_missed {
