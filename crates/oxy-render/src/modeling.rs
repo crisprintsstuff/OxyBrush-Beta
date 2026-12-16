@@ -15,6 +15,7 @@ pub enum ModelingEdgeStyle {
     /// Zero for a polygon boundary, positive for a crease.
     Crease(f32),
     UvSeam,
+    UvProposedSeam,
 }
 
 #[repr(C)]
@@ -92,6 +93,7 @@ impl ModelingPass {
                     let style = match edge.style {
                         ModelingEdgeStyle::Crease(amount) => amount,
                         ModelingEdgeStyle::UvSeam => -1.0,
+                        ModelingEdgeStyle::UvProposedSeam => -2.0,
                     };
                     edge.ends.map(|position| Vertex { position: position.to_array(), style })
                 })

@@ -83,6 +83,19 @@ and applying the new coordinates changes where the pixels appear.
 Undo restores the earlier coordinates. The first unwrap expects manifold,
 nondegenerate triangles.
 
+### Review an unwrap
+
+During **Unwrap and pack**, show the proposed automatic seams in cyan and the
+artist's marked seams in orange in both the UV pane and the viewport. The UV
+pane flags triangles with more than 2:1 directional stretch and triangles that
+share UV area with another triangle. Toggle each highlight to inspect it on
+its own. Touching along a point or edge is allowed. If the overlap check
+reaches its search limit, show that its result is partial.
+
+**Cancel** returns to the saved layout so the artist can adjust seam marks and
+preview again. **Apply UV layout** commits the coordinates in one Undo step.
+Automatic seams are preview feedback, and the artist's marks remain editable.
+
 ## Paintable layer masks
 
 In **Paint > Texture paint > Texture layers**, select a Paint or Fill
