@@ -266,19 +266,22 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
     })?;
     cage.replace_positions(positions);
     let sizing = Sizing::new(source, true, area, options);
-    let try_cage = |cage: &Mesh, seam: &[u32], arcs: &[f32], redistribute: bool| {
+    let source_euler = closed_euler(source);
+    let try_cage = |cage: &Mesh, seam: &[u32], arcs: &[f32], crease: &[u32], redistribute: bool| {
         let mut frequency = sizing.frequencies(cage);
         // Keep a length term even with even density. Geometry error alone
         // permits long thin faces where the surface is flat beside the rim.
         if redistribute && frequency.is_empty() {
             frequency.resize(cage.vertex_count(), 1.0);
         }
-        let reduced = crate::decimate::with_fixed_vertices(cage, triangle_target, frequency, seam);
+        let fixed: Vec<_> = seam.iter().chain(crease).copied().collect();
+        let reduced = crate::decimate::with_fixed_vertices(cage, triangle_target, frequency, &fixed);
         let count = reduced.triangle_count() * 3;
         if count.abs_diff(target) > (target / 10).max(6) {
             return None;
         }
         let seam = remap_cycle(&reduced, seam, cage.vertex_count())?;
+        let crease = remap_cycle(&reduced, crease, cage.vertex_count())?;
         let reduced_vertices = reduced.vertex_count();
         let mut output = mesh_from_polygons(
             &Extracted {
@@ -289,6 +292,7 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
         )
         .ok()?;
         let seam = remap_cycle(&output, &seam, reduced_vertices)?;
+        let crease = remap_cycle(&output, &crease, reduced_vertices)?;
         let mut cycle = Vec::with_capacity(seam.len() * 2);
         for (&a, &b) in seam.iter().zip(seam.iter().cycle().skip(1)) {
             // A retained cage edge splits into two real edges at its midpoint.
@@ -318,10 +322,10 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
         let positions = fit_positions(source, &rays, &output, &guide, &targets, spacing, true)?;
         output.replace_positions(positions);
         if redistribute && options.snap_to_surface {
-            relax_rim(source, &mut output, &mut cycle, spacing, options.sharp_angle_deg);
+            relax_rim(source, &mut output, &mut cycle, &crease, spacing, options.sharp_angle_deg);
         }
         if !crate::check_watertight(&output)
-            || closed_euler(&output) != closed_euler(source)
+            || closed_euler(&output) != source_euler
             || component_tri_sizes(&output).0 != 1
             || !covers_source_samples(source, &output, spacing * 2.0)
         {
@@ -347,21 +351,84 @@ fn rebuild(source: &Mesh, points: &[GuidePoint], options: &AutoRetopoOptions) ->
             let thinned = Mesh::from_data(mesh_data_from(cage.positions.clone(), triangles));
             let kept_vertices: Vec<_> = kept.iter().map(|&i| seam[i]).collect();
             let kept_arcs: Vec<_> = kept.iter().map(|&i| arcs[i]).collect();
-            if let Some(kept) = remap_cycle(&thinned, &kept_vertices, cage.vertex_count())
-                && let Some(result) = try_cage(&thinned, &kept, &kept_arcs, true)
-            {
-                return Some(result);
+            if let Some(kept) = remap_cycle(&thinned, &kept_vertices, cage.vertex_count()) {
+                let mut source_to_cage = vec![None; source.vertex_count()];
+                for (new, &old) in thinned.source_vertices().iter().enumerate() {
+                    source_to_cage[cage.source_vertices()[old as usize] as usize] = Some(new as u32);
+                }
+                let crease = nearby_crease_anchors(
+                    source,
+                    &guide,
+                    spacing,
+                    options.sharp_angle_deg,
+                    (triangle_target / 16).clamp(4, 64),
+                )
+                .into_iter()
+                .filter_map(|vertex| {
+                    let v = source_to_cage[vertex as usize]?;
+                    (thinned.positions[v as usize] == source.positions[vertex as usize] && !kept.contains(&v))
+                        .then_some(v)
+                })
+                .collect::<Vec<_>>();
+                if !crease.is_empty()
+                    && let Some(result) = try_cage(&thinned, &kept, &kept_arcs, &crease, true)
+                {
+                    return Some(result);
+                }
+                if let Some(result) = try_cage(&thinned, &kept, &kept_arcs, &[], true) {
+                    return Some(result);
+                }
             }
         }
     }
     // A short loop or a tight corner can need every fitted source vertex.
-    try_cage(&cage, &seam, &arcs, false)
+    try_cage(&cage, &seam, &arcs, &[], false)
+}
+
+/// Sample nearby sharp creases along the guide, with priority to corners. These are separate from the locked row, which can
+/// run just outside a sharp lip instead of directly on the crease.
+fn nearby_crease_anchors(source: &Mesh, guide: &Guide, spacing: f32, sharp: f32, limit: usize) -> Vec<u32> {
+    let bounds = Aabb::from_points(guide.segments.iter().map(|segment| segment.from.position));
+    let reach_sq = (1.2 * spacing).powi(2);
+    let mut candidates = vec![None::<(Vec3, bool, f32)>; source.vertex_count()];
+    preview::for_each_crease(source, 1, sharp.clamp(15.0, 90.0).to_radians().cos(), |[a, b], normal| {
+        let [p, q] = [a, b].map(|v| source.positions[v as usize]);
+        let Some(tangent) = (q - p).try_normalize() else { return };
+        for (v, point, direction) in [(a, p, tangent), (b, q, -tangent)] {
+            if bounds.distance_sq(point) > reach_sq {
+                continue;
+            }
+            let Some(sample) = guide.nearest(point, normal).filter(|hit| hit.distance_sq <= reach_sq) else { continue };
+            match &mut candidates[v as usize] {
+                Some((first, corner, _)) => *corner |= first.dot(direction) > -0.866_025_4,
+                slot @ None => *slot = Some((direction, false, sample.arc)),
+            }
+        }
+    });
+    let mut slots = vec![None; limit];
+    for (vertex, sample) in candidates.into_iter().enumerate() {
+        let Some((_, corner, arc)) = sample else { continue };
+        let section = arc / guide.length * limit as f32;
+        let bin = (section as usize).min(limit - 1);
+        let score = (section.fract() - 0.5).abs() + if corner { 0.0 } else { 1.0 };
+        if slots[bin].is_none_or(|(best, _)| score < best) {
+            slots[bin] = Some((score, vertex as u32));
+        }
+    }
+    let mut kept = Vec::new();
+    for (_, vertex) in slots.into_iter().flatten() {
+        let point = source.positions[vertex as usize];
+        if kept.iter().all(|&v| source.positions[v as usize].distance_squared(point) >= (0.4 * spacing).powi(2)) {
+            kept.push(vertex);
+        }
+    }
+    kept
 }
 
 /// Fair the nearby quads with the fitted row held fixed. Only accept a
 /// surface-projected step that improves the neighboring triangles, and
 /// keep vertices on the same side of a sharp source crease.
-fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, spacing: f32, sharp_angle: f32) {
+fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, crease: &[u32], spacing: f32, sharp_angle: f32) {
     let Some(lookup) = SurfaceLookup::new(&source.positions, &source.triangles) else { return };
     let mut near = cycle.to_vec();
     let mut seen = vec![false; mesh.vertex_count()];
@@ -427,6 +494,9 @@ fn relax_rim(source: &Mesh, mesh: &mut Mesh, cycle: &mut Vec<u32>, spacing: f32,
     let mut positions = mesh.positions.clone();
     for _ in 0..4 {
         for &vertex in &near[cycle.len()..] {
+            if crease.contains(&vertex) {
+                continue;
+            }
             let i = vertex as usize;
             let current = positions[i];
             let Some(at) = lookup.closest(current, reach) else { continue };
@@ -522,6 +592,9 @@ fn face_penalty([a, b, c]: [Vec3; 3], cross: Vec3, reference: Vec3) -> f32 {
 }
 
 fn remap_cycle(mesh: &Mesh, cycle: &[u32], original_vertices: usize) -> Option<Vec<u32>> {
+    if cycle.is_empty() {
+        return Some(Vec::new());
+    }
     let mut new_of = vec![u32::MAX; original_vertices];
     for (new, &old) in mesh.source_vertices().iter().enumerate() {
         if let Some(slot) = new_of.get_mut(old as usize) {
@@ -730,7 +803,17 @@ mod tests {
                 GuidePoint { position: hit.point, normal: hit.normal }
             })
             .collect();
-        let output = assert_curved_recovery(&source, &rim, 1200, 0, 45.0);
+        let output = assert_curved_recovery(&source, &rim, 1200, 0, 35.0);
+        let spacing = (surface_area(&source) / 1200.0).sqrt();
+        let anchors = nearby_crease_anchors(&source, &Guide::new(&rim), spacing, 45.0, 25);
+        let kept = anchors
+            .iter()
+            .filter(|&&vertex| {
+                let point = source.positions[vertex as usize];
+                output.positions.iter().any(|&p| point.distance_squared(p) < (spacing * 0.001).powi(2))
+            })
+            .count();
+        assert!(kept >= 4 && kept * 2 >= anchors.len(), "retained {kept}/{} crease samples", anchors.len());
         for (x, z) in [(0.0, 0.0), (0.25, -0.25), (-0.25, 0.25)] {
             assert!(output.raycast(Vec3::new(x, 3.0, z), -Vec3::Y).is_none());
         }

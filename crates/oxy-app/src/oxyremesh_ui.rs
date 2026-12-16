@@ -293,6 +293,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     } else {
         match preview.output.method {
             AutoRetopoMethod::Field | AutoRetopoMethod::LockedLoop => "OxyRemesh preview ready",
+            AutoRetopoMethod::BoxCharts => "OxyRemesh built a quad grid along the box edges",
             AutoRetopoMethod::RadialCharts { .. } => "OxyRemesh fit quads to the guide charts",
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
             AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
@@ -699,6 +700,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 }
                 match &preview.output.method {
                     AutoRetopoMethod::Field => {}
+                    AutoRetopoMethod::BoxCharts => {
+                        ui.small("Planar box charts");
+                    }
                     AutoRetopoMethod::LockedLoop => {
                         ui.small("Rebuilt around the locked loop");
                     }

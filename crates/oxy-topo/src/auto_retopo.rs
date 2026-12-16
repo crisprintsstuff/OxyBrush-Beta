@@ -14,6 +14,7 @@
 //! Phase 3 adds orientation stroke constraints, singularity attractors,
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
+mod box_charts;
 mod guide_pairs;
 #[cfg(test)]
 mod handle_tests;
@@ -168,6 +169,7 @@ pub struct AutoRetopoResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoRetopoMethod {
     Field,
+    BoxCharts,
     LockedLoop,
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
@@ -182,7 +184,18 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         return Err(AutoRetopoError::TooFewVertices);
     }
 
+    // Finalize from the original sculpt. Geometry-only stages never
+    // resample paint or transfer it twice.
+    let finish = |mut mesh: Mesh, method| {
+        if opts.transfer_attributes {
+            crate::transfer_attributes(&[source], &mut mesh);
+        }
+        AutoRetopoResult { mesh, method }
+    };
     let input_watertight = crate::check_watertight(source);
+    if input_watertight && let Some(mesh) = box_charts::extract(source, &opts) {
+        return Ok(finish(mesh, AutoRetopoMethod::BoxCharts));
+    }
     let area = surface_area(source).max(1e-8);
     let target = opts.target_faces.max(4) as f32;
     let face_budget = if opts.pure_quad { (target / 4.0).max(4.0) } else { target };
@@ -266,7 +279,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
     } else {
         fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
     };
-    let (mut out, method) = match candidate {
+    let (out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight && single_source() => {
             let try_charts = || {
@@ -313,12 +326,7 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
         }
         Err(error) => return Err(error),
     };
-    // Finalize the accepted surface from the original sculpt. Resampling and
-    // sealing are geometry-only so they cannot blur paint or transfer it twice.
-    if opts.transfer_attributes {
-        crate::transfer_attributes(&[source], &mut out);
-    }
-    Ok(AutoRetopoResult { mesh: out, method })
+    Ok(finish(out, method))
 }
 
 fn closed_euler(mesh: &Mesh) -> i64 {

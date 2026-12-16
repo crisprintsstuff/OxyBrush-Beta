@@ -59,7 +59,7 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 ### OxyRemesh flow guides
 
-1. Open **Mesh > OxyRemesh flow guides…** on a subdivided cube. Try target counts of 1,000 and 3,000 and compare the actual quad counts. Switch to **Original** and enable **Show missed sharp edges** when the preview reports misses. Orbit to inspect the corners.
+1. Open **Mesh > OxyRemesh flow guides…** on a cube. With no guides and even density, enter a face target of 1,200. Check **Planar box charts** and 1,176 quads. Orbit to check that the rows meet along straight edges and that three rows meet only at the eight corners. Repeat on a rotated rectangular box.
 2. On a thin torus or a baked SDF handle, draw a guide near the opening and choose **Preview**. Check the guide's alignment in the list and inspect the opening. Move a guide point and verify the old diagnostics clear. Preview again, apply, and Undo to restore the source.
 3. On a piece with a narrow tube, compare **Adaptivity** at 0 and 1 using the same target. Check the thin region in **Quad flow**. On a separate cube, paint a mask over one side before opening Flow guides. Enable **Use mask for density** and check that more of the faces land under that mask. Apply and Undo to check that the sculpt mask remains available.
 4. Draw a guide that returns to its start and choose **Lock as edge loop**. In **Quad flow**, check that the highlighted edges meet in one cycle. Try a much smaller loop or lower the target. If the loop is missed, Apply should be disabled. Edit or unlock the guide and check that the preview clears.
