@@ -3527,6 +3527,7 @@ impl Editor {
         let active = self.scene.active_index();
         let active_visible = comparison || self.scene.active().visible;
         let active_hit = active_visible.then(|| self.scene.active().mesh.raycast(o, d)).flatten();
+        let sculpting_boolean = crate::live_boolean_ui::sculpt_operand(self).is_some();
 
         // When Gizmo is active, Ctrl+click on the active mesh snaps the gizmo pivot
         // to the hit point and aligns its primary axis to the surface normal.
@@ -3585,10 +3586,12 @@ impl Editor {
         // A click without dragging isolates the group under the cursor, or
         // shows everything on empty space.
         if m.ctrl && m.shift {
-            let click_group = self
-                .pick_piece(o, d)
-                .filter(|(i, _)| *i == active)
-                .map(|(_, hit)| self.scene.active().mesh.groups()[hit.triangle as usize]);
+            let hit = if sculpting_boolean {
+                active_hit
+            } else {
+                self.pick_piece(o, d).filter(|(i, _)| *i == active).map(|(_, hit)| hit)
+            };
+            let click_group = hit.map(|hit| self.scene.active().mesh.groups()[hit.triangle as usize]);
             let action = if m.alt { SelectAction::Hide } else { SelectAction::ShowOnly };
             self.drag =
                 Drag::Select { action, points: vec![p], shape: self.selection_shape, click_group, pan_from: None };
@@ -3626,6 +3629,7 @@ impl Editor {
         // An invert-key click selects the foreground piece on this ray, even
         // when the ray also hits the active piece farther back.
         if m.alt
+            && !sculpting_boolean
             && let Some((i, hit)) = self.pick_piece(o, d)
             && i != active
             && active_hit.is_none_or(|active_hit| hit.t < active_hit.t)

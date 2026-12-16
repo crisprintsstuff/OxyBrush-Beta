@@ -494,12 +494,14 @@ impl XrayScope {
     }
 }
 
-/// Scene surfaces and the two shading options for temporary drafts.
+/// Scene surfaces and temporary viewport geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawKind {
     Piece,
     TintedPreview,
     MaterialPreview,
+    /// The active Boolean source drawn translucently over the result.
+    OperandPreview,
 }
 
 impl DrawKind {
@@ -535,7 +537,7 @@ pub struct DrawItem {
 impl DrawItem {
     fn shading_code(&self, multiple: bool) -> f32 {
         match self.kind {
-            DrawKind::TintedPreview => 2.0,
+            DrawKind::TintedPreview | DrawKind::OperandPreview => 2.0,
             DrawKind::Piece if multiple && !self.active => 0.0,
             DrawKind::MaterialPreview | DrawKind::Piece => 1.0,
         }
@@ -2594,8 +2596,9 @@ impl ViewportRenderer {
         queue.write_buffer(&self.post_uniforms, 0, bytemuck::bytes_of(&post));
         self.ensure_targets(device, target_size.0.max(1), target_size.1.max(1));
         self.ensure_antialias_target(device, settings.anti_aliasing);
+        let operand = |item: &DrawItem| item.kind == DrawKind::OperandPreview;
         let ghosted = |item: &DrawItem| settings.xray && settings.xray_scope.includes(item);
-        let refractive = |item: &DrawItem| item.glass.is_some() && !item.color_map && !ghosted(item);
+        let refractive = |item: &DrawItem| item.glass.is_some() && !item.color_map && !ghosted(item) && !operand(item);
         // A shared image cannot pair overlapping instances with their own back faces.
         let back_faces = |item: &DrawItem| {
             item.instances.is_none() && item.glass.is_some_and(|glass| glass.absorbs() || glass.uses_exit_refraction())
@@ -2627,11 +2630,12 @@ impl ViewportRenderer {
         let final_load = if clear { wgpu::LoadOp::Clear(bg) } else { wgpu::LoadOp::Load };
         let output_load = if t.antialias.is_some() { wgpu::LoadOp::Clear(bg) } else { final_load };
         let transparent = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        let opaque = || items.iter().filter(|item| !ghosted(item) && !refractive(item));
+        let opaque = || items.iter().filter(|item| !operand(item) && !ghosted(item) && !refractive(item));
         let opacity = f64::from(settings.xray_opacity.clamp(0.0, 1.0));
         let draw_xray = opacity > 0.0 && items.iter().any(ghosted);
         let draw_glass = items.iter().any(refractive);
-        let draw_modeling = self.modeling.shown(items.iter().filter(|item| !ghosted(item) || opacity > 0.0));
+        let draw_modeling =
+            self.modeling.shown(items.iter().filter(|item| !operand(item) && (!ghosted(item) || opacity > 0.0)));
         let (mesh_pipeline, uv_pipeline) = if settings.backface_culling {
             (&self.pipeline_culled, &self.uv_preview.pipeline_culled)
         } else {
@@ -2818,19 +2822,19 @@ impl ViewportRenderer {
                 }
             }
         }
-        if draw_xray {
-            // The opaque pass has finished reading the scratch textures. Reuse them
-            // for the nearest ghost surface and continue the opaque depth test.
+        let draw_translucent = |encoder: &mut wgpu::CommandEncoder,
+                                include: &dyn Fn(&DrawItem) -> bool,
+                                opacity: f64,
+                                load,
+                                store| {
+            // Reuse the scratch targets and composite just the nearest surface.
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("oxy X-ray surfaces"),
+                    label: Some("oxy translucent surfaces"),
                     color_attachments: &[attachment(&t.color, transparent), attachment(&t.normal_depth, transparent)],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: if draw_modeling { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
-                        }),
+                        depth_ops: Some(wgpu::Operations { load, store }),
                         stencil_ops: None,
                     }),
                     timestamp_writes: None,
@@ -2841,14 +2845,14 @@ impl ViewportRenderer {
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 self.draw_meshes(
                     &mut pass,
-                    items.iter().filter(|item| ghosted(item)),
+                    items.iter().filter(|item| include(item)),
                     mesh_pipelines,
                     Some(uv_pipeline),
                 );
-                self.draw_wires(&mut pass, items.iter().filter(|item| ghosted(item)), all_wires);
+                self.draw_wires(&mut pass, items.iter().filter(|item| include(item)), all_wires);
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("oxy X-ray composite"),
+                label: Some("oxy translucent composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     depth_slice: None,
@@ -2865,6 +2869,15 @@ impl ViewportRenderer {
             pass.set_bind_group(0, &t.ao_group, &[]);
             pass.set_blend_constant(wgpu::Color { r: opacity, g: opacity, b: opacity, a: opacity });
             pass.draw(0..3, 0..1);
+        };
+        if draw_xray {
+            draw_translucent(
+                encoder,
+                &ghosted,
+                opacity,
+                wgpu::LoadOp::Load,
+                if draw_modeling { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+            );
         }
         if draw_modeling {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2882,6 +2895,10 @@ impl ViewportRenderer {
             pass.set_viewport(x, y, vw, vh, 0.0, 1.0);
             pass.set_bind_group(0, &self.bind_group, &[]);
             self.modeling.draw(&mut pass);
+        }
+        if items.iter().any(operand) {
+            // The selected cutter needs to be visible even inside the Boolean result.
+            draw_translucent(encoder, &operand, 0.3, wgpu::LoadOp::Clear(1.0), wgpu::StoreOp::Discard);
         }
         if let Some(aa) = &t.antialias {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

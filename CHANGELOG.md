@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Sculpt Live Boolean operands.** See the selected base or cutter over the Boolean result. Brush the original mesh and watch the result update in the background.
+
 - **Projection paint.** Preview base-color strokes across UV seams in the Paint workspace. Apply the draft to an editable texture layer in one Undo step.
 
 ### Changed
