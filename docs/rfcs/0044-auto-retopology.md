@@ -293,8 +293,10 @@ piece before a single-cage solve drops them. An authored quad produces
 four quads when kept together or six when its original triangles are
 split separately. OxyRemesh uses the requested target and local density
 to choose how many pairs to keep. The new triangles lie on the original
-surface, including across warped quads. This route retains the source
-edge directions and is available without flow guides or pole attractors.
+surface, including across warped quads. Each new triangle inherits
+interpolated corner UVs from its source triangle. UV discontinuities and
+seam markings continue along the split edges. This route retains the
+source edge directions and is available without flow guides or pole attractors.
 
 ## Verification
 

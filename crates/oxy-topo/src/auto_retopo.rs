@@ -2117,15 +2117,15 @@ fn polygons_to_pure_quads(ex: &Extracted) -> Result<(MeshData, HashSet<[u32; 2]>
         let center = face.iter().map(|&vertex| ex.positions[vertex as usize]).sum::<Vec3>() / face.len() as f32;
         (face.as_slice(), center)
     });
-    split_polygons(&ex.positions, faces)
+    split_polygons(&ex.positions, faces, &mut HashMap::new())
 }
 
 fn split_polygons<'a>(
     source_positions: &[Vec3],
     faces: impl Iterator<Item = (&'a [u32], Vec3)>,
+    edge_mid: &mut HashMap<[u32; 2], u32>,
 ) -> Result<(MeshData, HashSet<[u32; 2]>), AutoRetopoError> {
     let mut positions = source_positions.to_vec();
-    let mut edge_mid: HashMap<[u32; 2], u32> = HashMap::new();
     let mut mid_of = |positions: &mut Vec<Vec3>, a: u32, b: u32| -> u32 {
         let key = [a.min(b), a.max(b)];
         if let Some(&m) = edge_mid.get(&key) {

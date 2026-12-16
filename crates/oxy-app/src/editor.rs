@@ -26501,16 +26501,26 @@ Connections: {
             }
             face
         }));
-        let source = cage.build_mesh().unwrap();
+        let mut source = cage.build_mesh().unwrap();
+        let mut uvs = source
+            .triangles
+            .iter()
+            .map(|face| face.map(|vertex| source.positions[vertex as usize].truncate()))
+            .collect();
+        assert!(source.swap_uvs(&mut uvs));
         ed.oxyremesh_target_faces = source.quad_count() as u32 * 5;
         let original = source.to_data();
         ed.scene.active_mut().replace_mesh(source);
+        ed.watch_uvs();
 
         ed.oxyremesh_active();
         wait_job_with_timeout(&mut ed, Duration::from_secs(15));
         let output = &ed.scene.active().mesh;
         assert_eq!(output.quad_and_triangle_counts(), (ed.oxyremesh_target_faces as usize, 0));
         assert_eq!(output.island_ids().into_iter().max(), Some(1));
+        assert_eq!(output.uvs().len(), output.triangle_count());
+        ed.watch_uvs();
+        assert!(ed.toast.as_ref().is_none_or(|toast| !toast.text.contains("no UVs")));
         assert!(ed.status.contains("refined the source surface"), "{}", ed.status);
         assert_eq!(ed.history.undo_labels().count(), 1);
         ed.undo();
