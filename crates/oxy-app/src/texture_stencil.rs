@@ -266,7 +266,9 @@ pub(crate) fn prepare(ed: &mut Editor, mode: Mode) {
 }
 
 fn stamp(mut stack: BaseColorLayers, ink: &[[u8; 4]]) -> (BaseColorLayers, RenderTexture) {
-    let BaseColorLayerSource::Paint(rgba) = &mut stack.layers[stack.selected].source else {
+    let layer = &mut stack.layers[stack.selected];
+    layer.color_enabled = true;
+    let BaseColorLayerSource::Paint(rgba) = &mut layer.source else {
         unreachable!("stencils target a paint layer");
     };
     for (dst, src) in Arc::make_mut(rgba).as_chunks_mut::<4>().0.iter_mut().zip(ink) {

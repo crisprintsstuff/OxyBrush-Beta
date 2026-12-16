@@ -50,8 +50,8 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.
-2. Drag empty space to orbit. The first stroke should stay visible while the projection refreshes. Paint a different color on a newly exposed side, then orbit back to review both strokes.
-3. Click **Apply**. One Undo should remove both strokes. Redo, save and reopen the project, then verify that the paint can be edited in **Texture layers**.
+2. Drag empty space to orbit. The first stroke should stay visible while the projection refreshes. Choose **Roughness**, set a value, and paint the newly exposed side. Choose **Metallic** and paint over a different part of the seam.
+3. Click **Apply**. One Undo should remove the strokes from all channels. Redo, save and reopen the project, then verify that the three channels are editable on the same Paint layer. Export a packed metallic-roughness PNG from **Texture layers**.
 4. Start another draft with a sculpt mask or a second piece blocking part of the target. The covered texels should stay untouched. Orbit and press Escape while the brush refreshes to check that the committed paint is restored.
 
 ## Retopology strip smoke test

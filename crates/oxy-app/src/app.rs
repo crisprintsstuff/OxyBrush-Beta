@@ -1138,15 +1138,21 @@ impl App {
             g.viewport.clear_base_color_preview();
         }
         let stencil_preview = crate::texture_stencil::preview_active(ed);
-        let projection_preview = crate::texture_projection::preview(ed).is_some();
+        let projection_previews = ed
+            .projection_paint
+            .as_ref()
+            .filter(|session| session.matches(ed))
+            .map_or_else(oxy_render::TexturePreviews::default, crate::texture_projection::Session::previews);
         let mask_preview = crate::texture_bake::active(ed);
         let texture_stroke = crate::texture_paint::live_preview(&ed.drag, ed.id, active)
-            .or_else(|| projection_preview.then(|| ed.projection_paint.as_ref()?.preview()).flatten())
+            .or(projection_previews.base_color)
             .or_else(|| stencil_preview.then(|| ed.texture_stencil.preview()).flatten())
             .or_else(|| mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.preview())).flatten());
-        let material_stroke = crate::texture_paint::live_material_preview(&ed.drag, ed.id, active).or_else(|| {
-            mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.material_preview())).flatten()
-        });
+        let material_stroke = crate::texture_paint::live_material_preview(&ed.drag, ed.id, active)
+            .or(projection_previews.material)
+            .or_else(|| {
+                mask_preview.then(|| ed.texture_bake.as_ref().and_then(|draft| draft.material_preview())).flatten()
+            });
         let pane_cams = ed.pane_cameras().map(|camera| *camera);
         let shot = ed.shot_render(ed.canvas_full);
         let pane_rects = if let Some((_, gate)) = shot {

@@ -102,17 +102,20 @@ can be undone.
 
 Open **Paint > Texture paint > Projection paint** with a visible piece
 that has UVs. Choose a visible Paint layer, or start with an empty stack
-to create one when you apply. Drag with the current base color, size,
-strength, and pen pressure. The brush projects from the current camera
+to create one when you apply. Choose **Base color**, **Roughness**, or
+**Metallic** in the Paint toolbar. Use the current color or **Value**
+along with size, strength, and pen pressure. The brush projects from the current camera
 across UV seams, previews every stroke, and respects the sculpt mask and
 visible occluders. No stencil image is required.
 
 Drag empty space to orbit, or use your usual pan and zoom controls. The
 draft stays visible while the brush prepares the new view. Once it is
 ready, start the next stroke on the visible surface of the active piece.
+Switch channels between strokes to keep working in the same draft.
+Each channel keeps its own paint coverage.
 
 In the Texture layers panel, **Apply** writes the strokes from every view
-to the editable Paint layer in one Undo step. **Cancel** or Escape
+and channel to the editable Paint layer in one Undo step. **Cancel** or Escape
 discards the draft. Apply before switching the target piece or layer.
 Saving the project during a draft saves the committed texture.
 

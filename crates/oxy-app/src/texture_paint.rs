@@ -66,7 +66,7 @@ impl Default for MaterialBrush {
 }
 
 impl MaterialBrush {
-    fn value(&self, channel: MaterialChannel) -> u8 {
+    pub(crate) fn value(&self, channel: MaterialChannel) -> u8 {
         (self.values[channel.index()] * 255.0).round() as u8
     }
 }
@@ -78,7 +78,7 @@ fn channel_label(channel: MaterialChannel) -> &'static str {
     }
 }
 
-fn material_base(piece: &oxy_doc::Piece) -> MaterialLayerBase {
+pub(crate) fn material_base(piece: &oxy_doc::Piece) -> MaterialLayerBase {
     MaterialLayerBase {
         values: [piece.render_material.roughness, piece.render_material.metallic]
             .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8),
@@ -133,11 +133,7 @@ impl Stroke {
                     Arc::make_mut(pixels).as_chunks_mut::<2>().0,
                     &mut self.coverage,
                     &mut self.touched,
-                    |_, [old, coverage], weight| {
-                        let [value, _, _, alpha] =
-                            blend_color([old, 0, 0, coverage], [f32::from(*value), 0.0, 0.0], weight);
-                        [value, alpha]
-                    },
+                    |_, dst, weight| blend_material(dst, *value, weight),
                 );
             }
             Ink::Mask(mode) => {
@@ -310,6 +306,11 @@ pub(crate) fn blend_color(dst: [u8; 4], color: [f32; 3], weight: f32) -> [u8; 4]
     next
 }
 
+pub(crate) fn blend_material([value, coverage]: [u8; 2], target: u8, weight: f32) -> [u8; 2] {
+    let [value, _, _, alpha] = blend_color([value, 0, 0, coverage], [f32::from(target), 0.0, 0.0], weight);
+    [value, alpha]
+}
+
 pub(crate) fn paint_uvs(mesh: &Mesh) -> Result<(), &'static str> {
     let uvs = mesh.uvs();
     if uvs.is_empty() {
@@ -326,19 +327,21 @@ pub(crate) fn paint_uvs(mesh: &Mesh) -> Result<(), &'static str> {
 
 fn stack_for_stroke(textures: &RenderTextures) -> Result<BaseColorLayers, &'static str> {
     let mut stack = editable_stack(textures);
-    if stack.layers.is_empty() && !stack.add(None) {
-        return Err("This texture is too large to add a paint layer");
+    if stack.layers.is_empty() {
+        if !stack.add(None) {
+            return Err("This texture is too large to add a paint layer");
+        }
+        stack.layers[stack.selected].color_enabled = false;
     }
     Ok(stack)
 }
 
 pub(crate) fn paint_stack(textures: &RenderTextures, mesh: &Mesh) -> Result<BaseColorLayers, &'static str> {
     paint_uvs(mesh)?;
-    let mut stack = stack_for_stroke(textures)?;
+    let stack = stack_for_stroke(textures)?;
     if !visible_paint_layer(&stack) {
         return Err("Select a visible Paint layer for projection");
     }
-    stack.layers[stack.selected].color_enabled = true;
     Ok(stack)
 }
 
@@ -426,7 +429,6 @@ impl Editor {
             }
         };
         let had_material = stack.has_material_channels();
-        let was_empty = piece.render_textures.base_color_layers.is_none();
         let layer = &stack.layers[stack.selected];
         let ink = if stencil {
             let Some(ink) = crate::texture_stencil::brush_ink(self) else { return true };
@@ -446,9 +448,6 @@ impl Editor {
             if !stack.enable_material_channel(channel, value, material_base(piece)) {
                 self.status = "This piece has reached its texture layer memory limit".into();
                 return true;
-            }
-            if was_empty {
-                stack.layers[stack.selected].color_enabled = false;
             }
             Ink::Material(channel, value)
         } else {
@@ -966,7 +965,6 @@ pub(crate) fn controls(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     let changed = ui.selectable_value(&mut ed.texture_paint, true, "Texture paint").changed();
     let projection_opened = ed.texture_paint
-        && ed.material_brush.channel.is_none()
         && ui.selectable_label(ed.projection_paint.is_some(), "Projection paint").clicked()
         && !crate::texture_projection::cancel(ed);
     if projection_opened {
