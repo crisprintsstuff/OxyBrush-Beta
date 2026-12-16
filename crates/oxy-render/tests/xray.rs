@@ -270,8 +270,8 @@ fn xray_and_glass_respect_opaque_depth() {
     let tinted = DrawItem { kind: oxy_render::DrawKind::TintedPreview, ..operand };
     let tinted = center(&render(&settings, &[tinted], None));
     assert_ne!(center(&overlay), center(&solid), "the Boolean operand is visible behind the result");
-    for channel in 0..3 {
-        let expected = srgb_to_linear(center(&solid)[channel]) * 0.7 + srgb_to_linear(tinted[channel]) * 0.3;
+    for (channel, &tinted) in tinted[..3].iter().enumerate() {
+        let expected = srgb_to_linear(center(&solid)[channel]) * 0.7 + srgb_to_linear(tinted) * 0.3;
         assert!((srgb_to_linear(center(&overlay)[channel]) - expected).abs() < 0.01);
     }
     assert_eq!(sample(&overlay, 1, 1), sample(&solid, 1, 1), "the overlay only covers the operand");
