@@ -45,6 +45,17 @@ pub fn unwrap_and_pack(
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
 ) -> Result<Unwrapped, UnwrapError> {
+    unwrap_and_pack_with_seam_hints(positions, triangles, seams, &[])
+}
+
+/// Use existing UV connectivity as a hint for wrapping large curved surfaces.
+/// All coordinates are generated anew and marked seams still take precedence.
+pub fn unwrap_and_pack_with_seam_hints(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+    existing: &[[Vec2; 3]],
+) -> Result<Unwrapped, UnwrapError> {
     if triangles.is_empty() {
         return Err(UnwrapError::InvalidSurface);
     }
@@ -65,7 +76,7 @@ pub fn unwrap_and_pack(
     }
     drop(marked);
 
-    if let Some(result) = projected::unwrap(positions, triangles, &normals, seams, marked_count) {
+    if let Some(result) = projected::unwrap(positions, triangles, &normals, seams, marked_count, existing) {
         return Ok(result);
     }
 
@@ -233,6 +244,11 @@ fn disk_border(faces: &[[usize; 3]], vertex_count: usize) -> Option<Vec<usize>> 
 /// Recover oriented boundaries of a connected, genus-zero chart. The
 /// conformal solve can leave an open boundary around an eye or mouth.
 fn chart_border(faces: &[[usize; 3]], vertex_count: usize, allow_holes: bool) -> Option<Vec<usize>> {
+    let (border, loops) = chart_boundaries(faces, vertex_count)?;
+    (allow_holes || loops.len() == 1).then_some(border)
+}
+
+fn chart_boundaries(faces: &[[usize; 3]], vertex_count: usize) -> Option<(Vec<usize>, Vec<std::ops::Range<usize>>)> {
     let mut edges = HashMap::new();
     for &[a, b, c] in faces {
         for [a, b] in [[a, b], [b, c], [c, a]] {
@@ -258,7 +274,7 @@ fn chart_border(faces: &[[usize; 3]], vertex_count: usize, allow_holes: bool) ->
         boundary_count += 1;
     }
     let mut border = Vec::with_capacity(boundary_count);
-    let mut loops = 0;
+    let mut loops = Vec::new();
     for start in 0..next.len() {
         if next[start].is_none() {
             continue;
@@ -275,9 +291,9 @@ fn chart_border(faces: &[[usize; 3]], vertex_count: usize, allow_holes: bool) ->
         if border.len() - offset < 3 {
             return None;
         }
-        loops += 1;
+        loops.push(offset..border.len());
     }
-    (loops > 0 && (allow_holes || loops == 1) && vertex_count + faces.len() + loops == edge_count + 2).then_some(border)
+    (!loops.is_empty() && vertex_count + faces.len() + loops.len() == edge_count + 2).then_some((border, loops))
 }
 
 fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<FlatChart> {
@@ -564,5 +580,37 @@ mod tests {
         assert_eq!(out.corners.len(), mesh.triangle_count());
         assert!(out.automatic_cuts > 0);
         assert!(out.corners.iter().all(|&[a, b, c]| (b - a).perp_dot(c - a) > 0.0));
+    }
+
+    #[test]
+    fn existing_seam_keeps_a_large_curved_shell_together() {
+        let (columns, rows) = (96_u32, 36_u32);
+        let vertex = |x, y| y * columns + x % columns;
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        let mut existing = Vec::new();
+        for y in 0..=rows {
+            for x in 0..columns {
+                let angle = x as f32 * std::f32::consts::TAU / columns as f32;
+                positions.push(Vec3::new(angle.sin(), y as f32 / rows as f32, angle.cos()));
+            }
+        }
+        for y in 0..rows {
+            for x in 0..columns {
+                let quad = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]];
+                for face in [[0, 1, 2], [0, 2, 3]] {
+                    triangles.push(face.map(|i| vertex(quad[i][0], quad[i][1])));
+                    // A mirrored map still gives valid seam hints.
+                    existing.push(face.map(|i| Vec2::new(-(quad[i][0] as f32), quad[i][1] as f32)));
+                }
+            }
+        }
+        let result = unwrap_and_pack_with_seam_hints(&positions, &triangles, &[], &existing).unwrap();
+        let seam: Vec<_> = (0..rows).map(|y| [vertex(0, y), vertex(0, y + 1)]).collect();
+        assert_eq!(result.cut_edges, seam);
+        assert!(result.corners.iter().all(|&[a, b, c]| (b - a).perp_dot(c - a) > 0.0));
+        let review = review_layout(&positions, &triangles, &result.corners);
+        assert!(review.overlap_complete && review.overlapping.is_empty());
+        assert!(review.stretched.is_empty());
     }
 }

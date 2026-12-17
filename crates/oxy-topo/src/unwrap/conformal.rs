@@ -36,8 +36,19 @@ pub(super) fn flatten(
 pub(super) fn solve(
     points: &[DVec3],
     faces: &[[usize; 3]],
+    uv: Vec<DVec2>,
+    fixed: &[bool],
+    work: &mut usize,
+) -> Option<Vec<DVec2>> {
+    solve_with_limit(points, faces, uv, fixed, 512, work)
+}
+
+pub(super) fn solve_with_limit(
+    points: &[DVec3],
+    faces: &[[usize; 3]],
     mut uv: Vec<DVec2>,
     fixed: &[bool],
+    iterations: usize,
     work: &mut usize,
 ) -> Option<Vec<DVec2>> {
     let mut diagonal = vec![0.0; points.len()];
@@ -93,7 +104,7 @@ pub(super) fn solve(
     }
     let mut rr = preconditioned_norm(&free, &residual, &diagonal);
     let tolerance = rr * 1e-12 + 1e-30;
-    for _ in 0..512 {
+    for _ in 0..iterations {
         if rr <= tolerance {
             break;
         }

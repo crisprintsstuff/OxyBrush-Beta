@@ -30,6 +30,7 @@ pub(super) fn merge(
     neighbors: &[Neighbors],
     labels: &mut [usize],
     corners: &mut [[DVec2; 3]],
+    retained: &[bool],
 ) -> bool {
     let count = labels.iter().max().copied().map_or(0, |i| i + 1);
     if count < 2 {
@@ -61,7 +62,7 @@ pub(super) fn merge(
                         .distance(positions[edge[(side + 1) % 3] as usize].as_dvec3());
                     let entry = links.entry([a.min(b), a.max(b)]).or_default();
                     entry.score += length;
-                    entry.marked |= link.marked;
+                    entry.marked |= link.marked || (!retained.is_empty() && (retained[face] || retained[link.face]));
                 }
             }
         }
