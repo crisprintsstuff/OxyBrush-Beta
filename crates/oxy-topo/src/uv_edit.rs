@@ -3,10 +3,11 @@
 use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+mod pins;
 mod relax;
 mod reunwrap;
-pub use relax::relax;
-pub use reunwrap::{ReunwrappedIsland, reunwrap_island};
+pub use relax::{relax, relax_with_pins};
+pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UvEdge {
@@ -28,6 +29,7 @@ pub enum UvEditError {
     IslandSelection,
     IslandUnwrap(crate::unwrap::UnwrapError),
     IslandPlacement,
+    PinConflict,
 }
 
 impl std::fmt::Display for UvEditError {
@@ -40,10 +42,11 @@ impl std::fmt::Display for UvEditError {
             Self::StitchSelection => "Select one border edge with a matching edge on a separate UV island.",
             Self::StitchFold => "Stitching would fold the faces over the selected edge.",
             Self::Collapsed => "The edited island would have collapsed or flipped UV triangles.",
-            Self::NoRelaxation => "No interior UVs could be relaxed with the borders fixed.",
+            Self::NoRelaxation => "No interior UVs could be relaxed with the current fixed points.",
             Self::IslandSelection => "Select an existing UV island to re-unwrap.",
             Self::IslandUnwrap(error) => return error.fmt(f),
             Self::IslandPlacement => "The selected island could not be fitted without collapsing or overlapping UVs.",
+            Self::PinConflict => "The pins prevent a valid unwrap here. Remove a pin and try again.",
         })
     }
 }

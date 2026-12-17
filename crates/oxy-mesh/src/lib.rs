@@ -127,6 +127,27 @@ pub struct MeshData {
     pub uv: Vec<[Vec2; 3]>,
     /// Edges marked for a future UV unwrap, in the mesh's point numbering.
     pub uv_seams: Vec<[u32; 2]>,
+    /// Pinned UV corners, encoded as triangle index times three plus corner.
+    pub uv_pins: Vec<u32>,
+}
+
+fn uv_pins_on_face(pins: &[u32], face: usize) -> &[u32] {
+    let start = pins.partition_point(|&pin| ((pin / 3) as usize) < face);
+    let len = pins[start..].partition_point(|&pin| (pin / 3) as usize == face);
+    &pins[start..start + len]
+}
+
+fn remap_uv_pins(pins: &[u32], order: impl Iterator<Item = usize>) -> Vec<u32> {
+    if pins.is_empty() {
+        return Vec::new();
+    }
+    order
+        .enumerate()
+        .flat_map(|(new, old)| {
+            let base = u32::try_from(new).ok().and_then(|f| f.checked_mul(3));
+            uv_pins_on_face(pins, old).iter().filter_map(move |&pin| base.and_then(|v| v.checked_add(pin % 3)))
+        })
+        .collect()
 }
 
 impl MeshData {
@@ -139,6 +160,11 @@ impl MeshData {
                 v.retain(|_| *k.next().unwrap_or(&true));
             }
         }
+        if !self.uv_pins.is_empty() && self.triangles.len() == keep.len() {
+            self.uv_pins.sort_unstable();
+            self.uv_pins =
+                remap_uv_pins(&self.uv_pins, keep.iter().enumerate().filter_map(|(face, keep)| keep.then_some(face)));
+        }
         retain(&mut self.triangles, keep);
         retain(&mut self.groups, keep);
         retain(&mut self.hidden, keep);
@@ -149,6 +175,13 @@ impl MeshData {
     pub fn flip_winding(&mut self) {
         self.triangles.iter_mut().for_each(|t| t.swap(1, 2));
         self.uv.iter_mut().for_each(|u| u.swap(1, 2));
+        for pin in &mut self.uv_pins {
+            let corner = *pin % 3;
+            if corner > 0 {
+                *pin = *pin - corner + 3 - corner;
+            }
+        }
+        self.uv_pins.sort_unstable();
     }
 
     /// Enclosed signed volume (positive when faces point outward; zero for
@@ -187,6 +220,16 @@ impl MeshData {
         for p in parts {
             let base = out.positions.len() as u32;
             let (nv, nt) = (p.positions.len(), p.triangles.len());
+            if p.uv.len() == nt
+                && let Some(base_corner) = u32::try_from(out.triangles.len()).ok().and_then(|n| n.checked_mul(3))
+            {
+                out.uv_pins.extend(
+                    p.uv_pins
+                        .iter()
+                        .filter(|&&pin| ((pin / 3) as usize) < nt)
+                        .filter_map(|&pin| base_corner.checked_add(pin)),
+                );
+            }
             out.positions.extend_from_slice(&p.positions);
             out.triangles.extend(p.triangles.iter().map(|t| t.map(|v| v + base)));
             out.uv_seams.extend(
@@ -260,6 +303,8 @@ pub struct Mesh {
     uv_version: u64,
     uv_seams: Vec<[u32; 2]>,
     uv_seam_version: u64,
+    uv_pins: Vec<u32>,
+    uv_pin_version: u64,
     /// A vertex is hidden when all of its triangles are hidden. Empty
     /// when no faces are hidden, so an unmasked sculpt pays no per-vertex cost.
     vertex_hidden: Vec<bool>,
@@ -326,6 +371,7 @@ impl Mesh {
             color,
             uv,
             mut uv_seams,
+            mut uv_pins,
         } = data;
         let uv = (uv.len() == input_triangles.len()).then_some(uv);
         let mask = (mask.len() == positions.len()).then_some(mask);
@@ -389,6 +435,13 @@ impl Mesh {
         drop(input_hidden);
         let uv: Vec<[Vec2; 3]> =
             uv.map_or(Vec::new(), |uv| source_triangle.par_iter().map(|&i| uv[i as usize]).collect());
+        if uv.is_empty() {
+            uv_pins.clear();
+        } else if !uv_pins.is_empty() {
+            uv_pins.sort_unstable();
+            uv_pins.dedup();
+            uv_pins = remap_uv_pins(&uv_pins, source_triangle.iter().map(|&face| face as usize));
+        }
 
         // Assign vertex ownership in chunk order and renumber.
         let chunk_count = triangles.len().div_ceil(CHUNK_TRIANGLES).max(1);
@@ -459,6 +512,8 @@ impl Mesh {
             uv_version: 0,
             uv_seams: Vec::new(),
             uv_seam_version: 0,
+            uv_pins,
+            uv_pin_version: 0,
             vertex_hidden: Vec::new(),
             face_version: 0,
             source_vertex: Arc::new(source_vertex),
@@ -524,6 +579,7 @@ impl Mesh {
             color: if self.is_painted() { self.color.clone() } else { Vec::new() },
             uv: self.uv.clone(),
             uv_seams: self.uv_seams.clone(),
+            uv_pins: self.uv_pins.clone(),
         }
     }
 
@@ -588,6 +644,25 @@ impl Mesh {
         self.uv_seam_version
     }
 
+    pub fn uv_pins(&self) -> &[u32] {
+        &self.uv_pins
+    }
+
+    pub fn uv_pin_version(&self) -> u64 {
+        self.uv_pin_version
+    }
+
+    /// Swap the sorted pin list, leaving the former pins in `pins` for Undo.
+    pub fn swap_uv_pins(&mut self, pins: &mut Vec<u32>) -> bool {
+        if pins.windows(2).any(|pair| pair[0] >= pair[1])
+            || pins.last().is_some_and(|&pin| (pin / 3) as usize >= self.triangle_count())
+        {
+            return false;
+        }
+        std::mem::swap(&mut self.uv_pins, pins);
+        self.uv_pin_version += 1;
+        true
+    }
     /// Only edges with two incident triangles need a cut. Mesh borders are
     /// already open and a non-manifold edge has no unambiguous pair of sides.
     pub fn is_uv_seam_edge(&self, [a, b]: [u32; 2]) -> bool {
@@ -1355,6 +1430,7 @@ impl Mesh {
                 groups: vec![0; n_tris],
                 hidden: vec![false; n_tris],
                 uv_seams: Vec::new(),
+                uv_pins: Vec::new(),
             });
         }
 
@@ -1411,6 +1487,7 @@ impl Mesh {
             groups,
             hidden: vec![false; total_tris],
             uv_seams: Vec::new(),
+            uv_pins: Vec::new(),
         })
     }
 
@@ -1656,6 +1733,7 @@ impl Mesh {
         }
 
         data.triangles = new_triangles;
+        data.uv_pins.clear();
         data.groups = new_groups;
         data.hidden = new_hidden;
 
@@ -1810,6 +1888,7 @@ impl Mesh {
         }
 
         data.triangles = new_triangles;
+        data.uv_pins.clear();
         data.groups = new_groups;
         data.hidden = new_hidden;
 
@@ -1900,6 +1979,12 @@ impl Mesh {
     fn extract_indices(&self, faces: impl Iterator<Item = usize>, remap: &mut [u32], painted: bool) -> MeshData {
         let mut out = MeshData::default();
         for t in faces {
+            if !self.uv_pins.is_empty()
+                && let Some(base) = u32::try_from(out.triangles.len()).ok().and_then(|f| f.checked_mul(3))
+            {
+                out.uv_pins
+                    .extend(uv_pins_on_face(&self.uv_pins, t).iter().filter_map(|&pin| base.checked_add(pin % 3)));
+            }
             let tri = self.triangles[t].map(|v| {
                 let r = &mut remap[v as usize];
                 if *r == u32::MAX {
@@ -2962,6 +3047,28 @@ mod tests {
     /// every face (so seams are real) and independent of point order.
     fn uv_of(p: Vec3, c: Vec3) -> Vec2 {
         Vec2::new(c.x * 10.0 + p.y, c.z * 10.0 + p.x)
+    }
+
+    #[test]
+    fn uv_pins_follow_triangle_order_extraction_and_winding() {
+        let mut data = MeshData {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y, Vec3::Z],
+            triangles: vec![[3, 4, 5], [0, 1, 2]],
+            uv: vec![[Vec2::ONE, Vec2::Y, Vec2::X], [Vec2::ZERO, Vec2::X, Vec2::Y]],
+            uv_pins: vec![1],
+            ..Default::default()
+        };
+        let reordered = Mesh::from_data_in_order(data.clone(), Some(&[1, 0]));
+        assert_eq!(reordered.uv_pins(), [4]);
+        let extracted = reordered.extract(|face| face == 1);
+        assert_eq!(extracted.uv_pins, [1]);
+        let joined = MeshData::join(&[extracted.clone(), extracted]);
+        assert_eq!(joined.uv_pins, [1, 4]);
+        data.flip_winding();
+        assert_eq!(data.uv_pins, [2]);
+        assert_eq!(data.uv[0][2], Vec2::Y);
+        data.retain_triangles(&[false, true]);
+        assert!(data.uv_pins.is_empty());
     }
 
     #[test]

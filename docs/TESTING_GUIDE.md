@@ -65,6 +65,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 2. Click **Re-unwrap island**. Compare the selected region's stretch counts, watch for proposed seams, and verify the surrounding islands stay in place.
 3. Cancel and verify the original layout. Repeat, apply, and use Undo to restore the starting UVs. Try an atlas with little free space and check that any placement outside the base tile is shown in the preview.
 
+## UV pins smoke test
+
+1. In **Paint > UV view**, choose **UV pins** and click a point to pin it. The point gets a green marker. Test a seam where the copy across the seam has its own UV coordinates.
+2. Preview Relax or Re-unwrap island and check that the marker stays on the same UV coordinates. Apply and undo the edit. Pinning incompatible points should report a conflict while keeping the saved layout.
+3. Save and reopen the project. Confirm the markers remain, then choose **Clear pins** and check that Undo restores them.
+
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.

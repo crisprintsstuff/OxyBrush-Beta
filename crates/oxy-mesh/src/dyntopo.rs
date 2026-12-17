@@ -622,6 +622,7 @@ impl Work {
             color: self.color,
             uv: Vec::new(),
             uv_seams: Vec::new(),
+            uv_pins: Vec::new(),
         })
     }
 }
