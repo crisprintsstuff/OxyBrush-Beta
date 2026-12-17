@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Larger UV islands.** Auto Unwrap can join neighboring charts across curved regions while keeping marked seams. The preview shows any added stretch, and overlapping or folded joins are rejected.
+
 ### Fixed
 
 - **UV inspection.** Drag the divider to resize the UV pane. Zoom and pan stay in the UV pane, and **Fit UVs** shows the whole layout. Dense previews prioritize visible island borders and proposed seams without skipping alternating edges.

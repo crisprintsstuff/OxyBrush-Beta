@@ -6,6 +6,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::uv_cut::UvCutTopology;
 
+mod conformal;
 mod projected;
 mod review;
 pub use review::{UnwrapReview, review_layout, stretch_count};
@@ -37,7 +38,7 @@ pub struct Unwrapped {
     pub cut_edges: Vec<[u32; 2]>,
 }
 
-/// Respect marked seams and grow connected projected charts where automatic
+/// Respect marked seams and grow and merge connected charts where automatic
 /// cuts are needed. Coordinates are returned in the original corner order.
 pub fn unwrap_and_pack(
     positions: &[Vec3],
@@ -225,8 +226,13 @@ fn pack_cut(mut flat: Vec<FlatChart>, cut: &UvCutTopology, marked_count: usize) 
     Ok(Unwrapped { corners, automatic_cuts: cut.seams.len().saturating_sub(marked_count), cut_edges })
 }
 
-/// Recover a single oriented boundary and check the Euler characteristic of a disk.
 fn disk_border(faces: &[[usize; 3]], vertex_count: usize) -> Option<Vec<usize>> {
+    chart_border(faces, vertex_count, false)
+}
+
+/// Recover oriented boundaries of a connected, genus-zero chart. The
+/// conformal solve can leave an open boundary around an eye or mouth.
+fn chart_border(faces: &[[usize; 3]], vertex_count: usize, allow_holes: bool) -> Option<Vec<usize>> {
     let mut edges = HashMap::new();
     for &[a, b, c] in faces {
         for [a, b] in [[a, b], [b, c], [c, a]] {
@@ -242,9 +248,7 @@ fn disk_border(faces: &[[usize; 3]], vertex_count: usize) -> Option<Vec<usize>> 
             }
         }
     }
-    if vertex_count + faces.len() != edges.len() + 1 {
-        return None;
-    }
+    let edge_count = edges.len();
     let mut next = vec![None; vertex_count];
     let mut boundary_count = 0;
     for [a, b] in edges.into_values().flatten() {
@@ -253,17 +257,27 @@ fn disk_border(faces: &[[usize; 3]], vertex_count: usize) -> Option<Vec<usize>> 
         }
         boundary_count += 1;
     }
-    let start = next.iter().position(Option::is_some)?;
     let mut border = Vec::with_capacity(boundary_count);
-    let mut v = start;
-    loop {
-        border.push(v);
-        v = next[v].take()?;
-        if v == start {
-            break;
+    let mut loops = 0;
+    for start in 0..next.len() {
+        if next[start].is_none() {
+            continue;
         }
+        let offset = border.len();
+        let mut v = start;
+        loop {
+            border.push(v);
+            v = next[v].take()?;
+            if v == start {
+                break;
+            }
+        }
+        if border.len() - offset < 3 {
+            return None;
+        }
+        loops += 1;
     }
-    (border.len() == boundary_count && boundary_count >= 3).then_some(border)
+    (loops > 0 && (allow_holes || loops == 1) && vertex_count + faces.len() + loops == edge_count + 2).then_some(border)
 }
 
 fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<FlatChart> {
@@ -503,8 +517,44 @@ mod tests {
         assert!(out.cut_edges.contains(&seam));
         assert!(out.automatic_cuts > 0 && out.automatic_cuts < mesh.triangle_count() / 4);
         let review = review_layout(&mesh.positions, &mesh.triangles, &out.corners);
-        assert!(review.stretched.is_empty());
+        assert!(review.stretched.len() * 20 <= mesh.triangle_count(), "only local stretch may increase");
         assert!(review.overlap_complete && review.overlapping.is_empty());
+    }
+
+    #[test]
+    fn curved_charts_join_around_an_opening_and_keep_marked_cuts() {
+        let columns = 16_u32;
+        let rows = 6_u32;
+        let vertex = |x, y| y * (columns + 1) + x;
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for y in 0..=rows {
+            for x in 0..=columns {
+                let (s, c) = (x as f32 * 3.6 / columns as f32).sin_cos();
+                positions.push(Vec3::new(s, y as f32 * 0.2, c));
+            }
+        }
+        for y in 0..rows {
+            for x in 0..columns {
+                if (9..11).contains(&x) && (2..4).contains(&y) {
+                    continue;
+                }
+                let a = vertex(x, y);
+                let b = vertex(x + 1, y);
+                let c = vertex(x + 1, y + 1);
+                let d = vertex(x, y + 1);
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        let marked: Vec<_> = (0..rows).map(|y| [vertex(5, y), vertex(5, y + 1)]).collect();
+        for seams in [&[][..], &marked] {
+            let result = unwrap_and_pack(&positions, &triangles, seams).unwrap();
+            assert_eq!(result.cut_edges, seams);
+            assert_eq!(result.automatic_cuts, 0);
+            let review = review_layout(&positions, &triangles, &result.corners);
+            assert!(review.overlap_complete && review.overlapping.is_empty());
+            assert!(review.stretched.is_empty());
+        }
     }
 
     #[test]
