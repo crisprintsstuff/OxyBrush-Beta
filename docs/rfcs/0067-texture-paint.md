@@ -105,6 +105,22 @@ faces already in the chart. Keep marked edges at chart boundaries. Pack the
 result using the existing padding and relative surface area rules. The prior
 unwrap remains a fallback if the projected layout fails validation.
 
+### Cut and stitch a UV layout
+
+Apply a layout, then choose **UV edges** in the UV pane. Click an edge to
+select it and Shift-click to add edges. Zoom and pan to reach smaller edges.
+**Cut** separates the chart along selected interior edges that divide it into
+parts. The part with the most faces stays in place. Detached parts keep their
+size and move to free space in the base tile when available, or beside the
+layout. The preview reports placement outside the tile.
+
+For **Stitch**, select the border that should stay in place. The matching
+border on the same mesh edge defines which island to move. Rotate, scale, and
+translate that island to align both endpoints. The preview shows overlap and
+stretch before **Apply UV layout**, which records the edit in one Undo step.
+**Cancel** restores the saved coordinates. Existing texture pixels stay in
+place and may appear on different parts of the model after an edit.
+
 ## Paintable layer masks
 
 In **Paint > Texture paint > Texture layers**, select a Paint or Fill

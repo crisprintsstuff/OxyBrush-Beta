@@ -7,8 +7,12 @@ use glam::Vec2;
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
 use oxy_topo::unwrap::UnwrapReview;
+use oxy_topo::uv_edit::{self, UvEdge};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
+
+mod edges;
+use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
 
 const MAX_DRAWN_EDGES: usize = 12_000;
 const SEAM_PICK_PT: f32 = 9.0;
@@ -40,13 +44,14 @@ pub(crate) struct UvView {
     shown: bool,
     checker: bool,
     pick: bool,
+    edge_editor: EdgeEditor,
     pub(crate) seam_tool: SeamTool,
     selected: Option<u32>,
     target: Option<Target>,
     layout: Option<Layout>,
     pending: Option<(Target, JoinHandle<Layout>)>,
-    unwrap_job: Option<UnwrapJob>,
-    draft: Option<UnwrapDraft>,
+    layout_job: Option<LayoutJob>,
+    draft: Option<LayoutDraft>,
     next_draft: u64,
 }
 
@@ -59,15 +64,16 @@ pub(crate) struct Target {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct UnwrapTarget {
+struct LayoutTarget {
     layout: Target,
     geometry: u64,
     seams: u64,
 }
 
-struct UnwrapDraft {
-    target: UnwrapTarget,
+struct LayoutDraft {
+    target: LayoutTarget,
     layout: Layout,
+    operation: DraftOperation,
     proposed: Vec<[u32; 2]>,
     proposed_segments: Vec<[Vec2; 2]>,
     review: UnwrapReview,
@@ -77,15 +83,27 @@ struct UnwrapDraft {
     revision: u64,
 }
 
-struct UnwrapJob {
-    target: Option<UnwrapTarget>,
-    worker: JoinHandle<Result<UnwrapDraft, oxy_topo::unwrap::UnwrapError>>,
+struct LayoutJob {
+    target: Option<LayoutTarget>,
+    message: &'static str,
+    worker: JoinHandle<Result<LayoutDraft, String>>,
 }
 
-enum UnwrapAction {
-    Preview,
+enum LayoutAction {
+    Preview(LayoutRequest),
     Apply,
     Cancel,
+}
+
+enum LayoutRequest {
+    Unwrap,
+    Edge(EdgeEdit),
+}
+
+enum DraftOperation {
+    Unwrap,
+    Cut { outside_base_tile: bool },
+    Stitch,
 }
 
 struct Layout {
@@ -193,6 +211,11 @@ impl UvView {
     fn sync(&mut self, target: Option<(Target, &Mesh)>, ctx: &egui::Context) {
         let key = target.map(|(key, _)| key);
         if self.target != key {
+            let piece = |target: Option<Target>| target.map(|t| (t.document, t.piece, t.topology));
+            if piece(self.target) != piece(key) {
+                self.edge_editor.fit();
+            }
+            self.edge_editor.clear();
             self.selected = None;
             self.target = key;
             self.layout = None;
@@ -246,12 +269,12 @@ impl UvView {
         })
     }
 
-    fn sync_unwrap(&mut self, current: Option<UnwrapTarget>, ctx: &egui::Context) -> Option<String> {
+    fn sync_layout_job(&mut self, current: Option<LayoutTarget>, ctx: &egui::Context) -> Option<String> {
         if self.draft.as_ref().is_some_and(|draft| Some(draft.target) != current) {
             self.draft = None;
             self.selected = None;
         }
-        let job = self.unwrap_job.as_mut()?;
+        let job = self.layout_job.as_mut()?;
         if job.target != current {
             job.target = None;
         }
@@ -259,50 +282,60 @@ impl UvView {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return None;
         }
-        let job = self.unwrap_job.take().expect("finished unwrap");
+        let job = self.layout_job.take().expect("finished unwrap");
         let result = job.worker.join();
         job.target?;
         match result {
             Ok(Ok(draft)) => {
+                if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
+                    self.edge_editor.fit();
+                }
                 self.selected = None;
                 self.draft = Some(draft);
                 None
             }
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(_) => Some("Couldn't unwrap this mesh.".into()),
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some("Couldn't prepare the UV preview.".into()),
         }
     }
 
-    fn unwrap_controls(&self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<UnwrapAction> {
+    fn layout_controls(&self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             if self.draft.is_some() {
                 if ui.add_enabled(enabled, egui::Button::new("Apply UV layout")).clicked() {
-                    action = Some(UnwrapAction::Apply);
+                    action = Some(LayoutAction::Apply);
                 }
                 if ui.button("Cancel").clicked() {
-                    action = Some(UnwrapAction::Cancel);
+                    action = Some(LayoutAction::Cancel);
                 }
-            } else if let Some(job) = &self.unwrap_job {
+            } else if let Some(job) = &self.layout_job {
                 ui.spinner();
                 if job.target.is_some() {
-                    ui.label("Unwrapping…");
+                    ui.label(job.message);
                     if ui.button("Cancel").clicked() {
-                        action = Some(UnwrapAction::Cancel);
+                        action = Some(LayoutAction::Cancel);
                     }
                 } else {
-                    ui.label("Finishing previous unwrap…");
+                    ui.label("Finishing previous UV preview…");
                 }
             } else if ui
                 .add_enabled(enabled, egui::Button::new("Auto Unwrap…"))
                 .on_hover_text("Preview packed UV islands and use any marked seams")
                 .clicked()
             {
-                action = Some(UnwrapAction::Preview);
+                action = Some(LayoutAction::Preview(LayoutRequest::Unwrap));
             }
         });
         if self.draft.is_some() && has_textures {
             ui.small("Applying changes where existing textures appear on the mesh.");
+        }
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| matches!(draft.operation, DraftOperation::Cut { outside_base_tile: true }))
+        {
+            ui.small("The cut placed detached UVs outside the base tile.");
         }
         action
     }
@@ -320,23 +353,41 @@ impl UvView {
         can_mark: bool,
         has_textures: bool,
         seams: &[[u32; 2]],
-    ) -> Option<UnwrapAction> {
+    ) -> Option<LayoutAction> {
         ui.horizontal_wrapped(|ui| {
             ui.strong("UVs");
             if self.draft.is_some() {
                 return;
             }
-            ui.add_enabled_ui(can_mark && self.unwrap_job.is_none(), |ui| {
+            ui.add_enabled_ui(can_mark && self.layout_job.is_none(), |ui| {
+                let previous = self.seam_tool;
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Inspect, "Inspect");
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Mark, "Mark seam")
                     .on_hover_text("Click an interior edge on the model to mark it for unwrapping");
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam")
                     .on_hover_text("Click a marked edge on the model to clear the mark");
+                if self.seam_tool != previous {
+                    self.edge_editor.active = false;
+                    self.edge_editor.clear();
+                }
+                if ui
+                    .add_enabled(self.layout.is_some(), egui::Button::selectable(self.edge_editor.active, "UV edges"))
+                    .on_hover_text("Click an edge or Shift-click to add edges. Scroll to zoom and middle-drag to pan.")
+                    .clicked()
+                {
+                    self.edge_editor.active = !self.edge_editor.active;
+                    self.edge_editor.clear();
+                    self.seam_tool = SeamTool::Inspect;
+                }
             })
             .response
             .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit seams");
         });
-        let action = self.unwrap_controls(ui, can_mark, has_textures);
+        let mut action = self.layout_controls(ui, can_mark, has_textures);
+        let editing_edges = self.edge_editor.active && self.draft.is_none() && self.layout_job.is_none();
+        if editing_edges && let Some(edit) = self.edge_editor.controls(ui, can_mark && self.layout.is_some()) {
+            action = Some(LayoutAction::Preview(LayoutRequest::Edge(edit)));
+        }
         if can_mark && self.seam_tool != SeamTool::Inspect {
             let count = seams.len();
             ui.small(if count == 1 { "1 marked seam".to_owned() } else { format!("{count} marked seams") });
@@ -348,7 +399,7 @@ impl UvView {
                         .on_hover_text("Show a tiled checker on the model to spot stretched UVs");
                 }
                 ui.add_enabled(
-                    self.seam_tool == SeamTool::Inspect || !can_mark,
+                    !editing_edges && (self.seam_tool == SeamTool::Inspect || !can_mark),
                     egui::Checkbox::new(&mut self.pick, "Pick islands"),
                 )
                 .on_hover_text("Click the model to select an island. Turn off to resume painting.");
@@ -356,11 +407,13 @@ impl UvView {
         });
         if let Some(draft) = &mut self.draft {
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(
-                    &mut draft.show_proposed,
-                    egui::RichText::new(format!("Proposed seams ({})", draft.proposed.len())).color(PROPOSED_COLOR),
-                )
-                .on_hover_text("Show the new cuts on the model and UV layout. Marked seams are orange.");
+                if matches!(draft.operation, DraftOperation::Unwrap) {
+                    ui.checkbox(
+                        &mut draft.show_proposed,
+                        egui::RichText::new(format!("Proposed seams ({})", draft.proposed.len())).color(PROPOSED_COLOR),
+                    )
+                    .on_hover_text("Show the new cuts on the model and UV layout. Marked seams are orange.");
+                }
                 ui.checkbox(
                     &mut draft.show_stretch,
                     egui::RichText::new(format!("Stretch ({})", draft.review.stretched.len())).color(STRETCH_COLOR),
@@ -386,19 +439,14 @@ impl UvView {
         if layout.count == 0 {
             return action;
         }
-        let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click());
+        let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let [lo, hi] = layout.bounds;
-        let rect = response.rect.shrink(10.0);
         let span = hi - lo;
-        let scale = (rect.width() / span.x).min(rect.height() / span.y);
-        if !scale.is_finite() || scale <= 0.0 {
-            return action;
-        }
-        let center = lo + span * 0.5;
-        let screen = |p: Vec2| rect.center() + egui::vec2(p.x - center.x, center.y - p.y) * scale;
+        let Some(view) = self.edge_editor.view(&response, layout.bounds) else { return action };
+        let screen = |p: Vec2| view.screen(p);
         let uv_rect = Rect::from_two_pos(screen(lo), screen(hi));
         painter.rect_filled(uv_rect, 0.0, Color32::from_gray(33));
-        if (self.checker || self.draft.is_some()) && scale >= 16.0 && span.x * span.y <= 36.0 {
+        if (self.checker || self.draft.is_some()) && view.scale >= 16.0 && span.x * span.y <= 36.0 {
             let (cols, rows) = ((span.x * 10.0) as usize, (span.y * 10.0) as usize);
             for y in 0..rows {
                 for x in (y % 2..cols).step_by(2) {
@@ -432,23 +480,37 @@ impl UvView {
                 painter.add(egui::Shape::mesh(highlights));
             }
         }
-        if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let delta = (pos - rect.center()) / scale;
-            self.selected = layout.pick(center + Vec2::new(delta.x, -delta.y), self.selected);
+        let click = response.clicked().then(|| response.interact_pointer_pos()).flatten();
+        if !editing_edges && let Some(pos) = click {
+            self.selected = layout.pick(view.uv(pos), self.selected);
         }
         let accent = Color32::from_rgb(80, 194, 252);
-        let edge_count = if layout.edges.len() > MAX_DRAWN_EDGES {
+        let edge_count = if !editing_edges && layout.edges.len() > MAX_DRAWN_EDGES {
             layout.edges.partition_point(|edge| !edge.shared)
         } else {
             layout.edges.len()
         };
-        let step = edge_count.div_ceil(MAX_DRAWN_EDGES).max(1);
+        let step = if editing_edges { 1 } else { edge_count.div_ceil(MAX_DRAWN_EDGES).max(1) };
+        let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
         let mut selection = Vec::<[Pos2; 2]>::new();
-        for edge in layout.edges[..edge_count].iter().step_by(step) {
+        let mut selected_edges = Vec::<[Pos2; 2]>::new();
+        let mut nearest = None::<(f32, UvEdge, bool)>;
+        let visible = |edge: &&Edge| {
+            let [a, b] = edge.positions;
+            a.min(b).cmple(visible_hi).all() && a.max(b).cmpge(visible_lo).all()
+        };
+        for edge in layout.edges[..edge_count].iter().step_by(step).filter(visible).take(MAX_DRAWN_EDGES) {
             let segment = edge.positions.map(screen);
-            if seams.binary_search(&edge.vertices).is_ok() {
+            let key = UvEdge { face: edge.face, vertices: edge.vertices };
+            if editing_edges && let Some(pointer) = click {
+                let distance = edge_distance_sq(segment, pointer);
+                if distance <= 6.0_f32.powi(2) && nearest.is_none_or(|(best, _, _)| distance < best) {
+                    nearest = Some((distance, key, edge.shared));
+                }
+            }
+            if editing_edges && self.edge_editor.selected(key) {
+                selected_edges.push(segment);
+            } else if seams.binary_search(&edge.vertices).is_ok() {
                 painter.line_segment(segment, Stroke::new(1.6, SEAM_COLOR));
             } else if self.selected == Some(layout.islands[edge.face]) {
                 selection.push(segment);
@@ -458,6 +520,12 @@ impl UvView {
         }
         for segment in selection {
             painter.line_segment(segment, Stroke::new(1.6, accent));
+        }
+        for segment in selected_edges {
+            painter.line_segment(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
+        }
+        if editing_edges && click.is_some() {
+            self.edge_editor.select(nearest.map(|(_, edge, shared)| (edge, shared)), ui.input(|i| i.modifiers.shift));
         }
         if let Some(draft) = &self.draft
             && draft.show_proposed
@@ -487,8 +555,8 @@ impl Editor {
 
     pub(crate) fn uv_view_canvas(&mut self, ui: &mut Ui, mut canvas: Rect) -> Rect {
         self.uv_view.shown = self.uv_view_active() && canvas.width() >= 360.0 && canvas.height() >= 135.0;
-        let unwrap_target = self.unwrap_target();
-        if let Some(error) = self.uv_view.sync_unwrap(unwrap_target, ui.ctx()) {
+        let layout_target = self.layout_target();
+        if let Some(error) = self.uv_view.sync_layout_job(layout_target, ui.ctx()) {
             self.status = error;
         }
         if std::mem::take(&mut self.uv_view.auto_unwrap_requested) {
@@ -532,16 +600,16 @@ impl Editor {
         // the root layout would cover the viewport with egui's hit area.
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().id_salt("uv_inspector").max_rect(pane.shrink(9.0)));
         pane_ui.set_clip_rect(pane.intersect(pane_ui.clip_rect()));
-        let can_mark = unwrap_target.is_some() && !self.job_blocks_active();
+        let can_mark = layout_target.is_some() && !self.job_blocks_active();
         let seams = piece.map_or(&[][..], |p| p.mesh.uv_seams());
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
         match self.uv_view.panel(&mut pane_ui, message, can_mark, has_textures, seams) {
-            Some(UnwrapAction::Preview) => self.begin_unwrap(ui.ctx()),
-            Some(UnwrapAction::Apply) => {
+            Some(LayoutAction::Preview(request)) => self.begin_layout_preview(ui.ctx(), request),
+            Some(LayoutAction::Apply) => {
                 self.apply_unwrap();
             }
-            Some(UnwrapAction::Cancel) => self.cancel_unwrap(),
+            Some(LayoutAction::Cancel) => self.cancel_unwrap(),
             None => {}
         }
         canvas
@@ -555,44 +623,83 @@ impl Editor {
         Some(Target { document: self.id, piece: p.id, topology: p.mesh.topology_version(), uv: p.mesh.uv_version() })
     }
 
-    fn unwrap_target(&self) -> Option<UnwrapTarget> {
+    fn layout_target(&self) -> Option<LayoutTarget> {
         let layout = self.uv_target()?;
         let piece = self.uv_seam_piece()?;
-        Some(UnwrapTarget { layout, geometry: piece.mesh.edit_version(), seams: piece.mesh.uv_seam_version() })
+        Some(LayoutTarget { layout, geometry: piece.mesh.edit_version(), seams: piece.mesh.uv_seam_version() })
     }
 
     pub(crate) fn uv_draft_active(&self) -> bool {
-        self.uv_view.draft.as_ref().is_some_and(|draft| Some(draft.target) == self.unwrap_target())
+        self.uv_view.draft.as_ref().is_some_and(|draft| Some(draft.target) == self.layout_target())
     }
 
     pub(crate) fn begin_unwrap(&mut self, ctx: &egui::Context) {
-        let Some(target) = self.unwrap_target() else { return };
-        if self.uv_view.unwrap_job.is_some() || self.job_blocks_active() {
+        self.begin_layout_preview(ctx, LayoutRequest::Unwrap);
+    }
+
+    fn begin_layout_preview(&mut self, ctx: &egui::Context, request: LayoutRequest) {
+        let Some(target) = self.layout_target() else { return };
+        if self.uv_view.layout_job.is_some() || self.uv_draft_active() || self.job_blocks_active() {
             return;
         }
+        let unwrap = matches!(&request, LayoutRequest::Unwrap);
+        if unwrap {
+            self.uv_view.edge_editor.active = false;
+            self.uv_view.edge_editor.clear();
+        }
         let mesh = &self.scene.active().mesh;
-        let (positions, triangles, seams) = (mesh.positions.clone(), mesh.triangles.clone(), mesh.uv_seams().to_vec());
+        let (positions, triangles) = (mesh.positions.clone(), mesh.triangles.clone());
+        let (uvs, seams) =
+            if unwrap { (Vec::new(), mesh.uv_seams().to_vec()) } else { (mesh.uvs().to_vec(), Vec::new()) };
         self.uv_view.next_draft += 1;
         let revision = self.uv_view.next_draft;
         self.uv_view.seam_tool = SeamTool::Inspect;
         let ctx = ctx.clone();
-        self.uv_view.unwrap_job = Some(UnwrapJob {
+        self.uv_view.layout_job = Some(LayoutJob {
             target: Some(target),
+            message: match &request {
+                LayoutRequest::Unwrap => "Unwrapping…",
+                LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
+                LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
+            },
             worker: std::thread::spawn(move || {
-                let result = oxy_topo::unwrap::unwrap_and_pack(&positions, &triangles, &seams).map(|result| {
-                    let review = oxy_topo::unwrap::review_layout(&positions, &triangles, &result.corners);
-                    let proposed: Vec<_> =
-                        result.cut_edges.into_iter().filter(|edge| seams.binary_search(edge).is_err()).collect();
-                    let layout = Layout::build(triangles, result.corners);
+                let result = match request {
+                    LayoutRequest::Unwrap => oxy_topo::unwrap::unwrap_and_pack(&positions, &triangles, &seams)
+                        .map(|result| {
+                            let proposed = result
+                                .cut_edges
+                                .into_iter()
+                                .filter(|edge| seams.binary_search(edge).is_err())
+                                .collect();
+                            (DraftOperation::Unwrap, result.corners, proposed)
+                        })
+                        .map_err(|error| error.to_string()),
+                    LayoutRequest::Edge(EdgeEdit::Cut(selection)) => uv_edit::cut(&triangles, &uvs, &selection)
+                        .map(|result| {
+                            (
+                                DraftOperation::Cut { outside_base_tile: result.outside_base_tile },
+                                result.corners,
+                                Vec::new(),
+                            )
+                        })
+                        .map_err(|error| error.to_string()),
+                    LayoutRequest::Edge(EdgeEdit::Stitch(edge)) => uv_edit::stitch(&triangles, &uvs, edge)
+                        .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
+                        .map_err(|error| error.to_string()),
+                }
+                .map(|(operation, corners, proposed)| {
+                    let review = oxy_topo::unwrap::review_layout(&positions, &triangles, &corners);
+                    let layout = Layout::build(triangles, corners);
                     let proposed_segments = layout
                         .edges
                         .iter()
                         .filter(|edge| !edge.shared && proposed.binary_search(&edge.vertices).is_ok())
                         .map(|edge| edge.positions)
                         .collect();
-                    UnwrapDraft {
+                    LayoutDraft {
                         target,
                         layout,
+                        operation,
                         proposed,
                         proposed_segments,
                         review,
@@ -611,7 +718,7 @@ impl Editor {
     pub(crate) fn cancel_unwrap(&mut self) {
         self.uv_view.draft = None;
         self.uv_view.selected = None;
-        if let Some(job) = self.uv_view.unwrap_job.as_mut() {
+        if let Some(job) = self.uv_view.layout_job.as_mut() {
             job.target = None;
         }
     }
@@ -630,9 +737,14 @@ impl Editor {
             topology: piece.mesh.topology_version(),
             previous: draft.layout.corners,
         };
-        self.history.record("Auto Unwrap UVs", step);
+        let (label, status) = match draft.operation {
+            DraftOperation::Unwrap => ("Auto Unwrap UVs", "Applied packed UV layout"),
+            DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
+            DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
+        };
+        self.history.record(label, step);
         self.uv_view.checker = true;
-        self.status = "Applied packed UV layout".into();
+        self.status = status.into();
         true
     }
 
@@ -649,7 +761,7 @@ impl Editor {
     pub(crate) fn can_start_auto_unwrap(&self) -> bool {
         self.uv_workspace_active()
             && !self.job_blocks_active()
-            && self.uv_view.unwrap_job.is_none()
+            && self.uv_view.layout_job.is_none()
             && self.seam_editable_piece().is_some()
     }
 
@@ -740,13 +852,13 @@ impl Editor {
         let Some(piece) = self.uv_seam_piece() else { return false };
         let mesh = &piece.mesh;
         let draft = self.uv_view.draft.as_ref().filter(|draft| {
-            draft.show_proposed && !draft.proposed.is_empty() && Some(draft.target) == self.unwrap_target()
+            draft.show_proposed && !draft.proposed.is_empty() && Some(draft.target) == self.layout_target()
         });
         if mesh.uv_seams().is_empty() && draft.is_none() {
             return false;
         }
         // Reserve a separate key for preview revisions. The draft is already
-        // tied to the mesh's seam revision by unwrap_target.
+        // tied to the mesh's seam revision by layout_target.
         let seam_key = draft.map_or_else(|| mesh.uv_seam_version() + 1, |draft| (1 << 63) | draft.revision);
         let key = (piece.id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version(), seam_key]);
         viewport.sync_modeling_edges(device, Some(key), || {
@@ -781,7 +893,7 @@ impl Editor {
 
     pub(crate) fn uv_picking(&self) -> bool {
         self.uv_seam_wire_piece().is_none()
-            && self.uv_view.pick
+            && (self.uv_view.pick || self.uv_view.edge_editor.active)
             && self.active_uv_layout().is_some_and(|layout| layout.count > 0)
     }
 
@@ -802,6 +914,68 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_and_stitch_preview_cancel_and_undo_the_uv_edit() {
+        let points = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE];
+        let triangles = [[0, 1, 2], [2, 1, 3]];
+        let mut data = Mesh::new(points.iter().map(|p| p.extend(0.0)).collect(), triangles.to_vec()).to_data();
+        data.uv = data.triangles.iter().map(|face| face.map(|v| data.positions[v as usize].truncate())).collect();
+        let mesh = Mesh::from_data(data);
+        let mut common: Vec<_> = mesh.triangles[0].iter().copied().filter(|v| mesh.triangles[1].contains(v)).collect();
+        common.sort_unstable();
+        let edge = UvEdge { face: 0, vertices: common.try_into().unwrap() };
+        let mut ed = Editor::default();
+        ed.scene = oxy_doc::Scene::new(oxy_doc::Piece::new("UV card", mesh));
+        ed.layout = UiLayout::Workspaces;
+        ed.workspace.selected = Workspace::Paint;
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |editor: &mut Editor| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                editor.uv_view_canvas(ui, rect);
+            });
+            output.textures_delta.clear();
+        };
+        let preview = |editor: &mut Editor, action| {
+            frame(editor);
+            editor.begin_layout_preview(&ctx, LayoutRequest::Edge(action));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !editor.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", editor.status);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                frame(editor);
+            }
+        };
+        let original = ed.scene.active().mesh.to_data();
+        preview(&mut ed, EdgeEdit::Cut(vec![edge]));
+        assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 2);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.cancel_unwrap();
+        assert!(!ed.uv_draft_active());
+        assert!(!ed.can_undo());
+
+        preview(&mut ed, EdgeEdit::Cut(vec![edge]));
+        assert!(ed.apply_unwrap());
+        let cut = ed.scene.active().mesh.to_data();
+        assert_eq!(cut.positions, original.positions);
+        assert_eq!(cut.triangles, original.triangles);
+        assert_eq!(cut.uv_seams, original.uv_seams);
+        assert_ne!(cut.uv, original.uv);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.redo_scene();
+
+        preview(&mut ed, EdgeEdit::Stitch(edge));
+        assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 1);
+        assert_eq!(ed.scene.active().mesh.to_data(), cut);
+        assert!(ed.apply_unwrap());
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), cut);
+    }
 
     #[test]
     fn islands_join_matching_edges_but_split_at_seams_and_overlaps() {

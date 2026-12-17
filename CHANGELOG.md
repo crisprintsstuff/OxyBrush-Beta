@@ -17,6 +17,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **OxyRemesh detail density.** Adaptivity gives narrow regions more of the face budget. Enable **Use mask for density** to place extra quads with the sculpt mask.
 - **Locked OxyRemesh loops.** Lock and edit several closed guides independently on one mesh. Preview their separate edge rows at one face target and apply them together.
 - **UV unwrap review.** See proposed seams on the model and packed islands. Highlight stretched and overlapping UV triangles before applying the unwrap.
+- **UV Cut and Stitch.** Select edges in UV view to split an island or bring a matching border to the selected edge. Preview each edit before applying it with one Undo step.
 
 ### Changed
 
