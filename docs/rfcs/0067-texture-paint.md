@@ -31,8 +31,13 @@ chart from the 3D surface, or turn it off to resume painting. **Checker** shows
 a tiled pattern to help spot stretching. These controls change the preview
 without editing the texture, UVs, or undo history.
 
+Drag the divider to resize either view. Scroll or pinch to zoom the UV pane
+and middle-drag to pan. The 3D camera keeps its view. **Fit UVs** frames the
+entire layout.
+
 Inspection supports existing UVs across tiles on pieces up to 500,000
-triangles. Dense layouts favor island outlines over internal edges. A 3D pick
+triangles. Dense layouts prioritize visible island borders over internal
+edges. Zoom in to inspect edges that exceed the drawing limit. A 3D pick
 can distinguish overlapping charts that occupy the same coordinates. The
 2D view keeps the current chart selected when it is among the hits.
 

@@ -20,6 +20,9 @@ use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
 use island_transform::{IslandEditor, primary_release};
 
 const MAX_DRAWN_EDGES: usize = 12_000;
+const MAX_DRAWN_BORDERS: usize = 32_000;
+const UV_DIVIDER_WIDTH: f32 = 8.0;
+const MIN_PANE_WIDTH: f32 = 172.0;
 const SEAM_PICK_PT: f32 = 9.0;
 const SEAM_COLOR: Color32 = Color32::from_rgb(255, 148, 31);
 const PROPOSED_COLOR: Color32 = Color32::from_rgb(65, 216, 238);
@@ -49,6 +52,8 @@ pub(crate) struct UvView {
     pub open: bool,
     auto_unwrap_requested: bool,
     shown: bool,
+    pane_rect: Option<Rect>,
+    pane_fraction: Option<f32>,
     checker: bool,
     pick: bool,
     edge_editor: EdgeEditor,
@@ -84,7 +89,6 @@ struct LayoutDraft {
     layout: Layout,
     operation: DraftOperation,
     proposed: Vec<[u32; 2]>,
-    proposed_segments: Vec<[Vec2; 2]>,
     review: UnwrapReview,
     show_proposed: bool,
     show_stretch: bool,
@@ -285,6 +289,36 @@ impl UvView {
             }
         }
         self.island_editor.cancel();
+    }
+
+    fn split_pane(&mut self, ui: &Ui, canvas: Rect) -> (Rect, Rect) {
+        let first = canvas.left() + MIN_PANE_WIDTH + 0.5 * UV_DIVIDER_WIDTH;
+        let last = canvas.right() - MIN_PANE_WIDTH - 0.5 * UV_DIVIDER_WIDTH;
+        let default_width = (canvas.width() * 0.36).min(440.0);
+        let width = self.pane_fraction.map_or(default_width, |ratio| canvas.width() * ratio);
+        let mut x = (canvas.right() - width).clamp(first, last);
+        let handle =
+            Rect::from_x_y_ranges((x - 0.5 * UV_DIVIDER_WIDTH)..=(x + 0.5 * UV_DIVIDER_WIDTH), canvas.y_range());
+        let response = ui.interact(handle, ui.scope_id().with("uv_divider"), egui::Sense::drag());
+        let response = response.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+        if response.dragged_by(PointerButton::Primary)
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            x = pointer.x.clamp(first, last);
+            self.pane_fraction = Some((canvas.right() - x) / canvas.width());
+        }
+        let line = if response.hovered() || response.dragged() {
+            Stroke::new(2.0, ui.visuals().selection.bg_fill)
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
+        let model = Rect::from_min_max(canvas.min, Pos2::new(x - 0.5 * UV_DIVIDER_WIDTH, canvas.bottom()));
+        let pane = Rect::from_min_max(Pos2::new(x + 0.5 * UV_DIVIDER_WIDTH, canvas.top()), canvas.max);
+        let divider = Rect::from_x_y_ranges(model.right()..=pane.left(), canvas.y_range());
+        ui.painter().rect_filled(divider, 0.0, ui.visuals().panel_fill);
+        ui.painter().vline(x, canvas.y_range(), line);
+        self.pane_rect = Some(Rect::from_min_max(Pos2::new(model.right(), canvas.top()), canvas.max));
+        (model, pane)
     }
 
     fn displayed_selection(&self) -> &[u32] {
@@ -555,6 +589,9 @@ impl UvView {
                     egui::Checkbox::new(&mut self.pick, "Pick islands"),
                 )
                 .on_hover_text("Click the model to select an island. Turn off to resume painting.");
+                if ui.button("Fit UVs").on_hover_text("Frame the full UV layout").clicked() {
+                    self.edge_editor.fit();
+                }
                 if self.seam_tool == SeamTool::Pin
                     && self.draft.is_none()
                     && ui
@@ -694,24 +731,23 @@ impl UvView {
                 .map_or(point, |affine| affine.transform_point2(point.as_dvec2()).as_vec2())
         };
         let accent = Color32::from_rgb(80, 194, 252);
-        let edge_count = if !editing_edges && layout.edges.len() > MAX_DRAWN_EDGES {
-            layout.edges.partition_point(|edge| !edge.shared)
-        } else {
-            layout.edges.len()
-        };
-        let step = if editing_edges { 1 } else { edge_count.div_ceil(MAX_DRAWN_EDGES).max(1) };
         let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
-        let mut selection = Vec::<[Pos2; 2]>::new();
-        let mut selected_edges = Vec::<[Pos2; 2]>::new();
+        let proposed = self.draft.as_ref().filter(|draft| draft.show_proposed).map(|draft| &draft.proposed);
+        let mut wire = Vec::new();
+        let mut borders = Vec::new();
         let mut nearest = None::<(f32, UvEdge, bool)>;
-        let visible = |edge: &&Edge| {
+        let mut border_limit = false;
+        for edge in &layout.edges {
+            if edge.shared && wire.len() == MAX_DRAWN_EDGES && !editing_edges {
+                break;
+            }
             let id = layout.islands[edge.face];
-            let [a, b] = edge.positions.map(|p| transformed_point(p, id));
-            a.min(b).cmple(visible_hi).all() && a.max(b).cmpge(visible_lo).all()
-        };
-        for edge in layout.edges[..edge_count].iter().step_by(step).filter(visible).take(MAX_DRAWN_EDGES) {
-            let id = layout.islands[edge.face];
-            let segment = edge.positions.map(|p| screen(transformed_point(p, id)));
+            let points = edge.positions.map(|p| transformed_point(p, id));
+            let [a, b] = points;
+            if !(a.min(b).cmple(visible_hi).all() && a.max(b).cmpge(visible_lo).all()) {
+                continue;
+            }
+            let segment = points.map(screen);
             let key = UvEdge { face: edge.face, vertices: edge.vertices };
             if editing_edges && let Some(pointer) = click {
                 let distance = edge_distance_sq(segment, pointer);
@@ -719,29 +755,37 @@ impl UvView {
                     nearest = Some((distance, key, edge.shared));
                 }
             }
-            if editing_edges && self.edge_editor.selected(key) {
-                selected_edges.push(segment);
+            let lines = if edge.shared { &mut wire } else { &mut borders };
+            let limit = if edge.shared { MAX_DRAWN_EDGES } else { MAX_DRAWN_BORDERS };
+            if lines.len() == limit {
+                border_limit |= !edge.shared;
+                continue;
+            }
+            let stroke = if editing_edges && self.edge_editor.selected(key) {
+                Stroke::new(2.0, ui.visuals().selection.stroke.color)
             } else if seams.binary_search(&edge.vertices).is_ok() {
-                painter.line_segment(segment, Stroke::new(1.6, SEAM_COLOR));
+                Stroke::new(1.6, SEAM_COLOR)
+            } else if !edge.shared && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
+                Stroke::new(1.6, PROPOSED_COLOR)
             } else if selected.contains(&id) {
-                selection.push(segment);
+                Stroke::new(1.6, accent)
+            } else if edge.shared {
+                Stroke::new(1.0, Color32::from_gray(108))
             } else {
-                painter.line_segment(segment, Stroke::new(1.0, Color32::from_gray(138)));
-            }
+                Stroke::new(1.2, Color32::from_gray(167))
+            };
+            lines.push(egui::Shape::line_segment(segment, stroke));
         }
-        for segment in selection {
-            painter.line_segment(segment, Stroke::new(1.6, accent));
-        }
-        for segment in selected_edges {
-            painter.line_segment(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
-        }
-        if let Some(draft) = &self.draft
-            && draft.show_proposed
-        {
-            let step = draft.proposed_segments.len().div_ceil(MAX_DRAWN_EDGES).max(1);
-            for segment in draft.proposed_segments.iter().step_by(step) {
-                painter.line_segment(segment.map(screen), Stroke::new(1.6, PROPOSED_COLOR));
-            }
+        painter.extend(wire);
+        painter.extend(borders);
+        if border_limit {
+            painter.text(
+                response.rect.left_bottom() + egui::vec2(4.0, -4.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Zoom in to see more island edges",
+                egui::TextStyle::Small.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
         }
         let mut drawn_pins = HashSet::new();
         for &pin in pins {
@@ -784,7 +828,7 @@ impl Editor {
         self.uv_view.open && self.uv_workspace_active()
     }
 
-    pub(crate) fn uv_view_canvas(&mut self, ui: &mut Ui, mut canvas: Rect) -> Rect {
+    pub(crate) fn uv_view_canvas(&mut self, ui: &mut Ui, canvas: Rect) -> Rect {
         self.uv_view.shown = self.uv_view_active() && canvas.width() >= 360.0 && canvas.height() >= 135.0;
         let layout_target = self.layout_target();
         if let Some(error) = self.uv_view.sync_layout_job(layout_target, ui.ctx()) {
@@ -798,9 +842,11 @@ impl Editor {
             }
         }
         if !self.uv_view.shown {
+            self.uv_view.pane_rect = None;
             self.uv_view.island_editor.cancel();
             return canvas;
         }
+        let (canvas, pane) = self.uv_view.split_pane(ui, canvas);
         let doc = &self.documents[self.active_document];
         let piece = doc.scene.try_active();
         let (target, message) = match piece {
@@ -823,11 +869,7 @@ impl Editor {
             None => (None, "Select a piece to inspect its UVs"),
         };
         self.uv_view.sync(target, ui.ctx());
-        let mut pane = canvas;
-        pane.min.x = pane.max.x - (pane.width() * 0.36).clamp(172.0, 440.0);
-        canvas.max.x = pane.min.x;
         ui.painter().rect_filled(pane, 0.0, ui.visuals().panel_fill);
-        ui.painter().vline(pane.left(), pane.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
         // Keep the parent layout open for 3D input. Reserving this pane in
         // the root layout would cover the viewport with egui's hit area.
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().id_salt("uv_inspector").max_rect(pane.shrink(9.0)));
@@ -848,6 +890,14 @@ impl Editor {
             None => {}
         }
         canvas
+    }
+
+    pub(crate) fn pointer_in_uv_pane(&self) -> bool {
+        self.uv_view_active()
+            && self.uv_view.pane_rect.zip(self.pointer).is_some_and(|(pane, pixel)| {
+                let point = pixel / self.pixels_per_point.max(1e-3);
+                pane.contains(Pos2::new(point.x, point.y))
+            })
     }
 
     pub(crate) fn uv_target(&self) -> Option<Target> {
@@ -1036,18 +1086,11 @@ impl Editor {
                             *id != 0 && seen.insert(*id)
                         });
                     }
-                    let proposed_segments = layout
-                        .edges
-                        .iter()
-                        .filter(|edge| !edge.shared && proposed.binary_search(&edge.vertices).is_ok())
-                        .map(|edge| edge.positions)
-                        .collect();
                     LayoutDraft {
                         target,
                         layout,
                         operation,
                         proposed,
-                        proposed_segments,
                         review,
                         show_proposed: true,
                         show_stretch: true,
@@ -1287,6 +1330,44 @@ mod tests {
         editor.show_panels = true;
         editor.uv_view.open = true;
         editor
+    }
+
+    #[test]
+    fn dragging_the_uv_divider_moves_the_hit_area_with_the_pane() {
+        let ctx = egui::Context::default();
+        let mut ed = paint_editor(oxy_mesh::primitives::icosphere(0, 1.0));
+        ed.pixels_per_point = 2.0;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |ed: &mut Editor, events| {
+            let mut canvas = Rect::NOTHING;
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                    canvas = ed.uv_view_canvas(ui, rect);
+                });
+            output.textures_delta.clear();
+            canvas
+        };
+        let original = frame(&mut ed, vec![]);
+        let start = Pos2::new(original.right() + 0.5 * UV_DIVIDER_WIDTH, 300.0);
+        let end = start - egui::vec2(180.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut ed, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut ed, vec![button(start, true)]);
+        frame(&mut ed, vec![egui::Event::PointerMoved(end)]);
+        let resized = frame(&mut ed, vec![button(end, false)]);
+        assert!(resized.width() < original.width() - 100.0);
+        ed.pointer = Some(Vec2::new(800.0, 600.0));
+        assert!(ed.pointer_in_uv_pane(), "point newly covered by the UV pane");
+        ed.pointer = Some(Vec2::new(400.0, 600.0));
+        assert!(!ed.pointer_in_uv_pane(), "point in the 3D viewport");
+        ed.uv_view.open = false;
+        ed.pointer = Some(Vec2::new(800.0, 600.0));
+        assert!(!ed.pointer_in_uv_pane(), "closed pane returns input to the viewport");
     }
 
     fn frame(editor: &mut Editor, ctx: &egui::Context) {

@@ -46,9 +46,6 @@ impl EdgeEditor {
             {
                 action = Some(EdgeEdit::Stitch(edge));
             }
-            if ui.button("Fit").clicked() {
-                self.fit();
-            }
             if !self.selection.is_empty() {
                 ui.small(format!("{} selected", self.selection.len()));
             }
@@ -94,12 +91,12 @@ impl EdgeEditor {
             scale: base_scale * self.zoom.exp2(),
         };
         if navigate && response.hovered() {
-            let scroll = response.ctx.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0
+            let zoom = response.ctx.input(|i| i.smooth_scroll_delta.y / 180.0 + i.zoom_delta().log2());
+            if zoom != 0.0
                 && let Some(pointer) = response.hover_pos()
             {
                 let anchor = view.uv(pointer);
-                self.zoom = (self.zoom + scroll / 180.0).clamp(0.0, 7.0);
+                self.zoom = (self.zoom + zoom).clamp(0.0, 7.0);
                 view.scale = base_scale * self.zoom.exp2();
                 self.pan += anchor - view.uv(pointer);
             }

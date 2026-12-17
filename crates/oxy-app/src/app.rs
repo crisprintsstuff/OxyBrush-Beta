@@ -3146,6 +3146,7 @@ impl ApplicationHandler for App {
         let Some(g) = &mut self.gfx else { return };
         let response = g.egui_state.on_window_event(&g.window, &event);
         let over_egui = self.egui_ctx.is_pointer_over_egui() || self.egui_ctx.egui_is_using_pointer();
+        let over_uv = self.editor.pointer_in_uv_pane();
         let mut redraw = response.repaint;
 
         match &event {
@@ -3269,7 +3270,7 @@ impl ApplicationHandler for App {
                 self.last_pressure = Some((Instant::now(), pressure));
                 redraw = true;
             }
-            WindowEvent::PinchGesture { delta, .. } if !over_egui => {
+            WindowEvent::PinchGesture { delta, .. } if !over_egui && !over_uv => {
                 self.editor.scroll(*delta as f32 * 20.0);
                 redraw = true;
             }
@@ -3299,7 +3300,7 @@ impl ApplicationHandler for App {
                 // right-click that doesn't move still opens a context menu.
                 if matches!(button, MouseButton::Middle | MouseButton::Right) {
                     self.mmb_scroll = match state {
-                        ElementState::Pressed if over_egui => self.editor.pointer,
+                        ElementState::Pressed if over_egui && !over_uv => self.editor.pointer,
                         _ => None,
                     };
                 }
@@ -3318,7 +3319,7 @@ impl ApplicationHandler for App {
                 }
                 if let Some(b) = b {
                     match state {
-                        ElementState::Pressed if !over_egui && self.editor.pointer_in_full_canvas() => {
+                        ElementState::Pressed if !over_egui && !over_uv && self.editor.pointer_in_full_canvas() => {
                             if b == PointerButton::Primary && self.touches.is_empty() {
                                 self.editor
                                     .set_pointer_pressure(pointer_start_pressure(self.last_pressure, Instant::now()));
@@ -3421,7 +3422,7 @@ impl ApplicationHandler for App {
                 }
                 redraw = true;
             }
-            WindowEvent::MouseWheel { delta, .. } if !over_egui => {
+            WindowEvent::MouseWheel { delta, .. } if !over_egui && !over_uv => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
