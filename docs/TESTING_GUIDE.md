@@ -53,6 +53,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 2. Shift-click an interior edge path connecting two borders. Choose **Cut**. Check that the detached UVs are visible and that **Cancel** restores the starting layout.
 3. Preview and apply the cut again. Select one matching border edge on the island you want to hold in place, then choose **Stitch**. Check that its counterpart rotates or moves into place and that a single Undo restores the cut.
 
+## UV Relax smoke test
+
+1. Open a mapped piece with visible checker distortion in **Paint > UV view**. Click **Relax UVs**.
+2. Compare the before and after counts next to **Stretch**. Check that the island outlines stay in place and that isolated areas with no interior UV points stay unchanged.
+3. Cancel and check the original checker. Repeat, choose **Apply UV layout**, then use Undo to restore the original UV coordinates.
+
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.

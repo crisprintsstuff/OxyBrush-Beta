@@ -98,12 +98,14 @@ enum LayoutAction {
 enum LayoutRequest {
     Unwrap,
     Edge(EdgeEdit),
+    Relax,
 }
 
 enum DraftOperation {
     Unwrap,
     Cut { outside_base_tile: bool },
     Stitch,
+    Relax { previous_stretch: usize },
 }
 
 struct Layout {
@@ -319,12 +321,24 @@ impl UvView {
                 } else {
                     ui.label("Finishing previous UV preview…");
                 }
-            } else if ui
-                .add_enabled(enabled, egui::Button::new("Auto Unwrap…"))
-                .on_hover_text("Preview packed UV islands and use any marked seams")
-                .clicked()
-            {
-                action = Some(LayoutAction::Preview(LayoutRequest::Unwrap));
+            } else {
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Auto Unwrap…"))
+                    .on_hover_text("Preview packed UV islands and use any marked seams")
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::Unwrap));
+                }
+                if ui
+                    .add_enabled(
+                        enabled && self.layout.as_ref().is_some_and(|layout| layout.count > 0),
+                        egui::Button::new("Relax UVs"),
+                    )
+                    .on_hover_text("Reduce stretch inside UV islands while holding their borders in place")
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::Relax));
+                }
             }
         });
         if self.draft.is_some() && has_textures {
@@ -414,13 +428,15 @@ impl UvView {
                     )
                     .on_hover_text("Show the new cuts on the model and UV layout. Marked seams are orange.");
                 }
-                ui.checkbox(
-                    &mut draft.show_stretch,
-                    egui::RichText::new(format!("Stretch ({})", draft.review.stretched.len())).color(STRETCH_COLOR),
-                )
-                .on_hover_text(
-                    "Highlight UV triangles that stretch more than twice as much in one direction as another",
-                );
+                let stretch = draft.review.stretched.len();
+                let stretch_label = match draft.operation {
+                    DraftOperation::Relax { previous_stretch } => format!("Stretch ({previous_stretch} → {stretch})"),
+                    _ => format!("Stretch ({stretch})"),
+                };
+                ui.checkbox(&mut draft.show_stretch, egui::RichText::new(stretch_label).color(STRETCH_COLOR))
+                    .on_hover_text(
+                        "Highlight UV triangles that stretch more than twice as much in one direction as another",
+                    );
                 ui.checkbox(
                     &mut draft.show_overlap,
                     egui::RichText::new(format!("Overlap ({})", draft.review.overlapping.len())).color(OVERLAP_COLOR),
@@ -661,6 +677,7 @@ impl Editor {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
+                LayoutRequest::Relax => "Relaxing UVs…",
             },
             worker: std::thread::spawn(move || {
                 let result = match request {
@@ -685,6 +702,12 @@ impl Editor {
                         .map_err(|error| error.to_string()),
                     LayoutRequest::Edge(EdgeEdit::Stitch(edge)) => uv_edit::stitch(&triangles, &uvs, edge)
                         .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
+                        .map_err(|error| error.to_string()),
+                    LayoutRequest::Relax => uv_edit::relax(&positions, &triangles, &uvs)
+                        .map(|corners| {
+                            let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
+                            (DraftOperation::Relax { previous_stretch }, corners, Vec::new())
+                        })
                         .map_err(|error| error.to_string()),
                 }
                 .map(|(operation, corners, proposed)| {
@@ -741,6 +764,7 @@ impl Editor {
             DraftOperation::Unwrap => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
+            DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
         };
         self.history.record(label, step);
         self.uv_view.checker = true;
@@ -915,6 +939,34 @@ impl Editor {
 mod tests {
     use super::*;
 
+    fn paint_editor(mesh: Mesh) -> Editor {
+        let mut editor = Editor::default();
+        editor.scene = oxy_doc::Scene::new(oxy_doc::Piece::new("UV card", mesh));
+        editor.layout = UiLayout::Workspaces;
+        editor.workspace.selected = Workspace::Paint;
+        editor.show_panels = true;
+        editor.uv_view.open = true;
+        editor
+    }
+
+    fn preview(editor: &mut Editor, ctx: &egui::Context, request: LayoutRequest) {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |editor: &mut Editor| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                editor.uv_view_canvas(ui, rect);
+            });
+            output.textures_delta.clear();
+        };
+        frame(editor);
+        editor.begin_layout_preview(ctx, request);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !editor.uv_draft_active() {
+            assert!(std::time::Instant::now() < deadline, "{}", editor.status);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            frame(editor);
+        }
+    }
+
     #[test]
     fn cut_and_stitch_preview_cancel_and_undo_the_uv_edit() {
         let points = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE];
@@ -925,39 +977,17 @@ mod tests {
         let mut common: Vec<_> = mesh.triangles[0].iter().copied().filter(|v| mesh.triangles[1].contains(v)).collect();
         common.sort_unstable();
         let edge = UvEdge { face: 0, vertices: common.try_into().unwrap() };
-        let mut ed = Editor::default();
-        ed.scene = oxy_doc::Scene::new(oxy_doc::Piece::new("UV card", mesh));
-        ed.layout = UiLayout::Workspaces;
-        ed.workspace.selected = Workspace::Paint;
-        ed.show_panels = true;
-        ed.uv_view.open = true;
+        let mut ed = paint_editor(mesh);
         let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let frame = |editor: &mut Editor| {
-            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-                editor.uv_view_canvas(ui, rect);
-            });
-            output.textures_delta.clear();
-        };
-        let preview = |editor: &mut Editor, action| {
-            frame(editor);
-            editor.begin_layout_preview(&ctx, LayoutRequest::Edge(action));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while !editor.uv_draft_active() {
-                assert!(std::time::Instant::now() < deadline, "{}", editor.status);
-                std::thread::sleep(std::time::Duration::from_millis(3));
-                frame(editor);
-            }
-        };
         let original = ed.scene.active().mesh.to_data();
-        preview(&mut ed, EdgeEdit::Cut(vec![edge]));
+        preview(&mut ed, &ctx, LayoutRequest::Edge(EdgeEdit::Cut(vec![edge])));
         assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 2);
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         ed.cancel_unwrap();
         assert!(!ed.uv_draft_active());
         assert!(!ed.can_undo());
 
-        preview(&mut ed, EdgeEdit::Cut(vec![edge]));
+        preview(&mut ed, &ctx, LayoutRequest::Edge(EdgeEdit::Cut(vec![edge])));
         assert!(ed.apply_unwrap());
         let cut = ed.scene.active().mesh.to_data();
         assert_eq!(cut.positions, original.positions);
@@ -968,13 +998,52 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         ed.redo_scene();
 
-        preview(&mut ed, EdgeEdit::Stitch(edge));
+        preview(&mut ed, &ctx, LayoutRequest::Edge(EdgeEdit::Stitch(edge)));
         assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 1);
         assert_eq!(ed.scene.active().mesh.to_data(), cut);
         assert!(ed.apply_unwrap());
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         ed.undo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), cut);
+    }
+
+    #[test]
+    fn uv_relax_previews_stretch_then_cancels_or_applies_as_one_undo_step() {
+        let points = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y, Vec2::splat(0.5)];
+        let triangles = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+        let mut data = Mesh::new(points.iter().map(|p| p.extend(0.0)).collect(), triangles.to_vec()).to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|tri| {
+                tri.map(|v| {
+                    let p = data.positions[v as usize].truncate();
+                    if p == Vec2::splat(0.5) { Vec2::new(0.83, 0.21) } else { p }
+                })
+            })
+            .collect();
+        let mut editor = paint_editor(Mesh::from_data(data));
+        let original = editor.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        preview(&mut editor, &ctx, LayoutRequest::Relax);
+        let draft = editor.uv_view.draft.as_ref().unwrap();
+        assert!(matches!(draft.operation, DraftOperation::Relax { previous_stretch } if previous_stretch > 0));
+        assert!(draft.review.stretched.is_empty());
+        assert_eq!(draft.layout.count, 1);
+        assert_eq!(editor.scene.active().mesh.to_data(), original);
+        editor.cancel_unwrap();
+        assert!(!editor.can_undo());
+
+        preview(&mut editor, &ctx, LayoutRequest::Relax);
+        let mut expected = original.clone();
+        expected.uv = editor.uv_view.draft.as_ref().unwrap().layout.corners.clone();
+        assert!(editor.apply_unwrap());
+        assert_eq!(editor.scene.active().mesh.to_data(), expected);
+        editor.undo_scene();
+        assert_eq!(editor.scene.active().mesh.to_data(), original);
+        assert!(!editor.can_undo());
+        editor.redo_scene();
+        assert_eq!(editor.scene.active().mesh.to_data(), expected);
     }
 
     #[test]

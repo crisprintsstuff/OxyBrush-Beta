@@ -3,6 +3,9 @@
 use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+mod relax;
+pub use relax::relax;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UvEdge {
     pub face: usize,
@@ -19,6 +22,7 @@ pub enum UvEditError {
     StitchSelection,
     StitchFold,
     Collapsed,
+    NoRelaxation,
 }
 
 impl std::fmt::Display for UvEditError {
@@ -31,6 +35,7 @@ impl std::fmt::Display for UvEditError {
             Self::StitchSelection => "Select one border edge with a matching edge on a separate UV island.",
             Self::StitchFold => "Stitching would fold the faces over the selected edge.",
             Self::Collapsed => "The edited island would have collapsed or flipped UV triangles.",
+            Self::NoRelaxation => "No interior UVs could be relaxed with the borders fixed.",
         })
     }
 }
