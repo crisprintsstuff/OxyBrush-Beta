@@ -2,7 +2,7 @@
 
 use super::{Unwrapped, flat_chart, pack_cut, review};
 use crate::uv_cut::UvCutTopology;
-use glam::{DVec2, DVec3, IVec2, Vec3};
+use glam::{DVec2, DVec3, IVec2, Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 
 // Orthogonal projection scales the short direction by the face normal's
@@ -10,11 +10,13 @@ use std::collections::{HashMap, HashSet};
 const MIN_NORMAL_DOT: f64 = 0.52;
 
 mod curved;
+mod hinted;
 type Neighbors = [Option<Link>; 3];
 
 #[derive(Clone, Copy)]
 struct Link {
     face: usize,
+    side: u8,
     marked: bool,
 }
 
@@ -43,6 +45,7 @@ pub(super) fn unwrap(
     normals: &[DVec3],
     seams: &[[u32; 2]],
     marked_count: usize,
+    existing: &[[Vec2; 3]],
 ) -> Option<Unwrapped> {
     let neighbors = adjacency(triangles, seams);
     let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
@@ -102,8 +105,25 @@ pub(super) fn unwrap(
         .collect();
     let mut merged_labels = labels.clone();
     let mut merged_uv = projected.clone();
-    if curved::merge(positions, triangles, &areas, &neighbors, &mut merged_labels, &mut merged_uv)
-        && let Some(result) = pack_layout(triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
+    let merged = curved::merge(positions, triangles, &areas, &neighbors, &mut merged_labels, &mut merged_uv, &[]);
+    let (base_labels, base_uv) = if merged { (&merged_labels, &merged_uv) } else { (&labels, &projected) };
+    if let Some(hinted::Layout { labels, corners, retained }) =
+        hinted::join(positions, triangles, &neighbors, existing, base_labels, base_uv)
+    {
+        let mut rejoined_labels = labels.clone();
+        let mut rejoined_uv = corners.clone();
+        // Nearby fallback patches can join after taking out the hinted charts.
+        if curved::merge(positions, triangles, &areas, &neighbors, &mut rejoined_labels, &mut rejoined_uv, &retained)
+            && let Some(result) =
+                pack_layout(triangles, &neighbors, &areas, &rejoined_labels, &rejoined_uv, marked_count)
+        {
+            return Some(result);
+        }
+        if let Some(result) = pack_layout(triangles, &neighbors, &areas, &labels, &corners, marked_count) {
+            return Some(result);
+        }
+    }
+    if merged && let Some(result) = pack_layout(triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
     {
         return Some(result);
     }
@@ -123,7 +143,7 @@ fn pack_layout(
         for (side, link) in links.iter().enumerate() {
             if let Some(link) = link
                 && face < link.face
-                && labels[face] != labels[link.face]
+                && (labels[face] != labels[link.face] || link.marked || !joined(corners, face, side, *link))
             {
                 cuts.push(edge_key(triangles[face], side));
             }
@@ -164,6 +184,14 @@ fn edge_key(triangle: [u32; 3], side: usize) -> [u32; 2] {
     [a.min(b), a.max(b)]
 }
 
+// Surface winding is consistent across an interior edge, so its two
+// oriented sides enumerate the same vertices in opposite order.
+fn joined<T: PartialEq>(corners: &[[T; 3]], face: usize, side: usize, link: Link) -> bool {
+    let other = usize::from(link.side);
+    corners[face][side] == corners[link.face][(other + 1) % 3]
+        && corners[face][(side + 1) % 3] == corners[link.face][other]
+}
+
 fn adjacency(triangles: &[[u32; 3]], seams: &[[u32; 2]]) -> Vec<Neighbors> {
     let marked: HashSet<_> = seams.iter().map(|&[a, b]| [a.min(b), a.max(b)]).collect();
     let mut open = HashMap::new();
@@ -173,8 +201,8 @@ fn adjacency(triangles: &[[u32; 3]], seams: &[[u32; 2]]) -> Vec<Neighbors> {
             let edge = edge_key(triangle, side);
             if let Some((other, other_side)) = open.remove(&edge) {
                 let marked = marked.contains(&edge);
-                neighbors[face][side] = Some(Link { face: other, marked });
-                neighbors[other][other_side] = Some(Link { face, marked });
+                neighbors[face][side] = Some(Link { face: other, side: other_side as u8, marked });
+                neighbors[other][other_side] = Some(Link { face, side: side as u8, marked });
             } else {
                 open.insert(edge, (face, side));
             }

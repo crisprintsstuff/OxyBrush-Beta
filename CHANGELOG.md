@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
-- **Larger UV islands.** Auto Unwrap can join neighboring charts across curved regions while keeping marked seams. The preview shows any added stretch, and overlapping or folded joins are rejected.
+- **Larger UV islands.** Auto Unwrap can join neighboring charts across curved regions while keeping marked seams. It can also use an imported or applied layout’s seams to rebuild large curved islands, such as a face and scalp. The preview shows any added stretch and rejects folded or overlapping joins.
 
 ### Fixed
 

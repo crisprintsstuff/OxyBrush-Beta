@@ -449,7 +449,7 @@ impl UvView {
             } else {
                 if ui
                     .add_enabled(enabled, egui::Button::new("Auto Unwrap…"))
-                    .on_hover_text("Preview packed UV islands and use any marked seams")
+                    .on_hover_text("Preview packed UV islands using marked seams and existing UV connectivity")
                     .clicked()
                 {
                     action = Some(LayoutAction::Preview(LayoutRequest::Unwrap));
@@ -989,7 +989,7 @@ impl Editor {
         let mesh = &self.scene.active().mesh;
         let (positions, triangles) = (mesh.positions.clone(), mesh.triangles.clone());
         let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
-        let uvs = if unwrap && pins.is_empty() { Vec::new() } else { mesh.uvs().to_vec() };
+        let uvs = mesh.uvs().to_vec();
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
         }
@@ -1013,7 +1013,7 @@ impl Editor {
             worker: std::thread::spawn(move || {
                 let result = match request {
                     LayoutRequest::Unwrap if pins.is_empty() => {
-                        oxy_topo::unwrap::unwrap_and_pack(&positions, &triangles, &seams)
+                        oxy_topo::unwrap::unwrap_and_pack_with_seam_hints(&positions, &triangles, &seams, &uvs)
                             .map(|result| {
                                 let proposed = result
                                     .cut_edges

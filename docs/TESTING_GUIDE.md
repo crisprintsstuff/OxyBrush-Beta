@@ -59,7 +59,7 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 
 1. Open a single-level character head with visible curvature around the eyes, ears, and mouth. In **Paint > UV view**, preview **Auto Unwrap**. Compare the island boundaries and checker on the head, and read the **Stretch** and **Overlap** counts.
 2. Cancel and mark a seam along an edge path. Preview again. Check that the seam remains a border and that the automatic joins keep separate openings in the chart.
-3. Apply and undo once. Check that the earlier UV layout returns.
+3. Try a mapped character whose face and scalp already have a shared seam boundary. Preview Auto Unwrap and check that the main chart keeps most of that shell together. Check the stretch and overlap counts, then apply and undo to restore the imported UVs.
 
 ## UV pane inspection smoke test
 
