@@ -247,6 +247,7 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
 - Choose Auto Unwrap… from Paint or UV view to preview packed islands and a checker on the model. Cyan edges show proposed seams and orange edges show your seam marks. The Stretch and Overlap toggles highlight affected triangles in the UV pane. Click Apply UV layout to commit the coordinates as one Undo step, or Cancel to return to the previous layout and edit seam marks. A new layout changes where existing textures appear on the model.\n\
 - With an applied layout, choose UV edges. Scroll to zoom and middle-drag to pan. Shift-click interior edges to select a cut between island borders or around a closed loop. For Stitch, select the border that should stay fixed. The matching island moves to meet that edge. Review the preview, then apply or cancel.\n\
 - Choose Relax UVs to reduce stretch inside the islands with their borders held in place. Compare the before and after Stretch counts and check the checker preview. Apply UV layout saves the edit in one Undo step.\n\
+- In Inspect, select an island and choose Re-unwrap island to rebuild just that region. The preview compares stretch, shows any proposed seams, and says if the rebuilt UVs are outside the base tile. The surrounding islands keep their coordinates.\n\
 - In Inspect, select an island in the UV pane to see it on the model. Enable Pick islands to select from the model, and Checker to check for stretching. Switch to Inspect and turn off Pick islands and Checker when you are ready to paint. See Texture painting.",
     },
     Topic {
@@ -593,6 +594,7 @@ mod tests {
         for (query, expected) in [
             ("uv editing", "UV editing"),
             ("unwrap and pack", "UV editing"),
+            ("re-unwrap island", "UV editing"),
             ("texture painting", "Texture painting"),
             ("surface noise", "Surface Noise"),
             ("alpha displacement", "Surface Noise"),

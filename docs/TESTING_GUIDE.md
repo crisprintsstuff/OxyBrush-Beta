@@ -59,6 +59,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 2. Compare the before and after counts next to **Stretch**. Check that the island outlines stay in place and that isolated areas with no interior UV points stay unchanged.
 3. Cancel and check the original checker. Repeat, choose **Apply UV layout**, then use Undo to restore the original UV coordinates.
 
+## Re-unwrap island smoke test
+
+1. In **Paint > UV view**, select an island with a distorted checker. Click in the UV pane, or enable **Pick islands** and click the region on the model.
+2. Click **Re-unwrap island**. Compare the selected region's stretch counts, watch for proposed seams, and verify the surrounding islands stay in place.
+3. Cancel and verify the original layout. Repeat, apply, and use Undo to restore the starting UVs. Try an atlas with little free space and check that any placement outside the base tile is shown in the preview.
+
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.
