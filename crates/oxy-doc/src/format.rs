@@ -2893,10 +2893,11 @@ fn decode_curve(raw: &[u8]) -> Result<crate::SavedCurve> {
 const SDF_HEADER_BYTES: usize = 52;
 const SDF_PRIMITIVE_BYTES: usize = 26;
 const SDF_ROTATED_PRIMITIVE_BYTES: usize = SDF_PRIMITIVE_BYTES + 12;
+const SDF_EDITABLE_PRIMITIVE_BYTES: usize = SDF_ROTATED_PRIMITIVE_BYTES + 9;
 const SDF_STROKE_HEADER_BYTES: usize = 13;
 const SDF_POINT_BYTES: usize = 12;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
-    + SDF_ROTATED_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
+    + SDF_EDITABLE_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
     + 4
     + SDF_STROKE_HEADER_BYTES * oxy_mesh::sdf::MAX_BRUSH_STROKES
     + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS
@@ -2907,9 +2908,16 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
 
-    let rotated =
-        model.primitives.iter().any(|p| matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO));
-    let version = if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::AddClay) {
+    let extended = model.triangles == 0
+        || model.primitives.iter().any(|p| {
+            !matches!(p.shape, Shape::Sphere { .. } | Shape::Box { .. })
+                || p.operation == Operation::Intersect
+                || p.blend != 0.0
+                || !p.enabled
+        });
+    let version = if extended {
+        13
+    } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::AddClay) {
         12
     } else if model.source.is_some() {
         11
@@ -2929,12 +2937,16 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         4
     } else if !model.brush_strokes.is_empty() {
         3
-    } else if rotated {
+    } else if model.primitives.iter().any(|p| p.shape.degrees() != Vec3::ZERO) {
         2
     } else {
         1
     };
-    let record_bytes = if version == 1 { SDF_PRIMITIVE_BYTES } else { SDF_ROTATED_PRIMITIVE_BYTES };
+    let record_bytes = match version {
+        1 => SDF_PRIMITIVE_BYTES,
+        13 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        _ => SDF_ROTATED_PRIMITIVE_BYTES,
+    };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
     raw.extend_from_slice(&version.to_le_bytes());
     raw.extend_from_slice(&model.resolution.to_le_bytes());
@@ -2943,19 +2955,31 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     raw.extend_from_slice(&model.triangles.to_le_bytes());
     raw.extend_from_slice(&model.surface);
     for primitive in &model.primitives {
-        let (kind, size, degrees) = match primitive.shape {
-            Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0), Vec3::ZERO),
-            Shape::Box { size, degrees } => (1, size, degrees),
+        let (kind, size, rounding) = match primitive.shape {
+            Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0), 0.0),
+            Shape::Box { size, .. } => (1, size, 0.0),
+            Shape::Cylinder { radius, height, .. } => (2, Vec3::new(radius, height, 0.0), 0.0),
+            Shape::Capsule { radius, length, .. } => (3, Vec3::new(radius, length, 0.0), 0.0),
+            Shape::RoundedBox { size, rounding, .. } => (4, size, rounding),
         };
         raw.push(kind);
-        raw.push(u8::from(primitive.operation == Operation::Subtract));
+        raw.push(match primitive.operation {
+            Operation::Add => 0,
+            Operation::Subtract => 1,
+            Operation::Intersect => 2,
+        });
         for value in primitive.center.to_array().into_iter().chain(size.to_array()) {
             raw.extend_from_slice(&value.to_le_bytes());
         }
         if version >= 2 {
-            for value in degrees.to_array() {
+            for value in primitive.shape.degrees().to_array() {
                 raw.extend_from_slice(&value.to_le_bytes());
             }
+        }
+        if version >= 13 {
+            raw.extend_from_slice(&rounding.to_le_bytes());
+            raw.extend_from_slice(&primitive.blend.to_le_bytes());
+            raw.push(u8::from(primitive.enabled));
         }
     }
     if version >= 3 {
@@ -3016,6 +3040,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
+        13 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3029,23 +3054,46 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let vertices = r.u32()?;
     let triangles = r.u32()?;
     let surface = r.take(32)?.try_into().expect("32 bytes");
+    r.check(count, record_bytes)?;
     let mut primitives = Vec::with_capacity(count);
     for _ in 0..count {
         let kind = r.u8()?;
         let operation = match r.u8()? {
             0 => Operation::Add,
             1 => Operation::Subtract,
+            2 if version >= 13 => Operation::Intersect,
             _ => return Err(invalid()),
         };
         let center = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let size = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let degrees = if version >= 2 { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ZERO };
+        let (rounding, blend, enabled) = if version >= 13 {
+            let rounding = r.f32()?;
+            let blend = r.f32()?;
+            let enabled = match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(invalid()),
+            };
+            (rounding, blend, enabled)
+        } else {
+            (0.0, 0.0, true)
+        };
         let shape = match kind {
-            0 if size.y == 0.0 && size.z == 0.0 && degrees == Vec3::ZERO => Shape::Sphere { radius: size.x },
-            1 => Shape::Box { size, degrees },
+            0 if size.y == 0.0 && size.z == 0.0 && degrees == Vec3::ZERO && rounding == 0.0 => {
+                Shape::Sphere { radius: size.x }
+            }
+            1 if rounding == 0.0 => Shape::Box { size, degrees },
+            2 if version >= 13 && size.z == 0.0 && rounding == 0.0 => {
+                Shape::Cylinder { radius: size.x, height: size.y, degrees }
+            }
+            3 if version >= 13 && size.z == 0.0 && rounding == 0.0 => {
+                Shape::Capsule { radius: size.x, length: size.y, degrees }
+            }
+            4 if version >= 13 => Shape::RoundedBox { size, rounding, degrees },
             _ => return Err(invalid()),
         };
-        let primitive = Primitive { shape, center, operation };
+        let primitive = Primitive { shape, center, operation, blend, enabled };
         if !primitive.valid() {
             return Err(invalid());
         }
@@ -3127,8 +3175,9 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     };
     if r.pos != raw.len()
         || !(source.is_some()
-            || primitives.iter().any(|p| p.operation == Operation::Add)
-            || brush_strokes.iter().any(|s| s.operation == BrushOperation::Add))
+            || primitives.iter().any(|p| p.enabled && p.operation == Operation::Add)
+            || (version >= 13 && triangles == 0 && !primitives.is_empty())
+            || brush_strokes.iter().any(|s| s.operation.is_additive()))
     {
         return Err(invalid());
     }
@@ -4375,12 +4424,8 @@ mod tests {
 
         let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
         let primitives = vec![
-            Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add },
-            Primitive {
-                shape: Shape::Box { size: Vec3::splat(0.5), degrees: Vec3::ZERO },
-                center: Vec3::Y,
-                operation: Operation::Subtract,
-            },
+            Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add),
+            Primitive::new(Shape::Box { size: Vec3::splat(0.5), degrees: Vec3::ZERO }, Vec3::Y, Operation::Subtract),
         ];
         piece.sdf_model = Some(Box::new(crate::sdf::SdfModel::new(primitives.clone(), 72, &piece.mesh)));
         let scene = crate::Scene::new(piece);
@@ -4423,12 +4468,12 @@ mod tests {
 
         let mut piece = crate::Piece::new("Volume", oxy_mesh::primitives::icosphere(1, 1.0));
         let primitives = vec![
-            Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add },
-            Primitive {
-                shape: Shape::Box { size: Vec3::new(0.8, 0.5, 2.0), degrees: Vec3::new(-32.0, 26.0, 12.0) },
-                center: Vec3::Y,
-                operation: Operation::Subtract,
-            },
+            Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add),
+            Primitive::new(
+                Shape::Box { size: Vec3::new(0.8, 0.5, 2.0), degrees: Vec3::new(-32.0, 26.0, 12.0) },
+                Vec3::Y,
+                Operation::Subtract,
+            ),
         ];
         let model = crate::sdf::SdfModel::new(primitives, 64, &piece.mesh);
         let mut raw = encode_sdf_model(&model);
@@ -4443,6 +4488,48 @@ mod tests {
             raw[rotation..rotation + 4].copy_from_slice(&invalid.to_le_bytes());
             assert!(decode_sdf_model(&raw).is_err());
         }
+    }
+
+    #[test]
+    fn extended_sdf_recipes_keep_order_operations_and_disabled_parameters() {
+        use oxy_mesh::sdf::{Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let degrees = Vec3::Z * 34.0;
+        let primitives = vec![
+            Primitive::new(Shape::Cylinder { radius: 0.5, height: 2.0, degrees }, Vec3::ZERO, Operation::Add),
+            Primitive {
+                blend: 0.2,
+                ..Primitive::new(
+                    Shape::RoundedBox { size: Vec3::ONE, rounding: 0.1, degrees },
+                    Vec3::X,
+                    Operation::Intersect,
+                )
+            },
+            Primitive {
+                blend: 0.4,
+                enabled: false,
+                ..Primitive::new(Shape::Capsule { radius: 0.3, length: 1.5, degrees }, Vec3::Y, Operation::Subtract)
+            },
+        ];
+        let mut piece = crate::Piece::new("Editable stack", mesh);
+        let model = crate::sdf::SdfModel::new(primitives, 48, &piece.mesh);
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let data = crate::Scene::new(piece).to_data();
+        let loaded = decode(&encode(&data)).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+        assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+
+        let raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &13_u32.to_le_bytes());
+        assert_eq!(raw.len(), SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES * 3 + 6);
+        let record_end = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES;
+        let mut damaged = raw.clone();
+        damaged[record_end - 1] = 2;
+        assert!(decode_sdf_model(&damaged).is_err());
+        damaged.copy_from_slice(&raw);
+        damaged[record_end - 5..record_end - 1].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_sdf_model(&damaged).is_err());
     }
 
     #[test]
@@ -4547,7 +4634,7 @@ mod tests {
         use oxy_mesh::sdf::{BrushOperation, BrushStroke, MeshSource, Operation, Primitive, Shape};
 
         let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
-        let sphere = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let sphere = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         let mut model = crate::sdf::SdfModel::new(vec![sphere], 64, &mesh);
         model.brush_strokes.push(BrushStroke::new(BrushOperation::AddClay, 0.25, 0.0, vec![Vec3::X, Vec3::X * 1.4]));
         let raw = encode_sdf_model(&model);
@@ -4564,7 +4651,7 @@ mod tests {
         use oxy_mesh::sdf::{BrushOperation, BrushStroke, Operation, Primitive, Shape};
 
         let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
-        let sphere = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let sphere = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         let mut model = crate::sdf::SdfModel::new(vec![sphere], 64, &mesh);
         model.brush_strokes.push(BrushStroke::new(
             BrushOperation::Grab,
@@ -4586,7 +4673,7 @@ mod tests {
         use oxy_mesh::sdf::{BrushOperation, BrushStroke, Operation, Primitive, Shape};
 
         let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
-        let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let solid = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
         let paint = BrushStroke {
             normals: Vec::new(),
@@ -4614,7 +4701,7 @@ mod tests {
         use oxy_mesh::sdf::{BrushOperation, BrushStroke, ChiselProfile, Operation, Primitive, Shape};
 
         let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
-        let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let solid = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
         let mut flat = BrushStroke::new(
             BrushOperation::Chisel(ChiselProfile::Flat),
@@ -4640,7 +4727,7 @@ mod tests {
         use oxy_mesh::sdf::{Operation, Primitive, Shape};
 
         let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
-        let solid = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let solid = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         let mut model = crate::sdf::SdfModel::new(vec![solid], 64, &mesh);
         let old_recipe = encode_sdf_model(&model);
         assert!(!decode_sdf_model(&old_recipe).unwrap().adaptive_detail);

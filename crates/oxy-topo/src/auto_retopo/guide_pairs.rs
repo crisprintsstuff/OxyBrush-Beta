@@ -266,7 +266,7 @@ mod tests {
     use oxy_mesh::Mesh;
 
     fn baked_sphere(strokes: &[BrushStroke]) -> Mesh {
-        let sphere = Primitive { center: Vec3::ZERO, operation: Operation::Add, shape: Shape::Sphere { radius: 1.0 } };
+        let sphere = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         sdf_model::sculpted_mesh(&[sphere], strokes, 32).unwrap().unwrap()
     }
 

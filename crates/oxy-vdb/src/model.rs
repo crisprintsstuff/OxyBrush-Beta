@@ -5,7 +5,7 @@ use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions};
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
-use glam::{IVec3, Quat, Vec3};
+use glam::{IVec3, Quat, Vec3, Vec3Swizzles};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -22,13 +22,22 @@ pub use oxy_mesh::sdf::{
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
+    let p = inverse_rotation.map_or(p, |rotation| rotation * p);
+    let box_distance = |half: Vec3| {
+        let q = p.abs() - half;
+        q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
+    };
     match shape {
         Shape::Sphere { radius } => p.length() - radius,
-        Shape::Box { size, .. } => {
-            let p = inverse_rotation.map_or(p, |rotation| rotation * p);
-            let q = p.abs() - size * 0.5;
-            q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
+        Shape::Box { size, .. } => box_distance(size * 0.5),
+        Shape::Cylinder { radius, height, .. } => {
+            let q = glam::Vec2::new(p.xz().length() - radius, p.y.abs() - height * 0.5);
+            q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0)
         }
+        Shape::Capsule { radius, length, .. } => {
+            (p - Vec3::Y * p.y.clamp(-length * 0.5, length * 0.5)).length() - radius
+        }
+        Shape::RoundedBox { size, rounding, .. } => box_distance(size * 0.5 - Vec3::splat(rounding)) - rounding,
     }
 }
 
@@ -39,19 +48,23 @@ fn distance(primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
 fn compose_primitives(field: f32, primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
     primitives.iter().fold(field, |field, (primitive, inverse_rotation)| {
         let shape = shape_distance(primitive.shape, p - primitive.center, *inverse_rotation);
-        compose(field, shape, primitive.operation)
+        compose(field, shape, primitive.operation, primitive.blend)
     })
 }
 
-fn compose(field: f32, shape: f32, operation: Operation) -> f32 {
+fn compose(field: f32, shape: f32, operation: Operation, blend: f32) -> f32 {
     match operation {
-        Operation::Add => field.min(shape),
-        Operation::Subtract => field.max(-shape),
+        Operation::Add => smooth_min(field, shape, blend),
+        Operation::Subtract => -smooth_min(-field, shape, blend),
+        Operation::Intersect => -smooth_min(-field, -shape, blend),
     }
 }
 
 fn smooth_min(a: f32, b: f32, width: f32) -> f32 {
     let hard = a.min(b);
+    if width == 0.0 {
+        return hard;
+    }
     let overlap = width - (a - b).abs();
     if overlap > 0.0 { hard - (0.25 * overlap) * (overlap / width) } else { hard }
 }
@@ -592,7 +605,7 @@ impl StrokePreviewCache {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
         if primitives.iter().any(|p| !p.valid()) {
-            return Err("SDF shape has an invalid size, position, or rotation");
+            return Err("SDF shape has an invalid size, position, rotation, or blend");
         }
         let all = strokes.iter().chain(pending);
         let count = strokes.len() + usize::from(pending.is_some());
@@ -604,9 +617,10 @@ impl StrokePreviewCache {
         }
         let first_clay = all.clone().position(|stroke| stroke.operation == BrushOperation::AddClay);
         let base = all.clone().take(first_clay.unwrap_or(count));
-        let mut bounds = primitives
-            .iter()
-            .filter(|p| p.operation == Operation::Add)
+        let enabled = primitives.iter().filter(|p| p.enabled);
+        let additions = enabled.clone().filter(|p| p.operation == Operation::Add);
+        let mut bounds = additions
+            .clone()
             .map(|p| p.bounds())
             .chain(base.clone().filter(|stroke| stroke.operation.is_additive()).map(BrushStroke::bounds))
             .fold(source.map_or(Aabb::EMPTY, |source| source.bounds()), |bounds, next| bounds.union(&next));
@@ -618,6 +632,10 @@ impl StrokePreviewCache {
                 PreviewMode::Pages => PreviewResult::Pages(PreviewPages { reset: true, updates: Vec::new() }),
             });
         }
+        // A smooth union can extend the zero crossing beyond either
+        // operand. Each union lowers the minimum by at most width / 4.
+        let growth = Vec3::splat(additions.skip(usize::from(source.is_none())).map(|p| p.blend * 0.25).sum());
+        bounds = Aabb { min: bounds.min - growth, max: bounds.max + growth };
 
         // Reserve the same space for every target within this grab's reach.
         // This keeps the lattice stable while the pointer changes direction.
@@ -646,7 +664,8 @@ impl StrokePreviewCache {
                 _ => stroke.surface_limit().unwrap_or_else(|| stroke.blend_width()),
             })
             .fold(0.0, f32::max);
-        let mut layout = SamplingLayout::new(bounds, resolution, margin, first_sampled.is_some());
+        let primitive_margin = if source.is_some() { enabled.map(|p| p.blend).sum() } else { 0.0 };
+        let mut layout = SamplingLayout::new(bounds, resolution, margin.max(primitive_margin), first_sampled.is_some());
         if let Some(first_clay) = first_clay {
             layout.expand = true;
             check_growth_budget(all.clone().skip(first_clay), layout)?;
@@ -802,9 +821,9 @@ impl<'a> AnalyticSamples<'a> {
     fn new(primitives: &[Primitive], strokes: impl Iterator<Item = &'a BrushStroke>, layout: SamplingLayout) -> Self {
         let local = primitives
             .iter()
+            .filter(|p| p.enabled)
             .map(|p| {
-                let inverse_rotation = matches!(p.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO)
-                    .then(|| p.shape.rotation().conjugate());
+                let inverse_rotation = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
                 (Primitive { center: p.center - layout.origin, ..*p }, inverse_rotation)
             })
             .collect();
@@ -982,19 +1001,31 @@ fn sample_mesh_grid(
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range);
     grid.transform.origin = origin;
     let samples = AnalyticSamples::new(primitives, std::iter::empty(), layout);
+    // The source's usual six-cell band handles sharp operations. For
+    // blended joins, extend saturated distances using the raster's sign
+    // and the distance to the indexed surface within the wider band.
+    let distance_index =
+        samples.local.iter().any(|(p, _)| p.blend > 0.0).then(|| oxy_mesh::raycast::RaycastIndex::new(&mesh));
     let tiles: Vec<_> = (0..blocks.x * blocks.y * blocks.z)
         .into_par_iter()
         .filter_map(|i| {
             let origin = IVec3::new(i % blocks.x, i / blocks.x % blocks.y, i / (blocks.x * blocks.y)) * LEAF_DIM;
             let original = raster.leaves.get(&origin);
-            if original.is_none() && primitives.is_empty() {
+            if original.is_none() && samples.local.is_empty() {
                 return None;
             }
             let mut leaf = LeafNode::new(origin, sample_range);
             for offset in 0..LEAF_VOXELS {
                 let signed = original.map_or(raster.background, |leaf| leaf.values[offset]);
-                let base = if signed.abs() >= raster.background { sample_range.copysign(signed) } else { signed };
                 let point = leaf.coord_of(offset).as_vec3() * h;
+                let base = if signed.abs() >= raster.background {
+                    distance_index
+                        .as_ref()
+                        .map_or(sample_range, |index| index.surface_distance(&mesh, point, sample_range))
+                        .copysign(signed)
+                } else {
+                    signed
+                };
                 let value = compose_primitives(base, &samples.local, point).clamp(-sample_range, sample_range);
                 leaf.set(offset, value);
             }
@@ -1157,7 +1188,85 @@ mod tests {
     use oxy_mesh::{raycast::RaycastIndex, topo::check_manifold};
 
     fn sphere(operation: Operation) -> Primitive {
-        Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation }
+        Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, operation)
+    }
+
+    #[test]
+    fn rotated_cylinder_capsule_and_rounded_box_have_signed_distances_and_closed_meshes() {
+        let degrees = Vec3::Z * 90.0;
+        for (shape, on_surface, half) in [
+            (Shape::Cylinder { radius: 0.5, height: 2.0, degrees }, Vec3::Y, Vec3::new(1.0, 0.5, 0.5)),
+            (Shape::Capsule { radius: 0.5, length: 2.0, degrees }, Vec3::Y * 1.5, Vec3::new(1.5, 0.5, 0.5)),
+            (
+                Shape::RoundedBox { size: Vec3::new(1.0, 2.0, 1.5), rounding: 0.2, degrees },
+                Vec3::Y,
+                Vec3::new(1.0, 0.5, 0.75),
+            ),
+        ] {
+            let shape = Primitive::new(shape, Vec3::ZERO, Operation::Add);
+            let inverse = Some(shape.shape.rotation().conjugate());
+            let point = shape.shape.rotation() * on_surface;
+            assert!(shape_distance(shape.shape, Vec3::ZERO, inverse) < 0.0);
+            assert!(shape_distance(shape.shape, point, inverse).abs() < 1e-5);
+            assert!(shape_distance(shape.shape, point * 1.05, inverse) > 0.0);
+            assert!(shape.bounds().max.abs_diff_eq(half, 1e-5));
+            assert!(check_manifold(&mesh(&[shape], 48).unwrap().unwrap()).is_manifold);
+        }
+    }
+
+    #[test]
+    fn primitive_changes_evaluate_in_order_and_disabled_shapes_leave_no_trace() {
+        let solid = sphere(Operation::Add);
+        let clip = Primitive::new(
+            Shape::RoundedBox { size: Vec3::new(0.8, 2.8, 2.8), rounding: 0.1, degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Intersect,
+        );
+        let disabled = Primitive { enabled: false, center: Vec3::X * 100.0, ..solid };
+        let base = mesh(&[solid], 48).unwrap().unwrap();
+        let ignored = mesh(&[disabled, solid], 48).unwrap().unwrap();
+        assert_eq!(ignored.positions, base.positions);
+        assert_eq!(ignored.triangles, base.triangles);
+        assert!(mesh(&[disabled], 48).unwrap().is_none());
+        let intersected = mesh(&[solid, clip], 48).unwrap().unwrap();
+        assert!(intersected.bounds().max.x < 0.44);
+        let reversed = mesh(&[clip, solid], 48).unwrap().unwrap();
+        assert_eq!(reversed.positions, base.positions);
+        assert_eq!(reversed.triangles, base.triangles);
+        let disjoint = Primitive { center: Vec3::X * 5.0, ..clip };
+        assert!(mesh(&[solid, disjoint], 48).unwrap().is_none());
+        assert!(mesh(&[solid, disjoint, solid], 48).unwrap().is_some());
+
+        // At a shared boundary, the three operations soften their joins in
+        // opposite directions. Zero width gives the exact hard Boolean.
+        for (operation, expected) in [(Operation::Add, -0.1), (Operation::Subtract, 0.1), (Operation::Intersect, 0.1)] {
+            assert_eq!(compose(0.0, 0.0, operation, 0.0), 0.0);
+            assert!((compose(0.0, 0.0, operation, 0.4) - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn blended_join_to_a_converted_mesh_uses_distances_outside_its_raster_band() {
+        let cube = oxy_mesh::primitives::cube(1, 2.0);
+        let source = MeshSource::new(cube.positions.clone(), cube.triangles.clone()).unwrap();
+        let surface = source.bounds().max.x;
+        let radius = 0.5;
+        let gap = 0.4;
+        let blend = 1.0;
+        let shape = Primitive {
+            blend,
+            ..Primitive::new(Shape::Sphere { radius }, Vec3::X * (surface + gap + radius), Operation::Add)
+        };
+        let bounds = source.bounds().union(&shape.bounds());
+        let layout = SamplingLayout::new(bounds, 112, blend, true);
+        let point = Vec3::X * (surface + gap * 0.5);
+        assert!(6.0 * layout.h < gap * 0.5);
+        let coord = ((point - layout.origin) / layout.h).round().as_ivec3();
+        let material = sample_mesh_grid(&source, &[shape], layout).unwrap();
+        let local = layout.origin + coord.as_vec3() * layout.h;
+        let expected = compose(local.x - surface, local.distance(shape.center) - radius, Operation::Add, blend);
+        assert!(expected < 0.0);
+        assert!((material.dense_value(coord) - expected).abs() < 0.002);
     }
 
     #[test]
@@ -1442,16 +1551,13 @@ mod tests {
     #[test]
     fn sphere_plus_box_and_through_cut_extract_closed_surfaces() {
         let sphere = sphere(Operation::Add);
-        let box_shape = Primitive {
-            shape: Shape::Box { size: Vec3::splat(0.8), degrees: Vec3::ZERO },
-            center: Vec3::X,
-            operation: Operation::Add,
-        };
-        let cutter = Primitive {
-            shape: Shape::Box { size: Vec3::new(0.5, 0.5, 4.0), degrees: Vec3::ZERO },
-            center: Vec3::ZERO,
-            operation: Operation::Subtract,
-        };
+        let box_shape =
+            Primitive::new(Shape::Box { size: Vec3::splat(0.8), degrees: Vec3::ZERO }, Vec3::X, Operation::Add);
+        let cutter = Primitive::new(
+            Shape::Box { size: Vec3::new(0.5, 0.5, 4.0), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Subtract,
+        );
         let shapes = [sphere, box_shape];
         let joined = mesh(&shapes, 48).unwrap().unwrap();
         let cut = mesh(&[sphere, box_shape, cutter], 48).unwrap().unwrap();
@@ -1489,11 +1595,11 @@ mod tests {
             assert!((p.length() - (1.0 - depth)).abs() < 0.013, "{angle}: {p:?}");
         }
 
-        let slab = Primitive {
-            shape: Shape::Box { size: Vec3::new(2.0, 0.24, 2.0), degrees: Vec3::ZERO },
-            center: Vec3::ZERO,
-            operation: Operation::Add,
-        };
+        let slab = Primitive::new(
+            Shape::Box { size: Vec3::new(2.0, 0.24, 2.0), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        );
         let cut = BrushStroke { points: vec![Vec3::Y * (0.12 + radius - depth)], ..stroke };
         let result = sculpted_mesh(&[slab], &[cut], 128).unwrap().unwrap();
         assert!(check_manifold(&result).is_manifold);
@@ -1545,11 +1651,11 @@ mod tests {
 
     #[test]
     fn height_add_caps_a_rounded_ridge_in_analytic_and_sampled_fields() {
-        let block = Primitive {
-            operation: Operation::Add,
-            center: Vec3::ZERO,
-            shape: Shape::Box { size: Vec3::new(2.0, 1.0, 2.0), degrees: Vec3::ZERO },
-        };
+        let block = Primitive::new(
+            Shape::Box { size: Vec3::new(2.0, 1.0, 2.0), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        );
         let radius = 0.26;
         let height = 0.10;
         let ridge = BrushStroke::new(
@@ -1614,11 +1720,11 @@ mod tests {
 
     #[test]
     fn rotating_a_box_changes_the_bounds_and_direction_of_a_through_cut() {
-        let cutter = Primitive {
-            shape: Shape::Box { size: Vec3::new(0.48, 0.48, 4.0), degrees: Vec3::new(0.0, 90.0, 0.0) },
-            center: Vec3::ZERO,
-            operation: Operation::Subtract,
-        };
+        let cutter = Primitive::new(
+            Shape::Box { size: Vec3::new(0.48, 0.48, 4.0), degrees: Vec3::new(0.0, 90.0, 0.0) },
+            Vec3::ZERO,
+            Operation::Subtract,
+        );
         assert!(cutter.bounds().extent().abs_diff_eq(Vec3::new(4.0, 0.48, 0.48), 1e-5));
         let cut = mesh(&[sphere(Operation::Add), cutter], 48).unwrap().unwrap();
         assert!(check_manifold(&cut).is_manifold);
@@ -1694,11 +1800,8 @@ mod tests {
 
     #[test]
     fn smooth_volume_rounds_a_local_corner_and_replays_in_order() {
-        let block = Primitive {
-            shape: Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::ZERO },
-            center: Vec3::ZERO,
-            operation: Operation::Add,
-        };
+        let block =
+            Primitive::new(Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
         let corner = Vec3::new(1.0, 1.0, 0.0);
         let smooth = BrushStroke {
             normals: Vec::new(),
@@ -1731,11 +1834,8 @@ mod tests {
 
     #[test]
     fn volume_masks_protect_later_brushes_in_order_and_replay_through_checkpoints() {
-        let block = Primitive {
-            shape: Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::ZERO },
-            center: Vec3::ZERO,
-            operation: Operation::Add,
-        };
+        let block =
+            Primitive::new(Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
         let corner = Vec3::new(1.0, 1.0, 0.0);
         let paint = BrushStroke {
             normals: Vec::new(),
@@ -1799,7 +1899,7 @@ mod tests {
     #[test]
     fn chisels_cut_distinct_profiles_on_a_rotated_surface_and_respect_volume_masks() {
         let shape = Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::Z * 38.0 };
-        let block = Primitive { shape, center: Vec3::ZERO, operation: Operation::Add };
+        let block = Primitive::new(shape, Vec3::ZERO, Operation::Add);
         let rotation = shape.rotation();
         let normal = rotation * Vec3::Y;
         let start = rotation * Vec3::new(-0.52, 1.0, 0.0);
@@ -2224,10 +2324,12 @@ mod tests {
 
     #[test]
     fn tiled_previews_match_full_contours_across_tiles_and_when_the_stroke_moves() {
-        let shapes = [-0.55, 0.55].map(|x| Primitive {
-            operation: Operation::Add,
-            center: Vec3::X * x,
-            shape: Shape::Box { size: Vec3::new(0.9, 1.6, 1.6), degrees: Vec3::ZERO },
+        let shapes = [-0.55, 0.55].map(|x| {
+            Primitive::new(
+                Shape::Box { size: Vec3::new(0.9, 1.6, 1.6), degrees: Vec3::ZERO },
+                Vec3::X * x,
+                Operation::Add,
+            )
         });
         let sweep = |operation, x, y, radius| BrushStroke {
             normals: Vec::new(),

@@ -63,6 +63,40 @@ impl RaycastIndex {
         self.nodes[1]
     }
 
+    /// Distance to the indexed surface, clamped to the given reach.
+    /// Pass the same unchanged mesh used to build the index.
+    pub fn surface_distance(&self, mesh: &Mesh, point: Vec3, reach: f32) -> f32 {
+        let mut distance_sq = reach * reach;
+        let surface = TriangleSurface::from(mesh);
+        self.visit_distance(surface, 1, point, self.bounds().distance_sq(point), &mut distance_sq);
+        distance_sq.sqrt()
+    }
+
+    fn visit_distance(&self, surface: TriangleSurface<'_>, node: usize, point: Vec3, bound: f32, best: &mut f32) {
+        if bound >= *best {
+            return;
+        }
+        if node >= self.leaf_start {
+            let start = (node - self.leaf_start) * LEAF_TRIANGLES;
+            let end = (start + LEAF_TRIANGLES).min(surface.triangles.len());
+            for t in start..end {
+                if !surface.hidden[t] {
+                    let [a, b, c] = surface.triangles[t].map(|v| surface.positions[v as usize]);
+                    *best = best.min(closest_point_on_triangle(point, a, b, c).distance_squared(point));
+                }
+            }
+        } else {
+            let left = node * 2;
+            let right = left + 1;
+            let a = self.nodes[left].distance_sq(point);
+            let b = self.nodes[right].distance_sq(point);
+            let order = if a <= b { [(left, a), (right, b)] } else { [(right, b), (left, a)] };
+            for (child, bound) in order {
+                self.visit_distance(surface, child, point, bound, best);
+            }
+        }
+    }
+
     /// Closest visible hit in either direction. The returned `t` is signed.
     /// Pass the same unchanged mesh used to build the index.
     pub fn nearest_on_line(&self, mesh: &Mesh, origin: Vec3, direction: Vec3) -> Option<RayHit> {
@@ -245,10 +279,79 @@ impl Ray {
     }
 }
 
+/// Closest point on triangle (Ericson, Real-Time Collision Detection 5.1.5),
+/// returning both the closest point and the barycentric coordinates (u, v, w) on the triangle.
+pub fn closest_point_and_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, Vec3) {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, Vec3::new(1.0, 0.0, 0.0));
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, Vec3::new(0.0, 1.0, 0.0));
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, Vec3::new(1.0 - v, v, 0.0));
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, Vec3::new(0.0, 0.0, 1.0));
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, Vec3::new(1.0 - w, 0.0, w));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, Vec3::new(0.0, 1.0 - w, w));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    let u = 1.0 - v - w;
+    (a + ab * v + ac * w, Vec3::new(u, v, w))
+}
+
+pub fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    closest_point_and_barycentric(p, a, b, c).0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::primitives;
+
+    #[test]
+    fn indexed_surface_distance_matches_a_triangle_scan_and_clamps_to_reach() {
+        let mesh = primitives::icosphere(2, 1.0);
+        let index = RaycastIndex::new(&mesh);
+        for point in [Vec3::ZERO, Vec3::new(0.2, 0.9, 0.5), Vec3::splat(2.0)] {
+            let squared = mesh
+                .triangles
+                .iter()
+                .map(|triangle| {
+                    let [a, b, c] = triangle.map(|v| mesh.positions[v as usize]);
+                    closest_point_on_triangle(point, a, b, c).distance_squared(point)
+                })
+                .fold(f32::INFINITY, f32::min);
+            for reach in [0.1, 1.2, 4.0] {
+                assert!((index.surface_distance(&mesh, point, reach) - squared.sqrt().min(reach)).abs() < 1e-6);
+            }
+        }
+    }
 
     #[test]
     fn indexed_rays_match_mesh_hits_and_skip_hidden_triangles() {

@@ -118,11 +118,24 @@ impl Draft {
             self.shapes.get(self.selected).map_or(self.anchor, |p| p.center + Vec3::X * (p.bounds().extent().x * 0.4));
         let center = center.clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
         self.selected = self.shapes.len();
-        self.shapes.push(Primitive { shape, center, operation: Operation::Add });
+        self.shapes.push(Primitive::new(shape, center, Operation::Add));
+    }
+
+    fn move_selected_shape(&mut self, index: usize) {
+        self.shapes.swap(self.selected, index);
+        self.selected = index;
+    }
+
+    fn settled(&self) -> bool {
+        !self.previewing() && self.completed == Some(self.revision) && self.error.is_none()
     }
 
     fn ready(&self) -> bool {
-        !self.previewing() && self.completed == Some(self.revision) && self.error.is_none() && self.mesh.is_some()
+        self.settled() && self.mesh.is_some()
+    }
+
+    fn save_ready(&self) -> bool {
+        self.settled() && (self.mesh.is_some() || !self.shapes.is_empty())
     }
 
     fn bake_ready(&self) -> bool {
@@ -211,9 +224,13 @@ pub(crate) fn open(ed: &mut Editor) {
     let piece = ed.scene.active();
     let model = piece.sdf_model.as_ref().expect("checked above");
     let bounds = piece.mesh.bounds();
-    let framing = model.primitives.first().map_or(bounds, |shape| bounds.union(&shape.bounds()));
-    let anchor = model.primitives.first().map_or(bounds.center(), |shape| shape.center);
-    let mut draft = Draft::new(anchor, model.primitives.clone(), bounds.extent().max_element());
+    let selected = model.primitives.iter().position(|shape| shape.enabled).unwrap_or(0);
+    let shape = model.primitives.get(selected);
+    let framing = shape.map_or(bounds, |shape| bounds.union(&shape.bounds()));
+    let anchor = shape.map_or(bounds.center(), |shape| shape.center);
+    let span = if bounds.is_empty() { framing } else { bounds }.extent().max_element();
+    let mut draft = Draft::new(anchor, model.primitives.clone(), span);
+    draft.selected = selected;
     draft.source = model.source.clone();
     draft.resolution = model.resolution;
     draft.adaptive_detail = model.adaptive_detail;
@@ -278,7 +295,7 @@ pub(crate) fn open_new(ed: &mut Editor) {
     }
     ed.pointer_up();
     ed.show_welcome = false;
-    let mut sphere = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+    let mut sphere = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
     let bounds = ed.scene.bounds();
     if !bounds.is_empty() && bounds.min.is_finite() && bounds.max.is_finite() {
         let radius = (bounds.extent().max_element() * 0.35).clamp(0.25, 4.0);
@@ -447,16 +464,16 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
         (Some(mesh), _) => format!("SDF preview ready ({} triangles)", mesh.triangle_count()),
         (None, Some(error)) => error.into(),
         (None, None) if draft.voxel_sculpt => "No surface. Undo a stroke to restore the volume.".into(),
-        (None, None) => "No surface. Add a shape or move a cutter.".into(),
+        (None, None) => "No surface. Add or enable a shape, or adjust the stack.".into(),
     }
 }
 
-fn ready_count(ed: &mut Editor) -> Option<usize> {
+fn ready_count(ed: &mut Editor, saving: bool) -> Option<usize> {
     if ed.documents.iter().any(|doc| doc.job.is_some()) {
         return None;
     }
-    let draft = ed.sdf_draft.as_ref().filter(|draft| draft.ready())?;
-    let count = draft.mesh.as_ref()?.triangle_count();
+    let draft = ed.sdf_draft.as_ref().filter(|draft| if saving { draft.save_ready() } else { draft.ready() })?;
+    let count = draft.mesh.as_ref().map_or(0, Mesh::triangle_count);
     if ed.max_triangles > 0 && count > ed.max_triangles {
         ed.status = "The SDF mesh exceeds the triangle limit. Lower the preview resolution.".into();
         return None;
@@ -492,7 +509,7 @@ fn bake_mesh(ed: &mut Editor, guides: bool) {
         });
         return;
     }
-    if ready_count(ed).is_none() {
+    if ready_count(ed, false).is_none() {
         return;
     }
     let doc_idx = ed.active_document;
@@ -545,7 +562,7 @@ fn commit_bake(ed: &mut Editor, doc_idx: usize, mut mesh: Mesh, guides: bool) ->
 }
 
 pub(crate) fn save_model(ed: &mut Editor) {
-    if ready_count(ed).is_none() {
+    if ready_count(ed, true).is_none() {
         return;
     }
     ed.pointer_up();
@@ -563,7 +580,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
         }
     }
     let draft = ed.sdf_draft.take().unwrap();
-    let mut mesh = draft.mesh.unwrap();
+    let mut mesh = draft.mesh.unwrap_or_else(|| Mesh::new(Vec::new(), Vec::new()));
     mesh.mask.fill(0.0);
     let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
     model.source = draft.source;
@@ -605,17 +622,31 @@ fn xyz(ui: &mut Ui, label: &str, value: &mut Vec3, speed: f32, range: std::ops::
     changed
 }
 
+fn dimension(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(DragValue::new(value).speed(0.01).range(range)).changed()
+    })
+    .inner
+}
+
 fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(draft.shapes.len() < sdf_model::MAX_SHAPES, |ui| {
-            if ui.button("Add sphere").clicked() {
-                draft.add(Shape::Sphere { radius: 0.65 });
-                changed = true;
-            }
-            if ui.button("Add box").clicked() {
-                draft.add(Shape::Box { size: Vec3::splat(1.2), degrees: Vec3::ZERO });
-                changed = true;
+    let degrees = Vec3::ZERO;
+    ui.add_enabled_ui(draft.shapes.len() < sdf_model::MAX_SHAPES, |ui| {
+        ui.menu_button("Add shape", |ui| {
+            for (label, shape) in [
+                ("Sphere", Shape::Sphere { radius: 0.65 }),
+                ("Box", Shape::Box { size: Vec3::splat(1.2), degrees }),
+                ("Cylinder", Shape::Cylinder { radius: 0.5, height: 1.2, degrees }),
+                ("Capsule", Shape::Capsule { radius: 0.4, length: 0.65, degrees }),
+                ("Rounded box", Shape::RoundedBox { size: Vec3::splat(1.2), rounding: 0.15, degrees }),
+            ] {
+                if ui.button(label).clicked() {
+                    draft.add(shape);
+                    ui.close();
+                    changed = true;
+                }
             }
         });
     });
@@ -624,57 +655,86 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             let operation = match shape.operation {
                 Operation::Add => "Add",
                 Operation::Subtract => "Subtract",
+                Operation::Intersect => "Intersect",
             };
             let name = match shape.shape {
                 Shape::Sphere { .. } => "sphere",
                 Shape::Box { .. } => "box",
+                Shape::Cylinder { .. } => "cylinder",
+                Shape::Capsule { .. } => "capsule",
+                Shape::RoundedBox { .. } => "rounded box",
             };
-            ui.selectable_value(&mut draft.selected, index, format!("{}. {operation} {name}", index + 1));
+            let disabled = if shape.enabled { "" } else { " (disabled)" };
+            ui.selectable_value(&mut draft.selected, index, format!("{}. {operation} {name}{disabled}", index + 1));
         }
     });
     if let Some(p) = draft.shapes.get_mut(draft.selected) {
-        let is_box = matches!(p.shape, Shape::Box { .. });
-        if !is_box && draft.gizmo == GizmoMode::Rotate {
+        let can_rotate = !matches!(p.shape, Shape::Sphere { .. });
+        if !can_rotate && draft.gizmo == GizmoMode::Rotate {
             draft.gizmo = GizmoMode::Move;
         }
         ui.horizontal(|ui| {
             ui.label("Viewport");
             for mode in [GizmoMode::Move, GizmoMode::Scale, GizmoMode::Rotate] {
-                ui.add_enabled_ui(mode != GizmoMode::Rotate || is_box, |ui| {
+                ui.add_enabled_ui(mode != GizmoMode::Rotate || can_rotate, |ui| {
                     ui.selectable_value(&mut draft.gizmo, mode, mode.label());
                 });
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             changed |= ui.selectable_value(&mut p.operation, Operation::Add, "Add").changed();
             changed |= ui.selectable_value(&mut p.operation, Operation::Subtract, "Subtract").changed();
+            changed |= ui
+                .selectable_value(&mut p.operation, Operation::Intersect, "Intersect")
+                .on_hover_text("Keep only the volume shared with the result above this row.")
+                .changed();
+        });
+        ui.horizontal_wrapped(|ui| {
+            changed |=
+                ui.checkbox(&mut p.enabled, "Enabled").on_hover_text("Include this shape in the result.").changed();
+            ui.label("Blend");
+            changed |= ui
+                .add(DragValue::new(&mut p.blend).speed(0.01).range(0.0..=sdf_model::MAX_SIZE))
+                .on_hover_text("Join width in model units. Zero gives a sharp edge.")
+                .changed();
         });
         changed |= xyz(ui, "Position", &mut p.center, 0.01, -sdf_model::MAX_POSITION..=sdf_model::MAX_POSITION);
         let sizes = sdf_model::MIN_SIZE..=sdf_model::MAX_SIZE;
         match &mut p.shape {
             Shape::Sphere { radius } => {
-                ui.horizontal(|ui| {
-                    ui.label("Radius");
-                    changed |= ui.add(DragValue::new(radius).speed(0.01).range(sizes)).changed();
-                });
+                changed |= dimension(ui, "Radius", radius, sizes);
             }
-            Shape::Box { size, degrees } => {
+            Shape::Box { size, .. } => {
                 changed |= xyz(ui, "Size", size, 0.01, sizes);
-                changed |= xyz(ui, "Rotation (°)", degrees, 0.5, -180.0..=180.0);
             }
+            Shape::Cylinder { radius, height, .. } => {
+                changed |= dimension(ui, "Radius", radius, sizes.clone());
+                changed |= dimension(ui, "Height", height, sizes);
+            }
+            Shape::Capsule { radius, length, .. } => {
+                changed |= dimension(ui, "Radius", radius, sizes);
+                changed |= dimension(ui, "Straight length", length, 0.0..=sdf_model::MAX_SIZE);
+            }
+            Shape::RoundedBox { size, rounding, .. } => {
+                changed |= xyz(ui, "Size", size, 0.01, sizes);
+                let limit = size.min_element() * 0.5;
+                *rounding = rounding.min(limit);
+                changed |= dimension(ui, "Corner radius", rounding, 0.0..=limit);
+            }
+        }
+        if let Some(degrees) = p.shape.degrees_mut() {
+            changed |= xyz(ui, "Rotation (°)", degrees, 0.5, -180.0..=180.0);
         }
     }
     if !draft.shapes.is_empty() {
         ui.horizontal(|ui| {
             let selected = draft.selected;
             if ui.add_enabled(selected > 0, Button::new("Move earlier")).clicked() {
-                draft.shapes.swap(selected, selected - 1);
-                draft.selected -= 1;
+                draft.move_selected_shape(selected - 1);
                 changed = true;
             }
             if ui.add_enabled(selected + 1 < draft.shapes.len(), Button::new("Move later")).clicked() {
-                draft.shapes.swap(selected, selected + 1);
-                draft.selected += 1;
+                draft.move_selected_shape(selected + 1);
                 changed = true;
             }
             if ui.button("Remove shape").clicked() {
@@ -761,7 +821,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             } else if draft.brush_operation().is_some() {
                 ui.label("No surface. Undo a stroke or switch to Shapes.");
             } else {
-                ui.label("No surface. Add a shape or move a cutter.");
+                ui.label("No surface. Add or enable a shape, or adjust the stack.");
             }
             if draft.copy {
                 ui.label("The original has surface edits or is unavailable. Save this as a new model.");
@@ -776,7 +836,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 let label = if draft.target.is_some() { "Update model" } else { "Save model" };
                 save = ui
                     .add_enabled(
-                        !busy && draft.ready() && draft.has_recipe_changes(scene),
+                        !busy && draft.save_ready() && draft.has_recipe_changes(scene),
                         Button::new(label).fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked();
@@ -842,7 +902,8 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
     let full = [canvas.min.x * ppp, canvas.min.y * ppp, canvas.width() * ppp, canvas.height() * ppp];
     let panes = crate::split_view::pane_rects(ed.split, full, ed.split_ratio);
     let count = if ed.split.is_split() { 2 } else { 1 };
-    let stroke = Stroke::new(1.0, ui.visuals().selection.stroke.color);
+    let color = if shape.enabled { ui.visuals().selection.stroke.color } else { ui.visuals().weak_text_color() };
+    let stroke = Stroke::new(1.0, color);
     for (camera, [x, y, width, height]) in ed.pane_cameras().into_iter().zip(panes).take(count) {
         let pane = Rect::from_min_size(pos2(x, y) / ppp, vec2(width, height) / ppp);
         let painter = ui.painter_at(canvas.intersect(pane));
@@ -897,6 +958,12 @@ pub(crate) fn start_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     true
 }
 
+// Use the changed radial axis on an axis or plane drag, and preserve the
+// same factor for uniform scaling. The cross section stays circular.
+fn radial_scale(scale: Vec3) -> f32 {
+    if (scale.x - 1.0).abs() >= (scale.z - 1.0).abs() { scale.x } else { scale.z }
+}
+
 pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     if brush::move_to(ed, pixel) {
         return true;
@@ -919,11 +986,23 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
             match &mut shape.shape {
                 Shape::Sphere { radius } => *radius = clamp(*radius * scale.x),
                 Shape::Box { size, .. } => *size = (*size * scale).map(clamp),
+                Shape::Cylinder { radius, height, .. } => {
+                    *radius = clamp(*radius * radial_scale(scale));
+                    *height = clamp(*height * scale.y);
+                }
+                Shape::Capsule { radius, length, .. } => {
+                    *radius = clamp(*radius * radial_scale(scale));
+                    *length = (*length * scale.y).clamp(0.0, sdf_model::MAX_SIZE);
+                }
+                Shape::RoundedBox { size, rounding, .. } => {
+                    *size = (*size * scale).map(clamp);
+                    *rounding = (*rounding * scale.min_element()).min(size.min_element() * 0.5);
+                }
             }
         }
         GizmoMode::Rotate if transform.linear != Mat3::IDENTITY => {
             let rotation = Quat::from_mat3(&transform.linear) * shape.shape.rotation();
-            if let Shape::Box { degrees, .. } = &mut shape.shape {
+            if let Some(degrees) = shape.shape.degrees_mut() {
                 let (z, y, x) = rotation.normalize().to_euler(EulerRot::ZYX);
                 *degrees = (Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI))
                     .clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
@@ -995,17 +1074,17 @@ mod tests {
     fn high_resolution_sdf_bake_keeps_the_saved_model_and_opens_flow_guides() {
         let mut ed = Editor::for_tests();
         ed.scene = Scene::empty();
-        let shape = Primitive {
-            shape: Shape::Box { size: Vec3::new(1.0, 0.04, 0.04), degrees: Vec3::ZERO },
-            center: Vec3::ZERO,
-            operation: Operation::Add,
-        };
+        let shape = Primitive::new(
+            Shape::Box { size: Vec3::new(1.0, 0.04, 0.04), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        );
         // Position the cutter between the 64-cell grid samples.
-        let cutter = Primitive {
-            shape: Shape::Box { size: Vec3::new(0.012, 0.012, 0.1), degrees: Vec3::ZERO },
-            center: Vec3::new(0.0078125, 0.0034375, 0.0),
-            operation: Operation::Subtract,
-        };
+        let cutter = Primitive::new(
+            Shape::Box { size: Vec3::new(0.012, 0.012, 0.1), degrees: Vec3::ZERO },
+            Vec3::new(0.0078125, 0.0034375, 0.0),
+            Operation::Subtract,
+        );
         let mut draft = Draft::new(Vec3::ZERO, vec![shape, cutter], 1.0);
         draft.resolution = 64;
         ed.sdf_draft = Some(draft);
@@ -1382,6 +1461,95 @@ mod tests {
     }
 
     #[test]
+    fn editable_shape_stack_survives_reopen_reorder_undo_and_bake() {
+        let mut ed = Editor::for_tests();
+        ed.scene = Scene::empty();
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.resolution = 36;
+        draft.add(Shape::Cylinder { radius: 0.65, height: 2.2, degrees: Vec3::X * 25.0 });
+        let shape = &mut draft.shapes[draft.selected];
+        shape.center = Vec3::ZERO;
+        shape.operation = Operation::Intersect;
+        shape.blend = 0.12;
+        draft.add(Shape::Capsule { radius: 0.25, length: 1.6, degrees: Vec3::Z * 45.0 });
+        let shape = &mut draft.shapes[draft.selected];
+        shape.operation = Operation::Subtract;
+        shape.blend = 0.18;
+        shape.enabled = false;
+        draft.move_selected_shape(1);
+        let original = draft.shapes.clone();
+        draft.changed();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        save_model(&mut ed);
+
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let mut reopened = Editor::for_tests();
+        reopened.scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        let id = reopened.scene.active().id;
+        open(&mut reopened);
+        wait_preview(&mut reopened);
+        let draft = reopened.sdf_draft.as_mut().unwrap();
+        assert_eq!(draft.shapes, original);
+        draft.selected = 1;
+        draft.shapes[1].enabled = true;
+        draft.move_selected_shape(2);
+        draft.changed();
+        let updated = draft.shapes.clone();
+        schedule(&mut reopened);
+        wait_preview(&mut reopened);
+        save_model(&mut reopened);
+        let recipe = |editor: &Editor| editor.scene.get(id).unwrap().sdf_model.as_ref().unwrap().primitives.clone();
+        assert_eq!(recipe(&reopened), updated);
+        reopened.undo();
+        assert_eq!(recipe(&reopened), original);
+        reopened.redo();
+        assert_eq!(recipe(&reopened), updated);
+
+        open(&mut reopened);
+        wait_preview(&mut reopened);
+        bake(&mut reopened);
+        assert_ne!(reopened.scene.active().id, id);
+        assert!(reopened.scene.active().sdf_model.is_none());
+        assert!(reopened.scene.active().mesh.triangle_count() > 0);
+        assert_eq!(recipe(&reopened), updated);
+        reopened.undo();
+        assert_eq!(reopened.scene.active().id, id);
+        assert_eq!(recipe(&reopened), updated);
+
+        open(&mut reopened);
+        wait_preview(&mut reopened);
+        let draft = reopened.sdf_draft.as_mut().unwrap();
+        for shape in &mut draft.shapes {
+            shape.enabled = false;
+        }
+        draft.changed();
+        schedule(&mut reopened);
+        wait_preview(&mut reopened);
+        let draft = reopened.sdf_draft.as_ref().unwrap();
+        assert!(draft.save_ready());
+        assert!(!draft.bake_ready());
+        save_model(&mut reopened);
+        let bytes = oxy_doc::format::encode(&reopened.scene.to_data());
+        reopened.scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        let restored = reopened.scene.active();
+        assert_eq!(restored.mesh.triangle_count(), 0);
+        let shapes = &restored.sdf_model.as_ref().unwrap().primitives;
+        assert_eq!(shapes.len(), updated.len());
+        assert!(shapes.iter().all(|shape| !shape.enabled));
+        open(&mut reopened);
+        wait_preview(&mut reopened);
+        let draft = reopened.sdf_draft.as_mut().unwrap();
+        draft.shapes[0].enabled = true;
+        draft.changed();
+        schedule(&mut reopened);
+        wait_preview(&mut reopened);
+        assert!(reopened.sdf_draft.as_ref().unwrap().ready());
+    }
+
+    #[test]
     fn saving_after_surface_edits_can_only_add_a_copy() {
         let mut ed = Editor::for_tests();
         open_new(&mut ed);
@@ -1408,7 +1576,7 @@ mod tests {
     #[test]
     fn an_old_sdf_revision_cannot_replace_the_preview_or_be_baked() {
         let mut ed = Editor::for_tests();
-        let shape = Primitive { shape: Shape::Sphere { radius: 1.0 }, center: Vec3::ZERO, operation: Operation::Add };
+        let shape = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
         let mut draft = Draft::new(shape.center, vec![shape], 2.0);
         let old = Preview {
             draft: draft.id,

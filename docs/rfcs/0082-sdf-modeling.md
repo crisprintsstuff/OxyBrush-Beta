@@ -1,18 +1,31 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta primitives, closed mesh conversion, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
+**Status** · Desktop Beta editable primitive stacks, closed mesh conversion, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
 
 ## Workflow
 
-Open **Tools > SDF modeling…** to start a draft with a sphere. Add spheres
-and boxes, select one in the list, then choose **Move**, **Scale**, or
-**Rotate** in the Viewport row. Move uses scene axes. Scale is uniform for
-spheres and follows the box's own axes for boxes. Boxes can rotate whether
-they add volume or cut it away. Position, size, and box rotation can also
-be typed. Each shape adds to or subtracts from the result of the shapes
-above it. The viewport outlines the selected shape even when the cutter
-misses the surface. Use **Frame preview** to fit the draft and selected shape
-in the viewport.
+Open **Tools > SDF modeling…** to start a draft with a sphere. Use
+**Add shape** to add a sphere, box, cylinder, capsule, or rounded box.
+Select an entry to edit its dimensions, operation, and transform. Cylinders
+and capsules extend along local Y. A capsule's **Straight length** measures
+the section between its rounded ends. **Corner radius** rounds a box inside
+its outer dimensions.
+
+The stack evaluates from top to bottom. **Add** joins a shape to the result
+above it, **Subtract** cuts away its volume, and **Intersect** keeps the
+volume they share. **Blend** sets the width of the join in model units.
+Zero gives a sharp Boolean. **Move earlier** and **Move later** reorder
+rows. Clear **Enabled** to omit a shape from preview and bake while keeping
+the row editable. The selected shape keeps its outline and gizmo, including
+when the current result is empty. Use **Frame preview** to fit both. An
+empty stack result can be saved as an editable piece. Baking requires a
+surface at the chosen resolution.
+
+Use **Move**, **Scale**, or **Rotate** in the Viewport row. Move uses scene
+axes. Scale follows a shape's local axes. Spheres scale uniformly and round
+shapes retain their circular cross sections. Rotation is available for
+boxes, cylinders, capsules, and rounded boxes. Position, dimensions, and
+rotation can also be entered numerically.
 
 Drag outside the handles to orbit. Hold Shift to snap a transform and press
 Escape during a drag to restore the shape. The preview rebuilds in the
@@ -323,7 +336,9 @@ the field fit on its triangles first. If the contour and resampled field
 fits fail, a closed bake that can be sampled from its center can use the
 guides to orient six charts with joined grid edges. Guided face pairing
 and voxel recovery are also available.
-The live SDF preview continues to use the cached dual contourer.
+The live SDF preview uses the cached dual contourer. For blended joins on
+converted meshes, the evaluator uses indexed surface distances wherever the
+initial signed raster saturates within the wider blend band.
 
 The project stores the generated mesh in `PIEC` and the ordered primitive
 stack, brush strokes and resolution in a bounded, optional `SDFM` section.
@@ -343,8 +358,14 @@ the radius and its path stores the inward-offset sweep centers. Version
 target. Normal fields are empty and the amount is zero. Version 11
 embeds mesh sources after the detail flag. Two unsigned 32-bit counts
 precede the source positions (three f32 values each) and triangle
-indices (three u32 values each). Primitive-based models keep their
-earlier recipe version based on the brushes they use. Older readers can
+indices (three u32 values each). Version 12 adds an explicit mesh-source flag and supports Add Clay strokes.
+Version 13 adds cylinders, capsules, rounded boxes, and Intersect. Each
+primitive record extends the rotated record with a corner radius and a blend
+width as two f32 values, followed by an enabled byte. The size slots hold
+radius and height for a cylinder, radius and straight length for a capsule,
+or the outer dimensions for a rounded box. Earlier recipes load with shapes
+enabled and primitive blend at zero. Saving a stack that uses only earlier
+features retains its compatible recipe version. Older readers can
 display the saved mesh of stacks using newer recipes.
 If the recipe is invalid, keep the mesh.
 Record a geometry fingerprint with the recipe and refresh it if the file

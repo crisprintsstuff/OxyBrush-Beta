@@ -69,31 +69,75 @@ pub enum Shape {
         size: Vec3,
         degrees: Vec3,
     },
+    /// Capped cylinder with its axis along local Y.
+    Cylinder {
+        radius: f32,
+        height: f32,
+        degrees: Vec3,
+    },
+    /// A sphere swept along local Y. Length is the straight section.
+    Capsule {
+        radius: f32,
+        length: f32,
+        degrees: Vec3,
+    },
+    /// Outer dimensions and an inset corner radius.
+    RoundedBox {
+        size: Vec3,
+        rounding: f32,
+        degrees: Vec3,
+    },
 }
 
 impl Shape {
     pub fn half_size(self) -> Vec3 {
         match self {
             Self::Sphere { radius } => Vec3::splat(radius),
-            Self::Box { size, .. } => size * 0.5,
+            Self::Box { size, .. } | Self::RoundedBox { size, .. } => size * 0.5,
+            Self::Cylinder { radius, height, .. } => Vec3::new(radius, height * 0.5, radius),
+            Self::Capsule { radius, length, .. } => Vec3::new(radius, radius + length * 0.5, radius),
+        }
+    }
+
+    pub fn degrees(self) -> Vec3 {
+        match self {
+            Self::Sphere { .. } => Vec3::ZERO,
+            Self::Box { degrees, .. }
+            | Self::Cylinder { degrees, .. }
+            | Self::Capsule { degrees, .. }
+            | Self::RoundedBox { degrees, .. } => degrees,
+        }
+    }
+
+    pub fn degrees_mut(&mut self) -> Option<&mut Vec3> {
+        match self {
+            Self::Sphere { .. } => None,
+            Self::Box { degrees, .. }
+            | Self::Cylinder { degrees, .. }
+            | Self::Capsule { degrees, .. }
+            | Self::RoundedBox { degrees, .. } => Some(degrees),
         }
     }
 
     pub fn rotation(self) -> Quat {
-        match self {
-            Self::Sphere { .. } => Quat::IDENTITY,
-            Self::Box { degrees, .. } => {
-                let radians = degrees * (std::f32::consts::PI / 180.0);
-                Quat::from_euler(EulerRot::ZYX, radians.z, radians.y, radians.x)
-            }
-        }
+        let radians = self.degrees() * (std::f32::consts::PI / 180.0);
+        Quat::from_euler(EulerRot::ZYX, radians.z, radians.y, radians.x)
     }
 
     fn valid(self) -> bool {
+        let degrees = self.degrees();
+        if !degrees.is_finite() || degrees.abs().max_element() > 180.0 {
+            return false;
+        }
         let size = match self {
             Self::Sphere { radius } => Vec3::splat(radius),
-            Self::Box { size, degrees } => {
-                if !degrees.is_finite() || degrees.abs().max_element() > 180.0 {
+            Self::Box { size, .. } => size,
+            Self::Cylinder { radius, height, .. } => Vec3::new(radius, height, radius),
+            Self::Capsule { radius, length, .. } => {
+                return (MIN_SIZE..=MAX_SIZE).contains(&radius) && (0.0..=MAX_SIZE).contains(&length);
+            }
+            Self::RoundedBox { size, rounding, .. } => {
+                if !(0.0..=size.min_element() * 0.5).contains(&rounding) {
                     return false;
                 }
                 size
@@ -107,6 +151,7 @@ impl Shape {
 pub enum Operation {
     Add,
     Subtract,
+    Intersect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,16 +279,26 @@ pub struct Primitive {
     pub shape: Shape,
     pub center: Vec3,
     pub operation: Operation,
+    /// Smoothing width in model units. Zero gives a hard Boolean.
+    pub blend: f32,
+    pub enabled: bool,
 }
 
 impl Primitive {
+    pub fn new(shape: Shape, center: Vec3, operation: Operation) -> Self {
+        Self { shape, center, operation, blend: 0.0, enabled: true }
+    }
+
     pub fn valid(self) -> bool {
-        self.shape.valid() && self.center.is_finite() && self.center.abs().max_element() <= MAX_POSITION
+        self.shape.valid()
+            && self.center.is_finite()
+            && self.center.abs().max_element() <= MAX_POSITION
+            && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 
     pub fn bounds(self) -> Aabb {
         let mut half = self.shape.half_size();
-        if matches!(self.shape, Shape::Box { degrees, .. } if degrees != Vec3::ZERO) {
+        if self.shape.degrees() != Vec3::ZERO {
             let axes = Mat3::from_quat(self.shape.rotation());
             half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
         }

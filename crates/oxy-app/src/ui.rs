@@ -11302,11 +11302,7 @@ mod tests {
             ed.show_welcome = false;
             let piece = ed.scene.active_mut();
             let id = piece.id;
-            let shape = Primitive {
-                shape: Shape::Sphere { radius: 1.0 },
-                center: piece.mesh.bounds().center(),
-                operation: Operation::Add,
-            };
+            let shape = Primitive::new(Shape::Sphere { radius: 1.0 }, piece.mesh.bounds().center(), Operation::Add);
             piece.sdf_model = Some(Box::new(oxy_doc::sdf::SdfModel::new(vec![shape], 64, &piece.mesh)));
 
             let ctx = egui::Context::default();
