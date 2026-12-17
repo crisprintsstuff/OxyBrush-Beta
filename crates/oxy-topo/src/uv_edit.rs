@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 mod pins;
 mod relax;
 mod reunwrap;
+mod transform;
 pub use relax::{relax, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
+pub use transform::{IslandTransform, TransformedIslands, transform_islands};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UvEdge {
@@ -30,6 +32,9 @@ pub enum UvEditError {
     IslandUnwrap(crate::unwrap::UnwrapError),
     IslandPlacement,
     PinConflict,
+    TransformSelection,
+    InvalidTransform,
+    NoTransformation,
 }
 
 impl std::fmt::Display for UvEditError {
@@ -47,6 +52,9 @@ impl std::fmt::Display for UvEditError {
             Self::IslandUnwrap(error) => return error.fmt(f),
             Self::IslandPlacement => "The selected island could not be fitted without collapsing or overlapping UVs.",
             Self::PinConflict => "The pins prevent a valid unwrap here. Remove a pin and try again.",
+            Self::TransformSelection => "Select at least one UV island to transform.",
+            Self::InvalidTransform => "Use finite values and a positive UV scale.",
+            Self::NoTransformation => "The transform leaves the UVs unchanged.",
         })
     }
 }

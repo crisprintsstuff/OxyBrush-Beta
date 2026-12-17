@@ -241,7 +241,7 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
     },
     Topic {
         title: "UV editing",
-        keywords: "uvs uv editor unwrap unwrapping seams charts islands pack checker layout mapping texturing cut stitch sew relax stretch anchor constraint",
+        keywords: "uvs uv editor unwrap unwrapping seams charts islands pack checker layout mapping texturing cut stitch sew relax stretch anchor constraint transform",
         body: "Open the Paint workspace and turn on UV view. If the Paint tab is missing, choose Workspaces in Preferences > Appearance > Layout & Scale. Select a visible piece. If the UV pane is out of view, widen the window or close a side panel. Use a single-level mesh with up to 500,000 triangles to edit seams and unwrap.\n\n\
 - Choose Mark seam and click interior edges on the model where you want the UV layout to split. Use Clear seam to remove a mark. Seam marks save with the project and each mark or clear can be undone.\n\
 - Choose Auto Unwrap… from Paint or UV view to preview packed islands and a checker on the model. Cyan edges show proposed seams and orange edges show your seam marks. The Stretch and Overlap toggles highlight affected triangles in the UV pane. Click Apply UV layout to commit the coordinates as one Undo step, or Cancel to return to the previous layout and edit seam marks. A new layout changes where existing textures appear on the model.\n\
@@ -249,6 +249,7 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
 - Choose Relax UVs to reduce stretch inside the islands with their borders held in place. Compare the before and after Stretch counts and check the checker preview. Apply UV layout saves the edit in one Undo step.\n\
 - In Inspect, select an island and choose Re-unwrap island to rebuild just that region. The preview compares stretch, shows any proposed seams, and says if the rebuilt UVs are outside the base tile. The surrounding islands keep their coordinates.\n\
 - Choose UV pins and click UV points to pin or unpin them. Zoom in to reach smaller points, or use Inspect to select an island before pinning points on overlapping charts. Relax, Re-unwrap island, and Auto Unwrap hold pinned coordinates. Use Clear pins to remove all pins on the piece. Pin edits save with the project and can be undone.\n\
+- In Inspect, Shift-click in UV view to add or remove islands from the selection. Choose Move, Rotate, or Scale and drag in the pane. You can also type values and choose Preview. Rotation and uniform scale use the selection's center. Pins follow the selection, and UVs outside it keep their coordinates. Apply or cancel from the preview.\n\
 - In Inspect, select an island in the UV pane to see it on the model. Enable Pick islands to select from the model, and Checker to check for stretching. Switch to Inspect and turn off Pick islands and Checker when you are ready to paint. See Texture painting.",
     },
     Topic {
@@ -597,6 +598,7 @@ mod tests {
             ("unwrap and pack", "UV editing"),
             ("re-unwrap island", "UV editing"),
             ("uv pins", "UV editing"),
+            ("rotate islands", "UV editing"),
             ("texture painting", "Texture painting"),
             ("surface noise", "Surface Noise"),
             ("alpha displacement", "Surface Noise"),

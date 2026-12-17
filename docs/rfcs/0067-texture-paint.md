@@ -153,6 +153,18 @@ charts to their pins and distribute the remaining adjustment over unpinned
 points. If the constraints would collapse, fold, or overlap the rebuilt
 layout, report the conflict and keep the saved layout available.
 
+### Transform UV islands
+
+Select an island in Inspect. Shift-click to add or remove islands from the
+selection. Choose **Move**, **Rotate**, or **Scale**, then drag in the UV
+pane or enter precise values and choose **Preview**. Rotation and uniform
+scaling use the center of the selection bounds as the pivot.
+
+The transform carries the selection's UV pins with it. Surrounding UV
+coordinates stay fixed. The preview shows overlaps and flags placement
+outside the base tile. **Apply UV layout** records one Undo step, and
+**Cancel** returns to the saved layout.
+
 ## Paintable layer masks
 
 In **Paint > Texture paint > Texture layers**, select a Paint or Fill

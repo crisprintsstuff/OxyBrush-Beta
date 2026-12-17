@@ -80,7 +80,7 @@ impl EdgeEditor {
         self.zoom = 0.0;
     }
 
-    pub(super) fn view(&mut self, response: &Response, bounds: [Vec2; 2]) -> Option<UvCanvas> {
+    pub(super) fn view(&mut self, response: &Response, bounds: [Vec2; 2], navigate: bool) -> Option<UvCanvas> {
         let [lo, hi] = bounds;
         let span = hi - lo;
         let fitted = response.rect.shrink(10.0);
@@ -93,7 +93,7 @@ impl EdgeEditor {
             center: lo + span * 0.5 + self.pan,
             scale: base_scale * self.zoom.exp2(),
         };
-        if response.hovered() {
+        if navigate && response.hovered() {
             let scroll = response.ctx.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0
                 && let Some(pointer) = response.hover_pos()
@@ -104,7 +104,7 @@ impl EdgeEditor {
                 self.pan += anchor - view.uv(pointer);
             }
         }
-        if response.dragged_by(PointerButton::Middle) {
+        if navigate && response.dragged_by(PointerButton::Middle) {
             let delta = response.drag_delta();
             self.pan -= Vec2::new(delta.x, -delta.y) / view.scale;
         }

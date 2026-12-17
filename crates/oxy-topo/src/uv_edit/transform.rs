@@ -1,0 +1,141 @@
+//! Move, rotate, and uniformly scale selected UV corners.
+
+use glam::{DAffine2, DMat2, DVec2, Vec2};
+
+use super::{UvEditError, valid_edit};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IslandTransform {
+    pub pivot: Vec2,
+    pub translation: Vec2,
+    /// Radians in the UV plane.
+    pub angle: f32,
+    pub scale: f32,
+}
+
+impl Default for IslandTransform {
+    fn default() -> Self {
+        Self { pivot: Vec2::ZERO, translation: Vec2::ZERO, angle: 0.0, scale: 1.0 }
+    }
+}
+
+impl IslandTransform {
+    /// Use the same mapping for drawing the gesture and preparing the edit.
+    pub fn affine(self) -> DAffine2 {
+        let pivot = self.pivot.as_dvec2();
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let turns = (self.angle / quarter).round();
+        // Keep an exact grid alignment for the common typed quarter turns.
+        let rotation = if turns.abs() <= 4.0 && self.angle == turns * quarter {
+            match (turns as i32).rem_euclid(4) {
+                0 => DMat2::IDENTITY,
+                1 => DMat2::from_cols(DVec2::Y, DVec2::NEG_X),
+                2 => DMat2::from_cols(DVec2::NEG_X, DVec2::NEG_Y),
+                _ => DMat2::from_cols(DVec2::NEG_Y, DVec2::X),
+            }
+        } else {
+            DMat2::from_angle(f64::from(self.angle))
+        };
+        let matrix2 = rotation * f64::from(self.scale);
+        DAffine2 { matrix2, translation: pivot - matrix2 * pivot + self.translation.as_dvec2() }
+    }
+
+    pub fn is_identity(self) -> bool {
+        self.translation == Vec2::ZERO && self.angle == 0.0 && self.scale == 1.0
+    }
+}
+
+pub struct TransformedIslands {
+    pub corners: Vec<[Vec2; 3]>,
+    pub outside_base_tile: bool,
+}
+
+/// The caller supplies the faces in the selected islands. Pins are associated
+/// with corner indices, so they follow the transformed faces.
+pub fn transform_islands(
+    uvs: &[[Vec2; 3]],
+    selection: &[usize],
+    transform: IslandTransform,
+) -> Result<TransformedIslands, UvEditError> {
+    if selection.is_empty() {
+        return Err(UvEditError::TransformSelection);
+    }
+    if !transform.pivot.is_finite()
+        || !transform.translation.is_finite()
+        || !transform.angle.is_finite()
+        || !transform.scale.is_finite()
+        || transform.scale <= 0.0
+    {
+        return Err(UvEditError::InvalidTransform);
+    }
+    if transform.is_identity() {
+        return Err(UvEditError::NoTransformation);
+    }
+
+    let affine = transform.affine();
+    let mut corners = uvs.to_vec();
+    let mut outside_base_tile = false;
+    let mut changed = false;
+    for &face in selection {
+        let &before = uvs.get(face).ok_or(UvEditError::TransformSelection)?;
+        let after = before.map(|p| affine.transform_point2(p.as_dvec2()).as_vec2());
+        if !after.into_iter().all(Vec2::is_finite) {
+            return Err(UvEditError::InvalidTransform);
+        }
+        if !valid_edit(before, after) {
+            return Err(UvEditError::Collapsed);
+        }
+        outside_base_tile |= after.iter().any(|p| !p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all());
+        changed |= before != after;
+        corners[face] = after;
+    }
+    if !changed {
+        return Err(UvEditError::NoTransformation);
+    }
+    Ok(TransformedIslands { corners, outside_base_tile })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_moves_several_selected_faces_and_keeps_the_rest_bit_identical() {
+        let packed = [
+            [Vec2::new(0.1, 0.1), Vec2::new(0.2, 0.1), Vec2::new(0.1, 0.2)],
+            [Vec2::new(-0.0, 0.7), Vec2::new(0.3, 0.7), Vec2::new(0.1, 0.8)],
+            [Vec2::new(0.6, 0.6), Vec2::new(0.7, 0.6), Vec2::new(0.6, 0.7)],
+        ];
+        let pivot = packed[0][0];
+        let translation = Vec2::new(0.1, 0.2);
+        let result = transform_islands(
+            &packed,
+            &[0, 2],
+            IslandTransform { pivot, translation, angle: std::f32::consts::FRAC_PI_2, scale: 2.0 },
+        )
+        .unwrap();
+        assert!(result.corners[0][0].abs_diff_eq(pivot + translation, 1e-6));
+        assert!(result.corners[0][1].abs_diff_eq(pivot + translation + Vec2::new(0.0, 0.2), 1e-6));
+        assert_ne!(result.corners[2], packed[2]);
+        assert!(result.outside_base_tile);
+        let bits = |uv: Vec2| uv.to_array().map(f32::to_bits);
+        assert_eq!(result.corners[1].map(bits), packed[1].map(bits));
+    }
+
+    #[test]
+    fn transform_rejects_a_scale_that_collapses_the_rounded_coordinates() {
+        let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y]];
+        let transform = IslandTransform { pivot: Vec2::splat(0.5), scale: 1e-20, ..Default::default() };
+        assert!(matches!(transform_islands(&uv, &[0], transform), Err(UvEditError::Collapsed)));
+        let transform = IslandTransform { scale: -1.0, ..Default::default() };
+        assert!(matches!(transform_islands(&uv, &[0], transform), Err(UvEditError::InvalidTransform)));
+    }
+
+    #[test]
+    fn quarter_turns_stay_on_the_uv_axes() {
+        let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y]];
+        let transform = IslandTransform { angle: std::f32::consts::FRAC_PI_2, ..Default::default() };
+        let result = transform_islands(&uv, &[0], transform).unwrap();
+        assert_eq!(result.corners[0], [Vec2::ZERO, Vec2::Y, Vec2::NEG_X]);
+    }
+}
