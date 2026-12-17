@@ -1,0 +1,230 @@
+//! Grow connected UV charts whose projected triangles retain their shape.
+
+use super::{Unwrapped, flat_chart, pack_cut, review};
+use crate::uv_cut::UvCutTopology;
+use glam::{DVec2, DVec3, IVec2, Vec3};
+use std::collections::{HashMap, HashSet};
+
+// Orthogonal projection scales the short direction by the face normal's
+// dot product with the chart normal. Keep a margin under 2:1 stretch.
+const MIN_NORMAL_DOT: f64 = 0.52;
+type Neighbors = [Option<Link>; 3];
+
+#[derive(Clone, Copy)]
+struct Link {
+    face: usize,
+    marked: bool,
+}
+
+struct Projection {
+    origin: DVec3,
+    axes: [DVec3; 2],
+    normal: DVec3,
+    areas: [f64; 2],
+}
+
+impl Projection {
+    fn new([a, b, _]: [DVec3; 3], normal: DVec3) -> Self {
+        let edge = b - a;
+        let x = (edge - normal * edge.dot(normal)).normalize();
+        Self { origin: a, axes: [x, normal.cross(x)], normal, areas: [0.0; 2] }
+    }
+
+    fn point(&self, p: Vec3) -> DVec2 {
+        let delta = p.as_dvec3() - self.origin;
+        DVec2::from_array(self.axes.map(|axis| delta.dot(axis)))
+    }
+}
+
+pub(super) fn unwrap(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    normals: &[DVec3],
+    seams: &[[u32; 2]],
+    marked_count: usize,
+) -> Option<Unwrapped> {
+    let neighbors = adjacency(triangles, seams);
+    let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
+    let mut seeds: Vec<_> = (0..triangles.len()).collect();
+    seeds.sort_unstable_by(|&a, &b| areas[b].total_cmp(&areas[a]).then_with(|| a.cmp(&b)));
+    let mut projections = Vec::new();
+    let mut labels = vec![usize::MAX; triangles.len()];
+    let mut seen = labels.clone();
+    let mut frontier = Vec::new();
+    let mut budget = triangles.len().saturating_mul(128).max(1_000_000);
+    for seed in seeds {
+        if labels[seed] != usize::MAX {
+            continue;
+        }
+        let id = projections.len();
+        let seed_normal = normals[seed] / areas[seed];
+        let average = neighbors[seed].iter().flatten().filter(|link| !link.marked).fold(normals[seed], |sum, link| {
+            let n = normals[link.face];
+            sum + n * (n.dot(seed_normal) / areas[link.face]).max(0.0)
+        });
+        let normal = average.normalize();
+        let normal = if normal.dot(seed_normal) >= MIN_NORMAL_DOT { normal } else { seed_normal };
+        let mut projection = Projection::new(triangles[seed].map(|v| positions[v as usize].as_dvec3()), normal);
+        let mut grid = ProjectionGrid::new(2.0 / areas[seed].sqrt());
+        frontier.clear();
+        frontier.push(seed);
+        let mut head = 0;
+        while let Some(&face) = frontier.get(head) {
+            head += 1;
+            if labels[face] != usize::MAX || seen[face] == id {
+                continue;
+            }
+            seen[face] = id;
+            let projected_area = normals[face].dot(projection.normal);
+            if projected_area < areas[face] * MIN_NORMAL_DOT
+                || neighbors[face].iter().flatten().any(|link| link.marked && labels[link.face] == id)
+            {
+                continue;
+            }
+            let points = triangles[face].map(|v| projection.point(positions[v as usize]));
+            if !grid.insert(points, &mut budget)? {
+                continue;
+            }
+            labels[face] = id;
+            projection.areas[0] += areas[face];
+            projection.areas[1] += projected_area;
+            frontier.extend(neighbors[face].iter().flatten().filter(|link| !link.marked).map(|link| link.face));
+        }
+        if labels[seed] != id {
+            return None;
+        }
+        projections.push(projection);
+    }
+
+    let mut cuts = Vec::new();
+    for (face, links) in neighbors.iter().enumerate() {
+        for (side, link) in links.iter().enumerate() {
+            if let Some(link) = link
+                && face < link.face
+                && labels[face] != labels[link.face]
+            {
+                cuts.push(edge_key(triangles[face], side));
+            }
+        }
+    }
+    let cut = UvCutTopology::from_seams(triangles, &cuts)?;
+    let mut vertices = vec![Vec::new(); projections.len()];
+    let mut assigned = vec![false; cut.source_vertices.len()];
+    for (&id, face) in labels.iter().zip(&cut.triangles) {
+        for &v in face {
+            if !std::mem::replace(&mut assigned[v], true) {
+                vertices[id].push(v);
+            }
+        }
+    }
+    let flat = vertices
+        .into_iter()
+        .zip(projections)
+        .map(|(vertices, p)| {
+            let coords = vertices.iter().map(|&v| p.point(positions[cut.source_vertices[v] as usize])).collect();
+            flat_chart(vertices, coords, (p.areas[0] / p.areas[1]).sqrt())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let result = pack_cut(flat, &cut, marked_count).ok()?;
+    // Quantization into packed f32 coordinates can collapse small gaps.
+    let (overlaps, complete) = review::check_overlaps(&result.corners);
+    (complete && overlaps.is_empty()).then_some(result)
+}
+
+fn edge_key(triangle: [u32; 3], side: usize) -> [u32; 2] {
+    let (a, b) = (triangle[side], triangle[(side + 1) % 3]);
+    [a.min(b), a.max(b)]
+}
+
+fn adjacency(triangles: &[[u32; 3]], seams: &[[u32; 2]]) -> Vec<Neighbors> {
+    let marked: HashSet<_> = seams.iter().map(|&[a, b]| [a.min(b), a.max(b)]).collect();
+    let mut open = HashMap::new();
+    let mut neighbors = vec![[None; 3]; triangles.len()];
+    for (face, &triangle) in triangles.iter().enumerate() {
+        for side in 0..3 {
+            let edge = edge_key(triangle, side);
+            if let Some((other, other_side)) = open.remove(&edge) {
+                let marked = marked.contains(&edge);
+                neighbors[face][side] = Some(Link { face: other, marked });
+                neighbors[other][other_side] = Some(Link { face, marked });
+            } else {
+                open.insert(edge, (face, side));
+            }
+        }
+    }
+    neighbors
+}
+
+struct ProjectionGrid {
+    inverse_cell: f64,
+    buckets: HashMap<IVec2, Vec<usize>>,
+    wide: Vec<usize>,
+    faces: Vec<([DVec2; 2], [DVec2; 3])>,
+    checked: Vec<usize>,
+    query: usize,
+}
+
+impl ProjectionGrid {
+    fn new(inverse_cell: f64) -> Self {
+        Self {
+            inverse_cell,
+            buckets: HashMap::new(),
+            wide: Vec::new(),
+            faces: Vec::new(),
+            checked: Vec::new(),
+            query: 0,
+        }
+    }
+
+    fn insert(&mut self, points: [DVec2; 3], budget: &mut usize) -> Option<bool> {
+        let [a, b, c] = points;
+        let area = (b - a).perp_dot(c - a);
+        if area <= 0.0 || !area.is_finite() {
+            return Some(false);
+        }
+        let bounds = [a.min(b).min(c), a.max(b).max(c)];
+        let cells = cells(bounds, self.inverse_cell);
+        self.query += 1;
+        let mut test = |id: usize| {
+            if self.checked[id] == self.query {
+                return Some(false);
+            }
+            self.checked[id] = self.query;
+            *budget = budget.checked_sub(1)?;
+            let ([lo, hi], other) = self.faces[id];
+            Some(lo.cmplt(bounds[1]).all() && bounds[0].cmplt(hi).all() && review::overlaps_area(points, other))
+        };
+        if let Some(cells) = cells.clone() {
+            for id in cells.filter_map(|cell| self.buckets.get(&cell)).flatten().chain(&self.wide) {
+                if test(*id)? {
+                    return Some(false);
+                }
+            }
+        } else {
+            for id in 0..self.faces.len() {
+                if test(id)? {
+                    return Some(false);
+                }
+            }
+        }
+        let id = self.faces.len();
+        self.faces.push((bounds, points));
+        self.checked.push(0);
+        if let Some(cells) = cells {
+            for cell in cells {
+                self.buckets.entry(cell).or_default().push(id);
+            }
+        } else {
+            self.wide.push(id);
+        }
+        Some(true)
+    }
+}
+
+fn cells(bounds: [DVec2; 2], inverse_cell: f64) -> Option<impl Iterator<Item = IVec2> + Clone> {
+    let [lo, hi] = bounds.map(|p| (p * inverse_cell).floor().as_ivec2());
+    let size = hi.as_i64vec2() - lo.as_i64vec2() + 1;
+    // Fall back to the whole chart for projected faces spanning many cells.
+    (size.x.saturating_mul(size.y) <= 64)
+        .then(move || (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| IVec2::new(x, y))))
+}

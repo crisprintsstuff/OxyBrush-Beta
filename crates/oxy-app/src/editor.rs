@@ -15469,7 +15469,6 @@ mod tests {
         ed.scene.active_mut().render_textures.base_color =
             Some(oxy_mesh::render_material::RenderTexture { size: [1, 1], rgb: vec![40, 80, 120].into() });
         ed.show_panels = true;
-        ed.uv_view.open = true;
         let ctx = egui::Context::default();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let frame = |ed: &mut Editor| {
@@ -15478,9 +15477,14 @@ mod tests {
             });
             frame.textures_delta.clear();
         };
-        let begin = |ed: &mut Editor| {
-            frame(ed);
-            ed.begin_unwrap(&ctx);
+        let begin = |ed: &mut Editor, from_toolbar| {
+            if from_toolbar {
+                assert!(!ed.uv_view.open && ed.can_start_auto_unwrap());
+                ed.uv_view.request_auto_unwrap();
+            } else {
+                frame(ed);
+                ed.begin_unwrap(&ctx);
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while !ed.uv_draft_active() {
                 assert!(std::time::Instant::now() < deadline, "{}", ed.status);
@@ -15492,7 +15496,8 @@ mod tests {
         let original = ed.scene.active().mesh.to_data();
         let textures = ed.scene.active().render_textures.clone();
         let topology = ed.scene.active().mesh.topology_version();
-        begin(&mut ed);
+        begin(&mut ed, true);
+        assert!(ed.uv_view.open);
         let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec();
         assert_ne!(preview, original.uv);
         assert_eq!(ed.scene.active().mesh.to_data(), original);
@@ -15502,7 +15507,7 @@ mod tests {
         ed.cancel_unwrap();
         assert!(!ed.uv_draft_active());
         assert_eq!(ed.scene.active().mesh.to_data(), original);
-        begin(&mut ed);
+        begin(&mut ed, false);
         assert!(ed.apply_unwrap());
         assert_eq!(ed.scene.active().mesh.uvs(), preview);
         assert_eq!(ed.scene.active().mesh.topology_version(), topology);
@@ -15517,7 +15522,7 @@ mod tests {
         ed.redo_scene();
         assert_eq!(ed.scene.active().mesh.uvs(), preview);
 
-        begin(&mut ed);
+        begin(&mut ed, false);
         let mesh = &mut ed.scene.active_mut().mesh;
         let shifted = mesh.positions.iter().map(|&p| p + Vec3::X).collect();
         mesh.replace_positions(shifted);
