@@ -349,12 +349,18 @@ fn harmonic_chart(points: &[DVec3], rows: &[Vec<usize>], border: &[usize]) -> Op
         uv[v] = DVec2::from_angle(std::f64::consts::TAU * arc / perimeter);
         arc += length;
     }
-    let free: Vec<_> = (0..points.len()).filter(|&i| !fixed[i]).collect();
-    let mut residual = vec![DVec2::ZERO; points.len()];
+    solve_harmonic(rows, &fixed, uv)
+}
+
+/// Interpolate fixed values over each connected graph with a Dirichlet boundary.
+/// The input values at free vertices must be zero.
+pub(crate) fn solve_harmonic(rows: &[Vec<usize>], fixed: &[bool], mut values: Vec<DVec2>) -> Option<Vec<DVec2>> {
+    let free: Vec<_> = (0..values.len()).filter(|&i| !fixed[i]).collect();
+    let mut residual = vec![DVec2::ZERO; values.len()];
     let mut direction = residual.clone();
     let mut product = residual.clone();
     for &i in &free {
-        residual[i] = rows[i].iter().filter(|&&j| fixed[j]).map(|&j| uv[j]).sum();
+        residual[i] = rows[i].iter().filter(|&&j| fixed[j]).map(|&j| values[j]).sum();
         direction[i] = residual[i] / rows[i].len() as f64;
     }
     let mut rr: f64 = free.iter().map(|&i| residual[i].dot(direction[i])).sum();
@@ -362,7 +368,7 @@ fn harmonic_chart(points: &[DVec3], rows: &[Vec<usize>], border: &[usize]) -> Op
     // Jacobi-preconditioned conjugate gradients on the free vertices.
     for _ in 0..768 {
         if rr <= tolerance {
-            return Some(uv);
+            return Some(values);
         }
         for &i in &free {
             product[i] = direction[i] * rows[i].len() as f64 - rows[i].iter().map(|&j| direction[j]).sum::<DVec2>();
@@ -373,7 +379,7 @@ fn harmonic_chart(points: &[DVec3], rows: &[Vec<usize>], border: &[usize]) -> Op
             return None;
         }
         for &i in &free {
-            uv[i] += alpha * direction[i];
+            values[i] += alpha * direction[i];
             residual[i] -= alpha * product[i];
         }
         let next: f64 = free.iter().map(|&i| residual[i].length_squared() / rows[i].len() as f64).sum();
@@ -383,7 +389,7 @@ fn harmonic_chart(points: &[DVec3], rows: &[Vec<usize>], border: &[usize]) -> Op
         }
         rr = next;
     }
-    (rr <= tolerance).then_some(uv)
+    (rr <= tolerance).then_some(values)
 }
 
 fn pack(charts: &mut [FlatChart], vertices: usize) -> Option<Vec<Vec2>> {

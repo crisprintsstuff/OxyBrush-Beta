@@ -1875,6 +1875,7 @@ impl Multires {
             color: a.color,
             uv: lvl.uv.to_vec(),
             uv_seams: Vec::new(),
+            uv_pins: Vec::new(),
         }
     }
 

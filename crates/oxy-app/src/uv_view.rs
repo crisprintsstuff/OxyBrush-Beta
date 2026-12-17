@@ -1,6 +1,9 @@
 //! Linked UV inspection, seam marking, and unwrap previews for Paint.
 
-use std::{collections::HashMap, thread::JoinHandle};
+use std::{
+    collections::{HashMap, HashSet},
+    thread::JoinHandle,
+};
 
 use egui::{Color32, Pos2, Rect, Stroke, Ui};
 use glam::Vec2;
@@ -20,6 +23,7 @@ const SEAM_COLOR: Color32 = Color32::from_rgb(255, 148, 31);
 const PROPOSED_COLOR: Color32 = Color32::from_rgb(65, 216, 238);
 const STRETCH_COLOR: Color32 = Color32::from_rgb(242, 198, 83);
 const OVERLAP_COLOR: Color32 = Color32::from_rgb(255, 104, 126);
+const PIN_COLOR: Color32 = Color32::from_rgb(108, 226, 177);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SeamTool {
@@ -27,6 +31,7 @@ pub(crate) enum SeamTool {
     Inspect,
     Mark,
     Clear,
+    Pin,
 }
 
 fn seam_editable(piece: &oxy_doc::Piece) -> bool {
@@ -68,6 +73,7 @@ struct LayoutTarget {
     layout: Target,
     geometry: u64,
     seams: u64,
+    pins: u64,
 }
 
 struct LayoutDraft {
@@ -93,6 +99,8 @@ enum LayoutAction {
     Preview(LayoutRequest),
     Apply,
     Cancel,
+    TogglePin(u32),
+    ClearPins,
 }
 
 enum LayoutRequest {
@@ -103,7 +111,7 @@ enum LayoutRequest {
 }
 
 enum DraftOperation {
-    Unwrap,
+    Unwrap { outside_base_tile: bool },
     Cut { outside_base_tile: bool },
     Stitch,
     Relax { previous_stretch: usize },
@@ -113,6 +121,7 @@ enum DraftOperation {
 struct Layout {
     islands: Vec<u32>,
     corners: Vec<[Vec2; 3]>,
+    fans: Vec<u32>,
     edges: Vec<Edge>,
     bounds: [Vec2; 2],
     count: usize,
@@ -121,6 +130,7 @@ struct Layout {
 struct Edge {
     vertices: [u32; 2],
     positions: [Vec2; 2],
+    corners: [u8; 2],
     face: usize,
     shared: bool,
 }
@@ -128,6 +138,7 @@ struct Edge {
 impl Layout {
     fn build(triangles: Vec<[u32; 3]>, corners: Vec<[Vec2; 3]>) -> Self {
         let mut parents: Vec<_> = (0..triangles.len()).collect();
+        let mut uv_parents: Vec<_> = (0..corners.len() * 3).collect();
         let mut edges = Vec::<Edge>::new();
         let mut lookup = HashMap::new();
         let [mut lo, mut hi] = [Vec2::ZERO, Vec2::ONE];
@@ -146,11 +157,22 @@ impl Layout {
                 let key = ([indices[a], indices[b]], bits(uv[a]), bits(uv[b]));
                 let index: usize = *lookup.entry(key).or_insert(edges.len());
                 if let Some(edge) = edges.get_mut(index) {
-                    let (a, b) = (root(&mut parents, face), root(&mut parents, edge.face));
-                    parents[a.max(b)] = a.min(b);
+                    let (first, second) = (root(&mut parents, face), root(&mut parents, edge.face));
+                    parents[first.max(second)] = first.min(second);
+                    for (here, there) in [a, b].into_iter().zip(edge.corners) {
+                        let here = root(&mut uv_parents, face * 3 + here);
+                        let there = root(&mut uv_parents, edge.face * 3 + there as usize);
+                        uv_parents[here.max(there)] = here.min(there);
+                    }
                     edge.shared = true;
                 } else {
-                    edges.push(Edge { vertices: key.0, positions: [uv[a], uv[b]], face, shared: false });
+                    edges.push(Edge {
+                        vertices: key.0,
+                        positions: [uv[a], uv[b]],
+                        corners: [a as u8, b as u8],
+                        face,
+                        shared: false,
+                    });
                 }
             }
         }
@@ -169,7 +191,28 @@ impl Layout {
             .collect();
         // Keep island outlines first when tessellation exceeds the pane's draw budget.
         edges.sort_by_key(|edge| edge.shared);
-        Self { islands, corners, edges, bounds: [lo, hi], count }
+        let fans = (0..uv_parents.len()).map(|i| root(&mut uv_parents, i) as u32).collect();
+        Self { islands, corners, fans, edges, bounds: [lo, hi], count }
+    }
+
+    fn pick_pin(&self, point: Vec2, radius: f32, island: Option<u32>) -> Option<u32> {
+        let mut best = None::<(bool, f32, u32)>;
+        for (index, (&fan, uv)) in self.fans.iter().zip(self.corners.iter().flatten()).enumerate() {
+            let id = self.islands[index / 3];
+            if fan as usize != index || id == 0 {
+                continue;
+            }
+            let distance = uv.distance_squared(point);
+            let preferred = Some(id) == island;
+            if distance <= radius * radius
+                && best.is_none_or(|(was_preferred, nearest, _)| {
+                    (preferred && !was_preferred) || (preferred == was_preferred && distance < nearest)
+                })
+            {
+                best = Some((preferred, distance, fan));
+            }
+        }
+        best.map(|(_, _, fan)| fan)
     }
 
     fn pick(&self, point: Vec2, selected: Option<u32>) -> Option<u32> {
@@ -336,12 +379,14 @@ impl UvView {
                         enabled && self.layout.as_ref().is_some_and(|layout| layout.count > 0),
                         egui::Button::new("Relax UVs"),
                     )
-                    .on_hover_text("Reduce stretch inside UV islands while holding their borders in place")
+                    .on_hover_text("Reduce stretch while holding island borders and pins in place")
                     .clicked()
                 {
                     action = Some(LayoutAction::Preview(LayoutRequest::Relax));
                 }
-                let island = self.selected.filter(|_| self.seam_tool == SeamTool::Inspect && !self.edge_editor.active);
+                let island = self.selected.filter(|_| {
+                    matches!(self.seam_tool, SeamTool::Inspect | SeamTool::Pin) && !self.edge_editor.active
+                });
                 if ui
                     .add_enabled(enabled && island.is_some(), egui::Button::new("Re-unwrap island"))
                     .on_hover_text("Rebuild only the selected island's UVs")
@@ -364,6 +409,9 @@ impl UvView {
                 DraftOperation::ReunwrapIsland { outside_base_tile: true, .. } => {
                     ui.small("The rebuilt island is outside the base tile.");
                 }
+                DraftOperation::Unwrap { outside_base_tile: true } => {
+                    ui.small("Some rebuilt UVs are outside the base tile.");
+                }
                 _ => {}
             }
         }
@@ -383,6 +431,7 @@ impl UvView {
         can_mark: bool,
         has_textures: bool,
         seams: &[[u32; 2]],
+        pins: &[u32],
     ) -> Option<LayoutAction> {
         ui.horizontal_wrapped(|ui| {
             ui.strong("UVs");
@@ -396,6 +445,10 @@ impl UvView {
                     .on_hover_text("Click an interior edge on the model to mark it for unwrapping");
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam")
                     .on_hover_text("Click a marked edge on the model to clear the mark");
+                ui.add_enabled_ui(self.layout.as_ref().is_some_and(|layout| layout.count > 0), |ui| {
+                    ui.selectable_value(&mut self.seam_tool, SeamTool::Pin, "UV pins")
+                        .on_hover_text("Click a UV point to pin or unpin it. Scroll to zoom.");
+                });
                 if self.seam_tool != previous {
                     self.edge_editor.active = false;
                     self.edge_editor.clear();
@@ -411,14 +464,14 @@ impl UvView {
                 }
             })
             .response
-            .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit seams");
+            .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit UVs");
         });
         let mut action = self.layout_controls(ui, can_mark, has_textures);
         let editing_edges = self.edge_editor.active && self.draft.is_none() && self.layout_job.is_none();
         if editing_edges && let Some(edit) = self.edge_editor.controls(ui, can_mark && self.layout.is_some()) {
             action = Some(LayoutAction::Preview(LayoutRequest::Edge(edit)));
         }
-        if can_mark && self.seam_tool != SeamTool::Inspect {
+        if can_mark && matches!(self.seam_tool, SeamTool::Mark | SeamTool::Clear) {
             let count = seams.len();
             ui.small(if count == 1 { "1 marked seam".to_owned() } else { format!("{count} marked seams") });
         }
@@ -433,11 +486,22 @@ impl UvView {
                     egui::Checkbox::new(&mut self.pick, "Pick islands"),
                 )
                 .on_hover_text("Click the model to select an island. Turn off to resume painting.");
+                if self.seam_tool == SeamTool::Pin
+                    && self.draft.is_none()
+                    && ui
+                        .add_enabled(
+                            can_mark && !pins.is_empty() && self.layout_job.is_none(),
+                            egui::Button::new("Clear pins"),
+                        )
+                        .clicked()
+                {
+                    action = Some(LayoutAction::ClearPins);
+                }
             });
         });
         if let Some(draft) = &mut self.draft {
             ui.horizontal_wrapped(|ui| {
-                if matches!(draft.operation, DraftOperation::Unwrap | DraftOperation::ReunwrapIsland { .. }) {
+                if matches!(draft.operation, DraftOperation::Unwrap { .. } | DraftOperation::ReunwrapIsland { .. }) {
                     ui.checkbox(
                         &mut draft.show_proposed,
                         egui::RichText::new(format!("Proposed seams ({})", draft.proposed.len())).color(PROPOSED_COLOR),
@@ -517,7 +581,16 @@ impl UvView {
         }
         let click = response.clicked().then(|| response.interact_pointer_pos()).flatten();
         if !editing_edges && let Some(pos) = click {
-            self.selected = layout.pick(view.uv(pos), self.selected);
+            if self.seam_tool == SeamTool::Pin && self.draft.is_none() {
+                if can_mark
+                    && self.layout_job.is_none()
+                    && let Some(pin) = layout.pick_pin(view.uv(pos), 7.0 / view.scale, self.selected)
+                {
+                    action = Some(LayoutAction::TogglePin(pin));
+                }
+            } else {
+                self.selected = layout.pick(view.uv(pos), self.selected);
+            }
         }
         let accent = Color32::from_rgb(80, 194, 252);
         let edge_count = if !editing_edges && layout.edges.len() > MAX_DRAWN_EDGES {
@@ -568,6 +641,18 @@ impl UvView {
             let step = draft.proposed_segments.len().div_ceil(MAX_DRAWN_EDGES).max(1);
             for segment in draft.proposed_segments.iter().step_by(step) {
                 painter.line_segment(segment.map(screen), Stroke::new(1.6, PROPOSED_COLOR));
+            }
+        }
+        let mut drawn_pins = HashSet::new();
+        for &pin in pins {
+            let Some(&point) = layout.fans.get(pin as usize) else { continue };
+            let point = point as usize;
+            if layout.islands[point / 3] == 0 || !drawn_pins.insert(point) {
+                continue;
+            }
+            let pos = screen(layout.corners[point / 3][point % 3]);
+            if response.rect.contains(pos) {
+                painter.circle(pos, 4.0, PIN_COLOR, Stroke::new(1.0, Color32::BLACK));
             }
         }
         action
@@ -637,14 +722,17 @@ impl Editor {
         pane_ui.set_clip_rect(pane.intersect(pane_ui.clip_rect()));
         let can_mark = layout_target.is_some() && !self.job_blocks_active();
         let seams = piece.map_or(&[][..], |p| p.mesh.uv_seams());
+        let pins = piece.map_or(&[][..], |p| p.mesh.uv_pins());
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
-        match self.uv_view.panel(&mut pane_ui, message, can_mark, has_textures, seams) {
+        match self.uv_view.panel(&mut pane_ui, message, can_mark, has_textures, seams, pins) {
             Some(LayoutAction::Preview(request)) => self.begin_layout_preview(ui.ctx(), request),
             Some(LayoutAction::Apply) => {
                 self.apply_unwrap();
             }
             Some(LayoutAction::Cancel) => self.cancel_unwrap(),
+            Some(LayoutAction::TogglePin(pin)) => self.edit_uv_pins(Some(pin)),
+            Some(LayoutAction::ClearPins) => self.edit_uv_pins(None),
             None => {}
         }
         canvas
@@ -661,7 +749,12 @@ impl Editor {
     fn layout_target(&self) -> Option<LayoutTarget> {
         let layout = self.uv_target()?;
         let piece = self.uv_seam_piece()?;
-        Some(LayoutTarget { layout, geometry: piece.mesh.edit_version(), seams: piece.mesh.uv_seam_version() })
+        Some(LayoutTarget {
+            layout,
+            geometry: piece.mesh.edit_version(),
+            seams: piece.mesh.uv_seam_version(),
+            pins: piece.mesh.uv_pin_version(),
+        })
     }
 
     pub(crate) fn uv_draft_active(&self) -> bool {
@@ -672,13 +765,44 @@ impl Editor {
         self.begin_layout_preview(ctx, LayoutRequest::Unwrap);
     }
 
+    fn edit_uv_pins(&mut self, fan: Option<u32>) {
+        let Some(target) = self.layout_target() else { return };
+        if self.uv_view.layout_job.is_some() || self.uv_draft_active() {
+            return;
+        }
+        let Some(layout) = self.uv_view.ready(target.layout) else { return };
+        let mesh = &self.scene.active().mesh;
+        let (mut pins, label) = if let Some(fan) = fan {
+            let on_fan = |pin: u32| layout.fans.get(pin as usize) == Some(&fan);
+            if mesh.uv_pins().iter().copied().any(on_fan) {
+                (mesh.uv_pins().iter().copied().filter(|&pin| !on_fan(pin)).collect(), "Unpin UV point")
+            } else {
+                let mut pins = mesh.uv_pins().to_vec();
+                pins.extend(layout.fans.iter().enumerate().filter_map(|(i, &id)| (id == fan).then_some(i as u32)));
+                pins.sort_unstable();
+                (pins, "Pin UV point")
+            }
+        } else {
+            (Vec::new(), "Clear UV pins")
+        };
+        if pins == mesh.uv_pins() {
+            return;
+        }
+        let piece = self.scene.active_mut();
+        if piece.mesh.swap_uv_pins(&mut pins) {
+            let step =
+                oxy_history::Step::UvPins { piece: piece.id, topology: piece.mesh.topology_version(), previous: pins };
+            self.history.record(label, step);
+        }
+    }
+
     fn begin_layout_preview(&mut self, ctx: &egui::Context, request: LayoutRequest) {
         let Some(target) = self.layout_target() else { return };
         if self.uv_view.layout_job.is_some() || self.uv_draft_active() || self.job_blocks_active() {
             return;
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
-        let selected_faces = if let LayoutRequest::ReunwrapIsland(island) = &request {
+        let mut selected_faces = if let LayoutRequest::ReunwrapIsland(island) = &request {
             let Some(layout) = self.uv_view.ready(target.layout) else { return };
             layout.islands.iter().enumerate().filter_map(|(face, id)| (id == island).then_some(face)).collect()
         } else {
@@ -691,7 +815,11 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let (positions, triangles) = (mesh.positions.clone(), mesh.triangles.clone());
-        let uvs = if unwrap { Vec::new() } else { mesh.uvs().to_vec() };
+        let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
+        let uvs = if unwrap && pins.is_empty() { Vec::new() } else { mesh.uvs().to_vec() };
+        if unwrap && !pins.is_empty() {
+            selected_faces = (0..triangles.len()).collect();
+        }
         let seams = if uses_seams { mesh.uv_seams().to_vec() } else { Vec::new() };
         self.uv_view.next_draft += 1;
         let revision = self.uv_view.next_draft;
@@ -708,16 +836,18 @@ impl Editor {
             },
             worker: std::thread::spawn(move || {
                 let result = match request {
-                    LayoutRequest::Unwrap => oxy_topo::unwrap::unwrap_and_pack(&positions, &triangles, &seams)
-                        .map(|result| {
-                            let proposed = result
-                                .cut_edges
-                                .into_iter()
-                                .filter(|edge| seams.binary_search(edge).is_err())
-                                .collect();
-                            (DraftOperation::Unwrap, result.corners, proposed)
-                        })
-                        .map_err(|error| error.to_string()),
+                    LayoutRequest::Unwrap if pins.is_empty() => {
+                        oxy_topo::unwrap::unwrap_and_pack(&positions, &triangles, &seams)
+                            .map(|result| {
+                                let proposed = result
+                                    .cut_edges
+                                    .into_iter()
+                                    .filter(|edge| seams.binary_search(edge).is_err())
+                                    .collect();
+                                (DraftOperation::Unwrap { outside_base_tile: false }, result.corners, proposed)
+                            })
+                            .map_err(|error| error.to_string())
+                    }
                     LayoutRequest::Edge(EdgeEdit::Cut(selection)) => uv_edit::cut(&triangles, &uvs, &selection)
                         .map(|result| {
                             (
@@ -730,23 +860,24 @@ impl Editor {
                     LayoutRequest::Edge(EdgeEdit::Stitch(edge)) => uv_edit::stitch(&triangles, &uvs, edge)
                         .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
                         .map_err(|error| error.to_string()),
-                    LayoutRequest::Relax => uv_edit::relax(&positions, &triangles, &uvs)
+                    LayoutRequest::Relax => uv_edit::relax_with_pins(&positions, &triangles, &uvs, &pins)
                         .map(|corners| {
                             let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
                             (DraftOperation::Relax { previous_stretch }, corners, Vec::new())
                         })
                         .map_err(|error| error.to_string()),
-                    LayoutRequest::ReunwrapIsland(_) => {
-                        uv_edit::reunwrap_island(&positions, &triangles, &uvs, &seams, &selected_faces)
+                    LayoutRequest::Unwrap | LayoutRequest::ReunwrapIsland(_) => {
+                        uv_edit::reunwrap_island_with_pins(&positions, &triangles, &uvs, &seams, &selected_faces, &pins)
                             .map(|result| {
-                                (
+                                let operation = if unwrap {
+                                    DraftOperation::Unwrap { outside_base_tile: result.outside_base_tile }
+                                } else {
                                     DraftOperation::ReunwrapIsland {
                                         previous_stretch: result.previous_stretch,
                                         outside_base_tile: result.outside_base_tile,
-                                    },
-                                    result.corners,
-                                    result.proposed_seams,
-                                )
+                                    }
+                                };
+                                (operation, result.corners, result.proposed_seams)
                             })
                             .map_err(|error| error.to_string())
                     }
@@ -805,7 +936,7 @@ impl Editor {
             previous: draft.layout.corners,
         };
         let (label, status) = match draft.operation {
-            DraftOperation::Unwrap => ("Auto Unwrap UVs", "Applied packed UV layout"),
+            DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
@@ -835,14 +966,14 @@ impl Editor {
     }
 
     pub(crate) fn uv_seam_wire_piece(&self) -> Option<u64> {
-        (self.uv_view.seam_tool != SeamTool::Inspect).then_some(())?;
+        matches!(self.uv_view.seam_tool, SeamTool::Mark | SeamTool::Clear).then_some(())?;
         self.uv_seam_piece().map(|piece| piece.id)
     }
 
     pub(crate) fn uv_seam_hint(&self) -> Option<&'static str> {
         self.uv_seam_wire_piece()?;
         match self.uv_view.seam_tool {
-            SeamTool::Inspect => None,
+            SeamTool::Inspect | SeamTool::Pin => None,
             SeamTool::Mark => Some("Click an interior edge to mark a seam · drag empty space to orbit"),
             SeamTool::Clear => Some("Click a marked edge to clear it · drag empty space to orbit"),
         }
@@ -1158,6 +1289,82 @@ mod tests {
         assert_eq!(editor.scene.active().mesh.to_data(), original);
         editor.redo_scene();
         assert_eq!(editor.scene.active().mesh.to_data(), expected);
+    }
+
+    #[test]
+    fn uv_pin_keeps_a_welded_point_fixed_through_reunwrap_and_undo() {
+        let points = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y, Vec2::splat(0.5)];
+        let pinned_uv = Vec2::new(0.7, 0.24);
+        let mut data =
+            Mesh::new(points.iter().map(|p| p.extend(0.0)).collect(), vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]])
+                .to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|face| {
+                face.map(|v| {
+                    let p = data.positions[v as usize].truncate();
+                    if p == points[4] { pinned_uv } else { p }
+                })
+            })
+            .collect();
+        let mut editor = paint_editor(Mesh::from_data(data));
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while editor.uv_view.layout.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            frame(&mut editor, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        let layout = editor.uv_view.layout.as_ref().unwrap();
+        let island = layout.pick(pinned_uv, None).unwrap();
+        let pin = layout.pick_pin(pinned_uv, 0.01, Some(island)).unwrap();
+        editor.edit_uv_pins(Some(pin));
+        let original = editor.scene.active().mesh.to_data();
+        assert_eq!(original.uv_pins.len(), 4);
+
+        preview(&mut editor, &ctx, LayoutRequest::ReunwrapIsland(island));
+        assert!(editor.apply_unwrap());
+        let after = editor.scene.active().mesh.to_data();
+        assert_ne!(original.uv, after.uv);
+        assert_eq!(original.uv_pins, after.uv_pins);
+        for pin in after.uv_pins {
+            assert_eq!(after.uv[pin as usize / 3][pin as usize % 3], pinned_uv);
+        }
+        editor.undo_scene();
+        assert_eq!(editor.scene.active().mesh.to_data(), original);
+        editor.undo_scene();
+        assert!(editor.scene.active().mesh.uv_pins().is_empty());
+        editor.redo_scene();
+        assert_eq!(editor.scene.active().mesh.to_data(), original);
+
+        preview(&mut editor, &ctx, LayoutRequest::Unwrap);
+        let draft = editor.uv_view.draft.as_ref().unwrap();
+        for &pin in &original.uv_pins {
+            assert_eq!(draft.layout.corners[pin as usize / 3][pin as usize % 3], pinned_uv);
+        }
+        editor.cancel_unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while editor.uv_view.layout.is_none() {
+            frame(&mut editor, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            assert!(std::time::Instant::now() < deadline);
+        }
+        editor.edit_uv_pins(None);
+        assert!(editor.scene.active().mesh.uv_pins().is_empty());
+        editor.undo_scene();
+        assert_eq!(editor.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
+    fn pick_pin_can_distinguish_uv_copies_touching_across_a_seam() {
+        let layout = Layout::build(
+            vec![[0, 1, 2], [1, 0, 3]],
+            vec![[Vec2::ZERO, Vec2::X, Vec2::Y], [Vec2::X * 2.0, Vec2::ZERO, -Vec2::Y]],
+        );
+        assert_eq!(layout.count, 2);
+        assert_eq!(layout.pick_pin(Vec2::ZERO, 0.01, Some(1)), Some(0));
+        assert_eq!(layout.pick_pin(Vec2::ZERO, 0.01, Some(2)), Some(4));
     }
 
     #[test]

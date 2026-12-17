@@ -164,6 +164,9 @@
 //! - `UVSM` (optional): edges marked for a future unwrap on the preceding
 //!   single-level `PIEC`: `count:u32 (a:u32 b:u32)*count` in piece vertex
 //!   order. Older readers skip it. This section is independent of `UVCO`.
+//! - `UVPN` (optional): pinned UV corners on the preceding piece as a u32
+//!   count and u32 corner indices (triangle index times three plus corner).
+//!   Older readers skip it and retain the `UVCO` coordinates.
 //! - `MRPC` (optional): unclamped active-level RGB for additive painted
 //!   layers, `count:u32 (vertex:u32 rgb:f32*3)*count`, for clipped vertices
 //!   in active-level order.
@@ -627,6 +630,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
         }
         if !p.mesh.uv.is_empty() && p.mesh.uv.len() == p.mesh.triangles.len() {
             sections.push((*b"UVCO", encode_uvs(&p.mesh.uv)));
+            if !p.mesh.uv_pins.is_empty() {
+                sections.push((*b"UVPN", encode_uv_pins(&p.mesh.uv_pins)));
+            }
         }
         if p.multires.is_none() && !p.mesh.uv_seams.is_empty() {
             sections.push((*b"UVSM", encode_uv_seams(&p.mesh.uv_seams)));
@@ -1839,6 +1845,13 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                 match decode_uv_seams(&raw) {
                     Ok(seams) => piece.mesh.uv_seams = seams,
                     Err(e) => log::warn!("ignoring UV seams on piece {:?}: {e}", piece.name),
+                }
+            }
+            b"UVPN" => {
+                let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("UVPN before any piece".into()))?;
+                match decode_uv_pins(&raw) {
+                    Ok(pins) => piece.mesh.uv_pins = pins,
+                    Err(e) => log::warn!("ignoring UV pins on piece {:?}: {e}", piece.name),
                 }
             }
             b"POLY" => {
@@ -4087,6 +4100,22 @@ fn decode_uv_seams(raw: &[u8]) -> Result<Vec<[u32; 2]>> {
     (0..count).map(|_| Ok([r.u32()?, r.u32()?])).collect()
 }
 
+fn encode_uv_pins(pins: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(4 + pins.len() * 4);
+    bytes.extend_from_slice(&(pins.len() as u32).to_le_bytes());
+    for pin in pins {
+        bytes.extend_from_slice(&pin.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_uv_pins(raw: &[u8]) -> Result<Vec<u32>> {
+    let mut r = Reader { data: raw, pos: 0 };
+    let count = r.u32()? as usize;
+    r.check(count, 4)?;
+    (0..count).map(|_| r.u32()).collect()
+}
+
 fn encode_uvs(uv: &[[oxy_mesh::Vec2; 3]]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(4 + uv.len() * 24);
     bytes.extend_from_slice(&(uv.len() as u32).to_le_bytes());
@@ -5143,6 +5172,22 @@ mod tests {
         // UVs that don't cover every triangle aren't written.
         s.pieces[0].mesh.uv.pop();
         assert_eq!(encode(&s).windows(4).filter(|w| w == b"UVCO").count(), 0);
+    }
+
+    #[test]
+    fn uv_pins_roundtrip_and_are_optional() {
+        let mut s = sample();
+        assert!(!encode(&s).windows(4).any(|tag| tag == b"UVPN"));
+        let m = &mut s.pieces[0].mesh;
+        m.uv = vec![[oxy_mesh::Vec2::ZERO, oxy_mesh::Vec2::X, oxy_mesh::Vec2::Y]; m.triangles.len()];
+        m.uv_pins = vec![1, 2];
+        let bytes = encode(&s);
+        assert!(bytes.windows(4).any(|tag| tag == b"UVPN"));
+        let d = decode(&bytes).unwrap();
+        assert_eq!(d.pieces[0].mesh.uv_pins, [1, 2]);
+        assert_eq!(d.pieces[0].mesh.uv, s.pieces[0].mesh.uv);
+        s.pieces[0].mesh.uv.clear();
+        assert!(!encode(&s).windows(4).any(|tag| tag == b"UVPN"));
     }
 
     #[test]

@@ -125,6 +125,11 @@ enum Change {
         topology: u64,
         corners: Vec<[glam::Vec2; 3]>,
     },
+    UvPins {
+        piece: u64,
+        topology: u64,
+        pins: Vec<u32>,
+    },
     UvSeam {
         piece: u64,
         topology: u64,
@@ -252,6 +257,11 @@ pub enum Step {
         topology: u64,
         previous: Vec<[glam::Vec2; 3]>,
     },
+    UvPins {
+        piece: u64,
+        topology: u64,
+        previous: Vec<u32>,
+    },
     UvSeam {
         piece: u64,
         topology: u64,
@@ -308,6 +318,7 @@ impl From<Step> for Change {
             Step::RenderMaterial { piece, previous } => Change::RenderMaterial { piece, surface: previous },
             Step::RenderTextures { piece, previous } => Change::RenderTextures { piece, textures: Box::new(previous) },
             Step::UvLayout { piece, topology, previous } => Change::UvLayout { piece, topology, corners: previous },
+            Step::UvPins { piece, topology, previous } => Change::UvPins { piece, topology, pins: previous },
             Step::UvSeam { piece, topology, edge, previous } => {
                 Change::UvSeam { piece, topology, edge, marked: previous }
             }
@@ -392,6 +403,7 @@ impl Change {
             | Change::RenderTextures { piece, .. }
             | Change::UvSeam { piece, .. }
             | Change::UvLayout { piece, .. }
+            | Change::UvPins { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. }
@@ -432,6 +444,7 @@ impl Change {
             | Change::RenderTextures { piece, .. }
             | Change::UvSeam { piece, .. }
             | Change::UvLayout { piece, .. }
+            | Change::UvPins { piece, .. }
             | Change::Parent { piece, .. }
             | Change::Link { piece, .. }
             | Change::Cage { piece, .. }
@@ -449,8 +462,12 @@ impl Change {
     }
 
     fn bytes(&self) -> usize {
-        let mesh_bytes =
-            |m: &Mesh| m.vertex_count() * 44 + m.triangle_count() * 30 + std::mem::size_of_val(m.uv_seams());
+        let mesh_bytes = |m: &Mesh| {
+            m.vertex_count() * 44
+                + m.triangle_count() * 30
+                + std::mem::size_of_val(m.uv_seams())
+                + std::mem::size_of_val(m.uv_pins())
+        };
         match self {
             Change::Chunks { snaps, .. } => {
                 snaps.iter().map(|s| s.positions.len() * 16 + s.color.len() * 12 + 32).sum()
@@ -497,6 +514,7 @@ impl Change {
             }
             Change::UvSeam { .. } => 32,
             Change::UvLayout { corners, .. } => std::mem::size_of_val(corners.as_slice()) + 32,
+            Change::UvPins { pins, .. } => std::mem::size_of_val(pins.as_slice()) + 32,
             Change::Link { .. } => 80,
             Change::SdfModel { model, .. } => model.as_ref().map_or(0, |model| {
                 std::mem::size_of_val(model.as_ref())
@@ -646,6 +664,10 @@ impl Change {
             Change::UvLayout { piece, topology, corners } => {
                 let mesh = &mut scene.get_mut(*piece)?.mesh;
                 (mesh.topology_version() == *topology && mesh.swap_uvs(corners)).then_some(*piece)
+            }
+            Change::UvPins { piece, topology, pins } => {
+                let mesh = &mut scene.get_mut(*piece)?.mesh;
+                (mesh.topology_version() == *topology && mesh.swap_uv_pins(pins)).then_some(*piece)
             }
             Change::UvSeam { piece, topology, edge, marked } => {
                 let mesh = &mut scene.get_mut(*piece)?.mesh;

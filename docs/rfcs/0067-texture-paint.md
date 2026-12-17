@@ -140,6 +140,19 @@ space in the base tile or place them beside the atlas and flag that placement
 in the preview. The saved layout and all UV coordinates outside the selection
 stay in place during preview. Apply commits the edit as one Undo step.
 
+### Pin UV points
+
+Choose **UV pins** in the UV pane and click a UV point to pin or unpin it.
+A pin holds a connected UV vertex, including its corners on neighboring
+faces. A copy across a seam can be pinned separately. Pins save with the
+project, and pin changes can be undone. **Clear pins** clears the active
+piece's pins.
+
+Relax holds pins along with island borders. When re-unwrapping, fit rebuilt
+charts to their pins and distribute the remaining adjustment over unpinned
+points. If the constraints would collapse, fold, or overlap the rebuilt
+layout, report the conflict and keep the saved layout available.
+
 ## Paintable layer masks
 
 In **Paint > Texture paint > Texture layers**, select a Paint or Fill

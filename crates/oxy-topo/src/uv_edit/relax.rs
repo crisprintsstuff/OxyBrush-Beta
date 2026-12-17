@@ -151,6 +151,16 @@ impl StretchFace {
 /// corner fans move as one point and every UV border endpoint stays fixed.
 /// The objective is the area-weighted directional stretch in each triangle.
 pub fn relax(positions: &[Vec3], triangles: &[[u32; 3]], uv: &[[Vec2; 3]]) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    relax_with_pins(positions, triangles, uv, &[])
+}
+
+/// Relax a UV layout while also holding the corner fans named by the pins.
+pub fn relax_with_pins(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uv: &[[Vec2; 3]],
+    pins: &[u32],
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     if triangles.len() != uv.len()
         || uv.iter().flatten().any(|p| !p.is_finite())
         || triangles.iter().flatten().any(|&v| v as usize >= positions.len())
@@ -160,7 +170,11 @@ pub fn relax(positions: &[Vec3], triangles: &[[u32; 3]], uv: &[[Vec2; 3]]) -> Re
 
     let faces: Vec<_> =
         triangles.iter().zip(uv).map(|(&triangle, &uv)| StretchFace::new(positions, triangle, uv)).collect();
-    let Fans { corners, pinned } = Fans::build(triangles, uv, &faces);
+    let Fans { corners, mut pinned } = Fans::build(triangles, uv, &faces);
+    for &pin in pins {
+        let vertex = *corners.get(pin as usize).ok_or(UvEditError::InvalidLayout)?;
+        pinned[vertex] = true;
+    }
     let indices = corners.as_chunks::<3>().0;
     let mut points: Vec<_> = uv.iter().flatten().map(|p| p.as_dvec2()).collect();
     let mut incident = vec![Vec::<(usize, usize)>::new(); points.len()];
@@ -295,5 +309,32 @@ mod tests {
         // The seam tip touches at a single UV point. It still belongs to an island border.
         uv[0][1].y -= 0.25;
         assert_eq!(relax(&positions, &FAN, &uv), Err(UvEditError::NoRelaxation));
+    }
+
+    #[test]
+    fn relax_holds_the_whole_pinned_fan_while_other_interiors_move() {
+        let positions: Vec<_> = (0..12).map(|i| Vec3::new((i % 4) as f32, (i / 4) as f32, 0.0)).collect();
+        let faces: Vec<_> = (0..2)
+            .flat_map(|y| {
+                (0..3).flat_map(move |x| {
+                    let a = y * 4 + x;
+                    [[a, a + 1, a + 5], [a, a + 5, a + 4]]
+                })
+            })
+            .collect();
+        let mut points: Vec<_> = positions.iter().map(|p| p.truncate()).collect();
+        points[6] = Vec2::new(2.28, 0.66);
+        let uv: Vec<_> = faces.iter().map(|tri| tri.map(|v| points[v as usize])).collect();
+        let pin = faces.iter().flatten().position(|&vertex| vertex == 5).unwrap() as u32;
+        let relaxed = relax_with_pins(&positions, &faces, &uv, &[pin]).unwrap();
+        let mut moved = false;
+        for (&vertex, &uv) in faces.iter().flatten().zip(relaxed.iter().flatten()) {
+            if vertex == 5 {
+                assert_eq!(uv, points[5]);
+            } else if vertex == 6 {
+                moved |= uv != points[6];
+            }
+        }
+        assert!(moved);
     }
 }
