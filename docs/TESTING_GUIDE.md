@@ -47,6 +47,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 2. In **Mesh > Live Boolean…**, build a stack with two visible operands. Keep **Preview resolution** at 64 and select **Bake resolution** 512. Bake and check that the result has more triangles than the preview. Undo should restore the setup and show both operands.
 3. Repeat with **Match preview** to bake at the interactive resolution.
 
+## UV Cut and Stitch smoke test
+
+1. In **Paint > UV view**, apply a layout on a single-level piece. Choose **UV edges**, scroll to zoom, and middle-drag to pan.
+2. Shift-click an interior edge path connecting two borders. Choose **Cut**. Check that the detached UVs are visible and that **Cancel** restores the starting layout.
+3. Preview and apply the cut again. Select one matching border edge on the island you want to hold in place, then choose **Stitch**. Check that its counterpart rotates or moves into place and that a single Undo restores the cut.
+
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.

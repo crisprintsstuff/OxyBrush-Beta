@@ -15,6 +15,7 @@ pub mod splat_mesh;
 pub mod transfer;
 pub mod unwrap;
 pub mod uv_cut;
+pub mod uv_edit;
 pub mod uv_seams;
 pub mod winding;
 
