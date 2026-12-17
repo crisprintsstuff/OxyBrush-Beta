@@ -12,13 +12,13 @@ Manual retopology ([RFC 0012](0012-retopology.md)) is the right tool for
 eyes and joints; artists also want a one-shot automatic pass that turns a
 dense sculpt into a lighter, mostly-quad mesh that follows the form.
 
-The ROADMAP already names the Instant Meshes / QuadriFlow research line for
-this. Discord requested Autoremesher ([#529](https://github.com/crisprintsstuff/OxyBrush/issues/529)),
-an MIT-licensed desktop tool built on C++ stacks (Geogram, libigl, …). OxyBrush
-cannot ship that stack: **pure Rust**, no C/C++ toolchain, and **no GPL**
-dependencies or ports (Instant Meshes’ reference code and CoMISo are
-copyleft; we use published papers only — see
-[CLEAN_ROOM.md](../CLEAN_ROOM.md)).
+The roadmap names the Instant Meshes and QuadriFlow research line. The
+[Autoremesher request](https://github.com/crisprintsstuff/OxyBrush/issues/529)
+references an MIT-licensed desktop tool built on C++ libraries such as
+Geogram and libigl. OxyRemesh implements the pipeline in Rust and follows
+the workspace's rules for compatible source licenses and dependencies.
+The original field-aligned implementation drew on the published Instant
+Meshes paper. [Clean-room log](../CLEAN_ROOM.md)
 
 ## Decision
 
@@ -320,10 +320,17 @@ when applying will remove the old UV layout.
 
 - Jakob et al., *Instant Field-Aligned Meshes*, SIGGRAPH Asia 2015
   ([project page / PDF](https://igl.ethz.ch/projects/instant-meshes/))
+- The Instant Meshes reference implementation at commit `7b316086` uses
+  BSD 3-Clause–style terms with an additional grant for enhancements shared
+  publicly or directly with the authors without a separate written license
+  agreement. The terms permit source and binary redistribution, including
+  modifications, subject to the notice, disclaimer, and endorsement
+  conditions. Check the terms of the specific files and any bundled
+  dependencies before reuse, and retain the applicable notices.
+  [License at the reviewed revision](https://github.com/wjakob/instant-meshes/blob/7b3160864a2e1025af498c84cfed91cbfb613698/LICENSE.txt)
 - Issue [#529](https://github.com/crisprintsstuff/OxyBrush/issues/529) and
   Autoremesher ([huxingyi/autoremesher](https://github.com/huxingyi/autoremesher),
-  MIT since 1.0.0). Phase 1–3 used the README only; Phase 4 studies the MIT
-  algorithm sources (isoline extract, hole fill, cleanup). Instant Meshes
-  reference C++ remains GPL and is not opened. Eigen is not linked (pure Rust
-  solvers for any MIQP port).
+  MIT since 1.0.0). Phases 1–3 used the README. Phase 4 studies the MIT
+  algorithm sources for isoline extraction, hole filling, and cleanup.
+  Any MIQP solver in OxyRemesh follows the pure Rust requirement.
 - QuadriFlow remains a research option alongside Phase 4
