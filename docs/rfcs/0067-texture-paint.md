@@ -121,6 +121,15 @@ stretch before **Apply UV layout**, which records the edit in one Undo step.
 **Cancel** restores the saved coordinates. Existing texture pixels stay in
 place and may appear on different parts of the model after an edit.
 
+### Relax island interiors
+
+**Relax UVs** in UV view reduces directional stretch in an applied layout.
+The operation holds existing island borders and seam endpoints at their
+current coordinates. It preserves every triangle's UV winding and leaves
+collapsed faces and existing folds in place. Islands with no movable
+interior points stay unchanged. The preview compares stretch before and
+after and uses the same overlap review, Apply, and Cancel as other UV edits.
+
 ## Paintable layer masks
 
 In **Paint > Texture paint > Texture layers**, select a Paint or Fill

@@ -8,7 +8,7 @@ use crate::uv_cut::UvCutTopology;
 
 mod projected;
 mod review;
-pub use review::{UnwrapReview, review_layout};
+pub use review::{UnwrapReview, review_layout, stretch_count};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnwrapError {

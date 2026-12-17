@@ -12,27 +12,35 @@ pub struct UnwrapReview {
 /// Inspect a layout in source triangle order. Directional stretch compares
 /// the two singular values of each triangle's surface-to-UV transform.
 pub fn review_layout(positions: &[Vec3], triangles: &[[u32; 3]], corners: &[[Vec2; 3]]) -> UnwrapReview {
-    let stretched = triangles
-        .iter()
-        .zip(corners)
-        .enumerate()
-        .filter_map(|(face, (&triangle, &uv))| {
-            let [Some(a), Some(b), Some(c)] = triangle.map(|v| positions.get(v as usize).map(|p| p.as_dvec3())) else {
-                return None;
-            };
-            let (ab, ac) = (b - a, c - a);
-            let width = ab.length();
-            let height = ab.cross(ac).length() / width;
-            let [u, v, w] = uv.map(|p| p.as_dvec2());
-            let x = (v - u) / width;
-            let y = (w - u - x * ab.dot(ac) / width) / height;
-            // ||J||² / |det J| = ratio + 1/ratio. At 2:1 this is 2.5.
-            (width > 0.0 && height > 0.0 && x.length_squared() + y.length_squared() > 2.5 * x.perp_dot(y).abs())
-                .then_some(face)
-        })
-        .collect();
+    let stretched = stretched_faces(positions, triangles, corners).collect();
     let (overlapping, overlap_complete) = check_overlaps(corners);
     UnwrapReview { stretched, overlapping, overlap_complete }
+}
+
+/// Count triangles whose directional stretch exceeds 2:1.
+pub fn stretch_count(positions: &[Vec3], triangles: &[[u32; 3]], corners: &[[Vec2; 3]]) -> usize {
+    stretched_faces(positions, triangles, corners).count()
+}
+
+fn stretched_faces<'a>(
+    positions: &'a [Vec3],
+    triangles: &'a [[u32; 3]],
+    corners: &'a [[Vec2; 3]],
+) -> impl Iterator<Item = usize> + 'a {
+    triangles.iter().zip(corners).enumerate().filter_map(|(face, (&triangle, &uv))| {
+        let [Some(a), Some(b), Some(c)] = triangle.map(|v| positions.get(v as usize).map(|p| p.as_dvec3())) else {
+            return None;
+        };
+        let (ab, ac) = (b - a, c - a);
+        let width = ab.length();
+        let height = ab.cross(ac).length() / width;
+        let [u, v, w] = uv.map(|p| p.as_dvec2());
+        let x = (v - u) / width;
+        let y = (w - u - x * ab.dot(ac) / width) / height;
+        // ||J||² / |det J| = ratio + 1/ratio. At 2:1 this is 2.5.
+        (width > 0.0 && height > 0.0 && x.length_squared() + y.length_squared() > 2.5 * x.perp_dot(y).abs())
+            .then_some(face)
+    })
 }
 
 pub(super) fn check_overlaps(corners: &[[Vec2; 3]]) -> (Vec<usize>, bool) {
