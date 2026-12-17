@@ -43,8 +43,30 @@ fn stretched_faces<'a>(
     })
 }
 
-pub(super) fn check_overlaps(corners: &[[Vec2; 3]]) -> (Vec<usize>, bool) {
+pub(crate) fn check_overlaps(corners: &[[Vec2; 3]]) -> (Vec<usize>, bool) {
     find_overlaps(corners, corners.len().saturating_mul(64).max(1_000_000))
+}
+
+/// Check a proposed placement against stationary triangles. Existing overlap
+/// between stationary faces does not count against the new placement.
+pub(crate) fn clear_of_unselected_uvs(original: &[[Vec2; 3]], selected: &[bool], proposed: &[[Vec2; 3]]) -> bool {
+    let mut obstacles: Vec<_> = original
+        .iter()
+        .zip(selected)
+        .enumerate()
+        .filter_map(|(i, (&uv, &selected))| if selected { None } else { Face::new(i, uv) })
+        .collect();
+    let tree = Node::build(&mut obstacles);
+    let mut budget = proposed.len().saturating_mul(64).max(1_000_000);
+    proposed.iter().enumerate().all(|(i, &uv)| {
+        Face::new(i, uv).is_some_and(|query| {
+            let triangle = uv.map(|p| p.as_dvec2());
+            tree.visit(query.bounds, &mut budget, &mut |face| {
+                overlaps_area(triangle, original[face.index].map(|p| p.as_dvec2()))
+            })
+            .is_continue()
+        })
+    })
 }
 
 type Bounds = [Vec2; 2];

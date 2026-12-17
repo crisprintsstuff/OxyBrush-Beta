@@ -130,6 +130,16 @@ collapsed faces and existing folds in place. Islands with no movable
 interior points stay unchanged. The preview compares stretch before and
 after and uses the same overlap review, Apply, and Cancel as other UV edits.
 
+### Re-unwrap a selected island
+
+Select an island in the UV pane or pick it on the model. **Re-unwrap island**
+flattens only its faces and uses any existing seam marks within that selection.
+Curved regions can produce multiple charts. Fit the resulting charts near the
+original position when they clear the surrounding UVs. Otherwise use free
+space in the base tile or place them beside the atlas and flag that placement
+in the preview. The saved layout and all UV coordinates outside the selection
+stay in place during preview. Apply commits the edit as one Undo step.
+
 ## Paintable layer masks
 
 In **Paint > Texture paint > Texture layers**, select a Paint or Fill

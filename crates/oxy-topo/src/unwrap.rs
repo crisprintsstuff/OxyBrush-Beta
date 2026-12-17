@@ -9,6 +9,7 @@ use crate::uv_cut::UvCutTopology;
 mod projected;
 mod review;
 pub use review::{UnwrapReview, review_layout, stretch_count};
+pub(crate) use review::{check_overlaps, clear_of_unselected_uvs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnwrapError {
