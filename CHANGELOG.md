@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.6] - 2026-12-17
+
 ### Added
 
 - **Sculpt Live Boolean operands.** See the selected base or cutter over the Boolean result. Brush the original mesh and watch the result update in the background.
@@ -1872,7 +1874,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.7...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.6...HEAD
+[6.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.9...v6.0.0-beta.6
 [6.0.0-beta.4.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.1...v6.0.0-beta.4.2
 [6.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...v6.0.0-beta.2
 [6.0.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v5.0.0-beta.11...v6.0.0-beta.1

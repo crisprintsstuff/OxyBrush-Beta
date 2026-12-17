@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.4.2](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.4.2).
+Download [OxyBrush Beta 6.0.0-beta.6](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.6).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.4.2](https://github.com/crisprintsstuff/OxyBr
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.4.2-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.6-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.0.0-beta.6 workflow
+
+1. Use a copy of a mapped, single-level piece. Open **Mesh > OxyRemesh flow guides…** and preview a remesh. Try a cube for edge flow or a baked SDF handle for a locked rim. Compare the face target, inspect the preview method, and check that the rim forms a closed loop and the hole stays open.
+2. On the mapped piece, open **Paint > UV view**. Turn on **Checker**, then cut and stitch a border, pin a UV point, relax an island, re-unwrap an island, or move a selection. Check the stretch and overlap overlays before applying. Try Undo, then save and reopen the project to check the edited layout and pins.
+3. With the UV layout applied, use **Paint > Texture paint > Projection paint** and stroke across a seam. Orbit, switch to **Roughness** or **Metallic**, and paint again. Apply the draft and export a PNG from **Texture layers**. Check that the exported image contains the applied strokes.
+
+UV edits leave the texture pixels in place. Moving or rebuilding islands changes where existing paint appears on the model, so finish arranging the layout before painting.
 
 ## High-resolution volume bake smoke test
 
