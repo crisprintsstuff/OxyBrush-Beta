@@ -1,7 +1,7 @@
 //! Bounded half-resolution sampling for smooth parts of the
 //! signed field. The contour uses the same fine lattice at every seam.
 
-use super::{Operation, Primitive, Shape, field::FieldTile, shape_distance};
+use super::{Operation, Primitive, Shape, compose, field::FieldTile, shape_distance};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode};
 use glam::{IVec3, Mat3, Quat, Vec3};
 use oxy_mesh::Aabb;
@@ -23,7 +23,7 @@ impl Source {
     fn distance(self, point: Vec3) -> f32 {
         let distance = shape_distance(self.primitive.shape, point - self.primitive.center, self.inverse_rotation);
         match self.primitive.operation {
-            Operation::Add => distance,
+            Operation::Add | Operation::Intersect => distance,
             Operation::Subtract => -distance,
         }
     }
@@ -34,7 +34,7 @@ impl Source {
             let extent = bounds.extent() * 0.5;
             let lo = (offset - extent).max(Vec3::ZERO).length() - radius;
             let hi = (offset + extent).length() - radius;
-            return if self.primitive.operation == Operation::Add { (lo, hi) } else { (-hi, -lo) };
+            return if self.primitive.operation == Operation::Subtract { (-hi, -lo) } else { (lo, hi) };
         }
         // An affine face reaches its extrema at the corners.
         (0..8)
@@ -74,6 +74,7 @@ impl Source {
                             .all(|other| max[other] < -tolerance && min[axis] > max[other] + tolerance)
                 })
             }
+            Shape::Cylinder { .. } | Shape::Capsule { .. } | Shape::RoundedBox { .. } => false,
         }
     }
 }
@@ -87,16 +88,18 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
     for &(primitive, inverse_rotation) in local {
         let source = Source { primitive, inverse_rotation };
         let next = source.distance(bounds.center());
-        let clear = (center - next).abs() > separation;
+        let clear = (center - next).abs() > separation + primitive.blend;
         let wins = match primitive.operation {
             Operation::Add => next < center,
-            Operation::Subtract => next > center,
+            Operation::Subtract | Operation::Intersect => next > center,
         };
-        if wins {
-            center = next;
-            winner = clear.then_some(source);
-        } else if !clear {
+        if !clear {
+            let shape = if primitive.operation == Operation::Subtract { -next } else { next };
+            center = compose(center, shape, primitive.operation, primitive.blend);
             winner = None;
+        } else if wins {
+            center = next;
+            winner = Some(source);
         }
     }
     winner.filter(|source| source.smooth_over(bounds, spacing))
@@ -272,11 +275,11 @@ mod tests {
     #[test]
     fn a_rotated_planar_face_can_coarsen_but_a_boolean_join_cannot() {
         let rotation = Quat::from_rotation_z(0.5);
-        let primitive = Primitive {
-            shape: Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::Z * 0.5f32.to_degrees() },
-            center: Vec3::ZERO,
-            operation: Operation::Add,
-        };
+        let primitive = Primitive::new(
+            Shape::Box { size: Vec3::splat(2.0), degrees: Vec3::Z * 0.5f32.to_degrees() },
+            Vec3::ZERO,
+            Operation::Add,
+        );
         let local = [(primitive, Some(rotation.conjugate()))];
         let center = rotation * Vec3::Y;
         let bounds = Aabb { min: center - Vec3::splat(0.08), max: center + Vec3::splat(0.08) };

@@ -55,6 +55,13 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 2. In **Mesh > Live Boolean…**, build a stack with two visible operands. Keep **Preview resolution** at 64 and select **Bake resolution** 512. Bake and check that the result has more triangles than the preview. Undo should restore the setup and show both operands.
 3. Repeat with **Match preview** to bake at the interactive resolution.
 
+## Editable SDF stack smoke test
+
+1. Open **Tools > SDF modeling…**. In **Add shape**, add a cylinder, capsule, and rounded box. Edit their dimensions, then move and rotate them in the viewport.
+2. Use the capsule to subtract and the rounded box to intersect. Increase **Blend** from zero and inspect the transition. Toggle **Enabled** on the cutter and use **Move earlier** or **Move later** to change the order.
+3. Save, reopen the project, and open the saved SDF piece. Check that the order, blend widths, and disabled rows survived. Update the model, then Undo and Redo. Bake a separate copy and undo the bake.
+4. Disable all shapes, save, and reopen the empty editable piece. Enable a shape to restore a surface. On a closed mesh converted to SDF, use a blended primitive and compare the join at a higher bake resolution.
+
 ## Curved Auto Unwrap smoke test
 
 1. Open a single-level character head with visible curvature around the eyes, ears, and mouth. In **Paint > UV view**, preview **Auto Unwrap**. Compare the island boundaries and checker on the head, and read the **Stretch** and **Overlap** counts.

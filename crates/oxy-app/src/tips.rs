@@ -161,7 +161,7 @@ commands! {
     VoxelSculpt => "Voxel Sculpt", "", "Bore through a volume, carve a path, build clay, or smooth the surface. Hold Shift during a Carve Path or Add Clay stroke to adjust depth.";
     LiveBoolean => "Live Boolean", "", "Preview an ordered Boolean stack, save it with the project or bake a separate mesh.";
     Decimate => "Decimate", "", "Preview a lower triangle count and compare against the original shape.";
-    SdfModeling => "SDF modeling", "", "Compose spheres and boxes, or reopen the selected SDF model. Save the editable stack or bake a separate mesh.";
+    SdfModeling => "SDF modeling", "", "Compose and blend an editable stack of shapes, or reopen the selected SDF model. Save the stack or bake a mesh copy.";
     NewSdfModel => "New SDF model", "", "Start a new SDF model with a sphere.";
     ConvertMeshToSdf => "Convert mesh to SDF", "", "Open the selected closed mesh as an editable volume copy.";
     DeleteHidden => "Delete hidden faces", "", "Remove hidden faces from the mesh.";

@@ -10,55 +10,7 @@ use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-/// Closest point on triangle (Ericson, Real-Time Collision Detection 5.1.5),
-/// returning both the closest point and the barycentric coordinates (u, v, w) on the triangle.
-pub fn closest_point_and_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, Vec3) {
-    let ab = b - a;
-    let ac = c - a;
-    let ap = p - a;
-
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return (a, Vec3::new(1.0, 0.0, 0.0));
-    }
-    let bp = p - b;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return (b, Vec3::new(0.0, 1.0, 0.0));
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return (a + ab * v, Vec3::new(1.0 - v, v, 0.0));
-    }
-    let cp = p - c;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return (c, Vec3::new(0.0, 0.0, 1.0));
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return (a + ac * w, Vec3::new(1.0 - w, 0.0, w));
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return (b + (c - b) * w, Vec3::new(0.0, 1.0 - w, w));
-    }
-    let denom = 1.0 / (va + vb + vc);
-    let v = vb * denom;
-    let w = vc * denom;
-    let u = 1.0 - v - w;
-    (a + ab * v + ac * w, Vec3::new(u, v, w))
-}
-
-pub fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
-    closest_point_and_barycentric(p, a, b, c).0
-}
+pub use oxy_mesh::raycast::{closest_point_and_barycentric, closest_point_on_triangle};
 
 #[derive(Debug, Clone, Copy)]
 pub struct MeshToVolumeOptions {

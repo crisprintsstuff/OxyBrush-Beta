@@ -191,11 +191,7 @@ mod tests {
 
     #[test]
     fn the_sweep_cannot_connect_two_disjoint_surfaces() {
-        let shapes = [-0.65, 0.65].map(|x| Primitive {
-            center: Vec3::X * x,
-            shape: Shape::Sphere { radius: 0.35 },
-            operation: Operation::Add,
-        });
+        let shapes = [-0.65, 0.65].map(|x| Primitive::new(Shape::Sphere { radius: 0.35 }, Vec3::X * x, Operation::Add));
         let mesh = sdf_model::mesh(&shapes, 48).unwrap().unwrap();
         let mut camera = Camera::default();
         camera.snap(0.0, 0.0);

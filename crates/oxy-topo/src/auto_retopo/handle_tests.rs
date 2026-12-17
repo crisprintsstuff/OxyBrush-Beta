@@ -5,12 +5,12 @@ use oxy_mesh::Mesh;
 
 pub(super) fn sdf_handle() -> Mesh {
     let shapes = [
-        Primitive { center: Vec3::ZERO, operation: Operation::Add, shape: Shape::Sphere { radius: 1.25 } },
-        Primitive {
-            center: Vec3::ZERO,
-            operation: Operation::Subtract,
-            shape: Shape::Box { size: Vec3::new(1.05, 3.0, 1.05), degrees: Vec3::ZERO },
-        },
+        Primitive::new(Shape::Sphere { radius: 1.25 }, Vec3::ZERO, Operation::Add),
+        Primitive::new(
+            Shape::Box { size: Vec3::new(1.05, 3.0, 1.05), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Subtract,
+        ),
     ];
     sdf_model::mesh(&shapes, 40).unwrap().unwrap()
 }

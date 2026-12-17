@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Editable SDF shapes.** Build a stack of spheres, boxes, cylinders, capsules, and rounded boxes with Add, Subtract, or Intersect. Set each shape’s Blend, change the order, or disable a shape in the preview. Save the editable stack with the project or bake a mesh copy.
+
 ### Changed
 
 - **Larger UV islands.** Auto Unwrap can join neighboring charts across curved regions while keeping marked seams. It can also use an imported or applied layout’s seams to rebuild large curved islands, such as a face and scalp. The preview shows any added stretch and rejects folded or overlapping joins.
