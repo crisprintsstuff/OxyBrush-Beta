@@ -952,9 +952,10 @@ mod tests {
     fn preview(editor: &mut Editor, ctx: &egui::Context, request: LayoutRequest) {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let frame = |editor: &mut Editor| {
-            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
                 editor.uv_view_canvas(ui, rect);
             });
+            output.textures_delta.clear();
         };
         frame(editor);
         editor.begin_layout_preview(ctx, request);
