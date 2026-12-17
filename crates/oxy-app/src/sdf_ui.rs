@@ -42,6 +42,7 @@ pub(crate) struct Draft {
     resolution: u32,
     bake_resolution: Option<u32>,
     adaptive_detail: bool,
+    ray_preview: bool,
     revision: u64,
     requested: Option<u64>,
     completed: Option<u64>,
@@ -101,6 +102,7 @@ impl Draft {
             resolution: 64,
             bake_resolution: None,
             adaptive_detail: false,
+            ray_preview: false,
             revision: 0,
             requested: None,
             completed: None,
@@ -156,6 +158,13 @@ impl Draft {
 
     fn previewing(&self) -> bool {
         self.interacting() || self.brushes.editing_curve()
+    }
+
+    fn can_ray_march(&self) -> bool {
+        !self.voxel_sculpt
+            && self.source.is_none()
+            && self.brushes.strokes.is_empty()
+            && self.brush_operation().is_none()
     }
 
     fn has_recipe_changes(&self, scene: &Scene) -> bool {
@@ -355,11 +364,39 @@ fn can_update(ed: &Editor, piece: &Piece) -> bool {
         && mesh.groups().iter().all(|&group| group == 0)
 }
 
+fn ray_shading_supported(ed: &Editor) -> bool {
+    let view = &ed.view;
+    let glass = !ed.modeling_preview_tint
+        && ed.sdf_draft.as_ref().and_then(Draft::preview_material_piece).and_then(|id| ed.scene.get(id)).is_some_and(
+            |piece| {
+                let key = if ed.scene.try_active().is_some_and(|active| active.id == piece.id) {
+                    ed.preview_piece_material.as_deref().or(piece.material.as_deref())
+                } else {
+                    piece.material.as_deref()
+                };
+                key.and_then(oxy_render::GlassMaterial::from_key).is_some()
+            },
+        );
+    !view.flat_shading && !view.backface_culling && !view.wireframe && !glass
+}
+
+pub(crate) fn ray_shapes(ed: &Editor) -> Option<&[Primitive]> {
+    let draft = ed.sdf_draft.as_ref()?;
+    (draft.ray_preview && draft.can_ray_march() && viewport_active(ed) && ray_shading_supported(ed))
+        .then_some(draft.shapes.as_slice())
+}
+
 fn schedule(ed: &mut Editor) {
     if ed.documents.iter().any(|doc| doc.job.is_some()) {
         return;
     }
+    let direct = ray_shapes(ed).is_some();
     let Some(draft) = &mut ed.sdf_draft else { return };
+    // The renderer reads the live transforms. Keep the settled mesh for
+    // Save, Bake and the volume brushes, and rebuild it after the drag.
+    if direct && draft.drag.is_some() {
+        return;
+    }
     if draft.requested == Some(draft.revision) {
         return;
     }
@@ -752,6 +789,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let can_open_guides = crate::oxyremesh_ui::can_open_after_sdf_bake(ed);
     let baking = ed.job.as_ref().is_some_and(|job| job.label == BAKE_JOB);
     let mut preview_tint = ed.modeling_preview_tint;
+    let ray_shading = ray_shading_supported(ed);
     let doc = ed.active_doc_mut();
     let Some(draft) = &mut doc.sdf_draft else { return };
     let scene = &doc.scene;
@@ -767,7 +805,21 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .open(&mut open_window)
         .default_width(330.0)
         .show(ctx, |ui| {
-            crate::widgets::preview_tint_checkbox(ui, &mut preview_tint);
+            ui.horizontal_wrapped(|ui| {
+                crate::widgets::preview_tint_checkbox(ui, &mut preview_tint);
+                if draft.can_ray_march() {
+                    ui.add_enabled(
+                        ray_shading && !draft.interacting(),
+                        egui::Checkbox::new(&mut draft.ray_preview, "Ray-marched preview"),
+                    )
+                    .on_hover_text(
+                        "Draw the primitive stack directly while you move a shape. Save and Bake use a mesh.",
+                    )
+                    .on_disabled_hover_text(
+                        "Turn off flat shading, wireframe, backface culling, or glass to use this preview.",
+                    );
+                }
+            });
             let changed = ui
                 .add_enabled_ui(!draft.interacting(), |ui| {
                     let mut changed = brush::controls(ui, draft);
@@ -808,10 +860,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     ui.label("Baking SDF mesh…");
                 });
             } else if draft.completed != Some(draft.revision) {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Building preview…");
-                });
+                let direct = draft.ray_preview && draft.can_ray_march() && ray_shading;
+                if !(direct && draft.drag.is_some()) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if direct { "Building mesh for Save and Bake…" } else { "Building preview…" });
+                    });
+                }
             } else if let Some(error) = draft.error {
                 ui.label(error);
             } else if let Some(mesh) = &draft.mesh {
@@ -820,6 +875,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label("No surface. Undo a stroke to restore the volume.");
             } else if draft.brush_operation().is_some() {
                 ui.label("No surface. Undo a stroke or switch to Shapes.");
+            } else if draft.ray_preview && draft.can_ray_march() && ray_shading {
+                ui.label("The preview mesh has no surface at this resolution.");
             } else {
                 ui.label("No surface. Add or enable a shape, or adjust the stack.");
             }
@@ -854,7 +911,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 .clicked();
         });
     if frame {
-        let preview = draft.mesh.as_ref().map_or(oxy_mesh::Aabb::EMPTY, Mesh::bounds);
+        let preview = if draft.ray_preview && draft.can_ray_march() && ray_shading {
+            oxy_mesh::sdf::primitive_bounds(&draft.shapes, oxy_mesh::Aabb::EMPTY)
+        } else {
+            draft.mesh.as_ref().map_or(oxy_mesh::Aabb::EMPTY, Mesh::bounds)
+        };
         let bounds = draft.shapes.get(draft.selected).map_or(preview, |shape| preview.union(&shape.bounds()));
         if bounds.min.is_finite() && bounds.max.is_finite() {
             ed.orbit_pivot = None;
@@ -869,7 +930,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         bake(ed);
     } else if bake_guided {
         bake_for_flow_guides(ed);
-    } else {
+    } else if !(ctx.dragged_id().is_some() && ray_shapes(ed).is_some()) {
         schedule(ed);
     }
     ed.modeling_preview_tint = preview_tint;
@@ -1350,6 +1411,65 @@ mod tests {
         assert!(model.matches(&ed.scene.active().mesh));
         open(&mut ed);
         assert_eq!(ed.sdf_draft.as_ref().unwrap().brushes.strokes, saved);
+    }
+
+    #[test]
+    fn ray_preview_uses_live_shapes_and_defers_meshing_until_release() {
+        use crate::editor::PointerButton;
+
+        let mut ed = Editor::for_tests();
+        ed.canvas = [16.0, 30.0, 800.0, 600.0];
+        let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
+        open_new(&mut ed);
+        wait_preview(&mut ed);
+        ed.camera.snap(0.0, 0.0);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.ray_preview = true;
+        let old_mesh = draft.mesh.as_ref().unwrap().to_data();
+        let initial = draft.shapes[0];
+
+        let (_, layout) = gizmo_layout(&ed).unwrap();
+        ed.pointer_moved(origin + layout.center);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(origin + layout.center + Vec2::X * 24.0));
+        schedule(&mut ed);
+        let shapes = ray_shapes(&ed).unwrap();
+        assert!(shapes[0].center.x > initial.center.x);
+        assert!(ed.job.is_none());
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        assert_eq!(draft.mesh.as_ref().unwrap().to_data(), old_mesh);
+        assert!(!draft.save_ready());
+
+        ed.pointer_released();
+        schedule(&mut ed);
+        assert!(ed.job.is_some());
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_ref().unwrap();
+        assert!(draft.save_ready());
+        assert_ne!(draft.mesh.as_ref().unwrap().to_data(), old_mesh);
+
+        ed.view.wireframe = true;
+        assert!(ray_shapes(&ed).is_none());
+        ed.view.wireframe = false;
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        draft.brushes.tool = Some(BrushOperation::Add);
+        assert!(ray_shapes(&ed).is_none());
+        assert!(ed.sdf_draft.as_ref().unwrap().ready(), "volume brushes use the settled mesh");
+
+        ed.sdf_draft.as_mut().unwrap().brushes.tool = None;
+        save_model(&mut ed);
+        let saved = ed.scene.active();
+        let id = saved.id;
+        let model = saved.sdf_model.clone().unwrap();
+        assert!(model.matches(&saved.mesh));
+        open(&mut ed);
+        wait_preview(&mut ed);
+        assert!(ray_shapes(&ed).is_none(), "the next draft starts with the mesh preview");
+        ed.sdf_draft.as_mut().unwrap().ray_preview = true;
+        bake(&mut ed);
+        assert_ne!(ed.scene.active().id, id);
+        assert!(ed.scene.active().mesh.triangle_count() > 0);
+        assert_eq!(ed.scene.get(id).unwrap().sdf_model.as_ref(), Some(&model));
     }
 
     #[test]

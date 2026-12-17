@@ -305,3 +305,17 @@ impl Primitive {
         Aabb { min: self.center - half, max: self.center + half }
     }
 }
+
+/// A conservative bound for the stack's surface. Smooth Add can lower the
+/// field by up to a quarter of its blend width. Keep earlier additive
+/// bounds even after cutters, since subsequent blends can use that field.
+pub fn primitive_bounds(primitives: &[Primitive], mut bounds: Aabb) -> Aabb {
+    let mut growth = 0.0;
+    for p in primitives.iter().filter(|p| p.enabled && p.operation == Operation::Add) {
+        if !bounds.is_empty() {
+            growth += p.blend * 0.25;
+        }
+        bounds = bounds.union(&p.bounds());
+    }
+    Aabb { min: bounds.min - Vec3::splat(growth), max: bounds.max + Vec3::splat(growth) }
+}

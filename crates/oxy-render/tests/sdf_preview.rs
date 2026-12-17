@@ -1,0 +1,179 @@
+use glam::{Vec2, Vec3};
+use oxy_mesh::sdf::{Operation, Primitive, Shape};
+use oxy_render::{
+    BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer,
+};
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        required_features: adapter.features() & oxy_render::optional_features(),
+        ..Default::default()
+    }))
+    .unwrap();
+
+    const SIDE: u32 = 128;
+    let size = wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("SDF viewport test target"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let target = RenderTarget { view: &view, size: (SIDE, SIDE), viewport: [9.0, 6.0, 111.0, 112.0], clear: true };
+    let mut renderer = ViewportRenderer::new(&device, &queue, format);
+
+    let shapes = [
+        Primitive::new(
+            Shape::RoundedBox { size: Vec3::new(1.8, 1.4, 1.1), rounding: 0.17, degrees: Vec3::Z * 10.0 },
+            Vec3::ZERO,
+            Operation::Add,
+        ),
+        Primitive {
+            blend: 0.16,
+            ..Primitive::new(
+                Shape::Capsule { radius: 0.36, length: 0.45, degrees: Vec3::Z * 22.0 },
+                Vec3::X * 0.85,
+                Operation::Add,
+            )
+        },
+        Primitive {
+            blend: 0.022,
+            ..Primitive::new(
+                Shape::Cylinder { radius: 0.12, height: 1.7, degrees: Vec3::X * 90.0 },
+                Vec3::X * 0.28,
+                Operation::Subtract,
+            )
+        },
+        Primitive::new(Shape::Sphere { radius: 1.1 }, Vec3::ZERO, Operation::Intersect),
+        Primitive {
+            enabled: false,
+            ..Primitive::new(Shape::Box { size: Vec3::splat(8.0), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add)
+        },
+    ];
+    let mut contour = oxy_vdb::model::mesh(&shapes, 112).unwrap().unwrap();
+    let mut sphere = oxy_mesh::primitives::icosphere(4, 1.0);
+    let plate = |z| {
+        oxy_mesh::Mesh::new(
+            [Vec3::new(-1.4, -0.8, z), Vec3::new(1.4, -0.8, z), Vec3::new(1.4, 0.8, z), Vec3::new(-1.4, 0.8, z)]
+                .to_vec(),
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+    };
+    let mut front = plate(0.8);
+    let mut rear = plate(-0.8);
+    for (id, mesh) in [(1, &mut contour), (2, &mut front), (3, &mut rear), (4, &mut sphere)] {
+        renderer.sync(&device, &queue, id, mesh, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
+    }
+    let jade = oxy_render::matcap::generate(oxy_render::MatcapPreset::Jade, oxy_render::MATCAP_SIZE);
+    renderer.set_material_slot(&queue, 1, &jade);
+    let mesh = DrawItem {
+        id: 1,
+        active: true,
+        kind: DrawKind::MaterialPreview,
+        material: 0,
+        instances: None,
+        wireframe: false,
+        color_map: false,
+        fur_colors: None,
+        glass: None,
+    };
+    let front = DrawItem { id: 2, material: 1, kind: DrawKind::Piece, ..mesh };
+    let rear = DrawItem { id: 3, ..front };
+    let sphere = DrawItem { id: 4, ..mesh };
+    let settings = ViewSettings {
+        ambient_occlusion: 0.0,
+        cavity: 0.0,
+        background_style: BackgroundStyle::Flat,
+        background: [0.0; 3],
+        ..Default::default()
+    };
+    let mut render = |camera: &Camera, settings: &ViewSettings, items: &[DrawItem], stack: Option<&[Primitive]>| {
+        renderer
+            .set_sdf_preview(&device, stack.map(|primitives| SdfPreview { primitives, material: 0, tinted: false }));
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(SIDE * SIDE * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.render(&device, &queue, &mut encoder, &target, camera, settings, items);
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE * 4), rows_per_image: None },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        slice.get_mapped_range().unwrap().as_chunks::<4>().0.to_vec()
+    };
+    let camera = Camera { yaw: 0.0, pitch: 0.0, distance: 3.2, ..Camera::default() };
+    let visible = |rgba: &[u8; 4]| rgba[0] != 0 || rgba[1] != 0 || rgba[2] != 0;
+    for view in [camera, Camera { yaw: 0.21, pitch: -0.16, orthographic: true, ..camera }] {
+        let raster = render(&view, &settings, &[mesh], None);
+        let ray = render(&view, &settings, &[], Some(&shapes));
+        let mut common = 0;
+        let mut union = 0;
+        for (a, b) in raster.iter().zip(&ray) {
+            common += usize::from(visible(a) && visible(b));
+            union += usize::from(visible(a) || visible(b));
+        }
+        assert!(union > 1000 && common * 100 > union * 97, "silhouette overlap {common}/{union}");
+    }
+
+    let raster = render(&camera, &settings, &[mesh], None);
+    let ray = render(&camera, &settings, &[], Some(&shapes));
+    let see_front = render(&camera, &settings, &[front], Some(&shapes));
+    let only_front = render(&camera, &settings, &[front], None);
+    let see_rear = render(&camera, &settings, &[rear], Some(&shapes));
+    let only_rear = render(&camera, &settings, &[rear], None);
+    let index = |p: Vec3| {
+        let offset = Vec2::new(target.viewport[0], target.viewport[1]);
+        let size = Vec2::new(target.viewport[2], target.viewport[3]);
+        let pixel = (camera.project(p, size).unwrap() + offset).floor().as_uvec2();
+        (pixel.y * SIDE + pixel.x) as usize
+    };
+    let solid = index(Vec3::new(-0.3, 0.0, 0.3));
+    assert!(visible(&ray[solid]));
+    assert_eq!(see_front[solid], only_front[solid]);
+    assert_eq!(see_rear[solid], ray[solid]);
+    let hole = index(Vec3::X * 0.28);
+    assert!(!visible(&raster[hole]) && !visible(&ray[hole]));
+    assert_eq!(see_rear[hole], only_rear[hole]);
+
+    let ball = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
+    let empty = [ball, Primitive { operation: Operation::Subtract, ..ball }];
+    let background = render(&camera, &settings, &[], None);
+    assert_eq!(render(&camera, &settings, &[], Some(&empty)), background);
+
+    let inside = Camera { distance: 0.45, ..camera };
+    let ray = render(&inside, &settings, &[], Some(&[ball]));
+    let raster = render(&inside, &settings, &[sphere], None);
+    let center = 62 * SIDE as usize + 64;
+    assert!(visible(&ray[center]) && visible(&raster[center]));
+    assert!(ray[center].iter().zip(&raster[center]).all(|(&a, &b)| a.abs_diff(b) < 6));
+
+    // The normal and linear depth targets must also be populated for the
+    // existing post-processing path, even with no polygon draw items.
+    let shaded = ViewSettings { anti_aliasing: true, cavity: 0.8, ambient_occlusion: 0.7, ..settings };
+    let shaded_ray = render(&camera, &shaded, &[], Some(&shapes));
+    assert!(visible(&shaded_ray[solid]));
+}

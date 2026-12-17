@@ -961,10 +961,15 @@ impl App {
         let patch_compare = ed.patch_comparing();
         let comparing = compare.is_some() || patch_compare;
         let fur_style_preview = ed.fur_style_preview();
-        let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
-        let sdf_target = ed.sdf_draft.as_ref().filter(|_| !comparing).and_then(crate::sdf_ui::Draft::preview_target);
+        let ray_preview = crate::sdf_ui::ray_shapes(ed).is_some();
+        let sdf_preview = !comparing && !ray_preview && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
+        let sdf_target = ed
+            .sdf_draft
+            .as_ref()
+            .filter(|_| !comparing)
+            .and_then(|draft| if ray_preview { draft.preview_material_piece() } else { draft.preview_target() });
         let model_preview = ed.untinted_modeling_preview();
-        let volume_material = if sdf_preview && !ed.modeling_preview_tint {
+        let volume_material = if (sdf_preview || ray_preview) && !ed.modeling_preview_tint {
             ed.sdf_draft.as_ref().and_then(crate::sdf_ui::Draft::preview_material_piece)
         } else {
             None
@@ -1624,6 +1629,14 @@ impl App {
         } else {
             None
         };
+        g.viewport.set_sdf_preview(
+            &g.device,
+            crate::sdf_ui::ray_shapes(ed).map(|primitives| oxy_render::SdfPreview {
+                primitives,
+                tinted: ed.modeling_preview_tint,
+                material: volume_material.map_or(0, slot_of),
+            }),
+        );
         for (i, rect) in pane_rects.iter().enumerate() {
             if i > 0 {
                 // Submit before updating the shared viewport uniforms for the next camera.
