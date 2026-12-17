@@ -55,6 +55,12 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 2. In **Mesh > Live Boolean…**, build a stack with two visible operands. Keep **Preview resolution** at 64 and select **Bake resolution** 512. Bake and check that the result has more triangles than the preview. Undo should restore the setup and show both operands.
 3. Repeat with **Match preview** to bake at the interactive resolution.
 
+## UV pane inspection smoke test
+
+1. Preview **Auto Unwrap** on a dense mapped piece. Compare **Proposed seams** on and off. Island outlines should remain visible with the seam overlay hidden.
+2. Move the pointer over a UV island and scroll to inspect its edges. Check that the 3D model keeps the same framing. Middle-drag to pan the UVs and choose **Fit UVs** to frame the whole layout again.
+3. Drag the divider both ways. Check that the UV pane resizes and that each view still accepts its own input.
+
 ## UV Cut and Stitch smoke test
 
 1. In **Paint > UV view**, apply a layout on a single-level piece. Choose **UV edges**, scroll to zoom, and middle-drag to pan.
