@@ -1,0 +1,191 @@
+//! Distortion and positive-area overlap checks for an unwrap preview.
+
+use glam::{DVec2, Vec2, Vec3};
+use std::ops::ControlFlow;
+
+pub struct UnwrapReview {
+    pub stretched: Vec<usize>,
+    pub overlapping: Vec<usize>,
+    pub overlap_complete: bool,
+}
+
+/// Inspect a layout in source triangle order. Directional stretch compares
+/// the two singular values of each triangle's surface-to-UV transform.
+pub fn review_layout(positions: &[Vec3], triangles: &[[u32; 3]], corners: &[[Vec2; 3]]) -> UnwrapReview {
+    let stretched = triangles
+        .iter()
+        .zip(corners)
+        .enumerate()
+        .filter_map(|(face, (&triangle, &uv))| {
+            let [Some(a), Some(b), Some(c)] = triangle.map(|v| positions.get(v as usize).map(|p| p.as_dvec3())) else {
+                return None;
+            };
+            let (ab, ac) = (b - a, c - a);
+            let width = ab.length();
+            let height = ab.cross(ac).length() / width;
+            let [u, v, w] = uv.map(|p| p.as_dvec2());
+            let x = (v - u) / width;
+            let y = (w - u - x * ab.dot(ac) / width) / height;
+            // ||J||² / |det J| = ratio + 1/ratio. At 2:1 this is 2.5.
+            (width > 0.0 && height > 0.0 && x.length_squared() + y.length_squared() > 2.5 * x.perp_dot(y).abs())
+                .then_some(face)
+        })
+        .collect();
+    let (overlapping, overlap_complete) = find_overlaps(corners, corners.len().saturating_mul(64).max(1_000_000));
+    UnwrapReview { stretched, overlapping, overlap_complete }
+}
+
+type Bounds = [Vec2; 2];
+
+#[derive(Clone, Copy)]
+struct Face {
+    index: usize,
+    bounds: Bounds,
+}
+
+impl Face {
+    fn new(index: usize, [a, b, c]: [Vec2; 3]) -> Option<Self> {
+        let area = (b.as_dvec2() - a.as_dvec2()).perp_dot(c.as_dvec2() - a.as_dvec2());
+        (area.is_finite() && area != 0.0).then_some(Self { index, bounds: [a.min(b).min(c), a.max(b).max(c)] })
+    }
+}
+
+struct Node<'a> {
+    bounds: Bounds,
+    children: Children<'a>,
+}
+
+enum Children<'a> {
+    Leaves(&'a [Face]),
+    Branch(Box<[Node<'a>; 2]>),
+}
+
+enum SearchStop {
+    OverlapFound,
+    LimitReached,
+}
+
+impl<'a> Node<'a> {
+    fn build(faces: &'a mut [Face]) -> Self {
+        let bounds =
+            faces.iter().fold([Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)], |[lo, hi], face| {
+                [lo.min(face.bounds[0]), hi.max(face.bounds[1])]
+            });
+        let children = if faces.len() <= 8 {
+            Children::Leaves(faces)
+        } else {
+            let size = bounds[1] - bounds[0];
+            let axis = usize::from(size.y > size.x);
+            let midpoint = faces.len() / 2;
+            faces.select_nth_unstable_by(midpoint, |a, b| {
+                let mid = |face: &Face| 0.5 * face.bounds[0][axis] + 0.5 * face.bounds[1][axis];
+                mid(a).total_cmp(&mid(b)).then_with(|| a.index.cmp(&b.index))
+            });
+            let (left, right) = faces.split_at_mut(midpoint);
+            Children::Branch(Box::new([Self::build(left), Self::build(right)]))
+        };
+        Self { bounds, children }
+    }
+
+    fn visit(
+        &self,
+        query: Bounds,
+        budget: &mut usize,
+        check: &mut impl FnMut(Face) -> bool,
+    ) -> ControlFlow<SearchStop> {
+        spend(budget)?;
+        if intersects(self.bounds, query) {
+            match &self.children {
+                Children::Leaves(faces) => {
+                    for &face in *faces {
+                        spend(budget)?;
+                        if intersects(face.bounds, query) && check(face) {
+                            return ControlFlow::Break(SearchStop::OverlapFound);
+                        }
+                    }
+                }
+                Children::Branch(nodes) => {
+                    for node in nodes.iter() {
+                        node.visit(query, budget, check)?;
+                    }
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn spend(budget: &mut usize) -> ControlFlow<SearchStop> {
+    if *budget == 0 {
+        return ControlFlow::Break(SearchStop::LimitReached);
+    }
+    *budget -= 1;
+    ControlFlow::Continue(())
+}
+
+fn intersects(a: Bounds, b: Bounds) -> bool {
+    a[0].cmplt(b[1]).all() && b[0].cmplt(a[1]).all()
+}
+
+fn find_overlaps(corners: &[[Vec2; 3]], mut budget: usize) -> (Vec<usize>, bool) {
+    let mut faces: Vec<_> = corners.iter().enumerate().filter_map(|(i, &uv)| Face::new(i, uv)).collect();
+    let tree = Node::build(&mut faces);
+    let mut overlaps = vec![false; corners.len()];
+    let mut complete = true;
+    for (index, &triangle) in corners.iter().enumerate() {
+        if overlaps[index] {
+            continue;
+        }
+        let Some(face) = Face::new(index, triangle) else { continue };
+        let a = triangle.map(|p| p.as_dvec2());
+        if let ControlFlow::Break(SearchStop::LimitReached) = tree.visit(face.bounds, &mut budget, &mut |other| {
+            if index != other.index && overlaps_area(a, corners[other.index].map(|p| p.as_dvec2())) {
+                overlaps[index] = true;
+                overlaps[other.index] = true;
+                return true;
+            }
+            false
+        }) {
+            complete = false;
+            break;
+        }
+    }
+    (overlaps.into_iter().enumerate().filter_map(|(i, overlap)| overlap.then_some(i)).collect(), complete)
+}
+
+fn overlaps_area(a: [DVec2; 3], b: [DVec2; 3]) -> bool {
+    // A separating axis for triangles is perpendicular to an edge of one
+    // of them. Including points exactly on that axis allows shared borders.
+    let separated = |[a, b, c]: [DVec2; 3], other: [DVec2; 3]| {
+        let sign = (b - a).perp_dot(c - a).signum();
+        [(a, b), (b, c), (c, a)].into_iter().any(|(a, b)| other.iter().all(|&p| sign * (b - a).perp_dot(p - a) <= 0.0))
+    };
+    !separated(a, b) && !separated(b, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stretch_is_independent_of_rotation_and_uniform_scale() {
+        let p = [Vec3::Y, Vec3::Y + Vec3::Z, Vec3::Y + Vec3::X];
+        let uv = [Vec2::ONE, Vec2::ONE + Vec2::Y * 5.0, Vec2::ONE - Vec2::X * 5.0];
+        assert!(review_layout(&p, &[[0, 1, 2]], &[uv]).stretched.is_empty());
+        let stretched = [uv[0], uv[1], uv[2] - Vec2::X * 12.0];
+        assert_eq!(review_layout(&p, &[[0, 1, 2]], &[stretched]).stretched, [0]);
+    }
+
+    #[test]
+    fn overlap_checks_area_and_marks_both_faces_even_when_one_was_already_flagged() {
+        let a = [Vec2::ZERO, Vec2::X, Vec2::Y];
+        let adjacent = [Vec2::X, Vec2::ONE, Vec2::Y];
+        let contained = a.map(|p| p * 0.3 + Vec2::splat(0.1));
+        let duplicate = [a[0], a[2], a[1]];
+        let touching = [Vec2::ONE, Vec2::ONE + Vec2::Y, Vec2::ONE + Vec2::X];
+        let mut triangles = vec![a, adjacent, contained, duplicate, touching, [Vec2::ZERO; 3]];
+        triangles.extend((0..12).map(|i| a.map(|p| p + Vec2::splat(i as f32 + 2.0))));
+        assert_eq!(find_overlaps(&triangles, 20_000), (vec![0, 2, 3], true));
+        assert_eq!(find_overlaps(&triangles, 0), (vec![], false));
+    }
+}

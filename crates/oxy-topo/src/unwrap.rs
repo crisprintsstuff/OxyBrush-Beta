@@ -6,6 +6,9 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::uv_cut::UvCutTopology;
 
+mod review;
+pub use review::{UnwrapReview, review_layout};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnwrapError {
     InvalidSurface,
@@ -28,6 +31,8 @@ impl std::error::Error for UnwrapError {}
 pub struct Unwrapped {
     pub corners: Vec<[Vec2; 3]>,
     pub automatic_cuts: usize,
+    /// Interior mesh edges cut in the packed layout, in source vertex order.
+    pub cut_edges: Vec<[u32; 2]>,
 }
 
 /// Respect marked seams. When the resulting charts aren't disks, first cut
@@ -207,7 +212,8 @@ fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize
     if corners.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 0.0) {
         return Err(UnwrapError::PackingFailed);
     }
-    Ok(Unwrapped { corners, automatic_cuts: cut.seams.len().saturating_sub(marked_count) })
+    let cut_edges = cut.seams.iter().map(|&[side, _]| side.map(|v| cut.source_vertices[v])).collect();
+    Ok(Unwrapped { corners, automatic_cuts: cut.seams.len().saturating_sub(marked_count), cut_edges })
 }
 
 /// Recover a single oriented boundary and check the Euler characteristic of a disk.
@@ -443,6 +449,7 @@ mod tests {
         let (lo_b, hi_b) = bounds(b);
         assert!(hi_a.x < lo_b.x || hi_b.x < lo_a.x || hi_a.y < lo_b.y || hi_b.y < lo_a.y);
         assert_eq!(split.automatic_cuts, 0);
+        assert_eq!(split.cut_edges, [[0, 2]]);
     }
 
     #[test]
@@ -460,6 +467,12 @@ mod tests {
         let edge = [a.min(b), a.max(b)];
         let out = unwrap_and_pack(&mesh.positions, &mesh.triangles, &[edge]).unwrap();
         assert!(out.automatic_cuts > 0);
+        assert_eq!(out.cut_edges.len(), 1 + out.automatic_cuts);
+        assert!(out.cut_edges.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(out.cut_edges.contains(&edge));
+        let review = review_layout(&mesh.positions, &mesh.triangles, &out.corners);
+        assert!(review.overlap_complete);
+        assert!(review.overlapping.is_empty());
         let mut sides =
             mesh.triangles.iter().zip(&out.corners).filter(|(face, _)| face.contains(&a) && face.contains(&b));
         let endpoints =

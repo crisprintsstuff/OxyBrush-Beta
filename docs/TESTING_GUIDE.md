@@ -171,7 +171,7 @@ In **Find command**, search for **Pieces > Split > Masked geometry**. Check that
 
 ## 5.0.0-beta.11 smoke test
 
-1. **Unwrap a piece.** In **Paint > UV view**, mark or clear seams on a single-level piece. Choose **Unwrap and pack…**, inspect the checker and packed islands, then apply. Undo and Redo the UV layout.
+1. **Unwrap a piece.** In **Paint > UV view**, mark or clear seams on a single-level piece. Choose **Unwrap and pack…** on a closed curved piece. Check for cyan proposed seams and orange marked seams in the model and UV pane. Toggle **Stretch** and **Overlap** independently. Cancel, edit a seam, preview again, and apply. Undo and Redo the UV layout.
 2. **Build a texture stack.** In **Paint > Texture paint**, bake vertex color to a Paint layer. Project a stencil, then try Eyedropper, Clone, and Blur on base color. Add a mask by hand and generate another from **Mask from… > Peaks**. Check Undo and save/reopen.
 3. **Paint a material.** Add a low-Roughness, high-Metallic Fill layer. Paint its shared mask to reveal a matte base. Orbit under the viewport lights, check the material in Presentation, and export the metallic-roughness PNG. Verify green carries roughness and blue carries metallic.
 4. **Sculpt and retopologize.** Try Smooth above 1.00 and compare Standard with Surface. In Retopology, mirror a contour, extend an open cage with Draw Strip, and slide an edge loop. Check that shared centerline vertices and pinned points stay in place.
