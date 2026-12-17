@@ -71,6 +71,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 2. Preview Relax or Re-unwrap island and check that the marker stays on the same UV coordinates. Apply and undo the edit. Pinning incompatible points should report a conflict while keeping the saved layout.
 3. Save and reopen the project. Confirm the markers remain, then choose **Clear pins** and check that Undo restores them.
 
+## UV island transforms smoke test
+
+1. In **Paint > UV view**, select an island and Shift-click a second. Drag using **Move**, then **Cancel** and check that the original layout and selection return.
+2. Choose **Rotate**, enter 90°, and click **Preview**. Repeat with **Scale** at 0.5×. Check the shared pivot, pinned points, and surrounding islands in each preview.
+3. Apply one transform, then Undo and Redo. Check that the transformed islands' UVs and their pin markers move together. Drag outside the base tile to see the placement notice.
+
 ## Projection paint smoke test
 
 1. In **Paint > Texture paint**, select an unwrapped piece with a visible UV seam. Choose **Projection paint** and sweep across the seam.

@@ -17,6 +17,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **OxyRemesh detail density.** Adaptivity gives narrow regions more of the face budget. Enable **Use mask for density** to place extra quads with the sculpt mask.
 - **Locked OxyRemesh loops.** Lock and edit several closed guides independently on one mesh. Preview their separate edge rows at one face target and apply them together.
 - **UV unwrap review.** See proposed seams on the model and packed islands. Highlight stretched and overlapping UV triangles before applying the unwrap.
+- **UV island transforms.** Move, rotate, or uniformly scale one or more selected islands in UV view. Drag in the pane or enter precise values, then apply or cancel the preview.
 - **UV pins.** Click UV points to hold their coordinates during Relax and unwrapping. Pin edits can be undone and save with the project.
 - **Re-unwrap island.** Select a UV island and preview a new unwrap of that region while leaving the rest of the atlas in place.
 - **UV Relax.** Reduce stretch inside UV islands with their borders held in place. Compare stretch before and after in the UV preview, then apply or cancel.
