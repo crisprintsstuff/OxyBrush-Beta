@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 // Orthogonal projection scales the short direction by the face normal's
 // dot product with the chart normal. Keep a margin under 2:1 stretch.
 const MIN_NORMAL_DOT: f64 = 0.52;
+
+mod curved;
 type Neighbors = [Option<Link>; 3];
 
 #[derive(Clone, Copy)]
@@ -20,14 +22,13 @@ struct Projection {
     origin: DVec3,
     axes: [DVec3; 2],
     normal: DVec3,
-    areas: [f64; 2],
 }
 
 impl Projection {
     fn new([a, b, _]: [DVec3; 3], normal: DVec3) -> Self {
         let edge = b - a;
         let x = (edge - normal * edge.dot(normal)).normalize();
-        Self { origin: a, axes: [x, normal.cross(x)], normal, areas: [0.0; 2] }
+        Self { origin: a, axes: [x, normal.cross(x)], normal }
     }
 
     fn point(&self, p: Vec3) -> DVec2 {
@@ -64,7 +65,7 @@ pub(super) fn unwrap(
         });
         let normal = average.normalize();
         let normal = if normal.dot(seed_normal) >= MIN_NORMAL_DOT { normal } else { seed_normal };
-        let mut projection = Projection::new(triangles[seed].map(|v| positions[v as usize].as_dvec3()), normal);
+        let projection = Projection::new(triangles[seed].map(|v| positions[v as usize].as_dvec3()), normal);
         let mut grid = ProjectionGrid::new(2.0 / areas[seed].sqrt());
         frontier.clear();
         frontier.push(seed);
@@ -86,8 +87,6 @@ pub(super) fn unwrap(
                 continue;
             }
             labels[face] = id;
-            projection.areas[0] += areas[face];
-            projection.areas[1] += projected_area;
             frontier.extend(neighbors[face].iter().flatten().filter(|link| !link.marked).map(|link| link.face));
         }
         if labels[seed] != id {
@@ -96,6 +95,29 @@ pub(super) fn unwrap(
         projections.push(projection);
     }
 
+    let projected: Vec<_> = triangles
+        .iter()
+        .zip(&labels)
+        .map(|(face, &id)| face.map(|v| projections[id].point(positions[v as usize])))
+        .collect();
+    let mut merged_labels = labels.clone();
+    let mut merged_uv = projected.clone();
+    if curved::merge(positions, triangles, &areas, &neighbors, &mut merged_labels, &mut merged_uv)
+        && let Some(result) = pack_layout(triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
+    {
+        return Some(result);
+    }
+    pack_layout(triangles, &neighbors, &areas, &labels, &projected, marked_count)
+}
+
+fn pack_layout(
+    triangles: &[[u32; 3]],
+    neighbors: &[Neighbors],
+    areas: &[f64],
+    labels: &[usize],
+    corners: &[[DVec2; 3]],
+    marked_count: usize,
+) -> Option<Unwrapped> {
     let mut cuts = Vec::new();
     for (face, links) in neighbors.iter().enumerate() {
         for (side, link) in links.iter().enumerate() {
@@ -108,22 +130,28 @@ pub(super) fn unwrap(
         }
     }
     let cut = UvCutTopology::from_seams(triangles, &cuts)?;
-    let mut vertices = vec![Vec::new(); projections.len()];
+    let count = labels.iter().max().copied()? + 1;
+    let mut chart_vertices = vec![Vec::new(); count];
+    let mut chart_uvs = vec![Vec::new(); count];
+    let mut chart_area = vec![[0.0; 2]; count];
     let mut assigned = vec![false; cut.source_vertices.len()];
-    for (&id, face) in labels.iter().zip(&cut.triangles) {
-        for &v in face {
+    for (face, (&id, vertices)) in labels.iter().zip(&cut.triangles).enumerate() {
+        let [a, b, c] = corners[face];
+        chart_area[id][0] += areas[face];
+        chart_area[id][1] += (b - a).perp_dot(c - a);
+        for (&v, uv) in vertices.iter().zip(corners[face]) {
             if !std::mem::replace(&mut assigned[v], true) {
-                vertices[id].push(v);
+                chart_vertices[id].push(v);
+                chart_uvs[id].push(uv);
             }
         }
     }
-    let flat = vertices
+    let flat = chart_vertices
         .into_iter()
-        .zip(projections)
-        .map(|(vertices, p)| {
-            let coords = vertices.iter().map(|&v| p.point(positions[cut.source_vertices[v] as usize])).collect();
-            flat_chart(vertices, coords, (p.areas[0] / p.areas[1]).sqrt())
-        })
+        .zip(chart_uvs)
+        .zip(chart_area)
+        .filter(|((vertices, _), _)| !vertices.is_empty())
+        .map(|((vertices, uv), [surface, flat])| flat_chart(vertices, uv, (surface / flat).sqrt()))
         .collect::<Option<Vec<_>>>()?;
     let result = pack_cut(flat, &cut, marked_count).ok()?;
     // Quantization into packed f32 coordinates can collapse small gaps.

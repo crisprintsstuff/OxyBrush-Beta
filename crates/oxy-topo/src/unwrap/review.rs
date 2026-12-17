@@ -1,7 +1,10 @@
 //! Distortion and positive-area overlap checks for an unwrap preview.
 
-use glam::{DVec2, Vec2, Vec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::ops::ControlFlow;
+
+// For two singular values with ratio r, ||J||² / |det J| = r + 1/r.
+pub(super) const STRETCH_FLAG: f64 = 2.5; // 2:1
 
 pub struct UnwrapReview {
     pub stretched: Vec<usize>,
@@ -31,16 +34,22 @@ fn stretched_faces<'a>(
         let [Some(a), Some(b), Some(c)] = triangle.map(|v| positions.get(v as usize).map(|p| p.as_dvec3())) else {
             return None;
         };
-        let (ab, ac) = (b - a, c - a);
-        let width = ab.length();
-        let height = ab.cross(ac).length() / width;
-        let [u, v, w] = uv.map(|p| p.as_dvec2());
-        let x = (v - u) / width;
-        let y = (w - u - x * ab.dot(ac) / width) / height;
-        // ||J||² / |det J| = ratio + 1/ratio. At 2:1 this is 2.5.
-        (width > 0.0 && height > 0.0 && x.length_squared() + y.length_squared() > 2.5 * x.perp_dot(y).abs())
-            .then_some(face)
+        let (energy, determinant) = distortion([a, b, c], uv.map(|p| p.as_dvec2()))?;
+        (energy > STRETCH_FLAG * determinant.abs()).then_some(face)
     })
+}
+
+/// Squared norm and signed determinant of the surface-to-UV transform.
+pub(super) fn distortion([a, b, c]: [DVec3; 3], [u, v, w]: [DVec2; 3]) -> Option<(f64, f64)> {
+    let (ab, ac) = (b - a, c - a);
+    let width = ab.length();
+    let height = ab.cross(ac).length() / width;
+    if width <= 0.0 || !height.is_finite() || height <= 0.0 {
+        return None;
+    }
+    let x = (v - u) / width;
+    let y = (w - u - x * ab.dot(ac) / width) / height;
+    Some((x.length_squared() + y.length_squared(), x.perp_dot(y)))
 }
 
 pub(crate) fn check_overlaps(corners: &[[Vec2; 3]]) -> (Vec<usize>, bool) {

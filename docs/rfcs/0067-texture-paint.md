@@ -106,9 +106,22 @@ Automatic seams are preview feedback, and the artist's marks remain editable.
 When the marked seams leave a surface that needs automatic cuts, grow charts
 along mesh edges. Start with the largest remaining face and keep neighbors
 whose projection stays within a directional stretch bound and clears the
-faces already in the chart. Keep marked edges at chart boundaries. Pack the
-result using the existing padding and relative surface area rules. The prior
-unwrap remains a fallback if the projected layout fails validation.
+faces already in the chart. Keep marked edges at chart boundaries.
+
+Try joining nearby projected charts along their shared unmarked borders.
+Fit one chart along the other, then try a least-squares conformal solve
+(Lévy, Petitjean, Ray, and Maillot, SIGGRAPH 2002) when that fit fails.
+For uneven joins, the solver can hold the larger chart's UVs while opening
+the smaller one. A connected chart can keep several boundary loops, including
+openings around the eyes and mouth.
+Disjoint UV corner fans at the same source vertex stay separate.
+
+Reject joins with collapsed or reversed triangles, overlap, or too much
+directional stretch. At most 5% of the joined triangles can exceed the
+preview's 2:1 stretch threshold, and none can exceed about 4.5:1 before
+packing. Bound the amount of merge and solve work. Pack using the existing
+padding and relative surface area rules. If packing the merged charts fails
+validation, use the projected charts and the existing fallbacks.
 
 ### Cut and stitch a UV layout
 
