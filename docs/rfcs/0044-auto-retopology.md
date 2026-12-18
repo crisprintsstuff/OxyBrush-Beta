@@ -311,18 +311,23 @@ when applying will remove the old UV layout.
 
 ### Open rims
 
-A connected shell with one clean rim goes directly into field fitting.
-Accept a field result only when it covers the source and keeps a single
-rim in the same region. If unguided field fitting fails, pair triangles on
-a source cage and split them into quads at the requested density. Edge
-reduction fixes the rim vertices, and quad conversion can add points along
-the original rim segments. Snap the interior to the source while keeping
-the rim points fixed. Check that the result has one clean, connected rim
-and still covers the shell before it can be applied.
+A connected shell with clean open rims goes directly into field fitting.
+Check that the field result covers the source and keeps the same number
+of rims. For shells with multiple rims, trace each output rim through the
+original boundary vertices in order. The path between each pair of
+vertices must follow the original rim segment. This check distinguishes
+nearby openings.
 
-The hemisphere regression uses sparse and dense input at a 1,000-face
-target. It checks all-quad output, the original rim segments and vertices,
-and a clear path out through the mouth.
+If unguided field fitting fails, pair triangles on a source cage and split
+them into quads at the requested density. Edge reduction fixes the rim
+vertices, and quad conversion can add points along the original rim
+segments. Snap the interior to the source while keeping the rim points
+fixed. Check every rim and the coverage of the shell before applying.
+
+Regression tests run at a 1,000-face target on sparse and dense hemispheres,
+tubes with open ends at different distances from each other, and a curved
+sheet with two cutouts and an outer rim. The tests check the rims and cast
+rays through the openings.
 
 ## Verification
 
