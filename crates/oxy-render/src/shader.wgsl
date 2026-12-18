@@ -539,6 +539,27 @@ fn fs_uv(
     return shaded;
 }
 
+fn matcap_uv(n: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(n.x * 0.49 + 0.5, 0.5 - n.y * 0.49);
+}
+
+fn light_viewport_matcap(cap: vec3<f32>, n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn: vec3<f32>, front: bool, pix: vec2<f32>) -> vec3<f32> {
+    if (u.lighting.params.x > 1.5) {
+        let f0 = vec3<f32>(mix(0.02, 0.08, u.lighting.sky.w));
+        return lit_matcap(cap, light_sum(n, vp, wp, wn, front, pix, u.lighting.surface.w, f0));
+    }
+    if (u.lighting.params.x > 0.5) {
+        return lit_color(n, vp, wp, wn, front, pix);
+    }
+    return cap;
+}
+
+// Blue glaze distinguishes a modeling draft from a saved piece.
+fn preview_glaze(color: vec3<f32>) -> vec3<f32> {
+    let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+    return mix(color, vec3<f32>(0.42, 0.66, 1.0) * (0.35 + lum), 0.6);
+}
+
 fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_color: bool, material: vec2<f32>) -> FsOut {
     var n = normalize(i.view_normal);
     if (!front) {
@@ -550,14 +571,10 @@ fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_colo
         // back faces need no flip.
         n = normalize(cross(dpdy(i.view_pos), dpdx(i.view_pos)));
     }
-    let uv = vec2<f32>(n.x * 0.49 + 0.5, 0.5 - n.y * 0.49);
     // Sampled in uniform control flow either way, then replaced when lit.
-    var color = textureSample(matcap_tex, matcap_sampler, uv, i32(piece.material.x + 0.5)).rgb;
-    if (material.x < 0.0 && u.lighting.params.x > 1.5) {
-        let f0 = vec3<f32>(mix(0.02, 0.08, u.lighting.sky.w));
-        color = lit_matcap(color, light_sum(n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy, u.lighting.surface.w, f0));
-    } else if (material.x < 0.0 && u.lighting.params.x > 0.5) {
-        color = lit_color(n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy);
+    var color = textureSample(matcap_tex, matcap_sampler, matcap_uv(n), i32(piece.material.x + 0.5)).rgb;
+    if (material.x < 0.0) {
+        color = light_viewport_matcap(color, n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy);
     }
     // Vertex color: tint by the paint while keeping the material's shading.
     // White (unpainted) leaves the material exactly as it is.
@@ -605,10 +622,7 @@ fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_colo
         color = mix(color, g * lum * 1.6, 0.75);
     }
     if (piece.flags.y > 1.5) {
-        // Previews (not yet in the scene) get a cool blue glaze that keeps
-        // the matcap's shading, so they don't read as part of the model.
-        let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
-        color = mix(color, vec3<f32>(0.42, 0.66, 1.0) * (0.35 + lum), 0.6);
+        color = preview_glaze(color);
     }
     if (piece.flags.y < 0.5) {
         // Inactive pieces (View > Inactive pieces), at strength s.

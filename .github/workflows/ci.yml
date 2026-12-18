@@ -65,6 +65,7 @@ jobs:
           test -n "$VK_DRIVER_FILES"
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           cargo test -p oxy-render --test xray -- --ignored
+          cargo test -p oxy-render --test sdf_preview -- --ignored
           cargo test -p oxy-render --lib gpu_preview_matches -- --ignored
           cargo test -p oxy-render --lib exact_face_colors_fit_device_limits -- --ignored
           cargo test -p oxy-render --lib paged_vertices_match_rendering -- --ignored

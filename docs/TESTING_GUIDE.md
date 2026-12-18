@@ -62,6 +62,12 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 3. Save, reopen the project, and open the saved SDF piece. Check that the order, blend widths, and disabled rows survived. Update the model, then Undo and Redo. Bake a separate copy and undo the bake.
 4. Disable all shapes, save, and reopen the empty editable piece. Enable a shape to restore a surface. On a closed mesh converted to SDF, use a blended primitive and compare the join at a higher bake resolution.
 
+## Ray-marched SDF preview smoke test
+
+1. Open **Tools > SDF modeling…**. Add and blend a rounded box and capsule. Subtract a thin cylinder, then turn on **Ray-marched preview** and drag a shape. Check that it follows the gizmo and that Save and Bake become available once the mesh settles.
+2. Orbit and zoom in perspective and orthographic views. Stop moving and check that fine details sharpen without another input. Zoom inside a solid and compare the thin cut and outer silhouette with the checkbox off. Move a polygon piece through the draft and check occlusion while orbiting and at rest.
+3. Turn on wireframe to check the mesh fallback, then return to shaded view. Change to a volume brush and verify that the preview uses the mesh and the brush can hit it. Save and reopen the model, and bake a separate copy.
+
 ## Curved Auto Unwrap smoke test
 
 1. Open a single-level character head with visible curvature around the eyes, ears, and mouth. In **Paint > UV view**, preview **Auto Unwrap**. Compare the island boundaries and checker on the head, and read the **Stretch** and **Overlap** counts.

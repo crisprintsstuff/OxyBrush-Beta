@@ -77,6 +77,7 @@ pub struct App {
     instance_uploaded: std::collections::HashMap<u64, u64>,
     fur_preview: crate::fur::Preview,
     splat_preview: crate::splat_ui::Preview,
+    sdf_preview_motion: SdfPreviewMotion,
     /// Middle button held over a panel: last pointer position, for drag-scrolling.
     mmb_scroll: Option<Vec2>,
     /// Latest pressure event from platforms that deliver the pen as a mouse.
@@ -134,6 +135,36 @@ pub struct App {
     /// Files from one drop. winit reports each path as its own event;
     /// they are imported together once the event loop is idle.
     pending_drops: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SdfPreviewFrame {
+    draft: u64,
+    revision: u64,
+    cameras: [oxy_render::Camera; 2],
+}
+
+#[derive(Default)]
+struct SdfPreviewMotion {
+    previous: Option<SdfPreviewFrame>,
+    settle_at: Option<Instant>,
+}
+
+impl SdfPreviewMotion {
+    const SETTLE: Duration = Duration::from_millis(120);
+
+    fn update(&mut self, frame: Option<SdfPreviewFrame>, now: Instant) -> Option<Instant> {
+        match self.previous.zip(frame) {
+            Some((previous, current)) if previous.draft == current.draft => {
+                if previous != current {
+                    self.settle_at = Some(now + Self::SETTLE);
+                }
+            }
+            _ => self.settle_at = None,
+        }
+        self.previous = frame;
+        self.settle_at.filter(|&at| now < at)
+    }
 }
 
 #[derive(Debug)]
@@ -363,6 +394,7 @@ impl App {
             instance_uploaded: Default::default(),
             fur_preview: Default::default(),
             splat_preview: Default::default(),
+            sdf_preview_motion: Default::default(),
             mmb_scroll: None,
             last_pressure: None,
             pen_press: None,
@@ -961,10 +993,15 @@ impl App {
         let patch_compare = ed.patch_comparing();
         let comparing = compare.is_some() || patch_compare;
         let fur_style_preview = ed.fur_style_preview();
-        let sdf_preview = !comparing && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
-        let sdf_target = ed.sdf_draft.as_ref().filter(|_| !comparing).and_then(crate::sdf_ui::Draft::preview_target);
+        let ray_preview = crate::sdf_ui::ray_shapes(ed).is_some();
+        let sdf_preview = !comparing && !ray_preview && ed.sdf_draft.as_ref().is_some_and(|draft| draft.mesh.is_some());
+        let sdf_target = ed
+            .sdf_draft
+            .as_ref()
+            .filter(|_| !comparing)
+            .and_then(|draft| if ray_preview { draft.preview_material_piece() } else { draft.preview_target() });
         let model_preview = ed.untinted_modeling_preview();
-        let volume_material = if sdf_preview && !ed.modeling_preview_tint {
+        let volume_material = if (sdf_preview || ray_preview) && !ed.modeling_preview_tint {
             ed.sdf_draft.as_ref().and_then(crate::sdf_ui::Draft::preview_material_piece)
         } else {
             None
@@ -1624,6 +1661,27 @@ impl App {
         } else {
             None
         };
+        let ray_shapes = crate::sdf_ui::ray_shapes(ed);
+        let sdf_motion = self.sdf_preview_motion.update(
+            ray_shapes.and(ed.sdf_draft.as_ref()).map(|draft| {
+                let (draft, revision) = draft.ray_revision();
+                SdfPreviewFrame { draft, revision, cameras: pane_cams }
+            }),
+            now,
+        );
+        let interactive_sdf = sdf_motion.is_some()
+            && self.screenshot_request.is_none()
+            && self.shot_reply.is_none()
+            && self.auto.screenshot.is_none();
+        g.viewport.set_sdf_preview(
+            &g.device,
+            ray_shapes.map(|primitives| oxy_render::SdfPreview {
+                primitives,
+                tinted: ed.modeling_preview_tint,
+                material: volume_material.map_or(0, slot_of),
+                interactive: interactive_sdf,
+            }),
+        );
         for (i, rect) in pane_rects.iter().enumerate() {
             if i > 0 {
                 // Submit before updating the shared viewport uniforms for the next camera.
@@ -1834,6 +1892,7 @@ impl App {
             .into_iter()
             .chain(scatter_pending.then_some(Duration::from_millis(30)))
             .chain(navigation_repaint.map(|delay| delay.saturating_sub(now.elapsed())))
+            .chain(sdf_motion.map(|at| at.saturating_duration_since(Instant::now())))
             .chain(timing_repaint)
             .chain(ed.has_pending_stroke_dabs().then_some(Duration::ZERO))
             .min();
@@ -3735,6 +3794,28 @@ mod tests {
     use winit::dpi::PhysicalSize;
     use winit::event::ElementState::{Pressed, Released};
     use winit::keyboard::{KeyCode, PhysicalKey};
+
+    #[test]
+    fn sdf_preview_restores_full_quality_after_each_motion_stops() {
+        use super::{SdfPreviewFrame, SdfPreviewMotion};
+        let mut motion = SdfPreviewMotion::default();
+        let now = Instant::now();
+        let first = SdfPreviewFrame { draft: 1, revision: 0, cameras: [oxy_render::Camera::default(); 2] };
+        assert_eq!(motion.update(Some(first), now), None);
+        let mut moved = SdfPreviewFrame { revision: 1, ..first };
+        let mut end = now + SdfPreviewMotion::SETTLE;
+        assert_eq!(motion.update(Some(moved), now), Some(end));
+        let orbit = now + Duration::from_millis(40);
+        moved.cameras[1].yaw += 0.2;
+        end = orbit + SdfPreviewMotion::SETTLE;
+        assert_eq!(motion.update(Some(moved), orbit), Some(end));
+        assert_eq!(motion.update(Some(moved), end - Duration::from_millis(1)), Some(end));
+        assert_eq!(motion.update(Some(moved), end), None);
+        assert!(motion.update(Some(first), end).is_some());
+        assert_eq!(motion.update(Some(SdfPreviewFrame { draft: 2, ..first }), end), None);
+        assert_eq!(motion.update(None, end), None);
+        assert_eq!(motion.update(Some(first), end), None);
+    }
 
     #[test]
     fn windows_compatibility_matches_the_reported_adapter_and_respects_an_override() {

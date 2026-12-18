@@ -12,6 +12,7 @@ pub mod lighting;
 mod modeling;
 mod reference;
 mod residency;
+mod sdf_preview;
 pub use residency::MeshView;
 use residency::{PageCache, PageUploadBudget, ResidentSync};
 mod splats;
@@ -19,6 +20,7 @@ mod vertex_pages;
 #[cfg(test)]
 mod vertex_pages_tests;
 pub use reference::ReferencePlane;
+pub use sdf_preview::SdfPreview;
 pub use splats::SplatView;
 use vertex_pages::{PageLayout, PageVertices, VertexPage};
 pub mod matcap;
@@ -676,6 +678,7 @@ pub struct ViewportRenderer {
     pipeline_culled: wgpu::RenderPipeline,
     wireframe_pipeline: wgpu::RenderPipeline,
     modeling: modeling::ModelingPass,
+    sdf_preview: Option<sdf_preview::SdfPass>,
     /// The same three for instanced items (surface instances), so ordinary
     /// pieces keep their vertex shader exactly as it was.
     pipeline_instanced: wgpu::RenderPipeline,
@@ -1434,6 +1437,7 @@ impl ViewportRenderer {
             pipeline_culled,
             wireframe_pipeline,
             modeling: modeling::ModelingPass::new(device, &background_layout, &wireframe_shader, color_format),
+            sdf_preview: None,
             pipeline_instanced,
             glass_pipeline,
             glass_pipeline_instanced,
@@ -1476,6 +1480,17 @@ impl ViewportRenderer {
         edges: impl FnOnce() -> Vec<ModelingEdge>,
     ) {
         self.modeling.sync(device, key, edges);
+    }
+
+    /// Draw a draft in the opaque viewport pass alongside the polygon mesh.
+    /// Clear it with `None` when leaving the draft.
+    pub fn set_sdf_preview(&mut self, device: &wgpu::Device, preview: Option<SdfPreview<'_>>) {
+        if preview.is_some() && self.sdf_preview.is_none() {
+            self.sdf_preview = Some(sdf_preview::SdfPass::new(device, &self.viewport_layout, self.color_format));
+        }
+        if let Some(pass) = &mut self.sdf_preview {
+            pass.set(preview);
+        }
     }
 
     /// Whether face-group colors are exact per triangle (vs. per vertex).
@@ -2471,6 +2486,10 @@ impl ViewportRenderer {
         let RenderTarget { view: output, size: target_size, viewport, clear } = *target;
         self.ensure_depth(device, target_size.0.max(1), target_size.1.max(1));
         let aspect = (viewport[2] / viewport[3].max(1.0)).max(1e-3);
+        let draw_sdf = self
+            .sdf_preview
+            .as_ref()
+            .is_some_and(|sdf| sdf.prepare(queue, camera, glam::Vec2::new(viewport[2], viewport[3])));
         // Lights: resolved against the scene and camera, plus the shadow
         // maps they need (none unless a light casts shadows).
         let lit = settings.lighting.enabled;
@@ -2531,7 +2550,7 @@ impl ViewportRenderer {
             lighting: gpu_lighting,
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
-        let multiple = items.len() > 1;
+        let multiple = items.len() + usize::from(draw_sdf) > 1;
         let [r, g, b] = settings.inactive_color.map(|v| v.clamp(0.0, 1.0).powf(2.2));
         let inactive_color = [r, g, b, 0.0];
         for item in items {
@@ -2583,6 +2602,11 @@ impl ViewportRenderer {
         let y = viewport[1].clamp(0.0, h - 1.0);
         let vw = viewport[2].min(w - x).max(1.0);
         let vh = viewport[3].min(h - y).max(1.0);
+        let interactive_sdf = draw_sdf
+            && self
+                .sdf_preview
+                .as_mut()
+                .is_some_and(|sdf| sdf.trace_interactive(device, encoder, &self.bind_group, [vw, vh]));
 
         let proj = camera.projection(aspect).to_cols_array_2d();
         let shading = [settings.ambient_occlusion.clamp(0.0, 1.0), settings.cavity.clamp(0.0, 1.0)];
@@ -2678,7 +2702,7 @@ impl ViewportRenderer {
         // With shading off, the matcap pass draws straight into the window
         // (no offscreen copy), so turning shading off costs nothing.
         // Only opaque surfaces contribute to screen-space shading.
-        let has_opaque = opaque().next().is_some();
+        let has_opaque = draw_sdf || opaque().next().is_some();
         let draw_ao = has_opaque && shading[0] > 0.0;
         let shaded = draw_ao || (has_opaque && shading[1] > 0.0);
         let offscreen = shaded || draw_glass;
@@ -2719,6 +2743,9 @@ impl ViewportRenderer {
             self.references.draw(&mut pass, false);
             pass.set_bind_group(0, &self.bind_group, &[]);
             self.draw_meshes(&mut pass, opaque(), mesh_pipelines, Some(uv_pipeline));
+            if draw_sdf && let Some(sdf) = &self.sdf_preview {
+                sdf.draw(&mut pass, interactive_sdf);
+            }
             if !behind && settings.floor.is_some() {
                 // After the pieces, so the model hides the grid behind it.
                 pass.set_pipeline(&self.floor_pipeline);
@@ -3558,6 +3585,7 @@ mod tests {
         let src = include_str!("shader.wgsl");
         validate("shader.wgsl", src);
         validate("shader.wgsl (primitive_index)", &src.replace("//PRIM ", ""));
+        validate("sdf_preview.wgsl", sdf_preview::SHADER);
         validate("shading.wgsl", include_str!("shading.wgsl"));
         validate("wireframe.wgsl", include_str!("wireframe.wgsl"));
         validate("shadow.wgsl", include_str!("shadow.wgsl"));
