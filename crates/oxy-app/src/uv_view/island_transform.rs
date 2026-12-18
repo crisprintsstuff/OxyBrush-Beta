@@ -3,6 +3,7 @@ use glam::Vec2;
 use oxy_topo::uv_edit::IslandTransform;
 
 use super::edges::UvCanvas;
+use crate::widgets::{self, Icon};
 
 pub(super) fn primary_release(response: &Response) -> Option<(Pos2, bool)> {
     // Capture the drop point and modifiers even if the mouse or Shift key
@@ -70,20 +71,18 @@ impl IslandEditor {
         self.tool.is_some()
     }
 
-    pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Vec2, selected: usize) -> Option<IslandTransform> {
+    pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Vec2) -> Option<IslandTransform> {
         ui.horizontal_wrapped(|ui| {
-            for (tool, title, hint) in [
-                (Tool::Move, "Move", "Drag in UV view or enter the U and V offsets"),
-                (Tool::Rotate, "Rotate", "Drag around the selection center or enter an angle in degrees"),
-                (Tool::Scale, "Scale", "Drag toward or away from the selection center or enter a scale factor"),
+            ui.label("Transform");
+            for (tool, icon, hint) in [
+                (Tool::Move, Icon::Pan, "Move UVs"),
+                (Tool::Rotate, Icon::Orbit, "Rotate UVs"),
+                (Tool::Scale, Icon::Frame, "Scale UVs"),
             ] {
-                if ui.selectable_label(self.tool == Some(tool), title).on_hover_text(hint).clicked() {
+                if widgets::icon_button(ui, icon, self.tool == Some(tool), true, hint).clicked() {
                     self.tool = (self.tool != Some(tool)).then_some(tool);
                     self.cancel();
                 }
-            }
-            if selected > 1 {
-                ui.small(format!("{selected} islands selected"));
             }
         });
 
@@ -111,7 +110,7 @@ impl IslandEditor {
                     );
                 }
             }
-            preview = ui.add_enabled(!self.values.is_identity(), egui::Button::new("Preview")).clicked();
+            preview = ui.add_enabled(!self.values.is_identity(), egui::Button::new("Transform")).clicked();
         });
         preview.then(|| {
             let mut transform = std::mem::take(&mut self.values);

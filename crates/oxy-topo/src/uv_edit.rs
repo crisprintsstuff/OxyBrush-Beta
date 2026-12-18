@@ -9,7 +9,7 @@ mod reunwrap;
 mod transform;
 pub use relax::{relax, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
-pub use transform::{IslandTransform, TransformedIslands, transform_islands};
+pub use transform::{IslandTransform, TransformedIslands, transform_corners, transform_islands};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UvEdge {
