@@ -116,7 +116,9 @@ pub(super) fn toolbar(ui: &mut Ui, ed: &mut Editor, show_search: bool) -> bool {
             .workspace
             .placements()
             .iter()
-            .filter(|entry| entry.dock == Dock::Top)
+            .filter(|entry| {
+                entry.dock == Dock::Top && (!entry.panel.is_brush_control() || ed.workspace.is_open(entry.panel))
+            })
             .map(|entry| entry.panel)
             .eq([Panel::StrokeControls])
         && ui.available_width() >= inline_tool_row_width(ui, ed);
@@ -158,17 +160,23 @@ fn inline_tool_row_width(ui: &Ui, ed: &Editor) -> f32 {
         + ["Scene", "Brushes", "Layout"].into_iter().map(button_text_width).sum::<f32>()
         + 6.0 * ui.spacing().button_padding.x
         + 6.0 * ui.spacing().item_spacing.x;
-    picker_row + compact_brush_controls_width(ui) + scene + 20.0
+    picker_row + compact_brush_controls_width(ui, ed) + scene + 20.0
 }
 
-fn compact_brush_controls_width(ui: &Ui) -> f32 {
-    // The compact Shift label fits in the same space as Strength.
+fn compact_brush_controls_width(ui: &Ui, ed: &Editor) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let labels: f32 = ["Size", "Strength", "Focal shift"]
+    Panel::BRUSH_CONTROLS
         .into_iter()
-        .map(|label| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE).size().x)
-        .sum();
-    labels + 3.0 * (BRUSH_SLIDER_WIDTH + 42.0 + 9.0) + 112.0
+        .zip(["Size", "Strength", "Focal shift"])
+        .filter(|(panel, _)| !ed.workspace.is_open(*panel))
+        .map(|(_, label)| {
+            ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE).size().x
+                + BRUSH_SLIDER_WIDTH
+                + 42.0
+                + 9.0
+        })
+        .sum::<f32>()
+        + 112.0
 }
 
 fn level_controls_width(ui: &Ui, ed: &Editor) -> f32 {
@@ -303,10 +311,16 @@ fn workflow_choices(ui: &mut Ui, ed: &mut Editor, menu: bool) {
 
 fn panel_available(panel: Panel, addon: bool) -> bool {
     if addon {
-        matches!(
-            panel,
-            Panel::Addon | Panel::Pieces | Panel::Viewport | Panel::Brushes | Panel::StrokeControls | Panel::Materials
-        )
+        panel.is_brush_control()
+            || matches!(
+                panel,
+                Panel::Addon
+                    | Panel::Pieces
+                    | Panel::Viewport
+                    | Panel::Brushes
+                    | Panel::StrokeControls
+                    | Panel::Materials
+            )
     } else {
         panel != Panel::Addon
     }
@@ -393,7 +407,12 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
             && (show_inspector || !panel.is_inspector())
             && (shelf_open || panel != Panel::Brushes)
     };
-    let has_dock = Dock::ALL.map(|dock| placements.iter().any(|entry| entry.dock == dock && visible(entry.panel)));
+    let visible_placements = placements.map(|entry| {
+        (visible(entry.panel) && (!entry.panel.is_brush_control() || ed.workspace.is_open(entry.panel)))
+            .then_some(entry)
+    });
+    let visible_placements = visible_placements.iter().flatten();
+    let has_dock = Dock::ALL.map(|dock| visible_placements.clone().any(|entry| entry.dock == dock));
     let mut geometry: [Option<DockGeometry>; 4] = Default::default();
     let collecting_targets = DragAndDrop::has_payload_of_type::<Panel>(ui.ctx());
 
@@ -404,13 +423,14 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
         let horizontal = dock.horizontal();
         let mut ordered = placements.map(|entry| entry.panel);
         let mut count = 0;
-        for entry in placements.iter().filter(|entry| entry.dock == dock && visible(entry.panel)) {
+        for entry in visible_placements.clone().filter(|entry| entry.dock == dock) {
             ordered[count] = entry.panel;
             count += 1;
         }
         let rail = !horizontal && ordered[..count].first() == Some(&Panel::Viewport);
         let panels = &ordered[usize::from(rail)..count];
         let panel_count = panels.len();
+        let sliders_only = panel_count > 0 && panels.iter().all(|panel| panel.is_brush_control());
         let narrow_brush_dock = !horizontal && ed.narrow_shelf && panels == [Panel::Brushes];
         let remaining = Dock::ALL[slot..]
             .iter()
@@ -423,9 +443,11 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
             None => Id::unique(("workspace_dock", ed.workspace.selected as usize, dock as usize)),
         };
         let shared_top = inline_scene && dock == Dock::Top;
-        // Remember sizes for the narrow shelf and the shared tool row separately.
+        // Keep compact docks from inheriting the inspector's size.
         let id = if narrow_brush_dock {
             id.with("narrow_brush_shelf")
+        } else if sliders_only && !horizontal {
+            id.with("brush_control_dock")
         } else if shared_top {
             id.with("shared_tool_row")
         } else {
@@ -444,6 +466,8 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
             let narrow_stroke_dock = panel_count == 1 && panels.contains(&Panel::StrokeControls) && room.x < 760.0;
             let default = if shared_top {
                 38.0
+            } else if sliders_only {
+                44.0
             } else if has_properties {
                 216.0
             } else if placements
@@ -473,7 +497,13 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
             let width = narrow_shelf_width(ed.layout) + 24.0;
             (width, width, width)
         } else {
-            let default = if has_properties { 296.0 } else { 232.0 };
+            let default = if has_properties {
+                296.0
+            } else if sliders_only {
+                168.0
+            } else {
+                232.0
+            };
             (default, 116.0, ((room.x - 230.0 - if rail { 42.0 } else { 0.0 }) / remaining).clamp(116.0, 430.0))
         };
         let mut entries = Vec::new();
@@ -493,6 +523,7 @@ pub(super) fn docks(ui: &mut Ui, ed: &mut Editor, busy: bool, inline_scene: bool
                                     Panel::Brushes => dock_width.clamp(240.0, 850.0),
                                     Panel::StrokeControls => dock_width.clamp(240.0, 760.0),
                                     Panel::Viewport => 310.0,
+                                    control if control.is_brush_control() => 238.0,
                                     _ => 292.0,
                                 };
                                 let column = ui.allocate_ui_with_layout(
@@ -609,7 +640,7 @@ fn draw_inspector_tabs(
                     tab.on_hover_cursor(egui::CursorIcon::Grab),
                     "Click to switch tabs. Drag to reorder or move this panel. Right-click for placement commands.",
                 );
-                panel_placement(&tab, ed, panel, dock);
+                panel_placement(&tab, ed, panel, Some(dock));
             }
         });
         if let Some(panel) = active {
@@ -622,7 +653,7 @@ fn draw_inspector_tabs(
 
 fn panel_body(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, dock: Dock, tab: Option<MaterialsTab>) {
     ui.scope_builder(egui::UiBuilder::new().closable(), |ui| {
-        panel_contents(ui, ed, busy, panel, dock.horizontal(), tab);
+        panel_contents(ui, ed, busy, panel, dock, tab);
     });
 }
 
@@ -636,6 +667,10 @@ fn draw_entry(
     inline_scene: bool,
 ) -> Rect {
     ui.push_id(panel as usize, |ui| {
+        if panel.is_brush_control() {
+            panel_body(ui, ed, busy, panel, dock, None);
+            return;
+        }
         if dock.horizontal() && panel == Panel::StrokeControls && ed.workspace.is_open(panel) {
             let shared = inline_scene && dock == Dock::Top;
             let controls = |ui: &mut Ui, ed: &mut Editor| {
@@ -734,11 +769,11 @@ fn panel_heading(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock, compact
         }
     };
     title.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
-    panel_placement(&title, ed, panel, dock);
+    panel_placement(&title, ed, panel, Some(dock));
     title
 }
 
-fn panel_placement(response: &egui::Response, ed: &mut Editor, panel: Panel, dock: Dock) {
+fn panel_placement(response: &egui::Response, ed: &mut Editor, panel: Panel, dock: Option<Dock>) {
     response.dnd_set_drag_payload(panel);
     response.context_menu(|ui| {
         for edge in Dock::ALL {
@@ -747,17 +782,28 @@ fn panel_placement(response: &egui::Response, ed: &mut Editor, panel: Panel, doc
                 ui.close();
             }
         }
+        let Some(dock) = dock else { return };
         ui.separator();
+        if panel.is_brush_control() && ui.button("Return to Stroke controls").clicked() {
+            ed.workspace.set_open(panel, false);
+            ui.close();
+            return;
+        }
         let placements = ed.workspace.placements();
+        let in_dock = |entry: &&crate::workspace::Placement| {
+            entry.dock == dock && (!entry.panel.is_brush_control() || ed.workspace.is_open(entry.panel))
+        };
         if let Some(index) = placements.iter().position(|entry| entry.panel == panel) {
-            let earlier = placements[..index].iter().rev().find(|entry| entry.dock == dock);
-            let mut later = placements[index + 1..].iter().filter(|entry| entry.dock == dock);
+            let earlier = placements[..index].iter().rev().find(in_dock);
+            let mut later = placements[index + 1..].iter().filter(in_dock);
+            let can_move_later = later.next().is_some();
+            let after_later = later.next().map(|entry| entry.panel);
             if ui.add_enabled(earlier.is_some(), egui::Button::new("Move earlier")).clicked() {
                 ed.workspace.place(panel, dock, earlier.map(|entry| entry.panel));
                 ui.close();
             }
-            if ui.add_enabled(later.next().is_some(), egui::Button::new("Move later")).clicked() {
-                ed.workspace.place(panel, dock, later.next().map(|entry| entry.panel));
+            if ui.add_enabled(can_move_later, egui::Button::new("Move later")).clicked() {
+                ed.workspace.place(panel, dock, after_later);
                 ui.close();
             }
         }
@@ -848,7 +894,12 @@ fn brush_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     current_pickers(ui, ed, false, true);
     selection_control(ui, ed, true);
     // Leave a full row for the sliders when the pickers take most of the width.
-    let slider_room = if compact { compact_brush_controls_width(ui) } else { 805.0 };
+    let slider_room = if compact {
+        compact_brush_controls_width(ui, ed)
+    } else {
+        let detached = Panel::BRUSH_CONTROLS.into_iter().filter(|panel| ed.workspace.is_open(*panel)).count();
+        805.0 - 200.0 * detached as f32
+    };
     if ui.available_size_before_wrap().x < slider_room {
         ui.end_row();
     } else {
@@ -857,7 +908,37 @@ fn brush_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     let spacing = ui.spacing_mut();
     spacing.slider_width = BRUSH_SLIDER_WIDTH;
     spacing.interact_size.y = spacing.interact_size.y.max(24.0);
-    quick_controls(ui, ed, compact);
+    quick_carve_controls(ui, ed, compact);
+    for panel in Panel::BRUSH_CONTROLS {
+        if !ed.workspace.is_open(panel) {
+            let label = brush_slider_label(ed, panel, compact);
+            reserve_brush_slider_room(ui, label);
+            movable_brush_slider(ui, ed, panel, label, None);
+        }
+    }
+}
+
+fn movable_brush_slider(ui: &mut Ui, ed: &mut Editor, panel: Panel, label: &str, dock: Option<Dock>) {
+    let caption = RichText::new(label);
+    let caption = if dock.is_some() { caption.strong() } else { caption.weak() };
+    let handle = ui
+        .add(egui::Label::new(caption).selectable(false).sense(Sense::click_and_drag()))
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text("Drag the label to a dock. Right-click for placement commands.");
+    panel_placement(&handle, ed, panel, dock);
+    brush_slider_track(ui, ed, panel).labelled_by(handle.id);
+}
+
+fn docked_brush_slider(ui: &mut Ui, ed: &mut Editor, panel: Panel, dock: Dock) {
+    let label = brush_slider_label(ed, panel, true);
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 54.0).clamp(40.0, BRUSH_SLIDER_WIDTH);
+        if dock.horizontal() {
+            ui.horizontal(|ui| movable_brush_slider(ui, ed, panel, label, Some(dock)));
+        } else {
+            movable_brush_slider(ui, ed, panel, label, Some(dock));
+        }
+    });
 }
 
 fn presentation_actions(ui: &mut Ui, ed: &mut Editor) {
@@ -869,8 +950,10 @@ fn presentation_actions(ui: &mut Ui, ed: &mut Editor) {
     }
 }
 
-fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizontal: bool, tab: Option<MaterialsTab>) {
+fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, dock: Dock, tab: Option<MaterialsTab>) {
+    let horizontal = dock.horizontal();
     match panel {
+        Panel::BrushSize | Panel::BrushStrength | Panel::FocalShift => docked_brush_slider(ui, ed, panel, dock),
         Panel::Addon => crate::wasm_plugins::workspace_panel(ui, ed),
         Panel::Brushes => {
             let show_pickers = !horizontal || !ed.workspace.is_open(Panel::StrokeControls);

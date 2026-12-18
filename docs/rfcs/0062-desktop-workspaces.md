@@ -93,6 +93,12 @@ on a side, its icons form a narrow rail next to the canvas. Move it into a
 stack or a horizontal dock to use the regular panel. Resize a dock by dragging
 the boundary with the viewport.
 
+Drag the label for **Size**, **Strength**, or **Focal shift** out of
+Stroke controls and drop it in any dock. Each slider can then be moved or
+reordered on its own. Right-click a label for **Move to** or **Return to
+Stroke controls**. The slider track and value field continue to adjust the
+brush. Strength follows the Smooth brush while holding its modifier.
+
 Each workspace stores dock positions, panel order, and expanded sections in
 application preferences. **Layout > Open panel** reveals a panel where it
 is docked and selects its inspector tab. **Layout > Reset this workspace**
@@ -102,7 +108,10 @@ workspace's panel order, dock positions, and open sections and tabs to
 an `.oxlayout` file. Keep separate files for different arrangements.
 **Layout > Load workspace layout…** replaces the arrangement in the
 current built-in workspace, including when it differs from the workspace
-that saved it. Workspace profiles contain panel arrangements and the workspace’s custom menus.
+that saved it. Workspace profiles contain panel arrangements, custom menus,
+and toolbar pins. Layouts with separately docked brush controls use version
+4 and store their placements in dock order. Earlier layout files open with
+the three sliders grouped in Stroke controls.
 This covers layout file sharing from
 [issue #219](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/219).
 

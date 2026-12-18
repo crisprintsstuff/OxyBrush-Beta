@@ -3693,43 +3693,65 @@ fn apply_arrangement(ctx: &egui::Context, ed: &mut Editor) {
 
 /// Raise / Carve, size, strength and focal shift: the controls used most while sculpting.
 fn quick_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
+    quick_carve_controls(ui, ed, compact);
+    for panel in crate::workspace::Panel::BRUSH_CONTROLS {
+        let label = brush_slider_label(ed, panel, compact);
+        reserve_brush_slider_room(ui, label);
+        ui.label(RichText::new(label).weak());
+        brush_slider_track(ui, ed, panel);
+    }
+}
+
+fn quick_carve_controls(ui: &mut Ui, ed: &mut Editor, compact: bool) {
     let button_size = egui::vec2(if compact { 46.0 } else { 58.0 }, 26.0);
-    let (raise_text, carve_text) = ("Raise", "Carve");
-    let raise = egui::Button::selectable(!ed.carve, RichText::new(raise_text).strong()).min_size(button_size);
+    let raise = egui::Button::selectable(!ed.carve, RichText::new("Raise").strong()).min_size(button_size);
     if tips::hover(ui.add(raise), Cmd::Raise.tip()).clicked() {
         ed.carve = false;
     }
-    let carve = egui::Button::selectable(ed.carve, RichText::new(carve_text).strong()).min_size(button_size);
+    let carve = egui::Button::selectable(ed.carve, RichText::new("Carve").strong()).min_size(button_size);
     if tips::hover(ui.add(carve), Cmd::Carve.tip()).clicked() {
         ed.carve = true;
     }
     ui.separator();
-    quick_slider(ui, "Size", size_slider(ed), Cmd::Radius.tip());
-    let shift_smooth = ed.brush_roles().shift;
-    let k = if shift_smooth { BrushKind::Smooth } else { ed.brush_kind };
-    let strength_label = match (shift_smooth, compact) {
-        (true, true) => "Smooth",
-        (true, false) => "Smooth Strength",
-        (false, _) => "Strength",
-    };
-    quick_slider(
-        ui,
-        strength_label,
-        strength_slider(ed, k),
-        if shift_smooth { "Smoothing intensity when holding Shift".to_string() } else { Cmd::Strength.tip() },
-    );
-    quick_slider(
-        ui,
-        "Focal shift",
-        egui::Slider::new(&mut ed.focal_shift, -1.0..=1.0).max_decimals(2),
-        plain::FOCAL_SHIFT,
-    );
 }
 
-/// Leave room for the label, track, and number field before placing a slider.
-/// Egui can wrap the label in a horizontal row, but the slider lays out its
-/// own track and value together and can extend past the edge.
-fn quick_slider(ui: &mut Ui, label: &str, slider: egui::Slider<'_>, tip: impl Into<String>) {
+fn brush_slider_label(ed: &Editor, panel: crate::workspace::Panel, compact: bool) -> &'static str {
+    use crate::workspace::Panel;
+    match panel {
+        Panel::BrushSize => "Size",
+        Panel::BrushStrength if ed.brush_roles().shift => {
+            if compact {
+                "Smooth"
+            } else {
+                "Smooth Strength"
+            }
+        }
+        Panel::BrushStrength => "Strength",
+        Panel::FocalShift => "Focal shift",
+        _ => unreachable!("brush control panel"),
+    }
+}
+
+fn brush_slider_track(ui: &mut Ui, ed: &mut Editor, panel: crate::workspace::Panel) -> egui::Response {
+    use crate::workspace::Panel;
+    let (slider, tip) = match panel {
+        Panel::BrushSize => (size_slider(ed), Cmd::Radius.tip()),
+        Panel::BrushStrength => {
+            let smooth = ed.brush_roles().shift;
+            let kind = if smooth { BrushKind::Smooth } else { ed.brush_kind };
+            let tip = if smooth { "Smoothing intensity when holding Shift".into() } else { Cmd::Strength.tip() };
+            (strength_slider(ed, kind), tip)
+        }
+        Panel::FocalShift => {
+            (egui::Slider::new(&mut ed.focal_shift, -1.0..=1.0).max_decimals(2), plain::FOCAL_SHIFT.into())
+        }
+        _ => unreachable!("brush control panel"),
+    };
+    tips::hover(ui.add(crate::widgets::Bar(slider.trailing_fill(true))), tip)
+}
+
+/// Leave room for the label, track, and value so they wrap together.
+fn reserve_brush_slider_room(ui: &mut Ui, label: &str) {
     if ui.layout().main_wrap() {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let label_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font, Color32::WHITE).size().x);
@@ -3740,8 +3762,6 @@ fn quick_slider(ui: &mut Ui, label: &str, slider: egui::Slider<'_>, tip: impl In
             ui.end_row();
         }
     }
-    ui.label(RichText::new(label).weak());
-    tips::hover(ui.add(crate::widgets::Bar(slider.trailing_fill(true))), tip);
 }
 
 /// Size/strength menu at the cursor (right click on the viewport, or hold Q).
@@ -12422,6 +12442,67 @@ mod tests {
             widgets_labelled(&mut ed, &ctx, "Turn on Living strokes").iter().any(|rect| rect.center().x < 300.0),
             "the active panel keeps its controls in the new dock"
         );
+    }
+
+    #[test]
+    fn movable_brush_controls_keep_independent_docks_after_layout_import() {
+        use crate::workspace::{Dock, Panel, Workspace};
+
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        let ctx = egui::Context::default();
+        test_apply_theme(&ctx, false, 1.0, ed.layout);
+        let slider_labels = |ed: &mut Editor, label: &str| {
+            widgets_matching(ed, &ctx, |node| {
+                node.role() == egui::accesskit::Role::Label && node.label().or_else(|| node.value()) == Some(label)
+            })
+        };
+
+        let controls = [
+            (Panel::BrushSize, "Size", Dock::Left, egui::pos2(43.0, 450.0)),
+            (Panel::BrushStrength, "Strength", Dock::Right, egui::pos2(1398.0, 450.0)),
+            (Panel::FocalShift, "Focal shift", Dock::Bottom, egui::pos2(700.0, 849.0)),
+        ];
+        let mut expected = Vec::new();
+        for (panel, label, dock, target) in controls {
+            let labels = slider_labels(&mut ed, label);
+            assert_eq!(labels.len(), 1, "{label} should be drawn once");
+            drag(&mut ed, &ctx, labels[0].center(), target);
+            assert!(ed.workspace.is_open(panel), "drag should open {label} in a dock");
+            assert!(ed.workspace.placements().iter().any(|entry| entry.panel == panel && entry.dock == dock));
+            expected.push((label, dock));
+        }
+
+        let text = ed.workspace.export_layout(Workspace::Sculpt);
+        ed.workspace.reset();
+        ed.workspace.import_layout(Workspace::Sculpt, &text).unwrap();
+        assert_eq!(ed.workspace.export_layout(Workspace::Sculpt), text);
+        for (label, dock) in expected {
+            let labels = slider_labels(&mut ed, label);
+            assert_eq!(labels.len(), 1, "{label} should stay in one place");
+            let center = labels[0].center();
+            assert!(
+                match dock {
+                    Dock::Left => center.x < 232.0,
+                    Dock::Right => center.x > 1140.0,
+                    Dock::Bottom => center.y > 810.0,
+                    Dock::Top => false,
+                },
+                "{label} should be in {dock:?}, got {center:?}"
+            );
+        }
+
+        let label = slider_labels(&mut ed, "Size")[0];
+        let size = widgets_matching(&mut ed, &ctx, |node| node.role() == egui::accesskit::Role::Slider)
+            .into_iter()
+            .find(|rect| rect.left() < 232.0 && (0.0..20.0).contains(&(rect.top() - label.bottom())))
+            .expect("the track directly below the moved Size label");
+        let original = ed.brush_radius_pt;
+        drag(&mut ed, &ctx, size.center(), egui::pos2(size.right() - 10.0, size.center().y));
+        assert_ne!(ed.brush_radius_pt, original, "the detached slider adjusts the active brush");
+        assert!(ed.workspace.is_open(Panel::BrushSize));
     }
 
     #[test]
