@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 pub const LAYOUT_EXTENSION: &str = "oxlayout";
 const LAYOUT_HEADER: &str = "# OxyBrush workspace layout 1";
@@ -13,6 +14,7 @@ const LAYOUT_WITH_TOOLBAR: &str = "# OxyBrush workspace layout 3";
 const LAYOUT_WITH_BRUSH_CONTROLS: &str = "# OxyBrush workspace layout 4";
 const MAX_LAYOUT_BYTES: u64 = 20 * 1024;
 pub(crate) const MAX_PINNED_COMMANDS: usize = 16;
+pub(crate) const BASE_LAYOUT_NAME: &str = "Workspace layout";
 
 fn parse_toolbar(text: &str) -> Result<Vec<String>, &'static str> {
     if text.len() > 2 * 1024 {
@@ -248,12 +250,70 @@ fn default_placements() -> Placements {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceSettings {
     pub selected: Workspace,
-    panels: [u32; Workspace::ALL.len()],
-    placements: [Placements; Workspace::ALL.len()],
-    custom_menus: [Vec<Entry>; Workspace::ALL.len()],
-    toolbar: [Vec<String>; Workspace::ALL.len()],
+    layouts: [WorkspaceLayouts; Workspace::ALL.len()],
     addon: Option<String>,
     addon_layouts: BTreeMap<String, AddonLayout>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WorkspaceLayout {
+    panels: u32,
+    placements: Placements,
+    custom_menus: Vec<Entry>,
+    toolbar: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WorkspaceLayouts {
+    base: WorkspaceLayout,
+    // The editor takes a settings snapshot each frame. Share saved profiles
+    // with that snapshot until a layout actually changes.
+    profiles: Arc<BTreeMap<String, WorkspaceLayout>>,
+    active: Option<String>,
+}
+
+impl WorkspaceLayouts {
+    fn current(&self) -> &WorkspaceLayout {
+        self.active.as_ref().map_or(&self.base, |name| &self.profiles[name])
+    }
+
+    fn current_mut(&mut self) -> &mut WorkspaceLayout {
+        if let Some(name) = &self.active {
+            Arc::make_mut(&mut self.profiles).get_mut(name).expect("active workspace profile exists")
+        } else {
+            &mut self.base
+        }
+    }
+
+    fn available_name(&self, name: &str, except: Option<&str>) -> Result<(), &'static str> {
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            return Err("Enter a profile name of 1–64 characters.");
+        }
+        if name.eq_ignore_ascii_case(BASE_LAYOUT_NAME)
+            || self
+                .profiles
+                .keys()
+                .any(|existing| Some(existing.as_str()) != except && existing.eq_ignore_ascii_case(name))
+        {
+            return Err("That profile name is already in use.");
+        }
+        Ok(())
+    }
+}
+
+impl WorkspaceLayout {
+    fn new(workspace: Workspace) -> Self {
+        let shared = Panel::Pieces.bit() | Panel::StrokeControls.bit() | Panel::Viewport.bit();
+        let panels = shared
+            | match workspace {
+                Workspace::Sculpt => Panel::Brush.bit(),
+                Workspace::Retopology => Panel::Retopology.bit(),
+                Workspace::Paint => Panel::Brush.bit() | Panel::Masking.bit(),
+                Workspace::Materials => Panel::Materials.bit(),
+                Workspace::Presentation => Panel::Presentation.bit(),
+            };
+        Self { panels, placements: default_placements(), custom_menus: Vec::new(), toolbar: Vec::new() }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -272,19 +332,13 @@ impl Default for AddonLayout {
 
 impl Default for WorkspaceSettings {
     fn default() -> Self {
-        let shared = Panel::Pieces.bit() | Panel::StrokeControls.bit() | Panel::Viewport.bit();
         Self {
             selected: Workspace::Sculpt,
-            panels: [
-                shared | Panel::Brush.bit(),
-                shared | Panel::Retopology.bit(),
-                shared | Panel::Brush.bit() | Panel::Masking.bit(),
-                shared | Panel::Materials.bit(),
-                shared | Panel::Presentation.bit(),
-            ],
-            placements: [default_placements(); Workspace::ALL.len()],
-            custom_menus: Default::default(),
-            toolbar: Default::default(),
+            layouts: Workspace::ALL.map(|workspace| WorkspaceLayouts {
+                base: WorkspaceLayout::new(workspace),
+                profiles: Arc::default(),
+                active: None,
+            }),
             addon: None,
             addon_layouts: BTreeMap::new(),
         }
@@ -292,6 +346,60 @@ impl Default for WorkspaceSettings {
 }
 
 impl WorkspaceSettings {
+    fn current(&self) -> &WorkspaceLayout {
+        self.layouts[self.selected as usize].current()
+    }
+
+    fn current_mut(&mut self) -> &mut WorkspaceLayout {
+        self.layouts[self.selected as usize].current_mut()
+    }
+
+    pub fn profile_name(&self, workspace: Workspace) -> Option<&str> {
+        self.layouts[workspace as usize].active.as_deref()
+    }
+
+    pub fn profile_names(&self) -> impl Iterator<Item = &str> {
+        self.layouts[self.selected as usize].profiles.keys().map(String::as_str)
+    }
+
+    pub fn select_profile(&mut self, name: Option<&str>) {
+        let layouts = &mut self.layouts[self.selected as usize];
+        if name.is_none_or(|name| layouts.profiles.contains_key(name)) {
+            layouts.active = name.map(str::to_owned);
+        }
+    }
+
+    pub fn create_profile(&mut self, name: &str) -> Result<(), &'static str> {
+        let name = name.trim();
+        let layouts = &mut self.layouts[self.selected as usize];
+        layouts.available_name(name, None)?;
+        let layout = layouts.current().clone();
+        Arc::make_mut(&mut layouts.profiles).insert(name.into(), layout);
+        layouts.active = Some(name.into());
+        Ok(())
+    }
+
+    pub fn rename_profile(&mut self, name: &str) -> Result<(), &'static str> {
+        let name = name.trim();
+        let layouts = &mut self.layouts[self.selected as usize];
+        let active = layouts.active.as_deref().ok_or("Select a named profile first.")?;
+        layouts.available_name(name, Some(active))?;
+        if name != active {
+            let profiles = Arc::make_mut(&mut layouts.profiles);
+            let layout = profiles.remove(active).expect("active workspace profile exists");
+            profiles.insert(name.into(), layout);
+            layouts.active = Some(name.into());
+        }
+        Ok(())
+    }
+
+    pub fn delete_profile(&mut self) {
+        let layouts = &mut self.layouts[self.selected as usize];
+        if let Some(name) = layouts.active.take() {
+            Arc::make_mut(&mut layouts.profiles).remove(&name);
+        }
+    }
+
     pub fn addon(&self) -> Option<&str> {
         self.addon.as_deref()
     }
@@ -304,15 +412,18 @@ impl WorkspaceSettings {
     }
 
     pub fn is_open(&self, panel: Panel) -> bool {
-        let bits = self.addon().map_or(self.panels[self.selected as usize], |key| self.addon_layouts[key].panels);
+        let bits = self.addon().map_or_else(|| self.current().panels, |key| self.addon_layouts[key].panels);
         bits & panel.bit() != 0
     }
 
     pub fn set_open(&mut self, panel: Panel, open: bool) {
+        if self.is_open(panel) == open {
+            return;
+        }
         let bits = if let Some(key) = &self.addon {
             &mut self.addon_layouts.get_mut(key).expect("selected add-on layout").panels
         } else {
-            &mut self.panels[self.selected as usize]
+            &mut self.current_mut().panels
         };
         if open {
             *bits |= panel.bit();
@@ -334,7 +445,8 @@ impl WorkspaceSettings {
     /// Group untouched side docks from earlier Beta builds. Custom placement
     /// survives, including a brush shelf moved to another edge.
     pub fn upgrade_inspector_docks(&mut self) {
-        for placements in &mut self.placements {
+        for layout in &mut self.layouts {
+            let placements = &mut layout.base.placements;
             let right = placements
                 .iter()
                 .filter(|entry| entry.dock == Dock::Right && entry.panel != Panel::Addon)
@@ -355,7 +467,7 @@ impl WorkspaceSettings {
     }
 
     pub fn placements(&self) -> Placements {
-        self.addon().map_or(self.placements[self.selected as usize], |key| self.addon_layouts[key].placements)
+        self.addon().map_or_else(|| self.current().placements, |key| self.addon_layouts[key].placements)
     }
 
     pub fn place(&mut self, panel: Panel, dock: Dock, before: Option<Panel>) {
@@ -367,7 +479,7 @@ impl WorkspaceSettings {
             let placements = &mut self.addon_layouts.get_mut(key).expect("selected add-on layout").placements;
             Self::move_panel(placements, panel, dock, before);
         } else if panel != Panel::Addon {
-            let placements = &mut self.placements[self.selected as usize][..BUILTIN_PANEL_COUNT];
+            let placements = &mut self.current_mut().placements[..BUILTIN_PANEL_COUNT];
             Self::move_panel(placements, panel, dock, before);
         }
     }
@@ -396,28 +508,23 @@ impl WorkspaceSettings {
             self.addon_layouts.insert(key.clone(), AddonLayout::default());
             return;
         }
-        let defaults = Self::default();
-        let slot = self.selected as usize;
-        self.placements[slot] = defaults.placements[slot];
-        self.panels[slot] = defaults.panels[slot];
-        self.custom_menus[slot].clear();
-        self.toolbar[slot].clear();
+        *self.current_mut() = WorkspaceLayout::new(self.selected);
     }
 
     pub(crate) fn custom_menus(&self) -> &[Entry] {
-        &self.custom_menus[self.selected as usize]
+        &self.current().custom_menus
     }
 
     pub(crate) fn custom_menus_mut(&mut self) -> &mut Vec<Entry> {
-        &mut self.custom_menus[self.selected as usize]
+        &mut self.current_mut().custom_menus
     }
 
     pub(crate) fn toolbar(&self) -> &[String] {
-        &self.toolbar[self.selected as usize]
+        &self.current().toolbar
     }
 
     pub(crate) fn place_toolbar_command(&mut self, command: &str, index: usize) {
-        let pins = &mut self.toolbar[self.selected as usize];
+        let pins = &mut self.current_mut().toolbar;
         if let Some(previous) = pins.iter().position(|id| id == command) {
             pins.remove(previous);
         } else if pins.len() >= MAX_PINNED_COMMANDS || !crate::custom_menus::valid_command_id(command) {
@@ -427,27 +534,36 @@ impl WorkspaceSettings {
     }
 
     pub(crate) fn remove_toolbar_command(&mut self, command: &str) {
-        self.toolbar[self.selected as usize].retain(|id| id != command);
+        self.current_mut().toolbar.retain(|id| id != command);
     }
 
     pub fn export_layout(&self, workspace: Workspace) -> String {
-        let slot = workspace as usize;
-        let menus = &self.custom_menus[slot];
-        let split = Panel::BRUSH_CONTROLS.iter().any(|panel| self.panels[slot] & panel.bit() != 0);
-        let header = if split { LAYOUT_WITH_BRUSH_CONTROLS } else { LAYOUT_WITH_TOOLBAR };
-        let mut text = format!("{header}\n");
-        for Placement { panel, dock } in
-            self.placements[slot][..BUILTIN_PANEL_COUNT].iter().filter(|entry| split || !entry.panel.is_brush_control())
-        {
-            let state = if self.panels[slot] & panel.bit() != 0 { "open" } else { "closed" };
-            let _ = writeln!(text, "{}|{}|{state}", panel.label(), dock.label());
-        }
-        let _ = writeln!(text, "{}", serde_json::to_string(menus).expect("serializable custom menus"));
-        let _ = writeln!(text, "{}", serde_json::to_string(&self.toolbar[slot]).expect("serializable custom toolbar"));
-        text
+        self.layouts[workspace as usize].current().export(false)
     }
 
     pub fn import_layout(&mut self, workspace: Workspace, text: &str) -> Result<(), &'static str> {
+        self.layouts[workspace as usize].current_mut().import(text)
+    }
+}
+
+impl WorkspaceLayout {
+    fn export(&self, include_grouped_controls: bool) -> String {
+        let split =
+            include_grouped_controls || Panel::BRUSH_CONTROLS.iter().any(|panel| self.panels & panel.bit() != 0);
+        let header = if split { LAYOUT_WITH_BRUSH_CONTROLS } else { LAYOUT_WITH_TOOLBAR };
+        let mut text = format!("{header}\n");
+        for Placement { panel, dock } in
+            self.placements[..BUILTIN_PANEL_COUNT].iter().filter(|entry| split || !entry.panel.is_brush_control())
+        {
+            let state = if self.panels & panel.bit() != 0 { "open" } else { "closed" };
+            let _ = writeln!(text, "{}|{}|{state}", panel.label(), dock.label());
+        }
+        let _ = writeln!(text, "{}", serde_json::to_string(&self.custom_menus).expect("serializable custom menus"));
+        let _ = writeln!(text, "{}", serde_json::to_string(&self.toolbar).expect("serializable custom toolbar"));
+        text
+    }
+
+    fn import(&mut self, text: &str) -> Result<(), &'static str> {
         let mut lines = text.lines();
         let (panel_count, with_menus, with_toolbar) = match lines.next() {
             Some(LAYOUT_HEADER) => (LEGACY_PANEL_COUNT, false, false),
@@ -502,48 +618,53 @@ impl WorkspaceSettings {
         if lines.next().is_some() {
             return Err("Extra entries in workspace layout");
         }
-        let slot = workspace as usize;
-        self.placements[slot] = placements;
-        self.panels[slot] = open;
+        self.placements = placements;
+        self.panels = open;
         // Older profiles describe panel arrangements only.
         if let Some(menus) = menus {
-            self.custom_menus[slot] = menus;
+            self.custom_menus = menus;
         }
         if let Some(toolbar) = toolbar {
-            self.toolbar[slot] = toolbar;
+            self.toolbar = toolbar;
         }
         Ok(())
     }
+}
 
+impl WorkspaceSettings {
     pub fn panel_flags(&self) -> String {
-        self.panels.map(|bits| bits.to_string()).join(", ")
+        self.layouts.each_ref().map(|layouts| layouts.base.panels.to_string()).join(", ")
     }
 
     pub fn read_panel_flags(&mut self, value: &str) {
-        for (slot, value) in self.panels.iter_mut().zip(value.split(',')) {
+        for (layouts, value) in self.layouts.iter_mut().zip(value.split(',')) {
             if let Ok(bits) = value.trim().parse() {
-                *slot = bits;
+                layouts.base.panels = bits;
             }
         }
     }
 
     pub fn placement_lines(&self) -> String {
         let mut lines = String::new();
-        for (workspace, placements) in Workspace::ALL.into_iter().zip(self.placements) {
+        for (workspace, layouts) in Workspace::ALL.into_iter().zip(&self.layouts) {
             let _ = write!(lines, "workspace_docks = {}", workspace.label());
-            for entry in placements.into_iter().filter(|entry| entry.panel != Panel::Addon) {
+            for entry in layouts.base.placements.iter().filter(|entry| entry.panel != Panel::Addon) {
                 let _ = write!(lines, "|{}:{}", entry.dock.label(), entry.panel.label());
             }
             lines.push('\n');
-            if !self.custom_menus[workspace as usize].is_empty() {
-                let json =
-                    serde_json::to_string(&self.custom_menus[workspace as usize]).expect("serializable custom menus");
+            if !layouts.base.custom_menus.is_empty() {
+                let json = serde_json::to_string(&layouts.base.custom_menus).expect("serializable custom menus");
                 let _ = writeln!(lines, "workspace_custom_menus = {}|{json}", workspace.label());
             }
-            let toolbar = &self.toolbar[workspace as usize];
+            let toolbar = &layouts.base.toolbar;
             if !toolbar.is_empty() {
                 let json = serde_json::to_string(toolbar).expect("serializable custom toolbar");
                 let _ = writeln!(lines, "workspace_custom_toolbar = {}|{json}", workspace.label());
+            }
+            for (name, profile) in layouts.profiles.iter() {
+                let active = layouts.active.as_ref() == Some(name);
+                let json = serde_json::json!([workspace.label(), name, profile.export(true), active]);
+                let _ = writeln!(lines, "workspace_profile = {json}");
             }
         }
         for (key, layout) in &self.addon_layouts {
@@ -559,10 +680,26 @@ impl WorkspaceSettings {
         lines
     }
 
+    pub fn read_profile(&mut self, value: &str) {
+        let Ok((workspace, name, text, active)) = serde_json::from_str::<(String, String, String, bool)>(value) else {
+            return;
+        };
+        let Some(workspace) = Workspace::from_label(&workspace) else { return };
+        let name = name.trim();
+        let layouts = &mut self.layouts[workspace as usize];
+        let mut profile = WorkspaceLayout::new(workspace);
+        if layouts.available_name(name, None).is_ok() && profile.import(&text).is_ok() {
+            Arc::make_mut(&mut layouts.profiles).insert(name.into(), profile);
+            if active {
+                layouts.active = Some(name.into());
+            }
+        }
+    }
+
     pub fn read_placements(&mut self, value: &str) {
         let mut entries = value.split('|');
         let Some(workspace) = entries.next().and_then(Workspace::from_label) else { return };
-        Self::read_entries(&mut self.placements[workspace as usize][..BUILTIN_PANEL_COUNT], entries);
+        Self::read_entries(&mut self.layouts[workspace as usize].base.placements[..BUILTIN_PANEL_COUNT], entries);
     }
 
     pub(crate) fn read_custom_menus(&mut self, value: &str) {
@@ -570,7 +707,7 @@ impl WorkspaceSettings {
             && let Some(workspace) = Workspace::from_label(name)
             && let Ok(menus) = Entry::parse(menus)
         {
-            self.custom_menus[workspace as usize] = menus;
+            self.layouts[workspace as usize].base.custom_menus = menus;
         }
     }
 
@@ -579,7 +716,7 @@ impl WorkspaceSettings {
             && let Some(workspace) = Workspace::from_label(name)
             && let Ok(toolbar) = parse_toolbar(toolbar)
         {
-            self.toolbar[workspace as usize] = toolbar;
+            self.layouts[workspace as usize].base.toolbar = toolbar;
         }
     }
 
@@ -616,6 +753,84 @@ impl WorkspaceSettings {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn named_profiles_preserve_docks_menus_shortcuts_and_pins_across_switches_and_reload() {
+        let mut settings = Settings::default();
+        let workspace = &mut settings.workspace;
+        let base = workspace.export_layout(Workspace::Sculpt);
+        workspace.create_profile("Ébauche | 1").unwrap();
+        workspace.place(Panel::BrushSize, Dock::Left, None);
+        workspace.place(Panel::BrushStrength, Dock::Right, None);
+        workspace.place(Panel::FocalShift, Dock::Bottom, None);
+        let menus = vec![Entry::Menu {
+            name: "Modeling".into(),
+            items: vec![Entry::Menu {
+                name: "Volumes".into(),
+                items: vec![Entry::Command("SdfModeling".into())],
+                shortcut: Some("ctrl+shift+k".into()),
+            }],
+            shortcut: None,
+        }];
+        *workspace.custom_menus_mut() = menus.clone();
+        workspace.place_toolbar_command("SdfModeling", 0);
+        workspace.place_toolbar_command("Undo", 1);
+        let exported = workspace.export_layout(Workspace::Sculpt);
+        assert!(exported.starts_with(LAYOUT_WITH_BRUSH_CONTROLS));
+
+        workspace.create_profile("Secondary").unwrap();
+        assert_eq!(workspace.export_layout(Workspace::Sculpt), exported);
+        workspace.reset();
+        workspace.place(Panel::BrushSize, Dock::Top, None);
+        workspace.place_toolbar_command("Redo", 0);
+        workspace.rename_profile("Review").unwrap();
+        let review = workspace.export_layout(Workspace::Sculpt);
+        workspace.select_profile(Some("Ébauche | 1"));
+        assert_eq!(workspace.export_layout(Workspace::Sculpt), exported);
+        workspace.select_profile(None);
+        assert_eq!(workspace.export_layout(Workspace::Sculpt), base);
+        workspace.select_profile(Some("Ébauche | 1"));
+
+        workspace.selected = Workspace::Paint;
+        workspace.create_profile("Ébauche | 1").unwrap();
+        assert!(workspace.toolbar().is_empty());
+        workspace.import_layout(Workspace::Paint, &exported).unwrap();
+        workspace.selected = Workspace::Sculpt;
+        let mut restored = Settings::from_text(&settings.to_text()).workspace;
+        assert_eq!(restored, settings.workspace);
+        assert_eq!(restored.profile_name(Workspace::Sculpt), Some("Ébauche | 1"));
+        assert_eq!(restored.custom_menus(), menus);
+        assert_eq!(restored.toolbar(), ["SdfModeling", "Undo"]);
+        for (panel, dock) in
+            [(Panel::BrushSize, Dock::Left), (Panel::BrushStrength, Dock::Right), (Panel::FocalShift, Dock::Bottom)]
+        {
+            assert!(restored.is_open(panel));
+            assert!(restored.placements().contains(&Placement { panel, dock }));
+        }
+        restored.select_profile(Some("Review"));
+        assert_eq!(restored.export_layout(Workspace::Sculpt), review);
+        restored.delete_profile();
+        assert_eq!(restored.export_layout(Workspace::Sculpt), base);
+        assert_eq!(restored.profile_names().collect::<Vec<_>>(), ["Ébauche | 1"]);
+        restored.selected = Workspace::Paint;
+        assert_eq!(restored.profile_name(Workspace::Paint), Some("Ébauche | 1"));
+        assert_eq!(restored.export_layout(Workspace::Paint), exported);
+    }
+
+    #[test]
+    fn invalid_names_and_imports_leave_the_selected_profile_intact() {
+        let mut workspace = WorkspaceSettings::default();
+        workspace.create_profile("Details").unwrap();
+        workspace.create_profile("Review").unwrap();
+        let before = workspace.clone();
+        for name in ["", "   ", "DeTaIlS", " Workspace layout ", "abc\ndef"] {
+            assert!(workspace.rename_profile(name).is_err());
+            assert!(workspace.create_profile(name).is_err());
+        }
+        assert!(workspace.import_layout(Workspace::Sculpt, "damaged layout").is_err());
+        workspace.read_profile(r#"["Sculpt","Broken","damaged layout",true]"#);
+        assert_eq!(workspace, before);
+    }
 
     #[test]
     fn custom_menus_round_trip_through_settings_and_layout_without_overwriting_other_workspaces() {

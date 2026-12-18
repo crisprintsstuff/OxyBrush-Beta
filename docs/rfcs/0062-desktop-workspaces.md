@@ -115,6 +115,23 @@ the three sliders grouped in Stroke controls.
 This covers layout file sharing from
 [issue #219](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/219).
 
+### Named workspace profiles
+
+Choose **Layout > Workspace profiles > Save as new profile…** to copy
+the current arrangement under a name. Select a profile from the same menu
+to switch layouts within the active workspace. Choose **Workspace layout**
+to return to its original arrangement. Edits are saved to the selected
+layout, and the app remembers the active profile in each workspace at restart.
+Rename or delete the selected profile from the menu. Deleting it returns
+to **Workspace layout**.
+
+Each profile holds docked sliders, panel order, open tabs, custom menus
+and their shortcuts, and toolbar pins. **Save workspace layout…** exports
+the selected arrangement. Create or select a destination profile before
+using **Load workspace layout…**. The file carries the arrangement and
+command bindings. Profile names and the list of saved profiles live in
+app preferences.
+
 Beta saves to `settings-beta.txt` and uses existing OxyBrush preferences on
 its first launch, so switching editions preserves each edition's preferences.
 
@@ -177,6 +194,9 @@ workspace** restores its default panels and clears its menus and toolbar.
   Restart and confirm that Paint restored the imported arrangement.
 - Drag a menu command to the toolbar, then drag the pin onto another menu’s
   name. Check both locations after saving and loading the layout.
+- Save two named profiles in Sculpt with different slider docks, nested
+  menu shortcuts, and toolbar pins. Switch between them, restart, and export
+  one into a new profile. Check the restored controls and run a shortcut.
 - Cancel the file chooser or load an invalid layout file. Confirm the
   current layout stays in place.
 - Existing sliders and commands keep their behavior, including Retopology,

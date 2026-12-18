@@ -229,6 +229,7 @@ enum DialogReply {
     ExportKeymap(Option<PathBuf>),
     ImportWorkspaceLayout {
         workspace: crate::workspace::Workspace,
+        profile: Option<String>,
         path: Option<PathBuf>,
     },
     ExportWorkspaceLayout {
@@ -2322,8 +2323,10 @@ impl App {
                         path,
                     });
                 } else {
+                    let profile = ed.workspace.profile_name(workspace).map(str::to_owned);
                     self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::ImportWorkspaceLayout {
                         workspace,
+                        profile,
                         path,
                     });
                 }
@@ -2715,12 +2718,22 @@ impl App {
                         Err(e) => format!("Could not export: {e}"),
                     };
                 }
-                DialogReply::ImportWorkspaceLayout { workspace, path: Some(path) } => {
-                    let result = crate::workspace::read_layout_file(&path)
-                        .map_err(|err| err.to_string())
-                        .and_then(|text| self.editor.workspace.import_layout(workspace, &text).map_err(str::to_owned));
+                DialogReply::ImportWorkspaceLayout { workspace, profile, path: Some(path) } => {
+                    let ed = &mut self.editor;
+                    let result = if ed.workspace.profile_name(workspace) == profile.as_deref() {
+                        crate::workspace::read_layout_file(&path)
+                            .map_err(|err| err.to_string())
+                            .and_then(|text| ed.workspace.import_layout(workspace, &text).map_err(str::to_owned))
+                    } else {
+                        Err("The active workspace profile changed while choosing the file".into())
+                    };
                     self.editor.status = match result {
-                        Ok(()) => format!("Loaded {} workspace layout from {}", workspace.label(), path.display()),
+                        Ok(()) => {
+                            self.editor.open_custom_menu = None;
+                            self.editor.custom_menu_key_capture = None;
+                            let label = profile.as_deref().unwrap_or_else(|| workspace.label());
+                            format!("Loaded {label} layout from {}", path.display())
+                        }
                         Err(err) => format!("Could not load workspace layout: {err}"),
                     };
                 }
