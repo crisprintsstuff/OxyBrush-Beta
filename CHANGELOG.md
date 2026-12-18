@@ -20,6 +20,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
+- **Live Boolean bake limit.** Match Preview now honors the configured triangle limit and keeps the editable stack and preview available when a bake is refused.
+
 - **UV inspection.** Drag the divider to resize the UV pane. Zoom and pan stay in the UV pane, and **Fit UVs** shows the whole layout. Dense previews prioritize visible island borders and proposed seams without skipping alternating edges.
 
 ## [6.0.0-beta.6] - 2026-12-17

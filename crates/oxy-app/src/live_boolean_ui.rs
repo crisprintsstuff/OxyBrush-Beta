@@ -311,6 +311,11 @@ pub(crate) fn preview_mesh(doc: &mut Document) -> Option<&mut Mesh> {
     doc.live_boolean_draft.as_mut()?.preview.as_mut()?.result.as_mut().ok()?.as_mut()
 }
 
+fn bake_limit_error(mesh: &Mesh, limit: usize) -> Option<&'static str> {
+    (limit > 0 && mesh.triangle_count() > limit)
+        .then_some("The baked Boolean exceeds the triangle limit. Choose a lower resolution.")
+}
+
 fn bake(ed: &mut Editor) {
     if ed.documents.iter().any(|doc| doc.job.is_some()) {
         return;
@@ -333,8 +338,10 @@ fn bake(ed: &mut Editor) {
         });
         return;
     }
-    if !draft.preview.as_ref().is_some_and(|preview| preview.inputs == inputs && matches!(preview.result, Ok(Some(_))))
-    {
+    let Some(preview) = draft.preview.as_ref().filter(|preview| preview.inputs == inputs) else { return };
+    let Ok(Some(mesh)) = &preview.result else { return };
+    if let Some(error) = bake_limit_error(mesh, ed.max_triangles) {
+        ed.status = error.into();
         return;
     }
     let mesh = ed.live_boolean_draft.as_mut().unwrap().preview.take().unwrap().result.unwrap().unwrap();
@@ -354,8 +361,8 @@ pub(crate) fn finish_bake(ed: &mut Editor, doc_idx: usize, bake: Bake) -> String
     {
         return "Live Boolean bake discarded because the setup or operands changed".into();
     }
-    if ed.max_triangles > 0 && bake.mesh.triangle_count() > ed.max_triangles {
-        return "The baked Boolean exceeds the triangle limit. Choose a lower bake resolution.".into();
+    if let Some(error) = bake_limit_error(&bake.mesh, ed.max_triangles) {
+        return error.into();
     }
     commit_bake(doc, bake.inputs, bake.mesh)
 }
@@ -640,6 +647,43 @@ mod tests {
         assert!(ed.preview_mesh_mut().is_none());
         bake(&mut ed);
         assert_eq!(ed.scene.pieces.len(), 2, "no surface to bake");
+    }
+
+    #[test]
+    fn boolean_bake_limit_keeps_the_preview_and_setup_in_both_modes() {
+        let mut ed = Editor::for_tests();
+        let make = |name| Piece::new(name, oxy_mesh::primitives::cube(2, 1.0));
+        ed.scene.pieces = vec![make("Base"), make("Tool")];
+        ed.scene.set_active(0);
+        let tool = ed.scene.pieces[1].id;
+        move_tool(&mut ed, tool, 0.4);
+        open(&mut ed);
+        let setup = ed.scene.live_boolean.as_mut().unwrap();
+        setup.tools[0].operation = Operation::Intersection;
+        setup.resolution = 32;
+        let expected = setup.clone();
+        schedule(&mut ed);
+        wait(&mut ed);
+        let count = ed.preview_mesh_mut().unwrap().triangle_count();
+        ed.max_triangles = count - 1;
+
+        for resolution in [None, Some(64)] {
+            ed.live_boolean_draft.as_mut().unwrap().bake_resolution = resolution;
+            bake(&mut ed);
+            if resolution.is_some() {
+                wait(&mut ed);
+            }
+            assert!(ed.status.contains("exceeds the triangle limit"), "{}", ed.status);
+            assert_eq!(ed.scene.live_boolean.as_ref(), Some(&expected));
+            assert_eq!(ed.preview_mesh_mut().unwrap().triangle_count(), count);
+            assert_eq!(ed.scene.pieces.len(), 2);
+            assert!(ed.scene.pieces.iter().all(|piece| piece.visible));
+        }
+        ed.live_boolean_draft.as_mut().unwrap().bake_resolution = None;
+        ed.max_triangles = count;
+        bake(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 3, "{}", ed.status);
+        assert!(ed.scene.live_boolean.is_none());
     }
 
     #[test]
