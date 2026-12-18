@@ -4216,6 +4216,7 @@ impl Editor {
             auto_smooth: self.auto_smooth,
             legacy_triangle_smooth: false,
             legacy_smooth_strength: false,
+            legacy_paint_coverage: false,
             gravity: self.gravity(kind),
             spray: self.spray,
             noise_scale: self.noise_scale,
