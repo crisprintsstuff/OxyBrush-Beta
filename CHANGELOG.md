@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Live Boolean drags.** Preview fields stay cached through modest changes in the combined bounds, so moving a cutter can update faster. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
+
 ## [6.0.0-beta.10] - 2026-12-18
 
 ### Added
