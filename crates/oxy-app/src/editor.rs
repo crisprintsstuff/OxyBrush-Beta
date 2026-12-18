@@ -1670,6 +1670,8 @@ pub struct Editor {
     /// inactive pieces look, for the macOS menu bar, which can't hold
     /// sliders (RFC 0028).
     pub show_shading: bool,
+    /// Floating controls for brush symmetry, accessible with the inspector hidden.
+    pub show_symmetry: bool,
     pub show_references: bool,
     pub reference_alignment: Option<crate::references::Alignment>,
     reference_pick_pressed: bool,
@@ -2101,6 +2103,7 @@ impl Default for Editor {
             parts_dir: None,
             show_parts_bin: false, // remembered in settings as `recipe_box`; open from View > Recipe Box
             show_shading: false,
+            show_symmetry: false,
             show_references: false,
             reference_alignment: None,
             reference_pick_pressed: false,
