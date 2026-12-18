@@ -337,6 +337,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
         match preview.output.method {
             AutoRetopoMethod::Field | AutoRetopoMethod::LockedLoop => "OxyRemesh preview ready",
             AutoRetopoMethod::GuideGrid => "OxyRemesh fit a grid between the guides",
+            AutoRetopoMethod::OpenRim { .. } => "OxyRemesh preserved the open rim",
             AutoRetopoMethod::BoxCharts => "OxyRemesh built a quad grid along the box edges",
             AutoRetopoMethod::RadialCharts { .. } => "OxyRemesh fit quads to the guide charts",
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
@@ -799,6 +800,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                     AutoRetopoMethod::GuideGrid => {
                         ui.small("Grid fitted between guides");
+                    }
+                    AutoRetopoMethod::OpenRim { field_error } => {
+                        ui.small("Preserved the open rim").on_hover_text(field_error.to_string());
                     }
                     AutoRetopoMethod::RadialCharts { field_error } => {
                         let label = if draft.options.adaptivity > 0.0 || draft.options.mask_density {

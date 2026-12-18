@@ -36,7 +36,7 @@ pub(super) fn extract(
     crate::check_watertight(&mesh).then_some(mesh)
 }
 
-pub(super) fn pair_voxel_faces(cage: &Mesh, sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
+pub(super) fn pair_cage_faces(cage: &Mesh, sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
     pair_faces(cage, &[], &[], sharp_angle)
 }
 

@@ -309,6 +309,21 @@ flow. An island that still fails stops the preview. The cages stay separate with
 one step. Rebuilding creates new topology, so the remesh preview reports
 when applying will remove the old UV layout.
 
+### Open rims
+
+A connected shell with one clean rim goes directly into field fitting.
+Accept a field result only when it covers the source and keeps a single
+rim in the same region. If unguided field fitting fails, pair triangles on
+a source cage and split them into quads at the requested density. Edge
+reduction fixes the rim vertices, and quad conversion can add points along
+the original rim segments. Snap the interior to the source while keeping
+the rim points fixed. Check that the result has one clean, connected rim
+and still covers the shell before it can be applied.
+
+The hemisphere regression uses sparse and dense input at a 1,000-face
+target. It checks all-quad output, the original rim segments and vertices,
+and a clear path out through the mouth.
+
 ## Verification
 
 - `cargo test -p oxy-topo auto_retopo`
