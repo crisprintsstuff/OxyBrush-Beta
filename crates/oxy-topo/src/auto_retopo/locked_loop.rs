@@ -401,6 +401,10 @@ fn fit_rows_in_order(
 ) -> FittedRows {
     let mut fit = FittedRows { rows: (0..guides.len()).map(|_| None).collect(), positions: None };
     let mut occupied = vec![false; mesh.vertex_count()];
+    // Fitting an interior row must not pull an existing open rim off the source.
+    for vertex in oxy_mesh::topo::boundary_loops(&mesh.triangles).into_iter().flatten() {
+        occupied[vertex as usize] = true;
+    }
     for &i in order {
         let guide = guides[i];
         if let Some((vertices, (arcs, positions))) = find_cycle(mesh, guide, spacing, &occupied, |targets| {
@@ -906,6 +910,20 @@ mod tests {
     use super::*;
     use oxy_mesh::primitives;
     use std::collections::HashSet;
+
+    #[test]
+    fn locked_guide_cannot_move_an_open_boundary() {
+        let source = primitives::plane(12, 2.0);
+        let boundary = oxy_mesh::topo::boundary_loops(&source.triangles).pop().unwrap();
+        let guide: Vec<_> = boundary
+            .iter()
+            .chain(boundary.first())
+            .map(|&v| GuidePoint { position: source.positions[v as usize] * 0.985, normal: Vec3::Y })
+            .collect();
+        let mut output = source.clone();
+        assert_eq!(fit_preview(&source, &mut output, &guide, &AutoRetopoOptions::default()), Err(Failure::NoFit));
+        assert_eq!(output.positions, source.positions);
+    }
 
     fn assert_curved_recovery(
         source: &Mesh,
