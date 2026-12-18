@@ -12,6 +12,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **Ray-marched SDF performance.** Larger primitive stacks can skip distant Add and Subtract shapes when their bounds rule out any effect on the current blend.
+
 - **Larger UV islands.** Auto Unwrap can join neighboring charts across curved regions while keeping marked seams. It can also use an imported or applied layout’s seams to rebuild large curved islands, such as a face and scalp. The preview shows any added stretch and rejects folded or overlapping joins.
 
 ### Fixed

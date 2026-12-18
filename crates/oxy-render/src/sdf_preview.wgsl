@@ -3,6 +3,7 @@ struct SdfShape {
     center_blend: vec4<f32>,
     inverse_rotation: vec4<f32>,
     parameters: vec4<f32>,
+    bound_half: vec4<f32>,
     codes: vec4<u32>,
 };
 
@@ -35,8 +36,7 @@ fn vs_sdf(@builtin(vertex_index) index: u32) -> SdfVertex {
     return SdfVertex(vec4<f32>(ndc, 0.0, 1.0), ndc);
 }
 
-fn sdf_distance(shape: SdfShape, point: vec3<f32>) -> f32 {
-    let offset = point - shape.center_blend.xyz;
+fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
     let q = shape.inverse_rotation;
     let p = offset + 2.0 * cross(q.xyz, cross(q.xyz, offset) + q.w * offset);
     let size = shape.parameters;
@@ -69,10 +69,23 @@ fn sdf_smooth_min(a: f32, b: f32, width: f32) -> f32 {
 
 fn sdf_field(p: vec3<f32>) -> f32 {
     // The CPU skips operations before the first enabled Add.
-    var field = sdf_distance(sdf.shapes[0], p);
+    let first = sdf.shapes[0];
+    var field = sdf_distance(first, p - first.center_blend.xyz);
     for (var i = 1u; i < sdf.flags.x; i++) {
         let shape = sdf.shapes[i];
-        let d = sdf_distance(shape, p);
+        let offset = p - shape.center_blend.xyz;
+        if (sdf.flags.w != 0u && shape.codes.x != 0u && shape.codes.y != 2u) {
+            // The signed distance to the enclosing box is a lower bound.
+            // Its largest axis distance is a cheaper, looser lower bound.
+            // The uploaded box includes the full blend width and f32 slack.
+            let axis_dist = abs(offset) - shape.bound_half.xyz;
+            let lower = max(axis_dist.x, max(axis_dist.y, axis_dist.z));
+            let minuend = select(field, -field, shape.codes.y == 1u);
+            if (lower > minuend) {
+                continue;
+            }
+        }
+        let d = sdf_distance(shape, offset);
         let width = shape.center_blend.w;
         switch shape.codes.y {
             case 1u: { field = -sdf_smooth_min(-field, d, width); }

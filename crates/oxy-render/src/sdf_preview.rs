@@ -1,5 +1,8 @@
 //! Direct viewport rendering of an analytic SDF draft.
 
+#[cfg(test)]
+mod tests;
+
 use super::{Camera, DEPTH_FORMAT, MATERIAL_SLOTS, NORMAL_DEPTH_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3};
@@ -7,6 +10,9 @@ use oxy_mesh::Aabb;
 use oxy_mesh::sdf::{MAX_SHAPES, Operation, Primitive, Shape};
 
 pub(crate) const SHADER: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("sdf_preview.wgsl"));
+
+// Short stacks cost less to evaluate directly.
+const MIN_BOUNDED_OPERANDS: usize = 4;
 
 /// The enabled rows are evaluated in stack order using their model-space distances.
 #[derive(Clone, Copy)]
@@ -24,6 +30,7 @@ struct ShapeUniform {
     center_blend: [f32; 4],
     inverse_rotation: [f32; 4],
     parameters: [f32; 4],
+    bound_half: [f32; 4],
     codes: [u32; 4],
 }
 
@@ -58,6 +65,8 @@ impl Scene {
             return None;
         }
         let origin = bounds.center();
+        let extent = bounds.extent();
+        let mut bounded = 0;
         let enabled = primitives.iter().filter(|p| p.enabled).skip_while(|p| p.operation != Operation::Add);
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
@@ -74,10 +83,24 @@ impl Scene {
                 Operation::Subtract => 1,
                 Operation::Intersect => 2,
             };
+            let center = p.center - origin;
+            let bound_half = if i > 0 && kind != 0 && p.operation != Operation::Intersect {
+                bounded += 1;
+                // Center the calculation at zero to preserve small extents
+                // at large world coordinates. Leave room for f32 error in
+                // the rotated distance and in the smooth-min comparison.
+                let half = Primitive { center: Vec3::ZERO, ..*p }.bounds().max;
+                let scale = extent.max_element() + center.abs().max_element() + half.max_element() + p.blend;
+                let margin = scale.max(1.0) * (64.0 * f32::EPSILON);
+                half + Vec3::splat(p.blend + margin)
+            } else {
+                Vec3::ZERO
+            };
             shapes[i] = ShapeUniform {
-                center_blend: (p.center - origin).extend(p.blend).to_array(),
+                center_blend: center.extend(p.blend).to_array(),
                 inverse_rotation: p.shape.rotation().conjugate().to_array(),
                 parameters,
+                bound_half: bound_half.extend(0.0).to_array(),
                 codes: [kind, operation, 0, 0],
             };
             count += 1;
@@ -85,7 +108,12 @@ impl Scene {
         Some(Self {
             bounds,
             shapes,
-            flags: [count, preview.material.min(MATERIAL_SLOTS), u32::from(preview.tinted), 0],
+            flags: [
+                count,
+                preview.material.min(MATERIAL_SLOTS),
+                u32::from(preview.tinted),
+                u32::from(bounded >= MIN_BOUNDED_OPERANDS),
+            ],
             interactive: preview.interactive,
         })
     }
