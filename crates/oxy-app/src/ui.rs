@@ -3244,9 +3244,11 @@ fn mirror_controls(ui: &mut Ui, ed: &mut Editor) {
     let tip_x = Cmd::SymX.tip_in(&ed.keymap);
     let tip_y = Cmd::SymY.tip_in(&ed.keymap);
     let tip_z = Cmd::SymZ.tip_in(&ed.keymap);
-    widgets::chip(ui, &mut ed.symmetry.x, "X", &tip_x);
-    widgets::chip(ui, &mut ed.symmetry.y, "Y", &tip_y);
-    widgets::chip(ui, &mut ed.symmetry.z, "Z", &tip_z);
+    let mut symmetry = ed.symmetry();
+    widgets::chip(ui, &mut symmetry.x, "X", &tip_x);
+    widgets::chip(ui, &mut symmetry.y, "Y", &tip_y);
+    widgets::chip(ui, &mut symmetry.z, "Z", &tip_z);
+    ed.set_symmetry(symmetry, "Change symmetry");
 }
 
 fn level_status_text(levels: Option<(usize, usize)>) -> String {
@@ -8743,20 +8745,23 @@ fn symmetry_section(ui: &mut Ui, ed: &mut Editor) {
         let tip_x = Cmd::SymX.tip_in(&ed.keymap);
         let tip_y = Cmd::SymY.tip_in(&ed.keymap);
         let tip_z = Cmd::SymZ.tip_in(&ed.keymap);
-        widgets::chip(ui, &mut ed.symmetry.x, "X", &tip_x);
-        widgets::chip(ui, &mut ed.symmetry.y, "Y", &tip_y);
-        widgets::chip(ui, &mut ed.symmetry.z, "Z", &tip_z);
+        let mut symmetry = ed.symmetry();
+        widgets::chip(ui, &mut symmetry.x, "X", &tip_x);
+        widgets::chip(ui, &mut symmetry.y, "Y", &tip_y);
+        widgets::chip(ui, &mut symmetry.z, "Z", &tip_z);
+        ed.set_symmetry(symmetry, "Change symmetry");
     });
+    let mut symmetry = ed.symmetry();
     ui.horizontal_wrapped(|ui| {
         ui.label("Radial");
-        tips::hover(ui.add(egui::DragValue::new(&mut ed.symmetry.radial).range(0..=64).speed(0.1)), plain::RADIAL);
+        tips::hover(ui.add(egui::DragValue::new(&mut symmetry.radial).range(0..=64).speed(0.1)), plain::RADIAL);
         tips::hover(
             egui::ComboBox::from_id_salt("radial_axis")
-                .selected_text(format!("{:?} axis", ed.symmetry.radial_axis))
+                .selected_text(format!("{:?} axis", symmetry.radial_axis))
                 .show_ui(ui, |ui| {
                     for a in [Axis::X, Axis::Y, Axis::Z] {
                         tips::hover(
-                            ui.selectable_value(&mut ed.symmetry.radial_axis, a, format!("{a:?} axis")),
+                            ui.selectable_value(&mut symmetry.radial_axis, a, format!("{a:?} axis")),
                             plain::RADIAL_AXIS,
                         );
                     }
@@ -8765,6 +8770,7 @@ fn symmetry_section(ui: &mut Ui, ed: &mut Editor) {
             plain::RADIAL_AXIS,
         );
     });
+    ed.set_symmetry(symmetry, "Change symmetry");
     ui.horizontal_wrapped(|ui| {
         ui.label("Centre");
         if tips::hover(ui.small_button("Recentre"), plain::SYM_RECENTER).clicked() {
@@ -9945,7 +9951,7 @@ fn draw_symmetry_planes(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
     let half = (b.max - c).max(c - b.min) * 1.1;
     let painter = ui.painter().with_clip_rect(canvas);
     let accent = ed.accent_color();
-    for (on, axis) in [(ed.symmetry.x, 0usize), (ed.symmetry.y, 1), (ed.symmetry.z, 2)] {
+    for (on, axis) in [(ed.symmetry().x, 0usize), (ed.symmetry().y, 1), (ed.symmetry().z, 2)] {
         if !on {
             continue;
         }
@@ -9964,11 +9970,11 @@ fn draw_symmetry_planes(ui: &Ui, ed: &mut Editor, canvas: egui::Rect) {
 }
 
 fn draw_symmetry_indicators(painter: &egui::Painter, ed: &Editor, canvas: egui::Rect, pointer_px: Vec2) {
-    if !ed.symmetry.is_active() {
+    if !ed.symmetry().is_active() {
         return;
     }
     let Some(hit) = ed.surface_hit_at(pointer_px) else { return };
-    let transforms = ed.symmetry.transforms();
+    let transforms = ed.symmetry().transforms();
     if transforms.len() <= 1 {
         return;
     }
@@ -12036,9 +12042,9 @@ mod tests {
                 .into_iter()
                 .find(|r| r.left() >= mirror.right() && (r.center().y - mirror.center().y).abs() < 8.0)
                 .expect("X axis in the toolbar");
-            let on = ed.symmetry.x;
+            let on = ed.symmetry().x;
             click_in_screen(&mut ed, &ctx, x.center(), size);
-            assert_ne!(ed.symmetry.x, on);
+            assert_ne!(ed.symmetry().x, on);
         }
     }
 
@@ -13062,15 +13068,15 @@ mod tests {
     fn test_symmetry_is_active_and_indicators() {
         let mut ed = Editor::default();
         // X symmetry is enabled by default in OxyBrush
-        assert!(ed.symmetry.is_active());
-        assert!(ed.symmetry.x);
+        assert!(ed.symmetry().is_active());
+        assert!(ed.symmetry().x);
 
-        ed.symmetry.x = false;
-        assert!(!ed.symmetry.is_active());
+        ed.symmetry_mut_for_test().x = false;
+        assert!(!ed.symmetry().is_active());
 
-        ed.symmetry.radial = 4;
-        assert!(ed.symmetry.is_active());
-        let rad_xforms = ed.symmetry.transforms();
+        ed.symmetry_mut_for_test().radial = 4;
+        assert!(ed.symmetry().is_active());
+        let rad_xforms = ed.symmetry().transforms();
         assert_eq!(rad_xforms.len(), 4);
     }
 

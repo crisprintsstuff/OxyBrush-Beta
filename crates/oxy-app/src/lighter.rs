@@ -271,9 +271,9 @@ mod tests {
         e.scene = Scene::new(Piece::new("A", ball(-1.2)));
         e.scene.pieces.push(Piece::new("B", ball(1.2)));
         e.canvas = [0.0, 0.0, 800.0, 600.0];
-        e.symmetry = oxy_sculpt::Symmetry::default();
         for i in [0, 1] {
             e.scene.set_active(i);
+            *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry::default();
             e.add_level();
             wait_job(&mut e);
             e.add_level();

@@ -34,7 +34,7 @@ impl Proposal {
             name,
             view,
             center: ed.symmetry_center(),
-            symmetry: ed.symmetry,
+            symmetry: ed.symmetry(),
             commands,
         })
     }
@@ -145,7 +145,7 @@ mod tests {
         ed.camera.frame(bounds);
         ed.living.enabled = true;
         ed.living.save = true;
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         ed.create_sculpt_checkpoint().unwrap();
         let original = ed.scene.active().mesh.positions.clone();
         let revision = ed.history.revision();

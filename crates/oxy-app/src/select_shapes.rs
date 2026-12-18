@@ -345,7 +345,7 @@ mod tests {
         e.camera = oxy_render::Camera::default();
         let b = e.scene.bounds();
         e.camera.frame(b);
-        e.symmetry = oxy_sculpt::Symmetry::default();
+        *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry::default();
         e
     }
 

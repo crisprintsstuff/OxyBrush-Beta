@@ -344,9 +344,9 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             e.edit_color("Clear color", oxy_mesh::Mesh::clear_color)
         }),
         cmd(ed, Cmd::RadialSymmetry, "rotation repeat copies axis", |e| e.show_symmetry = true),
-        cmd(ed, Cmd::SymX, "mirror", |e| e.symmetry.x = !e.symmetry.x),
-        cmd(ed, Cmd::SymY, "mirror", |e| e.symmetry.y = !e.symmetry.y),
-        cmd(ed, Cmd::SymZ, "mirror", |e| e.symmetry.z = !e.symmetry.z),
+        cmd(ed, Cmd::SymX, "mirror", |e| e.toggle_symmetry(oxy_sculpt::Axis::X)),
+        cmd(ed, Cmd::SymY, "mirror", |e| e.toggle_symmetry(oxy_sculpt::Axis::Y)),
+        cmd(ed, Cmd::SymZ, "mirror", |e| e.toggle_symmetry(oxy_sculpt::Axis::Z)),
         cmd(ed, Cmd::RaiseCarve, "invert direction", |e| e.carve = !e.carve),
         cmd(ed, Cmd::Frame, "view camera zoom fit", Editor::frame),
         cmd(ed, Cmd::SizeOnModel, "brush radius scene world units zoom scale dynamic", |e| {
@@ -1133,10 +1133,10 @@ mod tests {
         let mut ed = Editor::default();
         assert!(run(&mut ed, Act::Brush(BrushKind::Inflate)).is_none());
         assert_eq!(ed.brush_kind, BrushKind::Inflate);
-        let x = ed.symmetry.x;
+        let x = ed.symmetry().x;
         let toggle = ranked(entries(&ed, PaletteMode::Everything), "toggle x symmetry")[0].act.clone();
         run(&mut ed, toggle);
-        assert_eq!(ed.symmetry.x, !x);
+        assert_eq!(ed.symmetry().x, !x);
         assert_eq!(run(&mut ed, Act::Ui(UiAction::Save)), Some(UiAction::Save));
         assert!(!ed.surface_cursor);
         let align = ranked(entries(&ed, PaletteMode::Everything), "align cursor")[0].act.clone();

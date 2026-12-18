@@ -411,7 +411,7 @@ impl Editor {
             guide_redo: None,
             relax_strength: 0.5,
             relax_radius_pt: 40.0,
-            mirror: self.symmetry.x,
+            mirror: self.symmetry().x,
             project_levels: 3,
             mode: DrawMode::Points,
             strip_width: 32.0,

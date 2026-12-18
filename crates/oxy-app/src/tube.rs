@@ -616,7 +616,7 @@ impl Editor {
             profile: self.tube_profile.clone(),
             profile_drag: None,
             profile_mirror: true,
-            mirror: self.symmetry.x,
+            mirror: self.symmetry().x,
             selected: None,
             replace: None,
             mirror_x: self.symmetry_center().x,

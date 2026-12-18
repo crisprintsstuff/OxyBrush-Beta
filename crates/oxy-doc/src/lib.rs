@@ -18,6 +18,7 @@ use glam::{Mat4, Vec3};
 use oxy_mesh::multires::Multires;
 use oxy_mesh::render_material::RenderMaterial;
 use oxy_mesh::retopo::Cage;
+use oxy_mesh::symmetry::{Axis, Symmetry};
 use oxy_mesh::{Aabb, Mesh, MeshData};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +29,9 @@ static NEXT_PIECE_ID: AtomicU64 = AtomicU64::new(1);
 pub fn new_piece_id() -> u64 {
     NEXT_PIECE_ID.fetch_add(1, Ordering::Relaxed)
 }
+
+/// New pieces and projects without a symmetry section start with X mirror.
+pub const DEFAULT_PIECE_SYMMETRY: Symmetry = Symmetry { x: true, y: false, z: false, radial: 0, radial_axis: Axis::Y };
 
 pub struct Piece {
     /// Stable within a session; used by history and the renderer.
@@ -45,6 +49,8 @@ pub struct Piece {
     /// The point symmetry mirrors and rotates about for this piece; `None`
     /// is the world origin (pieces from projects saved before 2.5.8).
     pub symmetry_center: Option<Vec3>,
+    /// An explicit override saved in the `SYMS` section.
+    pub symmetry: Option<Symmetry>,
     /// The retopology cage this piece's mesh was built from, if it was
     /// drawn with the retopology tool (RFC 0012). Valid while
     /// [`Cage::is_linked_to`] the mesh; written as the `CAGE` section.
@@ -324,6 +330,10 @@ pub struct VertexOrigin {
 }
 
 impl Piece {
+    pub fn brush_symmetry(&self) -> Symmetry {
+        self.symmetry.unwrap_or(DEFAULT_PIECE_SYMMETRY)
+    }
+
     pub fn new(name: impl Into<String>, mesh: Mesh) -> Self {
         Self {
             id: new_piece_id(),
@@ -333,6 +343,7 @@ impl Piece {
             multires: None,
             origin: None,
             symmetry_center: None,
+            symmetry: None,
             cage: None,
             tubes: Vec::new(),
             sdf_model: None,
@@ -456,6 +467,7 @@ impl Piece {
                     multires: Some(mr),
                     vertex_map: None,
                     symmetry_center: self.symmetry_center,
+                    symmetry: self.symmetry,
                     cage: None,
                     tubes: Vec::new(),
                     sdf_model: self.sdf_model.clone(),
@@ -486,6 +498,7 @@ impl Piece {
                 multires: None,
                 vertex_map: self.current_origin().map(<[u32]>::to_vec),
                 symmetry_center: self.symmetry_center,
+                symmetry: self.symmetry,
                 cage: self.current_cage(),
                 tubes: self.tubes.clone(),
                 sdf_model: self.sdf_model.clone(),
@@ -524,6 +537,8 @@ pub struct PieceData {
     pub vertex_map: Option<Vec<u32>>,
     /// The `SYMC` section: the piece's symmetry centre.
     pub symmetry_center: Option<Vec3>,
+    /// An explicit override saved in the `SYMS` section.
+    pub symmetry: Option<Symmetry>,
     /// The `CAGE` section: the retopology cage, indexed like `mesh` (its
     /// vertices used by faces come first, in the mesh's order).
     pub cage: Option<Cage>,
@@ -699,6 +714,7 @@ impl PieceData {
             multires,
             origin: origin.flatten(),
             symmetry_center: self.symmetry_center,
+            symmetry: self.symmetry,
             cage,
             tubes: self.tubes,
             sdf_model,

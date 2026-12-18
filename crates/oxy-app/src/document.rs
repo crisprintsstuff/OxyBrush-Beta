@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Mat3, Vec3};
-use oxy_doc::Scene;
+use oxy_doc::{Piece, Scene};
 use oxy_history::History;
 use oxy_render::{Camera, MatcapPreset};
 use oxy_sculpt::{Alpha, BrushKind, BrushPreset, BuiltinAlpha, Falloff, InsertShape, Symmetry};
@@ -118,7 +118,6 @@ pub struct Document {
     pub noise_scale: f32,
     pub crease_pinch: f32,
     pub insert_shape: InsertShape,
-    pub symmetry: Symmetry,
     pub(crate) symmetry_seen: Symmetry,
     pub(crate) symmetry_flash: Option<Instant>,
     pub carve: bool,
@@ -228,6 +227,10 @@ pub struct Document {
 
 #[allow(dead_code)]
 impl Document {
+    pub(crate) fn symmetry(&self) -> Symmetry {
+        self.scene.try_active().map_or(oxy_doc::DEFAULT_PIECE_SYMMETRY, Piece::brush_symmetry)
+    }
+
     /// Apply the controls shared by presets and brush selection. Size,
     /// strength, gravity and alpha selection have their own policies.
     pub(crate) fn apply_brush_controls(&mut self, preset: &BrushPreset) {
@@ -329,8 +332,7 @@ impl Document {
             noise_scale: 3.0,
             crease_pinch: 0.3,
             insert_shape: InsertShape::Sphere,
-            symmetry: Symmetry { x: true, ..Default::default() },
-            symmetry_seen: Symmetry { x: true, ..Default::default() },
+            symmetry_seen: oxy_doc::DEFAULT_PIECE_SYMMETRY,
             symmetry_flash: None,
             carve: false,
             dyntopo: false,

@@ -112,6 +112,10 @@ enum Change {
         piece: u64,
         key: Option<String>,
     },
+    Symmetry {
+        piece: u64,
+        value: Option<oxy_mesh::symmetry::Symmetry>,
+    },
     RenderMaterial {
         piece: u64,
         surface: oxy_mesh::render_material::RenderMaterial,
@@ -239,6 +243,11 @@ pub enum Step {
         piece: u64,
         previous: bool,
     },
+    /// The piece's mirror and radial settings before the change.
+    Symmetry {
+        piece: u64,
+        previous: Option<oxy_mesh::symmetry::Symmetry>,
+    },
     /// The piece's material key before the change.
     Material {
         piece: u64,
@@ -314,6 +323,7 @@ impl From<Step> for Change {
             Step::SculptCheckpoint { piece, previous } => Change::SculptCheckpoint { piece, checkpoint: previous },
             Step::FurColors { piece, previous } => Change::FurColors { piece, colors: previous },
             Step::Visible { piece, previous } => Change::Visible { piece, visible: previous },
+            Step::Symmetry { piece, previous } => Change::Symmetry { piece, value: previous },
             Step::Material { piece, previous } => Change::Material { piece, key: previous },
             Step::RenderMaterial { piece, previous } => Change::RenderMaterial { piece, surface: previous },
             Step::RenderTextures { piece, previous } => Change::RenderTextures { piece, textures: Box::new(previous) },
@@ -398,6 +408,7 @@ impl Change {
             | Change::SculptCheckpoint { piece, .. }
             | Change::FurColors { piece, .. }
             | Change::Visible { piece, .. }
+            | Change::Symmetry { piece, .. }
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
@@ -439,6 +450,7 @@ impl Change {
             | Change::SculptCheckpoint { piece, .. }
             | Change::FurColors { piece, .. }
             | Change::Visible { piece, .. }
+            | Change::Symmetry { piece, .. }
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
@@ -501,6 +513,7 @@ impl Change {
                 })
             }
             Change::Visible { .. } | Change::Reorder { .. } | Change::Parent { .. } => 16,
+            Change::Symmetry { .. } => 16,
             Change::Material { key, .. } => 32 + key.as_ref().map_or(0, String::capacity),
             Change::RenderMaterial { .. } => 32,
             Change::RenderTextures { textures, .. } => {
@@ -647,6 +660,10 @@ impl Change {
             Change::Visible { piece, visible } => {
                 let p = scene.get_mut(*piece)?;
                 std::mem::swap(&mut p.visible, visible);
+                Some(*piece)
+            }
+            Change::Symmetry { piece, value } => {
+                std::mem::swap(&mut scene.get_mut(*piece)?.symmetry, value);
                 Some(*piece)
             }
             Change::Material { piece, key } => {

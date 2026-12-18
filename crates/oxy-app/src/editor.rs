@@ -3877,7 +3877,7 @@ impl Editor {
             return;
         }
         let center = self.symmetry_center();
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         let max_triangles = self.max_triangles;
         let Drag::Stroke { stroke, dyn_topo: Some(_), .. } = &self.drag else { return };
         let edge = self.dyntopo_edge(stroke.settings().radius);
@@ -4243,7 +4243,7 @@ impl Editor {
                 ..AlphaStamp::new(a.clone())
             });
         let rotate_seed = if self.alpha_rotate_jitter_deg > 0.0 { oxy_sculpt::PaintJitter::fresh_seed() } else { 0 };
-        let stroke = Stroke::new(settings, self.symmetry, invert)
+        let stroke = Stroke::new(settings, self.symmetry(), invert)
             .with_symmetry_center(self.symmetry_center())
             .with_alpha(stamp)
             .with_rotate_jitter_seed(rotate_seed)
@@ -4265,6 +4265,35 @@ impl Editor {
         // Record what was drawn for living-stroke edits (RFC 0025) and for
         // Edit > Last stroke > Replay (even when Living strokes is off).
         stroke.with_recording()
+    }
+
+    pub(crate) fn set_symmetry(&mut self, symmetry: Symmetry, undo_label: &str) {
+        // Recording a piece edit commits pending history. Let a stroke or
+        // transform finish before writing a separate symmetry step.
+        if symmetry == self.symmetry() || self.agent_input_busy() {
+            return;
+        }
+        let doc = &mut self.documents[self.active_document];
+        if let Some(piece) = doc.scene.try_active_mut() {
+            let previous = piece.symmetry.replace(symmetry);
+            doc.history.record(undo_label, Step::Symmetry { piece: piece.id, previous });
+        }
+    }
+
+    pub(crate) fn toggle_symmetry(&mut self, axis: oxy_sculpt::Axis) {
+        let mut symmetry = self.symmetry();
+        let mirror = match axis {
+            oxy_sculpt::Axis::X => &mut symmetry.x,
+            oxy_sculpt::Axis::Y => &mut symmetry.y,
+            oxy_sculpt::Axis::Z => &mut symmetry.z,
+        };
+        *mirror = !*mirror;
+        self.set_symmetry(symmetry, "Change symmetry");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn symmetry_mut_for_test(&mut self) -> &mut Symmetry {
+        self.scene.active_mut().symmetry.get_or_insert(oxy_doc::DEFAULT_PIECE_SYMMETRY)
     }
 
     /// Where the active piece's mirror planes and radial axis cross: its own
@@ -4297,7 +4326,7 @@ impl Editor {
     /// frame.
     pub fn symmetry_flash(&mut self) -> f32 {
         const SHOW: f32 = 1.4;
-        let s = self.symmetry;
+        let s = self.symmetry();
         let was = self.symmetry_seen;
         if (s.x && !was.x) || (s.y && !was.y) || (s.z && !was.z) {
             self.symmetry_flash = Some(Instant::now());
@@ -5628,7 +5657,7 @@ impl Editor {
         let camera = self.camera;
         let size = self.canvas_size();
         let center = self.symmetry_center();
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         let path = outline;
         let mut limit = None;
         let bounded;
@@ -5793,7 +5822,7 @@ impl Editor {
         let size = self.canvas_size();
         let projection = self.camera.view_projection(size.x / size.y);
         let center = self.symmetry_center();
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         self.start_job(kind.label().into(), Vec::new(), move || {
             let project = |copy: usize, point: Vec3| {
                 let p = center + transforms[copy] * (point - center);
@@ -5892,7 +5921,7 @@ impl Editor {
         }
 
         let planes = symmetric_planes(
-            &self.symmetry.transforms(),
+            &self.symmetry().transforms(),
             self.symmetry_center(),
             plane_point,
             plane_normal,
@@ -6173,7 +6202,7 @@ impl Editor {
                 // list), so testing the copies is the same as testing the
                 // mirrored box.
                 let center = self.symmetry_center();
-                let transforms = self.symmetry.transforms();
+                let transforms = self.symmetry().transforms();
                 let inside = move |p: Vec3| transforms.iter().any(|t| projected(center + *t * (p - center))) != outside;
                 // A mask box drawn around none of the model clears the mask.
                 let mesh = &self.scene.active().mesh;
@@ -7570,8 +7599,10 @@ impl Editor {
             let all: Vec<u32> = (0..mesh.positions.len() as u32).collect();
             mesh.update_after_move(&all);
             let symmetry_center = original.symmetry_center.map(|c| c * factor);
+            let symmetry = original.symmetry;
             let mut scaled = Piece {
                 symmetry_center,
+                symmetry,
                 parent: original.parent,
                 rig: original.rig.clone(),
                 ..Piece::new(original.name.clone(), mesh)
@@ -8167,12 +8198,14 @@ impl Editor {
         };
         let base = if reflection.is_some() { format!("{} (mirror)", src.name) } else { src.name.clone() };
         let symmetry_center = src.symmetry_center.map(|c| c * reflection.unwrap_or(Vec3::ONE));
+        let symmetry = src.symmetry;
         let name = self.scene.unique_name(&base);
         self.add_piece(
             Piece {
                 parent: src.parent,
                 parent_joint: src.parent_joint,
                 symmetry_center,
+                symmetry,
                 multires,
                 sdf_model: if reflection.is_none() { src.sdf_model.clone() } else { None },
                 material: src.material.clone(),
@@ -8768,7 +8801,7 @@ impl Editor {
     fn update_curve_move(&mut self) {
         use oxy_sculpt::wire::{BindSettings, Binding, WireCurve, sample_curve};
         let center = self.symmetry_center();
-        let symmetry = self.symmetry;
+        let symmetry = self.symmetry();
         let falloff = self.falloff;
         let strength = self.strength(BrushKind::CurveMove);
         let radius = self.brush_radius_pt * self.curve_world_per_pt();
@@ -9056,7 +9089,8 @@ impl Editor {
         let name = self.scene.unique_name(&format!("{} extract", src.name));
         // A shell taken from one side keeps mirroring with its source.
         let symmetry_center = src.symmetry_center;
-        self.add_piece(Piece { symmetry_center, ..Piece::new(name.clone(), p.mesh) }, "Extract mask");
+        let symmetry = src.symmetry;
+        self.add_piece(Piece { symmetry_center, symmetry, ..Piece::new(name.clone(), p.mesh) }, "Extract mask");
         self.status = format!("Extracted mask as {name}");
     }
 
@@ -10594,6 +10628,7 @@ impl Editor {
         }
         let base_name = piece.name.clone();
         let symmetry_center = piece.symmetry_center;
+        let symmetry = piece.symmetry;
         let count = parts.len();
         // Insert the parts after the original, then remove it. (In this order,
         // undo puts the original back before taking the parts out, so the
@@ -10603,7 +10638,7 @@ impl Editor {
             let label =
                 if by_parts { format!("{base_name} part {}", k + 1) } else { format!("{base_name} group {key}") };
             let name = self.scene.unique_name(&label);
-            let part = Piece { symmetry_center, ..Piece::new(name, Mesh::from_data(data)) };
+            let part = Piece { symmetry_center, symmetry, ..Piece::new(name, Mesh::from_data(data)) };
             self.scene.pieces.insert(index + 1 + k, part);
             steps.push(Step::Inserted { index: index + 1 + k });
         }
@@ -10672,6 +10707,7 @@ impl Editor {
         }
         let base_name = piece.name.clone();
         let symmetry_center = piece.symmetry_center;
+        let symmetry = piece.symmetry;
         let multires = piece.multires.is_some();
         // Insert both parts after the original, then remove it (see split_active).
         let mut steps = Vec::new();
@@ -10686,7 +10722,7 @@ impl Editor {
             } else {
                 base_name.clone()
             };
-            let part = Piece { symmetry_center, ..Piece::new(name, Mesh::from_data(data)) };
+            let part = Piece { symmetry_center, symmetry, ..Piece::new(name, Mesh::from_data(data)) };
             self.scene.pieces.insert(index + 1 + k, part);
             steps.push(Step::Inserted { index: index + 1 + k });
         }
@@ -10745,6 +10781,7 @@ impl Editor {
         let piece = Piece {
             parent: first.parent,
             symmetry_center: first.symmetry_center,
+            symmetry: first.symmetry,
             ..Piece::new(first.name.clone(), Mesh::from_data(MeshData::join(&parts)))
         };
         let id = piece.id;
@@ -11106,6 +11143,7 @@ impl Editor {
                 baked.render_material = piece.render_material;
                 baked.render_textures = piece.render_textures.clone();
                 baked.symmetry_center = piece.symmetry_center;
+                baked.symmetry = piece.symmetry;
                 let mut steps = Vec::new();
                 if piece.visible {
                     steps.push(Step::Visible { piece: piece.id, previous: true });
@@ -11163,10 +11201,11 @@ impl Editor {
                 let mut steps = Vec::new();
                 let count = new.len();
                 let symmetry_center = doc.scene.pieces[index].symmetry_center;
+                let symmetry = doc.scene.pieces[index].symmetry;
                 for (k, (name, mesh)) in new.into_iter().enumerate() {
                     let at = index + 1 + k;
                     let name = doc.scene.unique_name(&name);
-                    doc.scene.pieces.insert(at, Piece { symmetry_center, ..Piece::new(name, mesh) });
+                    doc.scene.pieces.insert(at, Piece { symmetry_center, symmetry, ..Piece::new(name, mesh) });
                     steps.push(Step::Inserted { index: at });
                 }
                 doc.scene.set_active(index);
@@ -11447,7 +11486,7 @@ impl Editor {
         shape: oxy_sculpt::InsertShape,
     ) -> oxy_mesh::Mesh {
         let prim_mesh = shape.build_mesh();
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         let center = self.symmetry_center();
         let n = normal.normalize_or(Vec3::Y);
         let rot = if n.dot(Vec3::Y) < -0.9999 {
@@ -11487,7 +11526,7 @@ impl Editor {
         let base_mesh = &piece.mesh;
         let prim_mesh = shape.build_mesh();
 
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         let added_tris = prim_mesh.triangle_count() * transforms.len();
         if base_mesh.triangle_count() + added_tris > triangle_cap(self.max_triangles) {
             self.status = format!(
@@ -12253,8 +12292,8 @@ impl Editor {
             C::PaintSlider => self.toggle_pointer_slider(SliderKind::PaintStrength),
             C::FocalSlider => self.toggle_pointer_slider(SliderKind::FocalShift),
             C::SymmetryX => {
-                self.symmetry.x = !self.symmetry.x;
-                self.status = format!("X symmetry {}", if self.symmetry.x { "on" } else { "off" });
+                self.toggle_symmetry(oxy_sculpt::Axis::X);
+                self.status = format!("X symmetry {}", if self.symmetry().x { "on" } else { "off" });
                 E::None
             }
             C::SelectionLasso => {
@@ -12934,7 +12973,7 @@ mod tests {
         let mut sender = editor();
         sender.living.enabled = true;
         sender.living.save = true;
-        sender.symmetry.x = false;
+        sender.symmetry_mut_for_test().x = false;
         draw(&mut sender, 272.0);
         sender.create_sculpt_checkpoint().unwrap();
         let original = format::encode(&sender.scene_data());
@@ -12951,7 +12990,7 @@ mod tests {
         let mut recipient = editor();
         recipient.living.enabled = true;
         recipient.living.save = true;
-        recipient.symmetry.x = false;
+        recipient.symmetry_mut_for_test().x = false;
         recipient.scene = Scene::from_data(format::decode(&original).unwrap()).unwrap();
         recipient.living_adopt_loaded();
         let for_checkpoint = |ed: &Editor| {
@@ -13018,7 +13057,7 @@ mod tests {
         let mut sender = editor();
         sender.living.enabled = true;
         sender.living.save = true;
-        sender.symmetry.x = false;
+        sender.symmetry_mut_for_test().x = false;
         sender.create_sculpt_checkpoint().unwrap();
         let checkpoint = format::encode(&sender.scene_data());
         let open = |bytes: &[u8]| {
@@ -13083,7 +13122,7 @@ mod tests {
         let mut ed = editor();
         ed.living.enabled = true;
         ed.living.save = true;
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         let draw = |ed: &mut Editor, y: f32| {
             ed.pointer = Some(Vec2::new(345.0, y));
             ed.pointer_down(PointerButton::Primary);
@@ -13139,7 +13178,7 @@ mod tests {
         let mut sender = editor();
         sender.living.enabled = true;
         sender.living.save = true;
-        sender.symmetry.x = false;
+        sender.symmetry_mut_for_test().x = false;
         sender.add_level();
         wait_job(&mut sender);
         sender.step_level(-1);
@@ -13162,8 +13201,8 @@ mod tests {
             let mut ed = editor();
             ed.living.enabled = true;
             ed.living.save = true;
-            ed.symmetry.x = false;
             ed.replace_document(Scene::from_data(format::decode(bytes).unwrap()).unwrap(), None);
+            ed.symmetry_mut_for_test().x = false;
             ed
         };
         let positions = |e: &Editor| {
@@ -13216,7 +13255,7 @@ mod tests {
         let mut sender = editor();
         sender.living.enabled = true;
         sender.living.save = true;
-        sender.symmetry.x = false;
+        sender.symmetry_mut_for_test().x = false;
         sender.create_sculpt_checkpoint().unwrap();
         let shared = format::encode(&sender.scene_data());
         sender.pointer = Some(Vec2::new(365.0, 299.0));
@@ -13307,8 +13346,8 @@ mod tests {
             let mut ed = editor();
             ed.living.enabled = true;
             ed.living.save = true;
-            ed.symmetry.x = false;
             ed.replace_document(Scene::from_data(format::decode(bytes).unwrap()).unwrap(), None);
+            ed.symmetry_mut_for_test().x = false;
             ed.camera.snap(0.0, 0.0);
             ed.canvas_full = ed.canvas;
             ed
@@ -13316,7 +13355,7 @@ mod tests {
         let mut sender = editor();
         sender.living.enabled = true;
         sender.living.save = true;
-        sender.symmetry.x = false;
+        sender.symmetry_mut_for_test().x = false;
         sender.camera.snap(0.0, 0.0);
         sender.create_sculpt_checkpoint().unwrap();
         let original = format::encode(&sender.scene_data());
@@ -13407,7 +13446,7 @@ mod tests {
         let mut sender = editor();
         sender.living.enabled = true;
         sender.living.save = true;
-        sender.symmetry = Symmetry::default();
+        *sender.symmetry_mut_for_test() = Symmetry::default();
         sender.camera.snap(0.0, 0.0);
         sender.create_sculpt_checkpoint().unwrap();
         let checkpoint = format::encode(&sender.scene_data());
@@ -13475,7 +13514,7 @@ mod tests {
         let enable = |ed: &mut Editor| {
             ed.living.enabled = true;
             ed.living.save = true;
-            ed.symmetry.x = false;
+            ed.symmetry_mut_for_test().x = false;
             ed.canvas_full = ed.canvas;
         };
         let mut sender = editor();
@@ -14169,7 +14208,7 @@ mod tests {
         wait_job(&mut ed);
         ed.living.enabled = true;
         ed.living.save = true;
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         ed.pointer = Some(Vec2::new(370.0, 293.0));
         ed.pointer_down(PointerButton::Primary);
         ed.pointer_moved(Vec2::new(425.0, 306.0));
@@ -14321,7 +14360,7 @@ mod tests {
         let group = layered_switch.map(|_| {
             ed.living.enabled = true;
             ed.living.save = true;
-            ed.symmetry.x = false;
+            ed.symmetry_mut_for_test().x = false;
             ed.pointer = Some(Vec2::new(370.0, 293.0));
             ed.pointer_down(PointerButton::Primary);
             ed.pointer_moved(Vec2::new(425.0, 306.0));
@@ -14439,7 +14478,7 @@ mod tests {
         assert_eq!(ed.multires_level(), Some((1, 2)));
         ed.living.enabled = true;
         ed.living.save = true;
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         for y in [288.0, 293.0, 299.0] {
             ed.pointer = Some(Vec2::new(370.0, y));
             ed.pointer_down(PointerButton::Primary);
@@ -14650,7 +14689,7 @@ mod tests {
         ed.redo_scene();
         assert_eq!(ed.scene.parent_of(prop_id), Some(owner));
 
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         assert!(ed.apply_gizmo_transform(
             "Adjust prop placement",
             crate::pose::Transform { translate: Vec3::new(0.21, 0.69, 0.13), linear: glam::Mat3::IDENTITY }
@@ -14792,7 +14831,7 @@ mod tests {
         assert_eq!(ed.multires_level(), Some((1, 2)));
         ed.living.enabled = true;
         ed.living.save = true;
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         ed.pointer = Some(Vec2::new(370.0, 293.0));
         ed.pointer_down(PointerButton::Primary);
         ed.pointer_moved(Vec2::new(425.0, 306.0));
@@ -17082,7 +17121,7 @@ mod tests {
         e.oxymorph_fork();
         let b = e.scene.active().id;
         e.scene.get_mut(a).unwrap().visible = false;
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.brush_kind = BrushKind::Draw;
         e.dyntopo = true;
         e.oxymorph_set_compare(true);
@@ -18388,7 +18427,7 @@ mod tests {
     fn vdm_stamp_previews_cancels_commits_and_undoes_on_a_curved_mesh() {
         let mut ed = editor();
         ed.camera.snap(0.0, 0.0);
-        ed.symmetry = Symmetry::default();
+        *ed.symmetry_mut_for_test() = Symmetry::default();
         ed.pressure_strength = true;
         ed.pressure_radius = false;
         ed.front_faces_only = true;
@@ -18436,7 +18475,7 @@ mod tests {
     fn vertex_paint_image_stamps_uv_free_mesh_and_round_trips() {
         let mut e = editor();
         e.camera.snap(0.0, 0.0);
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.pressure_strength = true;
         e.pressure_radius = false;
         *e.strength_mut(BrushKind::Paint) = 1.0;
@@ -18673,7 +18712,7 @@ mod tests {
         assert!(e.alpha.is_some());
         e.alpha_follow_stroke = true;
         e.alpha_rotation_deg = 45.0;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         center(&mut e);
         let before = e.scene.active().mesh.positions.clone();
         e.pointer_down(PointerButton::Primary);
@@ -19781,7 +19820,7 @@ mod tests {
     #[test]
     fn oxyspheres_drags_add_move_resize_and_delete_spheres_with_their_own_undo() {
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.start_spheres();
         e.spheres_settle(false);
         let root = sphere_screen(&e, 0);
@@ -20245,7 +20284,7 @@ mod tests {
         // #449: with the view moved, the first sphere (and so the mirror
         // plane) followed the orbit point off centre.
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.camera.target = Vec3::new(0.7, 0.2, 0.1);
         e.start_spheres();
         let a = &e.spheres.as_ref().unwrap().armature;
@@ -20273,7 +20312,7 @@ mod tests {
         e.dyntopo = true;
         e.dyntopo_detail = 0.8;
         e.brush_kind = BrushKind::Draw;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e
     }
 
@@ -20315,7 +20354,7 @@ mod tests {
         // zero triangles: inserting said "exceed maximum triangle limit 0".
         let mut e = editor();
         e.max_triangles = 0;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.brush_kind = BrushKind::InsertPrimitive;
         let before = e.scene.active().mesh.triangle_count();
         center(&mut e);
@@ -20340,7 +20379,7 @@ mod tests {
     fn dynamic_detail_follows_symmetry_and_skips_masking_and_levels() {
         // X symmetry: the mirrored side is refined too.
         let mut e = dyntopo_editor();
-        e.symmetry = Symmetry { x: true, ..Default::default() };
+        *e.symmetry_mut_for_test() = Symmetry { x: true, ..Default::default() };
         e.pointer = Some(Vec2::new(470.0, 300.0));
         e.pointer_down(PointerButton::Primary);
         for i in 1..=8 {
@@ -20396,7 +20435,7 @@ mod tests {
     fn orbit_turns_around_the_surface_under_the_cursor() {
         let mut e = editor();
         assert_eq!(e.orbit_around, crate::settings::OrbitAround::Cursor, "the default");
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         let size = e.canvas_size();
         // Middle-drag starting over the model, off its centre.
         let press = Vec2::new(450.0, 270.0);
@@ -20435,7 +20474,7 @@ mod tests {
         let mut e = editor();
         e.orbit_around = crate::settings::OrbitAround::LastStroke;
         e.brush_kind = BrushKind::Draw;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         let target = e.camera.target;
         // Before any stroke: around the view's centre, as always.
         e.orbit_by(Vec2::new(30.0, 0.0));
@@ -21621,7 +21660,7 @@ mod tests {
         use oxy_mesh::fur::{Coat, Settings};
 
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.camera.snap(0.0, 0.0);
         e.radius_on_model = true;
         e.brush_radius_world = 0.14;
@@ -21673,7 +21712,7 @@ mod tests {
         use oxy_mesh::fur::{Coat, Settings};
 
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.camera.snap(0.0, 0.0);
         let mesh = &e.scene.active().mesh;
         let mut coat = Coat::generate(&mesh.to_data(), Settings { length: 0.68, ..Settings::for_span(2.0) });
@@ -21716,7 +21755,7 @@ mod tests {
 
         for tool in [LengthTool::Scissors, LengthTool::Razor, LengthTool::Extend] {
             let mut e = editor();
-            e.symmetry = Symmetry::default();
+            *e.symmetry_mut_for_test() = Symmetry::default();
             e.camera.snap(0.0, 0.0);
             e.radius_on_model = true;
             e.brush_radius_world = 0.15;
@@ -21767,7 +21806,7 @@ mod tests {
         let mut coat = Coat::generate(&mesh.to_data(), Settings::for_span(2.0));
         coat.groom = coat.bind_groom(&mesh.positions, &mesh.normals, &mesh.triangles);
         piece.fur = Some(Arc::new(coat));
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.radius_on_model = true;
         e.brush_radius_world = 0.25;
         let (origin, size) = (Vec2::new(e.canvas[0], e.canvas[1]), Vec2::new(e.canvas[2], e.canvas[3]));
@@ -21798,7 +21837,7 @@ mod tests {
     fn regular_fur_brushes_edit_guide_directions_with_undo_and_keep_roots_attached() {
         use oxy_mesh::fur::{Coat, Settings};
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.camera.snap(0.0, 0.0);
         e.radius_on_model = true;
         e.brush_radius_world = 0.42;
@@ -21891,7 +21930,7 @@ mod tests {
     fn razor_and_extend_edit_an_ungroomed_coat_with_undo_and_cancel() {
         use oxy_mesh::fur::{Coat, LengthTool, Settings};
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.camera.snap(0.0, 0.0);
         e.radius_on_model = true;
         e.brush_radius_world = 0.42;
@@ -22359,7 +22398,7 @@ mod tests {
         };
         for mirror in [false, true] {
             let mut e = editor();
-            e.symmetry = oxy_sculpt::Symmetry { x: mirror, ..Default::default() };
+            *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry { x: mirror, ..Default::default() };
             e.modifiers.ctrl = true;
             // A box over the right edge of the sphere only.
             drag(&mut e, Vec2::new(470.0, 5.0), Vec2::new(795.0, 595.0));
@@ -22378,7 +22417,7 @@ mod tests {
     fn box_mask_from_empty_space_and_undo() {
         let mut e = editor();
         // Without symmetry, so only what's in the box is masked.
-        e.symmetry = oxy_sculpt::Symmetry::default();
+        *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry::default();
         e.modifiers.ctrl = true;
         // Drag a box starting off the model, covering its left half.
         drag(&mut e, Vec2::new(5.0, 5.0), Vec2::new(400.0, 595.0));
@@ -22401,7 +22440,7 @@ mod tests {
     #[test]
     fn lasso_mask_starts_on_the_surface() {
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.selection_shape = SelectShape::Lasso;
         e.modifiers.ctrl = true;
         let start = Vec2::new(390.0, 260.0);
@@ -22422,7 +22461,7 @@ mod tests {
     #[test]
     fn alt_after_a_mask_box_masks_everything_outside_it() {
         let mut e = editor();
-        e.symmetry = oxy_sculpt::Symmetry::default();
+        *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry::default();
         e.modifiers.ctrl = true;
         let (from, to) = (Vec2::new(5.0, 5.0), Vec2::new(400.0, 595.0));
         drag(&mut e, from, to);
@@ -22444,7 +22483,7 @@ mod tests {
         // #329: a Ctrl+Shift box around none of the model inverts
         // visibility; one around part of it still shows only that part.
         let mut e = editor();
-        e.symmetry = oxy_sculpt::Symmetry::default();
+        *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry::default();
         e.modifiers = Modifiers { ctrl: true, shift: true, alt: false };
         drag(&mut e, Vec2::new(5.0, 5.0), Vec2::new(400.0, 595.0));
         let hidden = |e: &Editor| e.scene.active().mesh.hidden().to_vec();
@@ -22501,7 +22540,7 @@ mod tests {
     #[test]
     fn hide_masked_hides_only_the_masked_faces() {
         let mut e = editor();
-        e.symmetry = oxy_sculpt::Symmetry::default();
+        *e.symmetry_mut_for_test() = oxy_sculpt::Symmetry::default();
         e.modifiers.ctrl = true;
         drag(&mut e, Vec2::new(5.0, 5.0), Vec2::new(400.0, 595.0));
         e.edit_faces("Hide masked", oxy_mesh::Mesh::hide_masked);
@@ -22590,7 +22629,7 @@ mod tests {
         let mut e = editor();
         e.stroke_mode = StrokeMode::Stamp;
         e.brush_kind = BrushKind::SceneProject;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         let visible = Piece::new("Target", primitives::icosphere(3, 1.12));
         let next = Piece::new("Hidden", primitives::icosphere(3, 1.35));
         e.scene.pieces.push(visible);
@@ -22636,7 +22675,7 @@ mod tests {
         e.scene.pieces.push(Piece::new("Target", primitives::icosphere(3, 1.15)));
         e.brush_kind = BrushKind::SceneProject;
         e.stroke_mode = StrokeMode::Stamp;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.living.enabled = true;
         let before = e.scene.active().mesh.positions.clone();
         center(&mut e);
@@ -22788,7 +22827,7 @@ mod tests {
         }
         let mut e = editor();
         e.replace_document(Scene::new(Piece::new("Rod", Mesh::from_data(d))), None);
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.brush_kind = BrushKind::CurveMove;
         e.brush_radius_pt = 80.0;
         e
@@ -22926,7 +22965,7 @@ mod tests {
 
         // With X symmetry, a curve on the right half also moves the left half.
         let mut e = rod_editor();
-        e.symmetry = Symmetry { x: true, ..Default::default() };
+        *e.symmetry_mut_for_test() = Symmetry { x: true, ..Default::default() };
         let before = e.scene.active().mesh.positions.clone();
         let size = e.canvas_size();
         let a = e.camera.project(Vec3::new(0.4, 0.0, 0.3), size).unwrap();
@@ -24155,7 +24194,7 @@ mod tests {
     #[test]
     fn inserting_a_primitive_keeps_a_pivot_that_doesnt_follow_the_mask() {
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.gizmo = Some(GizmoMode::Move);
         // Off: the pivot found once stays, even though Insert Primitive
         // masks everything that was there before.
@@ -24176,7 +24215,7 @@ mod tests {
     #[test]
     fn the_quad_and_uv_spheres_can_be_inserted() {
         let mut e = editor();
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         for shape in [oxy_sculpt::InsertShape::QuadSphere, oxy_sculpt::InsertShape::UvSphere] {
             let before = e.scene.active().mesh.triangle_count();
             let quads = e.scene.active().mesh.quad_count();
@@ -25029,7 +25068,7 @@ mod tests {
         e.replace_document(Scene::new(Piece::new("Off", Mesh::from_data(data))), None);
         let got = e.symmetry_center();
         assert!((got - c).abs().max_element() < 0.05, "estimated centre {got}");
-        e.symmetry = Symmetry { x: true, ..Default::default() };
+        *e.symmetry_mut_for_test() = Symmetry { x: true, ..Default::default() };
         e.brush_kind = BrushKind::Grab;
         *e.strength_mut(BrushKind::Grab) = 1.0;
         e.brush_radius_pt = 60.0;
@@ -25065,7 +25104,7 @@ mod tests {
     #[test]
     fn insert_primitive_shows_a_live_preview_with_symmetry() {
         let mut e = editor();
-        e.symmetry = Symmetry { x: true, ..Default::default() };
+        *e.symmetry_mut_for_test() = Symmetry { x: true, ..Default::default() };
         e.brush_kind = BrushKind::InsertPrimitive;
         e.insert_shape = oxy_sculpt::InsertShape::Cylinder;
         let one = e.insert_shape.build_mesh().triangle_count();
@@ -25090,7 +25129,7 @@ mod tests {
         // An X-mirrored cut on a vertical line left of centre also cuts the right side.
         let run = |mirror: bool| {
             let mut e = editor();
-            e.symmetry = Symmetry { x: mirror, ..Default::default() };
+            *e.symmetry_mut_for_test() = Symmetry { x: mirror, ..Default::default() };
             e.brush_kind = BrushKind::CutAway;
             // Drawn upward, the trimmed side is the outside (left of the line).
             e.pointer = Some(Vec2::new(330.0, 500.0));
@@ -26139,7 +26178,7 @@ Connections: {
             let mut e = editor();
             e.brush_kind = BrushKind::Grab;
             e.grab_through = through;
-            e.symmetry.x = false;
+            e.symmetry_mut_for_test().x = false;
             let before = e.scene.active().mesh.positions.clone();
             drag(&mut e, Vec2::new(400.0, 300.0), Vec2::new(440.0, 300.0));
             let fwd = e.camera.forward();
@@ -26429,7 +26468,7 @@ Connections: {
     #[test]
     fn insert_primitive_brush_drags_scales_and_auto_masks() {
         let mut e = editor();
-        e.symmetry = Symmetry::default(); // Solo insert without mirror
+        *e.symmetry_mut_for_test() = Symmetry::default(); // Solo insert without mirror
         e.brush_kind = BrushKind::InsertPrimitive;
         e.insert_shape = oxy_sculpt::InsertShape::Cone;
 
@@ -26612,6 +26651,38 @@ Connections: {
     }
 
     #[test]
+    fn per_piece_symmetry_follows_selection_and_survives_reopen() {
+        let mut e = Editor::default();
+        let first = Symmetry { z: true, radial: 5, radial_axis: oxy_sculpt::Axis::Z, ..Default::default() };
+        e.set_symmetry(first, "Change symmetry");
+        assert!(e.is_dirty());
+        e.add_piece(Piece::new("Second", oxy_mesh::primitives::icosphere(1, 1.0)), "Add second");
+        assert_eq!(e.symmetry(), oxy_doc::DEFAULT_PIECE_SYMMETRY);
+        let second = Symmetry { y: true, ..Default::default() };
+        e.set_symmetry(second, "Change symmetry");
+        e.undo();
+        assert_eq!(e.symmetry(), oxy_doc::DEFAULT_PIECE_SYMMETRY);
+        e.redo();
+        assert_eq!(e.symmetry(), second);
+
+        e.scene.set_active(0);
+        assert_eq!(e.symmetry(), first);
+        e.duplicate_active(None);
+        assert_eq!(e.symmetry(), first);
+        e.set_symmetry(Symmetry::default(), "Change symmetry");
+
+        let bytes = oxy_doc::format::encode(&e.scene_data());
+        let scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        e.replace_document(scene, None);
+        e.scene.set_active(0);
+        assert_eq!(e.symmetry(), first);
+        e.scene.set_active(1);
+        assert_eq!(e.symmetry(), second);
+        e.scene.set_active(2);
+        assert_eq!(e.symmetry(), Symmetry::default());
+    }
+
+    #[test]
     fn remesh_density_preview_defaults_off() {
         let e = editor();
         assert!(!e.show_remesh_density, "Show remesh density starts off (#552)");
@@ -26636,7 +26707,7 @@ Connections: {
             e.canvas = [64.0, 48.0, 800.0, 600.0];
             e.camera.yaw = 0.42;
             e.camera.pitch = 0.29;
-            e.symmetry = Symmetry::default();
+            *e.symmetry_mut_for_test() = Symmetry::default();
             e.brush_kind = BrushKind::PlaneClip;
             e.cut_shape = CutterShape::Shape(shape);
             let before = e.scene.active().mesh.positions.clone();
@@ -26683,7 +26754,7 @@ Connections: {
                 e.brush_kind = kind;
                 e.cut_shape = if curve { CutterShape::Shape(SelectShape::Curve) } else { CutterShape::Line };
                 e.cut_limit_segment = true;
-                e.symmetry = Symmetry::default();
+                *e.symmetry_mut_for_test() = Symmetry::default();
                 let before = e.scene.active().mesh.clone();
                 if curve {
                     for point in [left, Vec2::new(400.0, 270.0), right] {
@@ -26750,7 +26821,7 @@ Connections: {
             let mut e = editor();
             e.brush_kind = kind;
             e.cut_shape = CutterShape::Shape(SelectShape::Curve);
-            e.symmetry = Symmetry::default();
+            *e.symmetry_mut_for_test() = Symmetry::default();
             let before = e.scene.active().mesh.clone();
             for p in points {
                 e.pointer = Some(p);
@@ -26822,7 +26893,7 @@ Connections: {
         ] {
             let mut e = editor();
             e.canvas = [0.0, 0.0, 800.0, 600.0];
-            e.symmetry = Symmetry::default();
+            *e.symmetry_mut_for_test() = Symmetry::default();
             e.brush_kind = BrushKind::LineSplit;
             e.cut_shape = CutterShape::Shape(shape);
             e.view.wireframe = true;
@@ -27469,7 +27540,7 @@ Connections: {
     #[test]
     fn paint_groups_makes_a_new_group_per_stroke_as_one_undo_step() {
         let mut e = editor();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.brush_kind = BrushKind::PaintGroups;
         let positions = e.scene.active().mesh.positions.clone();
         let tris = e.scene.active().mesh.triangle_count();
@@ -27495,7 +27566,7 @@ Connections: {
         let end = Vec2::new(475.0, 335.0);
         for shape in SelectShape::ALL {
             let mut e = editor();
-            e.symmetry.x = false;
+            e.symmetry_mut_for_test().x = false;
             e.front_faces_only = true;
             e.brush_kind = BrushKind::PaintGroups;
             e.group_paint_shape = Some(shape);
@@ -27538,7 +27609,7 @@ Connections: {
     #[test]
     fn paint_groups_shape_grows_the_starting_group_and_mirrors_selection() {
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.brush_kind = BrushKind::PaintGroups;
         e.group_paint_shape = Some(SelectShape::Rectangle);
         let from = Vec2::new(437.0, 267.0);
@@ -27571,7 +27642,7 @@ Connections: {
     #[test]
     fn paint_groups_with_shift_smooths_group_borders_as_one_undo_step() {
         let mut e = editor();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.brush_kind = BrushKind::PaintGroups;
         drag(&mut e, Vec2::new(370.0, 300.0), Vec2::new(430.0, 300.0));
         // Punch a one-face hole in the middle of the painted group.
@@ -27615,7 +27686,7 @@ Connections: {
     #[test]
     fn paint_groups_alt_grows_the_group_under_the_stroke_and_escape_cancels() {
         let mut e = editor();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.brush_kind = BrushKind::PaintGroups;
         drag(&mut e, Vec2::new(390.0, 300.0), Vec2::new(410.0, 300.0));
         let first = group_count(&e, 1);
@@ -27640,7 +27711,7 @@ Connections: {
     #[test]
     fn paint_groups_follows_symmetry_and_skips_hidden_faces() {
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.brush_kind = BrushKind::PaintGroups;
         drag(&mut e, Vec2::new(330.0, 300.0), Vec2::new(340.0, 300.0));
         let mesh = &e.scene.active().mesh;
@@ -27664,7 +27735,7 @@ Connections: {
     fn stamp_pen_up_keeps_the_preview_and_records_the_applied_pressure() {
         let mut e = with_living();
         e.stroke_mode = StrokeMode::Stamp;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e.pressure_strength = true;
         e.pressure_radius = true;
         let base = e.scene.active().mesh.clone();
@@ -27760,7 +27831,7 @@ Connections: {
         data.positions.extend(one.positions.iter().map(|p| *p - Vec3::X * 0.6));
         data.triangles.extend(one.triangles.iter().map(|t| t.map(|v| v + n)));
         e.scene = Scene::new(Piece::new("Pair", Mesh::from_data(data)));
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
         e.custom_gizmo_pivot = Some(Vec3::new(0.6, 0.0, 0.0));
@@ -27785,7 +27856,7 @@ Connections: {
     fn with_living() -> Editor {
         let mut e = editor();
         e.living.enabled = true;
-        e.symmetry = Symmetry::default();
+        *e.symmetry_mut_for_test() = Symmetry::default();
         e
     }
 
@@ -28216,7 +28287,7 @@ Connections: {
         replay_matches(&e, &base);
 
         let mut e = with_living();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.scene.active_mut().symmetry_center = Some(Vec3::new(0.35, 0.0, 0.0));
         let base = e.scene.active().mesh.clone();
         drag(&mut e, Vec2::new(470.0, 280.0), Vec2::new(500.0, 330.0));
@@ -28225,8 +28296,8 @@ Connections: {
         replay_matches(&e, &base);
 
         let mut e = with_living();
-        e.symmetry.radial = 5;
-        e.symmetry.radial_axis = oxy_sculpt::Axis::Y;
+        e.symmetry_mut_for_test().radial = 5;
+        e.symmetry_mut_for_test().radial_axis = oxy_sculpt::Axis::Y;
         let base = e.scene.active().mesh.clone();
         drag(&mut e, Vec2::new(470.0, 300.0), Vec2::new(500.0, 340.0));
         assert_eq!(e.living.strokes.last().unwrap().recipe.as_ref().unwrap().symmetry.radial, 5);
@@ -28764,7 +28835,7 @@ Connections: {
         use oxy_mesh::splat::Gaussian;
 
         let mut e = editor();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         let near = e.camera.eye().normalize() * 1.01;
         let point = |center| Gaussian {
             center,
@@ -28827,7 +28898,7 @@ Connections: {
         use oxy_mesh::splat::Gaussian;
 
         let mut e = editor();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         let near = e.camera.eye().normalize() * 1.015;
         let splat = |center| Gaussian {
             center,

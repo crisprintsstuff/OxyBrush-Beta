@@ -1888,7 +1888,7 @@ mod tests {
     #[test]
     fn plugin_stroke_commands_apply_in_order_under_the_plugin_label() {
         let mut ed = Editor::for_tests();
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         ed.living.enabled = true;
         ed.pointer = Some(Vec2::new(330.0, 300.0));
         ed.pointer_down(PointerButton::Primary);

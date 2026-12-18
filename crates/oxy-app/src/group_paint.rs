@@ -52,7 +52,7 @@ impl Editor {
         let forward = camera.forward();
         let front = self.front_faces_only;
         let center = self.symmetry_center();
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         let count: usize = groups
             .par_iter_mut()
             .enumerate()
@@ -136,7 +136,7 @@ impl Editor {
     fn group_dab(&mut self, p: Vec3, d: Vec3) {
         let radius = self.world_radius(p, self.brush_radius_pt);
         let center = self.symmetry_center();
-        let transforms = self.symmetry.transforms();
+        let transforms = self.symmetry().transforms();
         let front = self.front_faces_only;
         let Drag::GroupPaint { piece, group, last, changed, relax, .. } = &mut self.drag else { return };
         let doc = &mut self.documents[self.active_document];

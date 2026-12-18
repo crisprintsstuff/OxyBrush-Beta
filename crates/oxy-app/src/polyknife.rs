@@ -217,7 +217,7 @@ mod tests {
         e.camera = oxy_render::Camera::default();
         let b = e.scene.bounds();
         e.camera.frame(b);
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.start_poly_edit();
         e
     }
@@ -361,7 +361,7 @@ mod tests {
         (e.camera.pitch, e.camera.yaw) = (0.6, 0.3);
         let b = e.scene.bounds();
         e.camera.frame(b);
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.start_poly_edit();
         // Keep the n-gons (a cage rebuilt from the triangles would guess quads).
         let (_, before_mesh, before_cage) = e.poly_before().unwrap();

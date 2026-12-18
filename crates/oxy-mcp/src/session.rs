@@ -36,7 +36,6 @@ pub struct HeadlessSession {
     brush: BrushKind,
     radius_pt: f32,
     strengths: [f32; BrushKind::ALL.len()],
-    symmetry: Symmetry,
     carve: bool,
     remesh_resolution: u32,
     view: View,
@@ -76,7 +75,6 @@ impl HeadlessSession {
             brush: BrushKind::Draw,
             radius_pt: 50.0,
             strengths,
-            symmetry: Symmetry { x: true, ..Symmetry::default() },
             carve: false,
             remesh_resolution: 128,
             view,
@@ -209,7 +207,7 @@ impl HeadlessSession {
             self.brush.label(),
             self.radius_pt,
             self.strength(),
-            symmetry_label(&self.symmetry),
+            symmetry_label(&self.symmetry()),
             self.camera_line(),
             labels.len(),
         )
@@ -478,6 +476,10 @@ impl HeadlessSession {
         ToolResult::ok(format!("size {:.0} pt, strength {:.2}", self.radius_pt, self.strength()))
     }
 
+    fn symmetry(&self) -> Symmetry {
+        self.scene.try_active().map_or(oxy_doc::DEFAULT_PIECE_SYMMETRY, Piece::brush_symmetry)
+    }
+
     fn set_symmetry(
         &mut self,
         x: Option<bool>,
@@ -486,27 +488,37 @@ impl HeadlessSession {
         radial: Option<u32>,
         axis: Option<String>,
     ) -> ToolResult {
+        if self.scene.try_active().is_none() {
+            return ToolResult::error("no pieces");
+        }
+        let mut symmetry = self.symmetry();
         if let Some(v) = x {
-            self.symmetry.x = v;
+            symmetry.x = v;
         }
         if let Some(v) = y {
-            self.symmetry.y = v;
+            symmetry.y = v;
         }
         if let Some(v) = z {
-            self.symmetry.z = v;
+            symmetry.z = v;
         }
         if let Some(v) = radial {
-            self.symmetry.radial = v.min(64);
+            symmetry.radial = v.min(64);
         }
         if let Some(axis) = axis {
-            self.symmetry.radial_axis = match axis.to_ascii_lowercase().as_str() {
+            symmetry.radial_axis = match axis.to_ascii_lowercase().as_str() {
                 "x" => Axis::X,
                 "y" => Axis::Y,
                 "z" => Axis::Z,
                 other => return ToolResult::error(format!("radial_axis must be x, y or z, not `{other}`")),
             };
         }
-        ToolResult::ok(format!("symmetry: {}", symmetry_label(&self.symmetry)))
+        if let Some(piece) = self.scene.try_active_mut()
+            && symmetry != piece.brush_symmetry()
+        {
+            let previous = piece.symmetry.replace(symmetry);
+            self.history.record("Agent: Change symmetry", Step::Symmetry { piece: piece.id, previous });
+        }
+        ToolResult::ok(format!("symmetry: {}", symmetry_label(&self.symmetry())))
     }
 
     fn stroke(&mut self, space: crate::stroke::Space, points: &[Vec3], invert: bool, pressure: f32) -> ToolResult {
@@ -517,7 +529,7 @@ impl HeadlessSession {
         let kind = self.brush;
         let radius_pt = self.radius_pt;
         let strength = self.strength();
-        let symmetry = self.symmetry;
+        let symmetry = self.symmetry();
         let do_invert = invert ^ self.carve;
         let samples = match build_samples(&self.scene.active().mesh, &view, kind, space, points, pressure) {
             Ok(s) => s,

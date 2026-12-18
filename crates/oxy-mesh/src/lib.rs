@@ -26,6 +26,7 @@ pub mod scale_plates;
 pub mod screen_cut;
 pub mod splat;
 pub mod surface_noise;
+pub mod symmetry;
 pub mod unsubdivide;
 
 pub mod polyedit;

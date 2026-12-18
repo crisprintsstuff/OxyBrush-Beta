@@ -3101,11 +3101,11 @@ impl Editor {
             self.status = Self::NEED_PIECE.into();
             return Err(self.status.clone());
         };
-        let axis = if self.symmetry.x {
+        let axis = if self.symmetry().x {
             1
-        } else if self.symmetry.y {
+        } else if self.symmetry().y {
             2
-        } else if self.symmetry.z {
+        } else if self.symmetry().z {
             3
         } else {
             1 // Default X
@@ -3197,7 +3197,7 @@ impl Editor {
         let recipes: Vec<StrokeRecipe> = strokes.iter().map(|s| (**s.recipe.as_ref().unwrap()).clone()).collect();
         let center = piece.symmetry_center.unwrap_or(Vec3::ZERO);
         let name = self.parts_library.free_name(name);
-        let detail = oxy_sculpt::PartDetail::from_recipes(&name, &recipes, center, self.symmetry)?;
+        let detail = oxy_sculpt::PartDetail::from_recipes(&name, &recipes, center, self.symmetry())?;
 
         let dir = self.parts_dir.clone().unwrap_or_else(|| std::env::temp_dir().join("oxy_parts"));
         let path = self
@@ -3219,7 +3219,7 @@ mod tests {
 
     fn editor() -> Editor {
         let mut e = Editor::for_tests();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.living.enabled = true;
         e
     }
@@ -3552,7 +3552,7 @@ mod tests {
         recipe.replay(&mut again, &mut |_, _| {});
         assert_eq!(again.positions, sculpted);
         // Copies and halves don't claim to be what was drawn.
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         stroke(&mut e, 260.0);
         let id = e.living.strokes[1].id;
         e.living.selected = [id].into();
@@ -3660,7 +3660,7 @@ mod tests {
     #[test]
     fn split_by_side_makes_one_stroke_per_side_without_moving_anything() {
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         let base = positions(&e);
         stroke_x(&mut e, 430.0, 490.0, 300.0);
         let both = positions(&e);
@@ -3693,7 +3693,7 @@ mod tests {
         assert!(close(&positions(&e), &both));
         // A stroke on one side has nothing to split.
         e.living.selected = [e.living.listed(pid)[0].id].into();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         stroke_x(&mut e, 490.0, 520.0, 330.0);
         e.living.selected = [e.living.listed(pid)[0].id].into();
         let rev = e.history.revision();
@@ -4149,7 +4149,7 @@ mod tests {
     #[test]
     fn a_mirrored_stroke_is_edited_on_both_sides() {
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         let base = e.scene.active().mesh.clone();
         stroke(&mut e, 300.0);
         stroke(&mut e, 340.0);

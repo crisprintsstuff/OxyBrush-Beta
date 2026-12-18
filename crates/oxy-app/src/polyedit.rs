@@ -623,7 +623,7 @@ impl Editor {
             area_front_only: false,
             each: false,
             circle_amount: 1.0,
-            mirror: self.symmetry.x,
+            mirror: self.symmetry().x,
             bridge_segments: 1,
             bridge_twist: 0,
             pending: None,
@@ -3269,7 +3269,7 @@ mod tests {
         e.camera = oxy_render::Camera::default();
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e
     }
 
