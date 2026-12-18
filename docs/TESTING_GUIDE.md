@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.6](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.6).
+Download [OxyBrush Beta 6.0.0-beta.10](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.10).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.6](https://github.com/crisprintsstuff/OxyBrus
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.6-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.10-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.0.0-beta.10 workflow
+
+1. Group a cylinder and capsule in **Tools > SDF modeling…**. Use the group to subtract from a rounded box, turn on **Ray-marched preview**, and compare the moving preview, settled mesh, and baked copy. Save and reopen the editable stack.
+2. Run **OxyRemesh** on an open half sphere and a tube. Add flow guides on the tube and check that both rims stay open and in place after applying.
+3. In **Paint > UV view**, resize the pane and zoom in on a head. Run Auto Unwrap and compare island count, stretch, and overlap. Check the UV pane zoom leaves the model camera in place.
+4. Save a project with side-by-side or stacked split view, different camera angles, and a different scene matcap and light. Reopen it and compare both views. Open a second project with different settings and switch between them.
 
 ## 6.0.0-beta.6 workflow
 

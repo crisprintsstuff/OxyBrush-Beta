@@ -4,7 +4,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.10] - 2026-12-18
+
 ### Added
+
+- **Per-piece symmetry.** Store mirror and radial settings separately for each piece.
+
+- **OxyRemesh open shells.** Remesh open surfaces with one or more rims and apply flow guides while preserving the openings.
 
 - **Project viewport.** Save and reopen both working cameras, split view, viewport lights, scene matcap, and shading with the project. [RFC 0088](docs/rfcs/0088-project-viewport.md)
 
@@ -21,6 +27,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **Larger UV islands.** Auto Unwrap can join neighboring charts across curved regions while keeping marked seams. It can also use an imported or applied layout’s seams to rebuild large curved islands, such as a face and scalp. The preview shows any added stretch and rejects folded or overlapping joins.
 
 ### Fixed
+
+- **Paint overlap.** Soft vertex paint passes blend where their falloffs overlap.
+- **Remesh density grid.** Grid spacing follows the target resolution.
+- **Interface.** Slider thickness updates when changed. Radial symmetry is available from Tools and the Symmetry panel.
 
 - **Live Boolean bake limit.** Match Preview now honors the configured triangle limit and keeps the editable stack and preview available when a bake is refused.
 
