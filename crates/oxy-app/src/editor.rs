@@ -11533,6 +11533,7 @@ impl Editor {
         let mut e = Editor::default();
         e.scene = Scene::new(Piece::new("Sphere", oxy_mesh::primitives::icosphere(4, 1.0)));
         e.canvas = [0.0, 0.0, 800.0, 600.0];
+        e.canvas_full = e.canvas;
         e.camera = Camera::default();
         let bounds = e.scene.bounds();
         e.camera.frame(bounds);
@@ -14207,13 +14208,7 @@ mod tests {
     }
 
     fn editor() -> Editor {
-        let mut e = Editor::default();
-        e.scene = Scene::new(Piece::new("Sphere", primitives::icosphere(4, 1.0)));
-        e.canvas = [0.0, 0.0, 800.0, 600.0];
-        e.camera = Camera::default();
-        let bounds = e.scene.bounds();
-        e.camera.frame(bounds);
-        e
+        Editor::for_tests()
     }
 
     #[test]
