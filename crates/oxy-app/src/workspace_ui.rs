@@ -923,7 +923,13 @@ fn panel_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, panel: Panel, horizo
         Panel::Instances => crate::instances_ui::section(ui, ed, busy),
         Panel::Masking => mask_actions(ui, ed),
         Panel::FaceGroups => {
-            tips::check_km(ui, &ed.keymap, &mut ed.view.show_groups, "Show face group colors", Cmd::GroupColors);
+            tips::check_km(
+                ui,
+                &ed.keymap,
+                &mut ed.documents[ed.active_document].view.show_groups,
+                "Show face group colors",
+                Cmd::GroupColors,
+            );
             face_group_actions(ui, ed);
         }
         Panel::Visibility => visibility_actions(ui, ed),

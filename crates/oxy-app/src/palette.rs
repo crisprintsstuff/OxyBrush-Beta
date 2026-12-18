@@ -1162,10 +1162,10 @@ mod tests {
         assert_eq!(ed.view.background, oxy_render::ViewSettings::default().background);
         let lens = ranked(entries(&ed, PaletteMode::Everything), "focal length 50 mm")[0].act.clone();
         run(&mut ed, lens);
-        assert!((ed.focal_mm - 50.0).abs() < 1e-4);
+        assert!((ed.focal_mm() - 50.0).abs() < 1e-4);
         let reset_lens = ranked(entries(&ed, PaletteMode::Everything), "reset focal")[0].act.clone();
         run(&mut ed, reset_lens);
-        assert!((ed.focal_mm - oxy_render::default_focal_mm()).abs() < 1e-4);
+        assert!((ed.focal_mm() - oxy_render::default_focal_mm()).abs() < 1e-4);
         assert!((ed.camera.fov_y - oxy_render::DEFAULT_FOV_Y).abs() < 1e-5);
         let open = ranked(entries(&ed, PaletteMode::Everything), "focal length")[0].act.clone();
         run(&mut ed, open);

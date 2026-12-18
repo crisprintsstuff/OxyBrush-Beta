@@ -54,6 +54,7 @@
 
 | | |
 |---|---|
+| **Project viewport** | [RFC 0088](rfcs/0088-project-viewport.md) saves working cameras, split layout, scene matcap, lights, and shading in `.oxb` projects. |
 | **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) supports saved, ordered Boolean operations, bakes up to 512 cells, and sculpting an operand while the result updates. Preview updates reuse unchanged operand fields. A Linux probe ran four 480,000-triangle operands. Moves that change voxel spacing take the longest. |
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
 | **Latest Beta release** | v6.0.0-beta.6 (2026-12-17). Guide quad remeshing, edit UV islands, and project paint across seams. [Release notes](releases/v6.0.0-beta.6.md) |

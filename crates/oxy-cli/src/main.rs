@@ -353,6 +353,8 @@ fn save(pieces: &[Piece], out: &Path, input: &Path, opts: oxy_io::ExportOptions)
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         format::save(&scene, out).map_err(|e| format!("{}: {e}", out.display()))?;
     } else {
@@ -397,6 +399,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         format::save(&scene, &dir.join("in.oxb")).unwrap();
 

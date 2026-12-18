@@ -2765,7 +2765,13 @@ fn wireframe_window(ctx: &egui::Context, ed: &mut Editor) {
 }
 
 fn wireframe_controls(ui: &mut Ui, ed: &mut Editor) {
-    tips::check_km(ui, &ed.keymap, &mut ed.view.wireframe, "Wireframe enabled", Cmd::Wireframe);
+    tips::check_km(
+        ui,
+        &ed.keymap,
+        &mut ed.documents[ed.active_document].view.wireframe,
+        "Wireframe enabled",
+        Cmd::Wireframe,
+    );
     if ed.view.wireframe
         && ed.scene.try_active().is_some_and(|p| p.mesh.triangle_count() > oxy_render::MAX_WIREFRAME_TRIANGLES)
     {
@@ -4949,7 +4955,7 @@ fn focal_preset_name(mm: f32) -> &'static str {
 /// Slider, typed millimeters, field of view, presets and reset.
 fn focal_length_controls(ui: &mut Ui, ed: &mut Editor) {
     ui.label(RichText::new("35mm equivalent").weak().small());
-    let mut mm = ed.focal_mm;
+    let mut mm = ed.focal_mm();
     ui.spacing_mut().slider_width = 160.0;
     let slider = ui
         .add(crate::widgets::Bar(
@@ -4986,7 +4992,7 @@ fn focal_length_controls(ui: &mut Ui, ed: &mut Editor) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for preset in FOCAL_PRESETS_MM {
-            let on = (ed.focal_mm - preset).abs() < 0.05;
+            let on = (ed.focal_mm() - preset).abs() < 0.05;
             let label = format!("{preset:.0}");
             if ui
                 .selectable_label(on, label)
@@ -4996,7 +5002,7 @@ fn focal_length_controls(ui: &mut Ui, ed: &mut Editor) {
                 ed.set_focal_mm(preset);
             }
         }
-        let at_default = (ed.focal_mm - oxy_render::default_focal_mm()).abs() < 1e-3;
+        let at_default = (ed.focal_mm() - oxy_render::default_focal_mm()).abs() < 1e-3;
         if ui.add_enabled(!at_default, egui::Button::new("Reset")).on_hover_text(plain::FOCAL_RESET).clicked() {
             ed.reset_focal_length();
         }
@@ -5058,11 +5064,17 @@ fn shading_controls(ui: &mut Ui, ed: &mut Editor) {
         ed.show_lights = true;
     }
     tips::check(ui, &mut ed.floor_grid, "Floor grid", Cmd::FloorGrid);
-    tips::check_km(ui, &ed.keymap, &mut ed.view.wireframe, "Wireframe", Cmd::Wireframe);
+    tips::check_km(ui, &ed.keymap, &mut ed.documents[ed.active_document].view.wireframe, "Wireframe", Cmd::Wireframe);
     if tips::button(ui, "Wireframe settings…", Cmd::WireframeWindow).clicked() {
         ed.show_wireframe = true;
     }
-    tips::check_km(ui, &ed.keymap, &mut ed.view.show_groups, "Face group colors", Cmd::GroupColors);
+    tips::check_km(
+        ui,
+        &ed.keymap,
+        &mut ed.documents[ed.active_document].view.show_groups,
+        "Face group colors",
+        Cmd::GroupColors,
+    );
 }
 
 const SHADING_WINDOW_ID: &str = "viewport-shading";
@@ -6776,7 +6788,7 @@ fn mask_actions(ui: &mut Ui, ed: &mut Editor) {
         Cmd::MaskGroup.tip_in(&ed.keymap),
     );
     ui.separator();
-    tips::check_km(ui, &ed.keymap, &mut ed.view.show_mask, "Show mask", Cmd::ShowMask);
+    tips::check_km(ui, &ed.keymap, &mut ed.documents[ed.active_document].view.show_mask, "Show mask", Cmd::ShowMask);
     let empty = if ed.keymap.mask_empty == keymap::MaskEmpty::Clear {
         format!(
             "{}+click on empty space: invert the mask\n{}+drag on empty space: clear the mask",
@@ -9081,8 +9093,14 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
 }
 
 fn groups_section(ui: &mut Ui, ed: &mut Editor) {
-    tips::check_km(ui, &ed.keymap, &mut ed.view.show_groups, "Show face group colors", Cmd::GroupColors);
-    tips::check_km(ui, &ed.keymap, &mut ed.view.show_mask, "Show mask", Cmd::ShowMask);
+    tips::check_km(
+        ui,
+        &ed.keymap,
+        &mut ed.documents[ed.active_document].view.show_groups,
+        "Show face group colors",
+        Cmd::GroupColors,
+    );
+    tips::check_km(ui, &ed.keymap, &mut ed.documents[ed.active_document].view.show_mask, "Show mask", Cmd::ShowMask);
     ui.horizontal_wrapped(|ui| {
         ui.label("Selection");
         for (shape, tip) in selection_shapes() {

@@ -1455,6 +1455,36 @@ pub(crate) type MeshKey = (u64, u64, u64, u64);
 /// Wheel steps one Zoom in / Zoom out key press is worth (each about 10%).
 pub const KEY_ZOOM_STEPS: f32 = 2.0;
 
+#[derive(Clone, Copy)]
+struct ViewportPreferences {
+    view: ViewSettings,
+    floor_grid: bool,
+    shading_restore: (f32, f32),
+    matcap: MatcapPreset,
+    custom_matcap: Option<usize>,
+}
+
+impl ViewportPreferences {
+    fn from_document(doc: &Document) -> Self {
+        Self {
+            view: doc.view,
+            floor_grid: doc.floor_grid,
+            shading_restore: doc.shading_restore,
+            matcap: doc.matcap,
+            custom_matcap: doc.custom_matcap,
+        }
+    }
+
+    fn apply(self, doc: &mut Document) {
+        doc.view = self.view;
+        doc.floor_grid = self.floor_grid;
+        doc.shading_restore = self.shading_restore;
+        doc.matcap = self.matcap;
+        doc.custom_matcap = self.custom_matcap;
+        doc.missing_custom_matcap = None;
+    }
+}
+
 pub struct Editor {
     /// Open document sessions (tabs). Guaranteed non-empty.
     pub documents: Vec<Document>,
@@ -1534,7 +1564,7 @@ pub struct Editor {
     /// Ask the app for a file to export the selected alpha to.
     pub request_export_alpha: bool,
     pub(crate) screenshot_options: Option<crate::snapshot::Options>,
-    pub view: ViewSettings,
+    preferred_appearance: ViewportPreferences,
     pub modeling_preview_tint: bool,
     /// Keep the brush and its settings for the next session (Preferences).
     pub remember_brushes: bool,
@@ -1694,8 +1724,6 @@ pub struct Editor {
     pub favorite_presets: Vec<String>,
     pub(crate) brush_shelves: crate::brush_shelves::Shelves,
     pub(crate) show_brush_shelves: bool,
-    /// Shading strengths to restore when the shading toggle turns it back on.
-    shading_restore: (f32, f32),
     pub high_contrast: bool,
     pub pixels_per_point: f32,
     /// Canvas rectangle in physical pixels: x, y, w, h.
@@ -1703,12 +1731,7 @@ pub struct Editor {
     pub canvas: [f32; 4],
     /// Full sculpt canvas (union of panes) in physical pixels.
     pub canvas_full: [f32; 4],
-    /// Split view layout ([RFC 0054](../../../docs/rfcs/0054-split-view.md)).
-    pub split: crate::split_view::SplitLayout,
-    /// Active pane index (0 = left/top, 1 = right/bottom).
-    pub active_pane: u8,
-    /// Fraction of the split axis given to pane 0 (0.15..=0.85).
-    pub split_ratio: f32,
+    preferred_split: (crate::split_view::SplitLayout, f32),
     /// Dragging the split divider.
     pub(crate) split_dragging: bool,
     /// Pointer position in physical pixels.
@@ -1774,7 +1797,6 @@ pub struct Editor {
     /// Off (the default): the ring lies flat on the screen.
     pub surface_cursor: bool,
     /// Draw a grid on the floor under the model.
-    pub floor_grid: bool,
     /// Draw a remesh density preview grid on the active piece (#552).
     pub show_remesh_density: bool,
     pub remesh_density_uses_oxyremesh: bool,
@@ -1807,9 +1829,8 @@ pub struct Editor {
     pub guide: crate::guide::GuideState,
     /// Recently opened or saved files, most recent first (remembered).
     pub recent_files: Vec<PathBuf>,
-    /// Perspective lens, 35mm-equivalent millimeters. The camera's field
-    /// of view is derived from this; orthographic view does not use it.
-    pub focal_mm: f32,
+    /// Preferred lens for new projects and files without a saved view.
+    preferred_focal_mm: f32,
     /// Focal-length window, opened from the view strip, View menu or palette.
     pub show_focal_length: bool,
     pub show_rig_tools: bool,
@@ -1989,6 +2010,7 @@ impl Default for Editor {
         camera.frame(scene.bounds());
         let mut doc = Document::new(1, scene, camera);
         doc.last_used = 1;
+        let preferred_appearance = ViewportPreferences::from_document(&doc);
         Self {
             documents: vec![doc],
             active_document: 0,
@@ -2029,7 +2051,7 @@ impl Default for Editor {
             vdm_stamp: None,
             request_export_alpha: false,
             screenshot_options: None,
-            view: ViewSettings::default(),
+            preferred_appearance,
             modeling_preview_tint: true,
             remember_brushes: false,
             settings_per_brush: true,
@@ -2119,14 +2141,11 @@ impl Default for Editor {
             favorite_presets: Vec::new(),
             brush_shelves: Default::default(),
             show_brush_shelves: false,
-            shading_restore: (0.7, 0.6),
             high_contrast: false,
             pixels_per_point: 1.0,
             canvas: [0.0, 0.0, 1.0, 1.0],
             canvas_full: [0.0, 0.0, 1.0, 1.0],
-            split: crate::split_view::SplitLayout::Off,
-            active_pane: 0,
-            split_ratio: 0.5,
+            preferred_split: (crate::split_view::SplitLayout::Off, 0.5),
             split_dragging: false,
             pointer: None,
             modifiers: Modifiers::default(),
@@ -2168,7 +2187,6 @@ impl Default for Editor {
             hold_to_curve: true,
             hold_to_curve_ask: false,
             surface_cursor: false,
-            floor_grid: true,
             show_remesh_density: false,
             remesh_density_uses_oxyremesh: false,
             hide_cursor_during_stroke: true,
@@ -2185,7 +2203,7 @@ impl Default for Editor {
             palette: None,
             guide: Default::default(),
             recent_files: Vec::new(),
-            focal_mm: default_focal_mm(),
+            preferred_focal_mm: default_focal_mm(),
             show_focal_length: false,
             show_rig_tools: false,
             show_rig_joints: true,
@@ -2381,30 +2399,22 @@ impl Editor {
         p - Vec2::new(self.canvas[0], self.canvas[1])
     }
 
-    /// Cameras for pane 0 and pane 1 in layout order (left/top, right/bottom).
-    pub fn pane_cameras(&self) -> [&Camera; 2] {
-        if self.active_pane == 0 { [&self.camera, &self.camera_other] } else { [&self.camera_other, &self.camera] }
-    }
-
     /// Apply a split layout. Enabling split seeds the other pane from the
     /// current camera when it still matches (first time).
     pub fn set_split(&mut self, layout: crate::split_view::SplitLayout) {
         self.oxymorph_set_compare(false);
         if layout.is_split() && !self.split.is_split() {
-            // Fresh split: other pane starts as a useful orthographic front.
-            let doc = &mut self.documents[self.active_document];
-            let mut other = doc.camera;
-            other.orthographic = true;
-            other.snap(0.0, 0.0);
-            doc.camera_other = other;
-            doc.snap_orbit_other = None;
-            self.active_pane = 0;
+            let ratio = self.split_ratio;
+            self.active_doc_mut().seed_split(layout, ratio);
         }
         if !layout.is_split() {
             self.active_pane = 0;
             self.split_dragging = false;
         }
         self.split = layout;
+        if self.path.is_none() {
+            self.preferred_split.0 = layout;
+        }
         self.apply_pane_canvas();
         self.status = format!("Split view: {}", layout.label());
     }
@@ -2588,6 +2598,8 @@ impl Editor {
         } else {
             (Vec::new(), 0)
         };
+        let appearance =
+            if self.path.is_none() { ViewportPreferences::from_document(self) } else { self.preferred_appearance };
         crate::settings::Settings {
             layout: self.layout,
             workspace: self.workspace.clone(),
@@ -2596,7 +2608,7 @@ impl Editor {
             welcome_at_startup: self.welcome_at_startup,
             discord_presence: self.discord_presence,
             autosave_minutes: if self.autosaver.enabled { self.autosaver.interval.as_secs_f32() / 60.0 } else { 0.0 },
-            matcap: self.matcap,
+            matcap: appearance.matcap,
             shelf: self.shelf,
             panels: self.panels,
             menu_docks: self.menu_docks,
@@ -2605,30 +2617,30 @@ impl Editor {
             favorite_brushes: self.favorite_brushes.clone(),
             favorite_presets: self.favorite_presets.clone(),
             brush_shelves: self.brush_shelves.clone(),
-            ambient_occlusion: self.view.ambient_occlusion,
-            cavity: self.view.cavity,
-            anti_aliasing: self.view.anti_aliasing,
+            ambient_occlusion: appearance.view.ambient_occlusion,
+            cavity: appearance.view.cavity,
+            anti_aliasing: appearance.view.anti_aliasing,
             updates: self.updater.mode,
             update_channel: self.updater.channel,
             update_last_check: self.updater.last_check,
             update_skip: self.updater.skip.clone(),
             update_beta_skip: self.updater.beta_skip.clone(),
-            flat_shading: self.view.flat_shading,
-            backface_culling: self.view.backface_culling,
-            hard_edge_angle: self.view.hard_edge_angle,
-            show_vertex_color: self.view.show_vertex_color,
-            inactive_look: self.view.inactive_look,
-            inactive_strength: self.view.inactive_strength,
-            inactive_color: self.view.inactive_color,
-            xray_scope: self.view.xray_scope,
-            wireframe: self.view.wireframe,
+            flat_shading: appearance.view.flat_shading,
+            backface_culling: appearance.view.backface_culling,
+            hard_edge_angle: appearance.view.hard_edge_angle,
+            show_vertex_color: appearance.view.show_vertex_color,
+            inactive_look: appearance.view.inactive_look,
+            inactive_strength: appearance.view.inactive_strength,
+            inactive_color: appearance.view.inactive_color,
+            xray_scope: appearance.view.xray_scope,
+            wireframe: appearance.view.wireframe,
             modeling_preview_tint: self.modeling_preview_tint,
-            wireframe_opacity: self.view.wireframe_opacity,
-            wireframe_color: self.view.wireframe_color,
+            wireframe_opacity: appearance.view.wireframe_opacity,
+            wireframe_color: appearance.view.wireframe_color,
             stroke_from_empty: self.stroke_from_empty,
             hold_to_curve: self.hold_to_curve,
             hold_to_curve_ask: self.hold_to_curve_ask,
-            lighting: self.view.lighting,
+            lighting: appearance.view.lighting,
             curve_move_centred: self.curve_move_centred,
             dyntopo: self.dyntopo,
             dyntopo_detail: self.dyntopo_detail,
@@ -2638,19 +2650,19 @@ impl Editor {
             pressure_shape: self.pressure_shape,
             pressure_shape_size: self.pressure_shape_size,
             surface_cursor: self.surface_cursor,
-            floor_grid: self.floor_grid,
+            floor_grid: appearance.floor_grid,
             hide_cursor_during_stroke: self.hide_cursor_during_stroke,
             agent_mcp: self.agent_enabled,
-            split_view: self.split.key().into(),
-            split_ratio: self.split_ratio,
-            custom_matcap: self
+            split_view: self.preferred_split.0.key().into(),
+            split_ratio: self.preferred_split.1,
+            custom_matcap: appearance
                 .custom_matcap
                 .and_then(|i| self.custom_matcaps.get(i))
                 .map_or(String::new(), |m| m.name.clone()),
-            background_style: self.view.background_style,
-            background: self.view.background,
-            background_center: self.view.background_center,
-            focal_mm: self.focal_mm,
+            background_style: appearance.view.background_style,
+            background: appearance.view.background,
+            background_center: appearance.view.background_center,
+            focal_mm: self.preferred_focal_mm,
             recent_files: self.recent_files.clone(),
             theme: self.theme,
             theme_mix: self.theme_mix,
@@ -2736,11 +2748,18 @@ impl Editor {
         self.status = "Viewport background reset to the default gradient".into();
     }
 
+    pub fn focal_mm(&self) -> f32 {
+        quantize_focal_mm(self.camera.focal_length_mm())
+    }
+
     /// Apply a focal length. `announce` updates the status bar; loading
     /// settings stays quiet so the welcome text is not replaced.
     fn apply_focal_mm(&mut self, mm: f32, announce: bool) {
         let mm = quantize_focal_mm(mm);
-        if (mm - self.focal_mm).abs() < 1e-4 {
+        if !announce || self.path.is_none() {
+            self.preferred_focal_mm = mm;
+        }
+        if (mm - self.focal_mm()).abs() < 1e-4 {
             return;
         }
         // Keep the framing at the surface in view, not at a target deep
@@ -2750,7 +2769,6 @@ impl Editor {
         next.set_focal_length_mm(mm);
         self.anchor_view_to_surface(next.distance);
         self.camera.set_focal_length_mm(mm);
-        self.focal_mm = mm;
         if announce {
             let deg = self.camera.fov_y.to_degrees();
             self.status = if self.camera.orthographic {
@@ -2982,25 +3000,17 @@ impl Editor {
         self.floor_grid = s.floor_grid;
         self.hide_cursor_during_stroke = s.hide_cursor_during_stroke;
         self.agent_enabled = s.agent_mcp;
-        self.split_ratio = s.split_ratio.clamp(0.15, 0.85);
         if let Some(layout) = crate::split_view::SplitLayout::parse(&s.split_view) {
-            if layout.is_split() && !self.split.is_split() {
-                let mut other = self.camera;
-                other.orthographic = true;
-                other.snap(0.0, 0.0);
-                self.camera_other = other;
-                self.snap_orbit_other = None;
-            }
-            if !layout.is_split() {
-                self.active_pane = 0;
-                self.split_dragging = false;
-            }
-            self.split = layout;
+            let ratio = s.split_ratio.clamp(0.15, 0.85);
+            self.preferred_split = (layout, ratio);
+            self.active_doc_mut().seed_split(layout, ratio);
+            self.split_dragging = false;
             self.apply_pane_canvas();
         }
         // The library is loaded first, so the remembered matcap can be found by name.
         self.custom_matcap =
             self.custom_matcaps.iter().position(|m| !s.custom_matcap.is_empty() && m.name == s.custom_matcap);
+        self.preferred_appearance = ViewportPreferences::from_document(self);
         self.recent_files = s.recent_files.clone();
         self.theme = s.theme;
         self.theme_mix = s.theme_mix;
@@ -4731,6 +4741,9 @@ impl Editor {
         }
         if self.split_dragging {
             self.split_ratio = crate::split_view::drag_ratio(self.split, self.canvas_full, pos);
+            if self.path.is_none() {
+                self.preferred_split.1 = self.split_ratio;
+            }
             self.apply_pane_canvas();
             return true;
         }
@@ -6647,6 +6660,75 @@ impl Editor {
         self.adopt_saved_levels();
     }
 
+    fn remember_viewport_preferences(&mut self, index: usize) {
+        let doc = &self.documents[index];
+        if doc.path.is_none() {
+            self.preferred_appearance = ViewportPreferences::from_document(doc);
+        }
+    }
+
+    fn restore_project_appearance(&mut self, saved: Option<oxy_doc::viewport::SavedAppearance>) {
+        let defaults = self.preferred_appearance;
+        let Some(saved) = saved else {
+            defaults.apply(self.active_doc_mut());
+            return;
+        };
+        let preset = MatcapPreset::ALL.into_iter().find(|&m| crate::settings::matcap_key(m) == saved.matcap);
+        let custom_matcap = self.custom_matcaps.iter().position(|m| m.name == saved.custom_matcap);
+        let doc = self.active_doc_mut();
+        doc.matcap = preset.unwrap_or(defaults.matcap);
+        doc.custom_matcap = custom_matcap;
+        doc.missing_custom_matcap =
+            (custom_matcap.is_none() && !saved.custom_matcap.is_empty()).then_some(saved.custom_matcap);
+        doc.floor_grid = saved.floor_grid;
+        doc.shading_restore = (saved.shading_restore[0], saved.shading_restore[1]);
+        doc.view = ViewSettings {
+            show_mask: saved.show_mask,
+            show_groups: saved.show_groups,
+            show_vertex_color: saved.show_vertex_color,
+            inactive_look: oxy_render::InactiveLook::from_key(&saved.inactive_look)
+                .unwrap_or(defaults.view.inactive_look),
+            inactive_strength: saved.inactive_strength,
+            inactive_color: saved.inactive_color,
+            xray: saved.xray,
+            xray_scope: oxy_render::XrayScope::from_key(&saved.xray_scope).unwrap_or(defaults.view.xray_scope),
+            xray_opacity: saved.xray_opacity,
+            background_style: BackgroundStyle::from_key(&saved.background_style)
+                .unwrap_or(defaults.view.background_style),
+            background: saved.background,
+            background_center: saved.background_center,
+            ambient_occlusion: saved.ambient_occlusion,
+            anti_aliasing: saved.anti_aliasing,
+            cavity: saved.cavity,
+            flat_shading: saved.flat_shading,
+            backface_culling: saved.backface_culling,
+            hard_edge_angle: saved.hard_edge_angle,
+            wireframe: saved.wireframe,
+            wireframe_opacity: saved.wireframe_opacity,
+            wireframe_color: saved.wireframe_color,
+            lighting: oxy_render::lighting::Lighting::from_line(&saved.lights).unwrap_or(defaults.view.lighting),
+            floor: None,
+            scene_bounds: None,
+        };
+    }
+
+    fn restore_project_viewport(&mut self, saved: Option<oxy_doc::viewport::SavedViewport>) {
+        self.split_dragging = false;
+        self.orbit_pivot = None;
+        if let Some(saved) = saved {
+            self.active_doc_mut().restore_viewport(saved);
+        } else {
+            let (layout, ratio) = self.preferred_split;
+            let focal = self.preferred_focal_mm;
+            let doc = self.active_doc_mut();
+            doc.camera.set_focal_length_mm(focal);
+            doc.camera.frame(doc.scene.bounds());
+            doc.snap_orbit = None;
+            doc.seed_split(layout, ratio);
+        }
+        self.apply_pane_canvas();
+    }
+
     /// Whether tab `index` is an untouched starter document (no path, no
     /// edits, no background jobs, and no unaccepted tool previews).
     pub fn is_empty_tab(&self, index: usize) -> bool {
@@ -6725,7 +6807,7 @@ impl Editor {
     /// Always open and activate a fresh document tab without reusing the active
     /// starter tab (used by the `+` tab button, New tab, and `Ctrl+T`).
     pub fn add_tab(&mut self, which: &str) -> usize {
-        let comparison = self.oxymorph_comparison().is_some();
+        self.remember_viewport_preferences(self.active_document);
         self.show_welcome = false;
         self.pointer_up();
         self.release_pointer();
@@ -6739,16 +6821,15 @@ impl Editor {
             (Scene::new(Piece::new(name, mesh)), s)
         };
         let bounds = scene.bounds();
-        let camera = if bounds.is_empty() {
-            Camera::default()
-        } else {
-            let mut c = Camera { yaw: 0.0, pitch: 0.15, ..Default::default() };
-            c.frame(bounds);
-            c
-        };
+        let mut camera =
+            if bounds.is_empty() { Camera::default() } else { Camera { pitch: 0.15, ..Default::default() } };
+        camera.set_focal_length_mm(self.preferred_focal_mm);
+        camera.frame(bounds);
         self.tab_use_clock += 1;
         let material = self.new_tab_material();
         let mut doc = Document::new(doc_id, scene, camera);
+        self.preferred_appearance.apply(&mut doc);
+        doc.seed_split(self.preferred_split.0, self.preferred_split.1);
         for alpha in &self.alpha_library {
             doc.add_library_alpha(alpha.clone());
         }
@@ -6756,9 +6837,8 @@ impl Editor {
         (doc.matcap, doc.custom_matcap) = material;
         self.documents.push(doc);
         self.active_document = self.documents.len() - 1;
-        if comparison {
-            self.apply_pane_canvas();
-        }
+        self.split_dragging = false;
+        self.apply_pane_canvas();
         self.status = status;
         self.active_document
     }
@@ -6770,17 +6850,16 @@ impl Editor {
         if new_index >= self.documents.len() || new_index == self.active_document {
             return;
         }
-        let comparison = self.oxymorph_comparison().is_some();
         self.cloth_cancel();
         self.cloth_brush = false;
         self.pointer_up();
         self.release_pointer();
         self.quick_menu = None;
         self.pointer_slider = None;
+        self.remember_viewport_preferences(self.active_document);
         self.active_document = new_index;
-        if comparison || self.oxymorph_comparison().is_some() {
-            self.apply_pane_canvas();
-        }
+        self.split_dragging = false;
+        self.apply_pane_canvas();
         self.tab_use_clock += 1;
         self.documents[new_index].last_used = self.tab_use_clock;
     }
@@ -6804,6 +6883,7 @@ impl Editor {
             return;
         }
         if index == self.active_document {
+            self.remember_viewport_preferences(index);
             self.finish_released_stroke();
         }
         // Cancel background job on this tab if any
@@ -6831,10 +6911,13 @@ impl Editor {
             let (name, mesh) = Self::primitive("sphere");
             let scene = Scene::new(Piece::new(name, mesh));
             let mut camera = Camera { yaw: 0.0, pitch: 0.15, ..Default::default() };
+            camera.set_focal_length_mm(self.preferred_focal_mm);
             camera.frame(scene.bounds());
             self.tab_use_clock += 1;
             let material = self.new_tab_material();
             let mut doc = Document::new(next_id, scene, camera);
+            self.preferred_appearance.apply(&mut doc);
+            doc.seed_split(self.preferred_split.0, self.preferred_split.1);
             for alpha in &self.alpha_library {
                 doc.add_library_alpha(alpha.clone());
             }
@@ -6842,6 +6925,8 @@ impl Editor {
             (doc.matcap, doc.custom_matcap) = material;
             self.documents[0] = doc;
             self.active_document = 0;
+            self.split_dragging = false;
+            self.apply_pane_canvas();
             self.show_welcome = true;
             self.status = match closed {
                 Some(name) => format!("Closed {name}"),
@@ -6863,6 +6948,8 @@ impl Editor {
         }
         self.tab_use_clock += 1;
         self.documents[self.active_document].last_used = self.tab_use_clock;
+        self.split_dragging = false;
+        self.apply_pane_canvas();
         self.status = match closed {
             Some(name) => format!("Closed {name}"),
             None => "Closed project".into(),
@@ -7035,6 +7122,7 @@ impl Editor {
         }
 
         if self.is_empty_tab(self.active_document) {
+            self.remember_viewport_preferences(self.active_document);
             self.open_project_now(path)
         } else {
             let new_idx = self.new_tab("empty");
@@ -7077,6 +7165,41 @@ impl Editor {
         let doc = &self.documents[idx];
         let mut data = doc.scene.to_data();
         data.alphas = Self::doc_saved_alphas(doc);
+        data.viewport = Some(doc.save_viewport());
+        let view = doc.view;
+        data.viewport_appearance = Some(oxy_doc::viewport::SavedAppearance {
+            matcap: crate::settings::matcap_key(doc.matcap).into(),
+            custom_matcap: doc
+                .custom_matcap
+                .and_then(|i| self.custom_matcaps.get(i))
+                .map(|m| m.name.clone())
+                .or_else(|| doc.missing_custom_matcap.clone())
+                .unwrap_or_default(),
+            lights: view.lighting.to_line(),
+            background_style: view.background_style.key().into(),
+            inactive_look: view.inactive_look.key().into(),
+            xray_scope: view.xray_scope.key().into(),
+            background: view.background,
+            background_center: view.background_center,
+            wireframe_color: view.wireframe_color,
+            inactive_color: view.inactive_color,
+            ambient_occlusion: view.ambient_occlusion,
+            cavity: view.cavity,
+            shading_restore: [doc.shading_restore.0, doc.shading_restore.1],
+            hard_edge_angle: view.hard_edge_angle,
+            wireframe_opacity: view.wireframe_opacity,
+            xray_opacity: view.xray_opacity,
+            inactive_strength: view.inactive_strength,
+            anti_aliasing: view.anti_aliasing,
+            flat_shading: view.flat_shading,
+            backface_culling: view.backface_culling,
+            wireframe: view.wireframe,
+            xray: view.xray,
+            floor_grid: doc.floor_grid,
+            show_vertex_color: view.show_vertex_color,
+            show_mask: view.show_mask,
+            show_groups: view.show_groups,
+        });
         data.oxymorph = doc.oxymorph.as_ref().and_then(|morph| morph.saved(doc));
         data.vdm_base = doc.vdm_base.as_ref().and_then(|base| base.saved(&doc.scene, &data));
         for (d, p) in data.pieces.iter_mut().zip(&doc.scene.pieces) {
@@ -7186,10 +7309,14 @@ impl Editor {
         let mut alphas = Vec::new();
         let mut morph = None;
         let mut vdm_base = None;
+        let mut viewport = None;
+        let mut appearance = None;
         match format::load(path).map(|mut d| {
             alphas = std::mem::take(&mut d.alphas);
             morph = d.oxymorph.take();
             vdm_base = d.vdm_base.take();
+            viewport = d.viewport.take();
+            appearance = d.viewport_appearance.take();
             Scene::from_data(d)
         }) {
             Ok(Some(scene)) => {
@@ -7198,7 +7325,14 @@ impl Editor {
                 // pixels saved with the project, which aren't in the list yet.
                 self.adopt_alphas(alphas);
                 self.replace_document(scene, Some(path.to_path_buf()));
+                self.restore_project_appearance(appearance);
+                if viewport.is_none() {
+                    self.restore_project_viewport(None);
+                }
                 let restored = self.oxymorph_reopen(morph);
+                if let Some(saved) = viewport {
+                    self.restore_project_viewport(Some(saved));
+                }
                 self.vdm_base = vdm_base.and_then(|base| crate::vdm_bake::Base::restore(&self.scene, base));
                 self.link = Link::detect(path, &self.scene);
                 self.protect_path(path);
@@ -7245,12 +7379,12 @@ impl Editor {
     /// it was saved are gone, and so is their undo history.
     fn revert_now(&mut self) {
         let Some(path) = self.path.clone() else { return };
-        let camera = self.camera;
+        let viewport = self.save_viewport();
         if !self.open_project_now(&path) {
             // The file was moved or damaged: the work stays as it is.
             return;
         }
-        self.camera = camera;
+        self.restore_project_viewport(Some(viewport));
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         self.status = format!("Reverted to {name} as last saved");
     }
@@ -7629,6 +7763,7 @@ impl Editor {
         self.status = format!("Loaded matcap {}", m.name);
         self.custom_matcaps.push(m);
         self.custom_matcap = Some(self.custom_matcaps.len() - 1);
+        self.missing_custom_matcap = None;
     }
 
     /// Remove custom matcap `i` (and its library file).
@@ -7644,11 +7779,15 @@ impl Editor {
         } else {
             self.status = format!("Removed matcap {}", m.name);
         }
-        self.custom_matcap = match self.custom_matcap {
+        let adjust = |selected| match selected {
             Some(c) if c == i => None,
             Some(c) if c > i => Some(c - 1),
             c => c,
         };
+        for doc in &mut self.documents {
+            doc.custom_matcap = adjust(doc.custom_matcap);
+        }
+        self.preferred_appearance.custom_matcap = adjust(self.preferred_appearance.custom_matcap);
     }
 
     /// Name of the material in use.
@@ -7723,6 +7862,7 @@ impl Editor {
         } else {
             self.matcap = m;
             self.custom_matcap = None;
+            self.missing_custom_matcap = None;
         }
     }
 
@@ -7730,12 +7870,13 @@ impl Editor {
     pub fn choose_custom_matcap(&mut self, i: usize) {
         let Some(m) = self.custom_matcaps.get(i) else { return };
         if self.view.lighting.enabled {
-            self.view.lighting.light_matcap = true;
+            self.documents[self.active_document].view.lighting.light_matcap = true;
         }
         if self.material_for_piece {
             self.set_piece_material(Some(Self::material_key_custom(&m.name)));
         } else {
             self.custom_matcap = Some(i);
+            self.missing_custom_matcap = None;
         }
     }
 
@@ -7803,6 +7944,7 @@ impl Editor {
         let data = self.doc_scene_data(doc_idx);
         match format::save(&data, &path) {
             Ok(()) => {
+                self.remember_viewport_preferences(doc_idx);
                 let doc_id;
                 let link;
                 {
@@ -8061,13 +8203,18 @@ impl Editor {
         let mut alphas = Vec::new();
         let mut morph = None;
         let mut vdm_base = None;
+        let mut viewport = None;
+        let mut appearance = None;
         match format::load(&r.path).map(|mut d| {
             alphas = std::mem::take(&mut d.alphas);
             morph = d.oxymorph.take();
             vdm_base = d.vdm_base.take();
+            viewport = d.viewport.take();
+            appearance = d.viewport_appearance.take();
             Scene::from_data(d)
         }) {
             Ok(Some(scene)) => {
+                self.remember_viewport_preferences(self.active_document);
                 autosave::remove_recoverable(&r.path);
                 self.show_welcome = false;
                 if let Some(orig) = &r.source_path
@@ -8083,7 +8230,14 @@ impl Editor {
                 // Same order as opening: alphas first, so recipes can find them.
                 self.adopt_alphas(alphas);
                 self.replace_document(scene, r.source_path.clone());
+                self.restore_project_appearance(appearance);
+                if viewport.is_none() {
+                    self.restore_project_viewport(None);
+                }
                 let restored = self.oxymorph_reopen(morph);
+                if let Some(saved) = viewport {
+                    self.restore_project_viewport(Some(saved));
+                }
                 self.vdm_base = vdm_base.and_then(|base| crate::vdm_bake::Base::restore(&self.scene, base));
                 if let Some(orig) = &r.source_path {
                     self.protect_path(orig);
@@ -11240,7 +11394,7 @@ impl Editor {
                             return format!("{} cancelled because the target changed", job.label);
                         }
                         if is_active && recolored {
-                            self.view.show_vertex_color = true;
+                            doc.view.show_vertex_color = true;
                         }
                         projected_levels = multires.map(|stack| *stack);
                         mesh
@@ -11252,7 +11406,7 @@ impl Editor {
                         }
                         let Some(cut) = cut else { return "No faces in that shape".into() };
                         if is_active && job.label == BrushKind::LineSplit.label() {
-                            self.view.show_groups = true;
+                            doc.view.show_groups = true;
                         }
                         match cut {
                             OutlineSplit::Topology(mesh) => *mesh,
@@ -13727,6 +13881,178 @@ mod tests {
         e.set_split(crate::split_view::SplitLayout::Off);
         assert!(!e.split.is_split());
         assert_eq!(e.canvas, e.canvas_full);
+    }
+
+    #[test]
+    fn project_viewport_round_trip_preserves_cameras_and_tab_layout() {
+        use crate::split_view::{SplitLayout, pane_rects};
+
+        let dir = std::env::temp_dir().join(format!("oxy-project-viewport-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let left_right = dir.join("left-right.oxb");
+        let top_bottom = dir.join("top-bottom.oxb");
+        let single = dir.join("single.oxb");
+        let old_file = dir.join("legacy.oxb");
+
+        let mut e = editor();
+        e.set_split(SplitLayout::LeftRight);
+        e.split_ratio = 0.37;
+        e.camera.yaw = 0.7;
+        e.camera.roll = 0.2;
+        e.set_focal_mm(52.0);
+        e.activate_pane(1);
+        e.camera.target = Vec3::new(0.25, 0.4, -0.1);
+        e.camera.pitch = -0.55;
+        e.camera.distance = 7.8;
+        e.set_focal_mm(85.0);
+        let first = e.save_viewport();
+        let second_tab = e.add_tab("cube");
+        e.set_split(SplitLayout::TopBottom);
+        e.split_ratio = 0.68;
+        e.camera.distance = 12.0;
+        e.camera_other.yaw = -0.6;
+        let second = e.save_viewport();
+        // Saving an inactive tab uses its own split and both of its cameras.
+        assert!(e.save_doc(0, &left_right));
+        assert!(e.save_doc(second_tab, &top_bottom));
+
+        e.set_split(SplitLayout::Off);
+        e.camera.orthographic = true;
+        e.camera.roll = -0.33;
+        let one = e.save_viewport();
+        assert!(e.save(&single));
+        let mut legacy = e.scene_data();
+        legacy.viewport = None;
+        format::save(&legacy, &old_file).unwrap();
+
+        let mut reopened = editor();
+        reopened.set_focal_mm(135.0);
+        reopened.canvas_full = [25.0, 75.0, 900.0, 650.0];
+        assert!(reopened.open_project(&left_right));
+        assert_eq!(reopened.save_viewport(), first);
+        assert_eq!(reopened.focal_mm(), 85.0);
+        assert!(reopened.camera.orthographic);
+        assert_eq!(reopened.canvas, pane_rects(first.split, reopened.canvas_full, first.divider)[1]);
+        assert!(!reopened.is_modified());
+        let left_tab = reopened.active_document;
+
+        assert!(reopened.open_project(&top_bottom));
+        assert_eq!(reopened.save_viewport(), second);
+        let stacked_tab = reopened.active_document;
+        assert!(reopened.open_project(&single));
+        assert_eq!(reopened.save_viewport(), one);
+        assert_eq!(reopened.canvas, reopened.canvas_full);
+
+        reopened.switch_tab(left_tab);
+        assert_eq!(reopened.save_viewport(), first);
+        reopened.activate_pane(0);
+        assert_eq!(reopened.focal_mm(), 52.0);
+        reopened.switch_tab(stacked_tab);
+        assert_eq!(reopened.save_viewport(), second);
+        assert!(reopened.open_project(&old_file));
+        assert_eq!(reopened.split, SplitLayout::Off);
+        assert_eq!(reopened.focal_mm(), 135.0);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn project_viewport_appearance_round_trips_independently_per_tab() {
+        let dir = std::env::temp_dir().join(format!("oxy-project-appearance-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("lit.oxb");
+        let second = dir.join("clay.oxb");
+        let legacy = dir.join("legacy-look.oxb");
+        let custom = crate::matcaps::CustomMatcap { name: "Audit matcap".into(), pixels: Default::default() };
+
+        let mut e = editor();
+        e.custom_matcaps.push(custom.clone());
+        e.choose_matcap(MatcapPreset::ALL[1]);
+        e.choose_custom_matcap(0);
+        e.view.lighting.enabled = true;
+        e.view.lighting.ambient = 0.85;
+        e.view.lighting.lights[2].kind = oxy_render::lighting::LightKind::Area;
+        e.view.lighting.lights[2].position = [-0.4, 0.9, 1.2];
+        e.view.lighting.lights[2].shadows = true;
+        e.view.flat_shading = true;
+        e.view.hard_edge_angle = 71.0;
+        e.view.ambient_occlusion = 0.43;
+        e.view.cavity = 0.24;
+        e.view.wireframe = true;
+        e.view.backface_culling = true;
+        e.view.background_style = BackgroundStyle::Flat;
+        e.view.background = [0.04, 0.08, 0.18];
+        e.floor_grid = false;
+        e.toggle_shading();
+        let expected_first = e.scene_data().viewport_appearance.unwrap();
+        assert!(e.save(&first));
+        {
+            let mut without_custom_matcap = editor();
+            assert!(without_custom_matcap.open_project(&first));
+            assert!(without_custom_matcap.custom_matcap.is_none());
+            assert_eq!(without_custom_matcap.matcap, e.matcap);
+            let copy = dir.join("lit-copy.oxb");
+            assert!(without_custom_matcap.save(&copy));
+            let data = format::load(&copy).unwrap();
+            assert_eq!(data.viewport_appearance.as_ref(), Some(&expected_first));
+        }
+
+        let cube = e.add_tab("cube");
+        e.choose_matcap(MatcapPreset::Terracotta);
+        e.view.lighting = Default::default();
+        e.view.flat_shading = false;
+        e.view.ambient_occlusion = 0.7;
+        e.view.background_style = BackgroundStyle::Gradient;
+        e.floor_grid = true;
+        let expected_second = e.scene_data().viewport_appearance.unwrap();
+        assert!(e.save_doc(cube, &second));
+        let mut old = e.scene_data();
+        old.viewport_appearance = None;
+        format::save(&old, &legacy).unwrap();
+
+        let mut reopened = editor();
+        reopened.custom_matcaps.push(custom);
+        let default = reopened.view;
+        assert!(reopened.open_project(&first));
+        assert_eq!(reopened.scene_data().viewport_appearance.as_ref(), Some(&expected_first));
+        assert_eq!(reopened.custom_matcap, Some(0));
+        let lit = reopened.active_document;
+
+        assert!(reopened.open_project(&second));
+        assert_eq!(reopened.scene_data().viewport_appearance.as_ref(), Some(&expected_second));
+        assert!(reopened.custom_matcap.is_none());
+        reopened.switch_tab(lit);
+        assert_eq!(reopened.scene_data().viewport_appearance.as_ref(), Some(&expected_first));
+        reopened.toggle_shading();
+        assert_eq!((reopened.view.ambient_occlusion, reopened.view.cavity), (0.43, 0.24));
+        assert!(reopened.open_project(&legacy));
+        assert_eq!(reopened.view, default);
+
+        e.autosaver = autosave::Autosaver::new(Some(dir.clone()), Duration::ZERO);
+        e.add_primitive("sphere");
+        e.set_split(crate::split_view::SplitLayout::LeftRight);
+        e.split_ratio = 0.7;
+        e.camera.yaw = 1.2;
+        e.view.lighting.exposure = 1.6;
+        let expected = e.scene_data();
+        e.force_autosave();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while e.autosaver.last_success.is_none() && Instant::now() < deadline {
+            e.autosaver.due(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(e.autosaver.last_success.is_some(), "{:?}", e.autosaver.last_error);
+        reopened.recover(&autosave::Recoverable {
+            path: e.autosaver.path_for(e.id).unwrap(),
+            modified: std::time::SystemTime::now(),
+            source_path: Some(second),
+        });
+        let recovered = reopened.scene_data();
+        assert_eq!(recovered.viewport, expected.viewport);
+        assert_eq!(recovered.viewport_appearance, expected.viewport_appearance);
+        assert!(reopened.is_modified());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -26198,7 +26524,7 @@ Connections: {
         e.set_focal_mm(18.0);
         let after = e.camera.project(on_plane, vp).unwrap();
         assert!(before.distance(after) < 0.5, "{before} -> {after}");
-        assert!((e.focal_mm - 18.0).abs() < 1e-4);
+        assert!((e.focal_mm() - 18.0).abs() < 1e-4);
         assert!(e.status.contains("18.00"));
         assert!((e.camera.fov_y - oxy_render::fov_y_from_focal_mm(18.0)).abs() < 1e-5);
 
@@ -26212,7 +26538,7 @@ Connections: {
 
         e.reset_focal_length();
         assert!((e.camera.fov_y - oxy_render::DEFAULT_FOV_Y).abs() < 1e-6);
-        assert!((e.focal_mm - oxy_render::default_focal_mm()).abs() < 1e-6);
+        assert!((e.focal_mm() - oxy_render::default_focal_mm()).abs() < 1e-6);
 
         e.camera.orthographic = false;
         e.set_focal_mm(50.0);
@@ -26221,7 +26547,7 @@ Connections: {
         let mut next = editor();
         let span = next.camera.distance * (next.camera.fov_y * 0.5).tan();
         next.apply_settings(&saved);
-        assert!((next.focal_mm - 50.0).abs() < 1e-4);
+        assert!((next.focal_mm() - 50.0).abs() < 1e-4);
         assert!((next.camera.fov_y - oxy_render::fov_y_from_focal_mm(50.0)).abs() < 1e-5);
         let span_after = next.camera.distance * (next.camera.fov_y * 0.5).tan();
         assert!((span - span_after).abs() / span < 1e-3, "loading a lens keeps the framed size");
@@ -26232,11 +26558,11 @@ Connections: {
 
         // Out of range clamps; the default text value is not a second lens.
         e.set_focal_mm(1.0);
-        assert!((e.focal_mm - 15.0).abs() < 1e-4);
+        assert!((e.focal_mm() - 15.0).abs() < 1e-4);
         e.set_focal_mm(9_999.0);
-        assert!((e.focal_mm - 200.0).abs() < 1e-3);
+        assert!((e.focal_mm() - 200.0).abs() < 1e-3);
         e.set_focal_mm(f32::NAN);
-        assert!((e.focal_mm - oxy_render::default_focal_mm()).abs() < 1e-6);
+        assert!((e.focal_mm() - oxy_render::default_focal_mm()).abs() < 1e-6);
     }
 
     #[test]
