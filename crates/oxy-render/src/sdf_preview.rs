@@ -5,9 +5,9 @@ mod tests;
 
 use super::{Camera, DEPTH_FORMAT, MATERIAL_SLOTS, NORMAL_DEPTH_FORMAT};
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
-use oxy_mesh::sdf::{MAX_SHAPES, Operation, Primitive, Shape};
+use oxy_mesh::sdf::{MAX_SHAPES, Operation, Primitive, Shape, Stack};
 
 pub(crate) const SHADER: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("sdf_preview.wgsl"));
 
@@ -17,7 +17,7 @@ const MIN_BOUNDED_OPERANDS: usize = 4;
 /// The enabled rows are evaluated in stack order using their model-space distances.
 #[derive(Clone, Copy)]
 pub struct SdfPreview<'a> {
-    pub primitives: &'a [Primitive],
+    pub stack: Stack<'a>,
     pub material: u32,
     pub tinted: bool,
     /// Trace at half resolution while the camera or stack is moving.
@@ -36,6 +36,13 @@ struct ShapeUniform {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct GroupUniform {
+    codes: [u32; 4],
+    blend: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
     inverse: [[f32; 4]; 4],
     lower: [f32; 4],
@@ -45,32 +52,44 @@ struct Uniforms {
     depth_projection: [f32; 4],
     flags: [u32; 4],
     shapes: [ShapeUniform; MAX_SHAPES],
+    groups: [GroupUniform; MAX_SHAPES],
+    group_count: [u32; 4],
 }
 
 struct Scene {
     bounds: Aabb,
     shapes: [ShapeUniform; MAX_SHAPES],
+    groups: [GroupUniform; MAX_SHAPES],
+    group_count: [u32; 4],
     flags: [u32; 4],
     interactive: bool,
 }
 
 impl Scene {
     fn new(preview: SdfPreview<'_>) -> Option<Self> {
-        let primitives = preview.primitives;
-        if primitives.len() > MAX_SHAPES || primitives.iter().any(|p| !p.valid()) {
+        let stack = preview.stack;
+        if !stack.valid() {
             return None;
         }
-        let bounds = oxy_mesh::sdf::primitive_bounds(primitives, Aabb::EMPTY);
+        let prepared = (!stack.groups.is_empty()).then(|| stack.prepare(Vec3::ZERO));
+        let bounds = prepared.as_ref().map_or_else(|| stack.bounds(Aabb::EMPTY), |stack| stack.bounds(Aabb::EMPTY));
         if bounds.is_empty() {
             return None;
         }
         let origin = bounds.center();
         let extent = bounds.extent();
         let mut bounded = 0;
-        let enabled = primitives.iter().filter(|p| p.enabled).skip_while(|p| p.operation != Operation::Add);
+        let raw = if prepared.is_none() { stack.primitives } else { &[] };
+        let flat_shapes = raw.iter().filter(|p| p.enabled).map(|&p| (p, Some(p.shape.rotation().conjugate())));
+        let group_shapes = prepared.as_ref().into_iter().flat_map(|s| s.shapes.iter().copied());
+        let prepared_groups = prepared.as_ref().map_or(&[][..], |s| s.groups.as_slice());
+        let flat = prepared_groups.is_empty();
+        let shapes_in_order =
+            flat_shapes.chain(group_shapes).skip_while(|(p, _)| flat && p.operation != Operation::Add);
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
-        for (i, p) in enabled.enumerate() {
+        for (i, (p, inverse_rotation)) in shapes_in_order.enumerate() {
+            let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
             let (kind, parameters) = match p.shape {
                 Shape::Sphere { radius } => (0, [radius, 0.0, 0.0, 0.0]),
                 Shape::Box { size, .. } => (1, (size * 0.5).extend(0.0).to_array()),
@@ -78,18 +97,14 @@ impl Scene {
                 Shape::Capsule { radius, length, .. } => (3, [radius, length * 0.5, 0.0, 0.0]),
                 Shape::RoundedBox { size, rounding, .. } => (4, (size * 0.5).extend(rounding).to_array()),
             };
-            let operation = match p.operation {
-                Operation::Add => 0,
-                Operation::Subtract => 1,
-                Operation::Intersect => 2,
-            };
             let center = p.center - origin;
-            let bound_half = if i > 0 && kind != 0 && p.operation != Operation::Intersect {
+            let can_skip = (i > 0 || !flat) && kind != 0 && p.operation != Operation::Intersect;
+            let bound_half = if can_skip {
                 bounded += 1;
                 // Center the calculation at zero to preserve small extents
                 // at large world coordinates. Leave room for f32 error in
                 // the rotated distance and in the smooth-min comparison.
-                let half = Primitive { center: Vec3::ZERO, ..*p }.bounds().max;
+                let half = Primitive { center: Vec3::ZERO, ..p }.bounds_with_rotation(inverse_rotation.conjugate()).max;
                 let scale = extent.max_element() + center.abs().max_element() + half.max_element() + p.blend;
                 let margin = scale.max(1.0) * (64.0 * f32::EPSILON);
                 half + Vec3::splat(p.blend + margin)
@@ -98,16 +113,25 @@ impl Scene {
             };
             shapes[i] = ShapeUniform {
                 center_blend: center.extend(p.blend).to_array(),
-                inverse_rotation: p.shape.rotation().conjugate().to_array(),
+                inverse_rotation: inverse_rotation.to_array(),
                 parameters,
                 bound_half: bound_half.extend(0.0).to_array(),
-                codes: [kind, operation, 0, 0],
+                codes: [kind, operation_code(p.operation), u32::from(can_skip), 0],
             };
             count += 1;
+        }
+        let mut groups = [GroupUniform::zeroed(); MAX_SHAPES];
+        for (g, packed) in prepared_groups.iter().zip(&mut groups) {
+            *packed = GroupUniform {
+                codes: [g.start as u32, g.end as u32, operation_code(g.operation), 0],
+                blend: [g.blend, 0.0, 0.0, 0.0],
+            };
         }
         Some(Self {
             bounds,
             shapes,
+            groups,
+            group_count: [prepared_groups.len() as u32, 0, 0, 0],
             flags: [
                 count,
                 preview.material.min(MATERIAL_SLOTS),
@@ -137,7 +161,17 @@ impl Scene {
             depth_projection: [projection.z_axis.z, projection.z_axis.w, projection.w_axis.z, projection.w_axis.w],
             flags: self.flags,
             shapes: self.shapes,
+            groups: self.groups,
+            group_count: self.group_count,
         })
+    }
+}
+
+fn operation_code(operation: Operation) -> u32 {
+    match operation {
+        Operation::Add => 0,
+        Operation::Subtract => 1,
+        Operation::Intersect => 2,
     }
 }
 

@@ -2894,6 +2894,7 @@ const SDF_HEADER_BYTES: usize = 52;
 const SDF_PRIMITIVE_BYTES: usize = 26;
 const SDF_ROTATED_PRIMITIVE_BYTES: usize = SDF_PRIMITIVE_BYTES + 12;
 const SDF_EDITABLE_PRIMITIVE_BYTES: usize = SDF_ROTATED_PRIMITIVE_BYTES + 9;
+const SDF_GROUP_BYTES: usize = 48;
 const SDF_STROKE_HEADER_BYTES: usize = 13;
 const SDF_POINT_BYTES: usize = 12;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
@@ -2903,7 +2904,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 2 * SDF_POINT_BYTES * oxy_mesh::sdf::MAX_BRUSH_POINTS
     + 1 // SDFM v8 detail flag
     + 8 + 24 * oxy_mesh::sdf::MAX_SOURCE_ELEMENTS // SDFM v11 mesh counts and records
-    + 1; // SDFM v12 source flag
+    + 1 // SDFM v12 source flag
+    + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v14 groups
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
@@ -2915,7 +2917,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || p.blend != 0.0
                 || !p.enabled
         });
-    let version = if extended {
+    let version = if !model.groups.is_empty() {
+        14
+    } else if extended {
         13
     } else if model.brush_strokes.iter().any(|s| s.operation == BrushOperation::AddClay) {
         12
@@ -2944,7 +2948,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     };
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        13 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=14 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3025,13 +3029,39 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             raw.extend_from_slice(&index.to_le_bytes());
         }
     }
+    if version >= 14 {
+        raw.extend_from_slice(&(model.groups.len() as u32).to_le_bytes());
+        for g in &model.groups {
+            raw.extend_from_slice(&[
+                g.start as u8,
+                g.count as u8,
+                match g.operation {
+                    Operation::Add => 0,
+                    Operation::Subtract => 1,
+                    Operation::Intersect => 2,
+                },
+                u8::from(g.enabled),
+            ]);
+            for value in g
+                .pivot
+                .to_array()
+                .into_iter()
+                .chain(g.center.to_array())
+                .chain(g.degrees.to_array())
+                .chain([g.scale, g.blend])
+            {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
     raw
 }
 
 fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     use oxy_mesh::sdf::{
-        BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION, MAX_SHAPES,
-        MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION, MeshSource, Operation, Primitive, Shape,
+        BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION,
+        MAX_SHAPES, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION, MeshSource, Operation, Primitive, Shape,
+        Stack,
     };
 
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
@@ -3040,7 +3070,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
-        13 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=14 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3173,6 +3203,39 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     } else {
         None
     };
+    let mut groups = Vec::new();
+    if version >= 14 {
+        let count = r.u32()? as usize;
+        if count == 0 || count > primitives.len() {
+            return Err(invalid());
+        }
+        r.check(count, SDF_GROUP_BYTES)?;
+        for _ in 0..count {
+            let start = r.u8()? as usize;
+            let count = r.u8()? as usize;
+            let operation = match r.u8()? {
+                0 => Operation::Add,
+                1 => Operation::Subtract,
+                2 => Operation::Intersect,
+                _ => return Err(invalid()),
+            };
+            let enabled = match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(invalid()),
+            };
+            let mut xyz = || -> Result<Vec3> { Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?)) };
+            let pivot = xyz()?;
+            let center = xyz()?;
+            let degrees = xyz()?;
+            let scale = r.f32()?;
+            let blend = r.f32()?;
+            groups.push(Group { start, count, pivot, center, degrees, scale, operation, blend, enabled });
+        }
+        if !(Stack { primitives: &primitives, groups: &groups }).valid() {
+            return Err(invalid());
+        }
+    }
     if r.pos != raw.len()
         || !(source.is_some()
             || primitives.iter().any(|p| p.enabled && p.operation == Operation::Add)
@@ -3184,6 +3247,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     Ok(crate::sdf::SdfModel {
         source,
         primitives,
+        groups,
         brush_strokes,
         resolution,
         adaptive_detail,
@@ -4488,6 +4552,40 @@ mod tests {
             raw[rotation..rotation + 4].copy_from_slice(&invalid.to_le_bytes());
             assert!(decode_sdf_model(&raw).is_err());
         }
+    }
+
+    #[test]
+    fn sdf_groups_round_trip_and_reject_overlapping_spans() {
+        use oxy_mesh::sdf::{Group, Operation, Primitive, Shape};
+
+        let mut piece = crate::Piece::new("Grouped volume", oxy_mesh::primitives::icosphere(1, 1.0));
+        let sphere = Primitive::new(Shape::Sphere { radius: 0.4 }, Vec3::ZERO, Operation::Add);
+        let mut model = crate::sdf::SdfModel::new(vec![sphere; 4], 64, &piece.mesh);
+        model.groups = vec![
+            Group {
+                operation: Operation::Subtract,
+                scale: 1.25,
+                center: Vec3::Y,
+                blend: 0.22,
+                degrees: Vec3::Z * 90.0,
+                ..Group::new(0, 2, Vec3::X)
+            },
+            Group { operation: Operation::Intersect, enabled: false, ..Group::new(2, 2, Vec3::ZERO) },
+        ];
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &14_u32.to_le_bytes());
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let data = crate::Scene::new(piece).to_data();
+        let loaded = decode(&encode(&data)).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+        assert_eq!(loaded.pieces[0].mesh, data.pieces[0].mesh);
+
+        let second_group = raw.len() - SDF_GROUP_BYTES;
+        raw[second_group] = 1;
+        assert!(decode_sdf_model(&raw).is_err());
+        raw[second_group] = 2;
+        raw[second_group + 40..second_group + 44].copy_from_slice(&0.0_f32.to_le_bytes());
+        assert!(decode_sdf_model(&raw).is_err());
     }
 
     #[test]

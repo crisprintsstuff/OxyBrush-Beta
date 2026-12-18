@@ -69,6 +69,12 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 3. Turn on wireframe to check the mesh fallback, then return to shaded view. Change to a volume brush and verify that the preview uses the mesh and the brush can hit it. Save and reopen the model, and bake a separate copy.
 4. Add more boxes, cylinders, or capsules around the blended draft. Move a wide-blend Add and Subtract through the visible join, then move an Intersect completely outside the stack. Check the soft joins while moving and confirm that the disjoint intersection removes the earlier shapes.
 
+## Editable SDF groups smoke test
+
+1. In **SDF modeling**, select a standalone shape and choose **Group through** to include the next shape. Edit a member in the indented list, then select the group and move, rotate, and uniformly scale it with its gizmo.
+2. Use the group to subtract from an earlier solid. Turn on **Ray-marched preview**, drag the cutter across the surface, and verify the same cut in the settled mesh preview. Switch the group to **Intersect** and check that it keeps the overlap.
+3. Save the model, reopen the project, and check the group parameters and member order. Set a higher bake resolution, bake a copy, and compare the opening on the baked mesh to the preview.
+
 ## Curved Auto Unwrap smoke test
 
 1. Open a single-level character head with visible curvature around the eyes, ears, and mouth. In **Paint > UV view**, preview **Auto Unwrap**. Compare the island boundaries and checker on the head, and read the **Stretch** and **Overlap** counts.

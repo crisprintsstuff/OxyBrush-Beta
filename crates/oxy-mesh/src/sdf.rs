@@ -120,8 +120,7 @@ impl Shape {
     }
 
     pub fn rotation(self) -> Quat {
-        let radians = self.degrees() * (std::f32::consts::PI / 180.0);
-        Quat::from_euler(EulerRot::ZYX, radians.z, radians.y, radians.x)
+        rotation(self.degrees())
     }
 
     fn valid(self) -> bool {
@@ -145,6 +144,11 @@ impl Shape {
         };
         size.is_finite() && size.min_element() >= MIN_SIZE && size.max_element() <= MAX_SIZE
     }
+}
+
+fn rotation(degrees: Vec3) -> Quat {
+    let radians = degrees * (std::f32::consts::PI / 180.0);
+    Quat::from_euler(EulerRot::ZYX, radians.z, radians.y, radians.x)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,9 +301,14 @@ impl Primitive {
     }
 
     pub fn bounds(self) -> Aabb {
+        let rotation = if self.shape.degrees() == Vec3::ZERO { Quat::IDENTITY } else { self.shape.rotation() };
+        self.bounds_with_rotation(rotation)
+    }
+
+    pub fn bounds_with_rotation(self, rotation: Quat) -> Aabb {
         let mut half = self.shape.half_size();
-        if self.shape.degrees() != Vec3::ZERO {
-            let axes = Mat3::from_quat(self.shape.rotation());
+        if rotation != Quat::IDENTITY {
+            let axes = Mat3::from_quat(rotation);
             half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
         }
         Aabb { min: self.center - half, max: self.center + half }
@@ -318,4 +327,221 @@ pub fn primitive_bounds(primitives: &[Primitive], mut bounds: Aabb) -> Aabb {
         bounds = bounds.union(&p.bounds());
     }
     Aabb { min: bounds.min - Vec3::splat(growth), max: bounds.max + Vec3::splat(growth) }
+}
+
+/// A contiguous, non-nested span of shapes in an editable stack.
+/// Child positions use the original recipe coordinates around `pivot`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Group {
+    pub start: usize,
+    pub count: usize,
+    pub pivot: Vec3,
+    pub center: Vec3,
+    pub degrees: Vec3,
+    pub scale: f32,
+    pub operation: Operation,
+    pub blend: f32,
+    pub enabled: bool,
+}
+
+impl Group {
+    pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.05..=20.0;
+
+    pub fn new(start: usize, count: usize, pivot: Vec3) -> Self {
+        Self {
+            start,
+            count,
+            pivot,
+            center: pivot,
+            degrees: Vec3::ZERO,
+            scale: 1.0,
+            operation: Operation::Add,
+            blend: 0.0,
+            enabled: true,
+        }
+    }
+
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start..self.start.saturating_add(self.count)
+    }
+
+    pub fn rotation(self) -> Quat {
+        rotation(self.degrees)
+    }
+
+    pub fn to_world(self, point: Vec3) -> Vec3 {
+        if self.degrees == Vec3::ZERO && self.scale == 1.0 {
+            point + (self.center - self.pivot)
+        } else {
+            self.center + self.rotation() * ((point - self.pivot) * self.scale)
+        }
+    }
+
+    pub fn transform_shape(self, p: Primitive) -> (Primitive, Quat) {
+        let shape = match p.shape {
+            Shape::Sphere { radius } => Shape::Sphere { radius: radius * self.scale },
+            Shape::Box { size, degrees } => Shape::Box { size: size * self.scale, degrees },
+            Shape::Cylinder { radius, height, degrees } => {
+                Shape::Cylinder { radius: radius * self.scale, height: height * self.scale, degrees }
+            }
+            Shape::Capsule { radius, length, degrees } => {
+                Shape::Capsule { radius: radius * self.scale, length: length * self.scale, degrees }
+            }
+            Shape::RoundedBox { size, rounding, degrees } => {
+                Shape::RoundedBox { size: size * self.scale, rounding: rounding * self.scale, degrees }
+            }
+        };
+        let rotation = if matches!(shape, Shape::Sphere { .. }) {
+            Quat::IDENTITY
+        } else if self.degrees == Vec3::ZERO {
+            p.shape.rotation()
+        } else {
+            (self.rotation() * p.shape.rotation()).normalize()
+        };
+        (Primitive { shape, center: self.to_world(p.center), blend: p.blend * self.scale, ..p }, rotation)
+    }
+
+    pub fn bounds(self, members: &[Primitive]) -> Aabb {
+        members.iter().fold(Aabb::EMPTY, |bounds, &p| {
+            let (p, rotation) = self.transform_shape(p);
+            bounds.union(&p.bounds_with_rotation(rotation))
+        })
+    }
+
+    fn valid(self) -> bool {
+        [self.pivot, self.center].iter().all(|p| p.is_finite() && p.abs().max_element() <= MAX_POSITION)
+            && self.degrees.is_finite()
+            && self.degrees.abs().max_element() <= 180.0
+            && Self::SCALE_RANGE.contains(&self.scale)
+            && (0.0..=MAX_SIZE).contains(&self.blend)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Stack<'a> {
+    pub primitives: &'a [Primitive],
+    pub groups: &'a [Group],
+}
+
+impl<'a> Stack<'a> {
+    pub const fn flat(primitives: &'a [Primitive]) -> Self {
+        Self { primitives, groups: &[] }
+    }
+
+    pub fn valid(self) -> bool {
+        let mut after = 0;
+        self.primitives.len() <= MAX_SHAPES
+            && self.primitives.iter().all(|p| p.valid())
+            && self.groups.len() <= self.primitives.len()
+            && self.groups.iter().all(|g| {
+                let range = g.range();
+                let valid =
+                    g.valid() && !range.is_empty() && range.start >= after && range.end <= self.primitives.len();
+                after = range.end;
+                valid
+            })
+    }
+
+    /// Transform child shapes and their blends once for both evaluators.
+    /// Each compiled group is a span in the enabled shape list.
+    pub fn prepare(self, origin: Vec3) -> PreparedStack {
+        let mut prepared = PreparedStack { shapes: Vec::with_capacity(self.primitives.len()), groups: Vec::new() };
+        let flat = |shapes: &mut Vec<_>, slice: &[Primitive]| {
+            shapes.extend(slice.iter().filter(|p| p.enabled).map(|p| {
+                let inverse = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
+                (Primitive { center: p.center - origin, ..*p }, inverse)
+            }));
+        };
+        let mut next = 0;
+        for &group in self.groups {
+            flat(&mut prepared.shapes, &self.primitives[next..group.start]);
+            next = group.range().end;
+            if !group.enabled {
+                continue;
+            }
+            let start = prepared.shapes.len();
+            let members = self.primitives[group.range()]
+                .iter()
+                .filter(|p| p.enabled)
+                .skip_while(|p| p.operation != Operation::Add);
+            prepared.shapes.extend(members.map(|&p| {
+                let (p, rotation) = group.transform_shape(p);
+                (Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate()))
+            }));
+            let end = prepared.shapes.len();
+            if start != end {
+                prepared.groups.push(PreparedGroup { start, end, operation: group.operation, blend: group.blend });
+            }
+        }
+        flat(&mut prepared.shapes, &self.primitives[next..]);
+        prepared
+    }
+
+    pub fn bounds(self, base: Aabb) -> Aabb {
+        if self.groups.is_empty() {
+            return primitive_bounds(self.primitives, base);
+        }
+        self.prepare(Vec3::ZERO).bounds(base)
+    }
+}
+
+pub struct PreparedStack {
+    /// Model-space shapes translated by the sampling origin, with inverse rotations.
+    pub shapes: Vec<(Primitive, Option<Quat>)>,
+    pub groups: Vec<PreparedGroup>,
+}
+
+pub struct PreparedGroup {
+    pub start: usize,
+    pub end: usize,
+    pub operation: Operation,
+    pub blend: f32,
+}
+
+impl PreparedStack {
+    pub fn bounds(&self, mut bounds: Aabb) -> Aabb {
+        let mut next = 0;
+        let mut growth = 0.0;
+        let shape_bounds = |slice: &[(Primitive, Option<Quat>)], mut bounds: Aabb, growth: &mut f32| {
+            for &(p, inverse) in slice.iter().filter(|(p, _)| p.operation == Operation::Add) {
+                *growth += if bounds.is_empty() { 0.0 } else { p.blend * 0.25 };
+                bounds = bounds.union(&p.bounds_with_rotation(inverse.map_or(Quat::IDENTITY, |q| q.conjugate())));
+            }
+            bounds
+        };
+        for group in &self.groups {
+            bounds = shape_bounds(&self.shapes[next..group.start], bounds, &mut growth);
+            next = group.end;
+            if group.operation == Operation::Add {
+                let mut local_growth = 0.0;
+                let local = shape_bounds(&self.shapes[group.start..group.end], Aabb::EMPTY, &mut local_growth);
+                let local =
+                    Aabb { min: local.min - Vec3::splat(local_growth), max: local.max + Vec3::splat(local_growth) };
+                growth += if bounds.is_empty() { 0.0 } else { group.blend * 0.25 };
+                bounds = bounds.union(&local);
+            }
+        }
+        bounds = shape_bounds(&self.shapes[next..], bounds, &mut growth);
+        Aabb { min: bounds.min - Vec3::splat(growth), max: bounds.max + Vec3::splat(growth) }
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn group_spans_are_disjoint_and_bounds_follow_the_transform() {
+        let p =
+            Primitive::new(Shape::Box { size: Vec3::new(0.4, 0.8, 1.6), degrees: Vec3::ZERO }, Vec3::Y, Operation::Add);
+        let shapes = [p, Primitive { enabled: false, ..p }];
+        let group = Group { center: Vec3::X, degrees: Vec3::Z * 90.0, scale: 2.0, ..Group::new(0, 2, Vec3::ZERO) };
+        let stack = Stack { primitives: &shapes, groups: &[group] };
+        assert!(stack.valid());
+        let bounds = stack.bounds(Aabb::EMPTY);
+        assert!((bounds.center() - Vec3::NEG_X).length() < 1e-5);
+        assert!((bounds.extent() - Vec3::new(1.6, 0.8, 3.2)).length() < 1e-5);
+        let groups = [group, Group::new(1, 1, Vec3::ZERO)];
+        assert!(!(Stack { primitives: &shapes, groups: &groups }).valid());
+    }
 }

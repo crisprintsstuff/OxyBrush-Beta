@@ -6,6 +6,7 @@ use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToM
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
 use glam::{IVec3, Quat, Vec3, Vec3Swizzles};
+use oxy_mesh::sdf::PreparedStack;
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -16,9 +17,9 @@ mod coarse;
 mod field;
 
 pub use oxy_mesh::sdf::{
-    BrushOperation, BrushStroke, ChiselProfile, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
+    BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
     MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION,
-    MIN_SIZE, MeshSource, Operation, Primitive, Shape,
+    MIN_SIZE, MeshSource, Operation, Primitive, Shape, Stack,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -41,8 +42,15 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
     }
 }
 
-fn distance(primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
-    compose_primitives(f32::INFINITY, primitives, p)
+fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
+    let mut next = 0;
+    for group in &stack.groups {
+        field = compose_primitives(field, &stack.shapes[next..group.start], p);
+        let inner = compose_primitives(f32::INFINITY, &stack.shapes[group.start..group.end], p);
+        field = compose(field, inner, group.operation, group.blend);
+        next = group.end;
+    }
+    compose_primitives(field, &stack.shapes[next..], p)
 }
 
 fn compose_primitives(field: f32, primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
@@ -296,9 +304,19 @@ pub fn bake_mesh(
     resolution: u32,
     adaptive_detail: bool,
 ) -> Result<Option<Mesh>, &'static str> {
+    bake_stack(source, Stack::flat(primitives), strokes, resolution, adaptive_detail)
+}
+
+pub fn bake_stack(
+    source: Option<&Arc<MeshSource>>,
+    stack: Stack<'_>,
+    strokes: &[BrushStroke],
+    resolution: u32,
+    adaptive_detail: bool,
+) -> Result<Option<Mesh>, &'static str> {
     match StrokePreviewCache::default().evaluate(
         source,
-        primitives,
+        stack,
         strokes,
         None,
         resolution,
@@ -351,6 +369,7 @@ struct Checkpoint {
     coarse_sampling: bool,
     source: Option<Arc<MeshSource>>,
     primitives: Vec<Primitive>,
+    groups: Vec<Group>,
     strokes: Vec<BrushStroke>,
     field: SampledField,
     surface: Option<TiledSurface>,
@@ -415,6 +434,7 @@ impl Checkpoint {
             coarse_sampling: self.coarse_sampling,
             source: self.source.clone(),
             primitives: self.primitives.clone(),
+            groups: self.groups.clone(),
             strokes: self.strokes.clone(),
             field: self.field.clone(),
             surface: None,
@@ -456,7 +476,11 @@ impl Checkpoint {
             let count = appended.iter().filter(|stroke| stroke.operation != BrushOperation::Smooth).count();
             // Replay the analytic recipe inside the changed leaves. The
             // old narrow band may lack interior samples a carve exposes.
-            let samples = AnalyticSamples::new(&self.primitives, strokes.iter(), self.layout);
+            let samples = AnalyticSamples::new(
+                Stack { primitives: &self.primitives, groups: &self.groups },
+                strokes.iter(),
+                self.layout,
+            );
             for (origin, replacement) in samples.overlay(samples.sweeps.len() - count, self.field.grid.background) {
                 self.field.replace(origin, replacement);
                 if warm {
@@ -560,9 +584,21 @@ impl StrokePreviewCache {
         resolution: u32,
         adaptive_detail: bool,
     ) -> Result<Option<Mesh>, &'static str> {
+        self.mesh_with_stack(source, Stack::flat(primitives), strokes, pending, resolution, adaptive_detail)
+    }
+
+    pub fn mesh_with_stack(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        stack: Stack<'_>,
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+    ) -> Result<Option<Mesh>, &'static str> {
         match self.evaluate(
             source,
-            primitives,
+            stack,
             strokes,
             pending,
             resolution,
@@ -582,7 +618,18 @@ impl StrokePreviewCache {
         pending: Option<&BrushStroke>,
         resolution: u32,
     ) -> Result<PreviewPages, &'static str> {
-        match self.evaluate(source, primitives, strokes, pending, resolution, PreviewMode::Pages)? {
+        self.pages_with_stack(source, Stack::flat(primitives), strokes, pending, resolution)
+    }
+
+    pub fn pages_with_stack(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        stack: Stack<'_>,
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+    ) -> Result<PreviewPages, &'static str> {
+        match self.evaluate(source, stack, strokes, pending, resolution, PreviewMode::Pages)? {
             PreviewResult::Pages(pages) => Ok(pages),
             PreviewResult::Mesh(_) => unreachable!(),
         }
@@ -591,7 +638,7 @@ impl StrokePreviewCache {
     fn evaluate(
         &mut self,
         source: Option<&Arc<MeshSource>>,
-        primitives: &[Primitive],
+        stack: Stack<'_>,
         strokes: &[BrushStroke],
         pending: Option<&BrushStroke>,
         resolution: u32,
@@ -601,11 +648,11 @@ impl StrokePreviewCache {
             PreviewMode::Mesh { adaptive_detail, max_resolution } => (adaptive_detail, max_resolution),
             PreviewMode::Pages => (false, MAX_RESOLUTION),
         };
-        if primitives.len() > MAX_SHAPES || !(MIN_RESOLUTION..=max_resolution).contains(&resolution) {
+        if !(MIN_RESOLUTION..=max_resolution).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
-        if primitives.iter().any(|p| !p.valid()) {
-            return Err("SDF shape has an invalid size, position, rotation, or blend");
+        if !stack.valid() {
+            return Err("SDF stack has invalid shapes or groups");
         }
         let all = strokes.iter().chain(pending);
         let count = strokes.len() + usize::from(pending.is_some());
@@ -617,9 +664,7 @@ impl StrokePreviewCache {
         }
         let first_clay = all.clone().position(|stroke| stroke.operation == BrushOperation::AddClay);
         let base = all.clone().take(first_clay.unwrap_or(count));
-        let enabled = primitives.iter().filter(|p| p.enabled);
-        let primitive_bounds =
-            oxy_mesh::sdf::primitive_bounds(primitives, source.map_or(Aabb::EMPTY, |source| source.bounds()));
+        let primitive_bounds = stack.bounds(source.map_or(Aabb::EMPTY, |source| source.bounds()));
         let mut bounds = base
             .clone()
             .filter(|stroke| stroke.operation.is_additive())
@@ -661,14 +706,19 @@ impl StrokePreviewCache {
                 _ => stroke.surface_limit().unwrap_or_else(|| stroke.blend_width()),
             })
             .fold(0.0, f32::max);
-        let primitive_margin = if source.is_some() { enabled.map(|p| p.blend).sum() } else { 0.0 };
+        let primitive_margin = if source.is_some() {
+            let prepared = stack.prepare(Vec3::ZERO);
+            prepared.shapes.iter().map(|(p, _)| p.blend).chain(prepared.groups.iter().map(|g| g.blend)).sum()
+        } else {
+            0.0
+        };
         let mut layout = SamplingLayout::new(bounds, resolution, margin.max(primitive_margin), first_sampled.is_some());
         if let Some(first_clay) = first_clay {
             layout.expand = true;
             check_growth_budget(all.clone().skip(first_clay), layout)?;
         }
         let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
-        let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64;
+        let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64 && stack.groups.is_empty();
         // Match the lattice and the entire stored stroke prefix before
         // reusing a field, including after undo or a divergent edit.
         let matches = |saved: &Checkpoint| {
@@ -680,7 +730,8 @@ impl StrokePreviewCache {
                     (None, None) => true,
                     _ => false,
                 }
-                && saved.primitives == primitives
+                && saved.primitives == stack.primitives
+                && saved.groups == stack.groups
                 && strokes.starts_with(&saved.strokes)
         };
         let matched = self.checkpoint.as_ref().is_some_and(matches);
@@ -694,15 +745,16 @@ impl StrokePreviewCache {
                     let seed_len = first_sampled.into_iter().chain(first_clay).fold(strokes.len(), usize::min);
                     let seed = &strokes[..seed_len];
                     let field = match source {
-                        Some(source) => sample_mesh_grid(source, primitives, layout)?,
-                        None => sample_grid(primitives, seed.iter(), layout, coarse_sampling),
+                        Some(source) => sample_mesh_grid(source, stack, layout)?,
+                        None => sample_grid(stack, seed.iter(), layout, coarse_sampling),
                     };
                     Checkpoint {
                         layout,
                         first_sampled,
                         coarse_sampling,
                         source: source.cloned(),
-                        primitives: primitives.to_vec(),
+                        primitives: stack.primitives.to_vec(),
+                        groups: stack.groups.to_vec(),
                         strokes: seed.to_vec(),
                         field,
                         surface: None,
@@ -739,7 +791,7 @@ impl StrokePreviewCache {
                 // A zero-strength Smooth can reach the sparse path.
                 FxHashMap::default()
             } else {
-                let samples = AnalyticSamples::new(primitives, all, layout);
+                let samples = AnalyticSamples::new(stack, all, layout);
                 samples.overlay(samples.sweeps.len() - 1, saved.field.grid.background)
             }
         } else {
@@ -810,25 +862,18 @@ fn check_growth_budget<'a>(
 
 struct AnalyticSamples<'a> {
     layout: SamplingLayout,
-    local: Vec<(Primitive, Option<Quat>)>,
+    stack: PreparedStack,
     sweeps: Vec<Sweep<'a>>,
 }
 
 impl<'a> AnalyticSamples<'a> {
-    fn new(primitives: &[Primitive], strokes: impl Iterator<Item = &'a BrushStroke>, layout: SamplingLayout) -> Self {
-        let local = primitives
-            .iter()
-            .filter(|p| p.enabled)
-            .map(|p| {
-                let inverse_rotation = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
-                (Primitive { center: p.center - layout.origin, ..*p }, inverse_rotation)
-            })
-            .collect();
+    fn new(stack: Stack<'_>, strokes: impl Iterator<Item = &'a BrushStroke>, layout: SamplingLayout) -> Self {
+        let stack = stack.prepare(layout.origin);
         let sweeps = strokes
             .filter(|stroke| stroke.operation != BrushOperation::Smooth)
             .map(|stroke| Sweep::new(stroke, layout.origin, layout.sample_range))
             .collect();
-        Self { layout, local, sweeps }
+        Self { layout, stack, sweeps }
     }
 
     fn overlay(&self, first: usize, background: f32) -> FxHashMap<IVec3, FieldTile> {
@@ -865,7 +910,7 @@ impl<'a> AnalyticSamples<'a> {
             nearby.retain(|(stroke, _)| !stroke.operation.is_mask());
         }
         let field_at = |p| {
-            let mut field = distance(&self.local, p);
+            let mut field = compose_stack(f32::INFINITY, &self.stack, p);
             if masked {
                 let mut weight = 0.0;
                 for (stroke, segments) in &nearby {
@@ -905,7 +950,7 @@ impl<'a> AnalyticSamples<'a> {
         }
         if coarse_sampling
             && nearby.iter().all(|(stroke, _)| stroke.operation.is_mask())
-            && let Some(tile) = CoarseTile::sample(&self.local, origin, bounds, h, sample_range)
+            && let Some(tile) = CoarseTile::sample(&self.stack.shapes, origin, bounds, h, sample_range)
         {
             return tile;
         }
@@ -929,7 +974,7 @@ impl<'a> AnalyticSamples<'a> {
 }
 
 fn sample_grid<'a>(
-    primitives: &[Primitive],
+    stack: Stack<'_>,
     strokes: impl Iterator<Item = &'a BrushStroke>,
     layout: SamplingLayout,
     coarse_sampling: bool,
@@ -937,7 +982,7 @@ fn sample_grid<'a>(
     let SamplingLayout { origin, h, blocks, sample_range, .. } = layout;
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range.max(4.0 * h));
     grid.transform.origin = origin;
-    let samples = AnalyticSamples::new(primitives, strokes, layout);
+    let samples = AnalyticSamples::new(stack, strokes, layout);
     let saved = (0..blocks.x * blocks.y * blocks.z)
         .into_par_iter()
         .filter_map(|i| {
@@ -955,7 +1000,7 @@ fn sample_grid<'a>(
 
 fn sample_mesh_grid(
     source: &MeshSource,
-    primitives: &[Primitive],
+    stack: Stack<'_>,
     layout: SamplingLayout,
 ) -> Result<SampledField, &'static str> {
     let SamplingLayout { origin, h, blocks, sample_range, .. } = layout;
@@ -997,18 +1042,19 @@ fn sample_mesh_grid(
     }
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range);
     grid.transform.origin = origin;
-    let samples = AnalyticSamples::new(primitives, std::iter::empty(), layout);
+    let samples = AnalyticSamples::new(stack, std::iter::empty(), layout);
     // The source's usual six-cell band handles sharp operations. For
     // blended joins, extend saturated distances using the raster's sign
     // and the distance to the indexed surface within the wider band.
-    let distance_index =
-        samples.local.iter().any(|(p, _)| p.blend > 0.0).then(|| oxy_mesh::raycast::RaycastIndex::new(&mesh));
+    let distance_index = (samples.stack.shapes.iter().any(|(p, _)| p.blend > 0.0)
+        || samples.stack.groups.iter().any(|g| g.blend > 0.0))
+    .then(|| oxy_mesh::raycast::RaycastIndex::new(&mesh));
     let tiles: Vec<_> = (0..blocks.x * blocks.y * blocks.z)
         .into_par_iter()
         .filter_map(|i| {
             let origin = IVec3::new(i % blocks.x, i / blocks.x % blocks.y, i / (blocks.x * blocks.y)) * LEAF_DIM;
             let original = raster.leaves.get(&origin);
-            if original.is_none() && samples.local.is_empty() {
+            if original.is_none() && samples.stack.shapes.is_empty() {
                 return None;
             }
             let mut leaf = LeafNode::new(origin, sample_range);
@@ -1023,7 +1069,7 @@ fn sample_mesh_grid(
                 } else {
                     signed
                 };
-                let value = compose_primitives(base, &samples.local, point).clamp(-sample_range, sample_range);
+                let value = compose_stack(base, &samples.stack, point).clamp(-sample_range, sample_range);
                 leaf.set(offset, value);
             }
             let tile = FieldTile::from_dense(leaf, sample_range);
@@ -1189,6 +1235,42 @@ mod tests {
     }
 
     #[test]
+    fn groups_fold_as_one_operand_instead_of_inlining_children() {
+        let root = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
+        let child = Primitive::new(Shape::Sphere { radius: 0.25 }, Vec3::X * 0.45, Operation::Add);
+        let shapes = [root, child, Primitive { center: -child.center, ..child }];
+        let group = Group {
+            center: Vec3::Z * 0.1,
+            degrees: Vec3::Z * 90.0,
+            scale: 1.35,
+            operation: Operation::Subtract,
+            blend: 0.1,
+            ..Group::new(1, 2, Vec3::ZERO)
+        };
+        let field = |group, point| {
+            compose_stack(f32::INFINITY, &Stack { primitives: &shapes, groups: &[group] }.prepare(Vec3::ZERO), point)
+        };
+        let moved_child = group.to_world(child.center);
+        assert!(field(group, moved_child) > 0.3);
+        assert!(field(group, child.center) < -0.4);
+        let intersect = Group { operation: Operation::Intersect, ..group };
+        assert!(field(intersect, moved_child) < 0.0);
+        assert!(field(intersect, Vec3::ZERO) > 0.0);
+        let disabled = Group { enabled: false, ..group };
+        assert!(field(disabled, moved_child) < 0.0);
+
+        // The transformed children have no seed of their own when both
+        // become cutters. That group must behave like an empty row.
+        let cutters = [
+            root,
+            Primitive { operation: Operation::Subtract, ..child },
+            Primitive { operation: Operation::Intersect, ..child },
+        ];
+        let empty = Stack { primitives: &cutters, groups: &[intersect] }.prepare(Vec3::ZERO);
+        assert_eq!(compose_stack(f32::INFINITY, &empty, Vec3::ZERO), -1.0);
+    }
+
+    #[test]
     fn rotated_cylinder_capsule_and_rounded_box_have_signed_distances_and_closed_meshes() {
         let degrees = Vec3::Z * 90.0;
         for (shape, on_surface, half) in [
@@ -1259,7 +1341,7 @@ mod tests {
         let point = Vec3::X * (surface + gap * 0.5);
         assert!(6.0 * layout.h < gap * 0.5);
         let coord = ((point - layout.origin) / layout.h).round().as_ivec3();
-        let material = sample_mesh_grid(&source, &[shape], layout).unwrap();
+        let material = sample_mesh_grid(&source, Stack::flat(&[shape]), layout).unwrap();
         let local = layout.origin + coord.as_vec3() * layout.h;
         let expected = compose(local.x - surface, local.distance(shape.center) - radius, Operation::Add, blend);
         assert!(expected < 0.0);
@@ -1993,7 +2075,7 @@ mod tests {
     fn saturated_tiles_keep_the_exact_signed_samples_of_the_dense_field() {
         let solid = sphere(Operation::Add);
         let layout = SamplingLayout::new(solid.bounds(), 64, 0.0, true);
-        let field = sample_grid(&[solid], std::iter::empty(), layout, false);
+        let field = sample_grid(Stack::flat(&[solid]), std::iter::empty(), layout, false);
         let total = (layout.blocks.x * layout.blocks.y * layout.blocks.z) as usize;
         assert!(field.grid.leaves.len() < total * 3 / 4);
         assert!(!field.inside.is_empty());
@@ -2017,8 +2099,8 @@ mod tests {
     fn coarse_tiles_bound_surface_error_and_match_fine_boundary_samples() {
         let solid = sphere(Operation::Add);
         let layout = SamplingLayout::new(solid.bounds(), 64, 0.0, true);
-        let fine = sample_grid(&[solid], std::iter::empty(), layout, false);
-        let mixed = sample_grid(&[solid], std::iter::empty(), layout, true);
+        let fine = sample_grid(Stack::flat(&[solid]), std::iter::empty(), layout, false);
+        let mixed = sample_grid(Stack::flat(&[solid]), std::iter::empty(), layout, true);
         assert!(mixed.coarse.len() > 100);
         assert!(mixed.grid.leaves.len() < fine.grid.leaves.len() * 3 / 4);
         let mut approximated = 0;

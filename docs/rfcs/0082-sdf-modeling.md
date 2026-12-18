@@ -35,6 +35,23 @@ requested resolution before enabling Save or Bake. **Bake mesh** adds
 the current surface to Pieces as a sculptable mesh in one Undo step.
 Cancel discards the draft. Switching tabs keeps each tab's own draft.
 
+## Editable groups
+
+Select a standalone shape and use **Group through** to combine it with one
+or more of the following standalone shapes. The first row supplies the
+new group’s operation and blend, then seeds its inner field. Select the
+group row to move,
+rotate, or uniformly scale its shapes together. Use the indented rows to
+edit the individual shapes and their inner Boolean order. Adding a shape
+while a group or its member is selected appends it to that group.
+
+Each group evaluates its members as a separate field. It then contributes
+one Add, Subtract, or Intersect to the main stack at its row, with its own
+Blend in model units. Group scale also scales distances and blends inside
+the group. The sampled preview uses exact field samples for grouped
+recipes, including when adaptive contour detail is enabled. Groups have one level. Save and reopen the recipe to keep group
+membership, poses, and Boolean settings editable.
+
 ## Convert a mesh to SDF
 
 Select a closed, consistently wound mesh and choose **Tools > Convert mesh
@@ -375,6 +392,12 @@ surface cannot discard that work.
 
 The [Voxelize Piece add-on](0081-voxelize-piece-addon.md) converts an existing
 mesh to a block-shaped copy through its own workflow.
+
+Version 14 appends ordered group records after the optional source mesh.
+Each record identifies a non-overlapping span of shapes and stores the
+pivot, position, rotation, uniform scale, operation, blend, and enabled
+state. Ungrouped recipes keep their earlier version. Older readers can
+still display the generated surface of a grouped recipe.
 
 ## Direct viewport rendering
 

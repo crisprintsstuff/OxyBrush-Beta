@@ -1675,8 +1675,8 @@ impl App {
             && self.auto.screenshot.is_none();
         g.viewport.set_sdf_preview(
             &g.device,
-            ray_shapes.map(|primitives| oxy_render::SdfPreview {
-                primitives,
+            ray_shapes.map(|stack| oxy_render::SdfPreview {
+                stack,
                 tinted: ed.modeling_preview_tint,
                 material: volume_material.map_or(0, slot_of),
                 interactive: interactive_sdf,
