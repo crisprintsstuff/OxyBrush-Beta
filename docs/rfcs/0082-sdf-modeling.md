@@ -1,6 +1,6 @@
 # RFC 0082 · SDF modeling
 
-**Status** · Desktop Beta editable primitive stacks, closed mesh conversion, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
+**Status** · Desktop Beta ray-marched primitive preview, editable primitive stacks, closed mesh conversion, height-controlled buildup, depth-controlled carving, editable volume curves, Grab Volume, volume masks, chisel profiles, and adaptive preview meshing
 
 ## Workflow
 
@@ -379,22 +379,33 @@ mesh to a block-shaped copy through its own workflow.
 ## Direct viewport rendering
 
 [Stable issue #697](https://github.com/crisprintsstuff/OxyBrush/issues/697)
-also asks for real-time ray marching. The current viewport displays a
-contoured mesh and updates its local pages as the field changes. Direct
-rendering is still planned.
+asks for real-time ray marching. In **SDF modeling**, enable
+**Ray-marched preview** while editing a primitive-only stack. It evaluates
+all five shapes and their ordered Boolean blends directly on the GPU.
+Gizmo drags update immediately, and the background contour job resumes
+when the drag ends. **Save model**, **Update model**, and the bake actions
+use the generated mesh at the chosen resolution.
 
-Start with bounded ray marching of the analytic sphere and box stack.
-Use the same transforms and combination rules as the editor. Write the
-hit depth into the viewport so polygon pieces in front of the SDF
-occlude it correctly. Keep the existing surface extraction for exports
-and for material or hardware paths that need it. A later pass can
-render sparse edited tiles directly and upload only the tiles a brush
-changes.
+Project the stack bounds into the pane and restrict each ray to the
+intersection with those bounds. March a bounded number of steps using the
+analytic field and estimate the surface normal at the hit. Write window
+depth, view-space normals, and linear depth into the same targets as mesh
+pieces. This preserves occlusion with polygon pieces and supplies the
+ambient occlusion and cavity passes in orthographic and perspective views.
 
-Compare silhouettes and depth against the contoured preview in both
-camera modes. Include rays that start inside a shape, thin cuts, and
-overlapping polygon pieces. Measure frame time and GPU memory during
-transforms and brush drags before making direct rendering the default.
+The checkbox is opt-in for each draft. Switching to volume brushes uses
+the mesh. Converted meshes, recipes with volume strokes, flat shading,
+wireframe, backface culling, and glass previews also use the mesh path.
+Direct rendering of sparse edited tiles remains a separate pass. Compare
+frame times and memory on supported hardware before enabling the feature by
+default. Check thin cuts, views that enter a solid, and both sides of an
+occluding polygon piece when comparing the two previews.
+
+A 512×512 software Vulkan probe with four enabled shapes measured 53 ms
+for ray marching and 41 ms for contour-and-draw at 40 cells, including
+readback in both cases. About 14 ms of the mesh path went to CPU
+contouring. These are medians of nine warmed cutter moves on llvmpipe.
+The direct preview reuses the viewport's existing color and depth targets.
 
 ## Beta availability
 

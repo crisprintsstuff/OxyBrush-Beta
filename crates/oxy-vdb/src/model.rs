@@ -618,12 +618,13 @@ impl StrokePreviewCache {
         let first_clay = all.clone().position(|stroke| stroke.operation == BrushOperation::AddClay);
         let base = all.clone().take(first_clay.unwrap_or(count));
         let enabled = primitives.iter().filter(|p| p.enabled);
-        let additions = enabled.clone().filter(|p| p.operation == Operation::Add);
-        let mut bounds = additions
+        let primitive_bounds =
+            oxy_mesh::sdf::primitive_bounds(primitives, source.map_or(Aabb::EMPTY, |source| source.bounds()));
+        let mut bounds = base
             .clone()
-            .map(|p| p.bounds())
-            .chain(base.clone().filter(|stroke| stroke.operation.is_additive()).map(BrushStroke::bounds))
-            .fold(source.map_or(Aabb::EMPTY, |source| source.bounds()), |bounds, next| bounds.union(&next));
+            .filter(|stroke| stroke.operation.is_additive())
+            .map(BrushStroke::bounds)
+            .fold(primitive_bounds, |bounds, next| bounds.union(&next));
         if bounds.is_empty() {
             self.checkpoint = None;
             self.history.clear();
@@ -632,10 +633,6 @@ impl StrokePreviewCache {
                 PreviewMode::Pages => PreviewResult::Pages(PreviewPages { reset: true, updates: Vec::new() }),
             });
         }
-        // A smooth union can extend the zero crossing beyond either
-        // operand. Each union lowers the minimum by at most width / 4.
-        let growth = Vec3::splat(additions.skip(usize::from(source.is_none())).map(|p| p.blend * 0.25).sum());
-        bounds = Aabb { min: bounds.min - growth, max: bounds.max + growth };
 
         // Reserve the same space for every target within this grab's reach.
         // This keeps the lattice stable while the pointer changes direction.

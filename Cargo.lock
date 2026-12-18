@@ -2897,6 +2897,7 @@ dependencies = [
  "oxy-history",
  "oxy-mesh",
  "oxy-sculpt",
+ "oxy-vdb",
  "pollster 1.0.1",
  "rayon",
  "wgpu",
