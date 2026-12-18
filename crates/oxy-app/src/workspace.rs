@@ -10,6 +10,7 @@ pub const LAYOUT_EXTENSION: &str = "oxlayout";
 const LAYOUT_HEADER: &str = "# OxyBrush workspace layout 1";
 const LAYOUT_WITH_MENUS: &str = "# OxyBrush workspace layout 2";
 const LAYOUT_WITH_TOOLBAR: &str = "# OxyBrush workspace layout 3";
+const LAYOUT_WITH_BRUSH_CONTROLS: &str = "# OxyBrush workspace layout 4";
 const MAX_LAYOUT_BYTES: u64 = 20 * 1024;
 pub(crate) const MAX_PINNED_COMMANDS: usize = 16;
 
@@ -113,6 +114,9 @@ pub enum Panel {
     StrokeControls,
     Viewport,
     Addon,
+    BrushSize,
+    BrushStrength,
+    FocalShift,
 }
 
 impl Panel {
@@ -135,7 +139,9 @@ impl Panel {
         Self::History,
     ];
 
-    const DEFAULT_ORDER: [Self; 19] = [
+    pub const BRUSH_CONTROLS: [Self; 3] = [Self::BrushSize, Self::BrushStrength, Self::FocalShift];
+
+    const DEFAULT_ORDER: [Self; 22] = [
         Self::Brushes,
         Self::StrokeControls,
         Self::Viewport,
@@ -154,6 +160,9 @@ impl Panel {
         Self::Topology,
         Self::Presentation,
         Self::History,
+        Self::BrushSize,
+        Self::BrushStrength,
+        Self::FocalShift,
         Self::Addon,
     ];
 
@@ -195,11 +204,18 @@ impl Panel {
             Self::StrokeControls => "Stroke controls",
             Self::Viewport => "Viewport tools",
             Self::Addon => "Add-on tools",
+            Self::BrushSize => "Brush size",
+            Self::BrushStrength => "Brush strength",
+            Self::FocalShift => "Focal shift",
         }
     }
 
     pub fn is_inspector(self) -> bool {
-        !matches!(self, Self::Brushes | Self::StrokeControls | Self::Viewport)
+        !self.is_brush_control() && !matches!(self, Self::Brushes | Self::StrokeControls | Self::Viewport)
+    }
+
+    pub fn is_brush_control(self) -> bool {
+        Self::BRUSH_CONTROLS.contains(&self)
     }
 
     const fn bit(self) -> u32 {
@@ -209,7 +225,7 @@ impl Panel {
     fn default_dock(self) -> Dock {
         match self {
             Self::Brushes => Dock::Left,
-            Self::StrokeControls => Dock::Top,
+            Self::StrokeControls | Self::BrushSize | Self::BrushStrength | Self::FocalShift => Dock::Top,
             _ => Dock::Right,
         }
     }
@@ -223,6 +239,7 @@ pub struct Placement {
 
 pub type Placements = [Placement; Panel::DEFAULT_ORDER.len()];
 const BUILTIN_PANEL_COUNT: usize = Panel::DEFAULT_ORDER.len() - 1;
+const LEGACY_PANEL_COUNT: usize = BUILTIN_PANEL_COUNT - Panel::BRUSH_CONTROLS.len();
 
 fn default_placements() -> Placements {
     Panel::DEFAULT_ORDER.map(|panel| Placement { panel, dock: panel.default_dock() })
@@ -342,6 +359,10 @@ impl WorkspaceSettings {
     }
 
     pub fn place(&mut self, panel: Panel, dock: Dock, before: Option<Panel>) {
+        // Each slider lives in Stroke controls until it is opened in a dock.
+        if panel.is_brush_control() {
+            self.set_open(panel, true);
+        }
         if let Some(key) = &self.addon {
             let placements = &mut self.addon_layouts.get_mut(key).expect("selected add-on layout").placements;
             Self::move_panel(placements, panel, dock, before);
@@ -412,8 +433,12 @@ impl WorkspaceSettings {
     pub fn export_layout(&self, workspace: Workspace) -> String {
         let slot = workspace as usize;
         let menus = &self.custom_menus[slot];
-        let mut text = format!("{LAYOUT_WITH_TOOLBAR}\n");
-        for Placement { panel, dock } in &self.placements[slot][..BUILTIN_PANEL_COUNT] {
+        let split = Panel::BRUSH_CONTROLS.iter().any(|panel| self.panels[slot] & panel.bit() != 0);
+        let header = if split { LAYOUT_WITH_BRUSH_CONTROLS } else { LAYOUT_WITH_TOOLBAR };
+        let mut text = format!("{header}\n");
+        for Placement { panel, dock } in
+            self.placements[slot][..BUILTIN_PANEL_COUNT].iter().filter(|entry| split || !entry.panel.is_brush_control())
+        {
             let state = if self.panels[slot] & panel.bit() != 0 { "open" } else { "closed" };
             let _ = writeln!(text, "{}|{}|{state}", panel.label(), dock.label());
         }
@@ -424,23 +449,24 @@ impl WorkspaceSettings {
 
     pub fn import_layout(&mut self, workspace: Workspace, text: &str) -> Result<(), &'static str> {
         let mut lines = text.lines();
-        let (with_menus, with_toolbar) = match lines.next() {
-            Some(LAYOUT_HEADER) => (false, false),
-            Some(LAYOUT_WITH_MENUS) => (true, false),
-            Some(LAYOUT_WITH_TOOLBAR) => (true, true),
+        let (panel_count, with_menus, with_toolbar) = match lines.next() {
+            Some(LAYOUT_HEADER) => (LEGACY_PANEL_COUNT, false, false),
+            Some(LAYOUT_WITH_MENUS) => (LEGACY_PANEL_COUNT, true, false),
+            Some(LAYOUT_WITH_TOOLBAR) => (LEGACY_PANEL_COUNT, true, true),
+            Some(LAYOUT_WITH_BRUSH_CONTROLS) => (BUILTIN_PANEL_COUNT, true, true),
             _ => return Err("Expected an OxyBrush workspace layout file"),
         };
         let mut placements = default_placements();
-        let mut entries = placements[..BUILTIN_PANEL_COUNT].iter_mut();
+        let mut entries = placements[..panel_count].iter_mut();
         let mut seen = 0;
         let mut open = 0;
-        for line in lines.by_ref().take(BUILTIN_PANEL_COUNT) {
+        for line in lines.by_ref().take(panel_count) {
             let mut fields = line.splitn(3, '|');
             let (Some(panel_label), Some(dock_label), Some(state)) = (fields.next(), fields.next(), fields.next())
             else {
                 return Err("Invalid panel entry in workspace layout");
             };
-            let panel = Panel::DEFAULT_ORDER[..BUILTIN_PANEL_COUNT]
+            let panel = Panel::DEFAULT_ORDER[..panel_count]
                 .iter()
                 .copied()
                 .find(|panel| panel.label() == panel_label)
@@ -609,7 +635,7 @@ mod tests {
 
         let legacy = layout
             .lines()
-            .take(BUILTIN_PANEL_COUNT + 1)
+            .take(LEGACY_PANEL_COUNT + 1)
             .collect::<Vec<_>>()
             .join("\n")
             .replace(LAYOUT_WITH_TOOLBAR, LAYOUT_HEADER);
@@ -643,7 +669,7 @@ mod tests {
         assert_eq!(dest.toolbar(), ["SdfModeling", "Undo"]);
         let v2 = layout
             .lines()
-            .take(BUILTIN_PANEL_COUNT + 2)
+            .take(LEGACY_PANEL_COUNT + 2)
             .collect::<Vec<_>>()
             .join("\n")
             .replace(LAYOUT_WITH_TOOLBAR, LAYOUT_WITH_MENUS);
@@ -677,9 +703,40 @@ mod tests {
         let mut restored = Settings::from_text(&target.to_text()).workspace;
         restored.select_addon(None);
         restored.selected = Workspace::Paint;
-        assert_eq!(restored.placements(), source.placements());
+        // Version 3 round-trips the active arrangement. The inline brush
+        // sliders do not have separate placement records in this file.
+        assert_eq!(restored.export_layout(Workspace::Paint), source.export_layout(Workspace::Sculpt));
         assert!(restored.is_open(Panel::Alpha));
         assert!(!restored.is_open(Panel::Brush));
+    }
+
+    #[test]
+    fn brush_control_placements_round_trip_and_legacy_layouts_group_them() {
+        let mut source = WorkspaceSettings::default();
+        let legacy = source.export_layout(Workspace::Sculpt);
+        assert!(legacy.starts_with(LAYOUT_WITH_TOOLBAR));
+        source.place(Panel::BrushSize, Dock::Left, None);
+        source.place(Panel::BrushStrength, Dock::Left, Some(Panel::BrushSize));
+        source.place(Panel::FocalShift, Dock::Bottom, None);
+        let text = source.export_layout(Workspace::Sculpt);
+        assert!(text.starts_with(LAYOUT_WITH_BRUSH_CONTROLS));
+
+        let mut prefs = Settings::default();
+        prefs.workspace.selected = Workspace::Paint;
+        prefs.workspace.import_layout(Workspace::Paint, &text).unwrap();
+        let mut imported = Settings::from_text(&prefs.to_text()).workspace;
+        assert_eq!(imported.placements(), source.placements());
+        assert!(Panel::BRUSH_CONTROLS.into_iter().all(|panel| imported.is_open(panel)));
+        assert_eq!(imported.export_layout(Workspace::Paint), text);
+        assert_eq!(imported.export_layout(Workspace::Sculpt), legacy);
+
+        let broken = text.replace("Brush strength|Left|open", "Brush size|Left|open");
+        assert!(imported.import_layout(Workspace::Paint, &broken).is_err());
+        assert_eq!(imported.export_layout(Workspace::Paint), text);
+
+        imported.import_layout(Workspace::Paint, &legacy).unwrap();
+        assert!(Panel::BRUSH_CONTROLS.into_iter().all(|panel| !imported.is_open(panel)));
+        assert_eq!(imported.export_layout(Workspace::Paint), legacy);
     }
 
     #[test]
