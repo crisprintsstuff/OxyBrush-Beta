@@ -1,7 +1,7 @@
 use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
-use oxy_mesh::sdf::{Operation, Primitive, Shape};
+use oxy_mesh::sdf::{Group, Operation, Primitive, Shape, Stack};
 use std::cell::Cell;
 
 #[test]
@@ -101,13 +101,14 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         ..Default::default()
     };
     let force_full_evaluation = Cell::new(false);
-    let mut render = |camera: &Camera,
-                      settings: &ViewSettings,
-                      items: &[DrawItem],
-                      stack: Option<(&[Primitive], bool)>| {
+    let render_stack = |renderer: &mut ViewportRenderer,
+                        camera: &Camera,
+                        settings: &ViewSettings,
+                        items: &[DrawItem],
+                        stack: Option<(Stack<'_>, bool)>| {
         renderer.set_sdf_preview(
             &device,
-            stack.map(|(primitives, interactive)| SdfPreview { primitives, material: 0, tinted: false, interactive }),
+            stack.map(|(stack, interactive)| SdfPreview { stack, material: 0, tinted: false, interactive }),
         );
         if force_full_evaluation.get()
             && let Some(scene) = renderer.sdf_preview.as_mut().and_then(|pass| pass.scene.as_mut())
@@ -146,22 +147,26 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         (common, union)
     };
     for view in [camera, Camera { yaw: 0.21, pitch: -0.16, orthographic: true, ..camera }] {
-        let raster = render(&view, &settings, &[mesh], None);
-        let ray = render(&view, &settings, &[], Some((&shapes, false)));
-        let moving = render(&view, &settings, &[], Some((&shapes, true)));
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        let ray = render_stack(&mut renderer, &view, &settings, &[], Some((Stack::flat(&shapes), false)));
+        let moving = render_stack(&mut renderer, &view, &settings, &[], Some((Stack::flat(&shapes), true)));
         let (common, union) = similarity(&raster, &ray);
         assert!(union > 1000 && common * 100 > union * 97, "silhouette overlap {common}/{union}");
         let (common, union) = similarity(&moving, &ray);
         assert!(common * 1000 > union * 995, "moving silhouette overlap {common}/{union}");
-        assert_eq!(render(&view, &settings, &[], Some((&shapes, false))), ray, "settled redraw");
+        assert_eq!(
+            render_stack(&mut renderer, &view, &settings, &[], Some((Stack::flat(&shapes), false))),
+            ray,
+            "settled redraw"
+        );
     }
 
-    let raster = render(&camera, &settings, &[mesh], None);
-    let ray = render(&camera, &settings, &[], Some((&shapes, false)));
-    let see_front = render(&camera, &settings, &[front], Some((&shapes, false)));
-    let only_front = render(&camera, &settings, &[front], None);
-    let see_rear = render(&camera, &settings, &[rear], Some((&shapes, false)));
-    let only_rear = render(&camera, &settings, &[rear], None);
+    let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
+    let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&shapes), false)));
+    let see_front = render_stack(&mut renderer, &camera, &settings, &[front], Some((Stack::flat(&shapes), false)));
+    let only_front = render_stack(&mut renderer, &camera, &settings, &[front], None);
+    let see_rear = render_stack(&mut renderer, &camera, &settings, &[rear], Some((Stack::flat(&shapes), false)));
+    let only_rear = render_stack(&mut renderer, &camera, &settings, &[rear], None);
     let index = |p: Vec3| {
         let offset = Vec2::new(target.viewport[0], target.viewport[1]);
         let size = Vec2::new(target.viewport[2], target.viewport[3]);
@@ -176,9 +181,9 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     assert!(!visible(&raster[hole]) && !visible(&ray[hole]));
     assert_eq!(see_rear[hole], only_rear[hole]);
 
-    let moving = render(&camera, &settings, &[], Some((&shapes, true)));
-    let moving_front = render(&camera, &settings, &[front], Some((&shapes, true)));
-    let moving_rear = render(&camera, &settings, &[rear], Some((&shapes, true)));
+    let moving = render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&shapes), true)));
+    let moving_front = render_stack(&mut renderer, &camera, &settings, &[front], Some((Stack::flat(&shapes), true)));
+    let moving_rear = render_stack(&mut renderer, &camera, &settings, &[rear], Some((Stack::flat(&shapes), true)));
     assert_eq!(moving_front[solid], only_front[solid]);
     assert_eq!(moving_rear[solid], moving[solid]);
     assert!(!visible(&moving[hole]));
@@ -186,9 +191,11 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
 
     // Where the polygon plate crosses the SDF itself, compare which surface
     // wins the depth test, including the rim of the thin subtraction.
-    let full_crossing = render(&camera, &settings, &[crossing], Some((&shapes, false)));
-    let moving_crossing = render(&camera, &settings, &[crossing], Some((&shapes, true)));
-    let plate_pixels = render(&camera, &settings, &[crossing], None);
+    let full_crossing =
+        render_stack(&mut renderer, &camera, &settings, &[crossing], Some((Stack::flat(&shapes), false)));
+    let moving_crossing =
+        render_stack(&mut renderer, &camera, &settings, &[crossing], Some((Stack::flat(&shapes), true)));
+    let plate_pixels = render_stack(&mut renderer, &camera, &settings, &[crossing], None);
     let mut changed = 0;
     let mut overlap = 0;
     for ((full, moving), plate) in full_crossing.iter().zip(&moving_crossing).zip(&plate_pixels) {
@@ -201,34 +208,34 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
 
     let ball = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
     let empty = [ball, Primitive { operation: Operation::Subtract, ..ball }];
-    let background = render(&camera, &settings, &[], None);
-    assert_eq!(render(&camera, &settings, &[], Some((&empty, false))), background);
+    let background = render_stack(&mut renderer, &camera, &settings, &[], None);
+    assert_eq!(render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&empty), false))), background);
 
-    assert_eq!(render(&camera, &settings, &[], Some((&empty, true))), background);
+    assert_eq!(render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&empty), true))), background);
 
     let inside = Camera { distance: 0.45, ..camera };
-    let ray = render(&inside, &settings, &[], Some((&[ball], false)));
-    let raster = render(&inside, &settings, &[sphere], None);
+    let ray = render_stack(&mut renderer, &inside, &settings, &[], Some((Stack::flat(&[ball]), false)));
+    let raster = render_stack(&mut renderer, &inside, &settings, &[sphere], None);
     let center = 62 * SIDE as usize + 64;
     assert!(visible(&ray[center]) && visible(&raster[center]));
     assert!(ray[center].iter().zip(&raster[center]).all(|(&a, &b)| a.abs_diff(b) < 6));
 
-    let moving_inside = render(&inside, &settings, &[], Some((&[ball], true)));
+    let moving_inside = render_stack(&mut renderer, &inside, &settings, &[], Some((Stack::flat(&[ball]), true)));
     assert!(moving_inside[center].iter().zip(&ray[center]).all(|(&a, &b)| a.abs_diff(b) < 4));
 
     // The normal and linear depth targets must also be populated for the
     // existing post-processing path, even with no polygon draw items.
     let shaded = ViewSettings { anti_aliasing: true, cavity: 0.8, ambient_occlusion: 0.7, ..settings };
-    let shaded_ray = render(&camera, &shaded, &[], Some((&shapes, false)));
+    let shaded_ray = render_stack(&mut renderer, &camera, &shaded, &[], Some((Stack::flat(&shapes), false)));
     assert!(visible(&shaded_ray[solid]));
-    let shaded_moving = render(&camera, &shaded, &[], Some((&shapes, true)));
+    let shaded_moving = render_stack(&mut renderer, &camera, &shaded, &[], Some((Stack::flat(&shapes), true)));
     assert!(visible(&shaded_moving[solid]));
 
     // Mix far and near operands in stack order. The cylindrical intersection
     // trims the blended pair, and the rounded box after it adds new volume.
     let dispersed = skipping_fixture(&shapes);
     assert_ne!(
-        Scene::new(SdfPreview { primitives: &dispersed, material: 0, tinted: false, interactive: false })
+        Scene::new(SdfPreview { stack: Stack::flat(&dispersed), material: 0, tinted: false, interactive: false })
             .unwrap()
             .flags[3],
         0
@@ -236,9 +243,11 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     for view in [camera, Camera { orthographic: true, yaw: -0.36, pitch: 0.25, ..camera }, inside] {
         for moving in [false, true] {
             force_full_evaluation.set(true);
-            let reference = render(&view, &shaded, &[crossing], Some((&dispersed, moving)));
+            let reference =
+                render_stack(&mut renderer, &view, &shaded, &[crossing], Some((Stack::flat(&dispersed), moving)));
             force_full_evaluation.set(false);
-            let optimized = render(&view, &shaded, &[crossing], Some((&dispersed, moving)));
+            let optimized =
+                render_stack(&mut renderer, &view, &shaded, &[crossing], Some((Stack::flat(&dispersed), moving)));
             assert!(
                 reference.iter().zip(&optimized).all(|(a, b)| a == b),
                 "shape skipping changed the render, camera {view:?}, moving {moving}"
@@ -254,8 +263,60 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         Operation::Intersect,
     ));
     for moving in [false, true] {
-        assert_eq!(render(&camera, &settings, &[], Some((&disjoint, moving))), background);
+        assert_eq!(
+            render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&disjoint), moving))),
+            background
+        );
     }
+    let grouped_shapes = [
+        Primitive::new(
+            Shape::RoundedBox { size: Vec3::new(1.9, 1.6, 1.1), rounding: 0.11, degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        ),
+        Primitive::new(Shape::Capsule { radius: 0.16, length: 1.7, degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add),
+        Primitive {
+            blend: 0.10,
+            ..Primitive::new(
+                Shape::Cylinder { radius: 0.15, height: 1.8, degrees: Vec3::ZERO },
+                Vec3::X * 0.23,
+                Operation::Add,
+            )
+        },
+        Primitive { blend: 0.18, ..Primitive::new(Shape::Sphere { radius: 1.12 }, Vec3::ZERO, Operation::Intersect) },
+    ];
+    let group = Group {
+        center: Vec3::X * 0.21,
+        degrees: Vec3::X * 90.0,
+        scale: 1.28,
+        blend: 0.05,
+        operation: Operation::Subtract,
+        ..Group::new(1, 2, Vec3::ZERO)
+    };
+    let group_stack = Stack { primitives: &grouped_shapes, groups: &[group] };
+    let mut contour = oxy_vdb::model::bake_stack(None, group_stack, &[], 128, false).unwrap().unwrap();
+    assert!(contour.raycast(group.center + Vec3::Z, Vec3::NEG_Z).is_none(), "the transformed group cuts through");
+    assert!(contour.raycast(Vec3::new(-0.4, 0.0, 1.0), Vec3::NEG_Z).is_some());
+    // Finish the previous readbacks before replacing the polygon reference.
+    renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
+    for moving in [false, true] {
+        let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((group_stack, moving)));
+        let (common, union) = similarity(&raster, &ray);
+        assert!(union > 1000 && common * 100 > union * 97, "group silhouette overlap {common}/{union}");
+        let hole = index(group.center);
+        assert!(!visible(&raster[hole]) && !visible(&ray[hole]), "the group tunnel stays open");
+    }
+    let group_solid = Group { start: 0, operation: Operation::Add, ..group };
+    let only_group = Stack { primitives: &grouped_shapes[1..3], groups: &[group_solid] };
+    let added = render_stack(&mut renderer, &camera, &settings, &[], Some((only_group, false)));
+    assert!(visible(&added[index(group.center)]), "a group can seed the main stack");
+
+    let intersect_group = Group { operation: Operation::Intersect, ..group };
+    let intersect = Stack { primitives: &grouped_shapes, groups: &[intersect_group] };
+    let overlap = render_stack(&mut renderer, &camera, &settings, &[], Some((intersect, false)));
+    assert!(visible(&overlap[index(group.center)]));
+    assert!(!visible(&overlap[index(Vec3::NEG_X * 0.4)]));
 }
 
 fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {

@@ -520,6 +520,7 @@ impl Change {
                 std::mem::size_of_val(model.as_ref())
                     + model.source.as_ref().map_or(0, |source| source.bytes())
                     + std::mem::size_of_val(model.primitives.as_slice())
+                    + std::mem::size_of_val(model.groups.as_slice())
                     + std::mem::size_of_val(model.brush_strokes.as_slice())
                     + model.brush_strokes.iter().map(|s| std::mem::size_of_val(s.points.as_slice())).sum::<usize>()
             }),

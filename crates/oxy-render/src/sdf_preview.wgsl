@@ -7,6 +7,11 @@ struct SdfShape {
     codes: vec4<u32>,
 };
 
+struct SdfGroup {
+    codes: vec4<u32>,
+    blend: vec4<f32>,
+};
+
 struct SdfUniforms {
     inverse: mat4x4<f32>,
     lower: vec4<f32>,
@@ -16,6 +21,8 @@ struct SdfUniforms {
     depth_projection: vec4<f32>,
     flags: vec4<u32>,
     shapes: array<SdfShape, 16>,
+    groups: array<SdfGroup, 16>,
+    group_count: vec4<u32>,
 };
 
 @group(1) @binding(8) var<uniform> sdf: SdfUniforms;
@@ -67,14 +74,20 @@ fn sdf_smooth_min(a: f32, b: f32, width: f32) -> f32 {
     return hard;
 }
 
-fn sdf_field(p: vec3<f32>) -> f32 {
-    // The CPU skips operations before the first enabled Add.
-    let first = sdf.shapes[0];
-    var field = sdf_distance(first, p - first.center_blend.xyz);
-    for (var i = 1u; i < sdf.flags.x; i++) {
+fn sdf_combine(field: f32, d: f32, operation: u32, width: f32) -> f32 {
+    switch operation {
+        case 1u: { return -sdf_smooth_min(-field, d, width); }
+        case 2u: { return -sdf_smooth_min(-field, -d, width); }
+        default: { return sdf_smooth_min(field, d, width); }
+    }
+}
+
+fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
+    var field = base;
+    for (var i = start; i < end; i++) {
         let shape = sdf.shapes[i];
         let offset = p - shape.center_blend.xyz;
-        if (sdf.flags.w != 0u && shape.codes.x != 0u && shape.codes.y != 2u) {
+        if (sdf.flags.w != 0u && shape.codes.z != 0u) {
             // The signed distance to the enclosing box is a lower bound.
             // Its largest axis distance is a cheaper, looser lower bound.
             // The uploaded box includes the full blend width and f32 slack.
@@ -86,14 +99,30 @@ fn sdf_field(p: vec3<f32>) -> f32 {
             }
         }
         let d = sdf_distance(shape, offset);
-        let width = shape.center_blend.w;
-        switch shape.codes.y {
-            case 1u: { field = -sdf_smooth_min(-field, d, width); }
-            case 2u: { field = -sdf_smooth_min(-field, -d, width); }
-            default: { field = sdf_smooth_min(field, d, width); }
-        }
+        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w);
     }
     return field;
+}
+
+fn sdf_field(p: vec3<f32>) -> f32 {
+    if (sdf.group_count.x == 0u) {
+        let first = sdf.shapes[0];
+        return sdf_fold(p, sdf_distance(first, p - first.center_blend.xyz), 1u, sdf.flags.x);
+    }
+
+    // Larger than any supported distance. The first Add replaces it,
+    // and an empty stretch before that Add cannot seed the field.
+    let empty = 1e30;
+    var next = 0u;
+    var field = empty;
+    for (var i = 0u; i < sdf.group_count.x; i++) {
+        let g = sdf.groups[i];
+        field = sdf_fold(p, field, next, g.codes.x);
+        let inner = sdf_fold(p, empty, g.codes.x, g.codes.y);
+        field = sdf_combine(field, inner, g.codes.z, g.blend.x);
+        next = g.codes.y;
+    }
+    return sdf_fold(p, field, next, sdf.flags.x);
 }
 
 fn sdf_interval(near: vec3<f32>, dir: vec3<f32>, limit: f32) -> vec2<f32> {

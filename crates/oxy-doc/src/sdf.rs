@@ -1,7 +1,7 @@
 //! Source, primitive, and brush recipe accompanying a generated SDF piece.
 
 use glam::Vec3;
-use oxy_mesh::sdf::{BrushStroke, MeshSource, Primitive};
+use oxy_mesh::sdf::{BrushStroke, Group, MeshSource, Primitive};
 use oxy_mesh::{Mesh, MeshData};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub struct SdfModel {
     pub source: Option<Arc<MeshSource>>,
     pub primitives: Vec<Primitive>,
+    pub groups: Vec<Group>,
     pub brush_strokes: Vec<BrushStroke>,
     pub resolution: u32,
     pub adaptive_detail: bool,
@@ -24,6 +25,7 @@ impl SdfModel {
         Self {
             source: None,
             primitives,
+            groups: Vec::new(),
             brush_strokes: Vec::new(),
             resolution,
             adaptive_detail: false,

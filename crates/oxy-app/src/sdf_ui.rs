@@ -1,6 +1,7 @@
 //! Per-project SDF modeling draft and its background mesh preview.
 
 mod brush;
+mod groups;
 
 use crate::document::Document;
 use crate::editor::{Editor, JobResult, insert_piece_hiding_sources};
@@ -12,7 +13,7 @@ use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
 use oxy_topo::sdf_model::{
-    self, BrushOperation, MeshSource, Operation, PreviewPages, Primitive, Shape, StrokePreviewCache,
+    self, BrushOperation, Group, MeshSource, Operation, PreviewPages, Primitive, Shape, Stack, StrokePreviewCache,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,8 +35,10 @@ pub(crate) struct Draft {
     source: Option<Arc<MeshSource>>,
     copy: bool,
     shapes: Vec<Primitive>,
+    groups: Vec<Group>,
     anchor: Vec3,
     selected: usize,
+    selected_group: Option<usize>,
     gizmo: GizmoMode,
     drag: Option<ShapeDrag>,
     brushes: brush::Brushes,
@@ -79,9 +82,15 @@ enum DraftPreview {
 
 struct ShapeDrag {
     start: Vec2,
-    original: Primitive,
+    original: DragTarget,
     revision: u64,
     input: pose::DragInput,
+}
+
+#[derive(Clone, Copy)]
+enum DragTarget {
+    Shape(usize, Primitive),
+    Group(usize, Group),
 }
 
 impl Draft {
@@ -94,8 +103,10 @@ impl Draft {
             source: None,
             copy: false,
             shapes,
+            groups: Vec::new(),
             anchor,
             selected: 0,
+            selected_group: None,
             gizmo: GizmoMode::Move,
             drag: None,
             brushes: brush::Brushes::new(span),
@@ -119,8 +130,11 @@ impl Draft {
         let center =
             self.shapes.get(self.selected).map_or(self.anchor, |p| p.center + Vec3::X * (p.bounds().extent().x * 0.4));
         let center = center.clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
-        self.selected = self.shapes.len();
-        self.shapes.push(Primitive::new(shape, center, Operation::Add));
+        self.insert_shape(Primitive::new(shape, center, Operation::Add));
+    }
+
+    fn stack(&self) -> Stack<'_> {
+        Stack { primitives: &self.shapes, groups: &self.groups }
     }
 
     fn move_selected_shape(&mut self, index: usize) {
@@ -174,6 +188,7 @@ impl Draft {
     fn has_recipe_changes(&self, scene: &Scene) -> bool {
         self.target.and_then(|(id, _)| scene.get(id)?.sdf_model.as_deref()).is_none_or(|model| {
             model.primitives != self.shapes
+                || model.groups != self.groups
                 || model.brush_strokes != self.brushes.strokes
                 || model.resolution != self.resolution
                 || model.adaptive_detail != self.adaptive_detail
@@ -243,6 +258,7 @@ pub(crate) fn open(ed: &mut Editor) {
     let anchor = shape.map_or(bounds.center(), |shape| shape.center);
     let span = if bounds.is_empty() { framing } else { bounds }.extent().max_element();
     let mut draft = Draft::new(anchor, model.primitives.clone(), span);
+    draft.groups.clone_from(&model.groups);
     draft.selected = selected;
     draft.source = model.source.clone();
     draft.resolution = model.resolution;
@@ -384,10 +400,10 @@ fn ray_shading_supported(ed: &Editor) -> bool {
     !view.flat_shading && !view.backface_culling && !view.wireframe && !glass
 }
 
-pub(crate) fn ray_shapes(ed: &Editor) -> Option<&[Primitive]> {
+pub(crate) fn ray_shapes(ed: &Editor) -> Option<Stack<'_>> {
     let draft = ed.sdf_draft.as_ref()?;
     (draft.ray_preview && draft.can_ray_march() && viewport_active(ed) && ray_shading_supported(ed))
-        .then_some(draft.shapes.as_slice())
+        .then_some(draft.stack())
 }
 
 fn schedule(ed: &mut Editor) {
@@ -405,6 +421,7 @@ fn schedule(ed: &mut Editor) {
         return;
     }
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
+    let groups = draft.groups.clone();
     let source = draft.source.clone();
     let strokes = draft.brushes.strokes.clone();
     let pending = draft.brushes.pending();
@@ -421,11 +438,24 @@ fn schedule(ed: &mut Editor) {
     ed.start_draft_job(PREVIEW_JOB.into(), move || {
         let result = if page_preview {
             cache
-                .pages_with_source(source.as_ref(), &shapes, &strokes, pending.as_ref(), resolution)
+                .pages_with_stack(
+                    source.as_ref(),
+                    Stack { primitives: &shapes, groups: &groups },
+                    &strokes,
+                    pending.as_ref(),
+                    resolution,
+                )
                 .map(DraftPreview::Pages)
         } else {
             cache
-                .mesh_with_source(source.as_ref(), &shapes, &strokes, pending.as_ref(), resolution, adaptive_detail)
+                .mesh_with_stack(
+                    source.as_ref(),
+                    Stack { primitives: &shapes, groups: &groups },
+                    &strokes,
+                    pending.as_ref(),
+                    resolution,
+                    adaptive_detail,
+                )
                 .map(|mesh| {
                     DraftPreview::Mesh(mesh.map(|mut mesh| {
                         if show_mask {
@@ -542,10 +572,17 @@ fn bake_mesh(ed: &mut Editor, guides: bool) {
     if let Some(resolution) = draft.bake_resolution {
         let (id, revision, history) = (draft.id, draft.revision, ed.history.revision());
         let (source, shapes, strokes) = (draft.source.clone(), draft.shapes.clone(), draft.brushes.strokes.clone());
+        let groups = draft.groups.clone();
         let adaptive_detail = draft.adaptive_detail;
         ed.start_draft_job(BAKE_JOB.into(), move || {
-            let mesh = sdf_model::bake_mesh(source.as_ref(), &shapes, &strokes, resolution, adaptive_detail)?
-                .ok_or("The SDF model has no surface at this bake resolution")?;
+            let mesh = sdf_model::bake_stack(
+                source.as_ref(),
+                Stack { primitives: &shapes, groups: &groups },
+                &strokes,
+                resolution,
+                adaptive_detail,
+            )?
+            .ok_or("The SDF model has no surface at this bake resolution")?;
             Ok(JobResult::SdfBake(Box::new(Bake { draft: id, revision, history, resolution, guides, mesh })))
         });
         return;
@@ -624,6 +661,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     let mut mesh = draft.mesh.unwrap_or_else(|| Mesh::new(Vec::new(), Vec::new()));
     mesh.mask.fill(0.0);
     let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
+    model.groups = draft.groups;
     model.source = draft.source;
     model.brush_strokes = draft.brushes.strokes;
     model.adaptive_detail = draft.adaptive_detail;
@@ -671,6 +709,16 @@ fn dimension(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeIn
     .inner
 }
 
+fn shape_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Sphere { .. } => "sphere",
+        Shape::Box { .. } => "box",
+        Shape::Cylinder { .. } => "cylinder",
+        Shape::Capsule { .. } => "capsule",
+        Shape::RoundedBox { .. } => "rounded box",
+    }
+}
+
 fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     let mut changed = false;
     let degrees = Vec3::ZERO;
@@ -691,100 +739,84 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             }
         });
     });
-    egui::ScrollArea::vertical().max_height(104.0).show(ui, |ui| {
-        for (index, shape) in draft.shapes.iter().enumerate() {
-            let operation = match shape.operation {
-                Operation::Add => "Add",
-                Operation::Subtract => "Subtract",
-                Operation::Intersect => "Intersect",
-            };
-            let name = match shape.shape {
-                Shape::Sphere { .. } => "sphere",
-                Shape::Box { .. } => "box",
-                Shape::Cylinder { .. } => "cylinder",
-                Shape::Capsule { .. } => "capsule",
-                Shape::RoundedBox { .. } => "rounded box",
-            };
+    egui::ScrollArea::vertical().max_height(144.0).show(ui, |ui| {
+        for index in 0..draft.shapes.len() {
+            let shape = draft.shapes[index];
+            let owner = draft.group_for(index);
+            if let Some(i) = owner {
+                let g = draft.groups[i];
+                if index == g.start {
+                    let disabled = if g.enabled { "" } else { " (disabled)" };
+                    let label = format!("{} group {}{disabled}", groups::operation_name(g.operation), i + 1);
+                    if ui.selectable_label(draft.selected_group == Some(i), label).clicked() {
+                        draft.select_group(i);
+                    }
+                }
+            }
             let disabled = if shape.enabled { "" } else { " (disabled)" };
-            ui.selectable_value(&mut draft.selected, index, format!("{}. {operation} {name}{disabled}", index + 1));
+            let label = format!(
+                "{}. {} {}{disabled}",
+                index + 1,
+                groups::operation_name(shape.operation),
+                shape_name(shape.shape)
+            );
+            let selected = draft.selected_group.is_none() && draft.selected == index;
+            let clicked = if owner.is_some() {
+                ui.indent(("sdf member", index), |ui| ui.selectable_label(selected, label).clicked()).inner
+            } else {
+                ui.selectable_label(selected, label).clicked()
+            };
+            if clicked {
+                draft.select_shape(index);
+            }
         }
     });
-    if let Some(p) = draft.shapes.get_mut(draft.selected) {
-        let can_rotate = !matches!(p.shape, Shape::Sphere { .. });
-        if !can_rotate && draft.gizmo == GizmoMode::Rotate {
-            draft.gizmo = GizmoMode::Move;
-        }
-        ui.horizontal(|ui| {
-            ui.label("Viewport");
-            for mode in [GizmoMode::Move, GizmoMode::Scale, GizmoMode::Rotate] {
-                ui.add_enabled_ui(mode != GizmoMode::Rotate || can_rotate, |ui| {
-                    ui.selectable_value(&mut draft.gizmo, mode, mode.label());
-                });
+    if draft.selected_group.is_some() {
+        changed |= groups::group_controls(ui, draft);
+    } else {
+        let member = draft.member_group();
+        if let Some(p) = draft.shapes.get_mut(draft.selected) {
+            groups::viewport_controls(ui, &mut draft.gizmo, !matches!(p.shape, Shape::Sphere { .. }));
+            changed |= groups::boolean_controls(ui, &mut p.operation, &mut p.blend, &mut p.enabled);
+            let max = sdf_model::MAX_POSITION;
+            if let Some(group) = member {
+                let mut local = p.center - group.pivot;
+                if xyz(ui, "Member position", &mut local, 0.01, -2.0 * max..=2.0 * max) {
+                    p.center = (group.pivot + local).clamp(Vec3::splat(-max), Vec3::splat(max));
+                    changed = true;
+                }
+            } else {
+                changed |= xyz(ui, "Position", &mut p.center, 0.01, -max..=max);
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            changed |= ui.selectable_value(&mut p.operation, Operation::Add, "Add").changed();
-            changed |= ui.selectable_value(&mut p.operation, Operation::Subtract, "Subtract").changed();
-            changed |= ui
-                .selectable_value(&mut p.operation, Operation::Intersect, "Intersect")
-                .on_hover_text("Keep only the volume shared with the result above this row.")
-                .changed();
-        });
-        ui.horizontal_wrapped(|ui| {
-            changed |=
-                ui.checkbox(&mut p.enabled, "Enabled").on_hover_text("Include this shape in the result.").changed();
-            ui.label("Blend");
-            changed |= ui
-                .add(DragValue::new(&mut p.blend).speed(0.01).range(0.0..=sdf_model::MAX_SIZE))
-                .on_hover_text("Join width in model units. Zero gives a sharp edge.")
-                .changed();
-        });
-        changed |= xyz(ui, "Position", &mut p.center, 0.01, -sdf_model::MAX_POSITION..=sdf_model::MAX_POSITION);
-        let sizes = sdf_model::MIN_SIZE..=sdf_model::MAX_SIZE;
-        match &mut p.shape {
-            Shape::Sphere { radius } => {
-                changed |= dimension(ui, "Radius", radius, sizes);
+            let sizes = sdf_model::MIN_SIZE..=sdf_model::MAX_SIZE;
+            match &mut p.shape {
+                Shape::Sphere { radius } => {
+                    changed |= dimension(ui, "Radius", radius, sizes);
+                }
+                Shape::Box { size, .. } => {
+                    changed |= xyz(ui, "Size", size, 0.01, sizes);
+                }
+                Shape::Cylinder { radius, height, .. } => {
+                    changed |= dimension(ui, "Radius", radius, sizes.clone());
+                    changed |= dimension(ui, "Height", height, sizes);
+                }
+                Shape::Capsule { radius, length, .. } => {
+                    changed |= dimension(ui, "Radius", radius, sizes);
+                    changed |= dimension(ui, "Straight length", length, 0.0..=sdf_model::MAX_SIZE);
+                }
+                Shape::RoundedBox { size, rounding, .. } => {
+                    changed |= xyz(ui, "Size", size, 0.01, sizes);
+                    let limit = size.min_element() * 0.5;
+                    *rounding = rounding.min(limit);
+                    changed |= dimension(ui, "Corner radius", rounding, 0.0..=limit);
+                }
             }
-            Shape::Box { size, .. } => {
-                changed |= xyz(ui, "Size", size, 0.01, sizes);
+            if let Some(degrees) = p.shape.degrees_mut() {
+                changed |= xyz(ui, "Rotation (°)", degrees, 0.5, -180.0..=180.0);
             }
-            Shape::Cylinder { radius, height, .. } => {
-                changed |= dimension(ui, "Radius", radius, sizes.clone());
-                changed |= dimension(ui, "Height", height, sizes);
-            }
-            Shape::Capsule { radius, length, .. } => {
-                changed |= dimension(ui, "Radius", radius, sizes);
-                changed |= dimension(ui, "Straight length", length, 0.0..=sdf_model::MAX_SIZE);
-            }
-            Shape::RoundedBox { size, rounding, .. } => {
-                changed |= xyz(ui, "Size", size, 0.01, sizes);
-                let limit = size.min_element() * 0.5;
-                *rounding = rounding.min(limit);
-                changed |= dimension(ui, "Corner radius", rounding, 0.0..=limit);
-            }
-        }
-        if let Some(degrees) = p.shape.degrees_mut() {
-            changed |= xyz(ui, "Rotation (°)", degrees, 0.5, -180.0..=180.0);
         }
     }
-    if !draft.shapes.is_empty() {
-        ui.horizontal(|ui| {
-            let selected = draft.selected;
-            if ui.add_enabled(selected > 0, Button::new("Move earlier")).clicked() {
-                draft.move_selected_shape(selected - 1);
-                changed = true;
-            }
-            if ui.add_enabled(selected + 1 < draft.shapes.len(), Button::new("Move later")).clicked() {
-                draft.move_selected_shape(selected + 1);
-                changed = true;
-            }
-            if ui.button("Remove shape").clicked() {
-                draft.shapes.remove(draft.selected);
-                draft.selected = draft.selected.min(draft.shapes.len().saturating_sub(1));
-                changed = true;
-            }
-        });
-    }
+    changed |= groups::stack_actions(ui, draft);
     changed
 }
 
@@ -916,11 +948,15 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         });
     if frame {
         let preview = if draft.ray_preview && draft.can_ray_march() && ray_shading {
-            oxy_mesh::sdf::primitive_bounds(&draft.shapes, oxy_mesh::Aabb::EMPTY)
+            draft.stack().bounds(oxy_mesh::Aabb::EMPTY)
         } else {
             draft.mesh.as_ref().map_or(oxy_mesh::Aabb::EMPTY, Mesh::bounds)
         };
-        let bounds = draft.shapes.get(draft.selected).map_or(preview, |shape| preview.union(&shape.bounds()));
+        let bounds = draft.selection_box().map_or(preview, |(center, half, rotation, _)| {
+            let axes = Mat3::from_quat(rotation);
+            let half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
+            preview.union(&oxy_mesh::Aabb { min: center - half, max: center + half })
+        });
         if bounds.min.is_finite() && bounds.max.is_finite() {
             ed.orbit_pivot = None;
             ed.camera.frame(bounds);
@@ -952,22 +988,20 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
         }
         return;
     }
-    let Some(shape) = draft.shapes.get(draft.selected) else { return };
-    let half = shape.shape.half_size();
-    let rotation = shape.shape.rotation();
+    let Some((center, half, rotation, enabled)) = draft.selection_box() else { return };
     let corners: [Vec3; 8] = std::array::from_fn(|i| {
         let offset = Vec3::new(
             if i & 1 == 0 { -half.x } else { half.x },
             if i & 2 == 0 { -half.y } else { half.y },
             if i & 4 == 0 { -half.z } else { half.z },
         );
-        shape.center + rotation * offset
+        center + rotation * offset
     });
     let ppp = ed.pixels_per_point;
     let full = [canvas.min.x * ppp, canvas.min.y * ppp, canvas.width() * ppp, canvas.height() * ppp];
     let panes = crate::split_view::pane_rects(ed.split, full, ed.split_ratio);
     let count = if ed.split.is_split() { 2 } else { 1 };
-    let color = if shape.enabled { ui.visuals().selection.stroke.color } else { ui.visuals().weak_text_color() };
+    let color = if enabled { ui.visuals().selection.stroke.color } else { ui.visuals().weak_text_color() };
     let stroke = Stroke::new(1.0, color);
     for (camera, [x, y, width, height]) in ed.pane_cameras().into_iter().zip(panes).take(count) {
         let pane = Rect::from_min_size(pos2(x, y) / ppp, vec2(width, height) / ppp);
@@ -995,11 +1029,23 @@ pub(crate) fn dragging(ed: &Editor) -> bool {
 
 pub(crate) fn gizmo_layout(ed: &Editor) -> Option<(GizmoMode, pose::Layout)> {
     let draft = ed.sdf_draft.as_ref().filter(|draft| draft.brush_operation().is_none())?;
-    let shape = draft.shapes.get(draft.selected)?;
+    let is_group = draft.selected_group.is_some();
+    let (center, rotation, uniform) = if let Some(i) = draft.selected_group {
+        let g = draft.groups[i];
+        (g.center, g.rotation(), true)
+    } else {
+        let p = *draft.shapes.get(draft.selected)?;
+        let (world, rotation) = draft.member_group().map_or((p, p.shape.rotation()), |g| g.transform_shape(p));
+        (world.center, rotation, matches!(p.shape, Shape::Sphere { .. }))
+    };
     let mode = draft.gizmo;
-    let axes = if mode == GizmoMode::Move { Mat3::IDENTITY } else { Mat3::from_quat(shape.shape.rotation()) };
-    let mut layout = ed.gizmo_layout_at(mode, shape.center, axes)?;
-    if matches!(shape.shape, Shape::Sphere { .. }) && mode == GizmoMode::Scale {
+    let axes = if mode == GizmoMode::Move || (mode == GizmoMode::Scale && is_group) {
+        Mat3::IDENTITY
+    } else {
+        Mat3::from_quat(rotation)
+    };
+    let mut layout = ed.gizmo_layout_at(mode, center, axes)?;
+    if uniform && mode == GizmoMode::Scale {
         layout.axes = [None; 3];
         layout.planes = [None; 3];
     }
@@ -1018,8 +1064,12 @@ pub(crate) fn start_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     let Some(handle) = layout.pick(local, pose::PICK_PT * ed.pixels_per_point) else { return false };
     let input = ed.gizmo_drag_input(&layout, mode, handle, local);
     let draft = ed.sdf_draft.as_mut().expect("layout belongs to a draft");
-    draft.drag =
-        Some(ShapeDrag { start: pixel, original: draft.shapes[draft.selected], revision: draft.revision, input });
+    let original = if let Some(i) = draft.selected_group {
+        DragTarget::Group(i, draft.groups[i])
+    } else {
+        DragTarget::Shape(draft.selected, draft.shapes[draft.selected])
+    };
+    draft.drag = Some(ShapeDrag { start: pixel, original, revision: draft.revision, input });
     true
 }
 
@@ -1027,6 +1077,11 @@ pub(crate) fn start_drag(ed: &mut Editor, pixel: Vec2) -> bool {
 // same factor for uniform scaling. The cross section stays circular.
 fn radial_scale(scale: Vec3) -> f32 {
     if (scale.x - 1.0).abs() >= (scale.z - 1.0).abs() { scale.x } else { scale.z }
+}
+
+fn euler_degrees(rotation: Quat) -> Vec3 {
+    let (z, y, x) = rotation.normalize().to_euler(EulerRot::ZYX);
+    (Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI)).clamp(Vec3::splat(-180.0), Vec3::splat(180.0))
 }
 
 pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
@@ -1039,14 +1094,29 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     drag.input.delta = pixel - drag.start;
     drag.input.snap = snap.then_some(pose::Snap::DEFAULT);
     let transform = pose::drag_transform(&drag.input);
-    let mut shape = drag.original;
-    match drag.input.mode {
+    let mode = drag.input.mode;
+    let axes = drag.input.axis_dirs;
+    let (index, mut shape) = match drag.original {
+        DragTarget::Group(index, original) => {
+            let group = groups::drag_group(original, mode, transform);
+            if group != draft.groups[index] {
+                draft.groups[index] = group;
+                draft.changed();
+            }
+            return true;
+        }
+        DragTarget::Shape(index, original) => (index, original),
+    };
+    let member = draft.group_for(index).map(|i| draft.groups[i]);
+    match mode {
         GizmoMode::Move => {
             let limit = Vec3::splat(sdf_model::MAX_POSITION);
-            shape.center = (shape.center + transform.translate).clamp(-limit, limit);
+            let delta =
+                member.map_or(transform.translate, |g| g.rotation().conjugate() * transform.translate / g.scale);
+            shape.center = (shape.center + delta).clamp(-limit, limit);
         }
         GizmoMode::Scale if transform.linear != Mat3::IDENTITY => {
-            let scale = Vec3::from_array(drag.input.axis_dirs.map(|axis| (transform.linear * axis).length()));
+            let scale = Vec3::from_array(axes.map(|axis| (transform.linear * axis).length()));
             let clamp = |size: f32| size.clamp(sdf_model::MIN_SIZE, sdf_model::MAX_SIZE);
             match &mut shape.shape {
                 Shape::Sphere { radius } => *radius = clamp(*radius * scale.x),
@@ -1066,17 +1136,17 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
             }
         }
         GizmoMode::Rotate if transform.linear != Mat3::IDENTITY => {
-            let rotation = Quat::from_mat3(&transform.linear) * shape.shape.rotation();
+            let delta = Quat::from_mat3(&transform.linear);
+            let local = member.map_or(delta, |g| g.rotation().conjugate() * delta * g.rotation());
+            let rotation = local * shape.shape.rotation();
             if let Some(degrees) = shape.shape.degrees_mut() {
-                let (z, y, x) = rotation.normalize().to_euler(EulerRot::ZYX);
-                *degrees = (Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI))
-                    .clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
+                *degrees = euler_degrees(rotation);
             }
         }
         _ => {}
     }
-    if shape.valid() && shape != draft.shapes[draft.selected] {
-        draft.shapes[draft.selected] = shape;
+    if shape.valid() && shape != draft.shapes[index] {
+        draft.shapes[index] = shape;
         draft.changed();
     }
     true
@@ -1092,7 +1162,10 @@ pub(crate) fn end_drag(ed: &mut Editor, cancel: bool) -> bool {
     let Some(drag) = draft.drag.take() else { return false };
     if draft.revision != drag.revision {
         if cancel {
-            draft.shapes[draft.selected] = drag.original;
+            match drag.original {
+                DragTarget::Shape(i, p) => draft.shapes[i] = p,
+                DragTarget::Group(i, g) => draft.groups[i] = g,
+            }
         }
         // A gesture may have left a low-resolution mesh visible.
         // Rebuild at the requested resolution before saving or baking.
@@ -1133,6 +1206,112 @@ mod tests {
             ed.poll_job();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn grouped_sdf_matches_the_bake_and_reopened_project() {
+        use crate::editor::PointerButton;
+
+        let mut ed = Editor::for_tests();
+        ed.scene = Scene::empty();
+        ed.canvas = [16.0, 30.0, 800.0, 600.0];
+        let origin = Vec2::new(ed.canvas[0], ed.canvas[1]);
+        ed.camera.frame(oxy_mesh::Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE });
+        ed.camera.snap(0.0, 0.0);
+        let block = Primitive::new(
+            Shape::RoundedBox { size: Vec3::new(1.9, 1.5, 1.0), rounding: 0.1, degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        );
+        let cutter = Primitive::new(
+            Shape::Cylinder { radius: 0.16, height: 2.0, degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        );
+        let trim = Primitive {
+            blend: 0.05,
+            ..Primitive::new(Shape::Sphere { radius: 1.3 }, Vec3::ZERO, Operation::Intersect)
+        };
+        let mut draft = Draft::new(Vec3::ZERO, vec![block, cutter, trim], 1.9);
+        draft.select_shape(1);
+        assert!(draft.group_through(2));
+        draft.groups[0].operation = Operation::Subtract;
+        draft.groups[0].blend = 0.04;
+        draft.groups[0].degrees = Vec3::X * 90.0;
+        draft.groups[0].scale = 1.35;
+        draft.resolution = 64;
+        draft.ray_preview = true;
+        ed.sdf_draft = Some(draft);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+
+        let (_, layout) = gizmo_layout(&ed).unwrap();
+        ed.pointer_moved(origin + layout.center);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(ed.pointer_moved(origin + layout.center + Vec2::X * 34.0));
+        schedule(&mut ed);
+        let stack = ray_shapes(&ed).unwrap();
+        assert!(stack.groups[0].center.x > 0.05);
+        assert_eq!(stack.primitives, [block, cutter, trim]);
+        assert!(ed.job.is_none(), "the group updates the ray preview before remeshing");
+        let group = stack.groups[0];
+        ed.pointer_released();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+
+        let hole = group.center + Vec3::Z;
+        let solid = Vec3::new(-0.5, 0.0, 1.0);
+        let check = |mesh: &Mesh| {
+            assert!(mesh.raycast(hole, Vec3::NEG_Z).is_none(), "the moved group cuts the opening");
+            assert!(mesh.raycast(solid, Vec3::NEG_Z).is_some());
+        };
+        let preview = ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap();
+        check(preview);
+        let preview = preview.to_data();
+        save_model(&mut ed);
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let mut reopened = Editor::for_tests();
+        reopened.scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        check(&reopened.scene.active().mesh);
+        open(&mut reopened);
+        wait_preview(&mut reopened);
+        let draft = reopened.sdf_draft.as_mut().unwrap();
+        assert_eq!(draft.groups, [group]);
+        assert_eq!(draft.shapes, [block, cutter, trim]);
+        assert_eq!(draft.mesh.as_ref().unwrap().to_data(), preview);
+        draft.bake_resolution = Some(128);
+        bake(&mut reopened);
+        wait_preview(&mut reopened);
+        let baked = reopened.scene.active();
+        check(&baked.mesh);
+        assert!(baked.mesh.triangle_count() > preview.triangles.len());
+        assert!(baked.sdf_model.is_none());
+    }
+
+    #[test]
+    fn sdf_group_edits_keep_member_ranges_and_root_order() {
+        let p = Primitive::new(Shape::Sphere { radius: 0.33 }, Vec3::ZERO, Operation::Add);
+        let mut draft =
+            Draft::new(Vec3::ZERO, (0..5).map(|i| Primitive { center: Vec3::X * i as f32, ..p }).collect(), 5.0);
+        draft.shapes[1].operation = Operation::Subtract;
+        draft.shapes[1].blend = 0.2;
+        draft.select_shape(1);
+        assert!(draft.group_through(2));
+        assert_eq!(draft.groups[0].operation, Operation::Subtract);
+        assert_eq!(draft.groups[0].blend, 0.2);
+        assert_eq!(draft.shapes[1].operation, Operation::Add);
+        draft.select_shape(3);
+        assert!(draft.group_through(4));
+        assert!(draft.move_selection(true));
+        assert_eq!(draft.groups[0].range(), 1..3);
+        assert_eq!(draft.shapes[1].center.x, 3.0);
+        assert_eq!(draft.shapes[3].center.x, 1.0);
+        draft.insert_shape(Primitive { center: Vec3::X * 6.0, ..p });
+        assert_eq!(draft.groups[0].range(), 1..4);
+        assert_eq!(draft.groups[1].range(), 4..6);
+        assert!(draft.move_selection(true));
+        assert_eq!(draft.shapes[2].center.x, 6.0);
+        assert!(draft.stack().valid());
     }
 
     #[test]
@@ -1438,7 +1617,7 @@ mod tests {
         assert!(ed.pointer_moved(origin + layout.center + Vec2::X * 24.0));
         schedule(&mut ed);
         let shapes = ray_shapes(&ed).unwrap();
-        assert!(shapes[0].center.x > initial.center.x);
+        assert!(shapes.primitives[0].center.x > initial.center.x);
         assert!(ed.job.is_none());
         let draft = ed.sdf_draft.as_ref().unwrap();
         assert_eq!(draft.mesh.as_ref().unwrap().to_data(), old_mesh);
