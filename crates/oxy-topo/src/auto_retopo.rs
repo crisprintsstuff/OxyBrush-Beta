@@ -21,6 +21,7 @@ mod guide_pairs;
 #[cfg(test)]
 mod handle_tests;
 pub mod locked_loop;
+mod open_rim;
 pub mod preview;
 mod radial_charts;
 mod sizing;
@@ -82,9 +83,9 @@ pub struct AutoRetopoOptions {
     pub orientation_constraints: Vec<OrientationConstraint>,
     /// Soft singularity attractors in world space (Phase 3 / paper §3.7).
     pub singularity_attractors: Vec<Vec3>,
-    /// Even the input with a voxel remesh before field smoothing so mesh
-    /// edges match the target lattice spacing (Autoremesher isotropic step).
-    /// Default on.
+    /// Allow voxel resampling before field smoothing so mesh edges match
+    /// the target lattice spacing (Autoremesher isotropic step). A shell
+    /// with a single clean rim fits directly on the source. Default on.
     pub resample: bool,
     /// Fit the source triangles first when they already come from a sampled
     /// surface. If that fit fails, use the usual resample and voxel fallback.
@@ -204,6 +205,7 @@ pub enum AutoRetopoMethod {
     Field,
     BoxCharts,
     LockedLoop,
+    OpenRim { field_error: AutoRetopoError },
     GuideGrid,
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
@@ -234,6 +236,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         AutoRetopoResult { mesh, method }
     };
     let input_watertight = crate::check_watertight(source);
+    let source_rim = (!input_watertight).then(|| open_rim::Rim::of(source)).flatten();
     if input_watertight && let Some(mesh) = box_charts::extract(source, &opts) {
         return Ok(finish(mesh, AutoRetopoMethod::BoxCharts));
     }
@@ -304,8 +307,28 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         check_coverage(&out)?;
         snap(&mut out);
         check_coverage(&out)?;
+        if let Some(rim) = &source_rim {
+            let output_rim = open_rim::Rim::of(&out).ok_or(AutoRetopoError::ChangedTopology)?;
+            if !rim.matches(&output_rim, rho_target) || !open_rim::covers_shell(source, &out, rho_target) {
+                return Err(AutoRetopoError::IncompleteSurface);
+            }
+        }
         Ok(out)
     };
+
+    if let Some(rim) = &source_rim {
+        // Voxel resampling can cap a sheet before the field is fitted.
+        return match try_field(source, rho_target) {
+            Ok(mesh) => Ok(finish(mesh, AutoRetopoMethod::Field)),
+            Err(error) if opts.orientation_constraints.is_empty() && opts.singularity_attractors.is_empty() => {
+                let Some(mesh) = open_rim::recover(source, rim, &opts, rho_target, &sizing, snap) else {
+                    return Err(error);
+                };
+                Ok(finish(mesh, AutoRetopoMethod::OpenRim { field_error: error }))
+            }
+            Err(error) => Err(error),
+        };
+    }
 
     // Autoremesher resamples near the target edge length before fitting.
     // An SDF bake already sampled the field, so it can try that contour first.
@@ -512,7 +535,7 @@ fn voxel_fallback(
             let reduced = (raw.triangle_count() > paired_target).then(|| reduce(paired_target));
             let cage = reduced.as_ref().unwrap_or(&raw);
             if valid_cage(cage)
-                && let Some(faces) = guide_pairs::pair_voxel_faces(cage, options.sharp_angle_deg)
+                && let Some(faces) = guide_pairs::pair_cage_faces(cage, options.sharp_angle_deg)
             {
                 let paired_quads = faces.iter().map(Vec::len).sum::<usize>();
                 let enough_pairs = faces.iter().filter(|face| face.len() == 4).count() * 8 >= cage.triangle_count();
