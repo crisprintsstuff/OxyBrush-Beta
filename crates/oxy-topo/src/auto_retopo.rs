@@ -84,8 +84,8 @@ pub struct AutoRetopoOptions {
     /// Soft singularity attractors in world space (Phase 3 / paper §3.7).
     pub singularity_attractors: Vec<Vec3>,
     /// Allow voxel resampling before field smoothing so mesh edges match
-    /// the target lattice spacing (Autoremesher isotropic step). A shell
-    /// with a single clean rim fits directly on the source. Default on.
+    /// the target lattice spacing (Autoremesher isotropic step). A connected
+    /// shell with clean open rims fits directly on the source. Default on.
     pub resample: bool,
     /// Fit the source triangles first when they already come from a sampled
     /// surface. If that fit fails, use the usual resample and voxel fallback.
@@ -236,7 +236,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         AutoRetopoResult { mesh, method }
     };
     let input_watertight = crate::check_watertight(source);
-    let source_rim = (!input_watertight).then(|| open_rim::Rim::of(source)).flatten();
+    let source_rims = (!input_watertight).then(|| open_rim::Rims::of(source)).flatten();
     if input_watertight && let Some(mesh) = box_charts::extract(source, &opts) {
         return Ok(finish(mesh, AutoRetopoMethod::BoxCharts));
     }
@@ -307,21 +307,24 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         check_coverage(&out)?;
         snap(&mut out);
         check_coverage(&out)?;
-        if let Some(rim) = &source_rim {
-            let output_rim = open_rim::Rim::of(&out).ok_or(AutoRetopoError::ChangedTopology)?;
-            if !rim.matches(&output_rim, rho_target) || !open_rim::covers_shell(source, &out, rho_target) {
+        if let Some(rims) = &source_rims {
+            let output_rims = open_rim::Rims::of(&out).ok_or(AutoRetopoError::ChangedTopology)?;
+            if !rims.matches_field(source, &output_rims, &out, rho_target) {
+                return Err(AutoRetopoError::ChangedTopology);
+            }
+            if !open_rim::covers_shell(source, &out, rho_target) {
                 return Err(AutoRetopoError::IncompleteSurface);
             }
         }
         Ok(out)
     };
 
-    if let Some(rim) = &source_rim {
+    if let Some(rims) = &source_rims {
         // Voxel resampling can cap a sheet before the field is fitted.
         return match try_field(source, rho_target) {
             Ok(mesh) => Ok(finish(mesh, AutoRetopoMethod::Field)),
             Err(error) if opts.orientation_constraints.is_empty() && opts.singularity_attractors.is_empty() => {
-                let Some(mesh) = open_rim::recover(source, rim, &opts, rho_target, &sizing, snap) else {
+                let Some(mesh) = open_rim::recover(source, rims, &opts, rho_target, &sizing, snap) else {
                     return Err(error);
                 };
                 Ok(finish(mesh, AutoRetopoMethod::OpenRim { field_error: error }))
