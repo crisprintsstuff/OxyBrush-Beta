@@ -1,4 +1,4 @@
-//! Pair adjacent triangles on a closed cage when field extraction cannot close.
+//! Pair adjacent triangles on a source cage when field extraction cannot fit.
 use super::{AutoRetopoOptions, Extracted, Graph, Sizing, assign_constraints, component_tri_sizes, mesh_from_polygons};
 use glam::{Quat, Vec3};
 use oxy_mesh::Mesh;
@@ -22,15 +22,9 @@ pub(super) fn extract(
         return None;
     }
     let faces = if opts.orientation_constraints.is_empty() {
-        pair_faces(&cage, &[], &[], opts.sharp_angle_deg)
+        pair_cage_faces(&cage, opts.sharp_angle_deg)
     } else {
-        let graph = Graph::from_mesh(&cage, opts.sharp_angle_deg);
-        let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
-        if pins.is_empty() {
-            return None;
-        }
-        let directions = nearby_directions(&graph, pins, spacing * 2.5);
-        pair_faces(&cage, &graph.normals, &directions, opts.sharp_angle_deg)
+        pair_guided_cage_faces(&cage, opts, spacing)
     }?;
     let mesh = mesh_from_polygons(&Extracted { positions: cage.positions, faces }, opts.pure_quad).ok()?;
     crate::check_watertight(&mesh).then_some(mesh)
@@ -38,6 +32,156 @@ pub(super) fn extract(
 
 pub(super) fn pair_cage_faces(cage: &Mesh, sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
     pair_faces(cage, &[], &[], sharp_angle)
+}
+
+pub(super) fn pair_guided_cage_faces(cage: &Mesh, opts: &AutoRetopoOptions, spacing: f32) -> Option<Vec<Vec<u32>>> {
+    let graph = Graph::from_mesh(cage, opts.sharp_angle_deg);
+    let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
+    if pins.is_empty() {
+        return None;
+    }
+    let directions: Vec<_> = nearby_directions(&graph, pins, spacing * 2.5, 3)
+        .into_iter()
+        .map(|sample| sample.map(|(_, direction)| direction))
+        .collect();
+    pair_faces(cage, &graph.normals, &directions, opts.sharp_angle_deg)
+}
+
+/// Turn interior quad edges toward the guide frame when pairing alone cannot
+/// change the directions of the source edges. The caller projects the result
+/// and checks for folds before accepting it.
+pub(super) fn align_open_cage(
+    mesh: &Mesh,
+    opts: &AutoRetopoOptions,
+    spacing: f32,
+    rim_vertices: impl Iterator<Item = u32>,
+) -> Option<Vec<Vec3>> {
+    let graph = Graph::from_mesh(mesh, opts.sharp_angle_deg);
+    let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
+    if pins.is_empty() {
+        return None;
+    }
+    let reach = spacing * 3.0;
+    let directions = nearby_directions(&graph, pins.clone(), reach, 8);
+    let mut movable: Vec<_> = directions.iter().map(Option::is_some).collect();
+    for vertex in rim_vertices {
+        movable[vertex as usize] = false;
+    }
+    if !movable.iter().any(|&can_move| can_move) {
+        return None;
+    }
+
+    let mut edges = Vec::new();
+    let mut weights = vec![0.0; mesh.vertex_count()];
+    for a in 0..mesh.vertex_count() {
+        for &b in &mesh.polygon_neighbors(a as u32) {
+            let b = b as usize;
+            if b <= a || !(movable[a] || movable[b]) {
+                continue;
+            }
+            let edge = mesh.positions[b] - mesh.positions[a];
+            let normal = (graph.normals[a] + graph.normals[b]).normalize_or_zero();
+            let (target, weight) = directions[a].zip(directions[b]).map_or((edge, 1.0), |((da, guide), (db, _))| {
+                let Some(along) = (guide - guide.dot(normal) * normal).try_normalize() else { return (edge, 1.0) };
+                let across = normal.cross(along);
+                let axis = if edge.dot(along).abs() > edge.dot(across).abs() { along } else { across };
+                let height = edge.dot(normal) * normal;
+                let strength = 1.0 - (da + db) / (2.0 * reach);
+                let aligned = height + axis * (edge - height).length().copysign(edge.dot(axis));
+                // Give the guide the strongest pull near its samples and a
+                // softer transition into the surrounding cage.
+                (aligned, 1.0 + 15.0 * strength.powi(4))
+            });
+            edges.push((a, b, target, weight));
+            weights[a] += weight;
+            weights[b] += weight;
+        }
+    }
+    let anchors = guide_rotation_anchors(mesh, &graph, &directions, &pins, reach);
+    for (i, &(_, weight)) in anchors.iter().enumerate() {
+        weights[i] += weight;
+    }
+    let mut positions = mesh.positions.clone();
+    let mut corrections = vec![Vec3::ZERO; mesh.vertex_count()];
+    for _ in 0..64 {
+        corrections.fill(Vec3::ZERO);
+        for &(a, b, target, weight) in &edges {
+            let error = (positions[b] - positions[a] - target) * weight;
+            corrections[a] += error;
+            corrections[b] -= error;
+        }
+        for (i, position) in positions.iter_mut().enumerate() {
+            if movable[i] && weights[i] > 0.0 {
+                let (anchor, weight) = anchors[i];
+                corrections[i] += (anchor - *position) * weight;
+                let delta = *position - mesh.positions[i] + corrections[i] * (0.6 / weights[i]);
+                *position = mesh.positions[i] + delta.clamp_length_max(spacing);
+            }
+        }
+    }
+    Some(positions)
+}
+
+/// Give each connected guide region a common center of rotation. Position
+/// targets near the guides resist the opposing pulls of an undisturbed grid.
+fn guide_rotation_anchors(
+    mesh: &Mesh,
+    graph: &Graph,
+    directions: &[Option<(f32, Vec3)>],
+    pins: &HashMap<usize, Vec3>,
+    reach: f32,
+) -> Vec<(Vec3, f32)> {
+    let mut unseen: Vec<_> = directions.iter().map(Option::is_some).collect();
+    let mut anchors = vec![(Vec3::ZERO, 0.0); mesh.vertex_count()];
+    let mut region = Vec::new();
+    for start in 0..mesh.vertex_count() {
+        if !std::mem::replace(&mut unseen[start], false) {
+            continue;
+        }
+        region.clear();
+        region.push(start);
+        let mut i = 0;
+        while i < region.len() {
+            let a = region[i] as u32;
+            for &b in &graph.neighbors[a as usize] {
+                if !graph.crease_edges.contains(&[a.min(b), a.max(b)])
+                    && std::mem::replace(&mut unseen[b as usize], false)
+                {
+                    region.push(b as usize);
+                }
+            }
+            i += 1;
+        }
+        let (sum, count) = region
+            .iter()
+            .filter(|v| pins.contains_key(v))
+            .fold((Vec3::ZERO, 0), |(sum, n), &v| (sum + mesh.positions[v], n + 1));
+        if count == 0 {
+            continue;
+        }
+        let center = sum / count as f32;
+        for &v in &region {
+            let (distance, guide) = directions[v].unwrap();
+            let point = mesh.positions[v];
+            let normal = graph.normals[v];
+            let axis = mesh
+                .polygon_neighbors(v as u32)
+                .iter()
+                .filter_map(|&n| {
+                    let edge = mesh.positions[n as usize] - point;
+                    (edge - normal * edge.dot(normal)).try_normalize()
+                })
+                .max_by(|a, b| a.dot(guide).abs().total_cmp(&b.dot(guide).abs()));
+            if let Some(axis) = axis {
+                let axis = axis * 1.0_f32.copysign(axis.dot(guide));
+                let offset = point - center;
+                let tangent = offset - normal * offset.dot(normal);
+                let rotated = Quat::from_rotation_arc(axis, guide) * tangent;
+                anchors[v] = (point + rotated - tangent, 18.0 * (1.0 - distance / reach).powi(4));
+            }
+        }
+    }
+    anchors
 }
 
 struct Pair {
@@ -143,12 +287,12 @@ fn match_faces(count: usize, candidates: &[Pair]) -> Vec<Option<usize>> {
 
 /// Carry a nearby pin along the cage's edges. This keeps a hint on its
 /// surface when two sides of a thin cut are close together in world space.
-fn nearby_directions(graph: &Graph, pins: HashMap<usize, Vec3>, reach: f32) -> Vec<Option<Vec3>> {
+fn nearby_directions(graph: &Graph, pins: HashMap<usize, Vec3>, reach: f32, rounds: usize) -> Vec<Option<(f32, Vec3)>> {
     let mut field = vec![None; graph.len()];
     for (i, direction) in pins {
         field[i] = Some((0.0, direction));
     }
-    for _ in 0..3 {
+    for _ in 0..rounds {
         let mut next = field.clone();
         for (i, neighbors) in graph.neighbors.iter().enumerate() {
             let mut best = (next[i].map_or(reach, |(distance, _)| distance), usize::MAX);
@@ -174,7 +318,7 @@ fn nearby_directions(graph: &Graph, pins: HashMap<usize, Vec3>, reach: f32) -> V
         }
         field = next;
     }
-    field.into_iter().map(|sample| sample.map(|(_, direction)| direction)).collect()
+    field
 }
 
 fn pair_quality(

@@ -38,8 +38,15 @@ impl Rims {
         Some(Self { loops, bounds, euler: mesh.vertex_count() as i64 - triangle_edges as i64 })
     }
 
-    pub(super) fn matches_field(&self, source: &Mesh, output_rims: &Self, output: &Mesh, spacing: f32) -> bool {
-        if self.loops.len() > 1 {
+    pub(super) fn matches_field(
+        &self,
+        source: &Mesh,
+        output_rims: &Self,
+        output: &Mesh,
+        spacing: f32,
+        guided: bool,
+    ) -> bool {
+        if guided || self.loops.len() > 1 {
             return self.preserves_rims(source, output_rims, output);
         }
         self.same_topology(output_rims)
@@ -137,12 +144,23 @@ pub(super) fn recover(
         input = Cow::Owned(topo::subdivide(&input, 0));
     }
 
+    let guided = !opts.orientation_constraints.is_empty();
+    let mut frequency = sizing.frequencies(&input);
+    if guided && frequency.is_empty() {
+        // Keep enough evenly spaced vertices to turn the quad rows. On a
+        // developable surface, plane error alone can collapse long edges.
+        frequency.resize(input.vertex_count(), 1.0);
+    }
     let make_candidate = |budget| {
         // Decimation fixes the boundary vertices. Pairing interior edges and
         // splitting polygons can then subdivide the rim without moving it.
-        let cage = crate::decimate::with_density(&input, budget, sizing.frequencies(&input));
-        let faces = guide_pairs::pair_cage_faces(&cage, opts.sharp_angle_deg)
-            .unwrap_or_else(|| cage.triangles.iter().map(|tri| tri.to_vec()).collect());
+        let cage = crate::decimate::with_density(&input, budget, frequency.clone());
+        let faces = if !guided {
+            guide_pairs::pair_cage_faces(&cage, opts.sharp_angle_deg)
+                .unwrap_or_else(|| cage.triangles.iter().map(|tri| tri.to_vec()).collect())
+        } else {
+            guide_pairs::pair_guided_cage_faces(&cage, opts, spacing)?
+        };
         mesh_from_polygons(&Extracted { positions: cage.positions, faces }, opts.pure_quad).ok()
     };
     let mut output = make_candidate(budget)?;
@@ -160,18 +178,32 @@ pub(super) fn recover(
     if faces(&output).abs_diff(target) > (target / 5).max(4) || !rims.preserves_rims(source, &output_rims, &output) {
         return None;
     }
-    if opts.snap_to_surface {
-        let pinned: Vec<_> =
-            output_rims.loops.iter().flatten().map(|&v| (v as usize, output.positions[v as usize])).collect();
-        if !guide_pairs::snap_without_flips(&mut output, |mesh| {
-            snap(mesh);
-            for &(index, point) in &pinned {
-                mesh.positions[index] = point;
-            }
-            mesh.refresh_positions();
-        }) {
-            return None;
+    let rim_vertices = || output_rims.loops.iter().flatten().copied();
+    let pinned: Vec<_> = rim_vertices().map(|v| (v as usize, output.positions[v as usize])).collect();
+    let project = |mesh: &mut Mesh| {
+        snap(mesh);
+        for &(index, point) in &pinned {
+            mesh.positions[index] = point;
         }
+        mesh.refresh_positions();
+    };
+    if guided && let Some(positions) = guide_pairs::align_open_cage(&output, opts, spacing, rim_vertices()) {
+        // Try shorter steps if the full projected turn folds a thin row.
+        for fraction in [1.0, 0.85, 0.72, 0.6, 0.45, 0.3] {
+            let mut aligned = output.clone();
+            if guide_pairs::snap_without_flips(&mut aligned, |mesh| {
+                for (point, &target) in mesh.positions.iter_mut().zip(&positions) {
+                    *point = point.lerp(target, fraction);
+                }
+                project(mesh);
+            }) && covers_shell(source, &aligned, spacing)
+            {
+                return Some(aligned);
+            }
+        }
+    }
+    if opts.snap_to_surface && !guide_pairs::snap_without_flips(&mut output, project) {
+        return None;
     }
     covers_shell(source, &output, spacing).then_some(output)
 }
@@ -179,7 +211,7 @@ pub(super) fn recover(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auto_retopo_with_report;
+    use crate::{OrientationConstraint, auto_retopo_with_report};
 
     fn half_sphere(segments: u32, rings: u32) -> Mesh {
         let sphere = oxy_mesh::primitives::uv_sphere(segments, rings, 1.0);
@@ -246,7 +278,7 @@ mod tests {
     fn remesh_preserves_both_ends_of_a_tube() {
         for height in [1.2, 0.04] {
             let source = tube(height);
-            let out = remesh_open_shell(&source, 2);
+            let out = remesh_open_shell(&source, 2, Vec::new());
             assert!(out.raycast(Vec3::ZERO, Vec3::Y).is_none(), "the top rim was capped");
             assert!(out.raycast(Vec3::ZERO, Vec3::NEG_Y).is_none(), "the bottom rim was capped");
             assert!(out.raycast(Vec3::ZERO, Vec3::X).is_some(), "the tube wall was lost");
@@ -256,7 +288,7 @@ mod tests {
     #[test]
     fn remesh_preserves_the_outside_rim_and_both_cutouts_of_a_curved_sheet() {
         let source = punched_sheet();
-        let out = remesh_open_shell(&source, 3);
+        let out = remesh_open_shell(&source, 3, Vec::new());
         for x in [-1.0, 1.0, 2.25] {
             assert!(out.raycast(Vec3::new(x, 1.0, 0.0), Vec3::NEG_Y).is_none(), "closed the opening at x={x}");
         }
@@ -276,12 +308,100 @@ mod tests {
         let shifted = Mesh::from_data(shifted);
         let shifted_rims = Rims::of(&shifted).unwrap();
         assert!(rims.same_topology(&shifted_rims));
-        assert!(!rims.matches_field(&source, &shifted_rims, &shifted, 0.1));
+        assert!(!rims.matches_field(&source, &shifted_rims, &shifted, 0.1, false));
     }
 
-    fn remesh_open_shell(source: &Mesh, rim_count: usize) -> Mesh {
+    #[test]
+    fn flow_guides_steer_the_tube_with_both_rims_fixed() {
+        let source = tube(1.2);
+        let angles = [0.0_f32, 0.63];
+        let meshes = angles.map(|angle| {
+            let guides = sample_guide(|t| {
+                let radial = Vec3::new(t.cos(), 0.0, t.sin());
+                source.raycast(2.0 * radial + Vec3::Y * (t * angle.tan()), -radial).unwrap().point
+            });
+            let out = remesh_open_shell(&source, 2, guides);
+            assert!(out.raycast(Vec3::ZERO, Vec3::Y).is_none(), "top cap");
+            assert!(out.raycast(Vec3::ZERO, Vec3::NEG_Y).is_none(), "bottom cap");
+            assert!(out.raycast(Vec3::ZERO, Vec3::X).is_some(), "tube wall");
+            out
+        });
+        let tube_edge_angle = |guide: f32, mid: Vec3, edge: Vec3| {
+            let tangent = Vec3::new(-mid.z, 0.0, mid.x).normalize();
+            let guide_height = guide.tan() * mid.z.atan2(mid.x);
+            (mid.x > 0.88 && (mid.y - guide_height).abs() < 0.12).then(|| edge.y.atan2(edge.dot(tangent)))
+        };
+        check_guide_alignment(&meshes, angles, tube_edge_angle);
+    }
+
+    #[test]
+    fn flow_guides_steer_the_sheet_on_both_sides_with_all_rims_fixed() {
+        let source = punched_sheet();
+        let angles = [0.0_f32, 0.63];
+        let meshes = angles.map(|angle| {
+            let guides = [-1.0, 1.0]
+                .into_iter()
+                .flat_map(|x| {
+                    sample_guide(|t| {
+                        let point = Vec3::new(x + 0.8 * t, 1.0, 0.65 + 0.8 * t * angle.tan());
+                        source.raycast(point, Vec3::NEG_Y).unwrap().point
+                    })
+                })
+                .collect();
+            let out = remesh_open_shell(&source, 3, guides);
+            for x in [-1.0, 1.0, 2.25] {
+                assert!(out.raycast(Vec3::new(x, 1.0, 0.0), Vec3::NEG_Y).is_none(), "closed opening at x={x}");
+            }
+            assert!(out.raycast(Vec3::Y, Vec3::NEG_Y).is_some(), "sheet between the cutouts");
+            out
+        });
+        for x in [-1.0, 1.0] {
+            check_guide_alignment(&meshes, angles, |_, mid, edge| {
+                ((mid.x - x).abs() < 0.40 && (0.4..0.90).contains(&mid.z)).then(|| edge.z.atan2(edge.x))
+            });
+        }
+    }
+
+    fn sample_guide(point_at: impl Fn(f32) -> Vec3) -> Vec<OrientationConstraint> {
+        let points: Vec<_> = (-6..=6).map(|i| point_at(0.08 * i as f32)).collect();
+        points.windows(2).map(|p| OrientationConstraint { position: p[0], direction: p[1] - p[0] }).collect()
+    }
+
+    fn check_guide_alignment(
+        meshes: &[Mesh; 2],
+        angles: [f32; 2],
+        edge_angle: impl Fn(f32, Vec3, Vec3) -> Option<f32>,
+    ) {
+        let alignment = |mesh: &Mesh, guide: f32| {
+            let mut score = 0.0;
+            let mut length = 0.0;
+            for &[a, b, c] in &mesh.triangles {
+                for [u, v] in [[a, b], [b, c], [c, a]] {
+                    if u > v || mesh.is_inner_edge([u, v]) {
+                        continue;
+                    }
+                    let [a, b] = [u, v].map(|i| mesh.positions[i as usize]);
+                    let edge = b - a;
+                    if let Some(angle) = edge_angle(guide, (a + b) * 0.5, edge) {
+                        // Either axis of the guide frame counts. Exclude render diagonals.
+                        score += (4.0 * (angle - guide)).cos() * edge.length();
+                        length += edge.length();
+                    }
+                }
+            }
+            assert!(length > 0.0, "expected quad edges near the guide");
+            score / length
+        };
+        for i in 0..2 {
+            let aligned = alignment(&meshes[i], angles[i]);
+            let other = alignment(&meshes[1 - i], angles[i]);
+            assert!(aligned > 0.0 && aligned > other + 0.08, "guide angle {}: {aligned:.3} vs {other:.3}", angles[i]);
+        }
+    }
+
+    fn remesh_open_shell(source: &Mesh, rim_count: usize, guides: Vec<OrientationConstraint>) -> Mesh {
         let source_rims = Rims::of(source).unwrap();
-        let opts = AutoRetopoOptions { target_faces: 1000, ..Default::default() };
+        let opts = AutoRetopoOptions { target_faces: 1000, orientation_constraints: guides, ..Default::default() };
         let result = auto_retopo_with_report(source, opts).expect("remesh the open shell");
         let output = result.mesh;
         let output_rims = Rims::of(&output).expect("clean, separate rims on one surface");

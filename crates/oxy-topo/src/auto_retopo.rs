@@ -309,7 +309,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         check_coverage(&out)?;
         if let Some(rims) = &source_rims {
             let output_rims = open_rim::Rims::of(&out).ok_or(AutoRetopoError::ChangedTopology)?;
-            if !rims.matches_field(source, &output_rims, &out, rho_target) {
+            if !rims.matches_field(source, &output_rims, &out, rho_target, !opts.orientation_constraints.is_empty()) {
                 return Err(AutoRetopoError::ChangedTopology);
             }
             if !open_rim::covers_shell(source, &out, rho_target) {
@@ -323,7 +323,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         // Voxel resampling can cap a sheet before the field is fitted.
         return match try_field(source, rho_target) {
             Ok(mesh) => Ok(finish(mesh, AutoRetopoMethod::Field)),
-            Err(error) if opts.orientation_constraints.is_empty() && opts.singularity_attractors.is_empty() => {
+            Err(error) if opts.singularity_attractors.is_empty() => {
                 let Some(mesh) = open_rim::recover(source, rims, &opts, rho_target, &sizing, snap) else {
                     return Err(error);
                 };
