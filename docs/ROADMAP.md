@@ -216,6 +216,12 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 
 ## Proposed next work
 
+**Beta focus** · [UV editing](rfcs/0067-texture-paint.md#character-unwrap-quality) and
+[OxyRemesh](rfcs/0044-auto-retopology.md). Use the repaired Ork to improve hand and finger shells while preserving
+the connected head chart. Test texel density, distortion, overlap, and undoable UV edits. On the same Ork, measure
+quad spacing, guide alignment, and how closely OxyRemesh hits the face target. Use eyelids, hole rims, the open tube,
+and the two-cutout sheet to verify closed loops, preserved openings, and predictable recovery.
+
 - [Delete and dissolve edges in Poly Edit](rfcs/0040-poly-edit-delete-edge.md)
   exposes separate actions for opening a hole and merging faces.
 

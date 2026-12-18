@@ -392,6 +392,9 @@ impl UvView {
     }
 
     fn set_component(&mut self, component: Component) {
+        if self.component == component {
+            return;
+        }
         self.component = component;
         self.points.clear();
         self.edge_editor.clear();
@@ -1844,6 +1847,9 @@ mod tests {
         let layout = editor.uv_view.layout.as_ref().unwrap();
         let island = layout.pick(pinned_uv, None).unwrap();
         let pin = layout.pick_pin(pinned_uv, 0.01, Some(island)).unwrap();
+        editor.uv_view.select_island(Some(island), false);
+        editor.uv_view.set_component(Component::Shell);
+        assert_eq!(editor.uv_view.selected, [island]);
         editor.edit_uv_pins(Some(pin));
         let original = editor.scene.active().mesh.to_data();
         assert_eq!(original.uv_pins.len(), 4);
