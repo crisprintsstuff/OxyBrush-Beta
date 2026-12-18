@@ -11812,8 +11812,7 @@ mod tests {
         assert_eq!(radial.len(), 1);
         click_at(&mut ed, &ctx, radial[0].center());
         assert!(ed.show_symmetry);
-        let axis = format!("{:?} axis", ed.symmetry.radial_axis);
-        assert_eq!(widgets_labelled(&mut ed, &ctx, &axis).len(), 1);
+        assert_eq!(widgets_labelled(&mut ed, &ctx, "Recentre").len(), 1);
     }
 
     #[test]
