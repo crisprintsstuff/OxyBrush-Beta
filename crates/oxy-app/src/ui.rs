@@ -9810,18 +9810,18 @@ fn surface_circle(center: Vec3, normal: Vec3, radius: f32, up_hint: Vec3, segmen
 }
 
 fn remesh_density_divisions(ed: &Editor, extent: Vec3) -> u32 {
-    let cells = if ed.remesh_density_uses_oxyremesh {
+    let (cells, reference) = if ed.remesh_density_uses_oxyremesh {
         let max_extent = extent.max_element().max(1e-6);
         // Approximate the OxyRemesh spacing from the bounds area and face budget.
         let area = (2.0 * (extent.x * extent.y + extent.y * extent.z + extent.z * extent.x)).max(1e-8);
         let face_budget = (ed.oxyremesh_target_faces as f32 / 4.0).max(4.0);
-        max_extent / (area / face_budget).sqrt().max(1e-6)
+        (max_extent / (area / face_budget).sqrt().max(1e-6), 3.0)
     } else {
-        ed.remesh_resolution as f32
+        (ed.remesh_resolution as f32, 32.0)
     };
     // A logarithmic display keeps all supported voxel resolutions distinguishable
     // without drawing hundreds of overlapping lines at ordinary zoom levels.
-    (8.0 + 8.0 * (cells.max(1.0) / 32.0).log2()).round().clamp(2.0, 48.0) as u32
+    (8.0 + 8.0 * (cells.max(1.0) / reference).log2()).round().clamp(2.0, 48.0) as u32
 }
 
 /// Remesh / OxyRemesh density preview (#552): a wire grid of the current
@@ -12818,12 +12818,15 @@ mod tests {
         ed.oxyremesh_target_faces = 256;
         assert_eq!(remesh_density_divisions(&ed, extent), last);
         ed.remesh_density_uses_oxyremesh = true;
-        let coarse = remesh_density_divisions(&ed, extent);
-        ed.oxyremesh_target_faces = 100_000;
-        let fine = remesh_density_divisions(&ed, extent);
-        assert!(fine > coarse && fine <= 48);
+        let mut last = remesh_density_divisions(&ed, extent);
+        for faces in [1_000, 5_000, 10_000, 100_000] {
+            ed.oxyremesh_target_faces = faces;
+            let divisions = remesh_density_divisions(&ed, extent);
+            assert!(divisions > last && divisions <= 48);
+            last = divisions;
+        }
         ed.remesh_resolution = 32;
-        assert_eq!(remesh_density_divisions(&ed, extent), fine);
+        assert_eq!(remesh_density_divisions(&ed, extent), last);
     }
 
     #[test]
