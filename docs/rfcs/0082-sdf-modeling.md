@@ -401,6 +401,18 @@ polygon pieces. The full-resolution trace returns 120 ms after motion
 stops and is used for screenshots. The smallest details can read less
 clearly during motion. This quality change only affects the viewport.
 
+For larger stacks, compare each eligible Add or Subtract operand against
+the current field before evaluating its exact distance. Use the largest
+axis distance to its enclosing box as a lower bound, with the box grown
+by the full blend width and a floating-point margin. An Add can be skipped
+if this bound exceeds the accumulated distance. A Subtract can be
+skipped if it exceeds the *negated* accumulated distance. In both cases
+the smooth minimum has already reached its constant branch and the
+accumulator would receive the same value. Intersections and inexpensive
+spheres always use their exact distances. Enable the bounds check when
+there are at least four eligible operands after the first Add. Keep the
+operation order for ray steps, normals, and the interior check.
+
 The checkbox is opt-in for each draft. Switching to volume brushes uses
 the mesh. Converted meshes, recipes with volume strokes, flat shading,
 wireframe, backface culling, and glass previews also use the mesh path.
@@ -424,6 +436,15 @@ including GPU completion and readback.
 |---|---:|---:|
 | 512 × 512 | 54 → 35 ms | 54 → 36 ms |
 | 1024 × 1024 | 206 → 122 ms | 217 → 128 ms |
+
+Shape skipping gave the following median frame times on llvmpipe at
+512 × 512 with 15 enabled shapes. Each median covers 15 warmed orbit
+frames and includes rendering and readback.
+
+| Stack | Settled, full evaluation → skipping | Adaptive, full evaluation → skipping |
+|---|---:|---:|
+| Dispersed | 260 → 206 ms | 137 → 119 ms |
+| Overlapping | 226 → 177 ms | 127 → 111 ms |
 
 ## Beta availability
 

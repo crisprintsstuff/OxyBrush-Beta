@@ -1,8 +1,8 @@
+use super::Scene;
+use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
 use oxy_mesh::sdf::{Operation, Primitive, Shape};
-use oxy_render::{
-    BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer,
-};
+use std::cell::Cell;
 
 #[test]
 #[ignore = "requires a wgpu adapter"]
@@ -11,7 +11,7 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: adapter.limits(),
-        required_features: adapter.features() & oxy_render::optional_features(),
+        required_features: adapter.features() & crate::optional_features(),
         ..Default::default()
     }))
     .unwrap();
@@ -74,9 +74,9 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     let mut rear = plate(-0.8);
     let mut crossing = plate(0.48);
     for (id, mesh) in [(1, &mut contour), (2, &mut front), (3, &mut rear), (4, &mut sphere), (5, &mut crossing)] {
-        renderer.sync(&device, &queue, id, mesh, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
+        renderer.sync(&device, &queue, id, mesh, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
     }
-    let jade = oxy_render::matcap::generate(oxy_render::MatcapPreset::Jade, oxy_render::MATCAP_SIZE);
+    let jade = crate::matcap::generate(crate::MatcapPreset::Jade, crate::MATCAP_SIZE);
     renderer.set_material_slot(&queue, 1, &jade);
     let mesh = DrawItem {
         id: 1,
@@ -100,6 +100,7 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         background: [0.0; 3],
         ..Default::default()
     };
+    let force_full_evaluation = Cell::new(false);
     let mut render = |camera: &Camera,
                       settings: &ViewSettings,
                       items: &[DrawItem],
@@ -108,6 +109,11 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
             &device,
             stack.map(|(primitives, interactive)| SdfPreview { primitives, material: 0, tinted: false, interactive }),
         );
+        if force_full_evaluation.get()
+            && let Some(scene) = renderer.sdf_preview.as_mut().and_then(|pass| pass.scene.as_mut())
+        {
+            scene.flags[3] = 0;
+        }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: u64::from(SIDE * SIDE * 4),
@@ -217,4 +223,65 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     assert!(visible(&shaded_ray[solid]));
     let shaded_moving = render(&camera, &shaded, &[], Some((&shapes, true)));
     assert!(visible(&shaded_moving[solid]));
+
+    // Mix far and near operands in stack order. The cylindrical intersection
+    // trims the blended pair, and the rounded box after it adds new volume.
+    let dispersed = skipping_fixture(&shapes);
+    assert_ne!(
+        Scene::new(SdfPreview { primitives: &dispersed, material: 0, tinted: false, interactive: false })
+            .unwrap()
+            .flags[3],
+        0
+    );
+    for view in [camera, Camera { orthographic: true, yaw: -0.36, pitch: 0.25, ..camera }, inside] {
+        for moving in [false, true] {
+            force_full_evaluation.set(true);
+            let reference = render(&view, &shaded, &[crossing], Some((&dispersed, moving)));
+            force_full_evaluation.set(false);
+            let optimized = render(&view, &shaded, &[crossing], Some((&dispersed, moving)));
+            assert!(
+                reference.iter().zip(&optimized).all(|(a, b)| a == b),
+                "shape skipping changed the render, camera {view:?}, moving {moving}"
+            );
+        }
+    }
+    let mut disjoint = dispersed;
+    // An intersection that is completely outside the accumulated field
+    // must still erase that field, even though its own bounds are far away.
+    disjoint.push(Primitive::new(
+        Shape::Box { size: Vec3::splat(0.3), degrees: Vec3::ZERO },
+        Vec3::new(50.0, 30.0, 40.0),
+        Operation::Intersect,
+    ));
+    for moving in [false, true] {
+        assert_eq!(render(&camera, &settings, &[], Some((&disjoint, moving))), background);
+    }
+}
+
+fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {
+    let intersection = Primitive {
+        blend: 0.14,
+        ..Primitive::new(
+            Shape::Cylinder { radius: 0.82, height: 1.9, degrees: Vec3::X * 72.0 },
+            Vec3::X * 0.12,
+            Operation::Intersect,
+        )
+    };
+    let graft = Primitive {
+        blend: 0.22,
+        ..Primitive::new(
+            Shape::RoundedBox { size: Vec3::new(0.55, 0.35, 0.44), rounding: 0.1, degrees: Vec3::Y * 36.0 },
+            Vec3::new(-0.72, 0.13, 0.24),
+            Operation::Add,
+        )
+    };
+    let distant = |i| Primitive {
+        blend: 0.04 * i as f32,
+        ..Primitive::new(
+            Shape::Box { size: Vec3::new(0.16, 0.51, 0.62), degrees: Vec3::Y * (11.0 * i as f32) },
+            Vec3::new(0.6 + i as f32 * 0.3, -0.9, -0.12),
+            if i % 2 == 0 { Operation::Add } else { Operation::Subtract },
+        )
+    };
+    [shapes[0], distant(0), shapes[1], shapes[2], intersection, graft].into_iter().chain((1..10).map(distant)).collect()
 }

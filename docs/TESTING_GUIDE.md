@@ -67,6 +67,7 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 1. Open **Tools > SDF modeling…**. Add and blend a rounded box and capsule. Subtract a thin cylinder, then turn on **Ray-marched preview** and drag a shape. Check that it follows the gizmo and that Save and Bake become available once the mesh settles.
 2. Orbit and zoom in perspective and orthographic views. Stop moving and check that fine details sharpen without another input. Zoom inside a solid and compare the thin cut and outer silhouette with the checkbox off. Move a polygon piece through the draft and check occlusion while orbiting and at rest.
 3. Turn on wireframe to check the mesh fallback, then return to shaded view. Change to a volume brush and verify that the preview uses the mesh and the brush can hit it. Save and reopen the model, and bake a separate copy.
+4. Add more boxes, cylinders, or capsules around the blended draft. Move a wide-blend Add and Subtract through the visible join, then move an Intersect completely outside the stack. Check the soft joins while moving and confirm that the disjoint intersection removes the earlier shapes.
 
 ## Curved Auto Unwrap smoke test
 
