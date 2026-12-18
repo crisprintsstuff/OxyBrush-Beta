@@ -341,6 +341,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
             AutoRetopoMethod::RadialCharts { .. } => "OxyRemesh fit quads to the guide charts",
             AutoRetopoMethod::GuidePairs { .. } => "OxyRemesh paired faces along the flow guides",
             AutoRetopoMethod::Voxel { .. } => "OxyRemesh preview used the voxel fallback",
+            AutoRetopoMethod::SourceCage { .. } => "OxyRemesh paired faces from the source mesh",
             AutoRetopoMethod::SourceRefinement => "OxyRemesh refined the source surface",
             AutoRetopoMethod::ClosedIslands { .. } => "OxyRemesh rebuilt the closed islands",
         }
@@ -814,6 +815,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     AutoRetopoMethod::Voxel { field_error } => {
                         let label = if draft.guides.is_empty() { "Voxel fallback" } else { "Voxel fallback. Flow guides were skipped." };
                         ui.small(label).on_hover_text(field_error.to_string());
+                    }
+                    AutoRetopoMethod::SourceCage { field_error } => {
+                        ui.small("Paired faces from the source mesh").on_hover_text(field_error.to_string());
                     }
                     AutoRetopoMethod::SourceRefinement => {
                         ui.small("Refined the source surface")

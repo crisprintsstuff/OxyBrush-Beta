@@ -286,6 +286,19 @@ surface and is within five percent of the requested count. The regular
 triangle split is still available when that candidate fails. Save explicit quad boundaries with the
 existing OXB polygon section.
 
+When the standard paths fail on a closed piece without flow guides or pole
+attractors, OxyRemesh can reduce the source triangles and pair neighboring
+faces directly. It checks the face budget, coverage in both directions,
+enclosed volume, and the number of openings before accepting the new cage.
+If two closed face fans touch at one vertex, the topology check treats them
+as separate fans at the same position. The preview labels a result built
+by pairing faces from the source mesh.
+
+If reconstruction fails on a source with non-manifold edges, inconsistent
+winding, or duplicate triangles, OxyRemesh reports those findings. OxyRemesh
+can still attempt a rebuild on a surface with clean open borders. Try
+repairing the input or running Voxel Remesh on a copy for a closed rebuild.
+
 At a target that can be reached by splitting the authored faces once,
 OxyRemesh can refine a closed quad mesh directly when field and voxel
 recovery fail. It can also refine separate closed islands in the same

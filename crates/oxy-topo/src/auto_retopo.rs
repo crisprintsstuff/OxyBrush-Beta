@@ -24,6 +24,7 @@ pub mod locked_loop;
 pub mod preview;
 mod radial_charts;
 mod sizing;
+mod source_cage;
 mod source_refine;
 
 use sizing::Sizing;
@@ -138,6 +139,12 @@ pub enum AutoRetopoError {
     OpenSurface {
         boundary_edges: usize,
     },
+    InvalidSourceTopology {
+        boundary_edges: usize,
+        non_manifold_edges: usize,
+        inconsistent_winding_edges: usize,
+        duplicate_triangles: usize,
+    },
 }
 
 impl std::fmt::Display for AutoRetopoError {
@@ -166,6 +173,15 @@ impl std::fmt::Display for AutoRetopoError {
                 f,
                 "OxyRemesh left an open surface ({boundary_edges} boundary edges); try Voxel remesh (Ctrl+R) or a different face count"
             ),
+            AutoRetopoError::InvalidSourceTopology {
+                boundary_edges,
+                non_manifold_edges,
+                inconsistent_winding_edges,
+                duplicate_triangles,
+            } => write!(
+                f,
+                "OxyRemesh could not rebuild the source mesh ({boundary_edges} open edges, {non_manifold_edges} non-manifold edges, {inconsistent_winding_edges} inconsistent edge windings, {duplicate_triangles} duplicate triangles). Repair the source or try Voxel Remesh on a copy."
+            ),
         }
     }
 }
@@ -192,6 +208,7 @@ pub enum AutoRetopoMethod {
     RadialCharts { field_error: AutoRetopoError },
     GuidePairs { field_error: AutoRetopoError },
     Voxel { field_error: AutoRetopoError },
+    SourceCage { field_error: AutoRetopoError },
     SourceRefinement,
     ClosedIslands { count: u32, adaptivity_retries: u32 },
 }
@@ -242,11 +259,19 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         }
         return closed_islands::remesh(source, opts);
     }
+    let separated_source = OnceCell::new();
+    let cage_source = || separated_source.get_or_init(|| source_cage::separate_vertex_fans(source));
     let source_euler = OnceCell::new();
     let keeps_openings = |out: &Mesh| {
-        !input_watertight
-            || (!preserve_island && opts.orientation_constraints.is_empty() && !sizing.has_detail())
-            || closed_euler(out) == *source_euler.get_or_init(|| closed_euler(source))
+        if !input_watertight {
+            return true;
+        }
+        let cage = cage_source();
+        let must_preserve = preserve_island
+            || !opts.orientation_constraints.is_empty()
+            || sizing.has_detail()
+            || matches!(cage, std::borrow::Cow::Owned(_));
+        !must_preserve || closed_euler(out) == *source_euler.get_or_init(|| closed_euler(cage))
     };
     let check_coverage = |out: &Mesh| {
         if input_watertight && !covers_source_bounds(source_bounds, out.bounds(), rho_target) {
@@ -314,8 +339,6 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
     } else {
         fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
     };
-    let refine_source =
-        |field_error| refine().map(|mesh| (mesh, AutoRetopoMethod::SourceRefinement)).ok_or(field_error);
     let (out, method) = match candidate {
         Ok(out) => (out, AutoRetopoMethod::Field),
         Err(error) if input_watertight => {
@@ -382,14 +405,35 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
                     && let Some(charts) = try_charts()
                 {
                     (charts, AutoRetopoMethod::RadialCharts { field_error: error })
+                } else if let Some(mesh) = refine() {
+                    (mesh, AutoRetopoMethod::SourceRefinement)
+                } else if !guided
+                    && opts.singularity_attractors.is_empty()
+                    && let Some(cage) = source_cage::extract(cage_source(), &opts, rho_target, &sizing, snap)
+                {
+                    (cage, AutoRetopoMethod::SourceCage { field_error: error })
                 } else {
-                    refine_source(error)?
+                    return Err(error);
                 }
             }
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(source_topology_error(source).unwrap_or(error)),
     };
     Ok(finish(out, method))
+}
+
+fn source_topology_error(source: &Mesh) -> Option<AutoRetopoError> {
+    let report = oxy_mesh::topo::inspect_import(source);
+    let topology = report.topology;
+    // A clean sheet can have intentional boundaries. Report the extra
+    // topology issues only when the reconstruction did not succeed.
+    (topology.non_manifold_edge_count > 0 || report.inconsistent_winding_edges > 0 || report.duplicate_triangles > 0)
+        .then_some(AutoRetopoError::InvalidSourceTopology {
+            boundary_edges: topology.boundary_edge_count,
+            non_manifold_edges: topology.non_manifold_edge_count,
+            inconsistent_winding_edges: report.inconsistent_winding_edges,
+            duplicate_triangles: report.duplicate_triangles,
+        })
 }
 
 fn closed_euler(mesh: &Mesh) -> i64 {
@@ -2231,6 +2275,23 @@ fn polygons_to_quad_dominant(ex: &Extracted) -> Result<(MeshData, HashSet<[u32; 
 mod tests {
     use super::*;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn source_diagnostics_distinguish_a_clean_boundary_from_non_manifold_edges() {
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, -Vec3::Y];
+        let clean = Mesh::new(positions.clone(), vec![[0, 1, 2], [1, 0, 3]]);
+        assert_eq!(source_topology_error(&clean), None);
+        let damaged = Mesh::new(positions, vec![[0, 1, 2], [1, 0, 3], [0, 1, 2]]);
+        assert!(matches!(
+            source_topology_error(&damaged),
+            Some(AutoRetopoError::InvalidSourceTopology {
+                boundary_edges: 2,
+                non_manifold_edges: 1,
+                duplicate_triangles: 1,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn fitted_charts_integrate_equivalent_quarter_turns_on_a_plane() {
