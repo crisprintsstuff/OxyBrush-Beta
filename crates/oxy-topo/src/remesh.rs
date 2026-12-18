@@ -491,7 +491,7 @@ pub fn boolean_stack(
     }
     let input = |mesh| (std::ptr::from_ref(mesh), mesh);
     let operations: Vec<_> = operations.iter().map(|&(mesh, op)| (input(mesh), op)).collect();
-    BooleanStackCache { budget: 0, ..BooleanStackCache::default() }.evaluate(input(base), &operations, resolution)
+    BooleanStackCache { budget: 0, ..BooleanStackCache::default() }.evaluate_at(input(base), &operations, h)
 }
 
 fn stack_spacing<'a>(base: &Mesh, tools: impl Iterator<Item = &'a Mesh>, resolution: u32) -> f32 {
@@ -518,6 +518,8 @@ fn check_boolean_raster_budget(mesh: &Mesh, h: f32) -> Result<(), RemeshError> {
 }
 
 const BOOLEAN_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Keep the last preview spacing within this factor of the requested spacing.
+const PREVIEW_SPACING_RATIO: f32 = 1.125;
 
 struct CachedBooleanField<K> {
     version: K,
@@ -530,13 +532,14 @@ struct CachedBooleanField<K> {
 /// owns the cache for one live preview, and changes the key if a mesh changes.
 pub struct BooleanStackCache<K> {
     budget: usize,
+    resolution: u32,
     voxel_size: f32,
     fields: Vec<CachedBooleanField<K>>,
 }
 
 impl<K> Default for BooleanStackCache<K> {
     fn default() -> Self {
-        Self { budget: BOOLEAN_CACHE_BYTES, voxel_size: 0.0, fields: Vec::new() }
+        Self { budget: BOOLEAN_CACHE_BYTES, resolution: 0, voxel_size: 0.0, fields: Vec::new() }
     }
 }
 
@@ -555,18 +558,36 @@ impl<K: Copy + Eq> BooleanStackCache<K> {
         Ok(field)
     }
 
-    /// Fold the operations in order and contour the final field once. A later
-    /// Union can add geometry after an earlier intersection leaves no surface.
+    /// Evaluate a live preview. Keep the same spacing through small changes
+    /// to the bounds so moving one operand usually only rasterizes that operand.
     pub fn evaluate(
         &mut self,
-        (base_version, base): (K, &Mesh),
+        base: (K, &Mesh),
         operations: &[((K, &Mesh), oxy_vdb::BooleanOp)],
         resolution: u32,
     ) -> Result<Mesh, RemeshError> {
         if operations.is_empty() {
             return Err(RemeshError::Empty);
         }
-        let h = stack_spacing(base, operations.iter().map(|&((_, mesh), _)| mesh), resolution);
+        let resolution = resolution.clamp(8, MAX_BOOLEAN_STACK_RESOLUTION);
+        let requested = stack_spacing(base.1, operations.iter().map(|&((_, mesh), _)| mesh), resolution);
+        let reusable = self.voxel_size / PREVIEW_SPACING_RATIO..=self.voxel_size * PREVIEW_SPACING_RATIO;
+        // Fields share a world-space lattice. Sparse leaves can extend in
+        // any direction without moving its origin or clipping to old bounds.
+        let spacing =
+            if self.resolution == resolution && reusable.contains(&requested) { self.voxel_size } else { requested };
+        self.resolution = resolution;
+        self.evaluate_at(base, operations, spacing)
+    }
+
+    /// Fold the operations in order and contour the final field once. A later
+    /// Union can add geometry after an earlier intersection leaves no surface.
+    fn evaluate_at(
+        &mut self,
+        (base_version, base): (K, &Mesh),
+        operations: &[((K, &Mesh), oxy_vdb::BooleanOp)],
+        h: f32,
+    ) -> Result<Mesh, RemeshError> {
         if h != self.voxel_size {
             self.fields.clear();
             self.voxel_size = h;
@@ -1530,6 +1551,48 @@ mod tests {
 
         cache.evaluate((0, &base), &stack, 64).unwrap();
         assert!((0..3).all(|i| !same_field(&cache, i)), "changing the lattice invalidates all fields");
+    }
+
+    #[test]
+    fn boolean_preview_keeps_its_spacing_and_extends_past_old_bounds() {
+        let base = primitives::cube(4, 2.0);
+        let cutter = |x| {
+            let mut mesh = primitives::icosphere(3, 0.5);
+            let positions = mesh.positions.iter().map(|p| *p + Vec3::X * x).collect();
+            mesh.replace_positions(positions);
+            mesh
+        };
+        let first = cutter(0.45);
+        let moved = cutter(0.70);
+        let union = oxy_vdb::BooleanOp::Union;
+        let mut cache = BooleanStackCache::default();
+        let initial = cache.evaluate((0, &base), &[((1, &first), union)], 64).unwrap();
+        let base_field = Arc::clone(&cache.fields[0].field);
+        let initial_spacing = cache.voxel_size;
+
+        let stack = [((2, &moved), union)];
+        let preview = cache.evaluate((0, &base), &stack, 64).unwrap();
+        assert_eq!(cache.voxel_size, initial_spacing);
+        assert!(Arc::ptr_eq(&cache.fields[0].field, &base_field));
+        assert!(preview.bounds().max.x > initial.bounds().max.x + 0.15);
+        assert!(!is_open(&preview.triangles));
+        assert!(preview.raycast(Vec3::new(1.1, 2.0, 0.0), Vec3::NEG_Y).is_some());
+
+        let baked = boolean_stack(&base, &[(&moved, union)], 64).unwrap();
+        assert!(!is_open(&baked.triangles));
+        assert!(preview.bounds().max.abs_diff_eq(baked.bounds().max, initial_spacing));
+        assert!((preview.signed_volume() - baked.signed_volume()).abs() < 0.02 * baked.signed_volume());
+
+        cache.evaluate((0, &base), &stack, 68).unwrap();
+        assert_eq!(cache.voxel_size, stack_spacing(&base, [&moved].into_iter(), 68));
+        assert!(!Arc::ptr_eq(&cache.fields[0].field, &base_field));
+
+        let far = cutter(2.0);
+        let base_field = Arc::clone(&cache.fields[0].field);
+        let preview = cache.evaluate((0, &base), &[((3, &far), union)], 68).unwrap();
+        assert_eq!(cache.voxel_size, stack_spacing(&base, [&far].into_iter(), 68));
+        assert!(!Arc::ptr_eq(&cache.fields[0].field, &base_field));
+        assert!(preview.bounds().max.x > 2.45);
     }
 
     #[test]

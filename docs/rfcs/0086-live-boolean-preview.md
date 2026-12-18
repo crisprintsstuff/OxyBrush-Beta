@@ -44,9 +44,14 @@ budget before allocating the triangle bins.
 Keep up to an estimated 64 MiB of operand distance fields per open Live
 Boolean panel. Reuse fields when changing the operation or order and
 when editing another operand on the same voxel lattice. Rebuild a
-field when its mesh changes, and rebuild all fields if the combined
-operand bounds or resolution change the voxel spacing. The cache is temporary
-and the final surface and its attributes are rebuilt for every result.
+field when its mesh changes. Keep the preview spacing while it is within
+a factor of 1.125 of the spacing requested by the current combined bounds.
+The fields use a shared world-space lattice. A moved cutter can allocate
+sparse leaves beyond its old bounds. A larger scale change or a new
+resolution calculates fresh spacing. The cache is temporary and the final
+surface and its attributes are rebuilt for every result. **Match preview**
+uses the resulting mesh. A separate bake resolution or a reopened project
+samples at the spacing requested by its current geometry.
 
 Use a common voxel spacing for all operands in a stack. Apply operations
 to the combined field and extract the final surface once. This lets a
@@ -97,8 +102,25 @@ stage rose to 1,533 ms. Peak process RSS was 247 MiB at resolution 96 and
 248 MiB at 128. RSS includes the test meshes, caches, and temporary CPU
 working data. The probe covers the Boolean evaluator in isolation.
 
+### Dragging beyond the previous bounds
+
+The same four-operand probe translated the last cutter by 0.53, 0.59,
+and 0.65 scene units along X. Each move grew the combined X bounds by
+about 5–9% relative to the starting width. Median solver wall times with
+two Rayon threads on the same Linux host:
+
+| Preview resolution | Previous median | With bounded spacing reuse |
+| --- | ---: | ---: |
+| 96 | 1,628 ms | 542 ms |
+| 128 | 1,766 ms | 664 ms |
+
+The probe includes contouring and attribute transfer. A preview can
+retain finer spacing than a fresh solve after modest growth, so the
+triangle count can differ. A regression test grows a union past the
+original bounds and checks that the preview and a fresh bake are closed
+and agree on the extent and volume within the test tolerances.
+
 ## Follow-up
 
-Reduce whole-stack field rebuilds during drags that change the bounds.
 Measure peak desktop memory and latency with detailed production meshes
 on supported systems before raising the 500,000-triangle per-operand limit.
