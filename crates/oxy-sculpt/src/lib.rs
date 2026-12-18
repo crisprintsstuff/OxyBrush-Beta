@@ -29,6 +29,7 @@ pub use smooth::SmoothMode;
 use glam::{Mat3, Vec2, Vec3};
 use oxy_mesh::{Mesh, raycast::RaycastIndex};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -437,6 +438,8 @@ pub struct BrushSettings {
     pub legacy_triangle_smooth: bool,
     /// Older Smooth recipes capped the blend at each vertex instead of adding passes.
     pub legacy_smooth_strength: bool,
+    /// Older Paint recipes keep only the strongest dab at each vertex.
+    pub legacy_paint_coverage: bool,
     /// Gravity: the surface under the brush also sags downward (world -Y)
     /// as the stroke goes, 0..=1, for draping and hanging folds. At 1 one
     /// full-pressure pass sags the middle of the stroke about one brush
@@ -507,6 +510,7 @@ impl Default for BrushSettings {
             auto_smooth: 0.0,
             legacy_triangle_smooth: false,
             legacy_smooth_strength: false,
+            legacy_paint_coverage: false,
             gravity: 0.0,
             spray: 0.0,
             noise_scale: 3.0,
@@ -963,6 +967,23 @@ struct LayerState {
     /// blend toward the target so far. Overlapping dabs raise the blend up to
     /// the strength slider instead of compounding lerps (which saturates early).
     paint: HashMap<u32, (Vec3, f32)>,
+    paint_pass: Option<PaintPass>,
+    paint_coverage: FxHashMap<u32, PaintCoverage>,
+}
+
+#[derive(Clone, Copy)]
+struct PaintPass {
+    dab: u32,
+    travel: f32,
+    strength_limit: f32,
+}
+
+struct PaintCoverage {
+    original: Vec3,
+    opacity: f32,
+    coverage: f32,
+    dab: u32,
+    dab_coverage: f32,
 }
 
 /// Adaptive time budget for dabs along a stroke.
@@ -1450,6 +1471,10 @@ impl Stroke {
             std::mem::take(&mut self.layer.buildup).into_iter().filter_map(|(v, d)| Some((map(v)?, d))).collect();
         self.layer.paint =
             std::mem::take(&mut self.layer.paint).into_iter().filter_map(|(v, s)| Some((map(v)?, s))).collect();
+        self.layer.paint_coverage = std::mem::take(&mut self.layer.paint_coverage)
+            .into_iter()
+            .filter_map(|(v, s)| Some((map(v)?, s)))
+            .collect();
         if let Some(g) = &mut self.grab {
             g.verts.retain_mut(|b| match map(b.index) {
                 Some(n) => {
@@ -1766,11 +1791,24 @@ impl Stroke {
             None => 0.0,
         };
         let mut base = self.make_dab(s, path_dist);
-        base.strength *= self.strength_scale;
+        let kind = self.settings.kind;
+        if kind == BrushKind::Paint
+            && !self.settings.legacy_paint_coverage
+            && !self.settings.smooth_paint
+            && !self.invert
+            && !(self.paint_jitter.enabled() && self.paint_jitter.per_dab)
+        {
+            self.layer.paint_pass = Some(PaintPass {
+                dab: self.dab_count,
+                travel: (base.drag.length() / base.radius.max(1e-6)).min(1.0),
+                strength_limit: (self.settings.strength * self.modulation.1).clamp(0.0, 1.0),
+            });
+        } else {
+            base.strength *= self.strength_scale;
+        }
         base.rgb_strength *= self.strength_scale;
         self.last_dab = Some(s.position);
         self.dab_count += 1;
-        let kind = self.settings.kind;
         if let Some(image) = &self.image_stamp {
             let frame = image.frame(base);
             for &transform in &self.transforms {
@@ -2937,11 +2975,67 @@ fn paint_affected(
         for (&(v, _), color) in affected.iter().zip(colors) {
             mesh.color[v as usize] = color;
         }
+    } else if let Some(pass) = layer.paint_pass {
+        blend_paint_pass(mesh, affected, strength, paint, pass, &mut layer.paint_coverage);
     } else {
         // Alt (invert) erases paint back to white. Cap the blend at the
         // highest weight×strength this stroke has reached on the vertex.
         let target = if invert { Vec3::ONE } else { paint };
         blend_paint(mesh, affected.iter().copied(), strength, target, layer);
+    }
+}
+
+/// Add coverage in proportion to distance traveled, so changing dab spacing
+/// does not multiply paint opacity. Keep the single-dab blend as the minimum
+/// to preserve the click footprint and the beginning of a stroke.
+fn blend_paint_pass(
+    mesh: &mut Mesh,
+    affected: &[(u32, f32)],
+    strength: f32,
+    target: Vec3,
+    pass: PaintPass,
+    coverage: &mut FxHashMap<u32, PaintCoverage>,
+) {
+    if pass.strength_limit <= 0.0 || strength <= 0.0 {
+        return;
+    }
+    let travel_per_weight = 0.75 * pass.travel * (strength / pass.strength_limit).min(1.0);
+    for &(v, weight) in affected {
+        let i = v as usize;
+        let unmasked = (1.0 - mesh.mask[i]).clamp(0.0, 1.0);
+        let limit = pass.strength_limit * unmasked;
+        if limit <= 0.0 {
+            continue;
+        }
+        let entry = coverage.entry(v).or_insert(PaintCoverage {
+            original: mesh.color[i],
+            opacity: 0.0,
+            coverage: 0.0,
+            dab: pass.dab,
+            dab_coverage: 0.0,
+        });
+        if entry.opacity >= limit {
+            continue;
+        }
+        if entry.dab != pass.dab {
+            entry.dab = pass.dab;
+            entry.dab_coverage = 0.0;
+        }
+        let single = (weight * strength).clamp(0.0, limit);
+        // Merge mirror and radial copies of this dab by their strongest
+        // contribution, including when they coincide on an axis.
+        let unmasked_weight = if unmasked == 1.0 { weight } else { weight / unmasked };
+        let dose = travel_per_weight * unmasked_weight.min(1.0);
+        entry.coverage += (dose - entry.dab_coverage).max(0.0);
+        entry.dab_coverage = entry.dab_coverage.max(dose);
+        // Leave the lightest edge weights soft while letting overlapping
+        // passes cover the gap between their fully painted centers.
+        let covered = entry.coverage.min(1.0);
+        let opacity = single.max(limit * covered * (2.0 - covered)).min(limit);
+        if opacity > entry.opacity {
+            entry.opacity = opacity;
+            mesh.color[i] = entry.original.lerp(target, opacity);
+        }
     }
 }
 
@@ -2965,6 +3059,56 @@ fn blend_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paint_soft_passes_fill_the_overlap_without_hardening_the_edge() {
+        let settings = BrushSettings {
+            kind: BrushKind::Paint,
+            radius: 0.4,
+            strength: 0.8,
+            pressure_strength: false,
+            pressure_radius: false,
+            spacing: 0.1,
+            ..Default::default()
+        };
+        let mut mesh = primitives::icosphere(5, 1.0);
+        mesh.color.fill(Vec3::X);
+        let vertex_at = |p: Vec3| {
+            mesh.positions
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| p.distance_squared(**a).total_cmp(&p.distance_squared(**b)))
+                .unwrap()
+                .0
+        };
+        // The center lies halfway between two runs separated by one radius.
+        let overlap = vertex_at(Vec3::Z);
+        let edge = vertex_at(Vec3::new(0.0, 0.52, 1.0).normalize());
+        let untouched = vertex_at(-Vec3::Z);
+        let masked = vertex_at(Vec3::new(0.05, 0.0, 1.0).normalize());
+        mesh.mask[masked] = 0.5;
+        let mut stroke = Stroke::new(settings, Symmetry::default(), false).with_paint_color(Vec3::Y);
+        let mut touch = |_: &Mesh, _: u32| {};
+        let sample = |x, y| {
+            let normal = Vec3::new(x, y, 1.0).normalize();
+            StrokeSample { position: normal, normal, pressure: 1.0 }
+        };
+        for i in -15..=15 {
+            stroke.add_sample(&mut mesh, sample(i as f32 * 0.03, -0.21), &mut touch);
+        }
+        let first = mesh.color[overlap].y;
+        for i in (-15..=15).rev() {
+            stroke.add_sample(&mut mesh, sample(i as f32 * 0.03, 0.21), &mut touch);
+        }
+        stroke.finish(&mut mesh, &mut touch);
+
+        let overlap = mesh.color[overlap].y;
+        assert!(overlap > first + 0.10, "overlap stayed at the first pass: {first} to {overlap}");
+        assert!(overlap > 0.60 && overlap <= 0.8, "unexpected overlap opacity: {overlap}");
+        assert!(mesh.color[edge].y > 0.0 && mesh.color[edge].y < 0.28, "the outer edge stays soft");
+        assert_eq!(mesh.color[untouched], Vec3::X);
+        assert!(mesh.color[masked].y > 0.0 && mesh.color[masked].y <= 0.4, "mask caps coverage");
+    }
 
     #[test]
     fn paint_strength_scales_linearly_across_overlapping_dabs() {
