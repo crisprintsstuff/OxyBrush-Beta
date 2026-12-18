@@ -167,6 +167,10 @@ impl Draft {
             && self.brush_operation().is_none()
     }
 
+    pub(crate) fn ray_revision(&self) -> (u64, u64) {
+        (self.id, self.revision)
+    }
+
     fn has_recipe_changes(&self, scene: &Scene) -> bool {
         self.target.and_then(|(id, _)| scene.get(id)?.sdf_model.as_deref()).is_none_or(|model| {
             model.primitives != self.shapes

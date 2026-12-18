@@ -12,11 +12,13 @@ struct SdfUniforms {
     upper: vec4<f32>,
     origin_pixel: vec4<f32>,
     rect: vec4<f32>,
+    depth_projection: vec4<f32>,
     flags: vec4<u32>,
     shapes: array<SdfShape, 16>,
 };
 
 @group(1) @binding(8) var<uniform> sdf: SdfUniforms;
+@group(2) @binding(8) var sdf_coarse: texture_2d<f32>;
 
 struct SdfVertex {
     @builtin(position) clip: vec4<f32>,
@@ -107,10 +109,15 @@ struct SdfFragment {
     @builtin(frag_depth) depth: f32,
 };
 
-@fragment
-fn fs_sdf(input: SdfVertex) -> SdfFragment {
-    let a = sdf.inverse * vec4<f32>(input.ndc, 0.0, 1.0);
-    let b = sdf.inverse * vec4<f32>(input.ndc, 1.0, 1.0);
+struct SdfHit {
+    point: vec3<f32>,
+    normal: vec3<f32>,
+    front: bool,
+};
+
+fn sdf_trace(ndc: vec2<f32>) -> SdfHit {
+    let a = sdf.inverse * vec4<f32>(ndc, 0.0, 1.0);
+    let b = sdf.inverse * vec4<f32>(ndc, 1.0, 1.0);
     let near = a.xyz / a.w;
     let ray = b.xyz / b.w - near;
     let limit = length(ray);
@@ -140,20 +147,7 @@ fn fs_sdf(input: SdfVertex) -> SdfFragment {
             if (g2 > tolerance * tolerance * 0.01) {
                 let normal = gradient * inverseSqrt(g2);
                 if (d < 0.0 || sdf_field(p - normal * h) < 0.0) {
-                    let world = p + world_origin;
-                    let clip = u.view_proj * vec4<f32>(world, 1.0);
-                    let view = (u.view * vec4<f32>(world, 1.0)).xyz;
-                    let front = dot(normal, dir) <= 0.0;
-                    let n = normalize((u.view * vec4<f32>(select(-normal, normal, front), 0.0)).xyz);
-                    let cap = textureSampleLevel(matcap_tex, matcap_sampler, matcap_uv(n), i32(sdf.flags.y), 0.0).rgb;
-                    var color = light_viewport_matcap(cap, n, view, world, normal, front, input.clip.xy);
-                    if (sdf.flags.z != 0u) {
-                        color = preview_glaze(color);
-                    }
-                    if (!front) {
-                        color *= vec3<f32>(0.35, 0.35, 0.45);
-                    }
-                    return SdfFragment(vec4<f32>(color, 1.0), vec4<f32>(n, -view.z), clamp(clip.z / clip.w, 0.0, 1.0));
+                    return SdfHit(p, normal, dot(normal, dir) <= 0.0);
                 }
             }
             t += 2.0 * tolerance;
@@ -164,4 +158,72 @@ fn fs_sdf(input: SdfVertex) -> SdfFragment {
         }
     }
     discard;
+    return SdfHit(vec3<f32>(0.0), vec3<f32>(0.0), false);
+}
+
+fn sdf_shade(hit: SdfHit, pixel: vec2<f32>) -> SdfFragment {
+    let world = hit.point + sdf.origin_pixel.xyz;
+    let clip = u.view_proj * vec4<f32>(world, 1.0);
+    let view = (u.view * vec4<f32>(world, 1.0)).xyz;
+    let n = normalize((u.view * vec4<f32>(select(-hit.normal, hit.normal, hit.front), 0.0)).xyz);
+    let cap = textureSampleLevel(matcap_tex, matcap_sampler, matcap_uv(n), i32(sdf.flags.y), 0.0).rgb;
+    var color = light_viewport_matcap(cap, n, view, world, hit.normal, hit.front, pixel);
+    if (sdf.flags.z != 0u) {
+        color = preview_glaze(color);
+    }
+    if (!hit.front) {
+        color *= vec3<f32>(0.35, 0.35, 0.45);
+    }
+    return SdfFragment(vec4<f32>(color, 1.0), vec4<f32>(n, -view.z), clamp(clip.z / clip.w, 0.0, 1.0));
+}
+
+@fragment
+fn fs_sdf(input: SdfVertex) -> SdfFragment {
+    return sdf_shade(sdf_trace(input.ndc), input.clip.xy);
+}
+
+@fragment
+fn fs_sdf_coarse(input: SdfVertex) -> @location(0) vec4<f32> {
+    let hit = sdf_trace(input.ndc);
+    let world = hit.point + sdf.origin_pixel.xyz;
+    let z = -(u.view * vec4<f32>(world, 1.0)).z;
+    return vec4<f32>(hit.normal, select(-z, z, hit.front));
+}
+
+@fragment
+fn fs_sdf_resolve(input: SdfVertex) -> SdfFragment {
+    let size = vec2<i32>(textureDimensions(sdf_coarse));
+    let uv = input.ndc * vec2<f32>(0.5, -0.5) + 0.5;
+    let coord = clamp(uv * vec2<f32>(size) - 0.5, vec2<f32>(0.0), vec2<f32>(size - 1));
+    let lo = vec2<i32>(coord);
+    let hi = min(lo + 1, size - 1);
+    let weight = fract(coord);
+    let a = textureLoad(sdf_coarse, lo, 0);
+    let b = textureLoad(sdf_coarse, vec2<i32>(hi.x, lo.y), 0);
+    let c = textureLoad(sdf_coarse, vec2<i32>(lo.x, hi.y), 0);
+    let d = textureLoad(sdf_coarse, hi, 0);
+    let signed_depths = vec4<f32>(a.w, b.w, c.w, d.w);
+    let depths = abs(signed_depths);
+    let near = min(min(depths.x, depths.y), min(depths.z, depths.w));
+    let far = max(max(depths.x, depths.y), max(depths.z, depths.w));
+    if (far == 0.0) {
+        discard;
+    }
+    let ortho = u.lighting.up.w > 0.5;
+    let pixel_scale = sdf.origin_pixel.w * select(near, 1.0, ortho);
+    let front = all(signed_depths > vec4<f32>(0.0));
+    let back = all(signed_depths < vec4<f32>(0.0));
+    // Interpolate a continuous surface. Trace the original ray at the
+    // silhouette, creases and depth breaks before writing mesh-testable depth.
+    if ((front || back) && far - near <= 6.0 * pixel_scale
+        && min(dot(a.xyz, b.xyz), min(dot(a.xyz, c.xyz), dot(a.xyz, d.xyz))) > 0.9) {
+        let z = select(1.0 / depths, depths, ortho);
+        let sample_z = mix(mix(z.x, z.y, weight.x), mix(z.z, z.w, weight.x), weight.y);
+        let view_z = -select(1.0 / sample_z, sample_z, ortho);
+        let clip_z = sdf.depth_projection.xy * view_z + sdf.depth_projection.zw;
+        let p = sdf.inverse * vec4<f32>(input.ndc, clip_z.x / clip_z.y, 1.0);
+        let n = normalize(mix(mix(a.xyz, b.xyz, weight.x), mix(c.xyz, d.xyz, weight.x), weight.y));
+        return sdf_shade(SdfHit(p.xyz / p.w, n, front), input.clip.xy);
+    }
+    return sdf_shade(sdf_trace(input.ndc), input.clip.xy);
 }

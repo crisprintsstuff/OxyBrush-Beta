@@ -14,6 +14,8 @@ pub struct SdfPreview<'a> {
     pub primitives: &'a [Primitive],
     pub material: u32,
     pub tinted: bool,
+    /// Trace at half resolution while the camera or stack is moving.
+    pub interactive: bool,
 }
 
 #[repr(C)]
@@ -33,6 +35,7 @@ struct Uniforms {
     upper: [f32; 4],
     origin_pixel: [f32; 4],
     rect: [f32; 4],
+    depth_projection: [f32; 4],
     flags: [u32; 4],
     shapes: [ShapeUniform; MAX_SHAPES],
 }
@@ -41,6 +44,7 @@ struct Scene {
     bounds: Aabb,
     shapes: [ShapeUniform; MAX_SHAPES],
     flags: [u32; 4],
+    interactive: bool,
 }
 
 impl Scene {
@@ -82,6 +86,7 @@ impl Scene {
             bounds,
             shapes,
             flags: [count, preview.material.min(MATERIAL_SLOTS), u32::from(preview.tinted), 0],
+            interactive: preview.interactive,
         })
     }
 
@@ -93,13 +98,15 @@ impl Scene {
         let half = span * 0.5 + Vec3::splat(4.0 * epsilon);
         let view_projection = camera.view_projection(aspect) * Mat4::from_translation(origin);
         let rect = screen_bounds(view_projection, half, size)?;
-        let pixel_scale = 2.0 / (camera.projection(aspect).y_axis.y * size.y.max(1.0));
+        let projection = camera.projection(aspect);
+        let pixel_scale = 2.0 / (projection.y_axis.y * size.y.max(1.0));
         Some(Uniforms {
             inverse: view_projection.inverse().to_cols_array_2d(),
             lower: (-half).extend(epsilon).to_array(),
             upper: half.extend(0.0).to_array(),
             origin_pixel: origin.extend(pixel_scale).to_array(),
             rect: [rect[0].x, rect[0].y, rect[1].x, rect[1].y],
+            depth_projection: [projection.z_axis.z, projection.z_axis.w, projection.w_axis.z, projection.w_axis.w],
             flags: self.flags,
             shapes: self.shapes,
         })
@@ -131,10 +138,20 @@ fn screen_bounds(view_projection: Mat4, half: Vec3, size: Vec2) -> Option<[Vec2;
     lo.cmplt(hi).all().then_some([lo, hi])
 }
 
+struct CoarseTarget {
+    size: [u32; 2],
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+}
+
 pub(super) struct SdfPass {
     pipeline: wgpu::RenderPipeline,
+    coarse_pipeline: wgpu::RenderPipeline,
+    resolve_pipeline: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
     group: wgpu::BindGroup,
+    coarse_layout: wgpu::BindGroupLayout,
+    coarse: Option<CoarseTarget>,
     scene: Option<Scene>,
 }
 
@@ -169,46 +186,77 @@ impl SdfPass {
             bind_group_layouts: &[Some(view_layout), Some(&layout)],
             immediate_size: 0,
         });
+        let coarse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("SDF interactive samples"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let resolve_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("SDF interactive resolve layout"),
+            bind_group_layouts: &[Some(view_layout), Some(&layout), Some(&coarse_layout)],
+            immediate_size: 0,
+        });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF viewport shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("SDF viewport pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_sdf"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_sdf"),
-                compilation_options: Default::default(),
-                targets: [color, NORMAL_DEPTH_FORMAT]
-                    .map(|format| {
-                        Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })
-                    })
-                    .as_slice(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { pipeline, buffer, group, scene: None }
+        let make_pipeline = |label, layout, entry, targets: &[_], depth: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_sdf"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                primitive: Default::default(),
+                depth_stencil: depth.then_some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        let viewport_targets = [target(color), target(NORMAL_DEPTH_FORMAT)];
+        let pipeline = make_pipeline("SDF viewport", &pipeline_layout, "fs_sdf", &viewport_targets, true);
+        let coarse_pipeline = make_pipeline(
+            "SDF interactive trace",
+            &pipeline_layout,
+            "fs_sdf_coarse",
+            &[target(NORMAL_DEPTH_FORMAT)],
+            false,
+        );
+        let resolve_pipeline =
+            make_pipeline("SDF interactive resolve", &resolve_layout, "fs_sdf_resolve", &viewport_targets, true);
+        Self { pipeline, coarse_pipeline, resolve_pipeline, buffer, group, coarse_layout, coarse: None, scene: None }
     }
 
     pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>) {
         self.scene = preview.and_then(Scene::new);
+        if self.scene.is_none() {
+            self.coarse = None;
+        }
     }
 
     pub(super) fn prepare(&self, queue: &wgpu::Queue, camera: &Camera, size: Vec2) -> bool {
@@ -217,8 +265,64 @@ impl SdfPass {
         true
     }
 
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
+    pub(super) fn trace_interactive(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        view_group: &wgpu::BindGroup,
+        viewport_size: [f32; 2],
+    ) -> bool {
+        if !self.scene.as_ref().is_some_and(|scene| scene.interactive) || viewport_size.iter().any(|&n| n < 64.0) {
+            return false;
+        }
+        let size = viewport_size.map(|n| (n.ceil() as u32).div_ceil(2));
+        if self.coarse.as_ref().is_none_or(|target| target.size != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("SDF half-resolution normals and depth"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: NORMAL_DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("SDF interactive samples"),
+                layout: &self.coarse_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&view) }],
+            });
+            self.coarse = Some(CoarseTarget { size, view, group });
+        }
+        let target = self.coarse.as_ref().expect("interactive target is allocated");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("SDF interactive trace"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.coarse_pipeline);
+        pass.set_bind_group(0, view_group, &[]);
+        pass.set_bind_group(1, &self.group, &[]);
+        pass.draw(0..6, 0..1);
+        true
+    }
+
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, interactive: bool) {
+        if interactive && let Some(target) = &self.coarse {
+            pass.set_pipeline(&self.resolve_pipeline);
+            pass.set_bind_group(2, &target.group, &[]);
+        } else {
+            pass.set_pipeline(&self.pipeline);
+        }
         pass.set_bind_group(1, &self.group, &[]);
         pass.draw(0..6, 0..1);
     }

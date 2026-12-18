@@ -65,7 +65,7 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 ## Ray-marched SDF preview smoke test
 
 1. Open **Tools > SDF modeling…**. Add and blend a rounded box and capsule. Subtract a thin cylinder, then turn on **Ray-marched preview** and drag a shape. Check that it follows the gizmo and that Save and Bake become available once the mesh settles.
-2. Orbit in perspective and orthographic views. Zoom inside a solid and compare the thin cut and outer silhouette with the checkbox off. Place a polygon piece in front of the draft and another behind it to check occlusion.
+2. Orbit and zoom in perspective and orthographic views. Stop moving and check that fine details sharpen without another input. Zoom inside a solid and compare the thin cut and outer silhouette with the checkbox off. Move a polygon piece through the draft and check occlusion while orbiting and at rest.
 3. Turn on wireframe to check the mesh fallback, then return to shaded view. Change to a volume brush and verify that the preview uses the mesh and the brush can hit it. Save and reopen the model, and bake a separate copy.
 
 ## Curved Auto Unwrap smoke test

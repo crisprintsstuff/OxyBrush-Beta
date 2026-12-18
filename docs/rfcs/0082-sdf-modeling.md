@@ -393,6 +393,14 @@ depth, view-space normals, and linear depth into the same targets as mesh
 pieces. This preserves occlusion with polygon pieces and supplies the
 ambient occlusion and cavity passes in orthographic and perspective views.
 
+While the camera or stack changes, sample the field at half the pane's
+width and height. Reconstruct continuous surfaces from neighboring
+samples. Trace fresh rays at silhouettes and depth or normal breaks.
+Write each result at full viewport resolution and depth-test it against
+polygon pieces. The full-resolution trace returns 120 ms after motion
+stops and is used for screenshots. The smallest details can read less
+clearly during motion. This quality change only affects the viewport.
+
 The checkbox is opt-in for each draft. Switching to volume brushes uses
 the mesh. Converted meshes, recipes with volume strokes, flat shading,
 wireframe, backface culling, and glass previews also use the mesh path.
@@ -405,7 +413,17 @@ A 512×512 software Vulkan probe with four enabled shapes measured 53 ms
 for ray marching and 41 ms for contour-and-draw at 40 cells, including
 readback in both cases. About 14 ms of the mesh path went to CPU
 contouring. These are medians of nine warmed cutter moves on llvmpipe.
-The direct preview reuses the viewport's existing color and depth targets.
+The settled trace uses the existing viewport targets. The interactive
+pass adds one half-size normal and depth texture while the preview is open.
+
+On the same software Vulkan adapter, alternating between full and adaptive
+traces over 19 warmed frames per mode gave these median frame times,
+including GPU completion and readback.
+
+| Viewport | Cutter drag, full → adaptive | Orbit, full → adaptive |
+|---|---:|---:|
+| 512 × 512 | 54 → 35 ms | 54 → 36 ms |
+| 1024 × 1024 | 206 → 122 ms | 217 → 128 ms |
 
 ## Beta availability
 

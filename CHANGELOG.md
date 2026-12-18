@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
-- **Ray-marched SDF preview.** Enable direct GPU preview for an editable primitive stack. Transform shapes and see the Boolean result update during the drag, then save or bake the generated mesh.
+- **Ray-marched SDF preview.** Enable direct GPU preview for an editable primitive stack. Preview Boolean results while you drag or orbit, with full detail restored when movement stops. Save or bake the generated mesh.
 
 - **Editable SDF shapes.** Build a stack of spheres, boxes, cylinders, capsules, and rounded boxes with Add, Subtract, or Intersect. Set each shape’s Blend, change the order, or disable a shape in the preview. Save the editable stack with the project or bake a mesh copy.
 

@@ -2602,6 +2602,11 @@ impl ViewportRenderer {
         let y = viewport[1].clamp(0.0, h - 1.0);
         let vw = viewport[2].min(w - x).max(1.0);
         let vh = viewport[3].min(h - y).max(1.0);
+        let interactive_sdf = draw_sdf
+            && self
+                .sdf_preview
+                .as_mut()
+                .is_some_and(|sdf| sdf.trace_interactive(device, encoder, &self.bind_group, [vw, vh]));
 
         let proj = camera.projection(aspect).to_cols_array_2d();
         let shading = [settings.ambient_occlusion.clamp(0.0, 1.0), settings.cavity.clamp(0.0, 1.0)];
@@ -2739,7 +2744,7 @@ impl ViewportRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             self.draw_meshes(&mut pass, opaque(), mesh_pipelines, Some(uv_pipeline));
             if draw_sdf && let Some(sdf) = &self.sdf_preview {
-                sdf.draw(&mut pass);
+                sdf.draw(&mut pass, interactive_sdf);
             }
             if !behind && settings.floor.is_some() {
                 // After the pieces, so the model hides the grid behind it.

@@ -72,7 +72,8 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     };
     let mut front = plate(0.8);
     let mut rear = plate(-0.8);
-    for (id, mesh) in [(1, &mut contour), (2, &mut front), (3, &mut rear), (4, &mut sphere)] {
+    let mut crossing = plate(0.48);
+    for (id, mesh) in [(1, &mut contour), (2, &mut front), (3, &mut rear), (4, &mut sphere), (5, &mut crossing)] {
         renderer.sync(&device, &queue, id, mesh, oxy_render::DEFAULT_SPLIT_ANGLE_DEG, false);
     }
     let jade = oxy_render::matcap::generate(oxy_render::MatcapPreset::Jade, oxy_render::MATCAP_SIZE);
@@ -90,6 +91,7 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     };
     let front = DrawItem { id: 2, material: 1, kind: DrawKind::Piece, ..mesh };
     let rear = DrawItem { id: 3, ..front };
+    let crossing = DrawItem { id: 5, ..front };
     let sphere = DrawItem { id: 4, ..mesh };
     let settings = ViewSettings {
         ambient_occlusion: 0.0,
@@ -98,9 +100,14 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         background: [0.0; 3],
         ..Default::default()
     };
-    let mut render = |camera: &Camera, settings: &ViewSettings, items: &[DrawItem], stack: Option<&[Primitive]>| {
-        renderer
-            .set_sdf_preview(&device, stack.map(|primitives| SdfPreview { primitives, material: 0, tinted: false }));
+    let mut render = |camera: &Camera,
+                      settings: &ViewSettings,
+                      items: &[DrawItem],
+                      stack: Option<(&[Primitive], bool)>| {
+        renderer.set_sdf_preview(
+            &device,
+            stack.map(|(primitives, interactive)| SdfPreview { primitives, material: 0, tinted: false, interactive }),
+        );
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: u64::from(SIDE * SIDE * 4),
@@ -127,23 +134,27 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     };
     let camera = Camera { yaw: 0.0, pitch: 0.0, distance: 3.2, ..Camera::default() };
     let visible = |rgba: &[u8; 4]| rgba[0] != 0 || rgba[1] != 0 || rgba[2] != 0;
+    let similarity = |a: &[[u8; 4]], b: &[[u8; 4]]| {
+        let common = a.iter().zip(b).filter(|(a, b)| visible(a) && visible(b)).count();
+        let union = a.iter().zip(b).filter(|(a, b)| visible(a) || visible(b)).count();
+        (common, union)
+    };
     for view in [camera, Camera { yaw: 0.21, pitch: -0.16, orthographic: true, ..camera }] {
         let raster = render(&view, &settings, &[mesh], None);
-        let ray = render(&view, &settings, &[], Some(&shapes));
-        let mut common = 0;
-        let mut union = 0;
-        for (a, b) in raster.iter().zip(&ray) {
-            common += usize::from(visible(a) && visible(b));
-            union += usize::from(visible(a) || visible(b));
-        }
+        let ray = render(&view, &settings, &[], Some((&shapes, false)));
+        let moving = render(&view, &settings, &[], Some((&shapes, true)));
+        let (common, union) = similarity(&raster, &ray);
         assert!(union > 1000 && common * 100 > union * 97, "silhouette overlap {common}/{union}");
+        let (common, union) = similarity(&moving, &ray);
+        assert!(common * 1000 > union * 995, "moving silhouette overlap {common}/{union}");
+        assert_eq!(render(&view, &settings, &[], Some((&shapes, false))), ray, "settled redraw");
     }
 
     let raster = render(&camera, &settings, &[mesh], None);
-    let ray = render(&camera, &settings, &[], Some(&shapes));
-    let see_front = render(&camera, &settings, &[front], Some(&shapes));
+    let ray = render(&camera, &settings, &[], Some((&shapes, false)));
+    let see_front = render(&camera, &settings, &[front], Some((&shapes, false)));
     let only_front = render(&camera, &settings, &[front], None);
-    let see_rear = render(&camera, &settings, &[rear], Some(&shapes));
+    let see_rear = render(&camera, &settings, &[rear], Some((&shapes, false)));
     let only_rear = render(&camera, &settings, &[rear], None);
     let index = |p: Vec3| {
         let offset = Vec2::new(target.viewport[0], target.viewport[1]);
@@ -159,21 +170,51 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     assert!(!visible(&raster[hole]) && !visible(&ray[hole]));
     assert_eq!(see_rear[hole], only_rear[hole]);
 
+    let moving = render(&camera, &settings, &[], Some((&shapes, true)));
+    let moving_front = render(&camera, &settings, &[front], Some((&shapes, true)));
+    let moving_rear = render(&camera, &settings, &[rear], Some((&shapes, true)));
+    assert_eq!(moving_front[solid], only_front[solid]);
+    assert_eq!(moving_rear[solid], moving[solid]);
+    assert!(!visible(&moving[hole]));
+    assert_eq!(moving_rear[hole], only_rear[hole]);
+
+    // Where the polygon plate crosses the SDF itself, compare which surface
+    // wins the depth test, including the rim of the thin subtraction.
+    let full_crossing = render(&camera, &settings, &[crossing], Some((&shapes, false)));
+    let moving_crossing = render(&camera, &settings, &[crossing], Some((&shapes, true)));
+    let plate_pixels = render(&camera, &settings, &[crossing], None);
+    let mut changed = 0;
+    let mut overlap = 0;
+    for ((full, moving), plate) in full_crossing.iter().zip(&moving_crossing).zip(&plate_pixels) {
+        if visible(plate) {
+            overlap += 1;
+            changed += usize::from((full == plate) != (moving == plate));
+        }
+    }
+    assert!(overlap > 1000 && changed * 100 < overlap, "polygon depth differs at {changed}/{overlap} samples");
+
     let ball = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
     let empty = [ball, Primitive { operation: Operation::Subtract, ..ball }];
     let background = render(&camera, &settings, &[], None);
-    assert_eq!(render(&camera, &settings, &[], Some(&empty)), background);
+    assert_eq!(render(&camera, &settings, &[], Some((&empty, false))), background);
+
+    assert_eq!(render(&camera, &settings, &[], Some((&empty, true))), background);
 
     let inside = Camera { distance: 0.45, ..camera };
-    let ray = render(&inside, &settings, &[], Some(&[ball]));
+    let ray = render(&inside, &settings, &[], Some((&[ball], false)));
     let raster = render(&inside, &settings, &[sphere], None);
     let center = 62 * SIDE as usize + 64;
     assert!(visible(&ray[center]) && visible(&raster[center]));
     assert!(ray[center].iter().zip(&raster[center]).all(|(&a, &b)| a.abs_diff(b) < 6));
 
+    let moving_inside = render(&inside, &settings, &[], Some((&[ball], true)));
+    assert!(moving_inside[center].iter().zip(&ray[center]).all(|(&a, &b)| a.abs_diff(b) < 4));
+
     // The normal and linear depth targets must also be populated for the
     // existing post-processing path, even with no polygon draw items.
     let shaded = ViewSettings { anti_aliasing: true, cavity: 0.8, ambient_occlusion: 0.7, ..settings };
-    let shaded_ray = render(&camera, &shaded, &[], Some(&shapes));
+    let shaded_ray = render(&camera, &shaded, &[], Some((&shapes, false)));
     assert!(visible(&shaded_ray[solid]));
+    let shaded_moving = render(&camera, &shaded, &[], Some((&shapes, true)));
+    assert!(visible(&shaded_moving[solid]));
 }
