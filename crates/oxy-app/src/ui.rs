@@ -1110,6 +1110,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         action = Some(UiAction::InstallAddon);
     }
     dialogs(ui, ed, &mut action);
+    workspaces::profile_dialog(ui.ctx(), ed);
     crate::deform_ui::deform_window(ui.ctx(), ed);
     crate::decimate_ui::window(ui.ctx(), ed);
     crate::live_boolean_ui::window(ui.ctx(), ed);
@@ -12391,6 +12392,54 @@ mod tests {
         assert!(ed.show_inspector);
         assert_eq!(ed.workspace.active_tab(&[Panel::Brush, Panel::Alpha]), Some(Panel::Alpha));
         assert!(ed.workspace.placements().iter().any(|entry| entry.panel == Panel::Alpha && entry.dock == Dock::Left));
+    }
+
+    #[test]
+    fn named_workspace_profiles_switch_from_layout_and_restore_working_commands() {
+        use crate::custom_menus::Entry;
+        use crate::workspace::{Dock, Panel, Workspace};
+
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let click = |ed: &mut Editor, label| {
+            let buttons = widgets_labelled(ed, &ctx, label);
+            assert_eq!(buttons.len(), 1, "expected one {label}");
+            click_at(ed, &ctx, buttons[0].center());
+        };
+        let profiles = |ed: &mut Editor| {
+            click(ed, "Layout");
+            click(ed, "Workspace profiles");
+        };
+
+        profiles(&mut ed);
+        click(&mut ed, "Save as new profile…");
+        assert!(!widgets_labelled(&mut ed, &ctx, "Save profile").is_empty());
+        frames_with(&mut ed, &ctx, vec![vec![egui::Event::Text("Volume sculpt".into())], vec![]]);
+        click(&mut ed, "Save profile");
+        assert_eq!(ed.workspace.profile_name(Workspace::Sculpt), Some("Volume sculpt"));
+        ed.workspace.place(Panel::BrushSize, Dock::Left, None);
+        ed.workspace.place_toolbar_command("SdfModeling", 0);
+        let chord = crate::keymap::Chord::parse("ctrl+shift+k").unwrap();
+        ed.workspace.custom_menus_mut().push(Entry::Menu {
+            name: "Volumes".into(),
+            items: vec![Entry::Command("SdfModeling".into())],
+            shortcut: Some(chord.token()),
+        });
+
+        profiles(&mut ed);
+        click(&mut ed, "Workspace layout");
+        assert!(!ed.workspace.is_open(Panel::BrushSize));
+        assert!(crate::menu_model::toolbar_items(&ed).is_empty());
+        crate::custom_menus::open_shortcut(&mut ed, chord, &ctx);
+        assert!(ed.open_custom_menu.is_none());
+        profiles(&mut ed);
+        click(&mut ed, "Volume sculpt");
+        assert!(ed.workspace.is_open(Panel::BrushSize));
+        assert_eq!(crate::menu_model::toolbar_items(&ed).len(), 1);
+        crate::custom_menus::open_shortcut(&mut ed, chord, &ctx);
+        assert!(ed.open_custom_menu.is_some());
     }
 
     #[test]

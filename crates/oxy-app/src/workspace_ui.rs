@@ -1,7 +1,7 @@
 //! The desktop workspace bar and individually movable panels.
 
 use super::*;
-use crate::workspace::{Dock, Panel, Workspace};
+use crate::workspace::{BASE_LAYOUT_NAME, Dock, Panel, Workspace};
 use egui::{Align2, DragAndDrop, Id, LayerId, Order, Rect, Sense, StrokeKind};
 
 pub(super) fn find_command(ui: &mut Ui, ed: &mut Editor, reserve: f32) -> bool {
@@ -347,9 +347,10 @@ fn layout_menu(ui: &mut Ui, ed: &mut Editor) {
             ui.close();
         }
         if ed.workspace.addon().is_none() {
+            profile_menu(ui, ed);
             if ui
                 .button("Save workspace layout…")
-                .on_hover_text("Save panel positions, open tabs, and custom menus to a file.")
+                .on_hover_text("Export the current layout, menus, shortcuts, and toolbar pins.")
                 .clicked()
             {
                 ed.request_export_layout = true;
@@ -357,18 +358,147 @@ fn layout_menu(ui: &mut Ui, ed: &mut Editor) {
             }
             if ui
                 .button("Load workspace layout…")
-                .on_hover_text("Apply a saved arrangement to the current workspace.")
+                .on_hover_text("Import an arrangement into the current layout or profile.")
                 .clicked()
             {
                 ed.request_import_layout = true;
                 ui.close();
             }
         }
-        if ui.button("Reset this workspace").on_hover_text("Restore its default docks and open panels.").clicked() {
+        let reset = if ed.workspace.profile_name(ed.workspace.selected).is_some() {
+            "Reset current profile"
+        } else {
+            "Reset this workspace"
+        };
+        if ui.button(reset).on_hover_text("Restore the default arrangement, menus, and toolbar.").clicked() {
             ed.workspace.reset();
+            profile_changed(ui.ctx(), ed);
             ui.close();
         }
     });
+}
+
+fn profile_menu(ui: &mut Ui, ed: &mut Editor) {
+    ui.menu_button("Workspace profiles", |ui| {
+        let active = ed.workspace.profile_name(ed.workspace.selected);
+        let mut select = None;
+        if ui.selectable_label(active.is_none(), BASE_LAYOUT_NAME).clicked() {
+            select = Some(None);
+        }
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            for name in ed.workspace.profile_names() {
+                if ui.selectable_label(active == Some(name), name).clicked() {
+                    select = Some(Some(name.to_owned()));
+                }
+            }
+        });
+        if let Some(profile) = select {
+            ed.workspace.select_profile(profile.as_deref());
+            profile_changed(ui.ctx(), ed);
+            ui.close_kind(egui::UiKind::Menu);
+            return;
+        }
+        ui.separator();
+        let actions = [
+            ("Save as new profile…", ProfileAction::Create, true),
+            ("Rename profile…", ProfileAction::Rename, active.is_some()),
+            ("Delete profile…", ProfileAction::Delete, active.is_some()),
+        ];
+        for (label, action, enabled) in actions {
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                let name = if action == ProfileAction::Create { String::new() } else { active.unwrap_or("").into() };
+                let edit = ProfileEdit { action, name, focus: true, error: None };
+                ui.data_mut(|data| data.insert_temp(Id::unique("workspace_profile_edit"), Some(edit)));
+                ui.close_kind(egui::UiKind::Menu);
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileAction {
+    Create,
+    Rename,
+    Delete,
+}
+
+#[derive(Clone)]
+struct ProfileEdit {
+    action: ProfileAction,
+    name: String,
+    focus: bool,
+    error: Option<&'static str>,
+}
+
+pub(super) fn profile_dialog(ctx: &egui::Context, ed: &mut Editor) {
+    let id = Id::unique("workspace_profile_edit");
+    let Some(mut edit) = ctx.data_mut(|data| data.remove_temp::<Option<ProfileEdit>>(id).flatten()) else { return };
+    let modal = egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_min_width(270.0);
+        let (title, button) = match edit.action {
+            ProfileAction::Create => ("New workspace profile", "Save profile"),
+            ProfileAction::Rename => ("Rename workspace profile", "Rename"),
+            ProfileAction::Delete => ("Delete workspace profile", "Delete profile"),
+        };
+        ui.heading(title);
+        let mut submit = false;
+        if edit.action == ProfileAction::Delete {
+            ui.label(format!("Delete ‘{}’ and return to the workspace layout?", edit.name));
+        } else {
+            let name_id = id.with("name");
+            let label = ui.label("Profile name");
+            let input = ui
+                .add(egui::TextEdit::singleline(&mut edit.name).id(name_id).char_limit(64).desired_width(270.0))
+                .labelled_by(label.id);
+            if std::mem::take(&mut edit.focus) {
+                input.request_focus();
+                let mut state = egui::TextEdit::load_state(ctx, name_id).unwrap_or_default();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&edit.name)));
+                state.store(ctx, name_id);
+            }
+            if input.changed() {
+                edit.error = None;
+            }
+            submit = input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if let Some(error) = edit.error {
+                ui.label(error);
+            }
+        }
+        ui.horizontal(|ui| {
+            submit |= ui.button(button).clicked();
+            (submit, ui.button("Cancel").clicked())
+        })
+        .inner
+    });
+    let (submit, cancel) = modal.inner;
+    if cancel || modal.should_close() {
+        return;
+    }
+    if submit {
+        let result = match edit.action {
+            ProfileAction::Create => ed.workspace.create_profile(&edit.name),
+            ProfileAction::Rename => ed.workspace.rename_profile(&edit.name),
+            ProfileAction::Delete => {
+                ed.workspace.delete_profile();
+                Ok(())
+            }
+        };
+        match result {
+            Ok(()) => {
+                profile_changed(ctx, ed);
+                return;
+            }
+            Err(error) => edit.error = Some(error),
+        }
+    }
+    ctx.data_mut(|data| data.insert_temp(id, Some(edit)));
+}
+
+fn profile_changed(ctx: &egui::Context, ed: &mut Editor) {
+    ed.open_custom_menu = None;
+    ed.custom_menu_key_capture = None;
+    DragAndDrop::clear_payload(ctx);
+    ctx.request_repaint();
 }
 
 pub(super) fn retopo_is_docked(ed: &Editor) -> bool {
