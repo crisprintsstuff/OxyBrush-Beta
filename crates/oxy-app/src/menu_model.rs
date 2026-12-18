@@ -603,6 +603,7 @@ fn tools_menu(ed: &Editor, busy: bool) -> Vec<Node> {
         sculpt_versions_menu(),
         Node::Separator,
         sub("Transform", gizmo),
+        cmd(Cmd::RadialSymmetry, "Radial symmetry…"),
         sub("Symmetrize", symmetrize),
         Node::Separator,
         sub(

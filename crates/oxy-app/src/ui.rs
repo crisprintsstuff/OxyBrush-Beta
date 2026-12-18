@@ -622,18 +622,14 @@ pub fn apply_theme(
         s.spacing.button_padding = m.button_padding;
         s.spacing.interact_size.y = m.interact_height;
         s.spacing.slider_width = m.slider_width;
-        if controls != ControlStyle::Standard && !is_high_contrast {
-            // A bar as tall as a value box, rather than a thin line.
-            s.spacing.slider_rail_height = (m.interact_height - 6.0).max(12.0);
-        }
+        let normal_rail = normal_rail_height(layout, controls != ControlStyle::Standard && !is_high_contrast);
         if layout == UiLayout::Touch {
-            // Fatter sliders and scroll bars are easier to hit with a finger.
-            s.spacing.slider_rail_height = s.spacing.slider_rail_height.max(10.0);
+            // Fatter scroll bars are easier to hit with a finger.
             s.spacing.scroll.bar_width = 14.0;
             s.spacing.icon_width = 22.0;
             s.spacing.icon_width_inner = 14.0;
         }
-        s.spacing.slider_rail_height = slider_size.rail_height(s.spacing.slider_rail_height, m.interact_height);
+        s.spacing.slider_rail_height = slider_size.rail_height(normal_rail, m.interact_height);
         // egui pads a window's title bar with this same margin above and
         // below the title, so it is kept modest; a finger-sized title bar
         // still comes from the larger Touch heading.
@@ -1158,6 +1154,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     crate::guide::window(ui.ctx(), ed);
     focal_length_window(ui.ctx(), ed);
     shading_window(ui.ctx(), ed);
+    symmetry_window(ui.ctx(), ed);
     if crate::references::window(ui.ctx(), ed, &mut action) {
         action = Some(UiAction::LoadReference);
     }
@@ -2708,7 +2705,11 @@ fn theme_tab_layout_scale(ui: &mut Ui, ed: &mut Editor) {
             let accent = ui.visuals().selection.stroke.color;
             // A sample bar at the thickness this choice gives in the current
             // theme and layout, half filled, with a frame round the choice.
-            let h = size.rail_height(normal_rail_height(ed), metrics(ed.layout).interact_height).min(20.0);
+            let bar_style =
+                ed.theme_mix.controls(ed.theme) != crate::settings::ControlStyle::Standard && !ed.high_contrast;
+            let h = size
+                .rail_height(normal_rail_height(ed.layout, bar_style), metrics(ed.layout).interact_height)
+                .min(20.0);
             let bar = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 8.0), egui::vec2(60.0, h));
             let r = (h / 2.0).min(ui.visuals().widgets.inactive.corner_radius.nw as f32);
             painter.rect_filled(bar, r, ui.visuals().widgets.inactive.bg_fill);
@@ -2734,17 +2735,14 @@ fn theme_tab_layout_scale(ui: &mut Ui, ed: &mut Editor) {
     });
 }
 
-/// The bar height the current theme and layout give at Normal thickness,
-/// matching `apply_theme`.
-fn normal_rail_height(ed: &Editor) -> f32 {
-    let m = metrics(ed.layout);
-    let bar_style = ed.theme_mix.controls(ed.theme) != crate::settings::ControlStyle::Standard && !ed.high_contrast;
+/// Start with the layout's unmodified rail height on every theme update.
+fn normal_rail_height(layout: UiLayout, bar_style: bool) -> f32 {
     let mut h = if bar_style {
-        (m.interact_height - 6.0).max(12.0)
+        (metrics(layout).interact_height - 6.0).max(12.0)
     } else {
         egui::style::Spacing::default().slider_rail_height
     };
-    if ed.layout == UiLayout::Touch {
+    if layout == UiLayout::Touch {
         h = h.max(10.0);
     }
     h
@@ -6375,6 +6373,9 @@ fn tool_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             }
         }
     });
+    if tips::button(ui, "Radial symmetry…", Cmd::RadialSymmetry).clicked() {
+        ed.show_symmetry = true;
+    }
     tips::menu(ui, "Symmetrize", plain::SYMMETRIZE, |ui| {
         if tips::button_on(ui, !busy, "+X onto −X", Cmd::SymmetrizePosX).clicked() {
             ed.symmetrize(0, true);
@@ -8720,6 +8721,20 @@ fn alpha_section(ui: &mut Ui, ed: &mut Editor) {
             );
         }
     }
+}
+
+fn symmetry_window(ctx: &egui::Context, ed: &mut Editor) {
+    if !ed.show_symmetry {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Radial symmetry")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(224.0)
+        .show(ctx, |ui| symmetry_section(ui, ed));
+    ed.show_symmetry = open;
 }
 
 fn symmetry_section(ui: &mut Ui, ed: &mut Editor) {
@@ -11784,6 +11799,23 @@ mod tests {
     }
 
     #[test]
+    fn tools_opens_radial_controls_with_inspector_hidden() {
+        let mut ed = Editor::default();
+        ed.layout = UiLayout::Standard;
+        ed.show_welcome = false;
+        ed.show_inspector = false;
+        let ctx = egui::Context::default();
+        let tools = widgets_labelled(&mut ed, &ctx, "Tools");
+        assert_eq!(tools.len(), 1);
+        click_at(&mut ed, &ctx, tools[0].center());
+        let radial = widgets_labelled(&mut ed, &ctx, "Radial symmetry…");
+        assert_eq!(radial.len(), 1);
+        click_at(&mut ed, &ctx, radial[0].center());
+        assert!(ed.show_symmetry);
+        assert_eq!(widgets_labelled(&mut ed, &ctx, "Recentre").len(), 1);
+    }
+
+    #[test]
     fn view_opens_a_draggable_shading_panel_with_backface_culling() {
         let mut ed = Editor::default();
         ed.layout = UiLayout::Standard;
@@ -12758,10 +12790,10 @@ mod tests {
     fn slider_thickness_changes_only_the_bar() {
         for theme in ThemePreset::ALL {
             for layout in UiLayout::ALL {
-                let rail = |size| {
-                    let ctx = egui::Context::default();
+                let ctx = egui::Context::default();
+                let rail = |ctx: &egui::Context, size| {
                     apply_theme(
-                        &ctx,
+                        ctx,
                         theme,
                         Default::default(),
                         AccentPreset::Terracotta,
@@ -12779,16 +12811,22 @@ mod tests {
                     let s = ctx.global_style();
                     (s.spacing.slider_rail_height, s.spacing.interact_size.y, s.spacing.slider_width)
                 };
-                let (thin, normal, thick) = (rail(SliderSize::Thin), rail(SliderSize::Normal), rail(SliderSize::Thick));
+                let normal = rail(&ctx, SliderSize::Normal);
+                let thin = rail(&ctx, SliderSize::Thin);
+                assert_eq!(rail(&ctx, SliderSize::Thin), thin);
+                assert_eq!(rail(&ctx, SliderSize::Normal), normal);
+                assert_eq!(rail(&ctx, SliderSize::Thin), thin);
+                let thick = rail(&ctx, SliderSize::Thick);
+                assert_eq!(rail(&ctx, SliderSize::Normal), normal);
+                assert_eq!(rail(&ctx, SliderSize::Thick), thick);
                 assert!(thin.0 < normal.0 && normal.0 < thick.0, "{theme:?} {layout:?}: {thin:?} {normal:?} {thick:?}");
                 assert!(thick.0 <= thick.1, "{theme:?} {layout:?}: the bar fits in its control");
                 assert_eq!((thin.1, thin.2), (normal.1, normal.2), "controls keep their size");
                 assert_eq!((thick.1, thick.2), (normal.1, normal.2), "controls keep their size");
                 // The Theme window's samples use the same Normal bar.
-                let mut ed = Editor::default();
-                (ed.theme, ed.layout) = (theme, layout);
-                ed.high_contrast = false;
-                assert_eq!(normal_rail_height(&ed), normal.0, "{theme:?} {layout:?}");
+                let bar_style =
+                    crate::settings::ThemeMix::default().controls(theme) != crate::settings::ControlStyle::Standard;
+                assert_eq!(normal_rail_height(layout, bar_style), normal.0, "{theme:?} {layout:?}");
             }
         }
     }

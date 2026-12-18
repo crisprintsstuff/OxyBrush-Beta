@@ -202,6 +202,7 @@ commands! {
     FillCavities => "Fill cavities with color", "", "Paint creases and pores, more where they are deeper.";
     FillPeaks => "Fill peaks with color", "", "Paint ridges and edges, for example for worn highlights.";
     ClearColor => "Clear color", "", "Remove vertex color. Masked areas keep theirs.";
+    RadialSymmetry => "Radial symmetry…", "", "Set the number of radial brush copies and the axis they repeat around.";
     SymX => "Toggle X symmetry", "X", "Mirror strokes left and right.";
     SymY => "Toggle Y symmetry", "", "Mirror strokes up and down.";
     SymZ => "Toggle Z symmetry", "", "Mirror strokes front and back.";
