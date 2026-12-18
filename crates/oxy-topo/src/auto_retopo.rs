@@ -292,11 +292,8 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
     };
     let try_field = |mesh: &Mesh, rho: f32| {
         let mut out = keep_largest_component(extract_field_mesh(mesh, &opts, rho, input_watertight, &sizing)?)?;
-        if input_watertight && !crate::check_watertight(&out) {
-            out = keep_largest_component(seal_open_extract(out))?;
-            if !crate::check_watertight(&out) {
-                return Err(AutoRetopoError::OpenSurface { boundary_edges: boundary_edge_count(&out) });
-            }
+        if input_watertight {
+            out = close_field_extract(out, opts.pure_quad)?;
         }
         if out.triangle_count() < min_tris {
             return Err(AutoRetopoError::Degenerate);
@@ -1799,6 +1796,21 @@ struct Extracted {
     faces: Vec<Vec<u32>>,
 }
 
+fn close_field_extract(mut mesh: Mesh, pure_quad: bool) -> Result<Mesh, AutoRetopoError> {
+    if crate::check_watertight(&mesh) {
+        return Ok(mesh);
+    }
+    // The sealer adds triangle caps and rebuilds the mesh without its quad
+    // diagonals. Let the other closed-surface fits handle all-quad requests.
+    if !pure_quad {
+        mesh = keep_largest_component(seal_open_extract(mesh))?;
+        if crate::check_watertight(&mesh) {
+            return Ok(mesh);
+        }
+    }
+    Err(AutoRetopoError::OpenSurface { boundary_edges: boundary_edge_count(&mesh) })
+}
+
 /// Autoremesher-style seal: cull faces at messy boundaries, fill holes, keep largest.
 fn seal_open_extract(mut mesh: Mesh) -> Mesh {
     for _ in 0..8 {
@@ -2747,6 +2759,26 @@ mod tests {
             ) => {}
             Err(e) => panic!("unexpected error: {e}"),
         }
+    }
+
+    #[test]
+    fn open_field_fit_uses_triangle_caps_only_for_mixed_output() {
+        let cube = primitives::cube(1, 2.0);
+        let top = |v: u32| cube.positions[v as usize].y > 0.0;
+        let diagonals =
+            cube.quad_diagonals_ref().iter().copied().filter(|edge| !edge.iter().copied().all(top)).collect();
+        let triangles = cube.triangles.iter().copied().filter(|face| !face.iter().copied().all(top)).collect();
+        let open = mesh_from_triangles_and_diagonals(
+            MeshData { positions: cube.positions.clone(), triangles, ..Default::default() },
+            diagonals,
+        );
+        assert_eq!(open.quad_and_triangle_counts(), (5, 0));
+        assert!(matches!(
+            close_field_extract(open.clone(), true),
+            Err(AutoRetopoError::OpenSurface { boundary_edges: 4 })
+        ));
+        assert!(crate::check_watertight(&close_field_extract(open, false).expect("mixed output can seal its opening")));
+        assert_eq!(close_field_extract(cube, true).unwrap().quad_and_triangle_counts(), (6, 0));
     }
 
     #[test]
