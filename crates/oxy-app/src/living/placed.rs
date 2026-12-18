@@ -869,7 +869,7 @@ mod tests {
 
     fn editor() -> Editor {
         let mut e = Editor::for_tests();
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.living.enabled = true;
         e.scene.active_mut().symmetry_center = Some(Vec3::ZERO);
         e

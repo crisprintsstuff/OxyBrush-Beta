@@ -631,7 +631,7 @@ pub fn tool_defs() -> Vec<Value> {
         ),
         tool(
             "set_symmetry",
-            "Turn mirror axes on or off, and set radial copies (0 or 1 disables) around radial_axis (x, y or z). Omit a field to leave it.",
+            "Set the active piece’s mirror axes and radial copies (0 or 1 disables) around radial_axis (x, y or z). Omit a field to leave it.",
             &json!({"x": {"type": "boolean"}, "y": {"type": "boolean"}, "z": {"type": "boolean"}, "radial": {"type": "integer"}, "radial_axis": {"type": "string"}}),
             &[],
         ),

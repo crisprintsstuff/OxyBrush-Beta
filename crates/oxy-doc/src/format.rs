@@ -409,6 +409,16 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             }
             sections.push((*b"SYMC", b));
         }
+        if let Some(s) = p.symmetry {
+            use oxy_mesh::symmetry::Axis;
+            let flags = u8::from(s.x) | (u8::from(s.y) << 1) | (u8::from(s.z) << 2);
+            let axis = match s.radial_axis {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+            };
+            sections.push((*b"SYMS", vec![flags, s.radial.min(64) as u8, axis]));
+        }
         if let Some(map) = &p.vertex_map {
             let mut b = Vec::with_capacity(4 + map.len() * 4);
             b.extend_from_slice(&(map.len() as u32).to_le_bytes());
@@ -1926,6 +1936,21 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                 let mut r = Reader { data: &raw, pos: 0 };
                 let c = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
                 piece.symmetry_center = c.is_finite().then_some(c);
+            }
+            b"SYMS" => {
+                use oxy_mesh::symmetry::{Axis, Symmetry};
+                let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("SYMS before any piece".into()))?;
+                if let [flags @ 0..=7, radial @ 0..=64, axis @ 0..=2] = raw.as_slice() {
+                    piece.symmetry = Some(Symmetry {
+                        x: flags & 1 != 0,
+                        y: flags & 2 != 0,
+                        z: flags & 4 != 0,
+                        radial: u32::from(*radial),
+                        radial_axis: [Axis::X, Axis::Y, Axis::Z][usize::from(*axis)],
+                    });
+                } else {
+                    log::warn!("ignoring invalid symmetry settings for piece {:?}", piece.name);
+                }
             }
             b"VMAP" => {
                 let piece = scene.pieces.last_mut().ok_or_else(|| Error::Corrupt("VMAP before any piece".into()))?;
@@ -4139,6 +4164,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         multires: None,
         vertex_map: None,
         symmetry_center: None,
+        symmetry: None,
         cage: None,
         tubes: Vec::new(),
         sdf_model: None,
@@ -5278,6 +5304,7 @@ mod tests {
                     multires: None,
                     vertex_map: None,
                     symmetry_center: None,
+                    symmetry: None,
                     cage: None,
                     tubes: Vec::new(),
                     sdf_model: None,
@@ -5307,6 +5334,7 @@ mod tests {
                     multires: None,
                     vertex_map: None,
                     symmetry_center: None,
+                    symmetry: None,
                     cage: None,
                     tubes: Vec::new(),
                     sdf_model: None,
@@ -5545,6 +5573,7 @@ mod tests {
             multires: None,
             vertex_map: None,
             symmetry_center: None,
+            symmetry: None,
             cage: None,
             tubes: Vec::new(),
             sdf_model: None,
@@ -6175,6 +6204,23 @@ mod tests {
     }
 
     #[test]
+    fn piece_symmetry_section_roundtrips_and_can_be_skipped() {
+        use oxy_mesh::symmetry::{Axis, Symmetry};
+        let mut scene = sample();
+        let symmetry = Symmetry { y: true, radial: 12, radial_axis: Axis::X, ..Default::default() };
+        scene.pieces[1].symmetry = Some(symmetry);
+        let mut bytes = encode(&scene);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.pieces[0].symmetry, None);
+        assert_eq!(decoded.pieces[1].symmetry, Some(symmetry));
+        let at = bytes.windows(4).position(|tag| tag == b"SYMS").unwrap();
+        bytes[at..at + 4].copy_from_slice(b"ZZZZ");
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.pieces[1].symmetry, None);
+        assert_eq!(decoded.pieces[1].clone().into_piece().brush_symmetry(), crate::DEFAULT_PIECE_SYMMETRY);
+    }
+
+    #[test]
     fn symmetry_center_roundtrips_per_piece() {
         // Only pieces with their own centre write a SYMC section, and each
         // centre lands on the piece it follows.
@@ -6419,6 +6465,7 @@ mod tests {
                 multires: None,
                 vertex_map: None,
                 symmetry_center: None,
+                symmetry: None,
                 cage: None,
                 tubes: Vec::new(),
                 sdf_model: None,

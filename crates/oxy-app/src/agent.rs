@@ -660,7 +660,7 @@ fn scene_info(ed: &Editor) -> String {
         ed.brush_kind.label(),
         ed.brush_radius_pt,
         ed.strength(ed.brush_kind),
-        symmetry_label(&ed.symmetry),
+        symmetry_label(&ed.symmetry()),
         ed.camera.yaw.to_degrees(),
         ed.camera.pitch.to_degrees(),
         ed.camera.distance,
@@ -837,27 +837,32 @@ fn set_symmetry(
     radial: Option<u32>,
     axis: Option<String>,
 ) -> ToolResult {
+    if ed.scene.try_active().is_none() {
+        return ToolResult::error("no pieces");
+    }
+    let mut symmetry = ed.symmetry();
     if let Some(v) = x {
-        ed.symmetry.x = v;
+        symmetry.x = v;
     }
     if let Some(v) = y {
-        ed.symmetry.y = v;
+        symmetry.y = v;
     }
     if let Some(v) = z {
-        ed.symmetry.z = v;
+        symmetry.z = v;
     }
     if let Some(v) = radial {
-        ed.symmetry.radial = v.min(64);
+        symmetry.radial = v.min(64);
     }
     if let Some(axis) = axis {
-        ed.symmetry.radial_axis = match axis.to_ascii_lowercase().as_str() {
+        symmetry.radial_axis = match axis.to_ascii_lowercase().as_str() {
             "x" => oxy_sculpt::Axis::X,
             "y" => oxy_sculpt::Axis::Y,
             "z" => oxy_sculpt::Axis::Z,
             other => return ToolResult::error(format!("radial_axis must be x, y or z, not `{other}`")),
         };
     }
-    let text = format!("symmetry: {}", symmetry_label(&ed.symmetry));
+    ed.set_symmetry(symmetry, "Agent: Change symmetry");
+    let text = format!("symmetry: {}", symmetry_label(&ed.symmetry()));
     ed.status = text.clone();
     ToolResult::ok(text)
 }
@@ -921,7 +926,7 @@ fn stroke(ed: &mut Editor, space: Space, points: &[glam::Vec3], invert: bool, pr
             // An agent gives each sample's pressure as it means it.
             pressure_curves: [oxy_sculpt::LINEAR_PRESSURE_SHAPE; 2],
         },
-        symmetry: ed.symmetry,
+        symmetry: ed.symmetry(),
         symmetry_center: ed.symmetry_center(),
         invert: invert ^ ed.carve,
         view_forward: view.forward(),
@@ -1127,7 +1132,7 @@ mod tests {
             _ => panic!("{name} should finish immediately"),
         };
         let mut ed = editor();
-        ed.symmetry.x = false;
+        ed.symmetry_mut_for_test().x = false;
         // Off: the list says so and edits are refused.
         let off: serde_json::Value =
             serde_json::from_str(&call(&mut ed, "list_strokes", serde_json::json!({})).text).unwrap();

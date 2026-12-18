@@ -312,7 +312,7 @@ impl Editor {
     /// would pull it apart. Near a plane (within 2% of the piece's size) the
     /// two sides blend, so a part across it stretches instead of tearing.
     pub(crate) fn gizmo_mirror(&self) -> pose::GizmoMirror {
-        let s = self.symmetry;
+        let s = self.symmetry();
         if !(s.x || s.y || s.z) {
             return pose::GizmoMirror::NONE;
         }
@@ -757,7 +757,7 @@ mod tests {
         data.positions.extend(one.positions.iter().map(|p| *p - Vec3::X * 1.5));
         data.triangles.extend(one.triangles.iter().map(|t| t.map(|v| v + n)));
         e.scene = oxy_doc::Scene::new(oxy_doc::Piece::new("Pair", oxy_mesh::Mesh::from_data(data)));
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e
     }
 
@@ -783,7 +783,7 @@ mod tests {
         assert!((left - Vec3::new(-2.0, 0.3, -0.2)).length() < 1e-3, "mirrored: {left}");
         e.undo();
         // Mirror X off: both move the same way, as before.
-        e.symmetry.x = false;
+        e.symmetry_mut_for_test().x = false;
         e.custom_gizmo_pivot = Some(Vec3::new(1.5, 0.0, 0.0));
         e.gizmo_numeric = Default::default();
         e.gizmo_numeric.offset = Vec3::new(0.5, 0.0, 0.0);
@@ -797,7 +797,7 @@ mod tests {
         // A whole sphere moved off-centre, then moved again with the pivot
         // on it: no mirroring, which would pull it apart.
         let mut e = editor();
-        e.symmetry.x = true;
+        e.symmetry_mut_for_test().x = true;
         e.custom_gizmo_pivot = Some(Vec3::ZERO);
         e.gizmo_numeric.offset = Vec3::new(1.0, 0.0, 0.0);
         e.apply_gizmo_numeric();

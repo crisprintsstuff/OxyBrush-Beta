@@ -237,7 +237,7 @@ impl Editor {
         self.cancel_spheres();
         let mut center = self.camera.target;
         let radius = (self.world_per_pixel_at(center) * self.canvas_size().y * 0.06).max(1e-3);
-        let mirror = self.symmetry.x.then(|| self.symmetry_center().x);
+        let mirror = self.symmetry().x.then(|| self.symmetry_center().x);
         if let Some(x) = mirror {
             center.x = x;
         }

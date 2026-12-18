@@ -672,7 +672,6 @@ impl Editor {
             (hit, hit.map_or(0.0, |hit| self.fur_brush_radius(hit.point)))
         };
         let strength = self.strength(action.brush(self.brush_kind));
-        let center = self.symmetry_center();
         let Drag::FurComb(stroke) = &mut self.drag else { return };
         stroke.air = None;
         let previous = std::mem::replace(&mut stroke.last, hit);
@@ -689,9 +688,10 @@ impl Editor {
         };
         let doc = &mut self.documents[self.active_document];
         let Some(piece) = doc.scene.get_mut(stroke.piece) else { return };
+        let symmetry = piece.brush_symmetry();
+        let center = piece.symmetry_center.unwrap_or(Vec3::ZERO);
         let Some(coat) = piece.fur.as_mut() else { return };
-        let segments: Vec<_> = doc
-            .symmetry
+        let segments: Vec<_> = symmetry
             .transforms()
             .into_iter()
             .map(|matrix| CombSegment {
@@ -763,16 +763,16 @@ impl Editor {
             point
         };
         let strength = self.strength(action.brush(self.brush_kind));
-        let center = self.symmetry_center();
         let doc = &mut self.documents[self.active_document];
         let Drag::FurComb(stroke) = &mut self.drag else { return };
         let air = stroke.air.as_mut().expect("strand paths collected above");
         air.layer = Some(layer);
         stroke.last = None;
         let Some(piece) = doc.scene.get_mut(stroke.piece) else { return };
+        let symmetry = piece.brush_symmetry();
+        let center = piece.symmetry_center.unwrap_or(Vec3::ZERO);
         let Some(coat) = piece.fur.as_mut() else { return };
-        let sweeps: Vec<_> = doc
-            .symmetry
+        let sweeps: Vec<_> = symmetry
             .transforms()
             .into_iter()
             .map(|matrix| {
