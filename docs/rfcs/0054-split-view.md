@@ -19,12 +19,14 @@ sculpting habit. OxyBrush today has one camera and one canvas rectangle.
 | Control | Behavior |
 |---|---|
 | **View > Split view** | Off · Left / right · Top / bottom |
-| Divider | Drag to resize (ratio remembered for the session) |
+| Divider | Drag to resize the project’s split ratio |
 | Active pane | Click a pane to activate; a thin accent rim marks it |
 | Cameras | Independent orbit / pan / zoom / ortho / frame / view snaps |
 | Shared | Scene, pieces, brush, mask, living strokes, materials |
 
-Session preference (`split_view` in settings). Not saved in `.oxb` yet.
+The cameras, layout, divider, and active pane save with the project in
+Beta. The `split_view` preference supplies a default for projects without a
+saved view. [RFC 0088](0088-project-viewport.md)
 
 ### Rendering
 
@@ -44,13 +46,12 @@ active one; existing stroke/orbit code is unchanged).
 - Three or four panes, custom grids
 - Per-pane shading / wireframe / X-ray
 - Linked cameras (same target, locked orbit)
-- Persist cameras and layout in `.oxb`
 - Painting into a non-active pane without activating it
 
 ## Acceptance
 
 - Split left/right and top/bottom; Off restores one pane
-- Each pane keeps its own view across toggle Off → On
+- A saved split layout restores each pane’s independent camera
 - Sculpt and orbit only move the active pane’s camera
 - Headless `--demo` / screenshot still use a single canvas
 - `cargo test -p oxy-app` pane layout helpers; clippy clean

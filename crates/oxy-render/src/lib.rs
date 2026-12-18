@@ -314,7 +314,7 @@ pub struct ViewSettings {
     pub backface_culling: bool,
     /// Hard edges: faces meeting at more than this angle (degrees) get
     /// their own normals at the shared corner. 180 keeps every edge smooth.
-    /// A view setting only: it is not stored in the project.
+    /// A viewport setting that does not alter the stored mesh normals.
     pub hard_edge_angle: f32,
     /// Overlay polygon edges atop the shaded surface.
     pub wireframe: bool,

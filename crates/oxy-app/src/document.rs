@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Mat3, Vec3};
+use oxy_doc::viewport::{SavedViewport, SplitLayout, ViewportCamera};
 use oxy_doc::{Piece, Scene};
 use oxy_history::History;
-use oxy_render::{Camera, MatcapPreset};
+use oxy_render::{Camera, MatcapPreset, ViewSettings};
 use oxy_sculpt::{Alpha, BrushKind, BrushPreset, BuiltinAlpha, Falloff, InsertShape, Symmetry};
 
 use crate::bridge::Bridge;
@@ -73,6 +74,15 @@ pub struct Document {
     /// Swapped with [`Self::camera`] when the active pane changes so existing
     /// sculpt/orbit code always uses `camera`.
     pub camera_other: Camera,
+    pub split: SplitLayout,
+    /// 0 is the left or top pane. In single view the active camera is pane 0.
+    pub active_pane: u8,
+    /// Fraction of the split axis given to pane 0.
+    pub split_ratio: f32,
+    pub view: ViewSettings,
+    pub floor_grid: bool,
+    /// Shading strengths to restore when ambient occlusion and cavity are toggled back on.
+    pub(crate) shading_restore: (f32, f32),
     pub(crate) snap_orbit_other: Option<(f32, f32)>,
 
     // The picker combines built-ins, project alphas and shared imports.
@@ -126,6 +136,8 @@ pub struct Document {
     pub paint_color: Vec3,
     pub material_for_piece: bool,
     pub custom_matcap: Option<usize>,
+    /// Retain the saved reference when the local matcap library lacks its image.
+    pub(crate) missing_custom_matcap: Option<String>,
     pub matcap: MatcapPreset,
     pub(crate) pieces_unsaved: bool,
     pub remesh_resolution: u32,
@@ -227,6 +239,57 @@ pub struct Document {
 
 #[allow(dead_code)]
 impl Document {
+    /// Cameras in left-to-right or top-to-bottom order.
+    pub(crate) fn pane_cameras(&self) -> [&Camera; 2] {
+        if self.active_pane == 0 { [&self.camera, &self.camera_other] } else { [&self.camera_other, &self.camera] }
+    }
+
+    pub(crate) fn save_viewport(&self) -> SavedViewport {
+        SavedViewport {
+            cameras: self.pane_cameras().map(|camera| ViewportCamera {
+                target: camera.target,
+                distance: camera.distance,
+                yaw: camera.yaw,
+                pitch: camera.pitch,
+                roll: camera.roll,
+                fov_y: camera.fov_y,
+                orthographic: camera.orthographic,
+            }),
+            split: self.split,
+            divider: self.split_ratio,
+            active_pane: self.active_pane,
+        }
+    }
+
+    pub(crate) fn restore_viewport(&mut self, saved: SavedViewport) {
+        let cameras = saved.cameras.map(|camera| Camera {
+            target: camera.target,
+            distance: camera.distance,
+            yaw: camera.yaw,
+            pitch: camera.pitch,
+            roll: camera.roll,
+            fov_y: camera.fov_y,
+            orthographic: camera.orthographic,
+        });
+        self.split = saved.split;
+        self.split_ratio = saved.divider;
+        self.active_pane = saved.active_pane;
+        self.camera = cameras[self.active_pane as usize];
+        self.camera_other = cameras[1 - self.active_pane as usize];
+        self.snap_orbit = None;
+        self.snap_orbit_other = None;
+    }
+
+    pub(crate) fn seed_split(&mut self, layout: SplitLayout, ratio: f32) {
+        self.split = layout;
+        self.split_ratio = ratio;
+        self.active_pane = 0;
+        self.camera_other = self.camera;
+        self.camera_other.orthographic = true;
+        self.camera_other.snap(0.0, 0.0);
+        self.snap_orbit_other = None;
+    }
+
     pub(crate) fn symmetry(&self) -> Symmetry {
         self.scene.try_active().map_or(oxy_doc::DEFAULT_PIECE_SYMMETRY, Piece::brush_symmetry)
     }
@@ -292,6 +355,12 @@ impl Document {
             shot_edit_before: None,
             snap_orbit: None,
             camera_other: camera,
+            split: SplitLayout::Off,
+            active_pane: 0,
+            split_ratio: 0.5,
+            view: ViewSettings::default(),
+            floor_grid: true,
+            shading_restore: (0.7, 0.6),
             snap_orbit_other: None,
             alphas: BuiltinAlpha::ALL.iter().map(|b| Arc::new(b.generate(256))).collect(),
             library_only_alphas: Default::default(),
@@ -340,6 +409,7 @@ impl Document {
             paint_color: Vec3::new(0.75, 0.22, 0.18),
             material_for_piece: false,
             custom_matcap: None,
+            missing_custom_matcap: None,
             matcap: MatcapPreset::Terracotta,
             pieces_unsaved: false,
             remesh_resolution: 128,

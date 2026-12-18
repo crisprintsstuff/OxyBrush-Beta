@@ -2,49 +2,7 @@
 
 use glam::Vec2;
 
-/// How many viewports the document canvas shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SplitLayout {
-    #[default]
-    Off,
-    /// Two panes side by side (pane 0 left, pane 1 right).
-    LeftRight,
-    /// Two panes stacked (pane 0 top, pane 1 bottom).
-    TopBottom,
-}
-
-impl SplitLayout {
-    pub const ALL: [SplitLayout; 3] = [Self::Off, Self::LeftRight, Self::TopBottom];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::LeftRight => "Left / right",
-            Self::TopBottom => "Top / bottom",
-        }
-    }
-
-    pub fn is_split(self) -> bool {
-        !matches!(self, Self::Off)
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "single" => Some(Self::Off),
-            "left_right" | "leftright" | "horizontal" | "lr" => Some(Self::LeftRight),
-            "top_bottom" | "topbottom" | "vertical" | "tb" => Some(Self::TopBottom),
-            _ => None,
-        }
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::LeftRight => "left_right",
-            Self::TopBottom => "top_bottom",
-        }
-    }
-}
+pub use oxy_doc::viewport::SplitLayout;
 
 /// Gap between panes in physical pixels (divider hit area is wider).
 pub const DIVIDER_PX: f32 = 4.0;

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Project viewport.** Save and reopen both working cameras, split view, viewport lights, scene matcap, and shading with the project. [RFC 0088](docs/rfcs/0088-project-viewport.md)
+
 - **Editable SDF groups.** Combine shapes under one transform and one Boolean operation, edit the members individually, and save the group with the SDF recipe.
 
 - **Ray-marched SDF preview.** Enable direct GPU preview for an editable primitive stack. Preview Boolean results while you drag or orbit, with full detail restored when movement stops. Save or bake the generated mesh.

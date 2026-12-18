@@ -7,6 +7,8 @@
 //!
 //! All integers are little-endian. Sections:
 //! - `META`: UTF-8 `key=value` lines (`app`, `active`).
+//! - `VIEW` (optional): working viewport cameras and split layout.
+//! - `VAPP` (optional): working viewport material, light rig, and shading.
 //! - `CAMR` (optional): saved presentation cameras. See `encode_cameras`.
 //! - `PLIT` (optional): IDs of saved cameras using viewport lights.
 //! - `RIGG` (optional): a posed skeleton and weights, bound to the saved mesh order.
@@ -719,6 +721,12 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
     if let Some(morph) = &scene.oxymorph {
         sections.push((*b"OMPH", encode_morph(morph)));
     }
+    if let Some(viewport) = scene.viewport.filter(|viewport| viewport.valid()) {
+        sections.push((*b"VIEW", encode_viewport(viewport)));
+    }
+    if let Some(appearance) = scene.viewport_appearance.as_ref().filter(|appearance| appearance.valid()) {
+        sections.push((*b"VAPP", encode_viewport_appearance(appearance)));
+    }
     if !scene.cameras.shots.is_empty() {
         sections.push((*b"CAMR", encode_cameras(&scene.cameras)));
         let viewport_lit: Vec<_> = scene
@@ -1033,6 +1041,181 @@ fn decode_base_color_layers(data: &[u8]) -> Option<oxy_mesh::render_material::Ba
     }
     stack.selected = selected;
     (r.remaining() == 0 && stack.valid()).then_some(stack)
+}
+
+/// VIEW v1: u32 version, u8 layout (off/left-right/top-bottom), u8 active
+/// pane, f32 divider, then two cameras in pane order. Each camera is eight
+/// f32 values (target xyz, distance, yaw, pitch, roll, vertical field of
+/// view), followed by a u8 orthographic flag. Angles are in radians.
+fn encode_viewport(viewport: crate::viewport::SavedViewport) -> Vec<u8> {
+    use crate::viewport::SplitLayout;
+    let mut b = Vec::with_capacity(crate::viewport::SavedViewport::BYTES);
+    b.extend_from_slice(&1u32.to_le_bytes());
+    b.push(match viewport.split {
+        SplitLayout::Off => 0,
+        SplitLayout::LeftRight => 1,
+        SplitLayout::TopBottom => 2,
+    });
+    b.push(viewport.active_pane);
+    b.extend_from_slice(&viewport.divider.to_le_bytes());
+    for camera in viewport.cameras {
+        for value in camera.target.to_array().into_iter().chain([
+            camera.distance,
+            camera.yaw,
+            camera.pitch,
+            camera.roll,
+            camera.fov_y,
+        ]) {
+            b.extend_from_slice(&value.to_le_bytes());
+        }
+        b.push(u8::from(camera.orthographic));
+    }
+    b
+}
+
+fn decode_viewport(raw: &[u8]) -> Result<Option<crate::viewport::SavedViewport>> {
+    use crate::viewport::{SavedViewport, SplitLayout, ViewportCamera};
+
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u32()? != 1 {
+        return Ok(None);
+    }
+    let split = match r.u8()? {
+        0 => SplitLayout::Off,
+        1 => SplitLayout::LeftRight,
+        2 => SplitLayout::TopBottom,
+        _ => return Ok(None),
+    };
+    let active_pane = r.u8()?;
+    let divider = r.f32()?;
+    let mut read_camera = || -> Result<ViewportCamera> {
+        Ok(ViewportCamera {
+            target: Vec3::new(r.f32()?, r.f32()?, r.f32()?),
+            distance: r.f32()?,
+            yaw: r.f32()?,
+            pitch: r.f32()?,
+            roll: r.f32()?,
+            fov_y: r.f32()?,
+            orthographic: match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(Error::Corrupt("invalid viewport camera projection".into())),
+            },
+        })
+    };
+    let viewport = SavedViewport { cameras: [read_camera()?, read_camera()?], split, divider, active_pane };
+    Ok((r.remaining() == 0 && viewport.valid()).then_some(viewport))
+}
+
+/// VAPP v1: u32 version and u32 display flags, followed by the colors,
+/// shading scalars, and length-prefixed UTF-8 keys and light rig below.
+fn encode_viewport_appearance(look: &crate::viewport::SavedAppearance) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&1u32.to_le_bytes());
+    let flags = [
+        look.anti_aliasing,
+        look.flat_shading,
+        look.backface_culling,
+        look.wireframe,
+        look.xray,
+        look.floor_grid,
+        look.show_vertex_color,
+        look.show_mask,
+        look.show_groups,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0u32, |flags, (bit, on)| flags | (u32::from(on) << bit));
+    b.extend_from_slice(&flags.to_le_bytes());
+    for value in look.background.into_iter().chain(look.background_center).chain(look.wireframe_color) {
+        b.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in look.inactive_color.into_iter().chain(look.shading_restore).chain([
+        look.ambient_occlusion,
+        look.cavity,
+        look.hard_edge_angle,
+        look.wireframe_opacity,
+        look.xray_opacity,
+        look.inactive_strength,
+    ]) {
+        b.extend_from_slice(&value.to_le_bytes());
+    }
+    for text in
+        [&look.matcap, &look.custom_matcap, &look.background_style, &look.inactive_look, &look.xray_scope, &look.lights]
+    {
+        b.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        b.extend_from_slice(text.as_bytes());
+    }
+    b
+}
+
+fn decode_viewport_appearance(raw: &[u8]) -> Result<Option<crate::viewport::SavedAppearance>> {
+    use crate::viewport::SavedAppearance;
+    let mut r = Reader { data: raw, pos: 0 };
+    if r.u32()? != 1 {
+        return Ok(None);
+    }
+    let flags = r.u32()?;
+    if flags >= (1 << 9) {
+        return Ok(None);
+    }
+    let on = |bit: u32| flags & (1 << bit) != 0;
+    let mut rgb = || -> Result<[f64; 3]> {
+        let mut color = [0.0; 3];
+        for value in &mut color {
+            *value = f64::from_bits(r.u64()?);
+        }
+        Ok(color)
+    };
+    let background = rgb()?;
+    let background_center = rgb()?;
+    let wireframe_color = rgb()?;
+    let inactive_color = [r.f32()?, r.f32()?, r.f32()?];
+    let shading_restore = [r.f32()?, r.f32()?];
+    let ambient_occlusion = r.f32()?;
+    let cavity = r.f32()?;
+    let hard_edge_angle = r.f32()?;
+    let wireframe_opacity = r.f32()?;
+    let xray_opacity = r.f32()?;
+    let inactive_strength = r.f32()?;
+    let mut string = |limit: usize| -> Result<String> {
+        let len = r.u32()? as usize;
+        if len > limit {
+            return Err(Error::Corrupt("viewport appearance text too large".into()));
+        }
+        std::str::from_utf8(r.take(len)?)
+            .map(str::to_owned)
+            .map_err(|_| Error::Corrupt("invalid viewport appearance text".into()))
+    };
+    let look = SavedAppearance {
+        matcap: string(SavedAppearance::MAX_KEY_BYTES)?,
+        custom_matcap: string(SavedAppearance::MAX_KEY_BYTES)?,
+        background_style: string(SavedAppearance::MAX_KEY_BYTES)?,
+        inactive_look: string(SavedAppearance::MAX_KEY_BYTES)?,
+        xray_scope: string(SavedAppearance::MAX_KEY_BYTES)?,
+        lights: string(SavedAppearance::MAX_LIGHT_BYTES)?,
+        background,
+        background_center,
+        wireframe_color,
+        inactive_color,
+        ambient_occlusion,
+        cavity,
+        shading_restore,
+        hard_edge_angle,
+        wireframe_opacity,
+        xray_opacity,
+        inactive_strength,
+        anti_aliasing: on(0),
+        flat_shading: on(1),
+        backface_culling: on(2),
+        wireframe: on(3),
+        xray: on(4),
+        floor_grid: on(5),
+        show_vertex_color: on(6),
+        show_mask: on(7),
+        show_groups: on(8),
+    };
+    Ok((r.remaining() == 0 && look.valid()).then_some(look))
 }
 
 /// CAMR v1: version, selected id (0 for none), and camera count as u32.
@@ -1597,6 +1780,8 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let boolean = &tag == b"LBOL";
         let vdm_base = &tag == b"VDMB";
         let cameras = &tag == b"CAMR";
+        let viewport = &tag == b"VIEW";
+        let viewport_appearance = &tag == b"VAPP";
         let render_material = &tag == b"PMAT";
         let shot_lights = &tag == b"PLIT";
         let render_texture = &tag == b"PTEX";
@@ -1630,6 +1815,8 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             || boolean
             || vdm_base
             || cameras
+            || viewport
+            || viewport_appearance
             || splats
             || splat_binding
             || render_material
@@ -1698,6 +1885,16 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         }
         if morph && raw_len > (MORPH_HEADER_BYTES + 1 + MAX_MORPH_VERTICES * MORPH_PROJECTED_BYTES) as u64 {
             log::warn!("ignoring oversized OxyMorph session");
+            continue;
+        }
+        if viewport_appearance
+            && (raw_len > crate::viewport::SavedAppearance::MAX_BYTES as u64 || scene.viewport_appearance.is_some())
+        {
+            log::warn!("ignoring oversized or repeated viewport appearance");
+            continue;
+        }
+        if viewport && (raw_len != crate::viewport::SavedViewport::BYTES as u64 || scene.viewport.is_some()) {
+            log::warn!("ignoring unsupported or repeated viewport");
             continue;
         }
         if cameras && raw_len > (12 + crate::cameras::MAX_SHOTS * (69 + crate::cameras::MAX_SHOT_NAME)) as u64 {
@@ -2476,6 +2673,14 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                     }
                 }
             }
+            b"VAPP" => match decode_viewport_appearance(&raw) {
+                Ok(Some(saved)) => scene.viewport_appearance = Some(saved),
+                _ => log::warn!("ignoring unsupported or damaged viewport appearance"),
+            },
+            b"VIEW" => match decode_viewport(&raw) {
+                Ok(Some(saved)) => scene.viewport = Some(saved),
+                _ => log::warn!("ignoring unsupported or damaged viewport"),
+            },
             b"CAMR" => match decode_cameras(&raw) {
                 Some(saved) => scene.cameras = saved,
                 None => log::warn!("ignoring unsupported or damaged presentation cameras"),
@@ -5288,6 +5493,44 @@ mod tests {
         assert_eq!(back.pieces, scene.pieces);
     }
 
+    #[test]
+    fn project_viewport_section_round_trips_and_is_optional() {
+        use crate::viewport::{SavedViewport, SplitLayout, ViewportCamera};
+
+        let camera = ViewportCamera {
+            target: Vec3::new(0.4, 0.2, -0.5),
+            distance: 5.0,
+            yaw: 0.4,
+            pitch: 0.3,
+            roll: -0.2,
+            fov_y: 0.7,
+            orthographic: false,
+        };
+        let viewport = SavedViewport {
+            cameras: [camera, ViewportCamera { yaw: -1.0, orthographic: true, ..camera }],
+            split: SplitLayout::TopBottom,
+            divider: 0.61,
+            active_pane: 1,
+        };
+        let mut data = sample();
+        data.viewport = Some(viewport);
+        let bytes = encode(&data);
+        assert_eq!(decode(&bytes).unwrap(), data);
+
+        let index = bytes.windows(4).rposition(|tag| tag == b"VIEW").unwrap();
+        let mut unknown = bytes.clone();
+        unknown[index..index + 4].copy_from_slice(b"VXXX");
+        let mut damaged = bytes;
+        damaged[index + 20] ^= 0x40;
+        data.viewport = None;
+        assert_eq!(decode(&unknown).unwrap(), data);
+        assert_eq!(decode(&damaged).unwrap(), data);
+
+        let mut raw = encode_viewport(viewport);
+        raw[5] = 2;
+        assert!(decode_viewport(&raw).unwrap().is_none());
+    }
+
     fn sample() -> SceneData {
         let mut a = primitives::icosphere(3, 1.0).to_data();
         a.mask = (0..a.positions.len()).map(|i| (i % 7) as f32 / 7.0).collect();
@@ -5366,6 +5609,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         }
     }
 
@@ -5446,6 +5691,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let bytes = encode(&data);
         assert_eq!(bytes.windows(4).filter(|w| w == b"CAGE").count(), 1);
@@ -5497,6 +5744,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PLYC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5533,6 +5782,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PLYC").count(), 0);
     }
@@ -5611,6 +5862,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"STRK").count(), 1);
         let decoded = decode(&bytes).unwrap().pieces.remove(0);
@@ -5685,6 +5938,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"CRSE").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5735,6 +5990,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PINS").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5758,6 +6015,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"PINS").count(), 0);
     }
@@ -5882,6 +6141,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBE").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5935,6 +6196,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBX").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -5995,6 +6258,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -6027,6 +6292,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert!(!bytes.windows(4).any(|w| w == b"TUBC"));
     }
@@ -6074,6 +6341,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TUBP").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -6141,6 +6410,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"TPRC").count(), 1);
         let loaded = decode(&bytes).unwrap().pieces.remove(0).into_piece();
@@ -6167,6 +6438,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert!(!bytes.windows(4).any(|w| w == b"TPRC"));
     }
@@ -6300,6 +6573,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let bytes = encode(&scene);
         let back = decode(&bytes).unwrap();
@@ -6340,6 +6615,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         let mut reopened = decode(&bytes).unwrap().pieces.remove(0).into_piece();
         let stack = reopened.multires.as_mut().unwrap();
@@ -6381,6 +6658,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let bytes = encode(&scene);
         assert_eq!(bytes.windows(4).filter(|w| w == b"MRPT").count(), 1);
@@ -6426,6 +6705,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let bytes = encode(&scene);
         assert_eq!(bytes.windows(4).filter(|w| w == b"MRCC").count(), 1);
@@ -6496,6 +6777,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let points_at_theirs = |p: &Piece| {
             let map = p.current_origin().expect("origin while topology is unchanged");
@@ -6517,6 +6800,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let bytes = encode(&saved);
         assert_eq!(bytes.windows(4).filter(|w| w == b"VMAP").count(), 1);
@@ -6576,6 +6861,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         });
         assert_eq!(bytes.windows(4).filter(|w| w == b"MATL").count(), 1);
         let back = decode(&bytes).unwrap();
@@ -6734,6 +7021,8 @@ mod tests {
             oxymorph: None,
             vdm_base: None,
             live_boolean: None,
+            viewport: None,
+            viewport_appearance: None,
         };
         let bytes = encode(&scene);
         let back = decode(&bytes).unwrap();
