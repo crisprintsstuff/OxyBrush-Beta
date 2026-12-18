@@ -1,6 +1,6 @@
 # RFC 0050 — Remesh density preview
 
-- **Status:** Phase 1 implemented
+- **Status:** Interactive density preview implemented
 - **Issue:** [#552](https://github.com/crisprintsstuff/OxyBrush/issues/552)
 - **Name in UI:** **Show remesh density**
 
@@ -17,15 +17,15 @@ copied ([CLEAN_ROOM.md](../CLEAN_ROOM.md)).
 
 - Topology checkbox **Show remesh density**.
 - Viewport overlay: a translucent grid on the active piece’s bounds, with
-  spacing from Remesh resolution (voxel size) and OxyRemesh face budget
-  (ρ), using the finer of the two for the drawn cell size.
+  relative spacing from the selected Voxel resolution or OxyRemesh face budget.
+  Changing either target selects its preview. Grid line counts are logarithmically
+  compressed so differences remain visible at high density.
 - Session-only (not saved in settings yet).
 
 ### Phase 2
 
 - Surface-hugging cells (project the grid onto the mesh).
 - Separate Remesh vs OxyRemesh colours; remember the toggle in settings.
-- Live update while dragging Resolution / OxyRemesh faces.
 
 ## Out of scope
 

@@ -8888,17 +8888,27 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             oxy_topo::RemeshEngine::Vdb => 1024,
             oxy_topo::RemeshEngine::RegularGrid => oxy_topo::MAX_RESOLUTION,
         };
-        tips::hover(
+        if tips::hover(
             ui.add(crate::widgets::Bar(egui::Slider::new(&mut ed.remesh_resolution, 32..=max_res))),
             plain::REMESH_RES,
-        );
+        )
+        .changed()
+        {
+            ed.remesh_density_uses_oxyremesh = false;
+        }
     });
     tips::check_plain(
         ui,
         &mut ed.show_remesh_density,
         "Show remesh density",
-        "Draw a grid of the current Remesh voxel size (and OxyRemesh cell size) on the active piece, so you can see how dense the rebuild will be before you run it.",
+        "Compare rebuild densities on the active piece. The grid draws fewer lines than the mesh will have cells.",
     );
+    if ed.show_remesh_density {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut ed.remesh_density_uses_oxyremesh, false, "Voxel");
+            ui.selectable_value(&mut ed.remesh_density_uses_oxyremesh, true, "OxyRemesh");
+        });
+    }
     let estimate = ed.remesh_estimate();
     let text = format!("Makes about {} triangles", fmt_count(estimate));
     let text = if estimate > 8_000_000 {
@@ -9003,10 +9013,14 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     ui.label(RichText::new("OxyRemesh").small().weak());
     ui.horizontal(|ui| {
         ui.label("Faces");
-        tips::hover(
+        if tips::hover(
             ui.add(crate::widgets::Bar(egui::Slider::new(&mut ed.oxyremesh_target_faces, 256..=100_000))),
             "Target face count for OxyRemesh (field-aligned quads).",
-        );
+        )
+        .changed()
+        {
+            ed.remesh_density_uses_oxyremesh = true;
+        }
     });
     egui::CollapsingHeader::new("OxyRemesh options")
         .id_salt("topo_oxyremesh_options")
@@ -9795,6 +9809,21 @@ fn surface_circle(center: Vec3, normal: Vec3, radius: f32, up_hint: Vec3, segmen
         .collect()
 }
 
+fn remesh_density_divisions(ed: &Editor, extent: Vec3) -> u32 {
+    let (cells, reference) = if ed.remesh_density_uses_oxyremesh {
+        let max_extent = extent.max_element().max(1e-6);
+        // Approximate the OxyRemesh spacing from the bounds area and face budget.
+        let area = (2.0 * (extent.x * extent.y + extent.y * extent.z + extent.z * extent.x)).max(1e-8);
+        let face_budget = (ed.oxyremesh_target_faces as f32 / 4.0).max(4.0);
+        (max_extent / (area / face_budget).sqrt().max(1e-6), 3.0)
+    } else {
+        (ed.remesh_resolution as f32, 32.0)
+    };
+    // A logarithmic display keeps all supported voxel resolutions distinguishable
+    // without drawing hundreds of overlapping lines at ordinary zoom levels.
+    (8.0 + 8.0 * (cells.max(1.0) / reference).log2()).round().clamp(2.0, 48.0) as u32
+}
+
 /// Remesh / OxyRemesh density preview (#552): a wire grid of the current
 /// voxel (or field-cell) size drawn on the active piece's bounds.
 fn remesh_density_overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
@@ -9807,18 +9836,7 @@ fn remesh_density_overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     }
     let bounds = piece.mesh.bounds();
     let extent = bounds.extent();
-    let max_e = extent.max_element().max(1e-6);
-    // Voxel remesh cell size; OxyRemesh ρ from area / face budget (same formula as auto_retopo).
-    let voxel = max_e / ed.remesh_resolution.max(1) as f32;
-    let area = {
-        // Cheap surface-area stand-in from AABB faces (preview only).
-        2.0 * (extent.x * extent.y + extent.y * extent.z + extent.z * extent.x)
-    }
-    .max(1e-8);
-    let face_budget = (ed.oxyremesh_target_faces.max(4) as f32 / 4.0).max(4.0);
-    let oxy_rho = (area / face_budget).sqrt().max(1e-6);
-    let cell = voxel.min(oxy_rho).max(max_e / 64.0);
-    let divisions = ((max_e / cell).ceil() as i32).clamp(2, 48);
+    let divisions = remesh_density_divisions(ed, extent);
     let min = bounds.min;
     let painter = ui.painter().with_clip_rect(canvas);
     let stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 200, 255, 90));
@@ -12784,6 +12802,31 @@ mod tests {
         }
         assert!(contrast_ratio([255, 255, 255], Color32::BLACK) > 20.0);
         assert!(contrast_ratio([200, 200, 200], Color32::from_gray(210)) < 3.0);
+    }
+
+    #[test]
+    fn remesh_grid_follows_the_selected_target_at_typical_resolutions() {
+        let mut ed = Editor::default();
+        let extent = Vec3::new(2.0, 1.5, 1.0);
+        let mut last = 0;
+        for resolution in [32, 64, 128, 160, 256, 512, 1024] {
+            ed.remesh_resolution = resolution;
+            let divisions = remesh_density_divisions(&ed, extent);
+            assert!(divisions > last && divisions <= 48);
+            last = divisions;
+        }
+        ed.oxyremesh_target_faces = 256;
+        assert_eq!(remesh_density_divisions(&ed, extent), last);
+        ed.remesh_density_uses_oxyremesh = true;
+        let mut last = remesh_density_divisions(&ed, extent);
+        for faces in [1_000, 5_000, 10_000, 100_000] {
+            ed.oxyremesh_target_faces = faces;
+            let divisions = remesh_density_divisions(&ed, extent);
+            assert!(divisions > last && divisions <= 48);
+            last = divisions;
+        }
+        ed.remesh_resolution = 32;
+        assert_eq!(remesh_density_divisions(&ed, extent), last);
     }
 
     #[test]
