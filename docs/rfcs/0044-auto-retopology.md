@@ -380,6 +380,18 @@ little oriented area relative to either the projected mesh or the
 original subdivided cage. Accept the pass only when crease coverage
 increases and source coverage and guide alignment are preserved.
 
+Balance short and long edges along the two rows through regular quad
+vertices. Move the vertices on the source while holding guide matches,
+sharp-edge faces, and junctions in place. Keep the adjustment only when
+row spacing improves, guide and crease coverage hold, and the mesh
+passes the winding and source coverage checks.
+
+For an unguided rounded box with six broad planar sides and even density,
+seed the coarse cage with one shared grid across the six sides. Sample
+the grid radially on the closed source. The usual subdivision and
+projection checks apply. Shapes without a suitable radial surface or
+with sharp creases use the regular cage solve.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.
