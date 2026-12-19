@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.11" date="2026-12-19" type="development">
+      <description>
+        <p>Refine dense OxyRemesh flow and creases, edit UV components directly, and tint Matcaps live.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.11</url>
+    </release>
     <release version="6.0.0~beta.10" date="2026-12-18" type="development">
       <description>
         <p>Group and blend editable SDF shapes, keep open OxyRemesh rims, and reopen the project viewport.</p>

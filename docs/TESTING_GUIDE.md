@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.10](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.10).
+Download [OxyBrush Beta 6.0.0-beta.11](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.11).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.10](https://github.com/crisprintsstuff/OxyBru
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.10-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.11-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.0.0-beta.11 workflow
+
+1. On a closed sculpt, open **Mesh > OxyRemesh flow guides…** and draw a guide across a crease. Try **Refine coarse flow** at 25k and 100k. Compare guide continuity and crease coverage, and inspect the wireframe for sudden gaps or crowding. Repeat with **Try shared chart grid** and check which method supplied the preview. Use **Lock as edge row** to see whether a full connected row fits. Apply and undo once.
+2. In **Paint > UV view**, select UVs, edges, and shells with box, ellipse, or lasso selection. The corresponding selection should highlight on the model. Move or rotate a shell, then undo once to restore it. Pan and zoom to confirm that the UVs stay visible as the pane moves.
+3. In Materials, tint a Matcap and adjust brightness. Try a per-piece override and reopen the project to verify it. Save a named workspace profile with a custom menu shortcut, a toolbar pin, and separate brush control docks. Switch profiles and test layout export and import.
 
 ## 6.0.0-beta.10 workflow
 
