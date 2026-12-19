@@ -44,6 +44,32 @@ fn vs_sdf(@builtin(vertex_index) index: u32) -> SdfVertex {
     return SdfVertex(vec4<f32>(ndc, 0.0, 1.0), ndc);
 }
 
+fn sdf_chamfer_2d(q: vec2<f32>, width: f32) -> f32 {
+    let plane = max(max(q.x, q.y) - width, (q.x + q.y - width) * 0.70710678);
+    if (plane <= 0.0) {
+        return plane;
+    }
+    let positive = max(q, vec2<f32>(0.0));
+    let excess = max(max(positive.x, positive.y) - width, (positive.x + positive.y - width) * 0.5);
+    return length(min(positive, vec2<f32>(excess)));
+}
+
+fn sdf_chamfer_3d(q: vec3<f32>, width: f32) -> f32 {
+    let sum = q.x + q.y + q.z;
+    let lo = min(q.x, min(q.y, q.z));
+    let hi = max(q.x, max(q.y, q.z));
+    let plane = max(max(hi - width, (sum - lo - width) * 0.70710678), (sum - width) * 0.57735026);
+    if (plane <= 0.0) {
+        return plane;
+    }
+    let positive = max(q, vec3<f32>(0.0));
+    let sum_pos = positive.x + positive.y + positive.z;
+    let lo_pos = max(lo, 0.0);
+    let hi_pos = max(hi, 0.0);
+    let excess = max(max(hi_pos - width, (sum_pos - lo_pos - width) * 0.5), (sum_pos - width) / 3.0);
+    return length(min(positive, vec3<f32>(excess)));
+}
+
 fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
     let q = shape.inverse_rotation;
     let p = offset + 2.0 * cross(q.xyz, cross(q.xyz, offset) + q.w * offset);
@@ -73,6 +99,14 @@ fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
             let distance = sqrt(min(dot(flank, flank), min(dot(bottom, bottom), dot(top, top))));
             let inside = abs(p.y) <= half_height && radial <= size.x + side.x * (from_bottom.y / height);
             return select(distance, -distance, inside);
+        }
+        case 6u: { return sdf_chamfer_3d(abs(p) - size.xyz + size.w, size.w); }
+        case 7u, 8u: {
+            let q = vec2<f32>(length(p.xz), abs(p.y)) - size.xy + size.z;
+            if (shape.codes.x == 7u) {
+                return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - size.z;
+            }
+            return sdf_chamfer_2d(q, size.z);
         }
         default: {
             // A plain box carries a zero corner radius.

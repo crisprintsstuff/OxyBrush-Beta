@@ -225,6 +225,7 @@
 //!   0 adds, 1 subtracts. The digest covers the ordered `PIEC` geometry.
 //!   Version 15 adds shape 5, a tapered cylinder with bottom radius, top
 //!   radius and height in its three size fields, and permits an empty group list.
+//!   Version 16 adds chamfered boxes and filleted or chamfered cylinders.
 //!   The generated surface can be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
@@ -3226,7 +3227,7 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v14 groups
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
-    use oxy_mesh::sdf::{BrushOperation, ChiselProfile, Operation, Shape};
+    use oxy_mesh::sdf::{BrushOperation, ChiselProfile, EdgeProfile, Operation, Shape};
 
     let extended = model.triangles == 0
         || model.primitives.iter().any(|p| {
@@ -3235,7 +3236,13 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || p.blend != 0.0
                 || !p.enabled
         });
-    let version = if model.primitives.iter().any(|p| matches!(p.shape, Shape::TaperedCylinder { .. })) {
+    let version = if model
+        .primitives
+        .iter()
+        .any(|p| matches!(p.shape, Shape::ChamferedBox { .. } | Shape::ProfiledCylinder { .. }))
+    {
+        16
+    } else if model.primitives.iter().any(|p| matches!(p.shape, Shape::TaperedCylinder { .. })) {
         15
     } else if !model.groups.is_empty() {
         14
@@ -3268,7 +3275,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     };
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        13..=15 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=16 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3283,6 +3290,14 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0), 0.0),
             Shape::Box { size, .. } => (1, size, 0.0),
             Shape::Cylinder { radius, height, .. } => (2, Vec3::new(radius, height, 0.0), 0.0),
+            Shape::ChamferedBox { size, width, .. } => (6, size, width),
+            Shape::ProfiledCylinder { radius, height, profile, width, .. } => {
+                let kind = match profile {
+                    EdgeProfile::Fillet => 7,
+                    EdgeProfile::Chamfer => 8,
+                };
+                (kind, Vec3::new(radius, height, 0.0), width)
+            }
             Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                 (5, Vec3::new(bottom_radius, top_radius, height), 0.0)
             }
@@ -3382,9 +3397,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 
 fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     use oxy_mesh::sdf::{
-        BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_RESOLUTION,
-        MAX_SHAPES, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION, MeshSource, Operation, Primitive, Shape,
-        Stack,
+        BrushOperation, BrushStroke, ChiselProfile, EdgeProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
+        MAX_RESOLUTION, MAX_SHAPES, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION, MeshSource, Operation,
+        Primitive, Shape, Stack,
     };
 
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
@@ -3393,7 +3408,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
-        13..=15 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=16 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3447,6 +3462,14 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             5 if version >= 15 && rounding == 0.0 => {
                 Shape::TaperedCylinder { bottom_radius: size.x, top_radius: size.y, height: size.z, degrees }
             }
+            6 if version >= 16 => Shape::ChamferedBox { size, width: rounding, degrees },
+            7 | 8 if version >= 16 && size.z == 0.0 => Shape::ProfiledCylinder {
+                radius: size.x,
+                height: size.y,
+                width: rounding,
+                degrees,
+                profile: if kind == 7 { EdgeProfile::Fillet } else { EdgeProfile::Chamfer },
+            },
             _ => return Err(invalid()),
         };
         let primitive = Primitive { shape, center, operation, blend, enabled };
@@ -4961,6 +4984,41 @@ mod tests {
             assert_eq!(&raw[..4], &15_u32.to_le_bytes());
             assert_eq!(decode_sdf_model(&raw).unwrap(), model);
         }
+    }
+
+    #[test]
+    fn sdf_edge_profiles_round_trip_in_a_group() {
+        use oxy_mesh::sdf::{EdgeProfile, Group, Operation, Primitive, Shape};
+
+        let degrees = Vec3::new(12.0, 30.0, 0.0);
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let mut model = crate::sdf::SdfModel::new(
+            [
+                Shape::ChamferedBox { size: Vec3::ONE, width: 0.15, degrees },
+                Shape::ProfiledCylinder {
+                    radius: 0.5,
+                    height: 1.2,
+                    profile: EdgeProfile::Fillet,
+                    width: 0.12,
+                    degrees,
+                },
+                Shape::ProfiledCylinder {
+                    radius: 0.5,
+                    height: 1.2,
+                    profile: EdgeProfile::Chamfer,
+                    width: 0.2,
+                    degrees,
+                },
+            ]
+            .map(|shape| Primitive::new(shape, Vec3::X, Operation::Add))
+            .to_vec(),
+            64,
+            &mesh,
+        );
+        model.groups.push(Group::new(0, 3, Vec3::X));
+        let bytes = encode_sdf_model(&model);
+        assert_eq!(&bytes[..4], &16_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&bytes).unwrap(), model);
     }
 
     #[test]

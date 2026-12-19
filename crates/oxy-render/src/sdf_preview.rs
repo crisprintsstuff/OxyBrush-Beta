@@ -7,7 +7,7 @@ use super::{Camera, DEPTH_FORMAT, MATERIAL_SLOTS, NORMAL_DEPTH_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
-use oxy_mesh::sdf::{MAX_SHAPES, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{EdgeProfile, MAX_SHAPES, OperandMirrors, Operation, Primitive, Shape, Stack};
 use oxy_mesh::symmetry::Axis;
 
 pub(crate) const SHADER: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("sdf_preview.wgsl"));
@@ -102,6 +102,14 @@ impl Scene {
                 Shape::Sphere { radius } => (0, [radius, 0.0, 0.0, 0.0]),
                 Shape::Box { size, .. } => (1, (size * 0.5).extend(0.0).to_array()),
                 Shape::Cylinder { radius, height, .. } => (2, [radius, height * 0.5, 0.0, 0.0]),
+                Shape::ChamferedBox { size, width, .. } => (6, (size * 0.5).extend(width).to_array()),
+                Shape::ProfiledCylinder { radius, height, profile, width, .. } => {
+                    let code = match profile {
+                        EdgeProfile::Fillet => 7,
+                        EdgeProfile::Chamfer => 8,
+                    };
+                    (code, [radius, height * 0.5, width, 0.0])
+                }
                 Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                     (5, [bottom_radius, top_radius, height, 0.0])
                 }

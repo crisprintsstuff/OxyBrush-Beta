@@ -60,6 +60,12 @@ pub const MAX_BRUSH_STROKES: usize = 64;
 pub const MAX_STROKE_POINTS: usize = 256;
 pub const MAX_BRUSH_POINTS: usize = 4096;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeProfile {
+    Fillet,
+    Chamfer,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Sphere {
@@ -74,6 +80,14 @@ pub enum Shape {
     Cylinder {
         radius: f32,
         height: f32,
+        degrees: Vec3,
+    },
+    /// Straight cylinder with rounded or chamfered cap rims.
+    ProfiledCylinder {
+        radius: f32,
+        height: f32,
+        profile: EdgeProfile,
+        width: f32,
         degrees: Vec3,
     },
     /// Closed frustum along local Y. Either end may narrow to a point.
@@ -95,14 +109,22 @@ pub enum Shape {
         rounding: f32,
         degrees: Vec3,
     },
+    /// Outer dimensions and equal chamfer setbacks on adjoining faces.
+    ChamferedBox {
+        size: Vec3,
+        width: f32,
+        degrees: Vec3,
+    },
 }
 
 impl Shape {
     pub fn half_size(self) -> Vec3 {
         match self {
             Self::Sphere { radius } => Vec3::splat(radius),
-            Self::Box { size, .. } | Self::RoundedBox { size, .. } => size * 0.5,
-            Self::Cylinder { radius, height, .. } => Vec3::new(radius, height * 0.5, radius),
+            Self::Box { size, .. } | Self::RoundedBox { size, .. } | Self::ChamferedBox { size, .. } => size * 0.5,
+            Self::Cylinder { radius, height, .. } | Self::ProfiledCylinder { radius, height, .. } => {
+                Vec3::new(radius, height * 0.5, radius)
+            }
             Self::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                 let radius = bottom_radius.max(top_radius);
                 Vec3::new(radius, height * 0.5, radius)
@@ -117,6 +139,8 @@ impl Shape {
             Self::Box { degrees, .. }
             | Self::Cylinder { degrees, .. }
             | Self::TaperedCylinder { degrees, .. }
+            | Self::ProfiledCylinder { degrees, .. }
+            | Self::ChamferedBox { degrees, .. }
             | Self::Capsule { degrees, .. }
             | Self::RoundedBox { degrees, .. } => degrees,
         }
@@ -128,6 +152,8 @@ impl Shape {
             Self::Box { degrees, .. }
             | Self::Cylinder { degrees, .. }
             | Self::TaperedCylinder { degrees, .. }
+            | Self::ProfiledCylinder { degrees, .. }
+            | Self::ChamferedBox { degrees, .. }
             | Self::Capsule { degrees, .. }
             | Self::RoundedBox { degrees, .. } => Some(degrees),
         }
@@ -146,6 +172,12 @@ impl Shape {
             Self::Sphere { radius } => Vec3::splat(radius),
             Self::Box { size, .. } => size,
             Self::Cylinder { radius, height, .. } => Vec3::new(radius, height, radius),
+            Self::ProfiledCylinder { radius, height, width, .. } => {
+                if !(0.0..=radius.min(height * 0.5)).contains(&width) {
+                    return false;
+                }
+                Vec3::new(radius, height, radius)
+            }
             Self::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                 return (0.0..=MAX_SIZE).contains(&bottom_radius)
                     && (0.0..=MAX_SIZE).contains(&top_radius)
@@ -155,7 +187,7 @@ impl Shape {
             Self::Capsule { radius, length, .. } => {
                 return (MIN_SIZE..=MAX_SIZE).contains(&radius) && (0.0..=MAX_SIZE).contains(&length);
             }
-            Self::RoundedBox { size, rounding, .. } => {
+            Self::RoundedBox { size, rounding, .. } | Self::ChamferedBox { size, width: rounding, .. } => {
                 if !(0.0..=size.min_element() * 0.5).contains(&rounding) {
                     return false;
                 }
@@ -415,6 +447,16 @@ impl Group {
             Shape::Box { size, degrees } => Shape::Box { size: size * self.scale, degrees },
             Shape::Cylinder { radius, height, degrees } => {
                 Shape::Cylinder { radius: radius * self.scale, height: height * self.scale, degrees }
+            }
+            Shape::ProfiledCylinder { radius, height, profile, width, degrees } => Shape::ProfiledCylinder {
+                radius: radius * self.scale,
+                height: height * self.scale,
+                profile,
+                width: width * self.scale,
+                degrees,
+            },
+            Shape::ChamferedBox { size, width, degrees } => {
+                Shape::ChamferedBox { size: size * self.scale, width: width * self.scale, degrees }
             }
             Shape::TaperedCylinder { bottom_radius, top_radius, height, degrees } => Shape::TaperedCylinder {
                 bottom_radius: bottom_radius * self.scale,
