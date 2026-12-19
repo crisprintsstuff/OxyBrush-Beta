@@ -70,10 +70,15 @@ impl Draft {
         let pivot = bounds.center().clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
         let index = self.groups.partition_point(|g| g.start < range.start);
         let seed = &mut self.shapes[range.start];
-        let group =
-            Group { operation: seed.operation, blend: seed.blend, ..Group::new(range.start, range.len(), pivot) };
+        let group = Group {
+            operation: seed.operation,
+            blend: seed.blend,
+            blend_profile: seed.blend_profile,
+            ..Group::new(range.start, range.len(), pivot)
+        };
         seed.operation = sdf_model::Operation::Add;
         seed.blend = 0.0;
+        seed.blend_profile = sdf_model::BlendProfile::Smooth;
         self.groups.insert(index, group);
         self.select_group(index);
         true

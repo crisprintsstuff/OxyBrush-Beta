@@ -469,6 +469,19 @@ frames and includes rendering and readback.
 | Dispersed | 260 → 206 ms | 137 → 119 ms |
 | Overlapping | 226 → 177 ms | 127 → 111 ms |
 
+## Chamfer blends for OxyShape
+
+A chamfered Boolean uses the minimum of both signed distances and their
+mean minus half the blend width. The mean retains the usual safe
+ray-marching step. Apply the same sign changes as a smooth blend for
+Subtract and Intersect. Zero width gives the hard Boolean. A chamfered
+Add can extend the surface by half the width, so both preview and bake
+bounds account for that growth.
+
+Each operand and group stores its blend profile. The default is Smooth.
+SDFM version 17 stores chamfer mode in the operation byte and retains
+the existing width and operation.
+
 ## Primitive edge profiles for OxyShape
 
 Boxes and straight cylinders offer fillets and chamfers within their outer

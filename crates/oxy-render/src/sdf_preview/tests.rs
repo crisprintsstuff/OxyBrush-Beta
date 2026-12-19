@@ -1,7 +1,7 @@
 use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
-use oxy_mesh::sdf::{EdgeProfile, Group, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{BlendProfile, EdgeProfile, Group, OperandMirrors, Operation, Primitive, Shape, Stack};
 use oxy_mesh::symmetry::Axis;
 use std::cell::Cell;
 
@@ -420,6 +420,44 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
             );
         }
     }
+
+    let view = Camera { yaw: 0.30, pitch: 0.36, ..camera };
+    let root = Primitive::new(
+        Shape::Box { size: Vec3::new(1.85, 1.42, 1.1), degrees: Vec3::ZERO },
+        Vec3::ZERO,
+        Operation::Add,
+    );
+    for operation in [Operation::Add, Operation::Subtract, Operation::Intersect] {
+        let operand = Primitive::new(
+            Shape::Box { size: Vec3::new(0.9, 0.9, 1.8), degrees: Vec3::Z * 12.0 },
+            Vec3::new(0.55, 0.31, 0.12),
+            Operation::Add,
+        );
+        let mut shapes = [root, operand];
+        let mut groups = Vec::new();
+        if operation == Operation::Intersect {
+            groups.push(Group {
+                operation,
+                blend: 0.28,
+                blend_profile: BlendProfile::Chamfer,
+                ..Group::new(1, 1, Vec3::ZERO)
+            });
+        } else {
+            shapes[1] = Primitive { operation, blend: 0.28, blend_profile: BlendProfile::Chamfer, ..operand };
+        }
+        let stack = Stack { primitives: &shapes, groups: &groups };
+        let mut contour = oxy_vdb::model::bake_stack(None, stack, &[], 128, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+            let (common, union) = similarity(&raster, &ray);
+            assert!(
+                union > 500 && common * 100 > union * 97,
+                "chamfer silhouette {operation:?}, moving {moving}: {common}/{union}"
+            );
+        }
+    }
 }
 
 fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {
@@ -433,6 +471,7 @@ fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {
     };
     let graft = Primitive {
         blend: 0.22,
+        blend_profile: BlendProfile::Chamfer,
         ..Primitive::new(
             Shape::RoundedBox { size: Vec3::new(0.55, 0.35, 0.44), rounding: 0.1, degrees: Vec3::Y * 36.0 },
             Vec3::new(-0.72, 0.13, 0.24),

@@ -116,8 +116,11 @@ fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
     }
 }
 
-fn sdf_smooth_min(a: f32, b: f32, width: f32) -> f32 {
+fn sdf_blend_min(a: f32, b: f32, width: f32, chamfer: f32) -> f32 {
     let hard = min(a, b);
+    if (chamfer > 0.5 && width > 0.0) {
+        return min(hard, (a + b - width) * 0.5);
+    }
     let overlap = width - abs(a - b);
     if (overlap > 0.0) {
         return hard - (0.25 * overlap) * (overlap / width);
@@ -125,11 +128,11 @@ fn sdf_smooth_min(a: f32, b: f32, width: f32) -> f32 {
     return hard;
 }
 
-fn sdf_combine(field: f32, d: f32, operation: u32, width: f32) -> f32 {
+fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32) -> f32 {
     switch operation {
-        case 1u: { return -sdf_smooth_min(-field, d, width); }
-        case 2u: { return -sdf_smooth_min(-field, -d, width); }
-        default: { return sdf_smooth_min(field, d, width); }
+        case 1u: { return -sdf_blend_min(-field, d, width, chamfer); }
+        case 2u: { return -sdf_blend_min(-field, -d, width, chamfer); }
+        default: { return sdf_blend_min(field, d, width, chamfer); }
     }
 }
 
@@ -168,7 +171,7 @@ fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
             }
         }
         let d = sdf_operand_distance(shape, p);
-        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w);
+        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w, shape.bound_half.w);
     }
     return field;
 }
@@ -191,7 +194,7 @@ fn sdf_field(p: vec3<f32>) -> f32 {
         if (g.codes.w != 0u) {
             inner = min(inner, sdf_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y));
         }
-        field = sdf_combine(field, inner, g.codes.z, g.blend.x);
+        field = sdf_combine(field, inner, g.codes.z, g.blend.x, g.blend.y);
         next = g.codes.y;
     }
     return sdf_fold(p, field, next, sdf.flags.x);

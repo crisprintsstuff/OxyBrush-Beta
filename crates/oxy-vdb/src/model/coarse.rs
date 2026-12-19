@@ -100,7 +100,7 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
         };
         if !clear {
             let shape = if primitive.operation == Operation::Subtract { -next } else { next };
-            center = compose(center, shape, primitive.operation, primitive.blend);
+            center = compose(center, shape, primitive.operation, primitive.blend, primitive.blend_profile);
             winner = None;
         } else if wins {
             center = next;

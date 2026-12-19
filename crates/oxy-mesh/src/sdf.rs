@@ -342,6 +342,23 @@ impl BrushStroke {
     }
 }
 
+/// Surface profile for a nonzero Boolean blend width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendProfile {
+    #[default]
+    Smooth,
+    Chamfer,
+}
+
+impl BlendProfile {
+    fn bound_growth(self, width: f32) -> f32 {
+        match self {
+            Self::Smooth => width * 0.25,
+            Self::Chamfer => width * 0.5,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Primitive {
     pub shape: Shape,
@@ -349,12 +366,13 @@ pub struct Primitive {
     pub operation: Operation,
     /// Smoothing width in model units. Zero gives a hard Boolean.
     pub blend: f32,
+    pub blend_profile: BlendProfile,
     pub enabled: bool,
 }
 
 impl Primitive {
     pub fn new(shape: Shape, center: Vec3, operation: Operation) -> Self {
-        Self { shape, center, operation, blend: 0.0, enabled: true }
+        Self { shape, center, operation, blend: 0.0, blend_profile: BlendProfile::Smooth, enabled: true }
     }
 
     pub fn valid(self) -> bool {
@@ -379,14 +397,14 @@ impl Primitive {
     }
 }
 
-/// A conservative bound for the stack's surface. Smooth Add can lower the
-/// field by up to a quarter of its blend width. Keep earlier additive
+/// A conservative bound for the stack's surface. A blended Add can lower the
+/// field and extend the surface beyond the operands. Keep earlier additive
 /// bounds even after cutters, since subsequent blends can use that field.
 pub fn primitive_bounds(primitives: &[Primitive], mut bounds: Aabb) -> Aabb {
     let mut growth = 0.0;
     for p in primitives.iter().filter(|p| p.enabled && p.operation == Operation::Add) {
         if !bounds.is_empty() {
-            growth += p.blend * 0.25;
+            growth += p.blend_profile.bound_growth(p.blend);
         }
         bounds = bounds.union(&p.bounds());
     }
@@ -405,6 +423,7 @@ pub struct Group {
     pub scale: f32,
     pub operation: Operation,
     pub blend: f32,
+    pub blend_profile: BlendProfile,
     pub enabled: bool,
 }
 
@@ -421,6 +440,7 @@ impl Group {
             scale: 1.0,
             operation: Operation::Add,
             blend: 0.0,
+            blend_profile: BlendProfile::Smooth,
             enabled: true,
         }
     }
@@ -583,6 +603,7 @@ impl<'a> Stack<'a> {
                     end,
                     operation: group.operation,
                     blend: group.blend,
+                    blend_profile: group.blend_profile,
                     mirror: mirrors.groups[group_index],
                 });
             }
@@ -612,6 +633,7 @@ pub struct PreparedGroup {
     pub end: usize,
     pub operation: Operation,
     pub blend: f32,
+    pub blend_profile: BlendProfile,
     pub mirror: Option<Axis>,
 }
 
@@ -635,7 +657,7 @@ impl PreparedStack {
         let shape_bounds = |range: std::ops::Range<usize>, mut bounds: Aabb, growth: &mut f32| {
             for index in range.filter(|&i| self.shapes[i].0.operation == Operation::Add) {
                 let (p, inverse) = self.shapes[index];
-                *growth += if bounds.is_empty() { 0.0 } else { p.blend * 0.25 };
+                *growth += if bounds.is_empty() { 0.0 } else { p.blend_profile.bound_growth(p.blend) };
                 let shape = p.bounds_with_rotation(inverse.map_or(Quat::IDENTITY, |q| q.conjugate()));
                 bounds = bounds.union(&self.mirrored_bounds(shape, self.mirrors[index]));
             }
@@ -649,7 +671,7 @@ impl PreparedStack {
                 let local = shape_bounds(group.start..group.end, Aabb::EMPTY, &mut local_growth);
                 let local =
                     Aabb { min: local.min - Vec3::splat(local_growth), max: local.max + Vec3::splat(local_growth) };
-                growth += if bounds.is_empty() { 0.0 } else { group.blend * 0.25 };
+                growth += if bounds.is_empty() { 0.0 } else { group.blend_profile.bound_growth(group.blend) };
                 bounds = bounds.union(&self.mirrored_bounds(local, group.mirror));
             }
         }
