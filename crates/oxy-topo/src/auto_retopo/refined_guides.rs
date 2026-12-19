@@ -1,4 +1,4 @@
-//! Position fine quad edges near the guide strokes they already follow.
+//! Trace strokes on the source and position fine quad edges along their paths.
 
 use super::{
     OrientationConstraint,
@@ -7,6 +7,100 @@ use super::{
 use crate::transfer::SurfaceLookup;
 use glam::Vec3;
 use oxy_mesh::{Mesh, retopo::edge_key};
+
+pub(super) struct SurfaceGuides<'a> {
+    mesh: &'a Mesh,
+    lookup: SurfaceLookup<'a>,
+    islands: Vec<u32>,
+    spacing: f32,
+}
+
+impl<'a> SurfaceGuides<'a> {
+    pub(super) fn new(mesh: &'a Mesh, spacing: f32) -> Option<Self> {
+        if !spacing.is_finite() || spacing <= 0.0 {
+            return None;
+        }
+        let lookup = SurfaceLookup::new(&mesh.positions, &mesh.triangles)?;
+        let mut islands = vec![0; mesh.vertex_count()];
+        for (triangle, island) in mesh.triangles.iter().zip(mesh.island_ids()) {
+            for &vertex in triangle {
+                islands[vertex as usize] = island;
+            }
+        }
+        Some(Self { mesh, lookup, islands, spacing })
+    }
+
+    pub(super) fn trace(&self, [start, end]: [Vec3; 2]) -> Option<Vec<Vec3>> {
+        let length = start.distance(end);
+        if !length.is_finite() || length <= self.spacing * 0.5 {
+            return None;
+        }
+        let a = self.point(start, self.spacing * 0.25)?;
+        let b = self.point(end, self.spacing * 0.25)?;
+        if a.island != b.island {
+            return None;
+        }
+        let mut points = vec![start];
+        self.subdivide(a, b, &mut points, 0)?;
+        *points.last_mut()? = end;
+        let traced_length: f32 = points.windows(2).map(|p| p[0].distance(p[1])).sum();
+        let direction = (end - start) / length;
+        // Limit the detour and retain the original chord on effectively flat surfaces.
+        (traced_length <= length * 1.55
+            && points.iter().any(|&p| {
+                let offset = p - start;
+                (offset - direction * offset.dot(direction)).length() > self.spacing * 0.12
+            }))
+        .then_some(points)
+    }
+
+    fn point(&self, p: Vec3, reach: f32) -> Option<GuideSample> {
+        let hit = self.lookup.closest(p, reach)?;
+        let [a, b, c] = hit.vertices.map(|v| self.mesh.positions[v as usize]);
+        Some(GuideSample {
+            position: hit.sample(&self.mesh.positions),
+            normal: (b - a).cross(c - a).try_normalize()?,
+            island: self.islands[hit.vertices[0] as usize],
+        })
+    }
+
+    fn subdivide(&self, a: GuideSample, b: GuideSample, path: &mut Vec<Vec3>, depth: u8) -> Option<()> {
+        let span = a.position.distance(b.position);
+        let chord_middle = a.position.midpoint(b.position);
+        // Scale the search with the chord. Subdivision narrows the search as
+        // the trace approaches the surface between the original handles.
+        let middle = self.point(chord_middle, span.mul_add(0.45, self.spacing * 0.03))?;
+        if middle.island != a.island {
+            return None;
+        }
+        if span <= self.spacing {
+            // Stop only when the small chord stays on one surface. Reject opposing
+            // sides of a thin shell and a projection that cannot reach the midpoint.
+            if middle.position.distance(chord_middle) > self.spacing * 0.24
+                || middle.normal.dot(a.normal) < 0.0
+                || middle.normal.dot(b.normal) < 0.0
+                || a.normal.dot(b.normal) < 0.0
+            {
+                return None;
+            }
+            path.push(middle.position);
+            path.push(b.position);
+            Some(())
+        } else if depth < 8 {
+            self.subdivide(a, middle, path, depth + 1)?;
+            self.subdivide(middle, b, path, depth + 1)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GuideSample {
+    position: Vec3,
+    normal: Vec3,
+    island: u32,
+}
 
 pub(super) fn guide_targets(
     mesh: &Mesh,
@@ -79,6 +173,32 @@ pub(super) fn guide_targets(
 mod tests {
     use super::*;
     use oxy_mesh::retopo::{Cage, Face};
+
+    #[test]
+    fn traces_a_chord_around_a_curved_surface() {
+        let source = oxy_mesh::primitives::cylinder_with(64, 8, 1.0, 2.0, true);
+        let spacing = 0.04;
+        let points = [-0.65, 0.65].map(|x| source.raycast(Vec3::new(x, 0.0, 2.0), Vec3::NEG_Z).unwrap().point);
+        let trace = SurfaceGuides::new(&source, spacing).unwrap();
+        let path = trace.trace(points).unwrap();
+
+        assert_eq!([path[0], *path.last().unwrap()], points);
+        assert!(path.iter().any(|p| p.z > points[0].z + spacing * 4.0));
+        assert!(path.windows(2).all(|p| trace.point(p[0].midpoint(p[1]), spacing * 0.25).is_some()));
+    }
+
+    #[test]
+    fn declines_to_bridge_disconnected_or_opposing_surfaces() {
+        let source = oxy_mesh::primitives::cube(8, 1.0);
+        let trace = SurfaceGuides::new(&source, 0.04).unwrap();
+        assert!(trace.trace([Vec3::Z * 0.5, Vec3::NEG_Z * 0.5]).is_none());
+
+        let mut second = source.clone();
+        second.replace_positions(second.positions.iter().map(|&p| p + Vec3::X * 1.04).collect());
+        let source = Mesh::from_data(oxy_mesh::MeshData::join(&[source.to_data(), second.to_data()]));
+        let trace = SurfaceGuides::new(&source, 0.04).unwrap();
+        assert!(trace.trace([Vec3::new(0.48, 0.0, 0.5), Vec3::new(0.56, 0.0, 0.5)]).is_none());
+    }
 
     #[test]
     fn nudges_only_uncovered_rows_and_respects_fixed_vertices() {

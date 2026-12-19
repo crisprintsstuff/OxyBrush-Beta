@@ -304,6 +304,11 @@ pub(crate) fn calculate(ed: &mut Editor) {
         if refit && options.transfer_attributes {
             oxy_topo::transfer_attributes(&[&mesh], &mut output.mesh);
         }
+        let guides = if refinement_passes > 0 && options.snap_to_surface {
+            refined_flow::surface_guides(&mesh, &guides, options.target_faces)
+        } else {
+            guides
+        };
         let quality = preview::measure(&mesh, &output.mesh, &guides, &options);
         let junction_rays = (!quality.junctions.markers.is_empty()).then(|| RaycastIndex::new(&output.mesh));
         let scan = scan.map(|source| crate::splat_ui::remesh_rebind(source, &mesh, &output.mesh));
