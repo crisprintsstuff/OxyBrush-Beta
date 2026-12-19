@@ -355,6 +355,7 @@ fn save(pieces: &[Piece], out: &Path, input: &Path, opts: oxy_io::ExportOptions)
             live_boolean: None,
             viewport: None,
             viewport_appearance: None,
+            matcap_color: Default::default(),
         };
         format::save(&scene, out).map_err(|e| format!("{}: {e}", out.display()))?;
     } else {
@@ -401,6 +402,7 @@ mod tests {
             live_boolean: None,
             viewport: None,
             viewport_appearance: None,
+            matcap_color: Default::default(),
         };
         format::save(&scene, &dir.join("in.oxb")).unwrap();
 

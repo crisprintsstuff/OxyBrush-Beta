@@ -1141,6 +1141,26 @@ impl App {
             })
             .collect();
         let slot_of = |id: u64| slot_map.get(&id).copied().unwrap_or(0);
+        let color_preview = ed.matcap_color_preview;
+        let scene_color = crate::matcap_color_ui::linear_color(
+            color_preview.filter(|(target, _)| target.is_none()).map_or(ed.scene.matcap_color, |(_, color)| color),
+        );
+        let piece_colors: std::collections::HashMap<_, _> = ed
+            .scene
+            .pieces
+            .iter()
+            .filter_map(|piece| {
+                let color = color_preview
+                    .filter(|(target, _)| *target == Some(piece.id))
+                    .map(|(_, color)| color)
+                    .or(piece.matcap_color)?;
+                Some((piece.id, crate::matcap_color_ui::linear_color(color)))
+            })
+            .collect();
+        let mut draw_colors = piece_colors.clone();
+        let color_of =
+            |id| piece_colors.get(&id).copied().unwrap_or(if slot_of(id) == 0 { scene_color } else { [1.0; 4] });
+
         let mix_slot = morph_material
             .as_ref()
             .and_then(|key| slots.iter().position(|s| s.as_ref() == Some(key)))
@@ -1414,6 +1434,11 @@ impl App {
                 } else {
                     p.id
                 };
+                if shown != p.id
+                    && let Some(&color) = piece_colors.get(&p.id)
+                {
+                    draw_colors.insert(shown, color);
+                }
                 items.push(oxy_render::DrawItem {
                     id: shown,
                     active: p.id == active,
@@ -1468,6 +1493,9 @@ impl App {
                 self.instance_uploaded.insert(d.key, d.generation);
             }
             let strand_host = crate::fur::strand_host(d.source);
+            if let Some(&color) = strand_host.and_then(|host| piece_colors.get(&host)) {
+                draw_colors.insert(d.source, color);
+            }
             items.push(oxy_render::DrawItem {
                 id: d.source,
                 active: d.host == active,
@@ -1513,6 +1541,9 @@ impl App {
         {
             for ((pane, id), mesh) in [0, 2].into_iter().zip(PATCH_SIDES).zip(sides) {
                 g.viewport.sync(&g.device, &g.queue, id, mesh, hard_edge_angle, false);
+                if let Some(&color) = piece_colors.get(&active) {
+                    draw_colors.insert(id, color);
+                }
                 compare_items[pane] = Some(oxy_render::DrawItem {
                     id,
                     active: true,
@@ -1547,6 +1578,9 @@ impl App {
             // In-place edits and untinted drafts can inherit a piece's material.
             let material_piece = curve_piece.or(untinted.and_then(|(_, source)| source));
             let material = if single_mix { mix_slot } else { material_piece.map_or(0, slot_of) };
+            if let Some(&color) = material_piece.and_then(|id| piece_colors.get(&id)) {
+                draw_colors.insert(preview_id, color);
+            }
             let item = oxy_render::DrawItem {
                 id: preview_id,
                 active: true,
@@ -1578,6 +1612,9 @@ impl App {
                 let wire = !page && all_wires && mesh.triangle_count() <= oxy_render::MAX_WIREFRAME_TRIANGLES;
                 let angle = if page { 180.0 } else { hard_edge_angle };
                 g.viewport.sync(&g.device, &g.queue, id, mesh, angle, wire);
+                if let Some(&color) = material_piece.and_then(|source| piece_colors.get(&source)) {
+                    draw_colors.insert(id, color);
+                }
                 items.push(oxy_render::DrawItem {
                     id,
                     active: true,
@@ -1674,12 +1711,14 @@ impl App {
             && self.screenshot_request.is_none()
             && self.shot_reply.is_none()
             && self.auto.screenshot.is_none();
+        g.viewport.set_matcap_colors(scene_color, draw_colors);
         g.viewport.set_sdf_preview(
             &g.device,
             ray_shapes.map(|stack| oxy_render::SdfPreview {
                 stack,
                 tinted: ed.modeling_preview_tint,
                 material: volume_material.map_or(0, slot_of),
+                matcap_color: volume_material.map_or(scene_color, color_of),
                 interactive: interactive_sdf,
             }),
         );
