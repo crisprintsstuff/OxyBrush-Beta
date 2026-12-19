@@ -57,7 +57,18 @@ pub fn transform_islands(
     selection: &[usize],
     transform: IslandTransform,
 ) -> Result<TransformedIslands, UvEditError> {
-    if selection.is_empty() {
+    transform_corners(uvs, selection.iter().map(|&face| (face, [true; 3])), transform)
+}
+
+/// Move selected corners of each face. The caller includes every corner
+/// belonging to a selected UV point so shared UV edges stay welded.
+pub fn transform_corners(
+    uvs: &[[Vec2; 3]],
+    selection: impl IntoIterator<Item = (usize, [bool; 3])>,
+    transform: IslandTransform,
+) -> Result<TransformedIslands, UvEditError> {
+    let mut selection = selection.into_iter().peekable();
+    if selection.peek().is_none() {
         return Err(UvEditError::TransformSelection);
     }
     if !transform.pivot.is_finite()
@@ -76,9 +87,11 @@ pub fn transform_islands(
     let mut corners = uvs.to_vec();
     let mut outside_base_tile = false;
     let mut changed = false;
-    for &face in selection {
+    for (face, change) in selection {
         let &before = uvs.get(face).ok_or(UvEditError::TransformSelection)?;
-        let after = before.map(|p| affine.transform_point2(p.as_dvec2()).as_vec2());
+        let after = std::array::from_fn(|i| {
+            if change[i] { affine.transform_point2(before[i].as_dvec2()).as_vec2() } else { before[i] }
+        });
         if !after.into_iter().all(Vec2::is_finite) {
             return Err(UvEditError::InvalidTransform);
         }

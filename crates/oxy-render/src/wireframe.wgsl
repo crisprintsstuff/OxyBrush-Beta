@@ -98,8 +98,9 @@ struct ModelingOut {
 };
 
 @vertex
-fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) style: f32) -> ModelingOut {
-    let clip = u.view_proj * vec4<f32>(toward_camera(position, 0.0005), 1.0);
+fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) style: f32, @location(2) offset: vec2<f32>) -> ModelingOut {
+    var clip = u.view_proj * vec4<f32>(toward_camera(position, 0.0005), 1.0);
+    clip = vec4<f32>(clip.xy + offset * clip.w, clip.zw);
     return ModelingOut(clip, style);
 }
 

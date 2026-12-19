@@ -16,6 +16,7 @@ pub enum ModelingEdgeStyle {
     Crease(f32),
     UvSeam,
     UvProposedSeam,
+    UvPoint,
 }
 
 #[repr(C)]
@@ -23,6 +24,7 @@ pub enum ModelingEdgeStyle {
 struct Vertex {
     position: [f32; 3],
     style: f32,
+    offset: [f32; 2],
 }
 
 pub(super) struct ModelingPass {
@@ -48,7 +50,7 @@ impl ModelingPass {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2],
                 })],
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
@@ -87,17 +89,27 @@ impl ModelingPass {
         }
         self.key = key;
         self.lines = key.and_then(|_| {
-            let vertices: Vec<Vertex> = edges()
-                .into_iter()
-                .flat_map(|edge| {
-                    let style = match edge.style {
-                        ModelingEdgeStyle::Crease(amount) => amount,
-                        ModelingEdgeStyle::UvSeam => -1.0,
-                        ModelingEdgeStyle::UvProposedSeam => -2.0,
-                    };
-                    edge.ends.map(|position| Vertex { position: position.to_array(), style })
-                })
-                .collect();
+            let edges = edges();
+            let mut vertices = Vec::<Vertex>::with_capacity(2 * edges.len());
+            for edge in edges {
+                let style = match edge.style {
+                    ModelingEdgeStyle::Crease(amount) => amount,
+                    ModelingEdgeStyle::UvSeam | ModelingEdgeStyle::UvPoint => -1.0,
+                    ModelingEdgeStyle::UvProposedSeam => -2.0,
+                };
+                if matches!(edge.style, ModelingEdgeStyle::UvPoint) {
+                    let position = edge.ends[0].to_array();
+                    for offset in [[-0.006, 0.0], [0.006, 0.0], [0.0, -0.008], [0.0, 0.008]] {
+                        vertices.push(Vertex { position, style, offset });
+                    }
+                } else {
+                    vertices.extend(edge.ends.map(|position| Vertex {
+                        position: position.to_array(),
+                        style,
+                        offset: [0.0; 2],
+                    }));
+                }
+            }
             if vertices.is_empty() {
                 return None;
             }

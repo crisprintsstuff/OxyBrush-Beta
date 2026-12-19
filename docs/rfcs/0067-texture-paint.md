@@ -26,14 +26,18 @@ stays available for PNG export if an edit drops the piece’s UVs.
 ## Linked UV inspection
 
 Open **Paint > UV view** to see the active piece’s charts beside the model.
-Click a chart to highlight it in both views. Turn on **Pick islands** to pick a
-chart from the 3D surface, or turn it off to resume painting. **Checker** shows
+Choose **UV points**, **UV edges**, or **UV shells**. Click to select, or drag
+with Rectangle, Lasso, Ellipse, or Circle. Hold Shift to extend the selection.
+Selected points, edges, and shell borders show in orange on the editable mesh.
+Turn on **Pick islands** to pick a chart from the 3D surface, or turn it off to
+resume painting. **Checker** shows
 a tiled pattern to help spot stretching. These controls change the preview
 without editing the texture, UVs, or undo history.
 
 Drag the divider to resize either view. Scroll or pinch to zoom the UV pane
 and middle-drag to pan. The 3D camera keeps its view. **Fit UVs** frames the
-entire layout.
+entire layout. When dense wireframes exceed the draw budget, the UV pane
+keeps interior lines across the visible atlas and shows full detail as you zoom in.
 
 Inspection supports existing UVs across tiles on pieces up to 500,000
 triangles. Dense layouts prioritize visible island borders over internal
@@ -75,8 +79,8 @@ the seam marks with the original mesh.
 
 ## Auto Unwrap
 
-In **Paint**, click **Auto Unwrap…** to open UV view with a draft for a visible,
-single-level mesh. With UV view open, use the same action after marking seams. A worker prepares the layout using the marked seams.
+Open **Paint > UV view** and choose **Auto Unwrap…** for a visible,
+single-level mesh. A worker prepares the layout using the marked seams.
 If the cuts do not form disk charts, the unwrap adds cuts and reports them
 in the preview. A checker appears on the model and the new islands show
 in the UV pane. **Apply UV layout** stores the coordinates in one Undo
@@ -134,6 +138,22 @@ seams remain cuts. Check the packed result for overlap again before showing
 the preview. A mesh without usable seam hints uses the regular automatic
 charts.
 
+### Character unwrap quality
+
+Use the repaired Ork and a stock human to review automatic character
+layouts. Aim for continuous face and scalp UVs, coherent palm and finger
+shells, and seams along intentional anatomical boundaries such as wrists
+and the sides of fingers. Check checker distortion, texel density, and
+overlap alongside shell count. A guided single-shell layout is a separate
+goal for artists who want fewer seams and can direct their placement.
+
+On the 38,990-triangle repaired Ork, the current unwrap puts 7,538 of
+7,756 faces from the imported face-and-scalp shell together. Each hand
+region beyond the wrist plane at `|X| > 1.03` has 5,216 triangles. Those
+regions touch 25 and 29 shells, including 19 and 23 shells of 24 triangles
+or fewer. Use those counts to measure detached hand patches while keeping
+the main head chart and checking the full atlas for overlap.
+
 ### Cut and stitch a UV layout
 
 Apply a layout, then choose **UV edges** in the UV pane. Click an edge to
@@ -141,14 +161,13 @@ select it and Shift-click to add edges. Zoom and pan to reach smaller edges.
 **Cut** separates the chart along selected interior edges that divide it into
 parts. The part with the most faces stays in place. Detached parts keep their
 size and move to free space in the base tile when available, or beside the
-layout. The preview reports placement outside the tile.
+layout. The status bar reports placement outside the tile.
 
 For **Stitch**, select the border that should stay in place. The matching
 border on the same mesh edge defines which island to move. Rotate, scale, and
-translate that island to align both endpoints. The preview shows overlap and
-stretch before **Apply UV layout**, which records the edit in one Undo step.
-**Cancel** restores the saved coordinates. Existing texture pixels stay in
-place and may appear on different parts of the model after an edit.
+translate that island to align both endpoints. Cut and Stitch each record
+one Undo step. Existing texture pixels stay in place and may appear on
+different parts of the model after an edit.
 
 ### Relax island interiors
 
@@ -156,8 +175,7 @@ place and may appear on different parts of the model after an edit.
 The operation holds existing island borders and seam endpoints at their
 current coordinates. It preserves every triangle's UV winding and leaves
 collapsed faces and existing folds in place. Islands with no movable
-interior points stay unchanged. The preview compares stretch before and
-after and uses the same overlap review, Apply, and Cancel as other UV edits.
+interior points stay unchanged. The completed relaxation is one Undo step.
 
 ### Re-unwrap a selected island
 
@@ -166,8 +184,8 @@ flattens only its faces and uses any existing seam marks within that selection.
 Curved regions can produce multiple charts. Fit the resulting charts near the
 original position when they clear the surrounding UVs. Otherwise use free
 space in the base tile or place them beside the atlas and flag that placement
-in the preview. The saved layout and all UV coordinates outside the selection
-stay in place during preview. Apply commits the edit as one Undo step.
+in the status bar. UV coordinates outside the selection stay in place, and
+the completed re-unwrap is one Undo step.
 
 ### Pin UV points
 
@@ -182,17 +200,17 @@ charts to their pins and distribute the remaining adjustment over unpinned
 points. If the constraints would collapse, fold, or overlap the rebuilt
 layout, report the conflict and keep the saved layout available.
 
-### Transform UV islands
+### Transform UV components
 
-Select an island in Inspect. Shift-click to add or remove islands from the
-selection. Choose **Move**, **Rotate**, or **Scale**, then drag in the UV
-pane or enter precise values and choose **Preview**. Rotation and uniform
-scaling use the center of the selection bounds as the pivot.
+Select points, edges, or shells in Inspect. Choose the **Move**, **Rotate**,
+or **Scale** icon, then drag in the UV pane or enter precise values and choose
+**Transform**. Rotation and uniform scaling use the center of the selection
+bounds as the pivot.
 
 The transform carries the selection's UV pins with it. Surrounding UV
-coordinates stay fixed. The preview shows overlaps and flags placement
-outside the base tile. **Apply UV layout** records one Undo step, and
-**Cancel** returns to the saved layout.
+coordinates stay fixed. Release the drag to record one Undo step. Press
+Escape during the drag to cancel it. The status bar flags placement outside
+the base tile.
 
 ## Paintable layer masks
 
