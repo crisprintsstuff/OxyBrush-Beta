@@ -11,6 +11,17 @@ pub(super) fn extract(
     sizing: &Sizing<'_>,
     budget: usize,
 ) -> Option<Mesh> {
+    extract_with_reconnection(source, opts, spacing, sizing, budget, false).map(|(mesh, _)| mesh)
+}
+
+pub(super) fn extract_with_reconnection(
+    source: &Mesh,
+    opts: &AutoRetopoOptions,
+    spacing: f32,
+    sizing: &Sizing<'_>,
+    budget: usize,
+    reconnect: bool,
+) -> Option<(Mesh, Option<Mesh>)> {
     // Simplify the source itself so details do not have to survive another
     // voxel grid.
     let cage = if source.triangle_count() > budget {
@@ -21,20 +32,30 @@ pub(super) fn extract(
     if cage.triangle_count() > budget * 2 || !crate::check_watertight(&cage) || component_tri_sizes(&cage).0 != 1 {
         return None;
     }
-    let faces = if opts.orientation_constraints.is_empty() {
-        pair_cage_faces(&cage, opts.sharp_angle_deg)
+    let (faces, alternate) = if opts.orientation_constraints.is_empty() {
+        pair_faces(&cage, &[], &[], opts.sharp_angle_deg, reconnect)
     } else {
-        pair_guided_cage_faces(&cage, opts, spacing)
+        guided_pairs(&cage, opts, spacing, reconnect)
     }?;
-    let mesh = mesh_from_polygons(&Extracted { positions: cage.positions, faces }, opts.pure_quad).ok()?;
-    crate::check_watertight(&mesh).then_some(mesh)
+    let build = |positions, faces| {
+        let mesh = mesh_from_polygons(&Extracted { positions, faces }, opts.pure_quad).ok()?;
+        crate::check_watertight(&mesh).then_some(mesh)
+    };
+    let alternate = alternate.and_then(|faces| build(cage.positions.clone(), faces));
+    Some((build(cage.positions, faces)?, alternate))
 }
 
 pub(super) fn pair_cage_faces(cage: &Mesh, sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
-    pair_faces(cage, &[], &[], sharp_angle)
+    pair_faces(cage, &[], &[], sharp_angle, false).map(|(faces, _)| faces)
 }
 
 pub(super) fn pair_guided_cage_faces(cage: &Mesh, opts: &AutoRetopoOptions, spacing: f32) -> Option<Vec<Vec<u32>>> {
+    guided_pairs(cage, opts, spacing, false).map(|(faces, _)| faces)
+}
+
+type Pairing = (Vec<Vec<u32>>, Option<Vec<Vec<u32>>>);
+
+fn guided_pairs(cage: &Mesh, opts: &AutoRetopoOptions, spacing: f32, reconnect: bool) -> Option<Pairing> {
     let graph = Graph::from_mesh(cage, opts.sharp_angle_deg);
     let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
     if pins.is_empty() {
@@ -44,7 +65,7 @@ pub(super) fn pair_guided_cage_faces(cage: &Mesh, opts: &AutoRetopoOptions, spac
         .into_iter()
         .map(|sample| sample.map(|(_, direction)| direction))
         .collect();
-    pair_faces(cage, &graph.normals, &directions, opts.sharp_angle_deg)
+    pair_faces(cage, &graph.normals, &directions, opts.sharp_angle_deg, reconnect)
 }
 
 /// Turn interior quad edges toward the guide frame when pairing alone cannot
@@ -195,9 +216,19 @@ impl Pair {
     fn other(&self, face: usize) -> usize {
         self.faces[0] ^ self.faces[1] ^ face
     }
+
+    fn diagonal(&self) -> [usize; 2] {
+        [self.corners[0] as usize, self.corners[2] as usize]
+    }
 }
 
-fn pair_faces(cage: &Mesh, normals: &[Vec3], directions: &[Option<Vec3>], sharp_angle: f32) -> Option<Vec<Vec<u32>>> {
+fn pair_faces(
+    cage: &Mesh,
+    normals: &[Vec3],
+    directions: &[Option<Vec3>],
+    sharp_angle: f32,
+    reconnect: bool,
+) -> Option<Pairing> {
     let mut incident = HashMap::with_capacity(cage.triangle_count() * 2);
     let mut candidates = Vec::new();
     let sharp = sharp_angle.clamp(0.0, 60.0).to_radians().cos();
@@ -220,18 +251,41 @@ fn pair_faces(cage: &Mesh, normals: &[Vec3], directions: &[Option<Vec3>], sharp_
     if (!directions.is_empty() && !used_guides) || matches.iter().all(Option::is_none) {
         return None;
     }
-    let faces = matches
-        .iter()
-        .enumerate()
-        .filter_map(|(i, pair)| match pair {
-            Some(pair) => {
-                let candidate = &candidates[*pair];
-                (candidate.faces[0] == i).then(|| candidate.corners.to_vec())
+    let polygons = |matches: &[Option<usize>]| -> Vec<Vec<u32>> {
+        matches
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pair)| match pair {
+                Some(pair) => {
+                    let candidate = &candidates[*pair];
+                    (candidate.faces[0] == i).then(|| candidate.corners.to_vec())
+                }
+                None => Some(cage.triangles[i].to_vec()),
+            })
+            .collect()
+    };
+    let alternate = if reconnect {
+        let mut protected = vec![false; cage.vertex_count()];
+        for (i, direction) in directions.iter().enumerate() {
+            protected[i] = direction.is_some();
+        }
+        let eligible: Vec<_> = cage.triangles.iter().map(|face| face.iter().all(|&v| !protected[v as usize])).collect();
+        let mut alternate = matches.clone();
+        let mut degree: Vec<_> = (0..cage.vertex_count() as u32).map(|v| cage.neighbors(v).len()).collect();
+        for (face, pair) in matches.iter().enumerate() {
+            if let Some(i) = pair
+                && candidates[*i].faces[0] == face
+            {
+                for v in candidates[*i].diagonal() {
+                    degree[v] -= 1;
+                }
             }
-            None => Some(cage.triangles[i].to_vec()),
-        })
-        .collect();
-    Some(faces)
+        }
+        rebalance_matches(&candidates, &eligible, &mut degree, &mut alternate).then(|| polygons(&alternate))
+    } else {
+        None
+    };
+    Some((polygons(&matches), alternate))
 }
 
 fn match_faces(count: usize, candidates: &[Pair]) -> Vec<Option<usize>> {
@@ -283,6 +337,113 @@ fn match_faces(count: usize, candidates: &[Pair]) -> Vec<Option<usize>> {
         }
     }
     matched
+}
+
+struct PairExchange {
+    score: (usize, f32),
+    end: usize,
+    previous: [usize; 2],
+    replacement: [usize; 2],
+    count: usize,
+}
+
+/// Shift the join across one or two pairs at a strip ending. A second
+/// exchange can cancel the defect the first would introduce on its own.
+/// Keep the same face budget and only accept fewer irregular vertices.
+fn rebalance_matches(pairs: &[Pair], eligible: &[bool], degree: &mut [usize], matched: &mut [Option<usize>]) -> bool {
+    let mut neighbors = vec![Vec::new(); matched.len()];
+    for (i, pair) in pairs.iter().enumerate() {
+        let [a, b] = pair.faces;
+        if !pair.guided && eligible[a] && eligible[b] {
+            neighbors[a].push(i);
+            neighbors[b].push(i);
+        }
+    }
+    let removable = |pair: usize, other: usize| !pairs[pair].guided && eligible[other];
+    let quality = |ids: &[usize]| ids.iter().map(|&i| pairs[i].quality).sum::<f32>();
+    let mut changed = false;
+    for a in 0..matched.len() {
+        if matched[a].is_some() {
+            continue;
+        }
+        let mut best: Option<PairExchange> = None;
+        let mut consider = |end, from: [usize; 2], to: [usize; 2], len| {
+            let before = quality(&from[..len]);
+            let after = quality(&to[..len]);
+            if after < before * 0.75 {
+                return;
+            }
+            let gain = junction_gain(pairs, degree, &from[..len], &to[..len]);
+            let score = (gain, after - before);
+            if gain > 0 && best.as_ref().is_none_or(|old| score > old.score) {
+                best = Some(PairExchange { score, end, previous: from, replacement: to, count: len });
+            }
+        };
+        for &ab in &neighbors[a] {
+            let b = pairs[ab].other(a);
+            let Some(bc) = matched[b] else { continue };
+            let c = pairs[bc].other(b);
+            if !removable(bc, c) {
+                continue;
+            }
+            consider(c, [bc, bc], [ab, ab], 1);
+            for &cd in &neighbors[c] {
+                let d = pairs[cd].other(c);
+                if d == b {
+                    continue;
+                }
+                let Some(de) = matched[d] else { continue };
+                let e = pairs[de].other(d);
+                if removable(de, e) {
+                    consider(e, [bc, de], [ab, cd], 2);
+                }
+            }
+        }
+        if let Some(exchange) = best {
+            for &id in &exchange.previous[..exchange.count] {
+                for v in pairs[id].diagonal() {
+                    degree[v] += 1;
+                }
+            }
+            for &id in &exchange.replacement[..exchange.count] {
+                for v in pairs[id].diagonal() {
+                    degree[v] -= 1;
+                }
+                for face in pairs[id].faces {
+                    matched[face] = Some(id);
+                }
+            }
+            matched[exchange.end] = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn junction_gain(pairs: &[Pair], degree: &[usize], from: &[usize], to: &[usize]) -> usize {
+    let mut vertices = [usize::MAX; 8];
+    for (slot, v) in vertices.iter_mut().zip(from.iter().chain(to).flat_map(|&id| pairs[id].diagonal())) {
+        *slot = v;
+    }
+    vertices.sort_unstable();
+    let mut old = 0_usize;
+    let mut new = 0_usize;
+    let mut imbalance = 0_i32;
+    for (i, &v) in vertices.iter().enumerate().take_while(|&(_, &v)| v != usize::MAX) {
+        if i > 0 && v == vertices[i - 1] {
+            continue;
+        }
+        let count = |ids: &[usize]| ids.iter().filter(|&&id| pairs[id].diagonal().contains(&v)).count();
+        let before = degree[v];
+        let after = before + count(from) - count(to);
+        if after < 3 && after < before {
+            return 0;
+        }
+        old += usize::from(before != 4);
+        new += usize::from(after != 4);
+        imbalance += after.abs_diff(4) as i32 - before.abs_diff(4) as i32;
+    }
+    if imbalance > 0 { 0 } else { old.saturating_sub(new) }
 }
 
 /// Carry a nearby pin along the cage's edges. This keeps a hint on its
@@ -408,6 +569,43 @@ mod tests {
     use crate::sdf_model::{self, BrushOperation, BrushStroke, ChiselProfile, Operation, Primitive, Shape};
     use glam::Vec3;
     use oxy_mesh::Mesh;
+
+    #[test]
+    fn moves_a_paired_edge_away_from_a_junction() {
+        use super::{Pair, rebalance_matches};
+
+        let pairs = [
+            Pair { faces: [0, 1], corners: [0, 3, 1, 4], quality: 0.5, guided: false },
+            Pair { faces: [1, 2], corners: [0, 1, 2, 5], quality: 0.5, guided: false },
+        ];
+        let initial = [None, Some(1), Some(1)];
+        let mut matched = initial;
+        let mut degree = [4, 5, 3, 4, 4, 4];
+        assert!(rebalance_matches(&pairs, &[true; 3], &mut degree, &mut matched));
+        assert_eq!(degree, [4; 6]);
+        assert_eq!(matched, [Some(0), Some(0), None]);
+        let mut protected = initial;
+        let mut degree = [4, 5, 3, 4, 4, 4];
+        assert!(!rebalance_matches(&pairs, &[true, true, false], &mut degree, &mut protected));
+        assert_eq!(protected, initial);
+    }
+
+    #[test]
+    fn trades_two_joins_when_one_exchange_would_only_move_the_junction() {
+        use super::{Pair, rebalance_matches};
+
+        let pairs = [
+            Pair { faces: [0, 1], corners: [0, 4, 2, 5], quality: 0.5, guided: false },
+            Pair { faces: [1, 2], corners: [0, 2, 1, 6], quality: 0.5, guided: false },
+            Pair { faces: [2, 3], corners: [2, 6, 1, 7], quality: 0.5, guided: false },
+            Pair { faces: [3, 4], corners: [2, 1, 3, 8], quality: 0.5, guided: false },
+        ];
+        let mut matched = [None, Some(1), Some(1), Some(3), Some(3)];
+        let mut degree = [4, 4, 5, 3, 4, 4, 4, 4, 4];
+        assert!(rebalance_matches(&pairs, &[true; 5], &mut degree, &mut matched));
+        assert_eq!(degree, [4; 9]);
+        assert_eq!(matched, [Some(0), Some(0), Some(2), Some(2), None]);
+    }
 
     fn baked_sphere(strokes: &[BrushStroke]) -> Mesh {
         let sphere = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
