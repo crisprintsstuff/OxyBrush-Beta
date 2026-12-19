@@ -6,7 +6,7 @@ use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToM
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
 use glam::{IVec3, Quat, Vec2, Vec3, Vec3Swizzles};
-use oxy_mesh::sdf::{EdgeProfile, PreparedStack};
+use oxy_mesh::sdf::{EdgeProfile, PreparedStack, spline_distance};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,6 +30,7 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
     };
     match shape {
         Shape::Sphere { radius } => p.length() - radius,
+        Shape::Spline { controls, radius, .. } => spline_distance(p, &controls.samples(radius), radius),
         Shape::Box { size, .. } => box_distance(size * 0.5),
         Shape::Cylinder { radius, height, .. } => {
             let q = glam::Vec2::new(p.xz().length() - radius, p.y.abs() - height * 0.5);
@@ -111,7 +112,15 @@ fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
 fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<usize>, p: Vec3) -> f32 {
     range.fold(field, |field, index| {
         let (primitive, inverse) = stack.shapes[index];
-        let distance = |sample| shape_distance(primitive.shape, sample - primitive.center, inverse);
+        let distance = |sample| {
+            let local = sample - primitive.center;
+            if let (Some(samples), Shape::Spline { radius, .. }) = (&stack.splines[index], primitive.shape) {
+                let point = inverse.map_or(local, |rotation| rotation * local);
+                spline_distance(point, samples, radius)
+            } else {
+                shape_distance(primitive.shape, local, inverse)
+            }
+        };
         let mut shape = distance(p);
         if let Some(axis) = stack.mirrors[index] {
             shape = shape.min(distance(stack.reflect(p, axis)));
@@ -810,7 +819,11 @@ impl StrokePreviewCache {
             check_growth_budget(all.clone().skip(first_clay), layout)?;
         }
         let fine_tiles = adaptive_detail.then(|| detail_tiles(all.clone(), layout));
-        let coarse_sampling = adaptive_detail && layout.dense && resolution >= 64 && stack.groups.is_empty();
+        let coarse_sampling = adaptive_detail
+            && layout.dense
+            && resolution >= 64
+            && stack.groups.is_empty()
+            && !stack.primitives.iter().any(|p| p.enabled && matches!(p.shape, Shape::Spline { .. }));
         // Match the lattice and the entire stored stroke prefix before
         // reusing a field, including after undo or a divergent edit.
         let matches = |saved: &Checkpoint| {

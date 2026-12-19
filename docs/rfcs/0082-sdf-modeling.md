@@ -482,6 +482,20 @@ Each operand and group stores its blend profile. The default is Smooth.
 SDFM version 17 stores chamfer mode in the operation byte and retains
 the existing width and operation.
 
+## Continuous spline sweeps for OxyShape
+
+An open spline interpolates two to eight local control points with a uniform
+sweep radius. Preparation flattens the cubic segments into a connected
+centerline with up to 128 samples, subdividing the largest remaining
+flatness error first against a tolerance relative to the radius. The distance
+to the closest segment produces a continuous round tube with rounded caps.
+The cubic control hull plus the radius bounds the entire shape.
+
+The CPU mesher and GPU preview use the same prepared centerline, including
+group transforms, mirrors, and Boolean blends. An SDFM version 18 spline
+record appends the point count and local XYZ coordinates to the primitive
+record. Projects without splines keep their existing SDFM versions.
+
 ## Primitive edge profiles for OxyShape
 
 Boxes and straight cylinders offer fillets and chamfers within their outer

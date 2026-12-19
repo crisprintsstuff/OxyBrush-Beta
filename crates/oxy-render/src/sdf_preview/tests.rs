@@ -1,7 +1,9 @@
 use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
-use oxy_mesh::sdf::{BlendProfile, EdgeProfile, Group, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{
+    BlendProfile, EdgeProfile, Group, OperandMirrors, Operation, Primitive, Shape, SplinePoints, Stack,
+};
 use oxy_mesh::symmetry::Axis;
 use std::cell::Cell;
 
@@ -455,6 +457,40 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
             assert!(
                 union > 500 && common * 100 > union * 97,
                 "chamfer silhouette {operation:?}, moving {moving}: {common}/{union}"
+            );
+        }
+    }
+
+    let controls = SplinePoints::new(&[
+        Vec3::new(-0.88, -0.32, -0.08),
+        Vec3::new(-0.55, 0.35, 0.20),
+        Vec3::new(0.10, 0.48, 0.32),
+        Vec3::new(0.52, -0.34, 0.15),
+        Vec3::new(0.88, -0.37, -0.12),
+    ])
+    .unwrap();
+    for grouped in [false, true] {
+        let sweep = [Primitive::new(
+            Shape::Spline { controls, radius: 0.18, degrees: Vec3::new(5.0, 12.0, -9.0) },
+            Vec3::ZERO,
+            Operation::Add,
+        )];
+        let groups = [Group {
+            center: Vec3::new(0.12, -0.08, -0.08),
+            scale: 0.83,
+            degrees: Vec3::Z * 14.0,
+            ..Group::new(0, 1, Vec3::ZERO)
+        }];
+        let stack = Stack { primitives: &sweep, groups: if grouped { &groups } else { &[] } };
+        let mut contour = oxy_vdb::model::bake_stack(None, stack, &[], 128, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+            let (common, union) = similarity(&raster, &ray);
+            assert!(
+                union > 500 && common * 100 > union * 97,
+                "spline silhouette grouped {grouped}, moving {moving}: {common}/{union}"
             );
         }
     }

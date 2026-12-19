@@ -7,13 +7,18 @@ use super::{Camera, DEPTH_FORMAT, MATERIAL_SLOTS, NORMAL_DEPTH_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
-use oxy_mesh::sdf::{BlendProfile, EdgeProfile, MAX_SHAPES, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{
+    BlendProfile, EdgeProfile, MAX_SHAPES, MAX_SPLINE_SAMPLES, OperandMirrors, Operation, Primitive, Shape, Stack,
+};
 use oxy_mesh::symmetry::Axis;
 
 pub(crate) const SHADER: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("sdf_preview.wgsl"));
 
 // Short stacks cost less to evaluate directly.
 const MIN_BOUNDED_OPERANDS: usize = 4;
+
+const SPLINE_TEXTURE_SIZE: wgpu::Extent3d =
+    wgpu::Extent3d { width: MAX_SPLINE_SAMPLES as u32, height: MAX_SHAPES as u32, depth_or_array_layers: 1 };
 
 /// The enabled rows are evaluated in stack order using their model-space distances.
 #[derive(Clone, Copy)]
@@ -67,6 +72,7 @@ struct Scene {
     flags: [u32; 4],
     matcap_color: [f32; 4],
     interactive: bool,
+    spline_points: Option<Vec<[f32; 4]>>,
 }
 
 impl Scene {
@@ -75,8 +81,9 @@ impl Scene {
         if !stack.valid() {
             return None;
         }
-        let prepared =
-            (!stack.groups.is_empty() || !mirrors.is_empty()).then(|| stack.prepare_with_mirrors(Vec3::ZERO, mirrors));
+        let has_spline = stack.primitives.iter().any(|p| p.enabled && matches!(p.shape, Shape::Spline { .. }));
+        let prepared = (!stack.groups.is_empty() || !mirrors.is_empty() || has_spline)
+            .then(|| stack.prepare_with_mirrors(Vec3::ZERO, mirrors));
         let bounds = prepared.as_ref().map_or_else(|| stack.bounds(Aabb::EMPTY), |stack| stack.bounds(Aabb::EMPTY));
         if bounds.is_empty() {
             return None;
@@ -85,20 +92,30 @@ impl Scene {
         let extent = bounds.extent();
         let mut bounded = 0;
         let raw = if prepared.is_none() { stack.primitives } else { &[] };
-        let flat_shapes = raw.iter().filter(|p| p.enabled).map(|&p| (p, Some(p.shape.rotation().conjugate()), None));
-        let group_shapes = prepared
-            .as_ref()
-            .into_iter()
-            .flat_map(|s| s.shapes.iter().zip(s.mirrors).map(|(&(p, inverse), mirror)| (p, inverse, mirror)));
+        let flat_shapes =
+            raw.iter().filter(|p| p.enabled).map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None));
+        let group_shapes = prepared.as_ref().into_iter().flat_map(|s| {
+            s.shapes.iter().enumerate().map(|(i, &(p, inverse))| (p, inverse, s.mirrors[i], s.splines[i].as_deref()))
+        });
         let prepared_groups = prepared.as_ref().map_or(&[][..], |s| s.groups.as_slice());
         let flat = prepared_groups.is_empty();
         let shapes_in_order =
-            flat_shapes.chain(group_shapes).skip_while(|(p, _, _)| flat && p.operation != Operation::Add);
+            flat_shapes.chain(group_shapes).skip_while(|(p, _, _, _)| flat && p.operation != Operation::Add);
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
-        for (i, (p, inverse_rotation, mirror)) in shapes_in_order.enumerate() {
+        let mut spline_points = None;
+        for (i, (p, inverse_rotation, mirror, samples)) in shapes_in_order.enumerate() {
             let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
             let (kind, parameters) = match p.shape {
+                Shape::Spline { radius, .. } => {
+                    let samples = samples.expect("spline samples are prepared before packing");
+                    let table = spline_points.get_or_insert_with(|| vec![[0.0; 4]; MAX_SHAPES * MAX_SPLINE_SAMPLES]);
+                    let begin = i * MAX_SPLINE_SAMPLES;
+                    for (slot, point) in table[begin..begin + samples.len()].iter_mut().zip(samples) {
+                        *slot = point.extend(0.0).to_array();
+                    }
+                    (9, [radius, i as f32, samples.len() as f32, 0.0])
+                }
                 Shape::Sphere { radius } => (0, [radius, 0.0, 0.0, 0.0]),
                 Shape::Box { size, .. } => (1, (size * 0.5).extend(0.0).to_array()),
                 Shape::Cylinder { radius, height, .. } => (2, [radius, height * 0.5, 0.0, 0.0]),
@@ -159,6 +176,7 @@ impl Scene {
             ],
             matcap_color: preview.matcap_color,
             interactive: preview.interactive,
+            spline_points,
         })
     }
 
@@ -248,6 +266,7 @@ pub(super) struct SdfPass {
     coarse_pipeline: wgpu::RenderPipeline,
     resolve_pipeline: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
+    spline_texture: wgpu::Texture,
     group: wgpu::BindGroup,
     coarse_layout: wgpu::BindGroupLayout,
     coarse: Option<CoarseTarget>,
@@ -258,16 +277,28 @@ impl SdfPass {
     pub(super) fn new(device: &wgpu::Device, view_layout: &wgpu::BindGroupLayout, color: wgpu::TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("SDF viewport uniforms"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 8,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF viewport data"),
@@ -275,10 +306,24 @@ impl SdfPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let spline_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SDF spline centerlines"),
+            size: SPLINE_TEXTURE_SIZE,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let spline_view = spline_texture.create_view(&Default::default());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SDF viewport group"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry { binding: 8, resource: buffer.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 8, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&spline_view) },
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF viewport pipeline layout"),
@@ -348,7 +393,17 @@ impl SdfPass {
         );
         let resolve_pipeline =
             make_pipeline("SDF interactive resolve", &resolve_layout, "fs_sdf_resolve", &viewport_targets, true);
-        Self { pipeline, coarse_pipeline, resolve_pipeline, buffer, group, coarse_layout, coarse: None, scene: None }
+        Self {
+            pipeline,
+            coarse_pipeline,
+            resolve_pipeline,
+            buffer,
+            spline_texture,
+            group,
+            coarse_layout,
+            coarse: None,
+            scene: None,
+        }
     }
 
     pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>, mirrors: OperandMirrors) {
@@ -359,7 +414,20 @@ impl SdfPass {
     }
 
     pub(super) fn prepare(&self, queue: &wgpu::Queue, camera: &Camera, size: Vec2) -> bool {
-        let Some(uniforms) = self.scene.as_ref().and_then(|scene| scene.uniforms(camera, size)) else { return false };
+        let Some(scene) = self.scene.as_ref() else { return false };
+        let Some(uniforms) = scene.uniforms(camera, size) else { return false };
+        if let Some(points) = &scene.spline_points {
+            queue.write_texture(
+                self.spline_texture.as_image_copy(),
+                bytemuck::cast_slice(points),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SPLINE_TEXTURE_SIZE.width * 16),
+                    rows_per_image: Some(SPLINE_TEXTURE_SIZE.height),
+                },
+                SPLINE_TEXTURE_SIZE,
+            );
+        }
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniforms));
         true
     }

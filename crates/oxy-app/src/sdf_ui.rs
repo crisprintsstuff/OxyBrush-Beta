@@ -717,6 +717,7 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::ProfiledCylinder { .. } => "cylinder",
         Shape::Cylinder { .. } => "cylinder",
         Shape::TaperedCylinder { .. } => "tapered cylinder",
+        Shape::Spline { .. } => "spline",
         Shape::Capsule { .. } => "capsule",
         Shape::RoundedBox { .. } => "rounded box",
     }
@@ -827,6 +828,9 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                     changed |=
                         dimension(ui, "Top radius", top_radius, radius_min(*bottom_radius)..=sdf_model::MAX_SIZE);
                     changed |= dimension(ui, "Height", height, sizes);
+                }
+                Shape::Spline { radius, .. } => {
+                    changed |= dimension(ui, "Sweep radius", radius, sizes);
                 }
                 Shape::Capsule { radius, length, .. } => {
                     changed |= dimension(ui, "Radius", radius, sizes);
@@ -1165,6 +1169,9 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
                 Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                     oxy_mesh::sdf::scale_cylinder_radii(bottom_radius, top_radius, radial_scale(scale));
                     *height = clamp(*height * scale.y);
+                }
+                Shape::Spline { controls, radius, .. } => {
+                    controls.resize(radius, scale.element_product().cbrt());
                 }
                 Shape::Capsule { radius, length, .. } => {
                     *radius = clamp(*radius * radial_scale(scale));

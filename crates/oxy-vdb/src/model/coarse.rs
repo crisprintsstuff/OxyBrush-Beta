@@ -78,6 +78,7 @@ impl Source {
             | Shape::TaperedCylinder { .. }
             | Shape::ProfiledCylinder { .. }
             | Shape::ChamferedBox { .. }
+            | Shape::Spline { .. }
             | Shape::Capsule { .. }
             | Shape::RoundedBox { .. } => false,
         }

@@ -4,6 +4,9 @@ use crate::Aabb;
 use crate::symmetry::Axis;
 use glam::{EulerRot, Mat3, Quat, Vec3};
 
+mod spline;
+pub use spline::{MAX_SPLINE_CONTROLS, MAX_SPLINE_SAMPLES, SplinePoints, spline_distance};
+
 pub const MAX_SHAPES: usize = 16;
 pub const MIN_RESOLUTION: u32 = 32;
 pub const MAX_RESOLUTION: u32 = 128;
@@ -97,6 +100,12 @@ pub enum Shape {
         height: f32,
         degrees: Vec3,
     },
+    /// A round, continuous sweep through shape-space controls.
+    Spline {
+        controls: SplinePoints,
+        radius: f32,
+        degrees: Vec3,
+    },
     /// A sphere swept along local Y. Length is the straight section.
     Capsule {
         radius: f32,
@@ -121,6 +130,7 @@ impl Shape {
     pub fn half_size(self) -> Vec3 {
         match self {
             Self::Sphere { radius } => Vec3::splat(radius),
+            Self::Spline { controls, radius, .. } => controls.half_size() + radius,
             Self::Box { size, .. } | Self::RoundedBox { size, .. } | Self::ChamferedBox { size, .. } => size * 0.5,
             Self::Cylinder { radius, height, .. } | Self::ProfiledCylinder { radius, height, .. } => {
                 Vec3::new(radius, height * 0.5, radius)
@@ -141,6 +151,7 @@ impl Shape {
             | Self::TaperedCylinder { degrees, .. }
             | Self::ProfiledCylinder { degrees, .. }
             | Self::ChamferedBox { degrees, .. }
+            | Self::Spline { degrees, .. }
             | Self::Capsule { degrees, .. }
             | Self::RoundedBox { degrees, .. } => degrees,
         }
@@ -154,6 +165,7 @@ impl Shape {
             | Self::TaperedCylinder { degrees, .. }
             | Self::ProfiledCylinder { degrees, .. }
             | Self::ChamferedBox { degrees, .. }
+            | Self::Spline { degrees, .. }
             | Self::Capsule { degrees, .. }
             | Self::RoundedBox { degrees, .. } => Some(degrees),
         }
@@ -169,6 +181,9 @@ impl Shape {
             return false;
         }
         let size = match self {
+            Self::Spline { controls, radius, .. } => {
+                return controls.valid() && (MIN_SIZE..=MAX_SIZE).contains(&radius);
+            }
             Self::Sphere { radius } => Vec3::splat(radius),
             Self::Box { size, .. } => size,
             Self::Cylinder { radius, height, .. } => Vec3::new(radius, height, radius),
@@ -484,6 +499,12 @@ impl Group {
                 height: height * self.scale,
                 degrees,
             },
+            Shape::Spline { mut controls, radius, degrees } => {
+                for point in controls.as_mut_slice() {
+                    *point *= self.scale;
+                }
+                Shape::Spline { controls, radius: radius * self.scale, degrees }
+            }
             Shape::Capsule { radius, length, degrees } => {
                 Shape::Capsule { radius: radius * self.scale, length: length * self.scale, degrees }
             }
@@ -567,6 +588,7 @@ impl<'a> Stack<'a> {
             shapes: Vec::with_capacity(self.primitives.len()),
             groups: Vec::new(),
             mirrors: [None; MAX_SHAPES],
+            splines: std::array::from_fn(|_| None),
             origin,
         };
         let flat = |prepared: &mut PreparedStack, range| {
@@ -575,7 +597,7 @@ impl<'a> Stack<'a> {
                 if p.enabled {
                     let inverse = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
                     prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
-                    prepared.shapes.push((Primitive { center: p.center - origin, ..p }, inverse));
+                    prepared.push_shape(Primitive { center: p.center - origin, ..p }, inverse);
                 }
             }
         };
@@ -594,7 +616,7 @@ impl<'a> Stack<'a> {
             for index in members {
                 let (p, rotation) = group.transform_shape(self.primitives[index]);
                 prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
-                prepared.shapes.push((Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate())));
+                prepared.push_shape(Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate()));
             }
             let end = prepared.shapes.len();
             if start != end {
@@ -625,6 +647,7 @@ pub struct PreparedStack {
     pub shapes: Vec<(Primitive, Option<Quat>)>,
     pub groups: Vec<PreparedGroup>,
     pub mirrors: [Option<Axis>; MAX_SHAPES],
+    pub splines: [Option<Vec<Vec3>>; MAX_SHAPES],
     origin: Vec3,
 }
 
@@ -638,6 +661,13 @@ pub struct PreparedGroup {
 }
 
 impl PreparedStack {
+    fn push_shape(&mut self, p: Primitive, inverse: Option<Quat>) {
+        if let Shape::Spline { controls, radius, .. } = p.shape {
+            self.splines[self.shapes.len()] = Some(controls.samples(radius));
+        }
+        self.shapes.push((p, inverse));
+    }
+
     /// Reflect a sample in a world-origin plane, accounting for the sampling origin.
     pub fn reflect(&self, p: Vec3, axis: Axis) -> Vec3 {
         p - (2.0 * (p + self.origin)) * axis.vector()

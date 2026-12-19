@@ -27,6 +27,7 @@ struct SdfUniforms {
 };
 
 @group(1) @binding(8) var<uniform> sdf: SdfUniforms;
+@group(1) @binding(9) var sdf_spline_points: texture_2d<f32>;
 @group(2) @binding(8) var sdf_coarse: texture_2d<f32>;
 
 struct SdfVertex {
@@ -107,6 +108,24 @@ fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
                 return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - size.z;
             }
             return sdf_chamfer_2d(q, size.z);
+        }
+        case 9u: {
+            // All adjacent samples bound a continuous span of the sweep.
+            let row = i32(size.y);
+            let count = i32(size.z);
+            var previous = textureLoad(sdf_spline_points, vec2<i32>(0, row), 0).xyz;
+            let start = p - previous;
+            var best = dot(start, start);
+            for (var i = 1; i < count; i += 1) {
+                let next = textureLoad(sdf_spline_points, vec2<i32>(i, row), 0).xyz;
+                let offset = p - previous;
+                let delta = next - previous;
+                let along = clamp(dot(offset, delta) / max(dot(delta, delta), 1e-20), 0.0, 1.0);
+                let d = offset - delta * along;
+                best = min(best, dot(d, d));
+                previous = next;
+            }
+            return sqrt(best) - size.x;
         }
         default: {
             // A plain box carries a zero corner radius.
