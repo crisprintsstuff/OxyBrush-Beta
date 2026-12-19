@@ -105,6 +105,16 @@ pub fn fit(
             let Some(positions) = fit_positions(source, rays, mesh, &fits, spacing, true, &mesh.positions) else {
                 continue;
             };
+            // A shortened move can stay close yet leave a kink in the row.
+            // Every retained edge must still point along its guide interval.
+            if !row.windows(2).all(|pair| {
+                let [(a, start), (b, end)] = [pair[0], pair[1]];
+                let along = (guide.at(end).position - guide.at(start).position).normalize_or_zero();
+                let edge = (positions[b] - positions[a]).normalize_or_zero();
+                edge.dot(along) >= preview::MIN_ALIGNMENT
+            }) {
+                continue;
+            }
             let mut fitted = mesh.clone();
             fitted.replace_positions(positions);
             let baseline = *crease.get_or_insert_with(|| preview::measure(source, mesh, &[], options).sharp_edges);
