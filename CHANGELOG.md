@@ -4,8 +4,20 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.11] - 2026-12-19
+
+### Added
+
+- **OxyRemesh guide rows.** Lock open guides to connected rows, measure the longest connected span, and opt in to a shared integer grid across chart seams. [RFC 0044](docs/rfcs/0044-auto-retopology.md)
+- **UV selection.** Select UVs, edges, or shells with box, ellipse, and lasso tools. See the matching selection on the model and undo individual edits. [RFC 0020](docs/rfcs/0020-uvs.md)
+- **Matcap color selector.** Adjust live tint and brightness for the scene or individual pieces while retaining their shading. [RFC 0089](docs/rfcs/0089-matcap-color-selector.md)
+- **Named workspace profiles.** Switch between layouts with independently docked brush controls, custom menus, shortcuts, and toolbar pins. [RFC 0062](docs/rfcs/0062-desktop-workspaces.md)
+- **Editable SDF edges and taper.** Adjust cylinder radii independently and set fillet or chamfer sizes on supported primitives. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
 ### Changed
 
+- **Dense OxyRemesh.** Refine a coarse cage with surface-following guide constraints. Recover missed creases and even spacing around tracked edge rows.
+- **Auto Unwrap.** Keep more of mapped hands in connected shells around nail rims.
 - **Live Boolean drags.** Preview fields stay cached through modest changes in the combined bounds, so moving a cutter can update faster. [RFC 0086](docs/rfcs/0086-live-boolean-preview.md)
 
 ## [6.0.0-beta.10] - 2026-12-18
