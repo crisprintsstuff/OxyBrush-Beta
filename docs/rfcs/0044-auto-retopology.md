@@ -372,6 +372,14 @@ to sharp edges and tracked crease rows. Accept the adjustment only when
 at least one stroke gains coverage, every stroke retains its existing
 coverage, and the mesh still passes projection and surface coverage checks.
 
+After guide fitting, make a second pass over source creases missed by
+the dense mesh. Match them to nearby polygon edges whose endpoints can
+reach the same source crease chain. Keep the faces beside existing sharp
+edges fixed. Shorten moves that would reverse a triangle or leave too
+little oriented area relative to either the projected mesh or the
+original subdivided cage. Accept the pass only when crease coverage
+increases and source coverage and guide alignment are preserved.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.
