@@ -116,8 +116,24 @@ pub(super) fn guides_improved(
     guides: &[OrientationConstraint],
     spacing: f32,
 ) -> bool {
-    let Some(original_lookup) = SurfaceLookup::new(&original.positions, &original.triangles) else { return false };
-    let Some(candidate_lookup) = SurfaceLookup::new(&candidate.positions, &candidate.triangles) else { return false };
+    guide_change(original, candidate, guides, spacing) == Some(true)
+}
+
+pub(super) fn guides_preserved(
+    original: &Mesh,
+    candidate: &Mesh,
+    guides: &[OrientationConstraint],
+    spacing: f32,
+) -> bool {
+    guide_change(original, candidate, guides, spacing).is_some()
+}
+
+fn guide_change(original: &Mesh, candidate: &Mesh, guides: &[OrientationConstraint], spacing: f32) -> Option<bool> {
+    if guides.is_empty() {
+        return Some(false);
+    }
+    let original_lookup = SurfaceLookup::new(&original.positions, &original.triangles)?;
+    let candidate_lookup = SurfaceLookup::new(&candidate.positions, &candidate.triangles)?;
     // The editor passes consecutive segments of each stroke in order.
     // Compare separate strokes so a gain on one cannot hide a loss on another.
     let strokes =
@@ -141,11 +157,11 @@ pub(super) fn guides_improved(
         let before = coverage(original, &original_lookup);
         let after = coverage(candidate, &candidate_lookup);
         if after < before {
-            return false;
+            return None;
         }
         improved |= after > before;
     }
-    improved
+    Some(improved)
 }
 
 #[derive(Default)]

@@ -20,7 +20,7 @@ pub(super) struct Creases<'a> {
 }
 
 impl<'a> Creases<'a> {
-    pub(super) fn new(source: &'a Mesh, spacing: f32, angle: f32) -> Option<Self> {
+    pub(super) fn new(source: &'a Mesh, reach: f32, angle: f32) -> Option<Self> {
         let angle = hard_edges::clamp_split_angle(angle);
         if angle >= 180.0 {
             return None;
@@ -58,7 +58,7 @@ impl<'a> Creases<'a> {
             })
             .collect();
         let lookup = SurfaceLookup::new(&source.positions, &crease_faces)?;
-        Some(Self { positions: &source.positions, lookup, chains, reach: spacing * 0.6 })
+        Some(Self { positions: &source.positions, lookup, chains, reach })
     }
 
     pub(super) fn match_rows(&self, cage: &mut Cage) -> Vec<CreaseRow> {
@@ -93,6 +93,68 @@ impl<'a> Creases<'a> {
                 }
             }
         }
+    }
+
+    // Fit nearby polygon edges to the missed source segments. Existing sharp
+    // faces stay fixed, and both ends of a new row must reach the same chain.
+    pub(super) fn recover_targets(
+        &self,
+        mesh: &Mesh,
+        misses: &[preview::MissedEdge],
+        fixed: &[bool],
+    ) -> Option<Vec<Vec3>> {
+        let lookup = SurfaceLookup::new(&mesh.positions, &mesh.triangles)?;
+        let reach_sq = self.reach.powi(2);
+        let mut targets = mesh.positions.clone();
+        let mut distances = vec![f32::INFINITY; mesh.vertex_count()];
+        let mut changed = false;
+        for miss in misses {
+            let [start, end] = miss.points;
+            let middle = start.midpoint(end);
+            let Some(along) = (end - start).try_normalize() else { continue };
+            let Some((_, chain)) = self.nearest(middle, along, None) else { continue };
+            let mut best = None;
+            lookup.any_face_near(middle, reach_sq, |[a, b, c]| {
+                for edge in [[a, b], [b, c], [c, a]].map(|[a, b]| edge_key(a, b)) {
+                    if mesh.is_inner_edge(edge) || edge.iter().all(|&v| fixed[v as usize]) {
+                        continue;
+                    }
+                    let [a, b] = edge.map(|v| mesh.positions[v as usize]);
+                    let span = b - a;
+                    let Some(tangent) = span.try_normalize() else { continue };
+                    let alignment = tangent.dot(along).abs();
+                    if alignment < 0.78 {
+                        continue;
+                    }
+                    let along_edge = (middle - a).dot(tangent).clamp(0.0, span.length());
+                    let gap = middle.distance_squared(a + tangent * along_edge);
+                    if gap >= reach_sq {
+                        continue;
+                    }
+                    let Some((pa, _)) = self.nearest(a, tangent, Some(chain)) else { continue };
+                    let Some((pb, _)) = self.nearest(b, tangent, Some(chain)) else { continue };
+                    if (pb - pa).dot(tangent) < span.length() * 0.45 {
+                        continue;
+                    }
+                    let score =
+                        gap + (a.distance_squared(pa) + b.distance_squared(pb)) * 0.25 + reach_sq * (1.0 - alignment);
+                    if best.is_none_or(|(prev, key, _)| (score, edge) < (prev, key)) {
+                        best = Some((score, edge, [pa, pb]));
+                    }
+                }
+                false
+            });
+            if let Some((score, edge, points)) = best {
+                for (v, p) in edge.map(|v| v as usize).into_iter().zip(points) {
+                    if !fixed[v] && score < distances[v] {
+                        changed |= mesh.positions[v] != p;
+                        targets[v] = p;
+                        distances[v] = score;
+                    }
+                }
+            }
+        }
+        changed.then_some(targets)
     }
 
     fn nearest(&self, p: Vec3, direction: Vec3, wanted: Option<u32>) -> Option<(Vec3, u32)> {
@@ -133,7 +195,7 @@ mod tests {
     #[test]
     fn an_aligned_row_tracks_a_crease_through_subdivision() {
         let source = primitives::cube(4, 1.0);
-        let creases = Creases::new(&source, 0.2, 45.0).unwrap();
+        let creases = Creases::new(&source, 0.12, 45.0).unwrap();
         let mut cage = Cage {
             positions: vec![
                 Vec3::new(-0.35, 0.48, 0.47),
