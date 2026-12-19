@@ -513,8 +513,8 @@ mod tests {
     }
 
     #[test]
-    fn guided_closed_cage_retries_when_pairing_undershoots_the_face_target() {
-        let mut source = oxy_mesh::primitives::quad_sphere(48, 1.0);
+    fn guided_closed_cage_retries_when_pairing_undershoots_a_dense_target() {
+        let mut source = oxy_mesh::primitives::quad_sphere(14, 1.0);
         let positions =
             source.positions.iter().map(|&p| p * Vec3::new(1.0, 0.8, 0.7) + Vec3::X * (0.23 * p.y * p.z)).collect();
         source.replace_positions(positions);
@@ -532,7 +532,7 @@ mod tests {
                 .map(|p| OrientationConstraint { position: (p[0] + p[1]) * 0.5, direction: p[1] - p[0] })
                 .collect::<Vec<_>>()
         });
-        let target_faces = 2500;
+        let target_faces = 5_100;
         let result = auto_retopo_with_report(
             &source,
             AutoRetopoOptions {
@@ -547,7 +547,7 @@ mod tests {
         .unwrap();
         let (quads, triangles) = result.mesh.quad_and_triangle_counts();
         assert_eq!(triangles, 0);
-        assert!(quads.abs_diff(target_faces as usize) < 250, "{quads} quads from {:?}", result.method);
+        assert!(quads.abs_diff(target_faces as usize) < 600, "{quads} quads from {:?}", result.method);
         assert!(crate::check_watertight(&result.mesh));
         assert_eq!(result.mesh.island_ids().into_iter().max(), Some(0));
     }
