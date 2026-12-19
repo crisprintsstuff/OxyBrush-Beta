@@ -5,7 +5,7 @@
 //! MIT UV-isoline path ([huxingyi/autoremesher](https://github.com/huxingyi/autoremesher)):
 //! per-triangle UVs from the position field, isoline connections, short-edge
 //! collapse, face cycles, and short hole fills — pure Rust, no Eigen / C++.
-//! Instant Meshes reference C++ was not opened (GPL). See `CLEAN_ROOM.md`.
+//! See `CLEAN_ROOM.md` and RFC 0044 for the reviewed references and licenses.
 //!
 //! Phase 2 adds a Catmull–Clark-topology pure-quad post-pass (no
 //! smoothing), attribute projection from the source mesh, and stronger
