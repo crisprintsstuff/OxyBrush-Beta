@@ -351,8 +351,14 @@ descendants back to the matched crease. The winding and coverage checks
 also apply to crease fitting. Preview falls back to ordinary refinement
 if the featured cage fails those checks.
 
-After projecting the dense cage, sample the flow guides again at the fine
-face spacing. Nudge nearby quad edges into gaps in guide coverage where
+After projecting the dense cage, trace curved guide spans on the source at the
+fine face spacing. Subdivide each chord and project its midpoints within a local
+distance limit. Use the trace when its samples stay on the same island and
+follow a short, continuous route between the handles. Uncertain spans keep
+their ordinary local edge fit. The preview measures guide coverage along the
+surface traces.
+
+Nudge nearby quad edges into gaps in guide coverage where
 their directions already agree with the guide. Preserve the faces incident
 to sharp edges and tracked crease rows. Accept the adjustment only when
 at least one stroke gains coverage, every stroke retains its existing

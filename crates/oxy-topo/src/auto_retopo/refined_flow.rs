@@ -44,6 +44,31 @@ pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Resu
     Ok(AutoRetopoResult { mesh, method: AutoRetopoMethod::RefinedFlow })
 }
 
+/// Densify curved guide spans for measuring the edge fit against the source.
+pub fn surface_guides(source: &Mesh, guides: &[Vec<Vec3>], target_faces: u32) -> Vec<Vec<Vec3>> {
+    let spacing = (source.surface_area() / target_faces.max(4) as f32).sqrt();
+    if guides.iter().all(|path| path.len() < 2) {
+        return guides.to_vec();
+    }
+    let Some(trace) = refined_guides::SurfaceGuides::new(source, spacing) else { return guides.to_vec() };
+    guides
+        .iter()
+        .map(|path| {
+            let mut points = Vec::new();
+            points.extend(path.first());
+            for pair in path.windows(2) {
+                let [a, b] = [pair[0], pair[1]];
+                if let Some(segment) = trace.trace([a, b]) {
+                    points.extend(segment.into_iter().skip(1));
+                } else {
+                    points.push(b);
+                }
+            }
+            points
+        })
+        .collect()
+}
+
 fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
     let angle = options.sharp_angle_deg;
@@ -146,8 +171,20 @@ fn follow_dense_guides(
     if angle < 180.0 {
         preview::for_each_crease(mesh, 1, angle.to_radians().cos(), |edge, _| protect(edge));
     }
-    let guides = &options.orientation_constraints;
-    let Some(mut targets) = refined_guides::guide_targets(mesh, guides, spacing, &fixed) else { return };
+    let trace = refined_guides::SurfaceGuides::new(source, spacing);
+    let mut guides = Vec::with_capacity(options.orientation_constraints.len());
+    for guide in &options.orientation_constraints {
+        let end = guide.position + guide.direction;
+        if let Some(path) = trace.as_ref().and_then(|trace| trace.trace([guide.position, end])) {
+            guides.extend(
+                path.windows(2)
+                    .map(|pair| super::OrientationConstraint { position: pair[0], direction: pair[1] - pair[0] }),
+            );
+        } else {
+            guides.push(guide.clone());
+        }
+    }
+    let Some(mut targets) = refined_guides::guide_targets(mesh, &guides, spacing, &fixed) else { return };
     targets.par_iter_mut().zip(&mesh.positions).for_each(|(p, &before)| {
         if *p != before {
             *p = projector.closest_point(*p).unwrap_or(before);
@@ -160,7 +197,7 @@ fn follow_dense_guides(
             let area = normal(triangle, &candidate.positions).dot(before);
             area.is_finite() && area >= MIN_ORIENTED_AREA * before.length_squared()
         })
-        && preview::guides_improved(mesh, &candidate, guides, spacing)
+        && preview::guides_improved(mesh, &candidate, &guides, spacing)
         && covers_source_bounds(source.bounds(), candidate.bounds(), coarse_spacing * 2.0)
         && covers_source_samples(source, &candidate, coarse_spacing * 2.0)
     {
