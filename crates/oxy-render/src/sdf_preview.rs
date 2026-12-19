@@ -7,7 +7,7 @@ use super::{Camera, DEPTH_FORMAT, MATERIAL_SLOTS, NORMAL_DEPTH_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
-use oxy_mesh::sdf::{EdgeProfile, MAX_SHAPES, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{BlendProfile, EdgeProfile, MAX_SHAPES, OperandMirrors, Operation, Primitive, Shape, Stack};
 use oxy_mesh::symmetry::Axis;
 
 pub(crate) const SHADER: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("sdf_preview.wgsl"));
@@ -134,7 +134,7 @@ impl Scene {
                 center_blend: center.extend(p.blend).to_array(),
                 inverse_rotation: inverse_rotation.to_array(),
                 parameters,
-                bound_half: bound_half.extend(0.0).to_array(),
+                bound_half: bound_half.extend(blend_code(p.blend_profile)).to_array(),
                 codes: [kind, operation_code(p.operation), u32::from(can_skip), mirror_code(mirror)],
             };
             count += 1;
@@ -143,7 +143,7 @@ impl Scene {
         for (g, packed) in prepared_groups.iter().zip(&mut groups) {
             *packed = GroupUniform {
                 codes: [g.start as u32, g.end as u32, operation_code(g.operation), mirror_code(g.mirror)],
-                blend: [g.blend, 0.0, 0.0, 0.0],
+                blend: [g.blend, blend_code(g.blend_profile), 0.0, 0.0],
             };
         }
         Some(Self {
@@ -185,6 +185,13 @@ impl Scene {
             groups: self.groups,
             group_count: self.group_count,
         })
+    }
+}
+
+fn blend_code(profile: BlendProfile) -> f32 {
+    match profile {
+        BlendProfile::Smooth => 0.0,
+        BlendProfile::Chamfer => 1.0,
     }
 }
 

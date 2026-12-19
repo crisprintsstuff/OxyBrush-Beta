@@ -17,9 +17,9 @@ mod coarse;
 mod field;
 
 pub use oxy_mesh::sdf::{
-    BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
-    MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION,
-    MIN_SIZE, MeshSource, OperandMirrors, Operation, Primitive, Shape, Stack,
+    BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
+    MAX_GRAB_RADIUS_FRACTION, MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS,
+    MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, MeshSource, OperandMirrors, Operation, Primitive, Shape, Stack,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -102,7 +102,7 @@ fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
         if let Some(axis) = group.mirror {
             operand = operand.min(inner(stack.reflect(p, axis)));
         }
-        field = compose(field, operand, group.operation, group.blend);
+        field = compose(field, operand, group.operation, group.blend, group.blend_profile);
         next = group.end;
     }
     compose_primitives(field, stack, next..stack.shapes.len(), p)
@@ -116,15 +116,21 @@ fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<
         if let Some(axis) = stack.mirrors[index] {
             shape = shape.min(distance(stack.reflect(p, axis)));
         }
-        compose(field, shape, primitive.operation, primitive.blend)
+        compose(field, shape, primitive.operation, primitive.blend, primitive.blend_profile)
     })
 }
 
-fn compose(field: f32, shape: f32, operation: Operation, blend: f32) -> f32 {
+fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: BlendProfile) -> f32 {
+    let join = |a: f32, b: f32| match profile {
+        // The mean gives the same bevel plane as a normalized sum, and keeps
+        // the field 1-Lipschitz so the preview can keep its usual trace step.
+        BlendProfile::Chamfer if blend > 0.0 => a.min(b).min((a + b - blend) * 0.5),
+        _ => smooth_min(a, b, blend),
+    };
     match operation {
-        Operation::Add => smooth_min(field, shape, blend),
-        Operation::Subtract => -smooth_min(-field, shape, blend),
-        Operation::Intersect => -smooth_min(-field, -shape, blend),
+        Operation::Add => join(field, shape),
+        Operation::Subtract => -join(-field, shape),
+        Operation::Intersect => -join(-field, -shape),
     }
 }
 
@@ -1408,9 +1414,23 @@ mod tests {
         // At a shared boundary, the three operations soften their joins in
         // opposite directions. Zero width gives the exact hard Boolean.
         for (operation, expected) in [(Operation::Add, -0.1), (Operation::Subtract, 0.1), (Operation::Intersect, 0.1)] {
-            assert_eq!(compose(0.0, 0.0, operation, 0.0), 0.0);
-            assert!((compose(0.0, 0.0, operation, 0.4) - expected).abs() < 1e-6);
+            assert_eq!(compose(0.0, 0.0, operation, 0.0, BlendProfile::Smooth), 0.0);
+            assert!((compose(0.0, 0.0, operation, 0.4, BlendProfile::Smooth) - expected).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn chamfer_growth_fits_inside_the_bake_bounds() {
+        let solid = Primitive::new(Shape::Sphere { radius: 0.5 }, Vec3::ZERO, Operation::Add);
+        let blend = Primitive { blend: 0.4, blend_profile: BlendProfile::Chamfer, ..solid };
+        let shapes = [solid, blend];
+        let stack = Stack::flat(&shapes);
+        let bounds = stack.bounds(Aabb::EMPTY);
+        assert_eq!(bounds.max, Vec3::splat(0.7));
+        assert_eq!(bounds.min, Vec3::splat(-0.7));
+        let mesh = bake_stack(None, stack, &[], 64, false).unwrap().unwrap();
+        assert!(mesh.bounds().max.abs_diff_eq(bounds.max, 0.01));
+        assert!(mesh.bounds().min.abs_diff_eq(bounds.min, 0.01));
     }
 
     #[test]
@@ -1432,7 +1452,13 @@ mod tests {
         let coord = ((point - layout.origin) / layout.h).round().as_ivec3();
         let material = sample_mesh_grid(&source, Stack::flat(&[shape]), layout).unwrap();
         let local = layout.origin + coord.as_vec3() * layout.h;
-        let expected = compose(local.x - surface, local.distance(shape.center) - radius, Operation::Add, blend);
+        let expected = compose(
+            local.x - surface,
+            local.distance(shape.center) - radius,
+            Operation::Add,
+            blend,
+            BlendProfile::Smooth,
+        );
         assert!(expected < 0.0);
         assert!((material.dense_value(coord) - expected).abs() < 0.002);
     }

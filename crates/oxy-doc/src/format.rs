@@ -226,6 +226,7 @@
 //!   Version 15 adds shape 5, a tapered cylinder with bottom radius, top
 //!   radius and height in its three size fields, and permits an empty group list.
 //!   Version 16 adds chamfered boxes and filleted or chamfered cylinders.
+//!   Version 17 uses bit 2 of the operation byte for chamfer blends.
 //!   The generated surface can be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
@@ -3226,8 +3227,31 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 1 // SDFM v12 source flag
     + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v14 groups
 
+fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
+    use oxy_mesh::sdf::{BlendProfile, Operation};
+    let op = match operation {
+        Operation::Add => 0,
+        Operation::Subtract => 1,
+        Operation::Intersect => 2,
+    };
+    op | (u8::from(profile == BlendProfile::Chamfer) << 2)
+}
+
+fn decode_sdf_boolean(code: u8, version: u32) -> Option<(oxy_mesh::sdf::Operation, oxy_mesh::sdf::BlendProfile)> {
+    use oxy_mesh::sdf::{BlendProfile, Operation};
+    let (operation, profile) =
+        if version >= 17 && code & 4 != 0 { (code & !4, BlendProfile::Chamfer) } else { (code, BlendProfile::Smooth) };
+    let operation = match operation {
+        0 => Operation::Add,
+        1 => Operation::Subtract,
+        2 if version >= 13 => Operation::Intersect,
+        _ => return None,
+    };
+    Some((operation, profile))
+}
+
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
-    use oxy_mesh::sdf::{BrushOperation, ChiselProfile, EdgeProfile, Operation, Shape};
+    use oxy_mesh::sdf::{BlendProfile, BrushOperation, ChiselProfile, EdgeProfile, Operation, Shape};
 
     let extended = model.triangles == 0
         || model.primitives.iter().any(|p| {
@@ -3236,7 +3260,11 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || p.blend != 0.0
                 || !p.enabled
         });
-    let version = if model
+    let version = if model.primitives.iter().any(|p| p.blend_profile == BlendProfile::Chamfer)
+        || model.groups.iter().any(|g| g.blend_profile == BlendProfile::Chamfer)
+    {
+        17
+    } else if model
         .primitives
         .iter()
         .any(|p| matches!(p.shape, Shape::ChamferedBox { .. } | Shape::ProfiledCylinder { .. }))
@@ -3275,7 +3303,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     };
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        13..=16 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=17 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3305,11 +3333,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             Shape::RoundedBox { size, rounding, .. } => (4, size, rounding),
         };
         raw.push(kind);
-        raw.push(match primitive.operation {
-            Operation::Add => 0,
-            Operation::Subtract => 1,
-            Operation::Intersect => 2,
-        });
+        raw.push(encode_sdf_boolean(primitive.operation, primitive.blend_profile));
         for value in primitive.center.to_array().into_iter().chain(size.to_array()) {
             raw.extend_from_slice(&value.to_le_bytes());
         }
@@ -3373,11 +3397,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             raw.extend_from_slice(&[
                 g.start as u8,
                 g.count as u8,
-                match g.operation {
-                    Operation::Add => 0,
-                    Operation::Subtract => 1,
-                    Operation::Intersect => 2,
-                },
+                encode_sdf_boolean(g.operation, g.blend_profile),
                 u8::from(g.enabled),
             ]);
             for value in g
@@ -3408,7 +3428,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
-        13..=16 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=17 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3426,12 +3446,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let mut primitives = Vec::with_capacity(count);
     for _ in 0..count {
         let kind = r.u8()?;
-        let operation = match r.u8()? {
-            0 => Operation::Add,
-            1 => Operation::Subtract,
-            2 if version >= 13 => Operation::Intersect,
-            _ => return Err(invalid()),
-        };
+        let (operation, blend_profile) = decode_sdf_boolean(r.u8()?, version).ok_or_else(invalid)?;
         let center = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let size = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let degrees = if version >= 2 { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ZERO };
@@ -3472,7 +3487,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             },
             _ => return Err(invalid()),
         };
-        let primitive = Primitive { shape, center, operation, blend, enabled };
+        let primitive = Primitive { shape, center, operation, blend, blend_profile, enabled };
         if !primitive.valid() {
             return Err(invalid());
         }
@@ -3562,12 +3577,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         for _ in 0..count {
             let start = r.u8()? as usize;
             let count = r.u8()? as usize;
-            let operation = match r.u8()? {
-                0 => Operation::Add,
-                1 => Operation::Subtract,
-                2 => Operation::Intersect,
-                _ => return Err(invalid()),
-            };
+            let (operation, blend_profile) = decode_sdf_boolean(r.u8()?, version).ok_or_else(invalid)?;
             let enabled = match r.u8()? {
                 0 => false,
                 1 => true,
@@ -3579,7 +3589,18 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             let degrees = xyz()?;
             let scale = r.f32()?;
             let blend = r.f32()?;
-            groups.push(Group { start, count, pivot, center, degrees, scale, operation, blend, enabled });
+            groups.push(Group {
+                start,
+                count,
+                pivot,
+                center,
+                degrees,
+                scale,
+                operation,
+                blend,
+                blend_profile,
+                enabled,
+            });
         }
         if !(Stack { primitives: &primitives, groups: &groups }).valid() {
             return Err(invalid());
@@ -5019,6 +5040,28 @@ mod tests {
         let bytes = encode_sdf_model(&model);
         assert_eq!(&bytes[..4], &16_u32.to_le_bytes());
         assert_eq!(decode_sdf_model(&bytes).unwrap(), model);
+    }
+
+    #[test]
+    fn sdf_chamfer_blends_round_trip_on_primitives_and_groups() {
+        use oxy_mesh::sdf::{BlendProfile, Group, Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let solid = Primitive::new(Shape::Sphere { radius: 0.5 }, Vec3::ZERO, Operation::Add);
+        let cutter =
+            Primitive { operation: Operation::Subtract, blend: 0.2, blend_profile: BlendProfile::Chamfer, ..solid };
+        let mut model = crate::sdf::SdfModel::new(vec![solid, cutter], 64, &mesh);
+        model.groups.push(Group {
+            operation: Operation::Intersect,
+            blend: 0.16,
+            blend_profile: BlendProfile::Chamfer,
+            ..Group::new(0, 2, Vec3::ZERO)
+        });
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &17_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        raw[SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + 1] |= 8;
+        assert!(decode_sdf_model(&raw).is_err());
     }
 
     #[test]
