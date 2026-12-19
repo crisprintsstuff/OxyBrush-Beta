@@ -123,8 +123,6 @@ packing. Bound the amount of merge and solve work. Pack using the existing
 padding and relative surface area rules. If packing the merged charts fails
 validation, use the projected charts and the existing fallbacks.
 
-### Character unwrap quality
-
 When an imported or applied UV map already identifies a large curved shell,
 Auto Unwrap can use that shell’s edge connectivity before packing. This lets
 a face and scalp stay together around the eye and mouth openings. Solve new
