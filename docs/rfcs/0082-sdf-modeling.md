@@ -469,6 +469,18 @@ frames and includes rendering and readback.
 | Dispersed | 260 → 206 ms | 137 → 119 ms |
 | Overlapping | 226 → 177 ms | 127 → 111 ms |
 
+## Primitive edge profiles for OxyShape
+
+Boxes and straight cylinders offer fillets and chamfers within their outer
+dimensions. The rounded box retains its existing distance field. A filleted
+cylinder rounds the two corners of its radial-height section. Chamfers use
+a single setback on each adjoining face and exact distances to the resulting
+planes, edges, and vertices. For a box, the chamfer also clips the corners
+where three edges meet.
+
+Chamfered boxes and profiled cylinders use SDFM version 16 in OxyBrush
+projects. The existing primitive records retain their original encoding.
+
 ## Cylinder taper for OxyShape
 
 A tapered cylinder has independent bottom and top radii along local Y.

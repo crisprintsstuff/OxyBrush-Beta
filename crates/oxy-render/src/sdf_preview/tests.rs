@@ -1,7 +1,7 @@
 use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
-use oxy_mesh::sdf::{Group, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{EdgeProfile, Group, OperandMirrors, Operation, Primitive, Shape, Stack};
 use oxy_mesh::symmetry::Axis;
 use std::cell::Cell;
 
@@ -394,6 +394,29 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
             assert!(
                 union > 400 && common * 100 > union * 97,
                 "taper silhouette {bottom_radius}/{top_radius}, moving {moving}: {common}/{union}"
+            );
+        }
+    }
+
+    let degrees = Vec3::new(26.0, 18.0, 20.0);
+    let size = Vec3::new(1.45, 1.2, 1.25);
+    for shape in [
+        Shape::RoundedBox { size, rounding: 0.26, degrees },
+        Shape::ChamferedBox { size, width: 0.26, degrees },
+        Shape::ProfiledCylinder { radius: 0.62, height: 1.48, profile: EdgeProfile::Fillet, width: 0.27, degrees },
+        Shape::ProfiledCylinder { radius: 0.62, height: 1.48, profile: EdgeProfile::Chamfer, width: 0.27, degrees },
+    ] {
+        let edge = [Primitive::new(shape, Vec3::new(0.04, -0.11, 0.13), Operation::Add)];
+        let stack = Stack::flat(&edge);
+        let mut contour = oxy_vdb::model::bake_stack(None, stack, &[], 128, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((stack, moving)));
+            let (common, union) = similarity(&raster, &ray);
+            assert!(
+                union > 500 && common * 100 > union * 97,
+                "profiled silhouette {shape:?}, moving {moving}: {common}/{union}"
             );
         }
     }

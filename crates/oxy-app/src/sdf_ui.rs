@@ -713,6 +713,8 @@ fn shape_name(shape: Shape) -> &'static str {
     match shape {
         Shape::Sphere { .. } => "sphere",
         Shape::Box { .. } => "box",
+        Shape::ChamferedBox { .. } => "chamfered box",
+        Shape::ProfiledCylinder { .. } => "cylinder",
         Shape::Cylinder { .. } => "cylinder",
         Shape::TaperedCylinder { .. } => "tapered cylinder",
         Shape::Capsule { .. } => "capsule",
@@ -800,6 +802,23 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 Shape::Cylinder { radius, height, .. } => {
                     changed |= dimension(ui, "Radius", radius, sizes.clone());
                     changed |= dimension(ui, "Height", height, sizes);
+                }
+                Shape::ProfiledCylinder { radius, height, width, profile, .. } => {
+                    changed |= dimension(ui, "Radius", radius, sizes.clone());
+                    changed |= dimension(ui, "Height", height, sizes);
+                    let limit = radius.min(*height * 0.5);
+                    *width = width.min(limit);
+                    let label = match profile {
+                        oxy_mesh::sdf::EdgeProfile::Fillet => "Fillet radius",
+                        oxy_mesh::sdf::EdgeProfile::Chamfer => "Chamfer width",
+                    };
+                    changed |= dimension(ui, label, width, 0.0..=limit);
+                }
+                Shape::ChamferedBox { size, width, .. } => {
+                    changed |= xyz(ui, "Size", size, 0.01, sizes);
+                    let limit = size.min_element() * 0.5;
+                    *width = width.min(limit);
+                    changed |= dimension(ui, "Chamfer width", width, 0.0..=limit);
                 }
                 Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                     let radius_min = |other| if other < sdf_model::MIN_SIZE { sdf_model::MIN_SIZE } else { 0.0 };
@@ -1133,6 +1152,15 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
                 Shape::Cylinder { radius, height, .. } => {
                     *radius = clamp(*radius * radial_scale(scale));
                     *height = clamp(*height * scale.y);
+                }
+                Shape::ProfiledCylinder { radius, height, width, .. } => {
+                    *radius = clamp(*radius * radial_scale(scale));
+                    *height = clamp(*height * scale.y);
+                    *width = (*width * scale.min_element()).min(radius.min(*height * 0.5));
+                }
+                Shape::ChamferedBox { size, width, .. } => {
+                    *size = (*size * scale).map(clamp);
+                    *width = (*width * scale.min_element()).min(size.min_element() * 0.5);
                 }
                 Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
                     oxy_mesh::sdf::scale_cylinder_radii(bottom_radius, top_radius, radial_scale(scale));

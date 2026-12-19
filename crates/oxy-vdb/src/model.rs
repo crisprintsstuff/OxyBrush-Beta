@@ -6,7 +6,7 @@ use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToM
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
 use glam::{IVec3, Quat, Vec2, Vec3, Vec3Swizzles};
-use oxy_mesh::sdf::PreparedStack;
+use oxy_mesh::sdf::{EdgeProfile, PreparedStack};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,6 +35,14 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
             let q = glam::Vec2::new(p.xz().length() - radius, p.y.abs() - height * 0.5);
             q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0)
         }
+        Shape::ProfiledCylinder { radius, height, profile, width, .. } => {
+            let q = Vec2::new(p.xz().length(), p.y.abs()) - (Vec2::new(radius, height * 0.5) - width);
+            match profile {
+                EdgeProfile::Fillet => q.max(Vec2::ZERO).length() + q.max_element().min(0.0) - width,
+                EdgeProfile::Chamfer => chamfer_distance_2d(q, width),
+            }
+        }
+        Shape::ChamferedBox { size, width, .. } => chamfer_distance_3d(p.abs() - (size * 0.5 - width), width),
         Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
             // In the radial-height section, the boundary is the slanted
             // side plus the two cap segments. A zero-radius cap is a point.
@@ -55,6 +63,34 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
         }
         Shape::RoundedBox { size, rounding, .. } => box_distance(size * 0.5 - Vec3::splat(rounding)) - rounding,
     }
+}
+
+// The bevel is the core box plus a radius-width L1 ball. Inside, the
+// nearest supporting plane gives the distance. Outside, project the
+// positive offsets onto the simplex whose sum is at most width.
+fn chamfer_distance_2d(q: Vec2, width: f32) -> f32 {
+    let plane = (q.max_element() - width).max((q.element_sum() - width) * std::f32::consts::FRAC_1_SQRT_2);
+    if plane <= 0.0 {
+        return plane;
+    }
+    let positive = q.max(Vec2::ZERO);
+    let excess = (positive.max_element() - width).max((positive.element_sum() - width) * 0.5);
+    positive.min(Vec2::splat(excess)).length()
+}
+
+fn chamfer_distance_3d(q: Vec3, width: f32) -> f32 {
+    let sum = q.element_sum();
+    let plane = (q.max_element() - width)
+        .max((sum - q.min_element() - width) * std::f32::consts::FRAC_1_SQRT_2)
+        .max((sum - width) * 0.57735026);
+    if plane <= 0.0 {
+        return plane;
+    }
+    let positive = q.max(Vec3::ZERO);
+    let sum = positive.element_sum();
+    let excess =
+        (positive.max_element() - width).max((sum - positive.min_element() - width) * 0.5).max((sum - width) / 3.0);
+    positive.min(Vec3::splat(excess)).length()
 }
 
 fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
