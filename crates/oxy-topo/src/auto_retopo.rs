@@ -24,6 +24,7 @@ pub mod locked_loop;
 mod open_rim;
 pub mod preview;
 mod radial_charts;
+pub mod refined_flow;
 mod sizing;
 mod source_cage;
 mod source_refine;
@@ -121,6 +122,8 @@ pub enum AutoRetopoError {
     TooFewVertices,
     Degenerate,
     IncompleteSurface,
+    /// A subdivided coarse cage could not be fitted without collapsing or flipping triangles.
+    UnsafeRefinedProjection,
     /// A closed surface gained or lost a through-hole.
     ChangedTopology,
     IslandBudget {
@@ -156,6 +159,12 @@ impl std::fmt::Display for AutoRetopoError {
             AutoRetopoError::Degenerate => write!(f, "could not build a retopo mesh from the fields"),
             AutoRetopoError::IncompleteSurface => {
                 write!(f, "OxyRemesh covered only part of the sculpt; try Voxel remesh (Ctrl+R) or a higher face count")
+            }
+            AutoRetopoError::UnsafeRefinedProjection => {
+                write!(
+                    f,
+                    "OxyRemesh could not safely fit the refined quad flow to the source. Try fewer refinement passes or a higher face target."
+                )
             }
             AutoRetopoError::ChangedTopology => {
                 write!(f, "OxyRemesh could not preserve the piece's openings. Try a higher face count.")
@@ -212,6 +221,7 @@ pub enum AutoRetopoMethod {
     Voxel { field_error: AutoRetopoError },
     SourceCage { field_error: AutoRetopoError },
     SourceRefinement,
+    RefinedFlow,
     ClosedIslands { count: u32, adaptivity_retries: u32 },
 }
 
