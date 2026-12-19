@@ -513,6 +513,46 @@ mod tests {
     }
 
     #[test]
+    fn guided_closed_cage_retries_when_pairing_undershoots_the_face_target() {
+        let mut source = oxy_mesh::primitives::quad_sphere(48, 1.0);
+        let positions =
+            source.positions.iter().map(|&p| p * Vec3::new(1.0, 0.8, 0.7) + Vec3::X * (0.23 * p.y * p.z)).collect();
+        source.replace_positions(positions);
+        let bounds = source.bounds();
+        let guides = (0..3).flat_map(|row| {
+            let y = bounds.min.y + bounds.extent().y * (0.43 + 0.03 * row as f32);
+            let points: Vec<_> = (0..30)
+                .map(|step| {
+                    let x = bounds.center().x + bounds.extent().x * (0.04 + 0.32 * step as f32 / 29.0);
+                    front_surface(&source, Vec3::new(x, y, 0.0))
+                })
+                .collect();
+            points
+                .windows(2)
+                .map(|p| OrientationConstraint { position: (p[0] + p[1]) * 0.5, direction: p[1] - p[0] })
+                .collect::<Vec<_>>()
+        });
+        let target_faces = 2500;
+        let result = auto_retopo_with_report(
+            &source,
+            AutoRetopoOptions {
+                target_faces,
+                adaptivity: 1.0,
+                anisotropy: 1.0,
+                transfer_attributes: false,
+                orientation_constraints: guides.collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (quads, triangles) = result.mesh.quad_and_triangle_counts();
+        assert_eq!(triangles, 0);
+        assert!(quads.abs_diff(target_faces as usize) < 250, "{quads} quads from {:?}", result.method);
+        assert!(crate::check_watertight(&result.mesh));
+        assert_eq!(result.mesh.island_ids().into_iter().max(), Some(0));
+    }
+
+    #[test]
     fn guide_pairing_can_handle_guides_on_opposite_sides() {
         let source = baked_sphere(&[]);
         let back = OrientationConstraint { position: Vec3::NEG_Z, direction: Vec3::X * 0.12 };

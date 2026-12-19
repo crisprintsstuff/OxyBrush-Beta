@@ -91,7 +91,9 @@ projection steps at its corners and checks the result again. The paired
 mesh must retain its orientation and sampled surface coverage. On closed,
 connected pieces with guides, every candidate must preserve the Euler
 characteristic, which fixes the number of through-holes.
-The preview labels this route **Paired faces along guides**. A **Voxel
+The preview labels this route **Paired faces along guides**. If the first
+paired cage misses the target by more than five percent or four faces, whichever
+is greater, try one adjusted cage size and use the closer valid result. A **Voxel
 fallback** result follows the voxel grid and skips the guides. Hover over
 a recovery label for the field extractor's reason. Changes to the guides or
 target invalidate the preview.
@@ -106,8 +108,10 @@ triangles. The samples estimate local alignment.
 
 Turn on **Show junctions** in **Quad flow** to see where polygon rows
 branch or end. Circles mark interior vertices with three polygon edges.
-Diamonds mark vertices with five or more. The counts cover the whole
-preview. Dense results show a sample of the markers.
+Diamonds mark vertices with five or more. The percentage is the share of
+preview vertices with either kind of interior junction. Compare the percentage
+across face targets alongside the method label and guide alignment. Dense
+results show a sample of the markers.
 
 With two open guides on the same curved area, enable **Fit grid between
 guides** to try a shared quad grid. OxyRemesh fits a four-sided boundary

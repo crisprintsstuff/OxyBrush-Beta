@@ -24,6 +24,13 @@ pub struct Junctions {
     pub markers: Vec<Junction>,
 }
 
+impl Junctions {
+    /// Share of all preview vertices represented by the interior junctions.
+    pub fn irregular_percent(&self, vertex_count: usize) -> f64 {
+        100.0 * (self.three_way + self.five_plus) as f64 / vertex_count.max(1) as f64
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Junction {
     pub vertex: u32,
@@ -214,13 +221,16 @@ mod tests {
     fn junctions_count_polygon_edges_and_exclude_open_borders() {
         let cube = primitives::cube(6, 1.0);
         let options = AutoRetopoOptions { target_faces: 216, ..Default::default() };
-        let closed = junctions(&super::super::box_charts::extract(&cube, &options).unwrap());
+        let closed_mesh = super::super::box_charts::extract(&cube, &options).unwrap();
+        let closed = junctions(&closed_mesh);
         assert_eq!((closed.three_way, closed.five_plus), (8, 0));
         assert_eq!(closed.markers.len(), 8);
+        assert!((closed.irregular_percent(closed_mesh.vertex_count()) - 800.0 / 218.0).abs() < 1e-9);
         let plane = primitives::plane(8, 1.0);
         plane.set_ngon_edges(Default::default());
         let open = junctions(&plane);
         assert!(open.markers.is_empty());
+        assert_eq!(open.irregular_percent(plane.vertex_count()), 0.0);
         let triangles = junctions(&primitives::icosphere(1, 1.0));
         assert_eq!(triangles.three_way, 0);
         assert_eq!(triangles.five_plus, triangles.markers.len());

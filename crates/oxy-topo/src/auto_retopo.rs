@@ -389,7 +389,9 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
                 let target = opts.target_faces as usize;
                 let budget = (target / 3).max(8);
                 let first = pair_at_budget(budget);
-                if preserve_island && let Some(mesh) = &first {
+                // Paired and unpaired triangles contribute different numbers of
+                // quads. Use the first result to estimate a closer cage budget.
+                if let Some(mesh) = &first {
                     let count = |mesh: &Mesh| mesh.triangle_count() - mesh.quad_diagonals_ref().len();
                     let misses = count(mesh).abs_diff(target);
                     let adjusted =
