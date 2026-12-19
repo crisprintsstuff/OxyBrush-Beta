@@ -24,6 +24,7 @@ pub mod locked_loop;
 mod open_rim;
 pub mod preview;
 mod radial_charts;
+mod refined_creases;
 pub mod refined_flow;
 mod sizing;
 mod source_cage;

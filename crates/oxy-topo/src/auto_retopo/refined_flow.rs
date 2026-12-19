@@ -2,10 +2,12 @@
 
 use super::{
     AutoRetopoError, AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, closed_islands, covers_source_bounds,
-    covers_source_samples, solve, source_topology_error,
+    covers_source_samples,
+    refined_creases::{CreaseRow, Creases},
+    solve, source_topology_error,
 };
 use glam::Vec3;
-use oxy_mesh::{Mesh, catmull_clark, polyedit};
+use oxy_mesh::{Mesh, catmull_clark, polyedit, retopo::Cage};
 use rayon::prelude::*;
 
 /// Build a lower-density cage for each closed island, then refine and fit it.
@@ -43,33 +45,71 @@ pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Resu
 fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
     let snap = options.snap_to_surface;
-    let coarse = solve(source, options, true)?.mesh;
+    let angle = options.sharp_angle_deg;
+    let mut coarse = solve(source, options, true)?.mesh;
     let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
-    let mut cage = polyedit::cage_from_mesh(&coarse);
-    for _ in 0..passes {
-        let mut next = catmull_clark::subdivide(&cage);
-        next.positions[..cage.positions.len()].copy_from_slice(&cage.positions);
-        cage = next;
-    }
-    let mut output = cage.build_mesh().ok_or(AutoRetopoError::UnsafeRefinedProjection)?;
-    if snap {
-        let sources = [source];
-        let projector = crate::SurfaceProjector::new(&sources);
-        // Fit each cage against the source island that produced it.
-        let targets: Vec<_> = output.positions.par_iter().map(|&p| projector.closest_point(p).unwrap_or(p)).collect();
-        if !fit_positions(&mut output, targets) {
-            return Err(AutoRetopoError::UnsafeRefinedProjection);
+    let cage = polyedit::cage_from_mesh(&coarse);
+    let fitted = if let Some(creases) = snap.then(|| Creases::new(source, spacing, angle)).flatten() {
+        let mut feature_cage = cage.clone();
+        let rows = creases.match_rows(&mut feature_cage);
+        if rows.is_empty() {
+            None
+        } else {
+            let mut targets = coarse.positions.clone();
+            creases.align_targets(&coarse.positions, &rows, &mut targets);
+            if fit_positions(&mut coarse, targets) {
+                feature_cage.positions.clone_from(&coarse.positions);
+            }
+            project_cage(source, feature_cage, passes, snap, spacing, Some((&creases, rows)))
         }
-    }
-    if !covers_source_bounds(source.bounds(), output.bounds(), spacing * 2.0)
-        || !covers_source_samples(source, &output, spacing * 2.0)
-    {
-        return Err(AutoRetopoError::UnsafeRefinedProjection);
-    }
+    } else {
+        None
+    };
+
+    // Retain the ordinary refinement if the matched rows fail projection or coverage checks.
+    let mut output = fitted
+        .or_else(|| project_cage(source, cage, passes, snap, spacing, None))
+        .ok_or(AutoRetopoError::UnsafeRefinedProjection)?;
     if transfer_attributes {
         crate::transfer_attributes(&[source], &mut output);
     }
     Ok(output)
+}
+
+fn project_cage(
+    source: &Mesh,
+    mut cage: Cage,
+    passes: u8,
+    snap: bool,
+    spacing: f32,
+    features: Option<(&Creases<'_>, Vec<CreaseRow>)>,
+) -> Option<Mesh> {
+    let (creases, mut rows) = features.map_or((None, Vec::new()), |(creases, rows)| (Some(creases), rows));
+    for _ in 0..passes {
+        let mut next = catmull_clark::subdivide_with_edge_tracks(&cage, &mut rows);
+        next.positions[..cage.positions.len()].copy_from_slice(&cage.positions);
+        cage = next;
+    }
+    let (mut output, order) = cage.build_mesh_with_order()?;
+    if snap {
+        let sources = [source];
+        let projector = crate::SurfaceProjector::new(&sources);
+        // Fit each cage against the source island that produced it.
+        let mut targets: Vec<_> =
+            output.positions.par_iter().map(|&p| projector.closest_point(p).unwrap_or(p)).collect();
+        if let Some(creases) = creases {
+            for (edge, _) in &mut rows {
+                *edge = edge.map(|v| order[v as usize]);
+            }
+            creases.align_targets(&output.positions, &rows, &mut targets);
+        }
+        if !fit_positions(&mut output, targets) {
+            return None;
+        }
+    }
+    (covers_source_bounds(source.bounds(), output.bounds(), spacing * 2.0)
+        && covers_source_samples(source, &output, spacing * 2.0))
+    .then_some(output)
 }
 
 fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
