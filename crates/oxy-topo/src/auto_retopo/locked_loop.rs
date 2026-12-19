@@ -9,6 +9,8 @@ use glam::Vec3;
 use oxy_mesh::{Aabb, EdgeSet, Mesh, raycast::RaycastIndex};
 use std::cell::Cell;
 
+pub mod open;
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct GuidePoint {
     pub position: Vec3,
@@ -51,6 +53,7 @@ struct Guide {
     segments: Vec<Segment>,
     length: f32,
     bounds: Aabb,
+    closed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -61,10 +64,15 @@ struct Sample {
 
 impl Guide {
     fn new(points: &[GuidePoint]) -> Self {
+        Self::from_points(points, true)
+    }
+
+    fn from_points(points: &[GuidePoint], closed: bool) -> Self {
         let mut length = 0.0;
         let segments = points
             .iter()
             .zip(points.iter().cycle().skip(1))
+            .take(points.len().saturating_sub(usize::from(!closed)))
             .filter_map(|(&from, &to)| {
                 let span = from.position.distance(to.position);
                 let offset = length;
@@ -73,7 +81,7 @@ impl Guide {
             })
             .collect();
         let bounds = Aabb::from_points(points.iter().map(|p| p.position));
-        Self { segments, length, bounds }
+        Self { segments, length, bounds, closed }
     }
 
     fn near(&self, other: &Self, reach: f32) -> bool {
@@ -88,16 +96,20 @@ impl Guide {
                 let delta = segment.to.position - segment.from.position;
                 let t = ((p - segment.from.position).dot(delta) / delta.length_squared()).clamp(0.0, 1.0);
                 let hit = segment.at(t);
-                (hit.normal.dot(normal) > 0.15).then(|| Sample {
-                    arc: (segment.offset + t * segment.length).rem_euclid(self.length),
+                (normal == Vec3::ZERO || hit.normal.dot(normal) > 0.15).then(|| Sample {
+                    arc: self.distance_along(segment.offset + t * segment.length),
                     distance_sq: hit.position.distance_squared(p),
                 })
             })
             .min_by(|a, b| a.distance_sq.total_cmp(&b.distance_sq))
     }
 
+    fn distance_along(&self, arc: f32) -> f32 {
+        if self.closed { arc.rem_euclid(self.length) } else { arc }
+    }
+
     fn at(&self, arc: f32) -> GuidePoint {
-        let arc = arc.rem_euclid(self.length);
+        let arc = self.distance_along(arc);
         let index = self.segments.partition_point(|segment| segment.offset <= arc).saturating_sub(1);
         let segment = &self.segments[index];
         segment.at(((arc - segment.offset) / segment.length).clamp(0.0, 1.0))
@@ -107,8 +119,8 @@ impl Guide {
         // Between guide corners both curves are linear, so matching every
         // corner and endpoint bounds the distance along the fitted edge.
         self.segments.iter().all(|segment| {
-            let offset = (segment.offset - start).rem_euclid(self.length);
-            offset >= span || a.lerp(b, offset / span).distance(segment.from.position) <= reach
+            let offset = self.distance_along(segment.offset - start);
+            offset < 0.0 || offset >= span || a.lerp(b, offset / span).distance(segment.from.position) <= reach
         })
     }
 }
@@ -887,11 +899,15 @@ fn fit_positions(
             return fits
                 .iter()
                 .all(|&(guide, targets)| {
-                    targets.iter().zip(targets.iter().cycle().skip(1)).all(|(&(a, start), &(b, end))| {
-                        let span = (end - start).rem_euclid(guide.length);
-                        positions[a].distance(guide.at(start).position) <= reach
-                            && guide.follows_arc(start, span, positions[a], positions[b], reach)
-                    })
+                    targets.iter().all(|&(vertex, arc)| positions[vertex].distance(guide.at(arc).position) <= reach)
+                        && targets
+                            .iter()
+                            .zip(targets.iter().cycle().skip(1))
+                            .take(targets.len() - usize::from(!guide.closed))
+                            .all(|(&(a, start), &(b, end))| {
+                                let span = guide.distance_along(end - start);
+                                guide.follows_arc(start, span, positions[a], positions[b], reach)
+                            })
                 })
                 .then_some(positions);
         }

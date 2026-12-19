@@ -13,6 +13,7 @@ pub(super) const EDGE_MATCH_RADIUS: f32 = 0.4;
 #[derive(Default)]
 pub struct Quality {
     pub guides: Vec<Option<u8>>,
+    pub connected_guides: Vec<Option<u8>>,
     pub sharp_edges: Option<u8>,
     pub missed_sharp_edges: Vec<MissedEdge>,
     pub junctions: Junctions,
@@ -73,6 +74,20 @@ fn junctions(mesh: &Mesh) -> Junctions {
 pub struct MissedEdge {
     pub points: [Vec3; 2],
     pub normal: Vec3,
+}
+
+/// Final preview diagnostics, including the longest connected edge row per guide.
+pub fn measure_with_continuity(
+    source: &Mesh,
+    output: &Mesh,
+    guides: &[Vec<Vec3>],
+    options: &AutoRetopoOptions,
+) -> Quality {
+    let mut quality = measure(source, output, guides, options);
+    let spacing = (surface_area(source).max(1e-8) / options.target_faces.max(4) as f32).sqrt();
+    quality.connected_guides =
+        guides.iter().map(|guide| super::locked_loop::open::connected_percent(output, guide, spacing)).collect();
+    quality
 }
 
 pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &AutoRetopoOptions) -> Quality {
