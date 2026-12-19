@@ -92,7 +92,7 @@ impl SplinePoints {
     /// spans first so every control interval survives the sampling budget.
     pub fn samples(&self, radius: f32) -> Vec<Vec3> {
         let mut spans: Vec<_> = self.segments().map(|span| (span, span.error_squared())).collect();
-        let tolerance = (radius * 0.015).max(1e-5).powi(2);
+        let tolerance = (radius * 0.002).max(1e-5).powi(2);
         while spans.len() + 1 < MAX_SPLINE_SAMPLES {
             let Some((i, &(span, error))) = spans.iter().enumerate().max_by(|(_, a), (_, b)| a.1.total_cmp(&b.1))
             else {
