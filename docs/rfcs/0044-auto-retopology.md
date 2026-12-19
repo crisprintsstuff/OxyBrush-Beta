@@ -352,6 +352,12 @@ produced by two guide angles on the tube and beside both cutouts.
 - Background job + undo in `oxy-app` editor tests
 - AGENTS checks before push
 - Visual check on a dense sculpt (headless screenshot when practical)
+- Compare low and high face targets on the same shapes with guides and
+  slider settings fixed. Tester reports suggest that hexagonal-looking
+  patterns are rarer at lower targets and vary by shape. Record the
+  output method and actual face count, check the polygon edges where the
+  pattern recurs, and measure guide alignment and feature coverage there.
+  Include the Ork shoulder and arm alongside a simple rounded shape.
 
 ## Sources (clean-room)
 

@@ -56,6 +56,29 @@ pub(crate) fn check_overlaps(corners: &[[Vec2; 3]]) -> (Vec<usize>, bool) {
     find_overlaps(corners, corners.len().saturating_mul(64).max(1_000_000))
 }
 
+/// Add faces in order when they clear the kept UVs. The tree is static because
+/// each candidate keeps its coordinates. Unkept faces are ignored by queries.
+pub(super) fn recover_clear_faces(
+    corners: &[[Vec2; 3]],
+    kept: &mut [bool],
+    candidates: impl IntoIterator<Item = usize>,
+) {
+    let mut faces: Vec<_> = corners.iter().enumerate().filter_map(|(i, &uv)| Face::new(i, uv)).collect();
+    let tree = Node::build(&mut faces);
+    let mut budget = corners.len().saturating_mul(64).max(1_000_000);
+    for index in candidates {
+        let Some(face) = Face::new(index, corners[index]) else { continue };
+        let triangle = corners[index].map(|p| p.as_dvec2());
+        match tree.visit(face.bounds, &mut budget, &mut |other| {
+            kept[other.index] && overlaps_area(triangle, corners[other.index].map(|p| p.as_dvec2()))
+        }) {
+            ControlFlow::Continue(()) => kept[index] = true,
+            ControlFlow::Break(SearchStop::OverlapFound) => {}
+            ControlFlow::Break(SearchStop::LimitReached) => break,
+        }
+    }
+}
+
 /// Check a proposed placement against stationary triangles. Existing overlap
 /// between stationary faces does not count against the new placement.
 pub(crate) fn clear_of_unselected_uvs(original: &[[Vec2; 3]], selected: &[bool], proposed: &[[Vec2; 3]]) -> bool {
@@ -230,5 +253,19 @@ mod tests {
         triangles.extend((0..12).map(|i| a.map(|p| p + Vec2::splat(i as f32 + 2.0))));
         assert_eq!(find_overlaps(&triangles, 20_000), (vec![0, 2, 3], true));
         assert_eq!(find_overlaps(&triangles, 0), (vec![], false));
+    }
+
+    #[test]
+    fn recovery_accepts_a_shared_border_and_keeps_only_one_of_two_overlapping_candidates() {
+        let base = [Vec2::ZERO, Vec2::X, Vec2::Y];
+        let neighbor = [Vec2::X, Vec2::ONE, Vec2::Y];
+        let competing = neighbor.map(|p| p * 0.2 + Vec2::splat(0.75));
+        let distant = base.map(|p| p + Vec2::splat(2.0));
+        let uv = [base, neighbor, competing, distant];
+        let mut kept = [true, false, false, false];
+        recover_clear_faces(&uv, &mut kept, [1, 2, 3]);
+        assert_eq!(kept, [true, true, false, true]);
+        let packed: Vec<_> = uv.into_iter().zip(kept).filter_map(|(face, kept)| kept.then_some(face)).collect();
+        assert_eq!(check_overlaps(&packed), (Vec::new(), true));
     }
 }
