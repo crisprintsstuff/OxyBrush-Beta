@@ -6,6 +6,9 @@ use glam::{Quat, Vec2, Vec3};
 use std::collections::HashMap;
 
 mod cut_layout;
+mod smooth;
+
+pub(super) use smooth::relax as relax_field;
 
 pub(super) fn fit_on_face_cuts(
     triangles: &[[u32; 3]],

@@ -7,6 +7,7 @@ use crate::uv_cut::UvCutTopology;
 mod chains;
 mod grid;
 mod loops;
+mod unfold;
 
 /// Map the first side of a cut to its second side, rotating counterclockwise
 /// around the UV origin before applying the translation.
@@ -126,7 +127,8 @@ impl UvCutTopology {
         turns: Option<&[u8]>,
     ) -> Option<Vec<Vec2>> {
         let mut grid = self.automatic_grid(initial, true, turns)?;
-        grid::fit(&mut grid, &self.triangles, initial, step)?;
+        grid::fit(&mut grid, &self.triangles, initial, &step)?;
+        unfold::repair(&mut grid, &self.triangles, step)?;
         Some(grid.into_uvs())
     }
 
