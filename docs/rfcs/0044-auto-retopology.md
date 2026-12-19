@@ -392,6 +392,14 @@ the grid radially on the closed source. The usual subdivision and
 projection checks apply. Shapes without a suitable radial surface or
 with sharp creases use the regular cage solve.
 
+When field extraction falls back to paired triangles, try reconnecting
+one or two joins at a quad strip ending before subdivision. Exchange
+pairs only outside the guide-influenced area, using the same convexity and
+sharp-angle checks as the original pairing. Keep the face count and favor
+reconnections that restore four-way vertices. Use the new cage only when
+it reduces close junction pairs and the refined mesh retains guide and
+sharp-crease coverage.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.

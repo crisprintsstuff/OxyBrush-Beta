@@ -4,7 +4,7 @@ use super::{
     AutoRetopoError, AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, closed_islands, covers_source_bounds,
     covers_source_samples, preview,
     refined_creases::{CreaseRow, Creases},
-    refined_guides, solve, source_topology_error,
+    refined_guides, source_topology_error,
 };
 use glam::Vec3;
 use oxy_mesh::{Mesh, catmull_clark, polyedit, retopo::Cage};
@@ -88,15 +88,13 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
         .flatten()
     {
         let guided_options = AutoRetopoOptions { orientation_constraints: guides, ..options.clone() };
-        refine_traced_cage(source, &options, guided_options, passes)
-            .or_else(|_| refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh))?
+        refine_source_cage(source, &options, Some(&guided_options), passes)
+            .or_else(|_| refine_source_cage(source, &options, None, passes))?
     } else {
-        refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh)?
+        refine_source_cage(source, &options, None, passes)?
     };
-    if !rounded_grid && let Some(reference) = projected.reference.take() {
-        let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
-        recover_dense_creases(source, &options, &mut projected, &reference, dense_target);
-        even_dense_spacing(source, &options, &mut projected, &reference, dense_target);
+    if !rounded_grid {
+        finish_projection(source, &options, passes, &mut projected);
     }
     if transfer_attributes {
         crate::transfer_attributes(&[source], &mut projected.mesh);
@@ -104,13 +102,90 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
     Ok(projected.mesh)
 }
 
-fn refine_traced_cage(
+fn finish_projection(source: &Mesh, options: &AutoRetopoOptions, passes: u8, projected: &mut ProjectedCage) {
+    if let Some(reference) = projected.reference.take() {
+        let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
+        recover_dense_creases(source, options, projected, &reference, dense_target);
+        even_dense_spacing(source, options, projected, &reference, dense_target);
+    }
+}
+
+fn refine_source_cage(
     source: &Mesh,
     options: &AutoRetopoOptions,
-    guided_options: AutoRetopoOptions,
+    guided_options: Option<&AutoRetopoOptions>,
     passes: u8,
 ) -> Result<ProjectedCage, AutoRetopoError> {
-    let coarse = solve(source, guided_options.clone(), true)?.mesh;
+    let mut alternate = None;
+    let coarse = super::solve_with_reconnected_pairs(
+        source,
+        guided_options.unwrap_or(options).clone(),
+        true,
+        (options.snap_to_surface && options.singularity_attractors.is_empty()).then_some(&mut alternate),
+    )?
+    .mesh;
+    let alternate = alternate.filter(|candidate| junction_pairs(candidate) < junction_pairs(&coarse));
+    let project = |cage| match guided_options {
+        Some(guided) => refine_guided(source, options, guided, passes, cage),
+        None => refine_cage(source, options, passes, cage),
+    };
+    let mut original = project(coarse)?;
+    if let Some(alternate) = alternate
+        && let Ok(mut candidate) = project(alternate)
+    {
+        finish_projection(source, options, passes, &mut original);
+        finish_projection(source, options, passes, &mut candidate);
+        let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
+        let dense_options = AutoRetopoOptions { target_faces: dense_target, ..options.clone() };
+        let before = preview::measure(source, &original.mesh, &[], &dense_options);
+        let after = preview::measure(source, &candidate.mesh, &[], &dense_options);
+        let count = |q: &preview::Quality| q.junctions.three_way + q.junctions.five_plus;
+        let spacing = (source.surface_area() / original.mesh.quad_count().max(1) as f32).sqrt();
+        let guides = dense_constraints(source, options, spacing);
+        if count(&after) < count(&before)
+            && after.sharp_edges >= before.sharp_edges
+            && preview::guides_preserved(&original.mesh, &candidate.mesh, &guides, spacing)
+            && preview::guides_preserved(&original.mesh, &candidate.mesh, &options.orientation_constraints, spacing)
+        {
+            return Ok(candidate);
+        }
+    }
+    Ok(original)
+}
+
+fn junction_pairs(mesh: &Mesh) -> usize {
+    // At two subdivision passes, two coarse edges become eight fine
+    // edges. Count pairs once to measure crowded rows before refinement.
+    let junction: Vec<_> =
+        (0..mesh.vertex_count() as u32).map(|v| matches!(mesh.polygon_neighbors(v).len(), 3 | 5..)).collect();
+    let mut nearby = oxy_mesh::EdgeSet::new();
+    for (vertex, &irregular) in junction.iter().enumerate() {
+        if !irregular {
+            continue;
+        }
+        let a = vertex as u32;
+        let mut add = |b| {
+            if a < b && junction[b as usize] {
+                nearby.insert([a, b]);
+            }
+        };
+        for &b in &mesh.polygon_neighbors(a) {
+            add(b);
+            for &c in &mesh.polygon_neighbors(b) {
+                add(c);
+            }
+        }
+    }
+    nearby.len()
+}
+
+fn refine_guided(
+    source: &Mesh,
+    options: &AutoRetopoOptions,
+    guided_options: &AutoRetopoOptions,
+    passes: u8,
+    coarse: Mesh,
+) -> Result<ProjectedCage, AutoRetopoError> {
     let original = refine_cage(source, options, passes, coarse.clone());
     let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
     let angle = options.sharp_angle_deg;
@@ -118,7 +193,7 @@ fn refine_traced_cage(
         .map_or_else(Vec::new, |creases| creases.match_rows(&mut polyedit::cage_from_mesh(&coarse)));
     let fixed = fixed_vertices(&coarse, &rows, angle);
     let anchors = fixed.iter().enumerate().filter_map(|(i, &fixed)| fixed.then_some(i as u32));
-    let Some(targets) = super::guide_pairs::align_cage(&coarse, &guided_options, spacing, anchors) else {
+    let Some(targets) = super::guide_pairs::align_cage(&coarse, guided_options, spacing, anchors) else {
         return original;
     };
     let sources = [source];

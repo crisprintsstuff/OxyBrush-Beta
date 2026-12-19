@@ -232,6 +232,15 @@ pub fn auto_retopo_with_report(source: &Mesh, opts: AutoRetopoOptions) -> Result
 }
 
 fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Result<AutoRetopoResult, AutoRetopoError> {
+    solve_with_reconnected_pairs(source, opts, preserve_island, None)
+}
+
+fn solve_with_reconnected_pairs(
+    source: &Mesh,
+    opts: AutoRetopoOptions,
+    preserve_island: bool,
+    alternative: Option<&mut Option<Mesh>>,
+) -> Result<AutoRetopoResult, AutoRetopoError> {
     if source.triangle_count() == 0 {
         return Err(AutoRetopoError::Empty);
     }
@@ -385,7 +394,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
             let charts = (!sizing.has_detail()).then(try_charts).flatten();
             let guided = !opts.orientation_constraints.is_empty();
             let pair_at_budget = |budget| {
-                guide_pairs::extract(source, &opts, rho_target, &sizing, budget).and_then(|mut mesh| {
+                let validate = |mut mesh: Mesh| {
                     if mesh.triangle_count() < min_tris || !keeps_openings(&mesh) || check_coverage(&mesh).is_err() {
                         return None;
                     }
@@ -394,7 +403,16 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
                     }
                     check_coverage(&mesh).ok()?;
                     covers_source_samples(source, &mesh, rho_target).then_some(mesh)
-                })
+                };
+                let (mesh, other) = guide_pairs::extract_with_reconnection(
+                    source,
+                    &opts,
+                    rho_target,
+                    &sizing,
+                    budget,
+                    alternative.is_some(),
+                )?;
+                Some((validate(mesh)?, other.and_then(validate)))
             };
             let paired = if charts.is_none() && (guided || (preserve_island && opts.singularity_attractors.is_empty()))
             {
@@ -405,14 +423,14 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
                 // unnecessarily reduce the source. A retry can use more of it.
                 let dense_target = opts.pure_quad && target > source.triangle_count();
                 if (preserve_island || dense_target)
-                    && let Some(mesh) = &first
+                    && let Some((mesh, _)) = &first
                 {
                     let count = |mesh: &Mesh| mesh.triangle_count() - mesh.quad_diagonals_ref().len();
                     let misses = count(mesh).abs_diff(target);
                     let adjusted =
                         (budget.saturating_mul(target).div_ceil(count(mesh))).clamp(8, source.triangle_count().max(8));
                     if misses > (target / 20).max(4) && adjusted != budget {
-                        pair_at_budget(adjusted).filter(|mesh| count(mesh).abs_diff(target) < misses).or(first)
+                        pair_at_budget(adjusted).filter(|(mesh, _)| count(mesh).abs_diff(target) < misses).or(first)
                     } else {
                         first
                     }
@@ -424,7 +442,10 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
             };
             if let Some(mesh) = charts {
                 (mesh, AutoRetopoMethod::RadialCharts { field_error: error })
-            } else if let Some(mesh) = paired {
+            } else if let Some((mesh, other)) = paired {
+                if let Some(alternative) = alternative {
+                    *alternative = other;
+                }
                 let method = if guided {
                     AutoRetopoMethod::GuidePairs { field_error: error }
                 } else {
