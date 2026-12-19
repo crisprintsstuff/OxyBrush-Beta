@@ -57,8 +57,8 @@ impl<'a> SurfaceLookup<'a> {
 
     /// Visit faces whose bounds reach the query, stopping at the first match.
     /// The caller tests the exact distance to the feature it is looking for.
-    pub(crate) fn any_face_near(&self, point: Vec3, reach_sq: f32, matches: impl Fn([u32; 3]) -> bool) -> bool {
-        self.tree.any_face_near(point, reach_sq, &self.faces, &matches)
+    pub(crate) fn any_face_near(&self, point: Vec3, reach_sq: f32, mut matches: impl FnMut([u32; 3]) -> bool) -> bool {
+        self.tree.any_face_near(point, reach_sq, &self.faces, &mut matches)
     }
 }
 
@@ -78,7 +78,13 @@ enum TriangleContents {
 }
 
 impl TriangleNode {
-    fn any_face_near(&self, point: Vec3, reach_sq: f32, faces: &[Face], matches: &impl Fn([u32; 3]) -> bool) -> bool {
+    fn any_face_near(
+        &self,
+        point: Vec3,
+        reach_sq: f32,
+        faces: &[Face],
+        matches: &mut impl FnMut([u32; 3]) -> bool,
+    ) -> bool {
         if self.bounds.distance_sq(point) > reach_sq {
             return false;
         }

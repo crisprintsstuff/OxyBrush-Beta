@@ -1,13 +1,14 @@
 //! Sample where the output's polygon edges follow guides and source creases.
 
-use super::{AutoRetopoOptions, surface_area};
+use super::{AutoRetopoOptions, OrientationConstraint, surface_area};
 use crate::transfer::SurfaceLookup;
 use glam::Vec3;
 use oxy_mesh::{EdgeSet, Mesh};
 
 const MAX_SOURCE_FACES: usize = 100_000;
 const MAX_HIGHLIGHTS: usize = 2048;
-const MIN_ALIGNMENT: f32 = 0.866_025_4; // cos(30°), in either edge direction
+pub(super) const MIN_ALIGNMENT: f32 = 0.866_025_4; // cos(30°), in either edge direction
+pub(super) const EDGE_MATCH_RADIUS: f32 = 0.4;
 
 #[derive(Default)]
 pub struct Quality {
@@ -109,6 +110,44 @@ pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &Aut
     quality
 }
 
+pub(super) fn guides_improved(
+    original: &Mesh,
+    candidate: &Mesh,
+    guides: &[OrientationConstraint],
+    spacing: f32,
+) -> bool {
+    let Some(original_lookup) = SurfaceLookup::new(&original.positions, &original.triangles) else { return false };
+    let Some(candidate_lookup) = SurfaceLookup::new(&candidate.positions, &candidate.triangles) else { return false };
+    // The editor passes consecutive segments of each stroke in order.
+    // Compare separate strokes so a gain on one cannot hide a loss on another.
+    let strokes =
+        guides.chunk_by(|a, b| (a.position + a.direction).distance_squared(b.position) < (spacing * 0.25).powi(2));
+    let mut improved = false;
+    for stroke in strokes {
+        let coverage = |mesh, lookup| {
+            let mut coverage = Coverage::default();
+            for guide in stroke {
+                coverage.sample(
+                    [guide.position, guide.position + guide.direction],
+                    spacing,
+                    lookup,
+                    mesh,
+                    None,
+                    |_| {},
+                );
+            }
+            coverage.matched
+        };
+        let before = coverage(original, &original_lookup);
+        let after = coverage(candidate, &candidate_lookup);
+        if after < before {
+            return false;
+        }
+        improved |= after > before;
+    }
+    improved
+}
+
 #[derive(Default)]
 struct Coverage {
     total: f32,
@@ -134,7 +173,7 @@ impl Coverage {
         let length = span.length();
         let count = (length / (spacing * 0.5)).ceil().clamp(1.0, 16.0) as u32;
         let step = count as f32;
-        let reach_sq = (spacing * 0.4).powi(2);
+        let reach_sq = (spacing * EDGE_MATCH_RADIUS).powi(2);
         let weight = length / step;
         for i in 0..count {
             let point = start.lerp(end, (i as f32 + 0.5) / step);
