@@ -1811,6 +1811,7 @@ pub struct Editor {
     pub custom_matcaps: Vec<crate::matcaps::CustomMatcap>,
     /// Live matcap preview while hovering a material tile or menu item; None when not hovering.
     pub preview_matcap: Option<(MatcapPreset, Option<usize>)>,
+    pub(crate) matcap_color_preview: Option<(Option<u64>, oxy_doc::viewport::MatcapColor)>,
     /// A material being hovered in a picker for the active piece (its key,
     /// see [`Editor::material_key_preset`]); reset every frame.
     pub preview_piece_material: Option<String>,
@@ -2194,6 +2195,7 @@ impl Default for Editor {
             cursor_smooth: None,
             custom_matcaps: Vec::new(),
             preview_matcap: None,
+            matcap_color_preview: None,
             preview_piece_material: None,
             matcap_dir: None,
             request_load_matcap: false,
@@ -7812,13 +7814,33 @@ impl Editor {
         self.custom_matcaps.iter().find(|m| m.name == name).map(|m| Err(m.pixels.clone()))
     }
 
+    pub(crate) fn set_matcap_color(&mut self, target: Option<u64>, color: oxy_doc::viewport::MatcapColor) {
+        if !color.valid() {
+            return;
+        }
+        let previous = if let Some(id) = target {
+            let Some(piece) = self.scene.get_mut(id) else { return };
+            if piece.matcap_color == Some(color) {
+                return;
+            }
+            piece.matcap_color.replace(color)
+        } else {
+            if self.scene.matcap_color == color {
+                return;
+            }
+            Some(std::mem::replace(&mut self.scene.matcap_color, color))
+        };
+        self.history.record("Change Matcap color", Step::MatcapColor { piece: target, previous });
+    }
+
     /// Give the active piece its own material (None: back to the scene's).
     pub fn set_piece_material(&mut self, key: Option<String>) {
         if !self.need_piece() {
             return;
         }
         let piece = self.scene.active_mut();
-        if piece.material == key {
+        let previous_color = if key.is_none() { piece.matcap_color.take() } else { None };
+        if piece.material == key && previous_color.is_none() {
             return;
         }
         let glass = piece.material.as_deref().and_then(oxy_render::GlassMaterial::from_key).is_some()
@@ -7826,7 +7848,15 @@ impl Editor {
         let previous = std::mem::replace(&mut piece.material, key);
         let id = piece.id;
         let name = piece.name.clone();
-        if glass {
+        if previous_color.is_some() {
+            self.history.record_compound(
+                "Use scene material",
+                vec![
+                    Step::Material { piece: id, previous },
+                    Step::MatcapColor { piece: Some(id), previous: previous_color },
+                ],
+            );
+        } else if glass {
             self.history.record("Change glass material", Step::Material { piece: id, previous });
         } else {
             self.pieces_unsaved = true;
@@ -8363,6 +8393,7 @@ impl Editor {
                 multires,
                 sdf_model: if reflection.is_none() { src.sdf_model.clone() } else { None },
                 material: src.material.clone(),
+                matcap_color: src.matcap_color,
                 render_material: src.render_material,
                 render_textures: src.render_textures.clone(),
                 fur_colors: src.fur_colors,
@@ -11294,6 +11325,7 @@ impl Editor {
                 let name = doc.scene.unique_name(&format!("{} fur bake", piece.name));
                 let mut baked = Piece::new(name, bake.mesh);
                 baked.material = piece.material.clone();
+                baked.matcap_color = piece.matcap_color;
                 baked.render_material = piece.render_material;
                 baked.render_textures = piece.render_textures.clone();
                 baked.symmetry_center = piece.symmetry_center;

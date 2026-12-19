@@ -19,6 +19,7 @@ const MIN_BOUNDED_OPERANDS: usize = 4;
 pub struct SdfPreview<'a> {
     pub stack: Stack<'a>,
     pub material: u32,
+    pub matcap_color: [f32; 4],
     pub tinted: bool,
     /// Trace at half resolution while the camera or stack is moving.
     pub interactive: bool,
@@ -51,6 +52,7 @@ struct Uniforms {
     rect: [f32; 4],
     depth_projection: [f32; 4],
     flags: [u32; 4],
+    matcap_color: [f32; 4],
     shapes: [ShapeUniform; MAX_SHAPES],
     groups: [GroupUniform; MAX_SHAPES],
     group_count: [u32; 4],
@@ -62,6 +64,7 @@ struct Scene {
     groups: [GroupUniform; MAX_SHAPES],
     group_count: [u32; 4],
     flags: [u32; 4],
+    matcap_color: [f32; 4],
     interactive: bool,
 }
 
@@ -138,6 +141,7 @@ impl Scene {
                 u32::from(preview.tinted),
                 u32::from(bounded >= MIN_BOUNDED_OPERANDS),
             ],
+            matcap_color: preview.matcap_color,
             interactive: preview.interactive,
         })
     }
@@ -160,6 +164,7 @@ impl Scene {
             rect: [rect[0].x, rect[0].y, rect[1].x, rect[1].y],
             depth_projection: [projection.z_axis.z, projection.z_axis.w, projection.w_axis.z, projection.w_axis.w],
             flags: self.flags,
+            matcap_color: self.matcap_color,
             shapes: self.shapes,
             groups: self.groups,
             group_count: self.group_count,

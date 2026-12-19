@@ -260,6 +260,7 @@ mod tests {
                 strokes: None,
                 sculpt_checkpoint: None,
                 material: None,
+                matcap_color: None,
                 render_material: Default::default(),
                 render_textures: Default::default(),
                 rig: None,
@@ -285,6 +286,7 @@ mod tests {
             live_boolean: None,
             viewport: None,
             viewport_appearance: None,
+            matcap_color: Default::default(),
         };
         a.start(scene.clone());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -327,6 +329,7 @@ mod tests {
                 strokes: None,
                 sculpt_checkpoint: None,
                 material: None,
+                matcap_color: None,
                 render_material: Default::default(),
                 render_textures: Default::default(),
                 rig: None,
@@ -352,6 +355,7 @@ mod tests {
             live_boolean: None,
             viewport: None,
             viewport_appearance: None,
+            matcap_color: Default::default(),
         };
 
         let p1 = a.path_for(1).unwrap();
@@ -409,6 +413,7 @@ mod tests {
                 strokes: None,
                 sculpt_checkpoint: None,
                 material: None,
+                matcap_color: None,
                 render_material: Default::default(),
                 render_textures: Default::default(),
                 rig: None,
@@ -434,6 +439,7 @@ mod tests {
             live_boolean: None,
             viewport: None,
             viewport_appearance: None,
+            matcap_color: Default::default(),
         };
         let origin = PathBuf::from("/tmp/project_one.oxb");
         a.start_for(7, scene.clone(), Some(origin.clone()));

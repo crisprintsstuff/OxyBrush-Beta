@@ -186,6 +186,7 @@ struct PieceUniforms {
     /// Tip w is the gradient spread.
     fur_root: [f32; 4],
     fur_tip: [f32; 4],
+    matcap_color: [f32; 4],
 }
 
 /// How pieces other than the active one are shown when there are several
@@ -679,6 +680,8 @@ pub struct ViewportRenderer {
     wireframe_pipeline: wgpu::RenderPipeline,
     modeling: modeling::ModelingPass,
     sdf_preview: Option<sdf_preview::SdfPass>,
+    scene_matcap_color: [f32; 4],
+    piece_matcap_colors: HashMap<u64, [f32; 4]>,
     /// The same three for instanced items (surface instances), so ordinary
     /// pieces keep their vertex shader exactly as it was.
     pipeline_instanced: wgpu::RenderPipeline,
@@ -1438,6 +1441,8 @@ impl ViewportRenderer {
             wireframe_pipeline,
             modeling: modeling::ModelingPass::new(device, &background_layout, &wireframe_shader, color_format),
             sdf_preview: None,
+            scene_matcap_color: [1.0; 4],
+            piece_matcap_colors: HashMap::new(),
             pipeline_instanced,
             glass_pipeline,
             glass_pipeline_instanced,
@@ -1500,6 +1505,12 @@ impl ViewportRenderer {
 
     pub fn set_matcap(&mut self, queue: &wgpu::Queue, preset: MatcapPreset) {
         self.set_matcap_pixels(queue, &matcap::generate(preset, MATCAP_SIZE));
+    }
+
+    /// Set the current frame's Matcap appearance in linear RGB and brightness.
+    pub fn set_matcap_colors(&mut self, scene: [f32; 4], pieces: HashMap<u64, [f32; 4]>) {
+        self.scene_matcap_color = scene;
+        self.piece_matcap_colors = pieces;
     }
 
     /// Use an image as the matcap: `MATCAP_SIZE`² RGBA8 sRGB pixels.
@@ -2585,8 +2596,21 @@ impl ViewportRenderer {
                     let spread = f32::from(colors.spread.clamp(1, 100)) * 0.01;
                     (linear(colors.root, 1.0 + center), linear(colors.tip.unwrap_or(colors.root), spread))
                 });
-                let uniforms =
-                    PieceUniforms { flags, material, inactive_color, glass_tint, glass_surface, fur_root, fur_tip };
+                let matcap_color = self.piece_matcap_colors.get(&item.id).copied().unwrap_or(if item.material == 0 {
+                    self.scene_matcap_color
+                } else {
+                    [1.0; 4]
+                });
+                let uniforms = PieceUniforms {
+                    flags,
+                    material,
+                    inactive_color,
+                    glass_tint,
+                    glass_surface,
+                    fur_root,
+                    fur_tip,
+                    matcap_color,
+                };
                 let bytes = bytemuck::bytes_of(&uniforms);
                 // Camera movement changes the view uniforms above. Upload
                 // per-piece state only when the shader would see new bytes.

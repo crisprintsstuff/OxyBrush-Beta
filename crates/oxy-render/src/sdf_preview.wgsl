@@ -20,6 +20,7 @@ struct SdfUniforms {
     rect: vec4<f32>,
     depth_projection: vec4<f32>,
     flags: vec4<u32>,
+    matcap_color: vec4<f32>,
     shapes: array<SdfShape, 16>,
     groups: array<SdfGroup, 16>,
     group_count: vec4<u32>,
@@ -209,7 +210,7 @@ fn sdf_shade(hit: SdfHit, pixel: vec2<f32>) -> SdfFragment {
     let view = (u.view * vec4<f32>(world, 1.0)).xyz;
     let n = normalize((u.view * vec4<f32>(select(-hit.normal, hit.normal, hit.front), 0.0)).xyz);
     let cap = textureSampleLevel(matcap_tex, matcap_sampler, matcap_uv(n), i32(sdf.flags.y), 0.0).rgb;
-    var color = light_viewport_matcap(cap, n, view, world, hit.normal, hit.front, pixel);
+    var color = light_viewport_matcap(tint_matcap(cap, sdf.matcap_color), n, view, world, hit.normal, hit.front, pixel);
     if (sdf.flags.z != 0u) {
         color = preview_glaze(color);
     }
