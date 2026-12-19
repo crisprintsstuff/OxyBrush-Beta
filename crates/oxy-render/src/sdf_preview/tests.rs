@@ -374,6 +374,29 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     assert!(union > 300 && common * 100 > union * 97, "mirrored primitive overlap {common}/{union}");
     assert!(visible(&ray[index(primitive[0].center)]));
     assert!(visible(&ray[index(primitive[0].center * Vec3::new(-1.0, 1.0, 1.0))]));
+
+    // Match the CPU contour for a cone in either direction and a frustum
+    // with two different caps. Use a rotated profile to exercise local Y.
+    mirrors.set(OperandMirrors::default());
+    for (bottom_radius, top_radius) in [(0.57, 0.0), (0.0, 0.57), (0.65, 0.22)] {
+        let tapered = [Primitive::new(
+            Shape::TaperedCylinder { bottom_radius, top_radius, height: 1.55, degrees: Vec3::new(18.0, 0.0, 22.0) },
+            Vec3::new(0.12, 0.06, 0.0),
+            Operation::Add,
+        )];
+        let stack = Stack::flat(&tapered);
+        let mut contour = oxy_vdb::model::bake_stack(None, stack, &[], 128, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((stack, moving)));
+            let (common, union) = similarity(&raster, &ray);
+            assert!(
+                union > 400 && common * 100 > union * 97,
+                "taper silhouette {bottom_radius}/{top_radius}, moving {moving}: {common}/{union}"
+            );
+        }
+    }
 }
 
 fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {

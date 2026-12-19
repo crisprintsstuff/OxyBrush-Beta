@@ -58,6 +58,22 @@ fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
             let d = p - vec3<f32>(0, clamp(p.y, -size.y, size.y), 0);
             return length(d) - size.x;
         }
+        case 5u: {
+            // Same radial-height section as the CPU contourer. The caps
+            // stay closed, including when one radius is zero.
+            let radial = length(p.xz);
+            let height = size.z;
+            let half_height = height * 0.5;
+            let from_bottom = vec2<f32>(radial - size.x, p.y + half_height);
+            let side = vec2<f32>(size.y - size.x, height);
+            let along = clamp(dot(from_bottom, side) / dot(side, side), 0.0, 1.0);
+            let flank = from_bottom - side * along;
+            let bottom = vec2<f32>(max(from_bottom.x, 0.0), from_bottom.y);
+            let top = vec2<f32>(max(radial - size.y, 0.0), p.y - half_height);
+            let distance = sqrt(min(dot(flank, flank), min(dot(bottom, bottom), dot(top, top))));
+            let inside = abs(p.y) <= half_height && radial <= size.x + side.x * (from_bottom.y / height);
+            return select(distance, -distance, inside);
+        }
         default: {
             // A plain box carries a zero corner radius.
             let d = abs(p) - size.xyz + size.w;

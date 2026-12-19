@@ -102,6 +102,9 @@ impl Scene {
                 Shape::Sphere { radius } => (0, [radius, 0.0, 0.0, 0.0]),
                 Shape::Box { size, .. } => (1, (size * 0.5).extend(0.0).to_array()),
                 Shape::Cylinder { radius, height, .. } => (2, [radius, height * 0.5, 0.0, 0.0]),
+                Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+                    (5, [bottom_radius, top_radius, height, 0.0])
+                }
                 Shape::Capsule { radius, length, .. } => (3, [radius, length * 0.5, 0.0, 0.0]),
                 Shape::RoundedBox { size, rounding, .. } => (4, (size * 0.5).extend(rounding).to_array()),
             };

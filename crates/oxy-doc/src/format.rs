@@ -214,7 +214,6 @@
 //!   fingerprint:f32*3`. Older readers skip it; the tubes stay ordinary
 //!   triangles.
 //! - `SDFM` (optional): the preceding piece's editable SDF model.
-//! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //!   Version 2 appends XYZ rotation in degrees to each primitive record.
 //!   Version 3 uses the version 2 primitive records, then a u32 stroke count.
 //!   Each stroke stores a u8 operation (0 add, 1 subtract), f32 radius, u32
@@ -224,7 +223,10 @@
 //!   `shape:u8 operation:u8 center:f32*3 size:f32*3` for each primitive.
 //!   Shape 0 uses `size.x` for the sphere radius, 1 is a box. Operation
 //!   0 adds, 1 subtracts. The digest covers the ordered `PIEC` geometry.
+//!   Version 15 adds shape 5, a tapered cylinder with bottom radius, top
+//!   radius and height in its three size fields, and permits an empty group list.
 //!   The generated surface can be read without this section.
+//! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
 //!   `style:u8` (0 tube, 1 braid) `twist:f32 coil_size:f32 coil_turns:f32
@@ -3233,7 +3235,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || p.blend != 0.0
                 || !p.enabled
         });
-    let version = if !model.groups.is_empty() {
+    let version = if model.primitives.iter().any(|p| matches!(p.shape, Shape::TaperedCylinder { .. })) {
+        15
+    } else if !model.groups.is_empty() {
         14
     } else if extended {
         13
@@ -3264,7 +3268,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     };
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        13..=14 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=15 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3279,6 +3283,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0), 0.0),
             Shape::Box { size, .. } => (1, size, 0.0),
             Shape::Cylinder { radius, height, .. } => (2, Vec3::new(radius, height, 0.0), 0.0),
+            Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+                (5, Vec3::new(bottom_radius, top_radius, height), 0.0)
+            }
             Shape::Capsule { radius, length, .. } => (3, Vec3::new(radius, length, 0.0), 0.0),
             Shape::RoundedBox { size, rounding, .. } => (4, size, rounding),
         };
@@ -3386,7 +3393,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
-        13..=14 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=15 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3437,6 +3444,9 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 Shape::Capsule { radius: size.x, length: size.y, degrees }
             }
             4 if version >= 13 => Shape::RoundedBox { size, rounding, degrees },
+            5 if version >= 15 && rounding == 0.0 => {
+                Shape::TaperedCylinder { bottom_radius: size.x, top_radius: size.y, height: size.z, degrees }
+            }
             _ => return Err(invalid()),
         };
         let primitive = Primitive { shape, center, operation, blend, enabled };
@@ -3522,7 +3532,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let mut groups = Vec::new();
     if version >= 14 {
         let count = r.u32()? as usize;
-        if count == 0 || count > primitives.len() {
+        if (version == 14 && count == 0) || count > primitives.len() {
             return Err(invalid());
         }
         r.check(count, SDF_GROUP_BYTES)?;
@@ -4932,6 +4942,25 @@ mod tests {
         raw[second_group] = 2;
         raw[second_group + 40..second_group + 44].copy_from_slice(&0.0_f32.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn tapered_sdf_cylinders_round_trip_with_and_without_groups() {
+        use oxy_mesh::sdf::{Group, Operation, Primitive, Shape};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let cone = Primitive::new(
+            Shape::TaperedCylinder { bottom_radius: 0.7, top_radius: 0.0, height: 1.8, degrees: Vec3::Z * 27.0 },
+            Vec3::X,
+            Operation::Add,
+        );
+        let mut model = crate::sdf::SdfModel::new(vec![cone], 64, &mesh);
+        for groups in [vec![], vec![Group::new(0, 1, Vec3::X)]] {
+            model.groups = groups;
+            let raw = encode_sdf_model(&model);
+            assert_eq!(&raw[..4], &15_u32.to_le_bytes());
+            assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        }
     }
 
     #[test]
