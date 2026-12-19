@@ -7,7 +7,8 @@ use super::{Camera, DEPTH_FORMAT, MATERIAL_SLOTS, NORMAL_DEPTH_FORMAT};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
-use oxy_mesh::sdf::{MAX_SHAPES, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{MAX_SHAPES, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::symmetry::Axis;
 
 pub(crate) const SHADER: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("sdf_preview.wgsl"));
 
@@ -69,12 +70,13 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(preview: SdfPreview<'_>) -> Option<Self> {
+    fn new(preview: SdfPreview<'_>, mirrors: OperandMirrors) -> Option<Self> {
         let stack = preview.stack;
         if !stack.valid() {
             return None;
         }
-        let prepared = (!stack.groups.is_empty()).then(|| stack.prepare(Vec3::ZERO));
+        let prepared =
+            (!stack.groups.is_empty() || !mirrors.is_empty()).then(|| stack.prepare_with_mirrors(Vec3::ZERO, mirrors));
         let bounds = prepared.as_ref().map_or_else(|| stack.bounds(Aabb::EMPTY), |stack| stack.bounds(Aabb::EMPTY));
         if bounds.is_empty() {
             return None;
@@ -83,15 +85,18 @@ impl Scene {
         let extent = bounds.extent();
         let mut bounded = 0;
         let raw = if prepared.is_none() { stack.primitives } else { &[] };
-        let flat_shapes = raw.iter().filter(|p| p.enabled).map(|&p| (p, Some(p.shape.rotation().conjugate())));
-        let group_shapes = prepared.as_ref().into_iter().flat_map(|s| s.shapes.iter().copied());
+        let flat_shapes = raw.iter().filter(|p| p.enabled).map(|&p| (p, Some(p.shape.rotation().conjugate()), None));
+        let group_shapes = prepared
+            .as_ref()
+            .into_iter()
+            .flat_map(|s| s.shapes.iter().zip(s.mirrors).map(|(&(p, inverse), mirror)| (p, inverse, mirror)));
         let prepared_groups = prepared.as_ref().map_or(&[][..], |s| s.groups.as_slice());
         let flat = prepared_groups.is_empty();
         let shapes_in_order =
-            flat_shapes.chain(group_shapes).skip_while(|(p, _)| flat && p.operation != Operation::Add);
+            flat_shapes.chain(group_shapes).skip_while(|(p, _, _)| flat && p.operation != Operation::Add);
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
-        for (i, (p, inverse_rotation)) in shapes_in_order.enumerate() {
+        for (i, (p, inverse_rotation, mirror)) in shapes_in_order.enumerate() {
             let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
             let (kind, parameters) = match p.shape {
                 Shape::Sphere { radius } => (0, [radius, 0.0, 0.0, 0.0]),
@@ -101,7 +106,7 @@ impl Scene {
                 Shape::RoundedBox { size, rounding, .. } => (4, (size * 0.5).extend(rounding).to_array()),
             };
             let center = p.center - origin;
-            let can_skip = (i > 0 || !flat) && kind != 0 && p.operation != Operation::Intersect;
+            let can_skip = mirror.is_none() && (i > 0 || !flat) && kind != 0 && p.operation != Operation::Intersect;
             let bound_half = if can_skip {
                 bounded += 1;
                 // Center the calculation at zero to preserve small extents
@@ -119,14 +124,14 @@ impl Scene {
                 inverse_rotation: inverse_rotation.to_array(),
                 parameters,
                 bound_half: bound_half.extend(0.0).to_array(),
-                codes: [kind, operation_code(p.operation), u32::from(can_skip), 0],
+                codes: [kind, operation_code(p.operation), u32::from(can_skip), mirror_code(mirror)],
             };
             count += 1;
         }
         let mut groups = [GroupUniform::zeroed(); MAX_SHAPES];
         for (g, packed) in prepared_groups.iter().zip(&mut groups) {
             *packed = GroupUniform {
-                codes: [g.start as u32, g.end as u32, operation_code(g.operation), 0],
+                codes: [g.start as u32, g.end as u32, operation_code(g.operation), mirror_code(g.mirror)],
                 blend: [g.blend, 0.0, 0.0, 0.0],
             };
         }
@@ -169,6 +174,15 @@ impl Scene {
             groups: self.groups,
             group_count: self.group_count,
         })
+    }
+}
+
+fn mirror_code(axis: Option<Axis>) -> u32 {
+    match axis {
+        None => 0,
+        Some(Axis::X) => 1,
+        Some(Axis::Y) => 2,
+        Some(Axis::Z) => 3,
     }
 }
 
@@ -319,8 +333,8 @@ impl SdfPass {
         Self { pipeline, coarse_pipeline, resolve_pipeline, buffer, group, coarse_layout, coarse: None, scene: None }
     }
 
-    pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>) {
-        self.scene = preview.and_then(Scene::new);
+    pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>, mirrors: OperandMirrors) {
+        self.scene = preview.and_then(|preview| Scene::new(preview, mirrors));
         if self.scene.is_none() {
             self.coarse = None;
         }

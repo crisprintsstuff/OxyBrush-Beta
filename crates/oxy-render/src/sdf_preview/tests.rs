@@ -1,7 +1,8 @@
 use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
-use oxy_mesh::sdf::{Group, Operation, Primitive, Shape, Stack};
+use oxy_mesh::sdf::{Group, OperandMirrors, Operation, Primitive, Shape, Stack};
+use oxy_mesh::symmetry::Axis;
 use std::cell::Cell;
 
 #[test]
@@ -101,12 +102,13 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         ..Default::default()
     };
     let force_full_evaluation = Cell::new(false);
+    let mirrors = Cell::new(OperandMirrors::default());
     let render_stack = |renderer: &mut ViewportRenderer,
                         camera: &Camera,
                         settings: &ViewSettings,
                         items: &[DrawItem],
                         stack: Option<(Stack<'_>, bool)>| {
-        renderer.set_sdf_preview(
+        renderer.set_sdf_preview_with_mirrors(
             &device,
             stack.map(|(stack, interactive)| SdfPreview {
                 stack,
@@ -115,6 +117,7 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
                 tinted: false,
                 interactive,
             }),
+            mirrors.get(),
         );
         if force_full_evaluation.get()
             && let Some(scene) = renderer.sdf_preview.as_mut().and_then(|pass| pass.scene.as_mut())
@@ -241,13 +244,16 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     // trims the blended pair, and the rounded box after it adds new volume.
     let dispersed = skipping_fixture(&shapes);
     assert_ne!(
-        Scene::new(SdfPreview {
-            stack: Stack::flat(&dispersed),
-            material: 0,
-            matcap_color: [1.0; 4],
-            tinted: false,
-            interactive: false
-        })
+        Scene::new(
+            SdfPreview {
+                stack: Stack::flat(&dispersed),
+                material: 0,
+                matcap_color: [1.0; 4],
+                tinted: false,
+                interactive: false
+            },
+            OperandMirrors::default()
+        )
         .unwrap()
         .flags[3],
         0
@@ -329,6 +335,45 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     let overlap = render_stack(&mut renderer, &camera, &settings, &[], Some((intersect, false)));
     assert!(visible(&overlap[index(group.center)]));
     assert!(!visible(&overlap[index(Vec3::NEG_X * 0.4)]));
+
+    // An asymmetric, transformed group keeps its internal tunnel on each
+    // side. The Group's subtract acts once after mirroring the entire field.
+    let mirror_group = Group { center: Vec3::new(0.49, 0.08, 0.12), ..group };
+    let mirrored = Stack { primitives: &grouped_shapes[..3], groups: &[mirror_group] };
+    let mut planes = OperandMirrors::default();
+    planes.groups[0] = Some(Axis::X);
+    mirrors.set(planes);
+    let mut contour = oxy_vdb::model::bake_mirrored_stack(mirrored, planes, 128, false).unwrap().unwrap();
+    renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
+    for moving in [false, true] {
+        let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((mirrored, moving)));
+        let (common, union) = similarity(&raster, &ray);
+        assert!(union > 1000 && common * 100 > union * 97, "mirrored group overlap {common}/{union}");
+        for x in [-mirror_group.center.x, mirror_group.center.x] {
+            let hole = index(Vec3::new(x, mirror_group.center.y, 0.0));
+            assert!(!visible(&raster[hole]) && !visible(&ray[hole]), "both reflected cuts stay open");
+        }
+    }
+
+    // First-operand reflection exercises the flat-stack shortcut as well.
+    let primitive = [Primitive::new(
+        Shape::Capsule { radius: 0.19, length: 0.52, degrees: Vec3::Z * 31.0 },
+        Vec3::new(0.54, 0.20, 0.0),
+        Operation::Add,
+    )];
+    planes.groups[0] = None;
+    planes.shapes[0] = Some(Axis::X);
+    mirrors.set(planes);
+    let mirrored = Stack::flat(&primitive);
+    let mut contour = oxy_vdb::model::bake_mirrored_stack(mirrored, planes, 128, false).unwrap().unwrap();
+    renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
+    let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((mirrored, false)));
+    let (common, union) = similarity(&raster, &ray);
+    assert!(union > 300 && common * 100 > union * 97, "mirrored primitive overlap {common}/{union}");
+    assert!(visible(&ray[index(primitive[0].center)]));
+    assert!(visible(&ray[index(primitive[0].center * Vec3::new(-1.0, 1.0, 1.0))]));
 }
 
 fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {
