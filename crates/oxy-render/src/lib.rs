@@ -1500,11 +1500,22 @@ impl ViewportRenderer {
         preview: Option<SdfPreview<'_>>,
         mirrors: oxy_mesh::sdf::OperandMirrors,
     ) {
+        self.set_sdf_preview_with_styles(device, preview, mirrors, &oxy_mesh::sdf::OperandStyles::default());
+    }
+
+    /// Update a draft with its per-operand colors and color-only operations.
+    pub fn set_sdf_preview_with_styles(
+        &mut self,
+        device: &wgpu::Device,
+        preview: Option<SdfPreview<'_>>,
+        mirrors: oxy_mesh::sdf::OperandMirrors,
+        styles: &oxy_mesh::sdf::OperandStyles,
+    ) {
         if preview.is_some() && self.sdf_preview.is_none() {
             self.sdf_preview = Some(sdf_preview::SdfPass::new(device, &self.viewport_layout, self.color_format));
         }
         if let Some(pass) = &mut self.sdf_preview {
-            pass.set(preview, mirrors);
+            pass.set(preview, mirrors, styles);
         }
     }
 

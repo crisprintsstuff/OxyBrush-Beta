@@ -13,8 +13,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod appearance;
 mod coarse;
 mod field;
+
+pub use appearance::bake_colored_stack;
 
 pub use oxy_mesh::sdf::{
     BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
@@ -111,22 +114,24 @@ fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
 
 fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<usize>, p: Vec3) -> f32 {
     range.fold(field, |field, index| {
-        let (primitive, inverse) = stack.shapes[index];
-        let distance = |sample| {
-            let local = sample - primitive.center;
-            if let (Some(samples), Shape::Spline { radius, .. }) = (&stack.splines[index], primitive.shape) {
-                let point = inverse.map_or(local, |rotation| rotation * local);
-                spline_distance(point, samples, radius)
-            } else {
-                shape_distance(primitive.shape, local, inverse)
-            }
-        };
-        let mut shape = distance(p);
-        if let Some(axis) = stack.mirrors[index] {
-            shape = shape.min(distance(stack.reflect(p, axis)));
-        }
-        compose(field, shape, primitive.operation, primitive.blend, primitive.blend_profile)
+        let primitive = stack.shapes[index].0;
+        compose(field, operand_distance(stack, index, p), primitive.operation, primitive.blend, primitive.blend_profile)
     })
+}
+
+fn operand_distance(stack: &PreparedStack, index: usize, p: Vec3) -> f32 {
+    let (primitive, inverse) = stack.shapes[index];
+    let distance = |sample| {
+        let local = sample - primitive.center;
+        if let (Some(samples), Shape::Spline { radius, .. }) = (&stack.splines[index], primitive.shape) {
+            let point = inverse.map_or(local, |rotation| rotation * local);
+            spline_distance(point, samples, radius)
+        } else {
+            shape_distance(primitive.shape, local, inverse)
+        }
+    };
+    let shape = distance(p);
+    stack.mirrors[index].map_or(shape, |axis| shape.min(distance(stack.reflect(p, axis))))
 }
 
 fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: BlendProfile) -> f32 {
