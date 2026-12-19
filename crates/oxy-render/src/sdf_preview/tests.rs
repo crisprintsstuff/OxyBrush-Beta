@@ -2,7 +2,8 @@ use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
 use oxy_mesh::sdf::{
-    BlendProfile, EdgeProfile, Group, OperandMirrors, Operation, Primitive, Shape, SplinePoints, Stack,
+    BlendProfile, EdgeProfile, Group, OperandMirrors, OperandStyle, OperandStyles, Operation, Primitive, Shape,
+    SplinePoints, Stack,
 };
 use oxy_mesh::symmetry::Axis;
 use std::cell::Cell;
@@ -105,12 +106,13 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     };
     let force_full_evaluation = Cell::new(false);
     let mirrors = Cell::new(OperandMirrors::default());
+    let styles = Cell::new(OperandStyles::default());
     let render_stack = |renderer: &mut ViewportRenderer,
                         camera: &Camera,
                         settings: &ViewSettings,
                         items: &[DrawItem],
                         stack: Option<(Stack<'_>, bool)>| {
-        renderer.set_sdf_preview_with_mirrors(
+        renderer.set_sdf_preview_with_styles(
             &device,
             stack.map(|(stack, interactive)| SdfPreview {
                 stack,
@@ -120,6 +122,7 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
                 interactive,
             }),
             mirrors.get(),
+            &styles.get(),
         );
         if force_full_evaluation.get()
             && let Some(scene) = renderer.sdf_preview.as_mut().and_then(|pass| pass.scene.as_mut())
@@ -254,7 +257,8 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
                 tinted: false,
                 interactive: false
             },
-            OperandMirrors::default()
+            OperandMirrors::default(),
+            &OperandStyles::default(),
         )
         .unwrap()
         .flags[3],
@@ -492,6 +496,48 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
                 union > 500 && common * 100 > union * 97,
                 "spline silhouette grouped {grouped}, moving {moving}: {common}/{union}"
             );
+        }
+    }
+
+    // A transformed and mirrored group paints two footprints on a flat face.
+    let body =
+        Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
+    let mask = Primitive::new(Shape::Sphere { radius: 0.29 }, Vec3::Z * 0.45, Operation::Add);
+    let shapes = [body, mask];
+    let group = [Group { center: Vec3::X * 0.54, blend: 0.2, ..Group::new(1, 1, Vec3::ZERO) }];
+    let stack = Stack { primitives: &shapes, groups: &group };
+    let mut mirror = OperandMirrors::default();
+    mirror.groups[0] = Some(Axis::X);
+    let mut colors = OperandStyles::default();
+    colors.shapes[0].color = Some([231, 42, 30]);
+    colors.groups[0] = OperandStyle { color: Some([30, 102, 234]), paint_only: true };
+    let painted = oxy_vdb::model::bake_colored_stack(stack, mirror, &colors, 96, false).unwrap().unwrap();
+    let plain = oxy_vdb::model::bake_stack(None, Stack::flat(&[body]), &[], 96, false).unwrap().unwrap();
+    assert_eq!(painted.positions, plain.positions);
+    assert_eq!(painted.triangles, plain.triangles);
+
+    mirrors.set(mirror);
+    styles.set(colors);
+    let view = Camera { orthographic: true, ..camera };
+    let to_linear = |c: Vec3| c.map(|x| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) });
+    for moving in [false, true] {
+        let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+        for x in [-0.54, 0.0, 0.25, 0.54] {
+            let expected_point = Vec3::new(x, 0.0, 0.45);
+            let (i, &point) = painted
+                .positions
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    a.distance_squared(expected_point).total_cmp(&b.distance_squared(expected_point))
+                })
+                .unwrap();
+            let pixel = view.project(point, Vec2::new(111.0, 112.0)).unwrap() + Vec2::new(9.0, 6.0);
+            let rgba = ray[pixel.y as usize * SIDE as usize + pixel.x as usize];
+            let actual = to_linear(Vec3::new(rgba[0].into(), rgba[1].into(), rgba[2].into()) / 255.0);
+            let expected = to_linear(painted.color[i]);
+            let difference = (actual.normalize_or_zero() - expected.normalize()).length();
+            assert!(difference < 0.12, "color at {point:?}, moving {moving}: {actual:?} vs {expected:?}");
         }
     }
 }

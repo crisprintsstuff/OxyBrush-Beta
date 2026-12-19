@@ -4,7 +4,9 @@ use crate::Aabb;
 use crate::symmetry::Axis;
 use glam::{EulerRot, Mat3, Quat, Vec3};
 
+mod appearance;
 mod spline;
+pub use appearance::{OperandStyle, OperandStyles};
 pub use spline::{MAX_SPLINE_CONTROLS, MAX_SPLINE_SAMPLES, SplinePoints, spline_distance};
 
 pub const MAX_SHAPES: usize = 16;
@@ -584,10 +586,15 @@ impl<'a> Stack<'a> {
     }
 
     pub fn prepare_with_mirrors(self, origin: Vec3, mirrors: OperandMirrors) -> PreparedStack {
+        self.prepare_with_styles(origin, mirrors, &OperandStyles::default())
+    }
+
+    pub fn prepare_with_styles(self, origin: Vec3, mirrors: OperandMirrors, styles: &OperandStyles) -> PreparedStack {
         let mut prepared = PreparedStack {
             shapes: Vec::with_capacity(self.primitives.len()),
             groups: Vec::new(),
             mirrors: [None; MAX_SHAPES],
+            styles: [OperandStyle::default(); MAX_SHAPES],
             splines: std::array::from_fn(|_| None),
             origin,
         };
@@ -597,6 +604,7 @@ impl<'a> Stack<'a> {
                 if p.enabled {
                     let inverse = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
                     prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
+                    prepared.styles[prepared.shapes.len()] = styles.shapes[index];
                     prepared.push_shape(Primitive { center: p.center - origin, ..p }, inverse);
                 }
             }
@@ -612,10 +620,11 @@ impl<'a> Stack<'a> {
             let members = group
                 .range()
                 .filter(|&i| self.primitives[i].enabled)
-                .skip_while(|&i| self.primitives[i].operation != Operation::Add);
+                .skip_while(|&i| self.primitives[i].operation != Operation::Add || styles.shapes[i].paint_only);
             for index in members {
                 let (p, rotation) = group.transform_shape(self.primitives[index]);
                 prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
+                prepared.styles[prepared.shapes.len()] = styles.shapes[index];
                 prepared.push_shape(Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate()));
             }
             let end = prepared.shapes.len();
@@ -627,6 +636,7 @@ impl<'a> Stack<'a> {
                     blend: group.blend,
                     blend_profile: group.blend_profile,
                     mirror: mirrors.groups[group_index],
+                    style: styles.groups[group_index],
                 });
             }
         }
@@ -647,6 +657,7 @@ pub struct PreparedStack {
     pub shapes: Vec<(Primitive, Option<Quat>)>,
     pub groups: Vec<PreparedGroup>,
     pub mirrors: [Option<Axis>; MAX_SHAPES],
+    pub styles: [OperandStyle; MAX_SHAPES],
     pub splines: [Option<Vec<Vec3>>; MAX_SHAPES],
     origin: Vec3,
 }
@@ -658,6 +669,7 @@ pub struct PreparedGroup {
     pub blend: f32,
     pub blend_profile: BlendProfile,
     pub mirror: Option<Axis>,
+    pub style: OperandStyle,
 }
 
 impl PreparedStack {
@@ -685,7 +697,7 @@ impl PreparedStack {
         let mut next = 0;
         let mut growth = 0.0;
         let shape_bounds = |range: std::ops::Range<usize>, mut bounds: Aabb, growth: &mut f32| {
-            for index in range.filter(|&i| self.shapes[i].0.operation == Operation::Add) {
+            for index in range.filter(|&i| !self.styles[i].paint_only && self.shapes[i].0.operation == Operation::Add) {
                 let (p, inverse) = self.shapes[index];
                 *growth += if bounds.is_empty() { 0.0 } else { p.blend_profile.bound_growth(p.blend) };
                 let shape = p.bounds_with_rotation(inverse.map_or(Quat::IDENTITY, |q| q.conjugate()));
@@ -696,7 +708,7 @@ impl PreparedStack {
         for group in &self.groups {
             bounds = shape_bounds(next..group.start, bounds, &mut growth);
             next = group.end;
-            if group.operation == Operation::Add {
+            if !group.style.paint_only && group.operation == Operation::Add {
                 let mut local_growth = 0.0;
                 let local = shape_bounds(group.start..group.end, Aabb::EMPTY, &mut local_growth);
                 let local =

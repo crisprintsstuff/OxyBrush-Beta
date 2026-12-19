@@ -8,7 +8,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
 use oxy_mesh::sdf::{
-    BlendProfile, EdgeProfile, MAX_SHAPES, MAX_SPLINE_SAMPLES, OperandMirrors, Operation, Primitive, Shape, Stack,
+    BlendProfile, EdgeProfile, MAX_SHAPES, MAX_SPLINE_SAMPLES, OperandMirrors, OperandStyle, OperandStyles, Operation,
+    Primitive, Shape, Stack,
 };
 use oxy_mesh::symmetry::Axis;
 
@@ -38,6 +39,7 @@ struct ShapeUniform {
     inverse_rotation: [f32; 4],
     parameters: [f32; 4],
     bound_half: [f32; 4],
+    color_paint: [f32; 4],
     codes: [u32; 4],
 }
 
@@ -46,6 +48,7 @@ struct ShapeUniform {
 struct GroupUniform {
     codes: [u32; 4],
     blend: [f32; 4],
+    color_override: [f32; 4],
 }
 
 #[repr(C)]
@@ -76,14 +79,14 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(preview: SdfPreview<'_>, mirrors: OperandMirrors) -> Option<Self> {
+    fn new(preview: SdfPreview<'_>, mirrors: OperandMirrors, styles: &OperandStyles) -> Option<Self> {
         let stack = preview.stack;
         if !stack.valid() {
             return None;
         }
         let has_spline = stack.primitives.iter().any(|p| p.enabled && matches!(p.shape, Shape::Spline { .. }));
-        let prepared = (!stack.groups.is_empty() || !mirrors.is_empty() || has_spline)
-            .then(|| stack.prepare_with_mirrors(Vec3::ZERO, mirrors));
+        let prepared = (!stack.groups.is_empty() || !mirrors.is_empty() || has_spline || !styles.is_empty())
+            .then(|| stack.prepare_with_styles(Vec3::ZERO, mirrors, styles));
         let bounds = prepared.as_ref().map_or_else(|| stack.bounds(Aabb::EMPTY), |stack| stack.bounds(Aabb::EMPTY));
         if bounds.is_empty() {
             return None;
@@ -92,19 +95,26 @@ impl Scene {
         let extent = bounds.extent();
         let mut bounded = 0;
         let raw = if prepared.is_none() { stack.primitives } else { &[] };
-        let flat_shapes =
-            raw.iter().filter(|p| p.enabled).map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None));
+        let flat_shapes = raw
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None, OperandStyle::default()));
         let group_shapes = prepared.as_ref().into_iter().flat_map(|s| {
-            s.shapes.iter().enumerate().map(|(i, &(p, inverse))| (p, inverse, s.mirrors[i], s.splines[i].as_deref()))
+            s.shapes
+                .iter()
+                .enumerate()
+                .map(|(i, &(p, inverse))| (p, inverse, s.mirrors[i], s.splines[i].as_deref(), s.styles[i]))
         });
         let prepared_groups = prepared.as_ref().map_or(&[][..], |s| s.groups.as_slice());
         let flat = prepared_groups.is_empty();
-        let shapes_in_order =
-            flat_shapes.chain(group_shapes).skip_while(|(p, _, _, _)| flat && p.operation != Operation::Add);
+        let shapes_in_order = flat_shapes
+            .chain(group_shapes)
+            .skip_while(|(p, _, _, _, style)| flat && (style.paint_only || p.operation != Operation::Add));
+        let mut has_colors = prepared_groups.iter().any(|g| g.style != OperandStyle::default());
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
         let mut spline_points = None;
-        for (i, (p, inverse_rotation, mirror, samples)) in shapes_in_order.enumerate() {
+        for (i, (p, inverse_rotation, mirror, samples, style)) in shapes_in_order.enumerate() {
             let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
             let (kind, parameters) = match p.shape {
                 Shape::Spline { radius, .. } => {
@@ -147,11 +157,13 @@ impl Scene {
             } else {
                 Vec3::ZERO
             };
+            has_colors |= style != OperandStyle::default();
             shapes[i] = ShapeUniform {
                 center_blend: center.extend(p.blend).to_array(),
                 inverse_rotation: inverse_rotation.to_array(),
                 parameters,
                 bound_half: bound_half.extend(blend_code(p.blend_profile)).to_array(),
+                color_paint: style.linear_color().unwrap_or(Vec3::ONE).extend(f32::from(style.paint_only)).to_array(),
                 codes: [kind, operation_code(p.operation), u32::from(can_skip), mirror_code(mirror)],
             };
             count += 1;
@@ -160,14 +172,15 @@ impl Scene {
         for (g, packed) in prepared_groups.iter().zip(&mut groups) {
             *packed = GroupUniform {
                 codes: [g.start as u32, g.end as u32, operation_code(g.operation), mirror_code(g.mirror)],
-                blend: [g.blend, blend_code(g.blend_profile), 0.0, 0.0],
+                blend: [g.blend, blend_code(g.blend_profile), f32::from(g.style.paint_only), 0.0],
+                color_override: g.style.linear_color().map_or([0.0; 4], |c| c.extend(1.0).to_array()),
             };
         }
         Some(Self {
             bounds,
             shapes,
             groups,
-            group_count: [prepared_groups.len() as u32, 0, 0, 0],
+            group_count: [prepared_groups.len() as u32, u32::from(has_colors), 0, 0],
             flags: [
                 count,
                 preview.material.min(MATERIAL_SLOTS),
@@ -406,8 +419,8 @@ impl SdfPass {
         }
     }
 
-    pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>, mirrors: OperandMirrors) {
-        self.scene = preview.and_then(|preview| Scene::new(preview, mirrors));
+    pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>, mirrors: OperandMirrors, styles: &OperandStyles) {
+        self.scene = preview.and_then(|preview| Scene::new(preview, mirrors, styles));
         if self.scene.is_none() {
             self.coarse = None;
         }
