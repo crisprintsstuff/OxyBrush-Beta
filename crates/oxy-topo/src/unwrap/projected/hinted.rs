@@ -136,8 +136,13 @@ fn flatten(
     let perimeter = |ring: &[usize]| {
         ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| points[a].distance(points[b])).sum::<f64>()
     };
-    let outer =
-        loops.iter().map(|range| &border[range.clone()]).max_by(|a, b| perimeter(a).total_cmp(&perimeter(b)))?;
+    let perimeters: Vec<_> = loops.iter().map(|range| perimeter(&border[range.clone()])).collect();
+    let (outer_id, &outer_length) = perimeters.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b))?;
+    let outer = &border[loops[outer_id].clone()];
+    // Small inner rings, such as fingernail borders, can fold over an
+    // otherwise useful part of the solve. Keep the existing treatment of
+    // large openings, where an overlap can span much of the chart.
+    let recover_overlaps = loops.len() > 1 && perimeters.iter().sum::<f64>() - outer_length <= outer_length * 0.25;
     let local_neighbors: Vec<_> = faces
         .iter()
         .map(|&face| {
@@ -166,7 +171,7 @@ fn flatten(
             continue;
         };
         let corners: Vec<_> = cut.triangles.iter().map(|f| f.map(|v| uv[v])).collect();
-        if let Some(connected) = select_region(positions, &source, &local_neighbors, &corners) {
+        if let Some(connected) = select_region(positions, &source, &local_neighbors, &corners, recover_overlaps) {
             let retained = connected.len();
             if best.as_ref().is_none_or(|(count, _)| retained > *count) {
                 best = Some((retained, connected.into_iter().map(|i| (faces[i], corners[i])).collect()));
@@ -184,29 +189,73 @@ fn select_region(
     source: &[[u32; 3]],
     neighbors: &[Neighbors],
     corners: &[[DVec2; 3]],
+    recover_overlaps: bool,
 ) -> Option<Vec<usize>> {
-    let preview: Vec<_> = corners.iter().map(|f| f.map(|p| p.as_vec2())).collect();
+    let mut valid = Vec::with_capacity(corners.len());
+    let preview: Vec<_> = corners
+        .iter()
+        .map(|f| {
+            let [a, b, c] = f.map(|p| p.as_vec2());
+            let area = (b - a).perp_dot(c - a);
+            let keep = area.is_finite() && area > 0.0;
+            valid.push(keep);
+            if keep || !recover_overlaps { [a, b, c] } else { [Vec2::ZERO; 3] }
+        })
+        .collect();
     let review = review::review_layout(positions, source, &preview);
     if !review.overlap_complete {
         return None;
     }
     // Return folded or overlapping areas to the automatic chart layout.
-    let mut valid: Vec<_> = preview.iter().map(|&[a, b, c]| (b - a).perp_dot(c - a) > 0.0).collect();
-    for face in review.overlapping {
+    for &face in &review.overlapping {
         valid[face] = false;
     }
-    let mut connected = Vec::new();
-    visit_components(
-        neighbors,
-        |face| valid[face],
-        |face, side, other| joined(corners, face, side, other),
-        |faces| {
-            if faces.len() > connected.len() {
-                connected.clear();
-                connected.extend_from_slice(faces);
+    let largest_connected = |valid: &[bool]| {
+        let mut connected = Vec::new();
+        visit_components(
+            neighbors,
+            |face| valid[face],
+            |face, side, other| joined(corners, face, side, other),
+            |faces| {
+                if faces.len() > connected.len() {
+                    connected.clear();
+                    connected.extend_from_slice(faces);
+                }
+            },
+        );
+        connected
+    };
+    let mut connected = largest_connected(&valid);
+    if recover_overlaps && !review.overlapping.is_empty() {
+        let mut candidates: Vec<_> = review
+            .overlapping
+            .into_iter()
+            .filter(|face| review.stretched.binary_search(face).is_err())
+            .map(|face| {
+                let p = source[face].map(|v| positions[v as usize].as_dvec3());
+                let (edges, joined, perimeter) = (0..3).fold((0, 0.0, 0.0), |(edges, joined, perimeter), side| {
+                    let length = p[side].distance(p[(side + 1) % 3]);
+                    let supported = neighbors[face][side].is_some_and(|link| !link.marked && valid[link.face]);
+                    (edges + usize::from(supported), joined + if supported { length } else { 0.0 }, perimeter + length)
+                });
+                (face, edges, joined / perimeter)
+            })
+            .collect();
+        // Two short edges can connect a thin triangle as strongly as one
+        // long edge. Try both orders and keep the larger connected region.
+        for by_length in [false, true] {
+            candidates.sort_unstable_by(|&(a, edges_a, support_a), &(b, edges_b, support_b)| {
+                let rank = if by_length { support_b.total_cmp(&support_a) } else { edges_b.cmp(&edges_a) };
+                rank.then_with(|| a.cmp(&b))
+            });
+            let mut kept = valid.clone();
+            review::recover_clear_faces(&preview, &mut kept, candidates.iter().map(|&(face, _, _)| face));
+            let recovered = largest_connected(&kept);
+            if recovered.len() > connected.len() {
+                connected = recovered;
             }
-        },
-    );
+        }
+    }
     // A hint should keep most of its original shell with limited distortion.
     // Otherwise let the regular automatic charts handle the whole region.
     let mut kept = vec![false; source.len()];

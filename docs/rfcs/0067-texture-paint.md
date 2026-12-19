@@ -131,7 +131,10 @@ When an imported or applied UV map already identifies a large curved shell,
 Auto Unwrap can use that shell’s edge connectivity before packing. This lets
 a face and scalp stay together around the eye and mouth openings. Solve new
 coordinates from the surface, with a few anchor pairs on the outer boundary.
-Use the existing automatic charts for any folded or overlapping patches.
+With small inner openings such as fingernail rims, keep more of the connected
+hand shell by recovering faces that fit alongside the accepted faces and
+stay within the 2:1 stretch limit. Use the existing automatic charts for
+the remaining folded or overlapping patches.
 Keep the larger chart only when it retains at least 90% of the original shell
 and at most 5% of its faces exceed 2:1 directional stretch. Artist-marked
 seams remain cuts. Check the packed result for overlap again before showing
