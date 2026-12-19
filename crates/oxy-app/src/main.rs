@@ -31,6 +31,7 @@ mod links;
 mod live_boolean_ui;
 mod living;
 mod living_ui;
+mod matcap_color_ui;
 mod matcaps;
 mod measure_ui;
 mod menu_dock;

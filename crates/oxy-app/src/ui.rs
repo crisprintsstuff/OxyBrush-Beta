@@ -673,6 +673,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     let mut action = None;
     let busy = ed.job.is_some();
     ed.preview_matcap = None;
+    ed.matcap_color_preview = None;
     ed.preview_piece_material = None;
     // With pen panel gestures on (RFC 0015) a pen drag over a label scrolls
     // the panel, so labels don't start a text selection then.
@@ -4291,6 +4292,7 @@ fn current_pickers(ui: &mut Ui, ed: &mut Editor, stacked: bool, compact: bool) {
                 });
                 quick_material_target(ui, ed);
                 lit_material_controls(ui, ed);
+                crate::matcap_color_ui::show(ui, ed);
                 matcap_swatches(ui, ed, false);
                 if ui.button("Open Materials panel…").clicked() {
                     show_materials_panel(ui.ctx(), ed);
@@ -4525,6 +4527,7 @@ fn view_material_menu(ui: &mut Ui, ed: &mut Editor) {
             dock_header(ui, ed, DockMenu::Materials);
             quick_material_target(ui, ed);
             lit_material_controls(ui, ed);
+            crate::matcap_color_ui::show(ui, ed);
             for m in MatcapPreset::ALL {
                 let resp = tips::hover(ui.radio(ed.is_chosen_matcap(m), m.label()), tips::matcap_tip(m));
                 if resp.hovered() {
@@ -4677,6 +4680,7 @@ fn materials_contents(ui: &mut Ui, ed: &mut Editor, busy: bool, tab: Option<Mate
         MaterialsTab::Matcaps => {
             material_target(ui, ed);
             lit_material_controls(ui, ed);
+            crate::matcap_color_ui::show(ui, ed);
             matcap_swatches(ui, ed, true);
         }
         MaterialsTab::Render => crate::shot_preview::material_controls(ui, ed),
@@ -4851,7 +4855,7 @@ fn quick_material_target(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn use_scene_material(ui: &mut Ui, ed: &mut Editor) {
-    if ed.scene.try_active().is_some_and(|p| p.material.is_some())
+    if ed.scene.try_active().is_some_and(|p| p.material.is_some() || p.matcap_color.is_some())
         && ui
             .small_button("Use the scene's material")
             .on_hover_text("The active piece goes back to showing the scene's material.")
@@ -11540,6 +11544,40 @@ mod tests {
         click_at(&mut ed, &ctx, export);
         assert_eq!(ed.request_export_preset.as_ref().map(|p| p.name.as_str()), Some(name));
         assert!(!widgets_labelled(&mut ed, &ctx, name).is_empty(), "the preset library is still open");
+    }
+
+    #[test]
+    fn matcap_color_previews_in_materials_and_applies_with_undo() {
+        use oxy_doc::viewport::MatcapColor;
+
+        let mut ed = Editor::default();
+        ed.show_welcome = false;
+        let ctx = egui::Context::default();
+        let matcap = ed.matcap;
+        let tile = widgets_labelled(&mut ed, &ctx, plain::MATERIAL_TILE)[0].center();
+        click_at(&mut ed, &ctx, tile);
+
+        let slate = MatcapColor { tint: [103, 150, 207], brightness: 100 };
+        let click = |ed: &mut Editor, label: &str| {
+            let rect = widgets_labelled(ed, &ctx, label).into_iter().next().unwrap_or_else(|| panic!("no {label}"));
+            click_at(ed, &ctx, rect.center());
+        };
+        click(&mut ed, "Matcap color…");
+        click(&mut ed, "Slate");
+        assert_eq!(ed.matcap_color_preview, Some((None, slate)));
+        assert_eq!(ed.scene.matcap_color, MatcapColor::default());
+        assert_eq!(ed.matcap, matcap);
+        click(&mut ed, "Cancel");
+        assert!(ed.matcap_color_preview.is_none());
+        assert_eq!(ed.scene.matcap_color, MatcapColor::default());
+
+        click(&mut ed, "Matcap color…");
+        click(&mut ed, "Slate");
+        click(&mut ed, "Apply");
+        assert_eq!(ed.scene.matcap_color, slate);
+        assert_eq!(ed.matcap, matcap);
+        ed.undo();
+        assert_eq!(ed.scene.matcap_color, MatcapColor::default());
     }
 
     #[test]

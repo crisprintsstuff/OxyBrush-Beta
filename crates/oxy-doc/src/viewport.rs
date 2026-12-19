@@ -83,6 +83,28 @@ impl SavedViewport {
     }
 }
 
+/// A viewport Matcap tint in sRGB and brightness as a percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatcapColor {
+    pub tint: [u8; 3],
+    pub brightness: u16,
+}
+
+impl MatcapColor {
+    pub const MIN_BRIGHTNESS: u16 = 25;
+    pub const MAX_BRIGHTNESS: u16 = 200;
+
+    pub fn valid(self) -> bool {
+        (Self::MIN_BRIGHTNESS..=Self::MAX_BRIGHTNESS).contains(&self.brightness)
+    }
+}
+
+impl Default for MatcapColor {
+    fn default() -> Self {
+        Self { tint: [255; 3], brightness: 100 }
+    }
+}
+
 /// Global viewport appearance. Piece materials are stored with each piece.
 /// The light rig uses the same versioned text record as the application settings.
 #[derive(Debug, Clone, PartialEq)]

@@ -78,6 +78,7 @@ pub struct Piece {
     /// The matcap the piece is shown with, if not the scene's: `preset:KEY`
     /// (a built-in matcap) or `custom:NAME` (a matcap the user loaded).
     pub material: Option<String>,
+    pub matcap_color: Option<viewport::MatcapColor>,
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
@@ -353,6 +354,7 @@ impl Piece {
             strokes: None,
             sculpt_checkpoint: None,
             material: None,
+            matcap_color: None,
             render_material: RenderMaterial::default(),
             render_textures: Default::default(),
             rig: None,
@@ -478,6 +480,7 @@ impl Piece {
                     strokes: None,
                     sculpt_checkpoint: self.sculpt_checkpoint.clone(),
                     material: self.material.clone(),
+                    matcap_color: self.matcap_color,
                     render_material: self.render_material,
                     render_textures: self.render_textures.clone(),
                     rig: self.rig.as_ref().filter(|rig| rig.fits_surface(&self.mesh, self.multires.as_ref())).cloned(),
@@ -509,6 +512,7 @@ impl Piece {
                 strokes: None,
                 sculpt_checkpoint: self.sculpt_checkpoint.clone(),
                 material: self.material.clone(),
+                matcap_color: self.matcap_color,
                 render_material: self.render_material,
                 render_textures: self.render_textures.clone(),
                 rig: self.rig.as_ref().filter(|rig| rig.fits(&self.mesh)).cloned(),
@@ -561,6 +565,7 @@ pub struct PieceData {
     pub sculpt_checkpoint: Option<Arc<sculpt_patch::Checkpoint>>,
     /// The `MATL` section: the piece's viewport material key.
     pub material: Option<String>,
+    pub matcap_color: Option<viewport::MatcapColor>,
     /// The per-piece surface used by Presentation. Saved in `PMAT`.
     pub render_material: RenderMaterial,
     pub render_textures: oxy_mesh::render_material::RenderTextures,
@@ -724,6 +729,7 @@ impl PieceData {
             strokes,
             sculpt_checkpoint,
             material: self.material,
+            matcap_color: self.matcap_color,
             render_material: self.render_material,
             render_textures: self.render_textures,
             rig,
@@ -990,6 +996,7 @@ pub struct SceneData {
     pub live_boolean: Option<live_boolean::Setup<u32>>,
     pub viewport: Option<viewport::SavedViewport>,
     pub viewport_appearance: Option<viewport::SavedAppearance>,
+    pub matcap_color: viewport::MatcapColor,
 }
 
 /// An unfinished OxyMorph mix, indexed by the saved pieces and their
@@ -1059,6 +1066,7 @@ pub struct AlphaData {
 
 pub struct Scene {
     pub pieces: Vec<Piece>,
+    pub matcap_color: viewport::MatcapColor,
     pub references: Vec<ReferenceImage>,
     pub splat_reference: Option<splats::SplatReference>,
     pub cameras: cameras::ShotCameras,
@@ -1077,6 +1085,7 @@ impl Scene {
             cameras: Default::default(),
             live_boolean: None,
             solo_visibility: None,
+            matcap_color: Default::default(),
         }
     }
 
@@ -1091,6 +1100,7 @@ impl Scene {
             cameras: Default::default(),
             live_boolean: None,
             solo_visibility: None,
+            matcap_color: Default::default(),
         }
     }
 
@@ -1319,6 +1329,7 @@ impl Scene {
                 .map(|setup| setup.map_pieces(|id| u32::try_from(self.index_of(id)?).ok())),
             viewport: None,
             viewport_appearance: None,
+            matcap_color: self.matcap_color,
         }
     }
 
@@ -1338,6 +1349,7 @@ impl Scene {
                 references: data.references,
                 splat_reference: data.splat_reference,
                 cameras: data.cameras,
+                matcap_color: data.matcap_color,
                 live_boolean: data.live_boolean.map(|setup| setup.map_pieces(|_| None)),
                 ..Self::empty()
             });
@@ -1425,6 +1437,7 @@ impl Scene {
             cameras: Default::default(),
             live_boolean: None,
             solo_visibility: None,
+            matcap_color: Default::default(),
         };
         let mut safe_parents = Vec::new();
         for p in &temp_scene.pieces {
@@ -1457,6 +1470,7 @@ impl Scene {
             cameras: data.cameras,
             live_boolean,
             solo_visibility: None,
+            matcap_color: data.matcap_color,
         })
     }
 }

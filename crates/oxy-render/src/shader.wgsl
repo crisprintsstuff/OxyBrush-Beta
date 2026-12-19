@@ -63,6 +63,7 @@ struct Piece {
     glass_surface: vec4<f32>,
     fur_root: vec4<f32>,
     fur_tip: vec4<f32>,
+    matcap_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -543,6 +544,19 @@ fn matcap_uv(n: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(n.x * 0.49 + 0.5, 0.5 - n.y * 0.49);
 }
 
+// Keep the texture's luminance detail and ease the tint out of baked highlights.
+fn tint_matcap(cap: vec3<f32>, adjustment: vec4<f32>) -> vec3<f32> {
+    if (all(adjustment == vec4<f32>(1.0))) {
+        return cap;
+    }
+    let lum = dot(cap, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let tint = smoothstep(0.0, 0.9, distance(adjustment.rgb, vec3<f32>(1.0)));
+    let color = mix(cap, adjustment.rgb * lum * (1.0 + 0.55 * tint), tint * (1.0 - smoothstep(0.5, 0.95, lum)));
+    let peak = max(color.r, max(color.g, color.b));
+    let brightness = adjustment.w / (1.0 + peak * max(adjustment.w - 1.0, 0.0));
+    return color * brightness;
+}
+
 fn light_viewport_matcap(cap: vec3<f32>, n: vec3<f32>, vp: vec3<f32>, wp: vec3<f32>, wn: vec3<f32>, front: bool, pix: vec2<f32>) -> vec3<f32> {
     if (u.lighting.params.x > 1.5) {
         let f0 = vec3<f32>(mix(0.02, 0.08, u.lighting.sky.w));
@@ -574,7 +588,7 @@ fn shade_mesh(i: VsOut, front: bool, gc: u32, base: vec4<f32>, baked_vertex_colo
     // Sampled in uniform control flow either way, then replaced when lit.
     var color = textureSample(matcap_tex, matcap_sampler, matcap_uv(n), i32(piece.material.x + 0.5)).rgb;
     if (material.x < 0.0) {
-        color = light_viewport_matcap(color, n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy);
+        color = light_viewport_matcap(tint_matcap(color, piece.matcap_color), n, i.view_pos, i.world_pos, i.world_normal, front, i.clip.xy);
     }
     // Vertex color: tint by the paint while keeping the material's shading.
     // White (unpainted) leaves the material exactly as it is.

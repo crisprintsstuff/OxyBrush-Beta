@@ -108,7 +108,13 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
                         stack: Option<(Stack<'_>, bool)>| {
         renderer.set_sdf_preview(
             &device,
-            stack.map(|(stack, interactive)| SdfPreview { stack, material: 0, tinted: false, interactive }),
+            stack.map(|(stack, interactive)| SdfPreview {
+                stack,
+                material: 0,
+                matcap_color: [1.0; 4],
+                tinted: false,
+                interactive,
+            }),
         );
         if force_full_evaluation.get()
             && let Some(scene) = renderer.sdf_preview.as_mut().and_then(|pass| pass.scene.as_mut())
@@ -235,9 +241,15 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     // trims the blended pair, and the rounded box after it adds new volume.
     let dispersed = skipping_fixture(&shapes);
     assert_ne!(
-        Scene::new(SdfPreview { stack: Stack::flat(&dispersed), material: 0, tinted: false, interactive: false })
-            .unwrap()
-            .flags[3],
+        Scene::new(SdfPreview {
+            stack: Stack::flat(&dispersed),
+            material: 0,
+            matcap_color: [1.0; 4],
+            tinted: false,
+            interactive: false
+        })
+        .unwrap()
+        .flags[3],
         0
     );
     for view in [camera, Camera { orthographic: true, yaw: -0.36, pitch: 0.25, ..camera }, inside] {
