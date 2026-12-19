@@ -416,6 +416,60 @@ sheet with two cutouts and an outer rim. The tests check the rims and cast
 rays through the openings. Guide tests compare the edge directions
 produced by two guide angles on the tube and beside both cutouts.
 
+### SculptForge Quad Remesh comparison
+
+SculptForge documents a solve that couples chart seams into an integer grid
+and extracts at the requested density. It smooths curvature directions at
+the scale of a quad and can put an open guide on a specific grid line. Its
+report includes poles by valence, quad corner angles, and distance to the
+source. The guide documents separate recovery paths for some closed guides,
+symmetry cases, and thin horns. The published timings and quality figures
+use SculptForge's own models and settings. [SculptForge retopology guide](https://sculptforge.app/guide/retopology.html#quad-remesh)
+
+Beta already has adjustable sizing, editable surface guides, locked closed
+loops, open rims, and a non-destructive preview. Its field extraction fits
+cut charts when it can and recovers with other methods when it cannot.
+The preview reports the selected method, actual count, interior
+junctions, guide coverage, and sharp edge coverage. Transferred face
+group labels can still cross rows of quads because transfer happens
+after solving the topology.
+
+In the earlier guided Ork runs, coarse flow produced 25,088 and 99,136
+quads at the 25k and 100k targets. At 100k, two guides had 87% and 94%
+local alignment while their longest connected runs covered about 15% and
+10% of those same guides. A low overall pole rate and good local alignment
+can therefore coexist with visibly interrupted edge rows.
+
+1. Add continuous guide-row coverage to the existing preview measurements.
+   Use the longest connected output row that follows each surface trace in
+   order. Keep local alignment as a separate diagnostic. Record corner-angle
+   error and sampled surface deviation in the benchmark so improvements in
+   continuity can be checked against shape and quad quality.
+2. Prototype an optional locked open guide on the Ork shoulder and arm.
+   Fit a connected row between the surface endpoints, allow nearby rows to
+   respond to the guide, and report a missed constraint when it cannot fit.
+   Verify that the 25k and 100k runs retain crease coverage and avoid flipped
+   triangles. Keep the existing checks for both eyelids, the rounded box, and
+   the tube and two-cutout sheet with open rims.
+3. Evaluate a seam-coupled integer-grid prototype independently of the
+   guide control. Start from the existing cut charts and isoline extractor.
+   Fit consistent quarter turns and integer offsets across corresponding
+   sides of each chart cut, using curvature estimates at the target quad
+   scale. Compare direct extraction and coarse refinement on identical input
+   and settings. Record the actual count and extraction path for each run.
+4. Extend validated feature constraints to face-group borders and symmetry
+   seams. Start with opt-in face-group borders because the current attribute
+   transfer already supplies the labels. Check a rounded box with marked
+   groups and a symmetrical head for border continuity, the centreline pole
+   count, and surface drift.
+
+The direct-grid research references are Bommes, Zimmer, and Kobbelt,
+[*Mixed-Integer Quadrangulation*](https://doi.org/10.1145/1531326.1531383),
+and Bommes et al.,
+[*Integer-Grid Maps for Reliable Quad Meshing*](https://doi.org/10.1145/2461912.2462014).
+Any implementation uses OxyBrush's clean-room and pure Rust rules.
+[SculptForge's algorithm overview](https://sculptforge.app/guide/retopology.html#how-it-works)
+
 ## Verification
 
 - `cargo test -p oxy-topo auto_retopo`
