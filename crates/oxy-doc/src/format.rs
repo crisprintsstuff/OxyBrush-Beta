@@ -227,6 +227,7 @@
 //!   radius and height in its three size fields, and permits an empty group list.
 //!   Version 16 adds chamfered boxes and filleted or chamfered cylinders.
 //!   Version 17 uses bit 2 of the operation byte for chamfer blends.
+//!   Version 18 adds spline sweeps with a radius and a counted list of XYZ controls.
 //!   The generated surface can be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
@@ -3225,7 +3226,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 1 // SDFM v8 detail flag
     + 8 + 24 * oxy_mesh::sdf::MAX_SOURCE_ELEMENTS // SDFM v11 mesh counts and records
     + 1 // SDFM v12 source flag
-    + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v14 groups
+    + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v14 groups
+    + (1 + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SPLINE_CONTROLS) * oxy_mesh::sdf::MAX_SHAPES; // SDFM v18 controls
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3260,7 +3262,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || p.blend != 0.0
                 || !p.enabled
         });
-    let version = if model.primitives.iter().any(|p| p.blend_profile == BlendProfile::Chamfer)
+    let version = if model.primitives.iter().any(|p| matches!(p.shape, Shape::Spline { .. })) {
+        18
+    } else if model.primitives.iter().any(|p| p.blend_profile == BlendProfile::Chamfer)
         || model.groups.iter().any(|g| g.blend_profile == BlendProfile::Chamfer)
     {
         17
@@ -3303,7 +3307,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     };
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
-        13..=17 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3315,6 +3319,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     raw.extend_from_slice(&model.surface);
     for primitive in &model.primitives {
         let (kind, size, rounding) = match primitive.shape {
+            Shape::Spline { radius, .. } => (9, Vec3::new(radius, 0.0, 0.0), 0.0),
             Shape::Sphere { radius } => (0, Vec3::new(radius, 0.0, 0.0), 0.0),
             Shape::Box { size, .. } => (1, size, 0.0),
             Shape::Cylinder { radius, height, .. } => (2, Vec3::new(radius, height, 0.0), 0.0),
@@ -3346,6 +3351,12 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             raw.extend_from_slice(&rounding.to_le_bytes());
             raw.extend_from_slice(&primitive.blend.to_le_bytes());
             raw.push(u8::from(primitive.enabled));
+        }
+        if let Shape::Spline { controls, .. } = primitive.shape {
+            raw.push(controls.as_slice().len() as u8);
+            for value in controls.as_slice().iter().flat_map(|point| point.to_array()) {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
         }
     }
     if version >= 3 {
@@ -3418,8 +3429,8 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
 fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     use oxy_mesh::sdf::{
         BrushOperation, BrushStroke, ChiselProfile, EdgeProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
-        MAX_RESOLUTION, MAX_SHAPES, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION, MeshSource, Operation,
-        Primitive, Shape, Stack,
+        MAX_RESOLUTION, MAX_SHAPES, MAX_SOURCE_ELEMENTS, MAX_SPLINE_CONTROLS, MAX_STROKE_POINTS, MIN_RESOLUTION,
+        MeshSource, Operation, Primitive, Shape, SplinePoints, Stack,
     };
 
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
@@ -3428,7 +3439,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
-        13..=17 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3485,6 +3496,18 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 degrees,
                 profile: if kind == 7 { EdgeProfile::Fillet } else { EdgeProfile::Chamfer },
             },
+            9 if version >= 18 && size.y == 0.0 && size.z == 0.0 && rounding == 0.0 => {
+                let count = r.u8()? as usize;
+                if !(2..=MAX_SPLINE_CONTROLS).contains(&count) {
+                    return Err(invalid());
+                }
+                let mut controls = [Vec3::ZERO; MAX_SPLINE_CONTROLS];
+                for point in &mut controls[..count] {
+                    *point = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+                }
+                let controls = SplinePoints::new(&controls[..count]).ok_or_else(invalid)?;
+                Shape::Spline { controls, radius: size.x, degrees }
+            }
             _ => return Err(invalid()),
         };
         let primitive = Primitive { shape, center, operation, blend, blend_profile, enabled };
@@ -5061,6 +5084,27 @@ mod tests {
         assert_eq!(&raw[..4], &17_u32.to_le_bytes());
         assert_eq!(decode_sdf_model(&raw).unwrap(), model);
         raw[SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + 1] |= 8;
+        assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn sdf_spline_controls_round_trip_before_other_records() {
+        use oxy_mesh::sdf::{MAX_SPLINE_CONTROLS, Operation, Primitive, Shape, SplinePoints};
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let points = [Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::Z];
+        let spline = Primitive::new(
+            Shape::Spline { controls: SplinePoints::new(&points).unwrap(), radius: 0.2, degrees: 35.0 * Vec3::Y },
+            Vec3::X,
+            Operation::Add,
+        );
+        let cutter = Primitive::new(Shape::Sphere { radius: 0.5 }, Vec3::X, Operation::Subtract);
+        let model = crate::sdf::SdfModel::new(vec![spline, cutter], 64, &mesh);
+        let mut raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &18_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+
+        raw[SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES] = (MAX_SPLINE_CONTROLS + 1) as u8;
         assert!(decode_sdf_model(&raw).is_err());
     }
 
