@@ -322,6 +322,23 @@ flow. An island that still fails stops the preview. The cages stay separate with
 one step. Rebuilding creates new topology, so the remesh preview reports
 when applying will remove the old UV layout.
 
+### Refine coarse flow
+
+In **OxyRemesh flow guides**, choose **One pass** or **Two passes** under
+**Refine coarse flow** to build a lower-density cage and subdivide its quads.
+One pass gives four times the cage's quad count. Two passes give sixteen times
+that count. The face target is approximate. Soft flow guides shape the coarse
+cage. Use the regular preview for locked loops and the fitted guide grid.
+
+Build and project each closed island against its own source, including a
+bake from [SDF modeling](0082-sdf-modeling.md). Hold existing cage vertices
+during subdivision
+to retain the coarse rows. During projection, shorten only the moves involved
+in a triangle that would flip or lose almost all of its oriented area. Check
+coverage against the source at the coarse cage spacing before displaying the
+result. **Apply** uses the existing undoable remesh action. A new coarse cage
+requires a new UV layout.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.

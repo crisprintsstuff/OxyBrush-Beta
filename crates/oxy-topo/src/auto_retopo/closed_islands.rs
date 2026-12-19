@@ -13,6 +13,14 @@ use oxy_mesh::{EdgeSet, Mesh, MeshData};
 const MIN_FACES: u32 = 16;
 
 pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
+    remesh_with(source, options, |shell, options| solve(shell, options, true).map(|result| result.mesh))
+}
+
+pub(super) fn remesh_with(
+    source: &Mesh,
+    options: AutoRetopoOptions,
+    rebuild: impl Fn(&Mesh, AutoRetopoOptions) -> Result<Mesh, AutoRetopoError>,
+) -> Result<AutoRetopoResult, AutoRetopoError> {
     let ids = source.island_ids();
     let count = ids.iter().copied().max().unwrap_or(0) + 1;
     let reserve = if options.pure_quad { MIN_FACES } else { 2 * MIN_FACES };
@@ -67,7 +75,7 @@ pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRe
             .copied()
             .filter(|group| options.transfer_attributes && shell.groups.iter().all(|id| id == group));
         let shell = Mesh::from_data(shell);
-        let result = solve(&shell, options.clone(), true)
+        let mesh = rebuild(&shell, options.clone())
             .or_else(|reason| {
                 if options.adaptivity <= 0.0 {
                     return Err(reason);
@@ -76,12 +84,11 @@ pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRe
                 // requested density variation. Retry only this island and
                 // keep its guides, mask and topology checks.
                 options.adaptivity = 0.0;
-                let result = solve(&shell, options, true).or(Err(reason))?;
+                let mesh = rebuild(&shell, options).or(Err(reason))?;
                 adaptivity_retries += 1;
-                Ok(result)
+                Ok(mesh)
             })
             .map_err(|reason| AutoRetopoError::IslandFailed { island: id + 1, reason: Box::new(reason) })?;
-        let mesh = result.mesh;
         diagonals.extend(mesh.quad_diagonals_ref().iter().map(|edge| edge.map(|v| v + offset)));
         offset += mesh.vertex_count() as u32;
         let mut data = mesh.to_data();

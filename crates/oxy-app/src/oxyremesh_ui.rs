@@ -7,9 +7,9 @@ use egui::{Button, Color32, DragValue, Rect, Stroke, Ui, pos2};
 use glam::Vec2;
 use oxy_mesh::Mesh;
 use oxy_mesh::raycast::RaycastIndex;
-use oxy_topo::auto_retopo::guide_grid;
 use oxy_topo::auto_retopo::locked_loop::{self, Failure, GuidePoint};
 use oxy_topo::auto_retopo::preview::{self, Quality};
+use oxy_topo::auto_retopo::{guide_grid, refined_flow};
 use oxy_topo::{AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, OrientationConstraint};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,6 +75,7 @@ pub(crate) struct Draft {
     show_missed_edges: bool,
     show_junctions: bool,
     fit_guide_grid: bool,
+    refinement_passes: u8,
 }
 
 pub struct Preview {
@@ -223,6 +224,7 @@ fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covere
         show_missed_edges: false,
         show_junctions: false,
         fit_guide_grid: false,
+        refinement_passes: 0,
     });
 }
 
@@ -266,6 +268,8 @@ pub(crate) fn calculate(ed: &mut Editor) {
     let locked: Vec<_> = draft.locked.iter().map(|&index| (index, draft.guides[index].clone())).collect();
     let grid =
         (draft.fit_guide_grid && draft.can_fit_grid()).then(|| [draft.guides[0].clone(), draft.guides[1].clone()]);
+    let refit = !locked.is_empty() || grid.is_some();
+    let refinement_passes = if refit { 0 } else { draft.refinement_passes };
     let (session, generation) = (draft.id, draft.generation);
     let piece = ed.scene.active();
     // A dense contour costs more to parameterize. Keep the usual
@@ -275,9 +279,13 @@ pub(crate) fn calculate(ed: &mut Editor) {
     let scan = BoundScan::capture(&ed.scene, Some(piece.id));
     ed.start_draft_job(JOB.into(), move || {
         let mut remesh_options = options.clone();
-        let refit = !locked.is_empty() || grid.is_some();
         remesh_options.transfer_attributes &= !refit;
-        let mut output = oxy_topo::auto_retopo_with_report(&mesh, remesh_options).map_err(|err| err.to_string())?;
+        let mut output = if refinement_passes == 0 {
+            oxy_topo::auto_retopo_with_report(&mesh, remesh_options)
+        } else {
+            refined_flow::remesh(&mesh, remesh_options, refinement_passes)
+        }
+        .map_err(|err| err.to_string())?;
         let paths: Vec<_> = locked.iter().map(|(_, path)| path.as_slice()).collect();
         let (cycles, rebuilt) = locked_loop::fit_preview_loops(&mesh, &mut output.mesh, &paths, &options);
         let locked_loops = locked.iter().map(|&(index, _)| index).zip(cycles).collect();
@@ -345,6 +353,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
             AutoRetopoMethod::SourceCage { .. } => "OxyRemesh paired faces from the source mesh",
             AutoRetopoMethod::SourceRefinement => "OxyRemesh refined the source surface",
             AutoRetopoMethod::ClosedIslands { .. } => "OxyRemesh rebuilt the closed islands",
+            AutoRetopoMethod::RefinedFlow => "OxyRemesh refined the coarse quad flow",
         }
         .into()
     };
@@ -768,6 +777,24 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         .on_hover_text("Use two open guides on the same surface as the outer rows of a quad grid.")
                         .changed();
                 }
+                let can_refine = draft.locked.is_empty() && !(draft.fit_guide_grid && draft.can_fit_grid());
+                ui.add_enabled_ui(can_refine, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Refine coarse flow").on_hover_text(
+                            "Build a coarser cage and fit added quads to the original surface. For closed pieces.",
+                        );
+                        let labels = ["Off", "One pass", "Two passes"];
+                        egui::ComboBox::from_id_salt("quad flow refinement")
+                            .selected_text(labels[draft.refinement_passes as usize])
+                            .show_ui(ui, |ui| {
+                                for (passes, label) in labels.into_iter().enumerate() {
+                                    changed |= ui.selectable_value(&mut draft.refinement_passes, passes as u8, label).changed();
+                                }
+                            })
+                            .response
+                            .on_disabled_hover_text("Unlock loops and turn off the fitted guide grid to refine coarse flow.");
+                    });
+                });
                 if changed {
                     draft.invalidate();
                 }
@@ -833,6 +860,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                             let islands = if *adaptivity_retries == 1 { "island" } else { "islands" };
                             ui.small(format!("Used Adaptivity 0 on {adaptivity_retries} {islands}"));
                         }
+                    }
+                    AutoRetopoMethod::RefinedFlow => {
+                        ui.small("Refined coarse quad flow").on_hover_text(
+                            "Subdivided the coarse cage and shortened projection moves that would flip or collapse triangles.",
+                        );
                     }
                 }
                 if preview.grid_missed {
@@ -1133,6 +1165,37 @@ mod tests {
         let staged = preview.output.mesh.to_data();
         apply(&mut ed);
         assert_eq!(ed.history.undo_labels().count(), 1);
+        assert_eq!(ed.scene.active().mesh.to_data(), staged);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
+    fn refined_flow_is_staged_until_apply_and_can_be_undone() {
+        use std::time::{Duration, Instant};
+
+        let mut ed = Editor::for_tests();
+        let source = oxy_mesh::primitives::cube(4, 1.0);
+        let original = source.to_data();
+        ed.scene.active_mut().replace_mesh(source);
+        open(&mut ed);
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        draft.refinement_passes = 2;
+        draft.options.target_faces = 384;
+
+        calculate(&mut ed);
+        let start = Instant::now();
+        while ed.documents[0].job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{}", ed.status);
+            ed.poll_job();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        let preview = ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status);
+        assert_eq!(preview.output.method, AutoRetopoMethod::RefinedFlow);
+        assert_eq!(preview.output.mesh.quad_and_triangle_counts(), (384, 0));
+        let staged = preview.output.mesh.to_data();
+        apply(&mut ed);
         assert_eq!(ed.scene.active().mesh.to_data(), staged);
         ed.undo();
         assert_eq!(ed.scene.active().mesh.to_data(), original);

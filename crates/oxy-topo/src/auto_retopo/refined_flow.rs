@@ -1,0 +1,161 @@
+//! Subdivide a coarse quad flow and fit it to the source with orientation checks.
+
+use super::{
+    AutoRetopoError, AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, closed_islands, covers_source_bounds,
+    covers_source_samples, solve, source_topology_error,
+};
+use glam::Vec3;
+use oxy_mesh::{Mesh, catmull_clark, polyedit};
+use rayon::prelude::*;
+
+/// Build a lower-density cage for each closed island, then refine and fit it.
+/// One pass gives four times the coarse quad count. Two passes give sixteen.
+pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<AutoRetopoResult, AutoRetopoError> {
+    if source.triangle_count() == 0 {
+        return Err(AutoRetopoError::Empty);
+    }
+    if !crate::check_watertight(source) {
+        return Err(source_topology_error(source).unwrap_or(AutoRetopoError::UnsafeRefinedProjection));
+    }
+    let multiplier = match passes {
+        1 => 4,
+        2 => 16,
+        _ => return Err(AutoRetopoError::UnsafeRefinedProjection),
+    };
+    options.pure_quad = true;
+    options.target_faces = options.target_faces.div_ceil(multiplier);
+    options.prefer_source_mesh &= source.triangle_count() <= options.target_faces as usize * 8;
+    let mesh = if source.island_ids().contains(&1) {
+        closed_islands::remesh_with(source, options, |shell, options| refine(shell, options, passes))
+            .map_err(|error| match error {
+                AutoRetopoError::IslandBudget { islands, minimum } => {
+                    AutoRetopoError::IslandBudget { islands, minimum: minimum.saturating_mul(multiplier) }
+                }
+                other => other,
+            })?
+            .mesh
+    } else {
+        refine(source, options, passes)?
+    };
+    Ok(AutoRetopoResult { mesh, method: AutoRetopoMethod::RefinedFlow })
+}
+
+fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
+    let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
+    let snap = options.snap_to_surface;
+    let coarse = solve(source, options, true)?.mesh;
+    let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
+    let mut cage = polyedit::cage_from_mesh(&coarse);
+    for _ in 0..passes {
+        let mut next = catmull_clark::subdivide(&cage);
+        next.positions[..cage.positions.len()].copy_from_slice(&cage.positions);
+        cage = next;
+    }
+    let mut output = cage.build_mesh().ok_or(AutoRetopoError::UnsafeRefinedProjection)?;
+    if snap {
+        let sources = [source];
+        let projector = crate::SurfaceProjector::new(&sources);
+        // Fit each cage against the source island that produced it.
+        let targets: Vec<_> = output.positions.par_iter().map(|&p| projector.closest_point(p).unwrap_or(p)).collect();
+        if !fit_positions(&mut output, targets) {
+            return Err(AutoRetopoError::UnsafeRefinedProjection);
+        }
+    }
+    if !covers_source_bounds(source.bounds(), output.bounds(), spacing * 2.0)
+        || !covers_source_samples(source, &output, spacing * 2.0)
+    {
+        return Err(AutoRetopoError::UnsafeRefinedProjection);
+    }
+    if transfer_attributes {
+        crate::transfer_attributes(&[source], &mut output);
+    }
+    Ok(output)
+}
+
+fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
+    let [a, b, c] = triangle.map(|v| positions[v as usize]);
+    (b - a).cross(c - a)
+}
+
+fn fit_positions(mesh: &mut Mesh, mut targets: Vec<Vec3>) -> bool {
+    // Retain some oriented area as well as the winding. Vertices stopped
+    // short at creases can otherwise leave nearly collapsed render faces.
+    const MIN_ORIENTED_AREA: f32 = 0.05;
+    let reference: Vec<_> = mesh.triangles.iter().map(|&t| normal(t, &mesh.positions)).collect();
+    if reference.iter().any(|n| !n.length_squared().is_finite() || n.length_squared() == 0.0) {
+        return false;
+    }
+    let mut shorten = vec![false; targets.len()];
+    for _ in 0..=12 {
+        let mut safe = true;
+        for (&triangle, &reference) in mesh.triangles.iter().zip(&reference) {
+            let oriented_area = normal(triangle, &targets).dot(reference);
+            if !oriented_area.is_finite() || oriented_area < MIN_ORIENTED_AREA * reference.length_squared() {
+                safe = false;
+                for vertex in triangle {
+                    shorten[vertex as usize] = true;
+                }
+            }
+        }
+        if safe {
+            mesh.replace_positions(targets);
+            return true;
+        }
+        for (i, marked) in shorten.iter_mut().enumerate() {
+            if std::mem::take(marked) {
+                targets[i] = mesh.positions[i].lerp(targets[i], 0.5);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refines_each_closed_island_against_its_own_source() {
+        let left = oxy_mesh::primitives::cube(4, 1.0).to_data();
+        let mut right = left.clone();
+        for position in &mut right.positions {
+            *position += Vec3::X * 1.08;
+        }
+        let source = Mesh::from_data(oxy_mesh::MeshData::join(&[left, right]));
+        let result = remesh(&source, AutoRetopoOptions { target_faces: 800, ..Default::default() }, 1).unwrap();
+        assert_eq!(result.method, AutoRetopoMethod::RefinedFlow);
+        let mesh = result.mesh;
+        let (quads, triangles) = mesh.quad_and_triangle_counts();
+        assert!((680..=960).contains(&quads), "{quads} quads");
+        assert_eq!(triangles, 0);
+        assert!(crate::check_watertight(&mesh));
+        let mut shells: Vec<_> =
+            mesh.split_by(&mesh.island_ids()).into_iter().map(|(_, shell)| Mesh::from_data(shell)).collect();
+        shells.sort_by(|a, b| a.bounds().center().x.total_cmp(&b.bounds().center().x));
+        assert_eq!(shells.len(), 2);
+        assert!((shells[0].bounds().max.x - 0.5).abs() < 1e-4);
+        assert!((shells[1].bounds().min.x - 0.58).abs() < 1e-4);
+    }
+
+    #[test]
+    fn shortens_only_moves_that_would_flip_or_collapse_a_triangle() {
+        let mut mesh = Mesh::from_data(oxy_mesh::MeshData {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+            ..Default::default()
+        });
+        let mut targets = mesh.positions.clone();
+        let risky = mesh.positions.iter().position(|&p| p == Vec3::Y).unwrap();
+        let unaffected = mesh.positions.iter().position(|&p| p == Vec3::Z).unwrap();
+        targets[risky] = Vec3::NEG_Y;
+        targets[unaffected] += Vec3::Z * 0.25;
+        let triangle = mesh.triangles.iter().copied().find(|t| t.contains(&(risky as u32))).unwrap();
+        let before = normal(triangle, &mesh.positions);
+        assert!(normal(triangle, &targets).dot(before) < 0.0);
+        let unchanged_target = targets[unaffected];
+        assert!(fit_positions(&mut mesh, targets));
+        assert!(normal(triangle, &mesh.positions).dot(before) >= 0.05 * before.length_squared());
+        assert!((0.0..1.0).contains(&mesh.positions[risky].y));
+        assert_eq!(mesh.positions[unaffected], unchanged_target);
+    }
+}
