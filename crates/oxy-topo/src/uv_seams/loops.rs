@@ -89,6 +89,27 @@ struct Hop {
 /// opposite residual, or reaches a seam next to an open fan or a pole.
 /// Every step changes the same offset at both endpoints of its seam.
 pub(super) fn close(cut: &UvCutTopology, transitions: &mut [UvSeamTransition]) -> Option<()> {
+    route(cut, transitions, 128, 12, 1.0)
+}
+
+pub(super) fn close_shared(cut: &UvCutTopology, transitions: &mut [UvSeamTransition]) -> Option<()> {
+    // Larger cut graphs can have more rounding residuals than the original
+    // small repair pass. Bound the work and keep offsets near their targets.
+    route(cut, transitions, cut.seams.len().saturating_mul(2).max(128), 128, 2.0)
+}
+
+struct Search {
+    probes: usize,
+    shift_limit: f64,
+}
+
+fn route(
+    cut: &UvCutTopology,
+    transitions: &mut [UvSeamTransition],
+    corrections: usize,
+    probes_per_edge: usize,
+    shift_limit: f64,
+) -> Option<()> {
     let loops = translation_loops(cut, transitions)?;
     let mut shared = vec![[None; 2]; cut.seams.len()];
     let mut residuals = vec![DVec2::ZERO; loops.len()];
@@ -104,12 +125,12 @@ pub(super) fn close(cut: &UvCutTopology, transitions: &mut [UvSeamTransition]) -
         }
     }
 
-    let mut remaining = cut.seams.len().saturating_mul(12).max(32);
-    for _ in 0..128 {
+    let mut search = Search { probes: cut.seams.len().saturating_mul(probes_per_edge).max(32), shift_limit };
+    for _ in 0..corrections {
         let Some(start) = residuals.iter().position(|&p| p != DVec2::ZERO) else { return Some(()) };
         let dir = DIRECTIONS.iter().position(|&e| residuals[start].dot(e) > 0.0)?;
         let (mut hop, mut trail) =
-            find_path(&loops, &shared, &residuals, transitions, &initial, (start, dir), &mut remaining)?;
+            find_path(&loops, &shared, &residuals, transitions, &initial, (start, dir), &mut search)?;
         loop {
             let value = transitions[hop.seam].translation.as_dvec2() + hop.delta;
             transitions[hop.seam].translation = grid_translation(value)?;
@@ -132,18 +153,20 @@ fn find_path(
     transitions: &[UvSeamTransition],
     initial: &[DVec2],
     (start, direction): (usize, usize),
-    remaining: &mut usize,
+    search: &mut Search,
 ) -> Option<(Hop, Vec<Option<Hop>>)> {
     let mut trail: Vec<Option<Hop>> = (0..loops.len()).map(|_| None).collect();
     let mut queue = VecDeque::from([(start, direction)]);
     while let Some((i, dir)) = queue.pop_front() {
         for &term in &loops[i] {
-            *remaining = remaining.checked_sub(1)?;
+            search.probes = search.probes.checked_sub(1)?;
             // Cancel one cell in this fan, expressed in the seam frame.
             let delta_dir = (dir + 2 + 4 - usize::from(term.turns)) % 4;
             let delta = DIRECTIONS[delta_dir];
             let next_value = transitions[term.seam].translation.as_dvec2() + delta;
-            if (next_value - initial[term.seam]).abs().max_element() > 1.0 || grid_translation(next_value).is_none() {
+            if (next_value - initial[term.seam]).abs().max_element() > search.shift_limit
+                || grid_translation(next_value).is_none()
+            {
                 continue;
             }
             let hop = Hop { from: i, seam: term.seam, delta };

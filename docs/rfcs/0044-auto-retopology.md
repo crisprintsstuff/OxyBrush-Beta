@@ -327,6 +327,29 @@ flow. An island that still fails stops the preview. The cages stay separate with
 one step. Rebuilding creates new topology, so the remesh preview reports
 when applying will remove the old UV layout.
 
+### Shared chart grid preview
+
+Enable **Try shared chart grid** in **OxyRemesh flow guides…** to try
+extracting quad rows over chart seams. Each cut edge gets a quarter-turn
+and an integer translation. At the seam, fit both charts to the same grid
+nodes. Refit chart interiors together against the surface direction field.
+During extraction, join matching seam crossings and omit intermediate
+seam samples along nearly straight edges so a quad can span the cut.
+
+The preview can use this grid for the coarse cage in **Refine coarse flow**.
+It reports how many islands used the grid when another method title covers
+the whole result. The option defaults to off. If the fit folds a chart,
+misses too much of the source, or fails the topology or winding checks,
+preview continues with regular OxyRemesh.
+
+The rotated-seam strip and cut-plane tests both produce connected quads.
+On the repaired Ork with three shoulder-to-arm guides, the shared fit
+folded charts at both 25,000 and 100,000 requested faces. The regular
+refined cage preserved the baseline crease coverage of 54% and 71%,
+respectively. None of the three guides formed a full connected row at
+either target. A usable grid on this sculpt still requires a cut layout
+and integer transitions that allow a nonfolding fit.
+
 ### Refine coarse flow
 
 In **OxyRemesh flow guides**, choose **One pass** or **Two passes** under

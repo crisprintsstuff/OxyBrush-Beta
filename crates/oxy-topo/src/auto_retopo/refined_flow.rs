@@ -35,19 +35,20 @@ pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Resu
     options.pure_quad = true;
     options.target_faces = options.target_faces.div_ceil(multiplier);
     options.prefer_source_mesh &= source.triangle_count() <= options.target_faces as usize * 8;
-    let mesh = if source.island_ids().contains(&1) {
-        closed_islands::remesh_with(source, options, |shell, options| refine(shell, options, passes))
-            .map_err(|error| match error {
+    let mut result = if source.island_ids().contains(&1) {
+        closed_islands::remesh_with(source, options, |shell, options| refine(shell, options, passes)).map_err(
+            |error| match error {
                 AutoRetopoError::IslandBudget { islands, minimum } => {
                     AutoRetopoError::IslandBudget { islands, minimum: minimum.saturating_mul(multiplier) }
                 }
                 other => other,
-            })?
-            .mesh
+            },
+        )?
     } else {
         refine(source, options, passes)?
     };
-    Ok(AutoRetopoResult { mesh, method: AutoRetopoMethod::RefinedFlow })
+    result.method = AutoRetopoMethod::RefinedFlow;
+    Ok(result)
 }
 
 /// Densify curved guide spans for measuring the edge fit against the source.
@@ -75,23 +76,27 @@ pub fn surface_guides(source: &Mesh, guides: &[Vec<Vec3>], target_faces: u32) ->
         .collect()
 }
 
-fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
+fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<AutoRetopoResult, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
     let rounded = super::box_charts::extract_rounded(source, &options)
         .and_then(|cage| refine_cage(source, &options, passes, cage).ok());
     let rounded_grid = rounded.is_some();
-    let mut projected = if let Some(cage) = rounded {
-        cage
+    let refine_field = || {
+        let result = solve(source, options.clone(), true)?;
+        let projected = refine_cage(source, &options, passes, result.mesh)?;
+        Ok((projected, result.shared_grid_islands))
+    };
+    let (mut projected, shared_grid_islands) = if let Some(cage) = rounded {
+        (cage, 0)
     } else if let Some(guides) = options
         .snap_to_surface
         .then(|| refined_guides::coarse_guides(source, &options.orientation_constraints, options.target_faces, passes))
         .flatten()
     {
         let guided_options = AutoRetopoOptions { orientation_constraints: guides, ..options.clone() };
-        refine_traced_cage(source, &options, guided_options, passes)
-            .or_else(|_| refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh))?
+        refine_traced_cage(source, &options, guided_options, passes).or_else(|_| refine_field())?
     } else {
-        refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh)?
+        refine_field()?
     };
     if !rounded_grid && let Some(reference) = projected.reference.take() {
         let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
@@ -101,7 +106,7 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
     if transfer_attributes {
         crate::transfer_attributes(&[source], &mut projected.mesh);
     }
-    Ok(projected.mesh)
+    Ok(AutoRetopoResult { mesh: projected.mesh, method: AutoRetopoMethod::RefinedFlow, shared_grid_islands })
 }
 
 fn refine_traced_cage(
@@ -109,8 +114,9 @@ fn refine_traced_cage(
     options: &AutoRetopoOptions,
     guided_options: AutoRetopoOptions,
     passes: u8,
-) -> Result<ProjectedCage, AutoRetopoError> {
-    let coarse = solve(source, guided_options.clone(), true)?.mesh;
+) -> Result<(ProjectedCage, u32), AutoRetopoError> {
+    let result = solve(source, guided_options.clone(), true)?;
+    let coarse = result.mesh;
     let original = refine_cage(source, options, passes, coarse.clone());
     let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
     let angle = options.sharp_angle_deg;
@@ -119,7 +125,7 @@ fn refine_traced_cage(
     let fixed = fixed_vertices(&coarse, &rows, angle);
     let anchors = fixed.iter().enumerate().filter_map(|(i, &fixed)| fixed.then_some(i as u32));
     let Some(targets) = super::guide_pairs::align_cage(&coarse, &guided_options, spacing, anchors) else {
-        return original;
+        return original.map(|cage| (cage, result.shared_grid_islands));
     };
     let sources = [source];
     let projector = crate::SurfaceProjector::new(&sources);
@@ -160,10 +166,10 @@ fn refine_traced_cage(
                 improves_strokes(reference, &preview::measure(source, &candidate.mesh, &paths, &dense_options))
             })
         {
-            return Ok(candidate);
+            return Ok((candidate, result.shared_grid_islands));
         }
     }
-    original
+    original.map(|cage| (cage, result.shared_grid_islands))
 }
 
 fn improves_strokes(before: &preview::Quality, after: &preview::Quality) -> bool {

@@ -4,6 +4,7 @@ use glam::{DVec2, IVec2, Vec2};
 
 use crate::uv_cut::UvCutTopology;
 
+mod grid;
 mod loops;
 
 /// Map the first side of a cut to its second side, rotating counterclockwise
@@ -93,6 +94,18 @@ impl SeamForest {
     }
 }
 
+struct Grid {
+    coordinates: Vec<DVec2>,
+    maps: Vec<(usize, Transform)>,
+    fixed: Vec<bool>,
+}
+
+impl Grid {
+    fn into_uvs(self) -> Vec<Vec2> {
+        self.coordinates.into_iter().map(|uv| uv.as_vec2()).collect()
+    }
+}
+
 impl UvCutTopology {
     /// Prefer the closest grid transitions. When independent rounding is
     /// inconsistent, keep the best fits first and close each translation
@@ -100,6 +113,22 @@ impl UvCutTopology {
     /// Neighboring loops can then trade a cell of translation across
     /// their shared seam before the exact fit checks every cycle.
     pub fn fit_automatic_seam_uvs(&self, initial: &[Vec2]) -> Option<Vec<Vec2>> {
+        self.automatic_grid(initial, false).map(Grid::into_uvs)
+    }
+
+    /// Fit chart gradients while holding the same integer transitions on
+    /// both sides of every cut. A seam adjustment can move chart interiors.
+    pub(crate) fn fit_shared_grid_uvs(
+        &self,
+        initial: &[Vec2],
+        step: impl Fn(usize, usize) -> Vec2,
+    ) -> Option<Vec<Vec2>> {
+        let mut grid = self.automatic_grid(initial, true)?;
+        grid::fit(&mut grid, &self.triangles, initial, step)?;
+        Some(grid.into_uvs())
+    }
+
+    fn automatic_grid(&self, initial: &[Vec2], shared: bool) -> Option<Grid> {
         let candidates = self
             .seams
             .iter()
@@ -110,21 +139,25 @@ impl UvCutTopology {
             })
             .collect::<Option<Vec<_>>>()?;
         let mut transitions: Vec<_> = candidates.iter().map(|&(transition, _)| transition).collect();
-        if let Some(fitted) = self.fit_seam_uvs(initial, &transitions) {
+        if let Some(fitted) = self.resolve_grid(initial, &transitions) {
             return Some(fitted);
         }
         let mut order: Vec<_> = (0..self.seams.len()).collect();
         order.sort_unstable_by(|&a, &b| candidates[a].1.total_cmp(&candidates[b].1).then(a.cmp(&b)));
         if self.close_in_order(&mut transitions, &order, initial.len()).is_some()
-            && let Some(fitted) = self.fit_seam_uvs(initial, &transitions)
+            && let Some(fitted) = self.resolve_grid(initial, &transitions)
         {
             return Some(fitted);
         }
         for (transition, (nearest, _)) in transitions.iter_mut().zip(candidates) {
             *transition = nearest;
         }
-        loops::close(self, &mut transitions)?;
-        self.fit_seam_uvs(initial, &transitions)
+        if shared {
+            loops::close_shared(self, &mut transitions)?;
+        } else {
+            loops::close(self, &mut transitions)?;
+        }
+        self.resolve_grid(initial, &transitions)
     }
 
     fn close_in_order(&self, transitions: &mut [UvSeamTransition], order: &[usize], vertex_count: usize) -> Option<()> {
@@ -156,6 +189,10 @@ impl UvCutTopology {
     /// Return `None` if the transitions conflict or cannot be represented
     /// at the precision required by the isoline extractor.
     pub fn fit_seam_uvs(&self, initial: &[Vec2], transitions: &[UvSeamTransition]) -> Option<Vec<Vec2>> {
+        self.resolve_grid(initial, transitions).map(Grid::into_uvs)
+    }
+
+    fn resolve_grid(&self, initial: &[Vec2], transitions: &[UvSeamTransition]) -> Option<Grid> {
         const EPS: f64 = 1e-4;
         if self.seams.len() != transitions.len()
             || self.source_vertices.len() != initial.len()
@@ -173,7 +210,9 @@ impl UvCutTopology {
         }
 
         let mut maps = vec![None; initial.len()];
-        let mut output = initial.to_vec();
+        let mut output: Vec<_> = initial.iter().map(|uv| uv.as_dvec2()).collect();
+        let mut frames: Vec<_> = (0..initial.len()).map(|i| (i, Transform::IDENTITY)).collect();
+        let mut pinned = vec![false; initial.len()];
         let mut component = Vec::new();
         for root in 0..initial.len() {
             if maps[root].is_some() || edges[root].is_empty() {
@@ -216,20 +255,24 @@ impl UvCutTopology {
                     }
                 }
             }
+            pinned[root] = fixed.is_some();
             let uv = fixed.unwrap_or(sum / component.len() as f64);
             for &i in &component {
-                output[i] = maps[i]?.apply(uv).as_vec2();
+                let transform = maps[i]?;
+                frames[i] = (root, transform);
+                output[i] = transform.apply(uv);
             }
         }
         for (i, row) in edges.iter().enumerate() {
             for &(j, map) in row {
-                let error = (map.apply(output[i].as_dvec2()) - output[j].as_dvec2()).abs().max_element();
+                let error =
+                    (map.apply(output[i].as_vec2().as_dvec2()) - output[j].as_vec2().as_dvec2()).abs().max_element();
                 if !error.is_finite() || error > EPS {
                     return None;
                 }
             }
         }
-        Some(output)
+        Some(Grid { coordinates: output, maps: frames, fixed: pinned })
     }
 }
 
@@ -275,6 +318,31 @@ mod tests {
             let mapped = Vec2::new(-output[a].y + 3.0, output[a].x - 2.0);
             assert!((output[b] - mapped).length() < 1e-5);
         }
+    }
+
+    #[test]
+    fn joint_fit_distributes_rounding_across_both_chart_interiors() {
+        let cut = UvCutTopology::from_seams(&[[0, 1, 2], [1, 0, 3]], &[[0, 1]]).unwrap();
+        let a = Vec2::new(0.2, 0.2);
+        let b = Vec2::new(2.2, 0.2);
+        let turn = |p: Vec2| Vec2::new(-p.y, p.x);
+        let shift = Vec2::new(5.4, -3.2);
+        let initial = [a, b, Vec2::new(0.2, 2.0), turn(b) + shift, turn(a) + shift, turn(Vec2::new(0.2, -1.0)) + shift];
+        let independent = cut.fit_automatic_seam_uvs(&initial).unwrap();
+        let shared = cut.fit_shared_grid_uvs(&initial, |a, b| initial[b] - initial[a]).unwrap();
+        let [first, second] = cut.seams[0];
+        for (a, b) in first.into_iter().zip(second) {
+            assert!(shared[b].distance(turn(shared[a]) + Vec2::new(5.0, -3.0)) < 1e-5);
+        }
+        let energy = |uv: &[Vec2]| -> f32 {
+            cut.triangles
+                .iter()
+                .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+                .map(|[a, b]| ((uv[b] - uv[a]) - (initial[b] - initial[a])).length_squared())
+                .sum()
+        };
+        assert!(energy(&shared) < energy(&independent) * 0.1);
+        assert!(shared[2].distance(initial[2]) > 0.1 && shared[5].distance(initial[5]) > 0.1);
     }
 
     #[test]
