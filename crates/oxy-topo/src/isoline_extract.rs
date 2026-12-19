@@ -65,7 +65,7 @@ pub fn extract_isoline_mesh(
         return None;
     }
     let corner_uvs: Vec<_> = triangles.iter().map(|t| t.map(|v| vertex_uvs[v as usize])).collect();
-    extract_chart_graph(positions, triangles, &corner_uvs, rho)
+    extract_chart_graph(positions, triangles, &corner_uvs, rho, false)
 }
 
 /// Extract using one UV per triangle corner. Neighboring triangles may use
@@ -80,7 +80,20 @@ pub fn extract_corner_isolines(
     if !charts_share_integer_grid(triangles, corner_uvs) {
         return None;
     }
-    extract_chart_graph(positions, triangles, corner_uvs, rho)
+    extract_chart_graph(positions, triangles, corner_uvs, rho, false)
+}
+
+/// Extract grid cells without treating an isoline's crossings of source
+/// triangle edges as extra polygon corners.
+pub(crate) fn extract_shared_grid_isolines(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    corner_uvs: &[[Vec2; 3]],
+    rho: f32,
+) -> Option<IsolineMesh> {
+    charts_share_integer_grid(triangles, corner_uvs)
+        .then(|| extract_chart_graph(positions, triangles, corner_uvs, rho, true))
+        .flatten()
 }
 
 fn charts_share_integer_grid(triangles: &[[u32; 3]], corner_uvs: &[[Vec2; 3]]) -> bool {
@@ -132,6 +145,7 @@ fn extract_chart_graph(
     triangles: &[[u32; 3]],
     corner_uvs: &[[Vec2; 3]],
     rho: f32,
+    merge_grid_segments: bool,
 ) -> Option<IsolineMesh> {
     if positions.len() < 3 || triangles.is_empty() || corner_uvs.len() != triangles.len() || rho <= 1e-8 {
         return None;
@@ -178,6 +192,9 @@ fn extract_chart_graph(
     collapse_short_edges(&mut cross_points, &mut adj, (rho * 0.02).max(1e-7));
     // One dangling pass only — aggressive pruning starved face cycles.
     remove_dangling(&mut adj);
+    if merge_grid_segments {
+        join_grid_segments(&cross_points, &mut adj, rho);
+    }
 
     let mut faces = extract_cycles(&cross_points, &adj, &cross_src, triangles, positions);
     if faces.is_empty() {
@@ -298,6 +315,29 @@ fn extract_triangle_connections(
             }
             connect(end);
         }
+    }
+}
+
+fn join_grid_segments(points: &[Vec3], adj: &mut [HashSet<u32>], rho: f32) {
+    for i in 0..adj.len() as u32 {
+        let mut neighbors = adj[i as usize].iter().copied();
+        let (Some(a), Some(b), None) = (neighbors.next(), neighbors.next(), neighbors.next()) else {
+            continue;
+        };
+        let [a_pos, center, b_pos] = [a, i, b].map(|v| points[v as usize]);
+        let before = (center - a_pos).normalize_or_zero();
+        let after = (b_pos - center).normalize_or_zero();
+        if before.dot(after) < 0.8
+            || adj[a as usize].contains(&b)
+            || a_pos.distance_squared(b_pos) > (3.0 * rho).powi(2)
+        {
+            continue;
+        }
+        adj[i as usize].clear();
+        adj[a as usize].remove(&i);
+        adj[b as usize].remove(&i);
+        adj[a as usize].insert(b);
+        adj[b as usize].insert(a);
     }
 }
 
@@ -697,6 +737,33 @@ mod tests {
                         .all(|&corner| face.iter().any(|&v| out.positions[v as usize].distance_squared(corner) < 1e-10))
             }));
         }
+    }
+
+    #[test]
+    fn shared_grid_joins_a_quad_across_a_rotated_chart_seam() {
+        let uv = [
+            Vec2::new(0.2, 0.2),
+            Vec2::new(2.2, 0.2),
+            Vec2::new(4.2, 0.2),
+            Vec2::new(0.2, 4.2),
+            Vec2::new(2.2, 4.2),
+            Vec2::new(4.2, 4.2),
+        ];
+        let positions = uv.map(|p| p.extend(0.0));
+        let triangles = [[0, 1, 3], [1, 4, 3], [1, 2, 4], [2, 5, 4]];
+        let mut charts = triangles.map(|tri| tri.map(|i| uv[i as usize]));
+        for chart in &mut charts[2..] {
+            *chart = chart.map(|p| Vec2::new(-p.y, p.x) + Vec2::new(6.0, -3.0));
+        }
+        let out = extract_shared_grid_isolines(&positions, &triangles, &charts, 1.0).unwrap();
+        let corners =
+            [Vec3::new(2.0, 2.0, 0.0), Vec3::new(3.0, 2.0, 0.0), Vec3::new(3.0, 3.0, 0.0), Vec3::new(2.0, 3.0, 0.0)];
+        assert!(out.faces.iter().any(|face| {
+            face.len() == 4
+                && corners
+                    .iter()
+                    .all(|&corner| face.iter().any(|&vertex| out.positions[vertex as usize].distance(corner) < 1e-4))
+        }));
     }
 
     #[test]

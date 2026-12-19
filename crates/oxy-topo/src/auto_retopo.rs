@@ -15,6 +15,7 @@
 //! and adaptivity / anisotropy knobs (paper §3.7).
 
 mod box_charts;
+mod chart_grid;
 mod closed_islands;
 pub mod guide_grid;
 mod guide_pairs;
@@ -93,6 +94,8 @@ pub struct AutoRetopoOptions {
     /// Fit the source triangles first when they already come from a sampled
     /// surface. If that fit fails, use the usual resample and voxel fallback.
     pub prefer_source_mesh: bool,
+    /// Experimentally fit the cut surface as one coupled integer grid.
+    pub shared_chart_grid: bool,
 }
 
 impl Default for AutoRetopoOptions {
@@ -113,6 +116,7 @@ impl Default for AutoRetopoOptions {
             // Autoremesher isotropic preprocess (voxel remesh near ρ).
             resample: true,
             prefer_source_mesh: false,
+            shared_chart_grid: false,
         }
     }
 }
@@ -209,11 +213,14 @@ pub fn auto_retopo(source: &Mesh, opts: AutoRetopoOptions) -> Result<Mesh, AutoR
 pub struct AutoRetopoResult {
     pub mesh: Mesh,
     pub method: AutoRetopoMethod,
+    /// Number of output islands reconstructed on the shared chart grid.
+    pub shared_grid_islands: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoRetopoMethod {
     Field,
+    SharedChartGrid,
     BoxCharts,
     LockedLoop,
     OpenRim { field_error: AutoRetopoError },
@@ -245,7 +252,8 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         if opts.transfer_attributes {
             crate::transfer_attributes(&[source], &mut mesh);
         }
-        AutoRetopoResult { mesh, method }
+        let shared_grid_islands = u32::from(method == AutoRetopoMethod::SharedChartGrid);
+        AutoRetopoResult { mesh, method, shared_grid_islands }
     };
     let input_watertight = crate::check_watertight(source);
     let source_rims = (!input_watertight).then(|| open_rim::Rims::of(source)).flatten();
@@ -302,8 +310,8 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
             projector.get_or_init(|| crate::SurfaceProjector::new(&sources)).project(out);
         }
     };
-    let try_field = |mesh: &Mesh, rho: f32| {
-        let mut out = keep_largest_component(extract_field_mesh(mesh, &opts, rho, input_watertight, &sizing)?)?;
+    let accept_field = |extracted: Mesh, shared_grid| {
+        let mut out = keep_largest_component(extracted)?;
         if input_watertight {
             out = close_field_extract(out, opts.pure_quad)?;
         }
@@ -314,7 +322,28 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
             return Err(AutoRetopoError::ChangedTopology);
         }
         check_coverage(&out)?;
-        snap(&mut out);
+        if shared_grid {
+            if input_watertight && closed_euler(&out) != *source_euler.get_or_init(|| closed_euler(cage_source())) {
+                return Err(AutoRetopoError::ChangedTopology);
+            }
+            if opts.snap_to_surface && !guide_pairs::snap_without_flips(&mut out, snap) {
+                return Err(AutoRetopoError::UnsafeRefinedProjection);
+            }
+            let topology = oxy_mesh::topo::inspect_import(&out);
+            if topology.topology.non_manifold_edge_count > 0
+                || topology.topology.degenerate_triangle_count > 0
+                || topology.inconsistent_winding_edges > 0
+                || topology.duplicate_triangles > 0
+                || topology.zero_area_triangles > 0
+            {
+                return Err(AutoRetopoError::ChangedTopology);
+            }
+            if !covers_source_samples(source, &out, rho_target) {
+                return Err(AutoRetopoError::IncompleteSurface);
+            }
+        } else {
+            snap(&mut out);
+        }
         check_coverage(&out)?;
         if let Some(rims) = &source_rims {
             let output_rims = open_rim::Rims::of(&out).ok_or(AutoRetopoError::ChangedTopology)?;
@@ -325,13 +354,15 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
                 return Err(AutoRetopoError::IncompleteSurface);
             }
         }
-        Ok(out)
+        let method = if shared_grid { AutoRetopoMethod::SharedChartGrid } else { AutoRetopoMethod::Field };
+        Ok((out, method))
     };
+    let try_field = |mesh: &Mesh, rho| extract_field_mesh(mesh, &opts, rho, input_watertight, &sizing, accept_field);
 
     if let Some(rims) = &source_rims {
         // Voxel resampling can cap a sheet before the field is fitted.
         return match try_field(source, rho_target) {
-            Ok(mesh) => Ok(finish(mesh, AutoRetopoMethod::Field)),
+            Ok((mesh, method)) => Ok(finish(mesh, method)),
             Err(error) if opts.singularity_attractors.is_empty() => {
                 let Some(mesh) = open_rim::recover(source, rims, &opts, rho_target, &sizing, snap) else {
                     return Err(error);
@@ -375,7 +406,7 @@ fn solve(source: &Mesh, opts: AutoRetopoOptions, preserve_island: bool) -> Resul
         fit_resampled(false).unwrap_or_else(|| try_field(source, rho_target))
     };
     let (out, method) = match candidate {
-        Ok(out) => (out, AutoRetopoMethod::Field),
+        Ok(result) => result,
         Err(error) if input_watertight => {
             let try_charts = || {
                 radial_charts::extract(source, &opts, rho_target).filter(|mesh| {
@@ -615,13 +646,14 @@ fn voxel_fallback(
     best
 }
 
-fn extract_field_mesh(
+fn extract_field_mesh<T>(
     mesh: &Mesh,
     opts: &AutoRetopoOptions,
     rho: f32,
     input_watertight: bool,
     sizing: &Sizing<'_>,
-) -> Result<Mesh, AutoRetopoError> {
+    accept: impl Fn(Mesh, bool) -> Result<T, AutoRetopoError>,
+) -> Result<T, AutoRetopoError> {
     let mut graph = Graph::from_mesh(mesh, opts.sharp_angle_deg);
     let adaptivity = opts.adaptivity.clamp(0.0, 1.0);
     let anisotropy = opts.anisotropy.clamp(0.0, 1.0);
@@ -674,7 +706,18 @@ fn extract_field_mesh(
         smooth_position(&graph, &o, &mut p, rho, opts.extrinsic, anisotropy);
     }
 
+    if opts.shared_chart_grid
+        && let Some(extracted) = extract_shared_chart_grid(mesh, &graph, &o, rho, input_watertight)
+        && let Ok(candidate) =
+            field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, true))
+    {
+        return Ok(candidate);
+    }
     let extracted = extract_with_isoline(mesh, &graph, &o, &p, rho, input_watertight)?;
+    field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, false))
+}
+
+fn field_mesh_from_extract(extracted: Extracted, rho: f32, pure_quad: bool) -> Result<Mesh, AutoRetopoError> {
     if extracted.faces.is_empty() {
         return Err(AutoRetopoError::Degenerate);
     }
@@ -686,7 +729,7 @@ fn extract_field_mesh(
     if extracted.faces.is_empty() {
         return Err(AutoRetopoError::Degenerate);
     }
-    mesh_from_polygons(&extracted, opts.pure_quad)
+    mesh_from_polygons(&extracted, pure_quad)
 }
 
 fn mesh_from_polygons(polygons: &Extracted, pure_quad: bool) -> Result<Mesh, AutoRetopoError> {
@@ -813,6 +856,10 @@ pub fn prepare_uv_cuts(
 }
 
 fn prepare_cuts(triangles: &[[u32; 3]], field: &CombedField) -> Option<crate::uv_cut::UvCutTopology> {
+    crate::uv_cut::UvCutTopology::complete(triangles, &required_chart_cuts(triangles, field))
+}
+
+fn required_chart_cuts(triangles: &[[u32; 3]], field: &CombedField) -> Vec<[u32; 2]> {
     let residual: HashSet<_> = field.residual_edges().collect();
     let mut seen = HashSet::with_capacity(residual.len());
     let mut seams = Vec::with_capacity(residual.len());
@@ -824,7 +871,7 @@ fn prepare_cuts(triangles: &[[u32; 3]], field: &CombedField) -> Option<crate::uv
             }
         }
     }
-    crate::uv_cut::UvCutTopology::complete(triangles, &seams)
+    seams
 }
 
 /// Fit UV differences on each connected component. Residual quarter turns
@@ -852,8 +899,16 @@ fn fit_field_coordinates(positions: &[Vec3], frequency: &[f32], field: CombedFie
         let across = (normals[i].cross(frames[i]) + normals[j].cross(frames[j])) * 0.5;
         Vec2::new(edge.dot(along), edge.dot(across))
     };
-    let mut coordinates = vec![Vec2::ZERO; positions.len()];
-    let mut anchored = vec![false; positions.len()];
+    integrate_chart_steps(&neighbors, traversal, edge_step)
+}
+
+fn integrate_chart_steps(
+    neighbors: &[Vec<u32>],
+    traversal: Vec<(usize, Option<usize>)>,
+    edge_step: impl Fn(usize, usize) -> Vec2,
+) -> Vec<Vec2> {
+    let mut coordinates = vec![Vec2::ZERO; neighbors.len()];
+    let mut anchored = vec![false; neighbors.len()];
     for (i, parent) in traversal {
         if let Some(j) = parent {
             coordinates[i] = coordinates[j] + edge_step(j, i);
@@ -885,6 +940,17 @@ fn fit_cut_charts(
     orientations: &[Vec3],
     rho: f32,
 ) -> Option<Vec<[Vec2; 3]>> {
+    let initial = fit_cut_coordinates(cut, graph, orientations, rho)?;
+    let fitted = cut.fit_automatic_seam_uvs(&initial)?;
+    Some(cut.triangles.iter().map(|t| rebase_chart(t.map(|v| fitted[v]))).collect())
+}
+
+fn fit_cut_coordinates(
+    cut: &crate::uv_cut::UvCutTopology,
+    graph: &Graph,
+    orientations: &[Vec3],
+    rho: f32,
+) -> Option<Vec<Vec2>> {
     let gather = |values: &[Vec3]| -> Vec<Vec3> { cut.source_vertices.iter().map(|&v| values[v as usize]).collect() };
     let positions = gather(&graph.positions);
     let normals = gather(&graph.normals);
@@ -906,9 +972,7 @@ fn fit_cut_charts(
         row.dedup();
     }
     let field = comb_field(&normals, &orientations, neighbors);
-    let initial = fit_field_coordinates(&positions, &frequency, field, rho);
-    let fitted = cut.fit_automatic_seam_uvs(&initial)?;
-    Some(cut.triangles.iter().map(|t| rebase_chart(t.map(|v| fitted[v]))).collect())
+    Some(fit_field_coordinates(&positions, &frequency, field, rho))
 }
 
 fn build_field_uvs(g: &Graph, o: &[Vec3], p: &[Vec3], rho: f32) -> Vec<glam::Vec2> {
@@ -938,6 +1002,50 @@ fn build_field_uvs(g: &Graph, o: &[Vec3], p: &[Vec3], rho: f32) -> Vec<glam::Vec
         }
     }
     uvs
+}
+
+fn extract_shared_chart_grid(
+    mesh: &Mesh,
+    graph: &Graph,
+    orientations: &[Vec3],
+    rho: f32,
+    watertight: bool,
+) -> Option<Extracted> {
+    let field = comb_field(&graph.normals, orientations, graph.neighbors.clone());
+    let required = required_chart_cuts(&mesh.triangles, &field);
+    let cut = crate::uv_cut::UvCutTopology::complete(&mesh.triangles, &required)?;
+    let compact = cut.trim_cut_branches(&mesh.triangles, &required);
+    compact
+        .iter()
+        .chain(std::iter::once(&cut))
+        .find_map(|cut| extract_shared_cut(mesh, graph, orientations, rho, watertight, cut))
+}
+
+fn extract_shared_cut(
+    mesh: &Mesh,
+    graph: &Graph,
+    orientations: &[Vec3],
+    rho: f32,
+    watertight: bool,
+    cut: &crate::uv_cut::UvCutTopology,
+) -> Option<Extracted> {
+    if cut.seams.is_empty() {
+        return None;
+    }
+    let initial = chart_grid::coordinates(cut, graph, orientations, rho)?;
+    let fitted = cut.fit_shared_grid_uvs(&initial.uv, |a, b| initial.step(a, b))?;
+    let charts: Vec<_> = cut.triangles.iter().map(|t| rebase_chart(t.map(|v| fitted[v]))).collect();
+    if charts.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 1e-6) {
+        return None;
+    }
+    let output = crate::isoline_extract::extract_shared_grid_isolines(&graph.positions, &mesh.triangles, &charts, rho)?;
+    let target = (surface_area(mesh) / (rho * rho)).round() as usize;
+    let counts = polygon_edge_counts(&output.faces);
+    let boundaries = counts.values().filter(|&&count| count == 1).count();
+    (output.faces.len() >= (target / 2).max(16)
+        && counts.values().all(|&count| count <= 2)
+        && if watertight { boundaries == 0 } else { boundaries < output.faces.len() / 2 })
+    .then_some(Extracted { positions: output.positions, faces: output.faces })
 }
 
 /// Prefer Autoremesher-style UV isolines when they cover enough of the surface;
@@ -2395,6 +2503,27 @@ mod tests {
             first.map(|i| mesh.positions[cut.source_vertices[i] as usize]).into_iter().sum::<Vec3>(),
             Vec3::X + Vec3::Y
         );
+    }
+
+    #[test]
+    fn shared_grid_extracts_connected_cells_through_a_cut_plane() {
+        let mesh = oxy_mesh::primitives::plane(10, 10.0);
+        let graph = Graph::from_mesh(&mesh, 45.0);
+        let seams: Vec<_> = mesh
+            .triangles
+            .iter()
+            .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+            .filter(|[a, b]| [*a, *b].into_iter().all(|i| mesh.positions[i as usize].x.abs() < 1e-5))
+            .collect();
+        let cut = crate::uv_cut::UvCutTopology::from_seams(&mesh.triangles, &seams).unwrap();
+        assert!(!cut.seams.is_empty());
+        let orientations = vec![Vec3::X; mesh.vertex_count()];
+        let output =
+            extract_shared_cut(&mesh, &graph, &orientations, 1.0, false, &cut).expect("shared grid crosses the cut");
+        assert!(output.faces.len() >= 80);
+        let result = mesh_from_polygons(&output, false).unwrap();
+        assert_eq!(component_tri_sizes(&result).0, 1);
+        assert!(result.bounds().min.x <= -4.0 && result.bounds().max.x >= 4.0);
     }
 
     #[test]

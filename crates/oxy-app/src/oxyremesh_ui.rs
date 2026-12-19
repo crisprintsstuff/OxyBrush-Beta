@@ -320,12 +320,14 @@ pub(crate) fn calculate(ed: &mut Editor) {
             .collect();
         if rebuilt {
             output.method = AutoRetopoMethod::LockedLoop;
+            output.shared_grid_islands = 0;
         }
         let mut grid_missed = false;
         if let Some([a, b]) = grid {
             if let Some(result) = guide_grid::fit(&mesh, &output.mesh, [&a, &b], &options) {
                 output.mesh = result;
                 output.method = AutoRetopoMethod::GuideGrid;
+                output.shared_grid_islands = 0;
             } else {
                 grid_missed = true;
             }
@@ -383,6 +385,7 @@ pub(crate) fn finish(doc: &mut Document, preview: Preview) -> String {
     } else {
         match preview.output.method {
             AutoRetopoMethod::Field | AutoRetopoMethod::LockedLoop => "OxyRemesh preview ready",
+            AutoRetopoMethod::SharedChartGrid => "OxyRemesh fitted a shared chart grid",
             AutoRetopoMethod::GuideGrid => "OxyRemesh fit a grid between the guides",
             AutoRetopoMethod::OpenRim { .. } => "OxyRemesh preserved the open boundaries",
             AutoRetopoMethod::BoxCharts => "OxyRemesh built a quad grid along the box edges",
@@ -842,6 +845,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         .on_hover_text("Use two open guides on the same surface as the outer rows of a quad grid.")
                         .changed();
                 }
+                changed |= ui.checkbox(&mut draft.options.shared_chart_grid, "Try shared chart grid")
+                    .on_hover_text("Fit cut charts on one integer grid. Uses regular OxyRemesh when the fit fails its surface checks.")
+                    .changed();
                 let can_refine = draft.locked.is_empty() && !(draft.fit_guide_grid && draft.can_fit_grid());
                 ui.add_enabled_ui(can_refine, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -880,6 +886,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 match &preview.output.method {
                     AutoRetopoMethod::Field => {
                         ui.small("Field-aligned reconstruction");
+                    }
+                    AutoRetopoMethod::SharedChartGrid => {
+                        ui.small("Shared chart grid");
                     }
                     AutoRetopoMethod::BoxCharts => {
                         ui.small("Planar box charts");
@@ -932,6 +941,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                         ui.small("Refined coarse quad flow").on_hover_text(
                             "Subdivided the coarse cage and shortened projection moves that would flip or collapse triangles.",
                         );
+                    }
+                }
+                if draft.options.shared_chart_grid && preview.output.method != AutoRetopoMethod::SharedChartGrid {
+                    match preview.output.shared_grid_islands {
+                        0 => { ui.small("Shared chart grid was not used in this result."); }
+                        1 => { ui.small("Shared chart grid used on 1 island."); }
+                        count => { ui.small(format!("Shared chart grid used on {count} islands.")); }
                     }
                 }
                 if preview.grid_missed {
@@ -1104,7 +1120,11 @@ mod tests {
             Preview {
                 session: draft.id,
                 generation: draft.generation,
-                output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
+                output: AutoRetopoResult {
+                    mesh: oxy_mesh::primitives::cube(1, 1.0),
+                    method: AutoRetopoMethod::Field,
+                    shared_grid_islands: 0,
+                },
                 quality: Quality::default(),
                 junction_rays: None,
                 grid_missed: false,
@@ -1196,7 +1216,11 @@ mod tests {
         let failed = Preview {
             session: draft.id,
             generation: draft.generation,
-            output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
+            output: AutoRetopoResult {
+                mesh: oxy_mesh::primitives::cube(1, 1.0),
+                method: AutoRetopoMethod::Field,
+                shared_grid_islands: 0,
+            },
             quality: Quality::default(),
             junction_rays: None,
             grid_missed: false,
@@ -1229,7 +1253,11 @@ mod tests {
         let result = Preview {
             session: draft.id,
             generation: draft.generation,
-            output: AutoRetopoResult { mesh: oxy_mesh::primitives::cube(1, 1.0), method: AutoRetopoMethod::Field },
+            output: AutoRetopoResult {
+                mesh: oxy_mesh::primitives::cube(1, 1.0),
+                method: AutoRetopoMethod::Field,
+                shared_grid_islands: 0,
+            },
             quality: Quality::default(),
             junction_rays: None,
             grid_missed: false,
@@ -1296,6 +1324,8 @@ mod tests {
         ed.scene.active_mut().replace_mesh(source);
         open(&mut ed);
         let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        assert!(!draft.options.shared_chart_grid);
+        draft.options.shared_chart_grid = true;
         draft.refinement_passes = 2;
         draft.options.target_faces = 384;
 
@@ -1309,6 +1339,7 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         let preview = ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status);
         assert_eq!(preview.output.method, AutoRetopoMethod::RefinedFlow);
+        assert_eq!(preview.output.shared_grid_islands, 0);
         assert_eq!(preview.output.mesh.quad_and_triangle_counts(), (384, 0));
         let staged = preview.output.mesh.to_data();
         apply(&mut ed);

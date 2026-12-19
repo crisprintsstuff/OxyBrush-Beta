@@ -1,6 +1,6 @@
 //! Triangle corner topology for the cut surface in RFC 0044.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 
 /// A UV mesh whose vertices are shared only across uncut edges.
 ///
@@ -23,6 +23,48 @@ impl UvCutTopology {
     /// spanning forest of face adjacencies. Each component unfolds as a disk.
     pub(crate) fn complete(triangles: &[[u32; 3]], required: &[[u32; 2]]) -> Option<Self> {
         Self::build(triangles, required, true)
+    }
+
+    /// Drop redundant leaf cuts from a completed chart. Required cuts
+    /// and cuts ending on the original boundary remain anchored.
+    pub(crate) fn trim_cut_branches(&self, triangles: &[[u32; 3]], required: &[[u32; 2]]) -> Option<Self> {
+        let cuts: Vec<_> = self.seams.iter().map(|&[side, _]| side.map(|v| self.source_vertices[v])).collect();
+        let required: HashSet<_> = required.iter().copied().collect();
+        let mut boundary_edges = HashSet::new();
+        for &[a, b, c] in triangles {
+            for edge in [[a, b], [b, c], [c, a]].map(|[a, b]| [a.min(b), a.max(b)]) {
+                if !boundary_edges.insert(edge) {
+                    boundary_edges.remove(&edge);
+                }
+            }
+        }
+        let boundary: HashSet<_> = boundary_edges.into_iter().flatten().collect();
+        let mut links: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, edge) in cuts.iter().enumerate() {
+            for &v in edge {
+                links.entry(v).or_default().push(i);
+            }
+        }
+        let mut queue: VecDeque<_> = cuts.iter().flatten().copied().collect();
+        let mut kept = vec![true; cuts.len()];
+        while let Some(v) = queue.pop_front() {
+            if boundary.contains(&v) {
+                continue;
+            }
+            let mut remaining = links[&v].iter().copied().filter(|&i| kept[i]);
+            if let (Some(i), None) = (remaining.next(), remaining.next())
+                && !required.contains(&cuts[i])
+            {
+                kept[i] = false;
+                let [a, b] = cuts[i];
+                queue.push_back(if v == a { b } else { a });
+            }
+        }
+        let seams: Vec<_> = cuts.iter().zip(&kept).filter_map(|(&edge, &keep)| keep.then_some(edge)).collect();
+        if seams.is_empty() || seams.len() == cuts.len() {
+            return None;
+        }
+        Self::from_seams(triangles, &seams)
     }
 
     fn build(triangles: &[[u32; 3]], seams: &[[u32; 2]], complete: bool) -> Option<Self> {
@@ -115,6 +157,15 @@ mod tests {
         assert_eq!(cut.source_vertices.len(), source.len() + 2);
         assert_eq!(cut.seams.len(), 3);
         assert!(cut.seams.iter().any(|&[side, _]| side.map(|i| cut.source_vertices[i]) == [0, 1]));
+    }
+
+    #[test]
+    fn trimming_keeps_required_edges_and_removes_an_unused_branch() {
+        let triangles = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let original = UvCutTopology::from_seams(&triangles, &[[0, 1], [1, 2], [1, 3]]).unwrap();
+        let trimmed = original.trim_cut_branches(&triangles, &[[0, 1], [1, 2]]).unwrap();
+        let edges: Vec<_> = trimmed.seams.iter().map(|&[side, _]| side.map(|v| trimmed.source_vertices[v])).collect();
+        assert_eq!(edges, [[0, 1], [1, 2]]);
     }
 
     #[test]

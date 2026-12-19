@@ -13,13 +13,13 @@ use oxy_mesh::{EdgeSet, Mesh, MeshData};
 const MIN_FACES: u32 = 16;
 
 pub(super) fn remesh(source: &Mesh, options: AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError> {
-    remesh_with(source, options, |shell, options| solve(shell, options, true).map(|result| result.mesh))
+    remesh_with(source, options, |shell, options| solve(shell, options, true))
 }
 
 pub(super) fn remesh_with(
     source: &Mesh,
     options: AutoRetopoOptions,
-    rebuild: impl Fn(&Mesh, AutoRetopoOptions) -> Result<Mesh, AutoRetopoError>,
+    rebuild: impl Fn(&Mesh, AutoRetopoOptions) -> Result<AutoRetopoResult, AutoRetopoError>,
 ) -> Result<AutoRetopoResult, AutoRetopoError> {
     let ids = source.island_ids();
     let count = ids.iter().copied().max().unwrap_or(0) + 1;
@@ -67,6 +67,7 @@ pub(super) fn remesh_with(
     let mut groups = Vec::new();
     let mut offset = 0;
     let mut adaptivity_retries = 0;
+    let mut shared_grid_islands = 0;
     for (((id, shell), mut options), target) in shells.into_iter().zip(inputs).zip(targets) {
         options.target_faces = target;
         let uniform_group = shell
@@ -75,7 +76,7 @@ pub(super) fn remesh_with(
             .copied()
             .filter(|group| options.transfer_attributes && shell.groups.iter().all(|id| id == group));
         let shell = Mesh::from_data(shell);
-        let mesh = rebuild(&shell, options.clone())
+        let result = rebuild(&shell, options.clone())
             .or_else(|reason| {
                 if options.adaptivity <= 0.0 {
                     return Err(reason);
@@ -84,11 +85,13 @@ pub(super) fn remesh_with(
                 // requested density variation. Retry only this island and
                 // keep its guides, mask and topology checks.
                 options.adaptivity = 0.0;
-                let mesh = rebuild(&shell, options).or(Err(reason))?;
+                let result = rebuild(&shell, options).or(Err(reason))?;
                 adaptivity_retries += 1;
-                Ok(mesh)
+                Ok(result)
             })
             .map_err(|reason| AutoRetopoError::IslandFailed { island: id + 1, reason: Box::new(reason) })?;
+        shared_grid_islands += result.shared_grid_islands;
+        let mesh = result.mesh;
         diagonals.extend(mesh.quad_diagonals_ref().iter().map(|edge| edge.map(|v| v + offset)));
         offset += mesh.vertex_count() as u32;
         let mut data = mesh.to_data();
@@ -103,7 +106,11 @@ pub(super) fn remesh_with(
     let mut data = MeshData::join(&parts);
     data.groups = groups;
     let mesh = mesh_from_triangles_and_diagonals(data, diagonals);
-    Ok(AutoRetopoResult { mesh, method: AutoRetopoMethod::ClosedIslands { count, adaptivity_retries } })
+    Ok(AutoRetopoResult {
+        mesh,
+        method: AutoRetopoMethod::ClosedIslands { count, adaptivity_retries },
+        shared_grid_islands,
+    })
 }
 
 fn face_targets(areas: impl Iterator<Item = f64> + Clone, target: u32, count: u32, reserve: u32) -> Vec<u32> {
