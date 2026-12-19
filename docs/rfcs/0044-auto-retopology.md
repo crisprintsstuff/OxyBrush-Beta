@@ -392,6 +392,22 @@ the grid radially on the closed source. The usual subdivision and
 projection checks apply. Shapes without a suitable radial surface or
 with sharp creases use the regular cage solve.
 
+### Lock an open edge row
+
+Select an open guide and choose **Lock as edge row**. Preview searches for a
+connected row of existing polygon edges from the start to the end of the
+surface trace. It fits that row onto the source and holds open rim vertices
+and previously locked rows in place. Fitting keeps the face count and
+rejects steps that flip triangles, collapse their area, or reduce measured
+sharp edge coverage. **Refine coarse flow** can still supply the preview cage.
+
+**Longest connected row** estimates how much of the selected guide one
+ordered edge row follows. The local alignment score can also count pieces
+of separate rows. The overlay highlights a fitted open row between its
+endpoints. If the current mesh has no safe edge route, adjust the guide,
+try a shorter section, or unlock the row. An unmet lock blocks **Apply**
+and leaves the source unchanged.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.
