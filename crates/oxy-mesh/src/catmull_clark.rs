@@ -51,10 +51,16 @@ fn weight(sharpness: f32) -> f32 {
 /// group, pinned points stay pinned, and creases carry on to the two halves
 /// of each edge with one level less sharpness.
 pub fn subdivide(c: &Cage) -> Cage {
-    subdivide_tracked(c, None)
+    subdivide_tracked::<()>(c, None)
 }
 
-fn subdivide_tracked(c: &Cage, tracked: Option<&mut Vec<([u32; 2], f32)>>) -> Cage {
+/// Subdivide the cage and assign each tracked edge's data to both of its children.
+/// Tracks for edges absent from the cage are dropped.
+pub fn subdivide_with_edge_tracks<T: Copy>(c: &Cage, tracks: &mut Vec<([u32; 2], T)>) -> Cage {
+    subdivide_tracked(c, Some(tracks))
+}
+
+fn subdivide_tracked<T: Copy>(c: &Cage, tracked: Option<&mut Vec<([u32; 2], T)>>) -> Cage {
     let n = c.positions.len();
     let pos = &c.positions;
     // Edges in first-seen order, with their faces.
@@ -142,10 +148,11 @@ fn subdivide_tracked(c: &Cage, tracked: Option<&mut Vec<([u32; 2], f32)>>) -> Ca
     if let Some(tracked) = tracked {
         *tracked = tracked
             .iter()
-            .flat_map(|&([a, b], crease)| {
-                let mid = ep(a, b);
-                [([a, mid], crease), ([mid, b], crease)]
+            .filter_map(|&([a, b], payload)| {
+                let mid = edge_base + *edge_index.get(&edge_key(a, b))? as u32;
+                Some([([a, mid], payload), ([mid, b], payload)])
             })
+            .flatten()
             .collect();
     }
     let mut faces = Vec::with_capacity(c.faces.iter().map(|f| f.len()).sum());
@@ -190,7 +197,7 @@ pub fn preview_edges(c: &Cage, levels: u32) -> (Cage, Vec<([u32; 2], f32)>) {
     let mut out = c.clone();
     out.linked = None;
     for _ in 0..levels {
-        out = subdivide_tracked(&out, Some(&mut edges));
+        out = subdivide_with_edge_tracks(&out, &mut edges);
     }
     (out, edges)
 }

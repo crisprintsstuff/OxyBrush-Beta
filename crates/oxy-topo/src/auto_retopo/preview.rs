@@ -7,7 +7,7 @@ use oxy_mesh::{EdgeSet, Mesh};
 
 const MAX_SOURCE_FACES: usize = 100_000;
 const MAX_HIGHLIGHTS: usize = 2048;
-const MIN_ALIGNMENT: f32 = 0.866_025_4; // cos(30°), in either edge direction
+pub(super) const MIN_ALIGNMENT: f32 = 0.866_025_4; // cos(30°), in either edge direction
 
 #[derive(Default)]
 pub struct Quality {

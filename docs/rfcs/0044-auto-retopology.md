@@ -339,6 +339,13 @@ coverage against the source at the coarse cage spacing before displaying the
 result. **Apply** uses the existing undoable remesh action. A new coarse cage
 requires a new UV layout.
 
+The sharp-angle setting identifies source creases. A coarse quad edge is
+eligible when it stays close and aligned to the same crease at both ends
+and its midpoint. Fit those rows before subdividing, then project their
+descendants back to the matched crease. The winding and coverage checks
+also apply to crease fitting. Preview falls back to ordinary refinement
+if the featured cage fails those checks.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.
