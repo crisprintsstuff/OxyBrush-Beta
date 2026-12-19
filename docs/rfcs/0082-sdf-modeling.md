@@ -469,6 +469,20 @@ frames and includes rendering and readback.
 | Dispersed | 260 → 206 ms | 137 → 119 ms |
 | Overlapping | 226 → 177 ms | 127 → 111 ms |
 
+## Operand mirrors for OxyShape
+
+OxyShape supplies an optional world-origin mirror plane per shape or group
+to the shared analytic bake and ray marcher. The reflection samples the same
+operand on the opposite side of the plane, after any group transform. A
+hard union combines the two distances before the operand's Boolean and
+blend apply to the preceding field. Mirroring a group therefore preserves
+its internal cuts, and Intersect uses the union of both halves. Mirroring
+does not consume an additional stack slot.
+
+The companion owns the mirror settings in its project recipe. OxyBrush
+continues using the same analytic renderer and mesher with mirror planes
+off for its existing SDF recipes.
+
 ## Beta availability
 
 OxyBrush 6.0.0-beta.5.5 includes depth-limited carving, chisel profiles,

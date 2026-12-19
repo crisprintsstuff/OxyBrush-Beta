@@ -1490,11 +1490,21 @@ impl ViewportRenderer {
     /// Draw a draft in the opaque viewport pass alongside the polygon mesh.
     /// Clear it with `None` when leaving the draft.
     pub fn set_sdf_preview(&mut self, device: &wgpu::Device, preview: Option<SdfPreview<'_>>) {
+        self.set_sdf_preview_with_mirrors(device, preview, oxy_mesh::sdf::OperandMirrors::default());
+    }
+
+    /// Update the analytic draft with per-operand world-origin mirror planes.
+    pub fn set_sdf_preview_with_mirrors(
+        &mut self,
+        device: &wgpu::Device,
+        preview: Option<SdfPreview<'_>>,
+        mirrors: oxy_mesh::sdf::OperandMirrors,
+    ) {
         if preview.is_some() && self.sdf_preview.is_none() {
             self.sdf_preview = Some(sdf_preview::SdfPass::new(device, &self.viewport_layout, self.color_format));
         }
         if let Some(pass) = &mut self.sdf_preview {
-            pass.set(preview);
+            pass.set(preview, mirrors);
         }
     }
 

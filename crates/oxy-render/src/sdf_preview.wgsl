@@ -83,6 +83,24 @@ fn sdf_combine(field: f32, d: f32, operation: u32, width: f32) -> f32 {
     }
 }
 
+// Samples are relative to the trace origin, while the mirror planes
+// pass through the world origin.
+fn sdf_reflect(p: vec3<f32>, code: u32) -> vec3<f32> {
+    var reflected = p;
+    let axis = code - 1u;
+    reflected[axis] = -p[axis] - 2.0 * sdf.origin_pixel[axis];
+    return reflected;
+}
+
+fn sdf_operand_distance(shape: SdfShape, p: vec3<f32>) -> f32 {
+    var d = sdf_distance(shape, p - shape.center_blend.xyz);
+    if (shape.codes.w != 0u) {
+        let reflected = sdf_reflect(p, shape.codes.w);
+        d = min(d, sdf_distance(shape, reflected - shape.center_blend.xyz));
+    }
+    return d;
+}
+
 fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
     var field = base;
     for (var i = start; i < end; i++) {
@@ -99,7 +117,7 @@ fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
                 continue;
             }
         }
-        let d = sdf_distance(shape, offset);
+        let d = sdf_operand_distance(shape, p);
         field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w);
     }
     return field;
@@ -108,7 +126,7 @@ fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
 fn sdf_field(p: vec3<f32>) -> f32 {
     if (sdf.group_count.x == 0u) {
         let first = sdf.shapes[0];
-        return sdf_fold(p, sdf_distance(first, p - first.center_blend.xyz), 1u, sdf.flags.x);
+        return sdf_fold(p, sdf_operand_distance(first, p), 1u, sdf.flags.x);
     }
 
     // Larger than any supported distance. The first Add replaces it,
@@ -119,7 +137,10 @@ fn sdf_field(p: vec3<f32>) -> f32 {
     for (var i = 0u; i < sdf.group_count.x; i++) {
         let g = sdf.groups[i];
         field = sdf_fold(p, field, next, g.codes.x);
-        let inner = sdf_fold(p, empty, g.codes.x, g.codes.y);
+        var inner = sdf_fold(p, empty, g.codes.x, g.codes.y);
+        if (g.codes.w != 0u) {
+            inner = min(inner, sdf_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y));
+        }
         field = sdf_combine(field, inner, g.codes.z, g.blend.x);
         next = g.codes.y;
     }

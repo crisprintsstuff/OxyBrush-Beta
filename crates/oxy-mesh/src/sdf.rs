@@ -1,6 +1,7 @@
 //! Editable SDF primitive parameters shared by projects and the contourer.
 
 use crate::Aabb;
+use crate::symmetry::Axis;
 use glam::{EulerRot, Mat3, Quat, Vec3};
 
 pub const MAX_SHAPES: usize = 16;
@@ -423,6 +424,20 @@ pub struct Stack<'a> {
     pub groups: &'a [Group],
 }
 
+/// One world-origin mirror plane per source operand. Entries follow the
+/// original stack indices, including disabled operands.
+#[derive(Clone, Copy, Default)]
+pub struct OperandMirrors {
+    pub shapes: [Option<Axis>; MAX_SHAPES],
+    pub groups: [Option<Axis>; MAX_SHAPES],
+}
+
+impl OperandMirrors {
+    pub fn is_empty(&self) -> bool {
+        self.shapes.iter().chain(&self.groups).all(Option::is_none)
+    }
+}
+
 impl<'a> Stack<'a> {
     pub const fn flat(primitives: &'a [Primitive]) -> Self {
         Self { primitives, groups: &[] }
@@ -445,35 +460,55 @@ impl<'a> Stack<'a> {
     /// Transform child shapes and their blends once for both evaluators.
     /// Each compiled group is a span in the enabled shape list.
     pub fn prepare(self, origin: Vec3) -> PreparedStack {
-        let mut prepared = PreparedStack { shapes: Vec::with_capacity(self.primitives.len()), groups: Vec::new() };
-        let flat = |shapes: &mut Vec<_>, slice: &[Primitive]| {
-            shapes.extend(slice.iter().filter(|p| p.enabled).map(|p| {
-                let inverse = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
-                (Primitive { center: p.center - origin, ..*p }, inverse)
-            }));
+        self.prepare_with_mirrors(origin, OperandMirrors::default())
+    }
+
+    pub fn prepare_with_mirrors(self, origin: Vec3, mirrors: OperandMirrors) -> PreparedStack {
+        let mut prepared = PreparedStack {
+            shapes: Vec::with_capacity(self.primitives.len()),
+            groups: Vec::new(),
+            mirrors: [None; MAX_SHAPES],
+            origin,
+        };
+        let flat = |prepared: &mut PreparedStack, range| {
+            for index in range {
+                let p: Primitive = self.primitives[index];
+                if p.enabled {
+                    let inverse = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
+                    prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
+                    prepared.shapes.push((Primitive { center: p.center - origin, ..p }, inverse));
+                }
+            }
         };
         let mut next = 0;
-        for &group in self.groups {
-            flat(&mut prepared.shapes, &self.primitives[next..group.start]);
+        for (group_index, &group) in self.groups.iter().enumerate() {
+            flat(&mut prepared, next..group.start);
             next = group.range().end;
             if !group.enabled {
                 continue;
             }
             let start = prepared.shapes.len();
-            let members = self.primitives[group.range()]
-                .iter()
-                .filter(|p| p.enabled)
-                .skip_while(|p| p.operation != Operation::Add);
-            prepared.shapes.extend(members.map(|&p| {
-                let (p, rotation) = group.transform_shape(p);
-                (Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate()))
-            }));
+            let members = group
+                .range()
+                .filter(|&i| self.primitives[i].enabled)
+                .skip_while(|&i| self.primitives[i].operation != Operation::Add);
+            for index in members {
+                let (p, rotation) = group.transform_shape(self.primitives[index]);
+                prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
+                prepared.shapes.push((Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate())));
+            }
             let end = prepared.shapes.len();
             if start != end {
-                prepared.groups.push(PreparedGroup { start, end, operation: group.operation, blend: group.blend });
+                prepared.groups.push(PreparedGroup {
+                    start,
+                    end,
+                    operation: group.operation,
+                    blend: group.blend,
+                    mirror: mirrors.groups[group_index],
+                });
             }
         }
-        flat(&mut prepared.shapes, &self.primitives[next..]);
+        flat(&mut prepared, next..self.primitives.len());
         prepared
     }
 
@@ -489,6 +524,8 @@ pub struct PreparedStack {
     /// Model-space shapes translated by the sampling origin, with inverse rotations.
     pub shapes: Vec<(Primitive, Option<Quat>)>,
     pub groups: Vec<PreparedGroup>,
+    pub mirrors: [Option<Axis>; MAX_SHAPES],
+    origin: Vec3,
 }
 
 pub struct PreparedGroup {
@@ -496,32 +533,48 @@ pub struct PreparedGroup {
     pub end: usize,
     pub operation: Operation,
     pub blend: f32,
+    pub mirror: Option<Axis>,
 }
 
 impl PreparedStack {
+    /// Reflect a sample in a world-origin plane, accounting for the sampling origin.
+    pub fn reflect(&self, p: Vec3, axis: Axis) -> Vec3 {
+        p - (2.0 * (p + self.origin)) * axis.vector()
+    }
+
+    fn mirrored_bounds(&self, bounds: Aabb, mirror: Option<Axis>) -> Aabb {
+        let Some(axis) = mirror else { return bounds };
+        if bounds.is_empty() {
+            return bounds;
+        }
+        bounds.union(&Aabb::from_points([self.reflect(bounds.min, axis), self.reflect(bounds.max, axis)]))
+    }
+
     pub fn bounds(&self, mut bounds: Aabb) -> Aabb {
         let mut next = 0;
         let mut growth = 0.0;
-        let shape_bounds = |slice: &[(Primitive, Option<Quat>)], mut bounds: Aabb, growth: &mut f32| {
-            for &(p, inverse) in slice.iter().filter(|(p, _)| p.operation == Operation::Add) {
+        let shape_bounds = |range: std::ops::Range<usize>, mut bounds: Aabb, growth: &mut f32| {
+            for index in range.filter(|&i| self.shapes[i].0.operation == Operation::Add) {
+                let (p, inverse) = self.shapes[index];
                 *growth += if bounds.is_empty() { 0.0 } else { p.blend * 0.25 };
-                bounds = bounds.union(&p.bounds_with_rotation(inverse.map_or(Quat::IDENTITY, |q| q.conjugate())));
+                let shape = p.bounds_with_rotation(inverse.map_or(Quat::IDENTITY, |q| q.conjugate()));
+                bounds = bounds.union(&self.mirrored_bounds(shape, self.mirrors[index]));
             }
             bounds
         };
         for group in &self.groups {
-            bounds = shape_bounds(&self.shapes[next..group.start], bounds, &mut growth);
+            bounds = shape_bounds(next..group.start, bounds, &mut growth);
             next = group.end;
             if group.operation == Operation::Add {
                 let mut local_growth = 0.0;
-                let local = shape_bounds(&self.shapes[group.start..group.end], Aabb::EMPTY, &mut local_growth);
+                let local = shape_bounds(group.start..group.end, Aabb::EMPTY, &mut local_growth);
                 let local =
                     Aabb { min: local.min - Vec3::splat(local_growth), max: local.max + Vec3::splat(local_growth) };
                 growth += if bounds.is_empty() { 0.0 } else { group.blend * 0.25 };
-                bounds = bounds.union(&local);
+                bounds = bounds.union(&self.mirrored_bounds(local, group.mirror));
             }
         }
-        bounds = shape_bounds(&self.shapes[next..], bounds, &mut growth);
+        bounds = shape_bounds(next..self.shapes.len(), bounds, &mut growth);
         Aabb { min: bounds.min - Vec3::splat(growth), max: bounds.max + Vec3::splat(growth) }
     }
 }

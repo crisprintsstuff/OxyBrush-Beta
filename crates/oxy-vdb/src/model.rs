@@ -19,7 +19,7 @@ mod field;
 pub use oxy_mesh::sdf::{
     BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION,
     MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MIN_RESOLUTION,
-    MIN_SIZE, MeshSource, Operation, Primitive, Shape, Stack,
+    MIN_SIZE, MeshSource, OperandMirrors, Operation, Primitive, Shape, Stack,
 };
 
 fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
@@ -45,17 +45,26 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
 fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
     let mut next = 0;
     for group in &stack.groups {
-        field = compose_primitives(field, &stack.shapes[next..group.start], p);
-        let inner = compose_primitives(f32::INFINITY, &stack.shapes[group.start..group.end], p);
-        field = compose(field, inner, group.operation, group.blend);
+        field = compose_primitives(field, stack, next..group.start, p);
+        let inner = |sample| compose_primitives(f32::INFINITY, stack, group.start..group.end, sample);
+        let mut operand = inner(p);
+        if let Some(axis) = group.mirror {
+            operand = operand.min(inner(stack.reflect(p, axis)));
+        }
+        field = compose(field, operand, group.operation, group.blend);
         next = group.end;
     }
-    compose_primitives(field, &stack.shapes[next..], p)
+    compose_primitives(field, stack, next..stack.shapes.len(), p)
 }
 
-fn compose_primitives(field: f32, primitives: &[(Primitive, Option<Quat>)], p: Vec3) -> f32 {
-    primitives.iter().fold(field, |field, (primitive, inverse_rotation)| {
-        let shape = shape_distance(primitive.shape, p - primitive.center, *inverse_rotation);
+fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<usize>, p: Vec3) -> f32 {
+    range.fold(field, |field, index| {
+        let (primitive, inverse) = stack.shapes[index];
+        let distance = |sample| shape_distance(primitive.shape, sample - primitive.center, inverse);
+        let mut shape = distance(p);
+        if let Some(axis) = stack.mirrors[index] {
+            shape = shape.min(distance(stack.reflect(p, axis)));
+        }
         compose(field, shape, primitive.operation, primitive.blend)
     })
 }
@@ -325,6 +334,32 @@ pub fn bake_stack(
         PreviewResult::Mesh(mesh) => Ok(mesh.map(|mesh| *mesh)),
         PreviewResult::Pages(_) => unreachable!(),
     }
+}
+
+/// Bake an analytic stack with world-origin mirror planes. The two halves
+/// of each mirrored operand are united before its operation and blend.
+pub fn bake_mirrored_stack(
+    stack: Stack<'_>,
+    mirrors: OperandMirrors,
+    resolution: u32,
+    adaptive_detail: bool,
+) -> Result<Option<Mesh>, &'static str> {
+    if mirrors.is_empty() {
+        return bake_stack(None, stack, &[], resolution, adaptive_detail);
+    }
+    if !(MIN_RESOLUTION..=MAX_BAKE_RESOLUTION).contains(&resolution) || !stack.valid() {
+        return Err("SDF stack has invalid operands or exceeds its resolution limit");
+    }
+    let bounds = stack.prepare_with_mirrors(Vec3::ZERO, mirrors).bounds(Aabb::EMPTY);
+    if bounds.is_empty() {
+        return Ok(None);
+    }
+    let layout = SamplingLayout::new(bounds, resolution, 0.0, false);
+    let samples =
+        AnalyticSamples { layout, stack: stack.prepare_with_mirrors(layout.origin, mirrors), sweeps: Vec::new() };
+    let field = sample_analytic_grid(samples, false);
+    let fine_tiles = adaptive_detail.then(FxHashSet::default);
+    Ok(contour(&field.grid, fine_tiles.as_ref()))
 }
 
 /// Apply brush sweeps in stroke order after the primitive stack.
@@ -979,10 +1014,13 @@ fn sample_grid<'a>(
     layout: SamplingLayout,
     coarse_sampling: bool,
 ) -> SampledField {
-    let SamplingLayout { origin, h, blocks, sample_range, .. } = layout;
+    sample_analytic_grid(AnalyticSamples::new(stack, strokes, layout), coarse_sampling)
+}
+
+fn sample_analytic_grid(samples: AnalyticSamples<'_>, coarse_sampling: bool) -> SampledField {
+    let SamplingLayout { origin, h, blocks, sample_range, .. } = samples.layout;
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range.max(4.0 * h));
     grid.transform.origin = origin;
-    let samples = AnalyticSamples::new(stack, strokes, layout);
     let saved = (0..blocks.x * blocks.y * blocks.z)
         .into_par_iter()
         .filter_map(|i| {
