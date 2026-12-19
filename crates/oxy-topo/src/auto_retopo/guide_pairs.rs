@@ -339,6 +339,14 @@ fn match_faces(count: usize, candidates: &[Pair]) -> Vec<Option<usize>> {
     matched
 }
 
+struct PairExchange {
+    score: (usize, f32),
+    end: usize,
+    previous: [usize; 2],
+    replacement: [usize; 2],
+    count: usize,
+}
+
 /// Shift the join across one or two pairs at a strip ending. A second
 /// exchange can cancel the defect the first would introduce on its own.
 /// Keep the same face budget and only accept fewer irregular vertices.
@@ -358,7 +366,7 @@ fn rebalance_matches(pairs: &[Pair], eligible: &[bool], degree: &mut [usize], ma
         if matched[a].is_some() {
             continue;
         }
-        let mut best: Option<((usize, f32), usize, [usize; 2], [usize; 2], usize)> = None;
+        let mut best: Option<PairExchange> = None;
         let mut consider = |end, from: [usize; 2], to: [usize; 2], len| {
             let before = quality(&from[..len]);
             let after = quality(&to[..len]);
@@ -367,8 +375,8 @@ fn rebalance_matches(pairs: &[Pair], eligible: &[bool], degree: &mut [usize], ma
             }
             let gain = junction_gain(pairs, degree, &from[..len], &to[..len]);
             let score = (gain, after - before);
-            if gain > 0 && best.is_none_or(|(old, ..)| score > old) {
-                best = Some((score, end, from, to, len));
+            if gain > 0 && best.as_ref().is_none_or(|old| score > old.score) {
+                best = Some(PairExchange { score, end, previous: from, replacement: to, count: len });
             }
         };
         for &ab in &neighbors[a] {
@@ -391,13 +399,13 @@ fn rebalance_matches(pairs: &[Pair], eligible: &[bool], degree: &mut [usize], ma
                 }
             }
         }
-        if let Some((_, end, from, to, len)) = best {
-            for &id in &from[..len] {
+        if let Some(exchange) = best {
+            for &id in &exchange.previous[..exchange.count] {
                 for v in pairs[id].diagonal() {
                     degree[v] += 1;
                 }
             }
-            for &id in &to[..len] {
+            for &id in &exchange.replacement[..exchange.count] {
                 for v in pairs[id].diagonal() {
                     degree[v] -= 1;
                 }
@@ -405,7 +413,7 @@ fn rebalance_matches(pairs: &[Pair], eligible: &[bool], degree: &mut [usize], ma
                     matched[face] = Some(id);
                 }
             }
-            matched[end] = None;
+            matched[exchange.end] = None;
             changed = true;
         }
     }
