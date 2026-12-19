@@ -707,9 +707,9 @@ fn extract_field_mesh<T>(
     }
 
     if opts.shared_chart_grid
-        && let Some(extracted) = extract_shared_chart_grid(mesh, &graph, &o, rho, input_watertight)
-        && let Ok(candidate) =
-            field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, true))
+        && let Some(candidate) = extract_shared_chart_grid(mesh, &graph, &o, rho, input_watertight, |extracted| {
+            field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, true)).ok()
+        })
     {
         return Ok(candidate);
     }
@@ -1004,13 +1004,19 @@ fn build_field_uvs(g: &Graph, o: &[Vec3], p: &[Vec3], rho: f32) -> Vec<glam::Vec
     uvs
 }
 
-fn extract_shared_chart_grid(
+fn extract_shared_chart_grid<T>(
     mesh: &Mesh,
     graph: &Graph,
     orientations: &[Vec3],
     rho: f32,
     watertight: bool,
-) -> Option<Extracted> {
+    accept: impl Fn(Extracted) -> Option<T>,
+) -> Option<T> {
+    if let Some((fitted, cut)) = chart_grid::fit_on_face_cuts(&mesh.triangles, graph, orientations, rho)
+        && let Some(candidate) = extract_shared_grid(mesh, graph, rho, watertight, &cut, &fitted).and_then(&accept)
+    {
+        return Some(candidate);
+    }
     let field = comb_field(&graph.normals, orientations, graph.neighbors.clone());
     let required = required_chart_cuts(&mesh.triangles, &field);
     let cut = crate::uv_cut::UvCutTopology::complete(&mesh.triangles, &required)?;
@@ -1018,7 +1024,7 @@ fn extract_shared_chart_grid(
     compact
         .iter()
         .chain(std::iter::once(&cut))
-        .find_map(|cut| extract_shared_cut(mesh, graph, orientations, rho, watertight, cut))
+        .find_map(|cut| extract_shared_cut(mesh, graph, orientations, rho, watertight, cut).and_then(&accept))
 }
 
 fn extract_shared_cut(
@@ -1032,10 +1038,24 @@ fn extract_shared_cut(
     if cut.seams.is_empty() {
         return None;
     }
-    let initial = chart_grid::coordinates(cut, graph, orientations, rho)?;
-    let fitted = cut.fit_shared_grid_uvs(&initial.uv, |a, b| initial.step(a, b))?;
+    let initial = chart_grid::coordinates(cut, graph, orientations, rho, None)?;
+    let fitted = cut.fit_shared_grid_uvs(&initial.uv, |a, b| initial.step(a, b), None)?;
+    extract_shared_grid(mesh, graph, rho, watertight, cut, &fitted)
+}
+
+fn extract_shared_grid(
+    mesh: &Mesh,
+    graph: &Graph,
+    rho: f32,
+    watertight: bool,
+    cut: &crate::uv_cut::UvCutTopology,
+    fitted: &[Vec2],
+) -> Option<Extracted> {
     let charts: Vec<_> = cut.triangles.iter().map(|t| rebase_chart(t.map(|v| fitted[v]))).collect();
-    if charts.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 1e-6) {
+    if charts.iter().any(|&[a, b, c]| {
+        let area = (b - a).perp_dot(c - a);
+        !area.is_finite() || area <= 1e-6
+    }) {
         return None;
     }
     let output = crate::isoline_extract::extract_shared_grid_isolines(&graph.positions, &mesh.triangles, &charts, rho)?;
@@ -2524,6 +2544,46 @@ mod tests {
         let result = mesh_from_polygons(&output, false).unwrap();
         assert_eq!(component_tri_sizes(&result).0, 1);
         assert!(result.bounds().min.x <= -4.0 && result.bounds().max.x >= 4.0);
+    }
+
+    #[test]
+    fn shared_face_grid_unwraps_a_quarter_turn_around_an_open_ring() {
+        const STEPS: u32 = 64;
+        const RINGS: u32 = 6;
+        let positions = (0..RINGS)
+            .flat_map(|ring| {
+                (0..STEPS).map(move |j| {
+                    let angle = j as f32 * std::f32::consts::TAU / STEPS as f32;
+                    (5.0 + ring as f32) * Vec3::new(angle.cos(), angle.sin(), 0.0)
+                })
+            })
+            .collect();
+        let triangles = (0..RINGS - 1)
+            .flat_map(|ring| {
+                (0..STEPS).flat_map(move |j| {
+                    let a = ring * STEPS + j;
+                    let b = ring * STEPS + (j + 1) % STEPS;
+                    [[a, a + STEPS, b + STEPS], [a, b + STEPS, b]]
+                })
+            })
+            .collect();
+        let mesh = Mesh::new(positions, triangles);
+        let graph = Graph::from_mesh(&mesh, 45.0);
+        let field: Vec<_> = graph
+            .positions
+            .iter()
+            .map(|p| {
+                let angle = p.y.atan2(p.x).rem_euclid(std::f32::consts::TAU) * 0.25;
+                Vec3::new(angle.cos(), angle.sin(), 0.0)
+            })
+            .collect();
+        let (uv, cut) = chart_grid::fit_on_face_cuts(&mesh.triangles, &graph, &field, 0.8).expect("fit ring");
+        assert_eq!(cut.seams.len(), (RINGS - 1) as usize);
+        let output = extract_shared_grid(&mesh, &graph, 0.8, false, &cut, &uv).expect("extract ring grid");
+        let cage = mesh_from_polygons(&output, false).unwrap();
+        assert_eq!(component_tri_sizes(&cage).0, 1);
+        assert!(open_rim::Rims::of(&cage).is_some());
+        assert_eq!(oxy_mesh::topo::boundary_loops(&cage.triangles).len(), 2);
     }
 
     #[test]

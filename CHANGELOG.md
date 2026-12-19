@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **OxyRemesh shared chart grid.** Keep smooth regions in larger charts and use one integer offset along a seam chain. [RFC 0044](docs/rfcs/0044-auto-retopology.md)
+
 ## [6.0.0-beta.11] - 2026-12-19
 
 ### Added
