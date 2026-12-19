@@ -4,6 +4,7 @@ use glam::{DVec2, IVec2, Vec2};
 
 use crate::uv_cut::UvCutTopology;
 
+mod chains;
 mod grid;
 mod loops;
 
@@ -113,7 +114,7 @@ impl UvCutTopology {
     /// Neighboring loops can then trade a cell of translation across
     /// their shared seam before the exact fit checks every cycle.
     pub fn fit_automatic_seam_uvs(&self, initial: &[Vec2]) -> Option<Vec<Vec2>> {
-        self.automatic_grid(initial, false).map(Grid::into_uvs)
+        self.automatic_grid(initial, false, None).map(Grid::into_uvs)
     }
 
     /// Fit chart gradients while holding the same integer transitions on
@@ -122,22 +123,31 @@ impl UvCutTopology {
         &self,
         initial: &[Vec2],
         step: impl Fn(usize, usize) -> Vec2,
+        turns: Option<&[u8]>,
     ) -> Option<Vec<Vec2>> {
-        let mut grid = self.automatic_grid(initial, true)?;
+        let mut grid = self.automatic_grid(initial, true, turns)?;
         grid::fit(&mut grid, &self.triangles, initial, step)?;
         Some(grid.into_uvs())
     }
 
-    fn automatic_grid(&self, initial: &[Vec2], shared: bool) -> Option<Grid> {
-        let candidates = self
-            .seams
-            .iter()
-            .map(|&[first, second]| {
-                let a = [initial.get(first[0])?.as_dvec2(), initial.get(first[1])?.as_dvec2()];
-                let b = [initial.get(second[0])?.as_dvec2(), initial.get(second[1])?.as_dvec2()];
-                closest_transition(a, b)
-            })
-            .collect::<Option<Vec<_>>>()?;
+    fn automatic_grid(&self, initial: &[Vec2], shared: bool, turns: Option<&[u8]>) -> Option<Grid> {
+        let candidates = match turns {
+            Some(turns) => {
+                if self.seams.len() != turns.len() || self.source_vertices.len() != initial.len() {
+                    return None;
+                }
+                chains::transitions(self, initial, turns)?
+            }
+            None => self
+                .seams
+                .iter()
+                .map(|&[first, second]| {
+                    let a = [initial.get(first[0])?.as_dvec2(), initial.get(first[1])?.as_dvec2()];
+                    let b = [initial.get(second[0])?.as_dvec2(), initial.get(second[1])?.as_dvec2()];
+                    closest_transition(a, b)
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
         let mut transitions: Vec<_> = candidates.iter().map(|&(transition, _)| transition).collect();
         if let Some(fitted) = self.resolve_grid(initial, &transitions) {
             return Some(fitted);
@@ -282,19 +292,19 @@ fn grid_translation(shift: DVec2) -> Option<IVec2> {
 }
 
 fn closest_transition(first: [DVec2; 2], second: [DVec2; 2]) -> Option<(UvSeamTransition, f64)> {
-    (0..4)
-        .filter_map(|quarter_turns| {
-            let [a, b] = first.map(|p| Transform::rotate(p, quarter_turns));
-            let da = second[0] - a;
-            let db = second[1] - b;
-            // For a fixed rotation, the closest integer translation is
-            // the rounded mean of the two endpoint offsets.
-            let shift = ((da + db) * 0.5).round();
-            let translation = grid_translation(shift)?;
-            let error = (da - shift).length_squared() + (db - shift).length_squared();
-            Some((UvSeamTransition { quarter_turns, translation }, error))
-        })
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+    (0..4).filter_map(|turn| rounded_transition(first, second, turn)).min_by(|(_, a), (_, b)| a.total_cmp(b))
+}
+
+fn rounded_transition(first: [DVec2; 2], second: [DVec2; 2], quarter_turns: u8) -> Option<(UvSeamTransition, f64)> {
+    let [a, b] = first.map(|p| Transform::rotate(p, quarter_turns));
+    let da = second[0] - a;
+    let db = second[1] - b;
+    // For a fixed rotation, the closest integer translation is the
+    // rounded mean of the two endpoint offsets.
+    let shift = ((da + db) * 0.5).round();
+    let translation = grid_translation(shift)?;
+    let error = (da - shift).length_squared() + (db - shift).length_squared();
+    Some((UvSeamTransition { quarter_turns, translation }, error))
 }
 
 #[cfg(test)]
@@ -329,7 +339,7 @@ mod tests {
         let shift = Vec2::new(5.4, -3.2);
         let initial = [a, b, Vec2::new(0.2, 2.0), turn(b) + shift, turn(a) + shift, turn(Vec2::new(0.2, -1.0)) + shift];
         let independent = cut.fit_automatic_seam_uvs(&initial).unwrap();
-        let shared = cut.fit_shared_grid_uvs(&initial, |a, b| initial[b] - initial[a]).unwrap();
+        let shared = cut.fit_shared_grid_uvs(&initial, |a, b| initial[b] - initial[a], None).unwrap();
         let [first, second] = cut.seams[0];
         for (a, b) in first.into_iter().zip(second) {
             assert!(shared[b].distance(turn(shared[a]) + Vec2::new(5.0, -3.0)) < 1e-5);
