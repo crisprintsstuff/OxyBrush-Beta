@@ -2,13 +2,15 @@
 
 use super::{
     AutoRetopoError, AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, closed_islands, covers_source_bounds,
-    covers_source_samples,
+    covers_source_samples, preview,
     refined_creases::{CreaseRow, Creases},
-    solve, source_topology_error,
+    refined_guides, solve, source_topology_error,
 };
 use glam::Vec3;
 use oxy_mesh::{Mesh, catmull_clark, polyedit, retopo::Cage};
 use rayon::prelude::*;
+
+const MIN_ORIENTED_AREA: f32 = 0.05;
 
 /// Build a lower-density cage for each closed island, then refine and fit it.
 /// One pass gives four times the coarse quad count. Two passes give sixteen.
@@ -44,12 +46,12 @@ pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Resu
 
 fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
-    let snap = options.snap_to_surface;
     let angle = options.sharp_angle_deg;
-    let mut coarse = solve(source, options, true)?.mesh;
+    let mut coarse = solve(source, options.clone(), true)?.mesh;
     let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
     let cage = polyedit::cage_from_mesh(&coarse);
-    let fitted = if let Some(creases) = snap.then(|| Creases::new(source, spacing, angle)).flatten() {
+    let fitted = if let Some(creases) = options.snap_to_surface.then(|| Creases::new(source, spacing, angle)).flatten()
+    {
         let mut feature_cage = cage.clone();
         let rows = creases.match_rows(&mut feature_cage);
         if rows.is_empty() {
@@ -60,7 +62,7 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
             if fit_positions(&mut coarse, targets) {
                 feature_cage.positions.clone_from(&coarse.positions);
             }
-            project_cage(source, feature_cage, passes, snap, spacing, Some((&creases, rows)))
+            project_cage(source, feature_cage, passes, &options, spacing, Some((&creases, rows)))
         }
     } else {
         None
@@ -68,7 +70,7 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
 
     // Retain the ordinary refinement if the matched rows fail projection or coverage checks.
     let mut output = fitted
-        .or_else(|| project_cage(source, cage, passes, snap, spacing, None))
+        .or_else(|| project_cage(source, cage, passes, &options, spacing, None))
         .ok_or(AutoRetopoError::UnsafeRefinedProjection)?;
     if transfer_attributes {
         crate::transfer_attributes(&[source], &mut output);
@@ -80,7 +82,7 @@ fn project_cage(
     source: &Mesh,
     mut cage: Cage,
     passes: u8,
-    snap: bool,
+    options: &AutoRetopoOptions,
     spacing: f32,
     features: Option<(&Creases<'_>, Vec<CreaseRow>)>,
 ) -> Option<Mesh> {
@@ -91,7 +93,7 @@ fn project_cage(
         cage = next;
     }
     let (mut output, order) = cage.build_mesh_with_order()?;
-    if snap {
+    if options.snap_to_surface {
         let sources = [source];
         let projector = crate::SurfaceProjector::new(&sources);
         // Fit each cage against the source island that produced it.
@@ -103,13 +105,67 @@ fn project_cage(
             }
             creases.align_targets(&output.positions, &rows, &mut targets);
         }
+        let reference = (!options.orientation_constraints.is_empty()).then(|| output.positions.clone());
         if !fit_positions(&mut output, targets) {
             return None;
+        }
+        if let Some(reference) = reference {
+            follow_dense_guides(source, &mut output, options, &projector, &rows, &reference, spacing);
         }
     }
     (covers_source_bounds(source.bounds(), output.bounds(), spacing * 2.0)
         && covers_source_samples(source, &output, spacing * 2.0))
     .then_some(output)
+}
+
+fn follow_dense_guides(
+    source: &Mesh,
+    mesh: &mut Mesh,
+    options: &AutoRetopoOptions,
+    projector: &crate::SurfaceProjector<'_>,
+    rows: &[CreaseRow],
+    reference: &[Vec3],
+    coarse_spacing: f32,
+) {
+    let spacing = (source.surface_area() / mesh.quad_count().max(1) as f32).sqrt();
+    let mut fixed = vec![false; mesh.vertex_count()];
+    let mut protect = |[a, b]: [u32; 2]| {
+        for face in mesh.vertex_triangles(a) {
+            let triangle = mesh.triangles[face as usize];
+            if triangle.contains(&b) {
+                for vertex in triangle {
+                    fixed[vertex as usize] = true;
+                }
+            }
+        }
+    };
+    for &(edge, _) in rows {
+        protect(edge);
+    }
+    let angle = oxy_mesh::hard_edges::clamp_split_angle(options.sharp_angle_deg);
+    if angle < 180.0 {
+        preview::for_each_crease(mesh, 1, angle.to_radians().cos(), |edge, _| protect(edge));
+    }
+    let guides = &options.orientation_constraints;
+    let Some(mut targets) = refined_guides::guide_targets(mesh, guides, spacing, &fixed) else { return };
+    targets.par_iter_mut().zip(&mesh.positions).for_each(|(p, &before)| {
+        if *p != before {
+            *p = projector.closest_point(*p).unwrap_or(before);
+        }
+    });
+    let mut candidate = mesh.clone();
+    if fit_positions(&mut candidate, targets)
+        && candidate.triangles.iter().all(|&triangle| {
+            let before = normal(triangle, reference);
+            let area = normal(triangle, &candidate.positions).dot(before);
+            area.is_finite() && area >= MIN_ORIENTED_AREA * before.length_squared()
+        })
+        && preview::guides_improved(mesh, &candidate, guides, spacing)
+        && covers_source_bounds(source.bounds(), candidate.bounds(), coarse_spacing * 2.0)
+        && covers_source_samples(source, &candidate, coarse_spacing * 2.0)
+    {
+        *mesh = candidate;
+    }
 }
 
 fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
@@ -120,7 +176,6 @@ fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
 fn fit_positions(mesh: &mut Mesh, mut targets: Vec<Vec3>) -> bool {
     // Retain some oriented area as well as the winding. Vertices stopped
     // short at creases can otherwise leave nearly collapsed render faces.
-    const MIN_ORIENTED_AREA: f32 = 0.05;
     let reference: Vec<_> = mesh.triangles.iter().map(|&t| normal(t, &mesh.positions)).collect();
     if reference.iter().any(|n| !n.length_squared().is_finite() || n.length_squared() == 0.0) {
         return false;
@@ -153,6 +208,36 @@ fn fit_positions(mesh: &mut Mesh, mut targets: Vec<Vec3>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guides_move_dense_rows_without_changing_sharp_faces() {
+        let source = oxy_mesh::primitives::cube(8, 1.0);
+        let mut options = AutoRetopoOptions { target_faces: 384, ..Default::default() };
+        let mut output = super::super::box_charts::extract(&source, &options).unwrap();
+        options.orientation_constraints.push(super::super::OrientationConstraint {
+            position: Vec3::new(-0.28, 0.06, 0.5),
+            direction: Vec3::X * 0.56,
+        });
+        let reference = output.positions.clone();
+        let sources = [&source];
+        let projector = crate::SurfaceProjector::new(&sources);
+        let mut sharp_faces = Vec::new();
+        preview::for_each_crease(&output, 1, 45.0_f32.to_radians().cos(), |[a, b], _| {
+            sharp_faces
+                .extend(output.vertex_triangles(a).into_iter().filter(|&f| output.triangles[f as usize].contains(&b)));
+        });
+        assert!(!sharp_faces.is_empty());
+        let original = output.clone();
+        follow_dense_guides(&source, &mut output, &options, &projector, &[], &reference, 0.5);
+        assert!(preview::guides_improved(&original, &output, &options.orientation_constraints, 0.125));
+        for face in sharp_faces {
+            for vertex in output.triangles[face as usize] {
+                let vertex = vertex as usize;
+                assert_eq!(output.positions[vertex], reference[vertex]);
+            }
+        }
+        assert!(crate::check_watertight(&output));
+    }
 
     #[test]
     fn refines_each_closed_island_against_its_own_source() {

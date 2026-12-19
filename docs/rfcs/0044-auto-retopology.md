@@ -346,6 +346,13 @@ descendants back to the matched crease. The winding and coverage checks
 also apply to crease fitting. Preview falls back to ordinary refinement
 if the featured cage fails those checks.
 
+After projecting the dense cage, sample the flow guides again at the fine
+face spacing. Nudge nearby quad edges into gaps in guide coverage where
+their directions already agree with the guide. Preserve the faces incident
+to sharp edges and tracked crease rows. Accept the adjustment only when
+at least one stroke gains coverage, every stroke retains its existing
+coverage, and the mesh still passes projection and surface coverage checks.
+
 ### Open rims
 
 A connected shell with clean open rims goes directly into field fitting.

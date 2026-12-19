@@ -26,6 +26,7 @@ pub mod preview;
 mod radial_charts;
 mod refined_creases;
 pub mod refined_flow;
+mod refined_guides;
 mod sizing;
 mod source_cage;
 mod source_refine;
