@@ -332,8 +332,16 @@ when applying will remove the old UV layout.
 In **OxyRemesh flow guides**, choose **One pass** or **Two passes** under
 **Refine coarse flow** to build a lower-density cage and subdivide its quads.
 One pass gives four times the cage's quad count. Two passes give sixteen times
-that count. The face target is approximate. Soft flow guides shape the coarse
-cage. Use the regular preview for locked loops and the fitted guide grid.
+that count. The face target is approximate. Use the regular preview for locked
+loops and the fitted guide grid.
+
+For a curved span that departs from its chord at the coarse scale, sample
+positions and directions along the source trace at coarse quad spacing.
+These samples steer the field and face pairing. Before subdividing, try
+aligning nearby coarse rows to the guide frame with sharp and matched
+crease faces held fixed. Compare the refined result with and without that
+adjustment. Keep the adjustment when guide coverage improves and crease
+coverage holds. Retry with a smaller move if the first fit falls short.
 
 Build and project each closed island against its own source, including a
 bake from [SDF modeling](0082-sdf-modeling.md). Hold existing cage vertices

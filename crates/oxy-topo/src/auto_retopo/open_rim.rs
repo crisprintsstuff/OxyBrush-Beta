@@ -187,7 +187,7 @@ pub(super) fn recover(
         }
         mesh.refresh_positions();
     };
-    if guided && let Some(positions) = guide_pairs::align_open_cage(&output, opts, spacing, rim_vertices()) {
+    if guided && let Some(positions) = guide_pairs::align_cage(&output, opts, spacing, rim_vertices()) {
         // Try shorter steps if the full projected turn folds a thin row.
         for fraction in [1.0, 0.85, 0.72, 0.6, 0.45, 0.3] {
             let mut aligned = output.clone();

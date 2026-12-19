@@ -50,11 +50,11 @@ pub(super) fn pair_guided_cage_faces(cage: &Mesh, opts: &AutoRetopoOptions, spac
 /// Turn interior quad edges toward the guide frame when pairing alone cannot
 /// change the directions of the source edges. The caller projects the result
 /// and checks for folds before accepting it.
-pub(super) fn align_open_cage(
+pub(super) fn align_cage(
     mesh: &Mesh,
     opts: &AutoRetopoOptions,
     spacing: f32,
-    rim_vertices: impl Iterator<Item = u32>,
+    fixed_vertices: impl Iterator<Item = u32>,
 ) -> Option<Vec<Vec3>> {
     let graph = Graph::from_mesh(mesh, opts.sharp_angle_deg);
     let pins = assign_constraints(&graph, &opts.orientation_constraints, spacing);
@@ -64,7 +64,7 @@ pub(super) fn align_open_cage(
     let reach = spacing * 3.0;
     let directions = nearby_directions(&graph, pins.clone(), reach, 8);
     let mut movable: Vec<_> = directions.iter().map(Option::is_some).collect();
-    for vertex in rim_vertices {
+    for vertex in fixed_vertices {
         movable[vertex as usize] = false;
     }
     if !movable.iter().any(|&can_move| can_move) {
