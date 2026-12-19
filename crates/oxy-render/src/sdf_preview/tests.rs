@@ -499,6 +499,72 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         }
     }
 
+    // Use polygon plates to bracket the actual depth, since the relief
+    // lies on the front face and would pass a silhouette-only comparison.
+    let relief_body =
+        Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
+    let emboss_at = Vec3::new(-0.46, 0.0, 0.45);
+    let engrave_at = Vec3::new(0.48, 0.12, 0.45);
+    let relief_shapes = [
+        relief_body,
+        Primitive::new(
+            Shape::Box { size: Vec3::new(0.68, 0.74, 0.9), degrees: Vec3::ZERO },
+            emboss_at,
+            Operation::Emboss { height: 0.22 },
+        ),
+        Primitive::new(
+            Shape::Box { size: Vec3::new(0.76, 0.72, 0.88), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        ),
+    ];
+    let engrave = [Group {
+        center: engrave_at,
+        degrees: Vec3::Z * 24.0,
+        scale: 0.9,
+        operation: Operation::Engrave { depth: 0.23 },
+        blend: 0.09,
+        blend_profile: BlendProfile::Chamfer,
+        ..Group::new(2, 1, Vec3::ZERO)
+    }];
+    let relief_stack = Stack { primitives: &relief_shapes, groups: &engrave };
+    let mut relief_mirrors = OperandMirrors::default();
+    relief_mirrors.groups[0] = Some(Axis::Y);
+    mirrors.set(relief_mirrors);
+    let mut relief_mesh =
+        oxy_vdb::model::bake_mirrored_stack(relief_stack, relief_mirrors, 112, false).unwrap().unwrap();
+    renderer.sync(&device, &queue, 1, &mut relief_mesh, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let view = Camera { orthographic: true, ..camera };
+    let pixel_at = |point| {
+        let pixel = view.project(point, Vec2::new(111.0, 112.0)).unwrap() + Vec2::new(9.0, 6.0);
+        pixel.y as usize * SIDE as usize + pixel.x as usize
+    };
+    for (point, surface) in [(emboss_at, 0.67), (engrave_at, 0.22)] {
+        for delta in [-0.035, 0.035] {
+            let mut probe = plate(surface + delta);
+            renderer.sync(&device, &queue, 5, &mut probe, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+            let pixel = pixel_at(point);
+            let plate_pixels = render_stack(&mut renderer, &view, &settings, &[crossing], None);
+            assert!(visible(&plate_pixels[pixel]));
+            let raster = render_stack(&mut renderer, &view, &settings, &[mesh, crossing], None);
+            assert_eq!(raster[pixel] == plate_pixels[pixel], delta > 0.0, "bake depth at {point:?}");
+            for moving in [false, true] {
+                let ray = render_stack(&mut renderer, &view, &settings, &[crossing], Some((relief_stack, moving)));
+                assert_eq!(ray[pixel] == plate_pixels[pixel], delta > 0.0, "ray depth at {point:?}, moving {moving}");
+            }
+        }
+    }
+
+    let mut relief_styles = OperandStyles::default();
+    relief_styles.shapes[1].color = Some([240, 30, 30]);
+    relief_styles.groups[0].color = Some([30, 30, 240]);
+    styles.set(relief_styles);
+    let colored = render_stack(&mut renderer, &view, &settings, &[], Some((relief_stack, false)));
+    let raised = colored[pixel_at(emboss_at)];
+    let cut = colored[pixel_at(engrave_at)];
+    assert!(u16::from(raised[0]) > u16::from(raised[2]) * 2 && u16::from(cut[2]) > u16::from(cut[0]) * 2);
+    styles.set(OperandStyles::default());
+
     // A transformed and mirrored group paints two footprints on a flat face.
     let body =
         Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);

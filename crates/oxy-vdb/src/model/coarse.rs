@@ -22,10 +22,7 @@ struct Source {
 impl Source {
     fn distance(self, point: Vec3) -> f32 {
         let distance = shape_distance(self.primitive.shape, point - self.primitive.center, self.inverse_rotation);
-        match self.primitive.operation {
-            Operation::Add | Operation::Intersect => distance,
-            Operation::Subtract => -distance,
-        }
+        if self.primitive.operation == Operation::Subtract { -distance } else { distance }
     }
 
     fn limits(self, bounds: Aabb) -> (f32, f32) {
@@ -98,6 +95,9 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
         let wins = match primitive.operation {
             Operation::Add => next < center,
             Operation::Subtract | Operation::Intersect => next > center,
+            // A capped edit may select the shifted prefix as its surface.
+            // The one-primitive interpolant cannot represent that branch.
+            Operation::Emboss { .. } | Operation::Engrave { .. } => return None,
         };
         if !clear {
             let shape = if primitive.operation == Operation::Subtract { -next } else { next };
