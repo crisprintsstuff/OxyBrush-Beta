@@ -71,8 +71,103 @@ pub fn surface_guides(source: &Mesh, guides: &[Vec<Vec3>], target_faces: u32) ->
 
 fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
+    let mut output = if let Some(guides) = options
+        .snap_to_surface
+        .then(|| refined_guides::coarse_guides(source, &options.orientation_constraints, options.target_faces, passes))
+        .flatten()
+    {
+        let guided_options = AutoRetopoOptions { orientation_constraints: guides, ..options.clone() };
+        refine_traced_cage(source, &options, guided_options, passes)
+            .or_else(|_| refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh))?
+    } else {
+        refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh)?
+    };
+    if transfer_attributes {
+        crate::transfer_attributes(&[source], &mut output);
+    }
+    Ok(output)
+}
+
+fn refine_traced_cage(
+    source: &Mesh,
+    options: &AutoRetopoOptions,
+    guided_options: AutoRetopoOptions,
+    passes: u8,
+) -> Result<Mesh, AutoRetopoError> {
+    let coarse = solve(source, guided_options.clone(), true)?.mesh;
+    let original = refine_cage(source, options, passes, coarse.clone());
+    let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
     let angle = options.sharp_angle_deg;
-    let mut coarse = solve(source, options.clone(), true)?.mesh;
+    let rows = Creases::new(source, spacing, angle)
+        .map_or_else(Vec::new, |creases| creases.match_rows(&mut polyedit::cage_from_mesh(&coarse)));
+    let fixed = fixed_vertices(&coarse, &rows, angle);
+    let anchors = fixed.iter().enumerate().filter_map(|(i, &fixed)| fixed.then_some(i as u32));
+    let Some(targets) = super::guide_pairs::align_cage(&coarse, &guided_options, spacing, anchors) else {
+        return original;
+    };
+    let sources = [source];
+    let projector = crate::SurfaceProjector::new(&sources);
+    let dense_options =
+        AutoRetopoOptions { target_faces: options.target_faces.saturating_mul(1 << (2 * passes)), ..options.clone() };
+    let fine_spacing = spacing / (1 << passes) as f32;
+    let paths: Vec<_> = options
+        .orientation_constraints
+        .chunk_by(|a, b| (a.position + a.direction).distance_squared(b.position) < (fine_spacing * 0.25).powi(2))
+        .map(|stroke| {
+            std::iter::once(stroke[0].position).chain(stroke.iter().map(|s| s.position + s.direction)).collect()
+        })
+        .collect();
+    let paths = surface_guides(source, &paths, dense_options.target_faces);
+    let reference = original.as_ref().ok().map(|mesh| preview::measure(source, mesh, &paths, &dense_options));
+
+    // Judge the coarse adjustment after subdivision. A stronger fit can
+    // crowd dense rows even when it aligns the coarse cage.
+    for strength in [0.65, 0.35] {
+        let positions = targets
+            .par_iter()
+            .zip(&coarse.positions)
+            .map(|(&target, &before)| {
+                if target == before {
+                    before
+                } else {
+                    projector.closest_point(before.lerp(target, strength)).unwrap_or(before)
+                }
+            })
+            .collect();
+        let mut adjusted = coarse.clone();
+        if !fit_positions(&mut adjusted, positions) {
+            continue;
+        }
+        if let Ok(candidate) = refine_cage(source, options, passes, adjusted)
+            && reference.as_ref().is_none_or(|reference| {
+                improves_strokes(reference, &preview::measure(source, &candidate, &paths, &dense_options))
+            })
+        {
+            return Ok(candidate);
+        }
+    }
+    original
+}
+
+fn improves_strokes(before: &preview::Quality, after: &preview::Quality) -> bool {
+    let sum = |quality: &preview::Quality| quality.guides.iter().flatten().map(|&score| u32::from(score)).sum::<u32>();
+    // Allow small changes to individual sampled strokes only when the total improves.
+    after.sharp_edges >= before.sharp_edges
+        && sum(after) > sum(before)
+        && after
+            .guides
+            .iter()
+            .zip(&before.guides)
+            .all(|(&after, &before)| after.unwrap_or_default() + 2 >= before.unwrap_or_default())
+}
+
+fn refine_cage(
+    source: &Mesh,
+    options: &AutoRetopoOptions,
+    passes: u8,
+    mut coarse: Mesh,
+) -> Result<Mesh, AutoRetopoError> {
+    let angle = options.sharp_angle_deg;
     let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
     let cage = polyedit::cage_from_mesh(&coarse);
     let fitted = if let Some(creases) = options.snap_to_surface.then(|| Creases::new(source, spacing, angle)).flatten()
@@ -87,20 +182,16 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
             if fit_positions(&mut coarse, targets) {
                 feature_cage.positions.clone_from(&coarse.positions);
             }
-            project_cage(source, feature_cage, passes, &options, spacing, Some((&creases, rows)))
+            project_cage(source, feature_cage, passes, options, spacing, Some((&creases, rows)))
         }
     } else {
         None
     };
 
     // Retain the ordinary refinement if the matched rows fail projection or coverage checks.
-    let mut output = fitted
-        .or_else(|| project_cage(source, cage, passes, &options, spacing, None))
-        .ok_or(AutoRetopoError::UnsafeRefinedProjection)?;
-    if transfer_attributes {
-        crate::transfer_attributes(&[source], &mut output);
-    }
-    Ok(output)
+    fitted
+        .or_else(|| project_cage(source, cage, passes, options, spacing, None))
+        .ok_or(AutoRetopoError::UnsafeRefinedProjection)
 }
 
 fn project_cage(
@@ -153,37 +244,8 @@ fn follow_dense_guides(
     coarse_spacing: f32,
 ) {
     let spacing = (source.surface_area() / mesh.quad_count().max(1) as f32).sqrt();
-    let mut fixed = vec![false; mesh.vertex_count()];
-    let mut protect = |[a, b]: [u32; 2]| {
-        for face in mesh.vertex_triangles(a) {
-            let triangle = mesh.triangles[face as usize];
-            if triangle.contains(&b) {
-                for vertex in triangle {
-                    fixed[vertex as usize] = true;
-                }
-            }
-        }
-    };
-    for &(edge, _) in rows {
-        protect(edge);
-    }
-    let angle = oxy_mesh::hard_edges::clamp_split_angle(options.sharp_angle_deg);
-    if angle < 180.0 {
-        preview::for_each_crease(mesh, 1, angle.to_radians().cos(), |edge, _| protect(edge));
-    }
-    let trace = refined_guides::SurfaceGuides::new(source, spacing);
-    let mut guides = Vec::with_capacity(options.orientation_constraints.len());
-    for guide in &options.orientation_constraints {
-        let end = guide.position + guide.direction;
-        if let Some(path) = trace.as_ref().and_then(|trace| trace.trace([guide.position, end])) {
-            guides.extend(
-                path.windows(2)
-                    .map(|pair| super::OrientationConstraint { position: pair[0], direction: pair[1] - pair[0] }),
-            );
-        } else {
-            guides.push(guide.clone());
-        }
-    }
+    let fixed = fixed_vertices(mesh, rows, options.sharp_angle_deg);
+    let guides = dense_constraints(source, options, spacing);
     let Some(mut targets) = refined_guides::guide_targets(mesh, &guides, spacing, &fixed) else { return };
     targets.par_iter_mut().zip(&mesh.positions).for_each(|(p, &before)| {
         if *p != before {
@@ -203,6 +265,45 @@ fn follow_dense_guides(
     {
         *mesh = candidate;
     }
+}
+
+fn fixed_vertices(mesh: &Mesh, rows: &[CreaseRow], angle: f32) -> Vec<bool> {
+    let mut fixed = vec![false; mesh.vertex_count()];
+    let mut protect = |[a, b]: [u32; 2]| {
+        for face in mesh.vertex_triangles(a) {
+            let triangle = mesh.triangles[face as usize];
+            if triangle.contains(&b) {
+                for vertex in triangle {
+                    fixed[vertex as usize] = true;
+                }
+            }
+        }
+    };
+    for &(edge, _) in rows {
+        protect(edge);
+    }
+    let angle = oxy_mesh::hard_edges::clamp_split_angle(angle);
+    if angle < 180.0 {
+        preview::for_each_crease(mesh, 1, angle.to_radians().cos(), |edge, _| protect(edge));
+    }
+    fixed
+}
+
+fn dense_constraints(source: &Mesh, options: &AutoRetopoOptions, spacing: f32) -> Vec<super::OrientationConstraint> {
+    let trace = refined_guides::SurfaceGuides::new(source, spacing);
+    let mut guides = Vec::with_capacity(options.orientation_constraints.len());
+    for guide in &options.orientation_constraints {
+        let end = guide.position + guide.direction;
+        if let Some(path) = trace.as_ref().and_then(|trace| trace.trace([guide.position, end])) {
+            guides.extend(
+                path.windows(2)
+                    .map(|pair| super::OrientationConstraint { position: pair[0], direction: pair[1] - pair[0] }),
+            );
+        } else {
+            guides.push(guide.clone());
+        }
+    }
+    guides
 }
 
 fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
@@ -245,6 +346,20 @@ fn fit_positions(mesh: &mut Mesh, mut targets: Vec<Vec3>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coarse_fit_requires_a_guide_gain_and_keeps_crease_coverage() {
+        let quality = |guides: [u8; 3], crease| preview::Quality {
+            guides: guides.map(Some).to_vec(),
+            sharp_edges: Some(crease),
+            ..Default::default()
+        };
+        let before = quality([78, 90, 95], 62);
+        assert!(improves_strokes(&before, &quality([83, 90, 94], 62)));
+        assert!(!improves_strokes(&before, &quality([83, 90, 94], 61)));
+        assert!(!improves_strokes(&before, &quality([83, 90, 92], 62)));
+        assert!(!improves_strokes(&before, &quality([80, 90, 93], 62)));
+    }
 
     #[test]
     fn guides_move_dense_rows_without_changing_sharp_faces() {

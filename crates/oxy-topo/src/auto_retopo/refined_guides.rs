@@ -102,6 +102,59 @@ struct GuideSample {
     island: u32,
 }
 
+pub(super) fn coarse_guides(
+    source: &Mesh,
+    guides: &[OrientationConstraint],
+    target: u32,
+    passes: u8,
+) -> Option<Vec<OrientationConstraint>> {
+    if guides.is_empty() {
+        return None;
+    }
+    let spacing = (source.surface_area() / target as f32).sqrt();
+    let fine = spacing / (1 << passes) as f32;
+    let trace = SurfaceGuides::new(source, fine)?;
+    let mut result = Vec::with_capacity(guides.len());
+    let mut traced = false;
+    for guide in guides {
+        let start = guide.position;
+        let end = start + guide.direction;
+        let Some(path) = trace.trace([start, end]) else {
+            result.push(guide.clone());
+            continue;
+        };
+        let axis = guide.direction.normalize();
+        // Let nearly straight spans keep their existing field pins.
+        if !path.iter().any(|&p| {
+            let offset = p - start;
+            (offset - axis * offset.dot(axis)).length() >= spacing * 0.23
+        }) {
+            result.push(guide.clone());
+            continue;
+        }
+        traced = true;
+        let mut lengths = vec![0.0];
+        for pair in path.windows(2) {
+            lengths.push(lengths.last().unwrap() + pair[0].distance(pair[1]));
+        }
+        let length = *lengths.last().unwrap();
+        // Space pins by arc length so dense surface samples do not all
+        // compete for the same coarse vertices.
+        let count = (length / (spacing * 0.75)).ceil().clamp(1.0, 32.0) as usize;
+        let at = |distance: f32| {
+            let index = lengths.partition_point(|&s| s <= distance).clamp(1, path.len() - 1);
+            let t = (distance - lengths[index - 1]) / (lengths[index] - lengths[index - 1]).max(f32::EPSILON);
+            path[index - 1].lerp(path[index], t.clamp(0.0, 1.0))
+        };
+        let stride = length / count as f32;
+        for i in 0..count {
+            let a = i as f32 * stride;
+            result.push(OrientationConstraint { position: at(a + stride * 0.5), direction: at(a + stride) - at(a) });
+        }
+    }
+    traced.then_some(result)
+}
+
 pub(super) fn guide_targets(
     mesh: &Mesh,
     guides: &[OrientationConstraint],
@@ -173,6 +226,23 @@ pub(super) fn guide_targets(
 mod tests {
     use super::*;
     use oxy_mesh::retopo::{Cage, Face};
+
+    #[test]
+    fn coarse_constraints_pin_curved_spans_without_changing_straight_guides() {
+        let source = oxy_mesh::primitives::cylinder_with(64, 8, 1.0, 2.0, true);
+        let [a, b] = [-0.65, 0.65].map(|x| source.raycast(Vec3::new(x, 0.0, 2.0), Vec3::NEG_Z).unwrap().point);
+        let curved = OrientationConstraint { position: a, direction: b - a };
+        let straight = OrientationConstraint { position: Vec3::Z - Vec3::Y * 0.4, direction: Vec3::Y * 0.8 };
+        let guides = coarse_guides(&source, &[curved, straight], 250, 2).unwrap();
+        let (last, curved) = guides.split_last().unwrap();
+
+        assert!(curved.len() > 2);
+        assert!(curved.iter().any(|g| g.position.z > a.z + 0.15));
+        assert!(curved.iter().any(|g| g.direction.z > 0.04));
+        assert!(curved.iter().any(|g| g.direction.z < -0.04));
+        assert_eq!(last.position, Vec3::Z - Vec3::Y * 0.4);
+        assert_eq!(last.direction, Vec3::Y * 0.8);
+    }
 
     #[test]
     fn traces_a_chord_around_a_curved_surface() {
