@@ -706,12 +706,15 @@ fn extract_field_mesh<T>(
         smooth_position(&graph, &o, &mut p, rho, opts.extrinsic, anisotropy);
     }
 
-    if opts.shared_chart_grid
-        && let Some(candidate) = extract_shared_chart_grid(mesh, &graph, &o, rho, input_watertight, |extracted| {
-            field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, true)).ok()
-        })
-    {
-        return Ok(candidate);
+    if opts.shared_chart_grid {
+        let relaxed = chart_grid::relax_field(&graph, &o, &constraints, &attractors);
+        if let Some(candidate) =
+            extract_shared_chart_grid(mesh, &graph, [&relaxed, &o], rho, input_watertight, |extracted| {
+                field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, true)).ok()
+            })
+        {
+            return Ok(candidate);
+        }
     }
     let extracted = extract_with_isoline(mesh, &graph, &o, &p, rho, input_watertight)?;
     field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, false))
@@ -1007,15 +1010,17 @@ fn build_field_uvs(g: &Graph, o: &[Vec3], p: &[Vec3], rho: f32) -> Vec<glam::Vec
 fn extract_shared_chart_grid<T>(
     mesh: &Mesh,
     graph: &Graph,
-    orientations: &[Vec3],
+    [relaxed, orientations]: [&[Vec3]; 2],
     rho: f32,
     watertight: bool,
     accept: impl Fn(Extracted) -> Option<T>,
 ) -> Option<T> {
-    if let Some((fitted, cut)) = chart_grid::fit_on_face_cuts(&mesh.triangles, graph, orientations, rho)
-        && let Some(candidate) = extract_shared_grid(mesh, graph, rho, watertight, &cut, &fitted).and_then(&accept)
-    {
-        return Some(candidate);
+    for field in [relaxed, orientations] {
+        if let Some((fitted, cut)) = chart_grid::fit_on_face_cuts(&mesh.triangles, graph, field, rho)
+            && let Some(candidate) = extract_shared_grid(mesh, graph, rho, watertight, &cut, &fitted).and_then(&accept)
+        {
+            return Some(candidate);
+        }
     }
     let field = comb_field(&graph.normals, orientations, graph.neighbors.clone());
     let required = required_chart_cuts(&mesh.triangles, &field);
