@@ -786,7 +786,9 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     ui.label(format!("{quads} quads, {triangles} triangles · {} faces requested", draft.options.target_faces));
                 }
                 match &preview.output.method {
-                    AutoRetopoMethod::Field => {}
+                    AutoRetopoMethod::Field => {
+                        ui.small("Field-aligned reconstruction");
+                    }
                     AutoRetopoMethod::BoxCharts => {
                         ui.small("Planar box charts");
                     }
@@ -825,7 +827,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     }
                     AutoRetopoMethod::SourceRefinement => {
                         ui.small("Refined the source surface")
-                            .on_hover_text("Subdivided existing polygons to reach the face target while preserving the original surface and islands.");
+                            .on_hover_text("Subdivided existing polygons to reach the face target while preserving the original surface, islands, and edge directions.");
                     }
                     AutoRetopoMethod::ClosedIslands { count, adaptivity_retries } => {
                         ui.small(format!("Rebuilt {count} closed islands"));
@@ -856,10 +858,15 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                 }
                 let junctions = &preview.quality.junctions;
                 if draft.show_result {
-                    ui.checkbox(&mut draft.show_junctions, "Show junctions");
+                    let percent = junctions.irregular_percent(preview.output.mesh.vertex_count());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut draft.show_junctions, "Show junctions");
+                        ui.small(format!("{percent:.2}% irregular"))
+                            .on_hover_text("Share of preview vertices at interior junctions with three or at least five polygon edges.");
+                    });
                     if draft.show_junctions {
                         ui.small(format!("● {} three-way · ◆ {} five or more", junctions.three_way, junctions.five_plus))
-                            .on_hover_text("Counts interior vertices by their polygon edges. Four-way vertices are regular. Dense previews show a sample of the markers.");
+                            .on_hover_text("Dense previews show a sample of the markers.");
                     }
                 }
                 if let Some(percent) = preview.quality.sharp_edges {
