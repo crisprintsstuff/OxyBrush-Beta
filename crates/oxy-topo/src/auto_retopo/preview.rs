@@ -85,7 +85,7 @@ pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &Aut
     for guide in guides {
         let mut coverage = Coverage::default();
         for points in guide.windows(2) {
-            coverage.sample([points[0], points[1]], spacing, &lookup, output, None, |_| {});
+            coverage.sample([points[0], points[1]], spacing, &lookup, output, None, |_| true);
         }
         quality.guides.push(coverage.percent());
     }
@@ -99,10 +99,13 @@ pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &Aut
         let mut coverage = Coverage::default();
         for_each_crease(source, source_stride, cos_sharp, |edge, normal| {
             let points = edge.map(|v| source.positions[v as usize]);
-            coverage.sample(points, spacing, &lookup, output, Some(&output_sharp), |points| {
-                if quality.missed_sharp_edges.len() < MAX_HIGHLIGHTS {
+            coverage.sample(points, spacing, &lookup, output, Some(&output_sharp), |hit| {
+                if let Err(points) = hit
+                    && quality.missed_sharp_edges.len() < MAX_HIGHLIGHTS
+                {
                     quality.missed_sharp_edges.push(MissedEdge { points, normal });
                 }
+                true
             });
         });
         quality.sharp_edges = coverage.percent();
@@ -128,6 +131,25 @@ pub(super) fn guides_preserved(
     guide_change(original, candidate, guides, spacing).is_some()
 }
 
+pub(super) fn hold_guide_matches(mesh: &Mesh, guides: &[OrientationConstraint], spacing: f32, fixed: &mut [bool]) {
+    if guides.is_empty() {
+        return;
+    }
+    let Some(lookup) = SurfaceLookup::new(&mesh.positions, &mesh.triangles) else { return };
+    // A sample can have several compatible edges. Hold all of them so
+    // relaxing the nearby quads keeps the connections between matches.
+    let mut coverage = Coverage::default();
+    for guide in guides {
+        coverage.sample([guide.position, guide.position + guide.direction], spacing, &lookup, mesh, None, |hit| {
+            if let Ok([a, b]) = hit {
+                fixed[a as usize] = true;
+                fixed[b as usize] = true;
+            }
+            false
+        });
+    }
+}
+
 fn guide_change(original: &Mesh, candidate: &Mesh, guides: &[OrientationConstraint], spacing: f32) -> Option<bool> {
     if guides.is_empty() {
         return Some(false);
@@ -149,7 +171,7 @@ fn guide_change(original: &Mesh, candidate: &Mesh, guides: &[OrientationConstrai
                     lookup,
                     mesh,
                     None,
-                    |_| {},
+                    |_| true,
                 );
             }
             coverage.matched
@@ -182,7 +204,7 @@ impl Coverage {
         lookup: &SurfaceLookup<'_>,
         output: &Mesh,
         sharp_edges: Option<&EdgeSet>,
-        mut miss: impl FnMut([Vec3; 2]),
+        mut record: impl FnMut(Result<[u32; 2], [Vec3; 2]>) -> bool,
     ) {
         let span = end - start;
         let Some(direction) = span.try_normalize() else { return };
@@ -193,7 +215,8 @@ impl Coverage {
         let weight = length / step;
         for i in 0..count {
             let point = start.lerp(end, (i as f32 + 0.5) / step);
-            let matched = lookup.any_face_near(point, reach_sq, |[a, b, c]| {
+            let mut matched = false;
+            lookup.any_face_near(point, reach_sq, |[a, b, c]| {
                 [[a, b], [b, c], [c, a]].into_iter().any(|[u, v]| {
                     let edge = [u.min(v), u.max(v)];
                     if sharp_edges.map_or_else(|| output.is_inner_edge(edge), |edges| !edges.contains(&edge)) {
@@ -203,15 +226,21 @@ impl Coverage {
                     let span = q - p;
                     let Some(tangent) = span.try_normalize() else { return false };
                     let along = (point - p).dot(tangent).clamp(0.0, span.length());
-                    direction.dot(tangent).abs() >= MIN_ALIGNMENT
+                    if direction.dot(tangent).abs() >= MIN_ALIGNMENT
                         && point.distance_squared(p + tangent * along) <= reach_sq
+                    {
+                        matched = true;
+                        record(Ok(edge))
+                    } else {
+                        false
+                    }
                 })
             });
             self.total += weight;
             if matched {
                 self.matched += weight;
             } else {
-                miss([start.lerp(end, i as f32 / step), start.lerp(end, (i + 1) as f32 / step)]);
+                record(Err([start.lerp(end, i as f32 / step), start.lerp(end, (i + 1) as f32 / step)]));
             }
         }
     }

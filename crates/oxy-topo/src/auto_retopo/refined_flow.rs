@@ -77,7 +77,12 @@ pub fn surface_guides(source: &Mesh, guides: &[Vec<Vec3>], target_faces: u32) ->
 
 fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<Mesh, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
-    let mut projected = if let Some(guides) = options
+    let rounded = super::box_charts::extract_rounded(source, &options)
+        .and_then(|cage| refine_cage(source, &options, passes, cage).ok());
+    let rounded_grid = rounded.is_some();
+    let mut projected = if let Some(cage) = rounded {
+        cage
+    } else if let Some(guides) = options
         .snap_to_surface
         .then(|| refined_guides::coarse_guides(source, &options.orientation_constraints, options.target_faces, passes))
         .flatten()
@@ -88,9 +93,10 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<M
     } else {
         refine_cage(source, &options, passes, solve(source, options.clone(), true)?.mesh)?
     };
-    if let Some(reference) = projected.reference.take() {
+    if !rounded_grid && let Some(reference) = projected.reference.take() {
         let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
         recover_dense_creases(source, &options, &mut projected, &reference, dense_target);
+        even_dense_spacing(source, &options, &mut projected, &reference, dense_target);
     }
     if transfer_attributes {
         crate::transfer_attributes(&[source], &mut projected.mesh);
@@ -281,6 +287,101 @@ fn recover_dense_creases(
     }
 }
 
+fn even_dense_spacing(
+    source: &Mesh,
+    options: &AutoRetopoOptions,
+    projected: &mut ProjectedCage,
+    reference: &[Vec3],
+    dense_target: u32,
+) {
+    let mesh = &mut projected.mesh;
+    let spacing = (source.surface_area() / mesh.quad_count().max(1) as f32).sqrt();
+    let dense_options = AutoRetopoOptions { target_faces: dense_target, ..options.clone() };
+    let guides = dense_constraints(source, options, spacing);
+    let mut fixed = fixed_vertices(mesh, &[], options.sharp_angle_deg);
+    preview::hold_guide_matches(mesh, &guides, spacing, &mut fixed);
+    preview::hold_guide_matches(mesh, &options.orientation_constraints, spacing, &mut fixed);
+    let neighbors: Vec<_> = (0..mesh.vertex_count() as u32)
+        .map(|v| {
+            if fixed[v as usize] {
+                return None;
+            }
+            let ring = mesh.polygon_neighbors(v);
+            <[u32; 4]>::try_from(&*ring).ok()
+        })
+        .collect();
+    let sources = [source];
+    let projector = crate::SurfaceProjector::new(&sources);
+    let mut candidate = mesh.clone();
+    let mut changed = false;
+    for _ in 0..6 {
+        let targets: Vec<_> = candidate
+            .positions
+            .par_iter()
+            .zip(&neighbors)
+            .map(|(&p, &ring)| {
+                let Some(ring) = ring else { return p };
+                let edges = ring.map(|v| candidate.positions[v as usize] - p);
+                let offset = spacing_offset(edges).clamp_length_max(spacing * 0.22);
+                if offset.length_squared() <= spacing.powi(2) * 1e-6 {
+                    return p;
+                }
+                projector
+                    .closest_point(p + offset)
+                    .filter(|q| q.distance_squared(p) < (spacing * 0.45).powi(2))
+                    .unwrap_or(p)
+            })
+            .collect();
+        if targets == candidate.positions || !fit_positions_with_reference(&mut candidate, targets, Some(reference)) {
+            break;
+        }
+        changed = true;
+    }
+    let error = |positions: &[Vec3]| {
+        positions
+            .iter()
+            .zip(&neighbors)
+            .filter_map(|(&p, &ring)| {
+                let ring = ring?;
+                Some(spacing_offset(ring.map(|v| positions[v as usize] - p)).length_squared())
+            })
+            .sum::<f32>()
+    };
+    let reach = projected.coarse_spacing * 2.0;
+    if changed
+        && error(&candidate.positions) < error(&mesh.positions)
+        && covers_source_bounds(source.bounds(), candidate.bounds(), reach)
+        && covers_source_samples(source, &candidate, reach)
+        && preview::guides_preserved(mesh, &candidate, &guides, spacing)
+        && preview::measure(source, &candidate, &[], &dense_options).sharp_edges
+            >= preview::measure(source, mesh, &[], &dense_options).sharp_edges
+    {
+        *mesh = candidate;
+    }
+}
+
+fn spacing_offset(edges: [Vec3; 4]) -> Vec3 {
+    let directions = edges.map(Vec3::normalize_or_zero);
+    // Pair the two continuations of each row. Balance lengths along those
+    // axes independently so an intentionally stretched grid keeps its aspect.
+    let [a, b, c] = [[1, 2, 3], [2, 1, 3], [3, 1, 2]]
+        .into_iter()
+        .min_by(|&[a, b, c], &[x, y, z]| {
+            let cost =
+                |a: usize, b: usize, c: usize| directions[0].dot(directions[a]) + directions[b].dot(directions[c]);
+            cost(a, b, c).total_cmp(&cost(x, y, z))
+        })
+        .unwrap();
+    let center = |a: usize, b: usize| {
+        if directions[a].dot(directions[b]) > -0.5 {
+            return Vec3::ZERO;
+        }
+        let axis = (edges[a] - edges[b]).normalize_or_zero();
+        axis * (edges[a] + edges[b]).dot(axis) * 0.32
+    };
+    center(0, a) + center(b, c)
+}
+
 fn follow_dense_guides(
     source: &Mesh,
     mesh: &mut Mesh,
@@ -403,6 +504,46 @@ fn fit_positions_with_reference(mesh: &mut Mesh, mut targets: Vec<Vec3>, origina
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaces_crowded_quads_and_holds_the_guide_and_crease() {
+        use super::super::OrientationConstraint;
+
+        let opts = AutoRetopoOptions {
+            target_faces: 216,
+            orientation_constraints: vec![OrientationConstraint {
+                position: Vec3::new(-2.0 / 3.0, 1.0 / 3.0, 1.0),
+                direction: Vec3::X * (4.0 / 3.0),
+            }],
+            ..Default::default()
+        };
+        let source = oxy_mesh::primitives::cube(6, 2.0);
+        let mut mesh = super::super::box_charts::extract(
+            &source,
+            &AutoRetopoOptions { target_faces: opts.target_faces, ..Default::default() },
+        )
+        .unwrap();
+        let reference = mesh.positions.clone();
+        let center = reference.iter().position(|p| p.abs_diff_eq(Vec3::Z, 1e-5)).unwrap();
+        let mut crowded = reference.clone();
+        crowded[center].x += 0.23;
+        mesh.replace_positions(crowded);
+        let triangles = mesh.triangles.clone();
+        let mut projected = ProjectedCage { mesh, reference: None, coarse_spacing: 0.5 };
+        even_dense_spacing(&source, &opts, &mut projected, &reference, opts.target_faces);
+        let mesh = projected.mesh;
+        assert!(mesh.positions[center].x.abs() < 0.06);
+        for (&before, &after) in reference.iter().zip(&mesh.positions) {
+            if (before.y - 1.0 / 3.0).abs() < 1e-5 && before.z == 1.0
+                || before.abs().to_array().iter().filter(|&&v| v == 1.0).count() >= 2
+            {
+                assert_eq!(before, after);
+            }
+        }
+        assert_eq!(mesh.triangles, triangles);
+        assert!(triangles.iter().all(|&t| normal(t, &mesh.positions).dot(normal(t, &reference)) > 0.0));
+        assert_eq!(preview::measure(&source, &mesh, &[], &opts).sharp_edges, Some(100));
+    }
 
     #[test]
     fn recovers_a_missed_crease_between_projected_quad_rows() {
