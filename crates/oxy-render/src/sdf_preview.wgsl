@@ -4,12 +4,14 @@ struct SdfShape {
     inverse_rotation: vec4<f32>,
     parameters: vec4<f32>,
     bound_half: vec4<f32>,
+    color_paint: vec4<f32>,
     codes: vec4<u32>,
 };
 
 struct SdfGroup {
     codes: vec4<u32>,
     blend: vec4<f32>,
+    color_override: vec4<f32>,
 };
 
 struct SdfUniforms {
@@ -177,6 +179,9 @@ fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
     var field = base;
     for (var i = start; i < end; i++) {
         let shape = sdf.shapes[i];
+        if (shape.color_paint.w > 0.5) {
+            continue;
+        }
         let offset = p - shape.center_blend.xyz;
         if (sdf.flags.w != 0u && shape.codes.z != 0u) {
             // The signed distance to the enclosing box is a lower bound.
@@ -209,14 +214,72 @@ fn sdf_field(p: vec3<f32>) -> f32 {
     for (var i = 0u; i < sdf.group_count.x; i++) {
         let g = sdf.groups[i];
         field = sdf_fold(p, field, next, g.codes.x);
+        next = g.codes.y;
+        if (g.blend.z > 0.5) {
+            continue;
+        }
         var inner = sdf_fold(p, empty, g.codes.x, g.codes.y);
         if (g.codes.w != 0u) {
             inner = min(inner, sdf_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y));
         }
         field = sdf_combine(field, inner, g.codes.z, g.blend.x, g.blend.y);
-        next = g.codes.y;
     }
     return sdf_fold(p, field, next, sdf.flags.x);
+}
+
+// RGB and signed distance. The same blend weights are used at baked vertices.
+fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, chamfer: f32, paint: bool) -> vec4<f32> {
+    if (paint) {
+        var w = select(0.0, 1.0, operand.w <= 0.0);
+        if (width > 0.0) {
+            w = smoothstep(0.0, 1.0, 0.5 - operand.w / width);
+        }
+        return vec4<f32>(mix(base.rgb, operand.rgb, w), base.w);
+    }
+    let a = select(base.w, -base.w, op != 0u);
+    let b = select(operand.w, -operand.w, op == 2u);
+    var w = select(0.0, 1.0, b <= a);
+    if (width > 0.0) {
+        if (chamfer > 0.5) {
+            if ((a + b - width) * 0.5 < min(a, b)) {
+                w = 0.5;
+            }
+        } else {
+            w = clamp(0.5 + 0.5 * (a - b) / width, 0.0, 1.0);
+        }
+    }
+    return vec4<f32>(mix(base.rgb, operand.rgb, w), sdf_combine(base.w, operand.w, op, width, chamfer));
+}
+
+fn sdf_color_fold(p: vec3<f32>, base: vec4<f32>, start: u32, end: u32) -> vec4<f32> {
+    var surface = base;
+    for (var i = start; i < end; i++) {
+        let shape = sdf.shapes[i];
+        let operand = vec4<f32>(shape.color_paint.rgb, sdf_operand_distance(shape, p));
+        surface = sdf_combine_color(surface, operand, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.color_paint.w > 0.5);
+    }
+    return surface;
+}
+
+fn sdf_surface_color(p: vec3<f32>) -> vec3<f32> {
+    let empty = vec4<f32>(1.0, 1.0, 1.0, 1e30);
+    var surface = empty;
+    var next = 0u;
+    for (var i = 0u; i < sdf.group_count.x; i++) {
+        let g = sdf.groups[i];
+        surface = sdf_color_fold(p, surface, next, g.codes.x);
+        var inner = sdf_color_fold(p, empty, g.codes.x, g.codes.y);
+        if (g.codes.w != 0u) {
+            let reflected = sdf_color_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y);
+            if (reflected.w < inner.w) {
+                inner = reflected;
+            }
+        }
+        let operand = vec4<f32>(select(inner.rgb, g.color_override.rgb, g.color_override.w > 0.5), inner.w);
+        surface = sdf_combine_color(surface, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5);
+        next = g.codes.y;
+    }
+    return sdf_color_fold(p, surface, next, sdf.flags.x).rgb;
 }
 
 fn sdf_interval(near: vec3<f32>, dir: vec3<f32>, limit: f32) -> vec2<f32> {
@@ -303,7 +366,12 @@ fn sdf_shade(hit: SdfHit, pixel: vec2<f32>) -> SdfFragment {
     let view = (u.view * vec4<f32>(world, 1.0)).xyz;
     let n = normalize((u.view * vec4<f32>(select(-hit.normal, hit.normal, hit.front), 0.0)).xyz);
     let cap = textureSampleLevel(matcap_tex, matcap_sampler, matcap_uv(n), i32(sdf.flags.y), 0.0).rgb;
-    var color = light_viewport_matcap(tint_matcap(cap, sdf.matcap_color), n, view, world, hit.normal, hit.front, pixel);
+    var material = tint_matcap(cap, sdf.matcap_color);
+    if (sdf.group_count.y != 0u) {
+        let light = dot(cap, vec3<f32>(0.2126, 0.7152, 0.0722));
+        material = sdf_surface_color(hit.point) * light;
+    }
+    var color = light_viewport_matcap(material, n, view, world, hit.normal, hit.front, pixel);
     if (sdf.flags.z != 0u) {
         color = preview_glaze(color);
     }

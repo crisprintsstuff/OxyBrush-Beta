@@ -482,6 +482,20 @@ Each operand and group stores its blend profile. The default is Smooth.
 SDFM version 17 stores chamfer mode in the operation byte and retains
 the existing width and operation.
 
+## Operand colors for OxyShape
+
+OxyShape supplies optional shape and group swatches in sRGB. The preview
+and the bake use the same linear RGB interpolation. The distance winner
+supplies the color at hard Boolean joins, and the smooth or chamfered
+join supplies the mixing weight. A group can override its children's colors.
+
+Color-only operands use their signed distances to paint the preceding surface.
+A positive falloff sets the width of a smooth transition across the mask
+boundary. Color-only operands are ignored by the geometry bounds, tracing,
+and contour bake, but respect transforms, mirrors, and stack order in color
+evaluation. Baking samples the color recipe at each vertex of the existing
+contour and the GLB writer encodes the result in COLOR_0.
+
 ## Continuous spline sweeps for OxyShape
 
 An open spline interpolates two to eight local control points with a uniform
