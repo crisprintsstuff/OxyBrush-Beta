@@ -5,7 +5,7 @@ use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions};
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
-use glam::{IVec3, Quat, Vec3, Vec3Swizzles};
+use glam::{IVec3, Quat, Vec2, Vec3, Vec3Swizzles};
 use oxy_mesh::sdf::PreparedStack;
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
@@ -34,6 +34,21 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
         Shape::Cylinder { radius, height, .. } => {
             let q = glam::Vec2::new(p.xz().length() - radius, p.y.abs() - height * 0.5);
             q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0)
+        }
+        Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+            // In the radial-height section, the boundary is the slanted
+            // side plus the two cap segments. A zero-radius cap is a point.
+            let radial = p.xz().length();
+            let half_height = height * 0.5;
+            let from_bottom = Vec2::new(radial - bottom_radius, p.y + half_height);
+            let side = Vec2::new(top_radius - bottom_radius, height);
+            let along = (from_bottom.dot(side) / side.length_squared()).clamp(0.0, 1.0);
+            let flank = (from_bottom - side * along).length_squared();
+            let bottom = Vec2::new(from_bottom.x.max(0.0), from_bottom.y).length_squared();
+            let top = Vec2::new((radial - top_radius).max(0.0), p.y - half_height).length_squared();
+            let distance = flank.min(bottom).min(top).sqrt();
+            let inside = p.y.abs() <= half_height && radial <= bottom_radius + side.x * (from_bottom.y / height);
+            if inside { -distance } else { distance }
         }
         Shape::Capsule { radius, length, .. } => {
             (p - Vec3::Y * p.y.clamp(-length * 0.5, length * 0.5)).length() - radius

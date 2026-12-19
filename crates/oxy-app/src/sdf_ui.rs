@@ -714,6 +714,7 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::Sphere { .. } => "sphere",
         Shape::Box { .. } => "box",
         Shape::Cylinder { .. } => "cylinder",
+        Shape::TaperedCylinder { .. } => "tapered cylinder",
         Shape::Capsule { .. } => "capsule",
         Shape::RoundedBox { .. } => "rounded box",
     }
@@ -798,6 +799,14 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 }
                 Shape::Cylinder { radius, height, .. } => {
                     changed |= dimension(ui, "Radius", radius, sizes.clone());
+                    changed |= dimension(ui, "Height", height, sizes);
+                }
+                Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+                    let radius_min = |other| if other < sdf_model::MIN_SIZE { sdf_model::MIN_SIZE } else { 0.0 };
+                    changed |=
+                        dimension(ui, "Bottom radius", bottom_radius, radius_min(*top_radius)..=sdf_model::MAX_SIZE);
+                    changed |=
+                        dimension(ui, "Top radius", top_radius, radius_min(*bottom_radius)..=sdf_model::MAX_SIZE);
                     changed |= dimension(ui, "Height", height, sizes);
                 }
                 Shape::Capsule { radius, length, .. } => {
@@ -1123,6 +1132,10 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
                 Shape::Box { size, .. } => *size = (*size * scale).map(clamp),
                 Shape::Cylinder { radius, height, .. } => {
                     *radius = clamp(*radius * radial_scale(scale));
+                    *height = clamp(*height * scale.y);
+                }
+                Shape::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+                    oxy_mesh::sdf::scale_cylinder_radii(bottom_radius, top_radius, radial_scale(scale));
                     *height = clamp(*height * scale.y);
                 }
                 Shape::Capsule { radius, length, .. } => {

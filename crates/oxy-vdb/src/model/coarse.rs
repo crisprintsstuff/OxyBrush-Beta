@@ -74,7 +74,10 @@ impl Source {
                             .all(|other| max[other] < -tolerance && min[axis] > max[other] + tolerance)
                 })
             }
-            Shape::Cylinder { .. } | Shape::Capsule { .. } | Shape::RoundedBox { .. } => false,
+            Shape::Cylinder { .. }
+            | Shape::TaperedCylinder { .. }
+            | Shape::Capsule { .. }
+            | Shape::RoundedBox { .. } => false,
         }
     }
 }

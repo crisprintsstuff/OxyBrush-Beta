@@ -76,6 +76,13 @@ pub enum Shape {
         height: f32,
         degrees: Vec3,
     },
+    /// Closed frustum along local Y. Either end may narrow to a point.
+    TaperedCylinder {
+        bottom_radius: f32,
+        top_radius: f32,
+        height: f32,
+        degrees: Vec3,
+    },
     /// A sphere swept along local Y. Length is the straight section.
     Capsule {
         radius: f32,
@@ -96,6 +103,10 @@ impl Shape {
             Self::Sphere { radius } => Vec3::splat(radius),
             Self::Box { size, .. } | Self::RoundedBox { size, .. } => size * 0.5,
             Self::Cylinder { radius, height, .. } => Vec3::new(radius, height * 0.5, radius),
+            Self::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+                let radius = bottom_radius.max(top_radius);
+                Vec3::new(radius, height * 0.5, radius)
+            }
             Self::Capsule { radius, length, .. } => Vec3::new(radius, radius + length * 0.5, radius),
         }
     }
@@ -105,6 +116,7 @@ impl Shape {
             Self::Sphere { .. } => Vec3::ZERO,
             Self::Box { degrees, .. }
             | Self::Cylinder { degrees, .. }
+            | Self::TaperedCylinder { degrees, .. }
             | Self::Capsule { degrees, .. }
             | Self::RoundedBox { degrees, .. } => degrees,
         }
@@ -115,6 +127,7 @@ impl Shape {
             Self::Sphere { .. } => None,
             Self::Box { degrees, .. }
             | Self::Cylinder { degrees, .. }
+            | Self::TaperedCylinder { degrees, .. }
             | Self::Capsule { degrees, .. }
             | Self::RoundedBox { degrees, .. } => Some(degrees),
         }
@@ -133,6 +146,12 @@ impl Shape {
             Self::Sphere { radius } => Vec3::splat(radius),
             Self::Box { size, .. } => size,
             Self::Cylinder { radius, height, .. } => Vec3::new(radius, height, radius),
+            Self::TaperedCylinder { bottom_radius, top_radius, height, .. } => {
+                return (0.0..=MAX_SIZE).contains(&bottom_radius)
+                    && (0.0..=MAX_SIZE).contains(&top_radius)
+                    && bottom_radius.max(top_radius) >= MIN_SIZE
+                    && (MIN_SIZE..=MAX_SIZE).contains(&height);
+            }
             Self::Capsule { radius, length, .. } => {
                 return (MIN_SIZE..=MAX_SIZE).contains(&radius) && (0.0..=MAX_SIZE).contains(&length);
             }
@@ -145,6 +164,18 @@ impl Shape {
         };
         size.is_finite() && size.min_element() >= MIN_SIZE && size.max_element() <= MAX_SIZE
     }
+}
+
+/// Scale a valid pair of cylinder radii together to preserve the taper and
+/// any zero-radius tip. Limit the larger radius to the editable size range.
+pub fn scale_cylinder_radii(bottom: &mut f32, top: &mut f32, factor: f32) {
+    if factor == 1.0 {
+        return;
+    }
+    let largest = bottom.max(*top);
+    let scaled = (largest * factor).clamp(MIN_SIZE, MAX_SIZE);
+    *bottom = (*bottom / largest) * scaled;
+    *top = (*top / largest) * scaled;
 }
 
 fn rotation(degrees: Vec3) -> Quat {
@@ -385,6 +416,12 @@ impl Group {
             Shape::Cylinder { radius, height, degrees } => {
                 Shape::Cylinder { radius: radius * self.scale, height: height * self.scale, degrees }
             }
+            Shape::TaperedCylinder { bottom_radius, top_radius, height, degrees } => Shape::TaperedCylinder {
+                bottom_radius: bottom_radius * self.scale,
+                top_radius: top_radius * self.scale,
+                height: height * self.scale,
+                degrees,
+            },
             Shape::Capsule { radius, length, degrees } => {
                 Shape::Capsule { radius: radius * self.scale, length: length * self.scale, degrees }
             }

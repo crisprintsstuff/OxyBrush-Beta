@@ -469,6 +469,18 @@ frames and includes rendering and readback.
 | Dispersed | 260 → 206 ms | 137 → 119 ms |
 | Overlapping | 226 → 177 ms | 127 → 111 ms |
 
+## Cylinder taper for OxyShape
+
+A tapered cylinder has independent bottom and top radii along local Y.
+Either radius may be zero to form a cone. Both radii scale together under
+radial gizmo scaling, while height scales independently. The shared CPU
+and GPU fields measure the distance to the side and cap segments in the
+radial-height section. A zero cap is a point in that section.
+
+Tapered cylinders use a new primitive type and a version 15 SDF recipe
+when serialized in an OxyBrush project. Existing cylinder records retain
+their original encoding.
+
 ## Operand mirrors for OxyShape
 
 OxyShape supplies an optional world-origin mirror plane per shape or group
