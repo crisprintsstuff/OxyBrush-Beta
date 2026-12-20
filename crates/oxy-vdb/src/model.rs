@@ -5,7 +5,7 @@ use crate::volume_to_mesh::{tiled::TileContour, volume_to_mesh_with_detail};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToMeshOptions};
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
-use glam::{IVec3, Quat, Vec2, Vec3, Vec3Swizzles};
+use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
 use oxy_mesh::sdf::{EdgeProfile, PreparedStack, spline_distance};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
@@ -21,6 +21,8 @@ mod push_tests;
 #[cfg(test)]
 mod relief_tests;
 #[cfg(test)]
+mod scale_tests;
+#[cfg(test)]
 mod shell_tests;
 
 pub use appearance::bake_colored_stack;
@@ -31,16 +33,16 @@ pub use oxy_mesh::sdf::{
     MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, MeshSource, OperandMirrors, Operation, Primitive, Shape, Stack,
 };
 
-fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 {
-    let p = inverse_rotation.map_or(p, |rotation| rotation * p);
-    let box_distance = |half: Vec3| {
-        let q = p.abs() - half;
-        q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
-    };
+fn box_distance(p: Vec3, half: Vec3) -> f32 {
+    let q = p.abs() - half;
+    q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
+}
+
+fn shape_distance(shape: Shape, p: Vec3) -> f32 {
     match shape {
         Shape::Sphere { radius } => p.length() - radius,
         Shape::Spline { controls, radius, .. } => spline_distance(p, &controls.samples(radius), radius),
-        Shape::Box { size, .. } => box_distance(size * 0.5),
+        Shape::Box { size, .. } => box_distance(p, size * 0.5),
         Shape::Cylinder { radius, height, .. } => {
             let q = glam::Vec2::new(p.xz().length() - radius, p.y.abs() - height * 0.5);
             q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0)
@@ -71,7 +73,7 @@ fn shape_distance(shape: Shape, p: Vec3, inverse_rotation: Option<Quat>) -> f32 
         Shape::Capsule { radius, length, .. } => {
             (p - Vec3::Y * p.y.clamp(-length * 0.5, length * 0.5)).length() - radius
         }
-        Shape::RoundedBox { size, rounding, .. } => box_distance(size * 0.5 - Vec3::splat(rounding)) - rounding,
+        Shape::RoundedBox { size, rounding, .. } => box_distance(p, size * 0.5 - Vec3::splat(rounding)) - rounding,
     }
 }
 
@@ -127,14 +129,22 @@ fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<
 
 fn operand_distance(stack: &PreparedStack, index: usize, p: Vec3) -> f32 {
     let (primitive, inverse) = stack.shapes[index];
+    let scale = stack.local_scales[index];
     let distance = |sample| {
-        let local = sample - primitive.center;
-        if let (Some(samples), Shape::Spline { radius, .. }) = (&stack.splines[index], primitive.shape) {
-            let point = inverse.map_or(local, |rotation| rotation * local);
+        let offset = sample - primitive.center;
+        let local = inverse.map_or(offset, |rotation| rotation * offset);
+        if let (Shape::Box { .. }, Some(half)) = (primitive.shape, scale.scaled_half_size) {
+            return box_distance(local, half);
+        }
+        let point = local * scale.inverse;
+        let d = if let (Some(samples), Shape::Spline { radius, .. }) = (&stack.splines[index], primitive.shape) {
             spline_distance(point, samples, radius)
         } else {
-            shape_distance(primitive.shape, local, inverse)
-        }
+            shape_distance(primitive.shape, point)
+        } * scale.minimum;
+        // Both estimates are 1-Lipschitz. The box keeps the field above
+        // the distance to the enclosing bounds used by blend growth and skipping.
+        scale.scaled_half_size.map_or(d, |half| d.max(box_distance(local, half)))
     };
     let shape = distance(p);
     stack.mirrors[index].map_or(shape, |axis| shape.min(distance(stack.reflect(p, axis))))
@@ -857,7 +867,8 @@ impl StrokePreviewCache {
             && layout.dense
             && resolution >= 64
             && stack.groups.is_empty()
-            && !stack.primitives.iter().any(|p| p.enabled && matches!(p.shape, Shape::Spline { .. }));
+            // The analytic coarse interpolant's error bounds assume unscaled primitives.
+            && !stack.primitives.iter().any(|p| p.enabled && (p.local_scale != Vec3::ONE || matches!(p.shape, Shape::Spline { .. })));
         // Match the lattice and the entire stored stroke prefix before
         // reusing a field, including after undo or a divergent edit.
         let matches = |saved: &Checkpoint| {
@@ -1424,11 +1435,11 @@ mod tests {
             ),
         ] {
             let shape = Primitive::new(shape, Vec3::ZERO, Operation::Add);
-            let inverse = Some(shape.shape.rotation().conjugate());
             let point = shape.shape.rotation() * on_surface;
-            assert!(shape_distance(shape.shape, Vec3::ZERO, inverse) < 0.0);
-            assert!(shape_distance(shape.shape, point, inverse).abs() < 1e-5);
-            assert!(shape_distance(shape.shape, point * 1.05, inverse) > 0.0);
+            let stack = Stack::flat(std::slice::from_ref(&shape)).prepare(Vec3::ZERO);
+            assert!(operand_distance(&stack, 0, Vec3::ZERO) < 0.0);
+            assert!(operand_distance(&stack, 0, point).abs() < 1e-5);
+            assert!(operand_distance(&stack, 0, point * 1.05) > 0.0);
             assert!(shape.bounds().max.abs_diff_eq(half, 1e-5));
             assert!(check_manifold(&mesh(&[shape], 48).unwrap().unwrap()).is_manifold);
         }

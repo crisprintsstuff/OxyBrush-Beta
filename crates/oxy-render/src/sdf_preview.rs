@@ -37,6 +37,8 @@ pub struct SdfPreview<'a> {
 struct ShapeUniform {
     center_blend: [f32; 4],
     inverse_rotation: [f32; 4],
+    inverse_scale: [f32; 4],
+    scaled_half_size: [f32; 4],
     parameters: [f32; 4],
     bound_half: [f32; 4],
     color_paint: [f32; 4],
@@ -75,6 +77,7 @@ struct Scene {
     flags: [u32; 4],
     matcap_color: [f32; 4],
     interactive: bool,
+    trace_scale: f32,
     spline_points: Option<Vec<[f32; 4]>>,
 }
 
@@ -114,8 +117,13 @@ impl Scene {
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
         let mut spline_points = None;
+        let mut trace_scale = 1.0_f32;
         for (i, (p, inverse_rotation, mirror, samples, style)) in shapes_in_order.enumerate() {
             let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
+            let scale = p.prepare_local_scale();
+            if !matches!(p.shape, Shape::Box { .. }) && !style.paint_only {
+                trace_scale = trace_scale.min(scale.minimum / p.local_scale.max_element());
+            }
             let (kind, parameters) = match p.shape {
                 Shape::Spline { radius, .. } => {
                     let samples = samples.expect("spline samples are prepared before packing");
@@ -165,6 +173,8 @@ impl Scene {
             shapes[i] = ShapeUniform {
                 center_blend: center.extend(p.blend).to_array(),
                 inverse_rotation: inverse_rotation.to_array(),
+                inverse_scale: scale.inverse.extend(scale.minimum).to_array(),
+                scaled_half_size: scale.scaled_half_size.map_or([0.0; 4], |half| half.extend(1.0).to_array()),
                 parameters,
                 bound_half: bound_half.extend(blend_code(p.blend_profile)).to_array(),
                 color_paint: style.linear_color().unwrap_or(Vec3::ONE).extend(f32::from(style.paint_only)).to_array(),
@@ -198,6 +208,7 @@ impl Scene {
             ],
             matcap_color: preview.matcap_color,
             interactive: preview.interactive,
+            trace_scale,
             spline_points,
         })
     }
@@ -215,7 +226,7 @@ impl Scene {
         Some(Uniforms {
             inverse: view_projection.inverse().to_cols_array_2d(),
             lower: (-half).extend(epsilon).to_array(),
-            upper: half.extend(0.0).to_array(),
+            upper: half.extend(self.trace_scale).to_array(),
             origin_pixel: origin.extend(pixel_scale).to_array(),
             rect: [rect[0].x, rect[0].y, rect[1].x, rect[1].y],
             depth_projection: [projection.z_axis.z, projection.z_axis.w, projection.w_axis.z, projection.w_axis.w],
