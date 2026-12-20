@@ -131,6 +131,12 @@ the packed tile makes a few faces overlap, separate those faces and validate
 the whole atlas again. If the merged layout still fails validation, use the
 projected charts and the existing fallbacks.
 
+Before packing, try attaching fragments of up to 24 triangles to a larger
+neighbor along an unmarked border. Match the shared UV edges and hold them
+fixed while fitting the fragment. The larger shell keeps its shape. Leave
+the fragment separate if the fit would fold, stretch excessively, or overlap
+either itself or the larger shell. Validate the entire tile again after packing.
+
 After OxyRemesh, choose **Paint > UV view > Auto Unwrap…** to generate a
 new layout on a piece whose UVs were cleared. Review the new shells and
 checker on the mesh, then apply the layout to edit its UVs.
