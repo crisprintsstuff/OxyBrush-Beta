@@ -451,6 +451,8 @@ impl BlendProfile {
 pub struct Primitive {
     pub shape: Shape,
     pub center: Vec3,
+    /// Positive XYZ factors in shape space, applied before rotation and translation.
+    pub local_scale: Vec3,
     pub operation: Operation,
     /// Smoothing width in model units. Zero gives a hard Boolean.
     pub blend: f32,
@@ -459,8 +461,24 @@ pub struct Primitive {
 }
 
 impl Primitive {
+    pub const LOCAL_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.05..=20.0;
+
     pub fn new(shape: Shape, center: Vec3, operation: Operation) -> Self {
-        Self { shape, center, operation, blend: 0.0, blend_profile: BlendProfile::Smooth, enabled: true }
+        Self {
+            shape,
+            center,
+            local_scale: Vec3::ONE,
+            operation,
+            blend: 0.0,
+            blend_profile: BlendProfile::Smooth,
+            enabled: true,
+        }
+    }
+
+    /// Set local factors. `valid` checks that all three factors are supported.
+    pub fn with_local_scale(mut self, scale: Vec3) -> Self {
+        self.local_scale = scale;
+        self
     }
 
     pub fn valid(self) -> bool {
@@ -468,6 +486,7 @@ impl Primitive {
             && self.operation.valid()
             && self.center.is_finite()
             && self.center.abs().max_element() <= MAX_POSITION
+            && self.local_scale.to_array().into_iter().all(|factor| Self::LOCAL_SCALE_RANGE.contains(&factor))
             && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 
@@ -477,12 +496,43 @@ impl Primitive {
     }
 
     pub fn bounds_with_rotation(self, rotation: Quat) -> Aabb {
-        let mut half = self.shape.half_size();
+        let mut half = self.local_half_size();
         if rotation != Quat::IDENTITY {
             let axes = Mat3::from_quat(rotation);
             half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
         }
         expand(Aabb { min: self.center - half, max: self.center + half }, self.operation.clearance())
+    }
+
+    /// Bounding box half-extents after scaling, along the original shape axes.
+    pub fn local_half_size(self) -> Vec3 {
+        self.shape.half_size() * self.local_scale
+    }
+
+    pub fn prepare_local_scale(self) -> PreparedLocalScale {
+        let minimum = self.local_scale.min_element();
+        let maximum = self.local_scale.max_element();
+        PreparedLocalScale {
+            inverse: self.local_scale.recip(),
+            minimum,
+            scaled_half_size: (minimum != maximum).then(|| self.local_half_size()),
+        }
+    }
+}
+
+/// Common CPU and preview parameters for a validated local scaling transform.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedLocalScale {
+    pub inverse: Vec3,
+    /// The minimum axis factor converts a shape-space field into a conservative model-space field.
+    pub minimum: f32,
+    /// For non-uniform scaling, the enclosing box also provides a model-space lower bound.
+    pub scaled_half_size: Option<Vec3>,
+}
+
+impl Default for PreparedLocalScale {
+    fn default() -> Self {
+        Self { inverse: Vec3::ONE, minimum: 1.0, scaled_half_size: None }
     }
 }
 
@@ -613,13 +663,14 @@ impl Group {
                 Shape::RoundedBox { size: size * self.scale, rounding: rounding * self.scale, degrees }
             }
         };
-        let rotation = if matches!(shape, Shape::Sphere { .. }) {
-            Quat::IDENTITY
-        } else if self.degrees == Vec3::ZERO {
-            p.shape.rotation()
-        } else {
-            (self.rotation() * p.shape.rotation()).normalize()
-        };
+        let rotation =
+            if matches!(shape, Shape::Sphere { .. }) && p.local_scale.min_element() == p.local_scale.max_element() {
+                Quat::IDENTITY
+            } else if self.degrees == Vec3::ZERO {
+                p.shape.rotation()
+            } else {
+                (self.rotation() * p.shape.rotation()).normalize()
+            };
         (
             Primitive {
                 shape,
@@ -706,6 +757,7 @@ impl<'a> Stack<'a> {
             mirrors: [None; MAX_SHAPES],
             styles: [OperandStyle::default(); MAX_SHAPES],
             splines: std::array::from_fn(|_| None),
+            local_scales: [PreparedLocalScale::default(); MAX_SHAPES],
             origin,
         };
         let flat = |prepared: &mut PreparedStack, range| {
@@ -769,6 +821,7 @@ pub struct PreparedStack {
     pub mirrors: [Option<Axis>; MAX_SHAPES],
     pub styles: [OperandStyle; MAX_SHAPES],
     pub splines: [Option<Vec<Vec3>>; MAX_SHAPES],
+    pub local_scales: [PreparedLocalScale; MAX_SHAPES],
     origin: Vec3,
 }
 
@@ -784,6 +837,7 @@ pub struct PreparedGroup {
 
 impl PreparedStack {
     fn push_shape(&mut self, p: Primitive, inverse: Option<Quat>) {
+        self.local_scales[self.shapes.len()] = p.prepare_local_scale();
         if let Shape::Spline { controls, radius, .. } = p.shape {
             self.splines[self.shapes.len()] = Some(controls.samples(radius));
         }
@@ -839,6 +893,33 @@ impl PreparedStack {
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn local_scale_is_validated_and_precedes_primitive_and_group_rotation() {
+        let cylinder = Primitive::new(
+            Shape::Cylinder { radius: 0.5, height: 2.0, degrees: Vec3::Z * 90.0 },
+            Vec3::X,
+            Operation::Add,
+        );
+        assert_eq!(cylinder.local_scale, Vec3::ONE);
+        for scale in [Vec3::ZERO, Vec3::new(1.0, -1.0, 1.0), Vec3::NAN, Vec3::splat(0.049), Vec3::splat(20.01)] {
+            assert!(!cylinder.with_local_scale(scale).valid());
+        }
+        let cylinder = cylinder.with_local_scale(Vec3::new(2.0, 0.5, 0.8));
+        assert!(cylinder.valid());
+        assert_eq!(cylinder.local_half_size(), Vec3::new(1.0, 0.5, 0.4));
+        assert!(cylinder.bounds().extent().abs_diff_eq(Vec3::new(1.0, 2.0, 0.8), 1e-5));
+
+        let group = Group { degrees: Vec3::Y * 90.0, scale: 1.5, ..Group::new(0, 1, Vec3::ZERO) };
+        let (world, rotation) = group.transform_shape(cylinder);
+        assert_eq!(world.local_scale, cylinder.local_scale);
+        assert!(group.bounds(&[cylinder]).extent().abs_diff_eq(Vec3::new(1.2, 3.0, 1.5), 1e-5));
+        assert!(world.bounds_with_rotation(rotation).center().abs_diff_eq(group.to_world(Vec3::X), 1e-5));
+
+        let ellipsoid = Primitive::new(Shape::Sphere { radius: 0.5 }, Vec3::ZERO, Operation::Add)
+            .with_local_scale(Vec3::new(2.0, 0.5, 1.0));
+        assert!(group.bounds(&[ellipsoid]).extent().abs_diff_eq(Vec3::new(1.5, 0.75, 3.0), 1e-5));
+    }
 
     #[test]
     fn shell_preserves_bounds_and_scales_only_member_thickness() {

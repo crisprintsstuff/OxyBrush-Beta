@@ -3224,6 +3224,7 @@ const SDF_GROUP_BYTES: usize = 48;
 const SDF_OPERATION_AMOUNT_BYTES: usize = 4;
 const SDF_STROKE_HEADER_BYTES: usize = 13;
 const SDF_POINT_BYTES: usize = 12;
+const SDF_LOCAL_SCALE_VERSION: u32 = 22;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_EDITABLE_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
     + 4
@@ -3234,7 +3235,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 1 // SDFM v12 source flag
     + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v14 groups
     + (1 + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SPLINE_CONTROLS) * oxy_mesh::sdf::MAX_SHAPES // SDFM v18 controls
-    + 2 * SDF_OPERATION_AMOUNT_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v19+ operation amounts
+    + 2 * SDF_OPERATION_AMOUNT_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v19+ operation amounts
+    + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v22 local scale
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3282,7 +3284,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || !p.enabled
         });
     let mut operations = model.primitives.iter().map(|p| p.operation).chain(model.groups.iter().map(|g| g.operation));
-    let version = if operations.clone().any(|op| matches!(op, Operation::Shell { .. })) {
+    let version = if model.primitives.iter().any(|p| p.local_scale != Vec3::ONE) {
+        SDF_LOCAL_SCALE_VERSION
+    } else if operations.clone().any(|op| matches!(op, Operation::Shell { .. })) {
         21
     } else if operations.clone().any(|op| matches!(op, Operation::Push { .. })) {
         20
@@ -3335,6 +3339,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         1 => SDF_PRIMITIVE_BYTES,
         13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
         19..=21 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
+        SDF_LOCAL_SCALE_VERSION => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3381,6 +3386,11 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             raw.extend_from_slice(&rounding.to_le_bytes());
             raw.extend_from_slice(&primitive.blend.to_le_bytes());
             raw.push(u8::from(primitive.enabled));
+        }
+        if version >= SDF_LOCAL_SCALE_VERSION {
+            for factor in primitive.local_scale.to_array() {
+                raw.extend_from_slice(&factor.to_le_bytes());
+            }
         }
         if let Shape::Spline { controls, .. } = primitive.shape {
             raw.push(controls.as_slice().len() as u8);
@@ -3474,6 +3484,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
         13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
         19..=21 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
+        SDF_LOCAL_SCALE_VERSION => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3509,6 +3520,8 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         } else {
             (0.0, 0.0, true)
         };
+        let local_scale =
+            if version >= SDF_LOCAL_SCALE_VERSION { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ONE };
         let shape = match kind {
             0 if size.y == 0.0 && size.z == 0.0 && degrees == Vec3::ZERO && rounding == 0.0 => {
                 Shape::Sphere { radius: size.x }
@@ -3546,7 +3559,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             }
             _ => return Err(invalid()),
         };
-        let primitive = Primitive { shape, center, operation, blend, blend_profile, enabled };
+        let primitive = Primitive { shape, center, local_scale, operation, blend, blend_profile, enabled };
         if !primitive.valid() {
             return Err(invalid());
         }
@@ -5042,6 +5055,48 @@ mod tests {
         let offset = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + 2;
         invalid[offset..offset + 4].copy_from_slice(&(-0.01_f32).to_le_bytes());
         assert!(decode_sdf_model(&invalid).is_err());
+
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn sdf_local_scale_round_trips_and_older_primitives_use_identity() {
+        use oxy_mesh::sdf::{Group, Operation, Primitive, Shape, SplinePoints};
+
+        let mut piece = crate::Piece::new("Scaled stack", oxy_mesh::primitives::icosphere(1, 1.0));
+        let cylinder = Primitive::new(
+            Shape::Cylinder { radius: 0.55, height: 1.4, degrees: Vec3::new(14.0, -31.0, 8.0) },
+            Vec3::ZERO,
+            Operation::Add,
+        );
+        let spline = Primitive::new(
+            Shape::Spline {
+                controls: SplinePoints::new(&[Vec3::NEG_X, Vec3::Y, Vec3::X]).unwrap(),
+                radius: 0.22,
+                degrees: Vec3::X * 30.0,
+            },
+            Vec3::Z,
+            Operation::Push { clearance: 0.12 },
+        );
+        let mut model = crate::sdf::SdfModel::new(vec![cylinder, spline], 72, &piece.mesh);
+        model.groups.push(Group { scale: 1.4, degrees: Vec3::Y * 25.0, ..Group::new(0, 2, Vec3::ZERO) });
+        let old = encode_sdf_model(&model);
+        assert_eq!(&old[..4], &20_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&old).unwrap(), model);
+
+        model.primitives[0].local_scale = Vec3::new(1.65, 0.8, 0.45);
+        model.primitives[1].local_scale = Vec3::new(0.7, 1.1, 1.3);
+        let raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &22_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        for factor in [f32::NAN, f32::INFINITY, 0.0, -1.0, 21.0] {
+            let mut corrupt = raw.clone();
+            let offset = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES;
+            corrupt[offset..offset + 4].copy_from_slice(&factor.to_le_bytes());
+            assert!(decode_sdf_model(&corrupt).is_err());
+        }
 
         piece.sdf_model = Some(Box::new(model.clone()));
         let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();

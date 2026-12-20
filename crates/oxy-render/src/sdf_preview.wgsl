@@ -2,6 +2,8 @@
 struct SdfShape {
     center_blend: vec4<f32>,
     inverse_rotation: vec4<f32>,
+    inverse_scale: vec4<f32>,
+    scaled_half_size: vec4<f32>,
     parameters: vec4<f32>,
     bound_half: vec4<f32>,
     color_paint: vec4<f32>,
@@ -73,9 +75,12 @@ fn sdf_chamfer_3d(q: vec3<f32>, width: f32) -> f32 {
     return length(min(positive, vec3<f32>(excess)));
 }
 
-fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
-    let q = shape.inverse_rotation;
-    let p = offset + 2.0 * cross(q.xyz, cross(q.xyz, offset) + q.w * offset);
+fn sdf_box_distance(p: vec3<f32>, half_size: vec3<f32>) -> f32 {
+    let d = abs(p) - half_size;
+    return length(max(d, vec3<f32>(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
+}
+
+fn sdf_shape_distance(shape: SdfShape, p: vec3<f32>) -> f32 {
     let size = shape.parameters;
     switch shape.codes.x {
         case 0u: { return length(p) - size.x; }
@@ -130,11 +135,24 @@ fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
             return sqrt(best) - size.x;
         }
         default: {
-            // A plain box carries a zero corner radius.
-            let d = abs(p) - size.xyz + size.w;
-            return length(max(d, vec3<f32>(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0) - size.w;
+            return sdf_box_distance(p, size.xyz - size.w) - size.w;
         }
     }
+}
+
+fn sdf_distance(shape: SdfShape, offset: vec3<f32>) -> f32 {
+    let q = shape.inverse_rotation;
+    let local = offset + 2.0 * cross(q.xyz, cross(q.xyz, offset) + q.w * offset);
+    let non_uniform = shape.scaled_half_size.w > 0.0;
+    if (non_uniform && shape.codes.x == 1u) {
+        return sdf_box_distance(local, shape.scaled_half_size.xyz);
+    }
+    let d = sdf_shape_distance(shape, local * shape.inverse_scale.xyz) * shape.inverse_scale.w;
+    if (non_uniform) {
+        // Match the CPU field's enclosing-box lower bound.
+        return max(d, sdf_box_distance(local, shape.scaled_half_size.xyz));
+    }
+    return d;
 }
 
 fn sdf_blend_min(a: f32, b: f32, width: f32, chamfer: f32) -> f32 {
@@ -337,13 +355,17 @@ fn sdf_trace(ndc: vec2<f32>) -> SdfHit {
     let depth_per_step = -(u.view * vec4<f32>(dir, 0.0)).z;
     let epsilon = sdf.lower.w;
     var t = interval.x;
-    for (var step = 0u; step < 160u && t <= interval.y; step++) {
+    let trace_scale = sdf.upper.w;
+    let max_steps = select(160u, 512u, trace_scale < 1.0);
+    for (var step = 0u; step < max_steps && t <= interval.y; step++) {
         let p = near + dir * t;
         let pixel_scale = sdf.origin_pixel.w * select(max(view_near + t * depth_per_step, 0.0), 1.0, u.lighting.up.w > 0.5);
-        let tolerance = max(epsilon, min(0.15 * pixel_scale, 0.001));
+        let normal_step = max(epsilon, min(0.15 * pixel_scale, 0.001));
+        // The conservative field can change more slowly along longer axes.
+        let tolerance = normal_step * trace_scale;
         let d = sdf_field(p);
         if (abs(d) <= tolerance) {
-            let h = 2.0 * tolerance;
+            let h = 2.0 * normal_step;
             let axes = mat3x3<f32>(vec3<f32>(h, 0, 0), vec3<f32>(0, h, 0), vec3<f32>(0, 0, h));
             let gradient = vec3<f32>(
                 sdf_field(p + axes[0]) - sdf_field(p - axes[0]),
@@ -359,7 +381,7 @@ fn sdf_trace(ndc: vec2<f32>) -> SdfHit {
                     return SdfHit(p, normal, dot(normal, dir) <= 0.0);
                 }
             }
-            t += 2.0 * tolerance;
+            t += 2.0 * normal_step;
         } else {
             // Smooth min and max remain Lipschitz. The margin covers f32
             // error and works both outside and inside a solid.

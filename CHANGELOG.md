@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Local SDF scaling.** Set independent XYZ factors on editable primitives, including elliptical cylinders. The shared engine applies the same transform in the live preview and mesh bake and saves the factors with the recipe. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#local-axis-scaling)
+
 ### Fixed
 
 - **OxyRemesh field refinement.** Keep the original mesh-neighbor pairs between hierarchy levels so nearby surfaces do not exchange field directions across a thin gap. Use a stable neighbor order when fitting the field. [RFC 0044](docs/rfcs/0044-auto-retopology.md#shared-chart-grid-preview)
