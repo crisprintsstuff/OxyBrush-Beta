@@ -40,6 +40,19 @@ impl Candidates {
 }
 
 pub(in crate::auto_retopo) fn connected_percent(mesh: &Mesh, points: &[Vec3], spacing: f32) -> Option<u8> {
+    let (start, end, length) = connected_span(mesh, points, spacing)?;
+    Some((100.0 * (end - start) / length).clamp(0.0, 100.0).round() as u8)
+}
+
+pub(in crate::auto_retopo) fn connected_span(mesh: &Mesh, points: &[Vec3], spacing: f32) -> Option<(f32, f32, f32)> {
+    connected_run(mesh, points, spacing).map(|(a, b, len, _)| (a, b, len))
+}
+
+pub(in crate::auto_retopo) fn connected_run(
+    mesh: &Mesh,
+    points: &[Vec3],
+    spacing: f32,
+) -> Option<(f32, f32, f32, [usize; 2])> {
     let path: Vec<_> = points.iter().map(|&position| GuidePoint { position, normal: Vec3::ZERO }).collect();
     let guide = Guide::from_points(&path, false);
     if !guide.length.is_finite() || guide.length <= 0.0 {
@@ -49,6 +62,9 @@ pub(in crate::auto_retopo) fn connected_percent(mesh: &Mesh, points: &[Vec3], sp
     let candidates = Candidates::new(mesh, &guide, reach, |_| true, false);
     let mut runs = vec![0.0_f32; mesh.vertex_count()];
     let mut best = 0.0_f32;
+    let mut end = 0.0;
+    let mut starts: Vec<_> = (0..mesh.vertex_count()).collect();
+    let mut ends = [0, 0];
     for &a in &candidates.order {
         let start = candidates.samples[a].unwrap().arc;
         let p = mesh.positions[a];
@@ -64,12 +80,19 @@ pub(in crate::auto_retopo) fn connected_percent(mesh: &Mesh, points: &[Vec3], sp
             let tangent = (guide.at(sample.arc).position - guide.at(start).position).normalize_or_zero();
             if direction.dot(tangent) >= preview::MIN_ALIGNMENT && guide.follows_arc(start, span, p, q, reach) {
                 let run = runs[a] + span;
-                runs[b] = runs[b].max(run);
-                best = best.max(run);
+                if run > runs[b] {
+                    runs[b] = run;
+                    starts[b] = starts[a];
+                }
+                if run > best {
+                    best = run;
+                    end = sample.arc;
+                    ends = [starts[a], b];
+                }
             }
         }
     }
-    Some((100.0 * best / guide.length).clamp(0.0, 100.0).round() as u8)
+    Some((end - best, end, guide.length, ends))
 }
 
 /// Fit an open row between the guide's endpoints on the current preview.

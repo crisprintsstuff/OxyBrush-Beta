@@ -447,6 +447,9 @@ fit, the preview can use the boundary of the surrounding cage directly.
 It inserts the guide inside that boundary and uses transition triangles
 where the two sides have different spacing. Subdivision turns those
 triangles into quads and keeps the center row on the surface trace.
+Dense projection shares the center row's movement with adjacent vertices
+and recovers the surrounding cage and creases in separate passes. Every
+pass checks triangle orientation and keeps the locked row in place.
 The preview keeps the strip when it spans the full guide and preserves measured alignment,
 continuity, and crease coverage. If the strip cannot fit, the preview
 tries to fit a row in the ordinary refined cage.
