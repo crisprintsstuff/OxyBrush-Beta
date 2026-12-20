@@ -20,6 +20,8 @@ mod field;
 mod push_tests;
 #[cfg(test)]
 mod relief_tests;
+#[cfg(test)]
+mod shell_tests;
 
 pub use appearance::bake_colored_stack;
 
@@ -152,6 +154,21 @@ fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: Bl
         Operation::Intersect => -join(-field, -shape),
         Operation::Emboss { height } => join(field, shape).max(field - height),
         Operation::Engrave { depth } => (-join(-field, shape)).min(field + depth),
+        Operation::Shell { thickness } => {
+            if thickness > 0.0 {
+                field.max(-field - thickness)
+            } else {
+                field
+            }
+        }
+    }
+}
+
+// A mesh-backed prefix needs signed distances this far from its surface.
+fn prefix_depth(operation: Operation) -> f32 {
+    match operation {
+        Operation::Shell { thickness } => thickness,
+        _ => operation.relief_amount(),
     }
 }
 
@@ -824,8 +841,8 @@ impl StrokePreviewCache {
             prepared
                 .shapes
                 .iter()
-                .map(|(p, _)| p.blend + p.operation.relief_amount())
-                .chain(prepared.groups.iter().map(|g| g.blend + g.operation.relief_amount()))
+                .map(|(p, _)| p.blend + prefix_depth(p.operation))
+                .chain(prepared.groups.iter().map(|g| g.blend + prefix_depth(g.operation)))
                 .sum()
         } else {
             0.0
@@ -1168,10 +1185,10 @@ fn sample_mesh_grid(
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range);
     grid.transform.origin = origin;
     let samples = AnalyticSamples::new(stack, std::iter::empty(), layout);
-    // Blends and relief can read beyond the source's six-cell band.
+    // Blends, relief, and hollowing can read beyond the source's six-cell band.
     // Extend saturated distances with the original sign and indexed surface.
-    let distance_index = (samples.stack.shapes.iter().any(|(p, _)| p.blend > 0.0 || p.operation.relief_amount() > 0.0)
-        || samples.stack.groups.iter().any(|g| g.blend > 0.0 || g.operation.relief_amount() > 0.0))
+    let distance_index = (samples.stack.shapes.iter().any(|(p, _)| p.blend > 0.0 || prefix_depth(p.operation) > 0.0)
+        || samples.stack.groups.iter().any(|g| g.blend > 0.0 || prefix_depth(g.operation) > 0.0))
     .then(|| oxy_mesh::raycast::RaycastIndex::new(&mesh));
     let tiles: Vec<_> = (0..blocks.x * blocks.y * blocks.z)
         .into_par_iter()

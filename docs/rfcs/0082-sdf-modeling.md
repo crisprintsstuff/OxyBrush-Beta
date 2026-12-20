@@ -614,3 +614,28 @@ operation code 9, with the existing f32 operation field storing the
 clearance. Earlier recipes retain their original encoding and remain
 readable. Readers without version 20 support can still open the baked
 piece geometry.
+
+## Analytic Shell for OxyShape
+
+Use `oxy_mesh::sdf::Operation::Shell { thickness }` on an editable
+stack entry. Shell hollows the field built by the entries before it and
+keeps its exterior. Within a group, it hollows the preceding members of
+that group. A Shell operation on the group itself hollows the preceding
+field of the outer stack. The shape and blend on the Shell entry do not
+affect its wall geometry.
+
+For preceding field `f` and positive thickness `t`, Shell evaluates
+`max(f, -f - t)`. Thickness is finite and measured in model units from
+zero through `MAX_SIZE`. Zero preserves the preceding field. A group's
+scale applies to Shell thickness on its members. The group's outer
+Shell thickness stays in model units. Later operations can cut openings
+or join solids to the shell. The new inner surface inherits the
+preceding field's color.
+
+The CPU field and ray-marched preview use the same wall formula. Baking
+samples the inner wall from the same field, including when the prefix
+comes from a converted mesh. Very thin walls need a bake resolution
+that resolves the thickness. `SDFM` version 21 stores Shell as
+operation code 10 with thickness in the existing f32 distance field.
+Earlier recipes retain their encoding and remain readable. Older
+readers can still open the baked piece geometry.

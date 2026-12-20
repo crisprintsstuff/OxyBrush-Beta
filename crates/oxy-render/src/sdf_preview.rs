@@ -252,6 +252,7 @@ fn operation_code(operation: Operation) -> u32 {
         Operation::Emboss { .. } => 3,
         Operation::Engrave { .. } => 4,
         Operation::Push { .. } => 5,
+        Operation::Shell { .. } => 6,
     }
 }
 

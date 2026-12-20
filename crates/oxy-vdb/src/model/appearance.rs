@@ -86,6 +86,9 @@ impl Sample {
             Operation::Subtract | Operation::Engrave { .. } => (-self.distance, other.distance),
             Operation::Intersect => (-self.distance, -other.distance),
             Operation::Push { clearance } => (-self.distance, other.distance - clearance),
+            Operation::Shell { .. } => {
+                return Self { distance: compose(self.distance, other.distance, operation, width, profile), ..self };
+            }
         };
         let hard = f32::from(b <= a);
         let weight = match profile {
