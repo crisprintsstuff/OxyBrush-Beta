@@ -295,20 +295,64 @@ fn recover_neighbor_alignment(
             .map(|pair| OrientationConstraint { position: pair[0], direction: pair[1] - pair[0] })
             .collect();
         let focused = AutoRetopoOptions { orientation_constraints, ..options.clone() };
-        let mut mesh = projected.mesh.clone();
-        follow_dense_guides(
-            source,
-            &mut mesh,
-            &focused,
-            &projector,
-            (&[], &projected.locked),
-            reference,
-            projected.coarse_spacing,
-        );
-        let after = preview::measure_with_continuity(source, &mesh, &guides, &options);
-        if after.guides[i] > quality.guides[i] && keeps_guide_and_crease_coverage(&quality, &after) {
+        for _ in 0..4 {
+            let mut mesh = projected.mesh.clone();
+            follow_dense_guides(
+                source,
+                &mut mesh,
+                &focused,
+                &projector,
+                (&[], &projected.locked),
+                reference,
+                projected.coarse_spacing,
+            );
+            if mesh.positions == projected.mesh.positions {
+                break;
+            }
+            let after = preview::measure_with_continuity(source, &mesh, &guides, &options);
+            if !keeps_guide_and_crease_coverage(&quality, &after) {
+                break;
+            }
             projected.mesh = mesh;
             quality = after;
+            if quality.guides[i] >= desired.guides[i] {
+                break;
+            }
+        }
+        if quality.guides[i] >= desired.guides[i] {
+            continue;
+        }
+        // A matched crease edge can stay fixed while its neighboring faces
+        // move. Keep those edge endpoints and the locked row pinned.
+        let mesh = &projected.mesh;
+        let mut fixed = vec![false; mesh.vertex_count()];
+        for &vertex in &projected.locked {
+            fixed[vertex as usize] = true;
+        }
+        let sharp = oxy_mesh::hard_edges::clamp_split_angle(options.sharp_angle_deg);
+        if sharp < 180.0 {
+            preview::for_each_crease(mesh, 1, sharp.to_radians().cos(), |edge, _| {
+                for vertex in edge {
+                    fixed[vertex as usize] = true;
+                }
+            });
+        }
+        let Some(mut targets) = refined_guides::guide_targets(mesh, &focused.orientation_constraints, spacing, &fixed)
+        else {
+            continue;
+        };
+        for (target, &before) in targets.iter_mut().zip(&mesh.positions) {
+            if *target != before {
+                *target = projector.closest_point(*target).unwrap_or(before);
+            }
+        }
+        let mut candidate = mesh.clone();
+        if fit_independent_moves(&mut candidate, &targets, reference) {
+            let after = preview::measure_with_continuity(source, &candidate, &guides, &options);
+            if after.guides[i] >= desired.guides[i] && keeps_guide_and_crease_coverage(&quality, &after) {
+                projected.mesh = candidate;
+                quality = after;
+            }
         }
     }
 }
