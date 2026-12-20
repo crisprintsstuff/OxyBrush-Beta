@@ -232,11 +232,50 @@ fn rotation(degrees: Vec3) -> Quat {
     Quat::from_euler(EulerRot::ZYX, radians.z, radians.y, radians.x)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Operation {
     Add,
     Subtract,
     Intersect,
+    /// Raise the preceding field inside the operand by up to this many model units.
+    Emboss {
+        height: f32,
+    },
+    /// Cut into the preceding field inside the operand by up to this many model units.
+    Engrave {
+        depth: f32,
+    },
+}
+
+impl Operation {
+    pub const fn is_relief(self) -> bool {
+        matches!(self, Self::Emboss { .. } | Self::Engrave { .. })
+    }
+
+    /// Maximum displacement in model units. Boolean operations return zero.
+    pub const fn relief_amount(self) -> f32 {
+        match self {
+            Self::Emboss { height } => height,
+            Self::Engrave { depth } => depth,
+            _ => 0.0,
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        (0.0..=MAX_SIZE).contains(&self.relief_amount())
+    }
+
+    fn scaled(self, scale: f32) -> Self {
+        match self {
+            Self::Emboss { height } => Self::Emboss { height: height * scale },
+            Self::Engrave { depth } => Self::Engrave { depth: depth * scale },
+            _ => self,
+        }
+    }
+
+    fn grows_surface(self) -> bool {
+        self == Self::Add || matches!(self, Self::Emboss { height } if height > 0.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +433,7 @@ impl Primitive {
 
     pub fn valid(self) -> bool {
         self.shape.valid()
+            && self.operation.valid()
             && self.center.is_finite()
             && self.center.abs().max_element() <= MAX_POSITION
             && (0.0..=MAX_SIZE).contains(&self.blend)
@@ -419,13 +459,35 @@ impl Primitive {
 /// bounds even after cutters, since subsequent blends can use that field.
 pub fn primitive_bounds(primitives: &[Primitive], mut bounds: Aabb) -> Aabb {
     let mut growth = 0.0;
-    for p in primitives.iter().filter(|p| p.enabled && p.operation == Operation::Add) {
-        if !bounds.is_empty() {
-            growth += p.blend_profile.bound_growth(p.blend);
-        }
-        bounds = bounds.union(&p.bounds());
+    for p in primitives.iter().filter(|p| p.enabled && p.operation.grows_surface()) {
+        grow_stack_bounds(&mut bounds, &mut growth, p.bounds(), p.operation, p.blend_profile.bound_growth(p.blend));
     }
-    Aabb { min: bounds.min - Vec3::splat(growth), max: bounds.max + Vec3::splat(growth) }
+    expand(bounds, growth)
+}
+
+fn expand(bounds: Aabb, amount: f32) -> Aabb {
+    Aabb { min: bounds.min - Vec3::splat(amount), max: bounds.max + Vec3::splat(amount) }
+}
+
+fn grow_stack_bounds(bounds: &mut Aabb, growth: &mut f32, operand: Aabb, operation: Operation, join_growth: f32) {
+    match operation {
+        Operation::Add => {
+            if !bounds.is_empty() {
+                *growth += join_growth;
+            }
+            *bounds = bounds.union(&operand);
+        }
+        Operation::Emboss { height } if height > 0.0 && !bounds.is_empty() => {
+            // The relief is limited both by the preceding field offset and
+            // by the blended union. Intersect their enclosing boxes.
+            let base = expand(*bounds, *growth);
+            let offset = expand(base, height);
+            let union = expand(base.union(&operand), join_growth);
+            *bounds = Aabb { min: offset.min.max(union.min), max: offset.max.min(union.max) };
+            *growth = 0.0;
+        }
+        _ => {}
+    }
 }
 
 /// A contiguous, non-nested span of shapes in an editable stack.
@@ -521,7 +583,16 @@ impl Group {
         } else {
             (self.rotation() * p.shape.rotation()).normalize()
         };
-        (Primitive { shape, center: self.to_world(p.center), blend: p.blend * self.scale, ..p }, rotation)
+        (
+            Primitive {
+                shape,
+                center: self.to_world(p.center),
+                operation: p.operation.scaled(self.scale),
+                blend: p.blend * self.scale,
+                ..p
+            },
+            rotation,
+        )
     }
 
     pub fn bounds(self, members: &[Primitive]) -> Aabb {
@@ -536,6 +607,7 @@ impl Group {
             && self.degrees.is_finite()
             && self.degrees.abs().max_element() <= 180.0
             && Self::SCALE_RANGE.contains(&self.scale)
+            && self.operation.valid()
             && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 }
@@ -697,34 +769,59 @@ impl PreparedStack {
         let mut next = 0;
         let mut growth = 0.0;
         let shape_bounds = |range: std::ops::Range<usize>, mut bounds: Aabb, growth: &mut f32| {
-            for index in range.filter(|&i| !self.styles[i].paint_only && self.shapes[i].0.operation == Operation::Add) {
+            for index in range.filter(|&i| !self.styles[i].paint_only && self.shapes[i].0.operation.grows_surface()) {
                 let (p, inverse) = self.shapes[index];
-                *growth += if bounds.is_empty() { 0.0 } else { p.blend_profile.bound_growth(p.blend) };
                 let shape = p.bounds_with_rotation(inverse.map_or(Quat::IDENTITY, |q| q.conjugate()));
-                bounds = bounds.union(&self.mirrored_bounds(shape, self.mirrors[index]));
+                let shape = self.mirrored_bounds(shape, self.mirrors[index]);
+                grow_stack_bounds(&mut bounds, growth, shape, p.operation, p.blend_profile.bound_growth(p.blend));
             }
             bounds
         };
         for group in &self.groups {
             bounds = shape_bounds(next..group.start, bounds, &mut growth);
             next = group.end;
-            if !group.style.paint_only && group.operation == Operation::Add {
+            if !group.style.paint_only && group.operation.grows_surface() {
                 let mut local_growth = 0.0;
                 let local = shape_bounds(group.start..group.end, Aabb::EMPTY, &mut local_growth);
-                let local =
-                    Aabb { min: local.min - Vec3::splat(local_growth), max: local.max + Vec3::splat(local_growth) };
-                growth += if bounds.is_empty() { 0.0 } else { group.blend_profile.bound_growth(group.blend) };
-                bounds = bounds.union(&self.mirrored_bounds(local, group.mirror));
+                let operand = self.mirrored_bounds(expand(local, local_growth), group.mirror);
+                grow_stack_bounds(
+                    &mut bounds,
+                    &mut growth,
+                    operand,
+                    group.operation,
+                    group.blend_profile.bound_growth(group.blend),
+                );
             }
         }
         bounds = shape_bounds(next..self.shapes.len(), bounds, &mut growth);
-        Aabb { min: bounds.min - Vec3::splat(growth), max: bounds.max + Vec3::splat(growth) }
+        expand(bounds, growth)
     }
 }
 
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn relief_bounds_cap_growth_and_groups_scale_only_child_displacements() {
+        let sphere = Shape::Sphere { radius: 1.0 };
+        let solid = Primitive::new(sphere, Vec3::ZERO, Operation::Add);
+        let stamp = Primitive::new(sphere, Vec3::X, Operation::Emboss { height: 0.25 });
+        let bounds = Stack::flat(&[solid, stamp]).bounds(Aabb::EMPTY);
+        assert_eq!(bounds.min, -Vec3::ONE);
+        assert_eq!(bounds.max, Vec3::ONE + Vec3::X * 0.25);
+        assert!(Stack::flat(&[stamp]).bounds(Aabb::EMPTY).is_empty());
+        assert!(!Operation::Engrave { depth: f32::NAN }.valid());
+        assert!(!Operation::Emboss { height: -0.1 }.valid());
+        assert!(!Operation::Engrave { depth: MAX_SIZE + 1.0 }.valid());
+
+        let group = Group { scale: 2.0, operation: Operation::Emboss { height: 0.4 }, ..Group::new(1, 2, Vec3::X) };
+        let shapes = [solid, Primitive { center: Vec3::X, ..solid }, stamp];
+        let prepared = Stack { primitives: &shapes, groups: &[group] }.prepare(Vec3::ZERO);
+        assert_eq!(prepared.shapes[2].0.operation, Operation::Emboss { height: 0.5 });
+        assert_eq!(prepared.groups[0].operation, group.operation);
+        assert_eq!(prepared.bounds(Aabb::EMPTY).max.x, 1.4);
+    }
 
     #[test]
     fn group_spans_are_disjoint_and_bounds_follow_the_transform() {

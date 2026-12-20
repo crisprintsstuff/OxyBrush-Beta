@@ -78,9 +78,12 @@ impl Sample {
             };
             return Self { color: self.color.lerp(other.color, weight), ..self };
         }
+        if operation.is_relief() && operation.relief_amount() == 0.0 {
+            return self;
+        }
         let (a, b) = match operation {
-            Operation::Add => (self.distance, other.distance),
-            Operation::Subtract => (-self.distance, other.distance),
+            Operation::Add | Operation::Emboss { .. } => (self.distance, other.distance),
+            Operation::Subtract | Operation::Engrave { .. } => (-self.distance, other.distance),
             Operation::Intersect => (-self.distance, -other.distance),
         };
         let hard = f32::from(b <= a);

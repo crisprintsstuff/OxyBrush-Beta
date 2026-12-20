@@ -16,6 +16,8 @@ use std::sync::Arc;
 mod appearance;
 mod coarse;
 mod field;
+#[cfg(test)]
+mod relief_tests;
 
 pub use appearance::bake_colored_stack;
 
@@ -145,6 +147,8 @@ fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: Bl
         Operation::Add => join(field, shape),
         Operation::Subtract => -join(-field, shape),
         Operation::Intersect => -join(-field, -shape),
+        Operation::Emboss { height } => join(field, shape).max(field - height),
+        Operation::Engrave { depth } => (-join(-field, shape)).min(field + depth),
     }
 }
 
@@ -814,7 +818,12 @@ impl StrokePreviewCache {
             .fold(0.0, f32::max);
         let primitive_margin = if source.is_some() {
             let prepared = stack.prepare(Vec3::ZERO);
-            prepared.shapes.iter().map(|(p, _)| p.blend).chain(prepared.groups.iter().map(|g| g.blend)).sum()
+            prepared
+                .shapes
+                .iter()
+                .map(|(p, _)| p.blend + p.operation.relief_amount())
+                .chain(prepared.groups.iter().map(|g| g.blend + g.operation.relief_amount()))
+                .sum()
         } else {
             0.0
         };
@@ -1156,11 +1165,10 @@ fn sample_mesh_grid(
     let mut grid = VdbFloatGrid::new("SDF model", h, sample_range);
     grid.transform.origin = origin;
     let samples = AnalyticSamples::new(stack, std::iter::empty(), layout);
-    // The source's usual six-cell band handles sharp operations. For
-    // blended joins, extend saturated distances using the raster's sign
-    // and the distance to the indexed surface within the wider band.
-    let distance_index = (samples.stack.shapes.iter().any(|(p, _)| p.blend > 0.0)
-        || samples.stack.groups.iter().any(|g| g.blend > 0.0))
+    // Blends and relief can read beyond the source's six-cell band.
+    // Extend saturated distances with the original sign and indexed surface.
+    let distance_index = (samples.stack.shapes.iter().any(|(p, _)| p.blend > 0.0 || p.operation.relief_amount() > 0.0)
+        || samples.stack.groups.iter().any(|g| g.blend > 0.0 || g.operation.relief_amount() > 0.0))
     .then(|| oxy_mesh::raycast::RaycastIndex::new(&mesh));
     let tiles: Vec<_> = (0..blocks.x * blocks.y * blocks.z)
         .into_par_iter()

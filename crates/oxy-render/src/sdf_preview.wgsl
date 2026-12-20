@@ -149,10 +149,12 @@ fn sdf_blend_min(a: f32, b: f32, width: f32, chamfer: f32) -> f32 {
     return hard;
 }
 
-fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32) -> f32 {
+fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32, relief: f32) -> f32 {
     switch operation {
         case 1u: { return -sdf_blend_min(-field, d, width, chamfer); }
         case 2u: { return -sdf_blend_min(-field, -d, width, chamfer); }
+        case 3u: { return max(sdf_blend_min(field, d, width, chamfer), field - relief); }
+        case 4u: { return min(-sdf_blend_min(-field, d, width, chamfer), field + relief); }
         default: { return sdf_blend_min(field, d, width, chamfer); }
     }
 }
@@ -195,7 +197,7 @@ fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
             }
         }
         let d = sdf_operand_distance(shape, p);
-        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w, shape.bound_half.w);
+        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.bound_half.x);
     }
     return field;
 }
@@ -222,13 +224,13 @@ fn sdf_field(p: vec3<f32>) -> f32 {
         if (g.codes.w != 0u) {
             inner = min(inner, sdf_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y));
         }
-        field = sdf_combine(field, inner, g.codes.z, g.blend.x, g.blend.y);
+        field = sdf_combine(field, inner, g.codes.z, g.blend.x, g.blend.y, g.blend.w);
     }
     return sdf_fold(p, field, next, sdf.flags.x);
 }
 
 // RGB and signed distance. The same blend weights are used at baked vertices.
-fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, chamfer: f32, paint: bool) -> vec4<f32> {
+fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, chamfer: f32, paint: bool, relief: f32) -> vec4<f32> {
     if (paint) {
         var w = select(0.0, 1.0, operand.w <= 0.0);
         if (width > 0.0) {
@@ -236,7 +238,10 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
         }
         return vec4<f32>(mix(base.rgb, operand.rgb, w), base.w);
     }
-    let a = select(base.w, -base.w, op != 0u);
+    if (op >= 3u && relief == 0.0) {
+        return base;
+    }
+    let a = select(base.w, -base.w, op != 0u && op != 3u);
     let b = select(operand.w, -operand.w, op == 2u);
     var w = select(0.0, 1.0, b <= a);
     if (width > 0.0) {
@@ -248,7 +253,7 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
             w = clamp(0.5 + 0.5 * (a - b) / width, 0.0, 1.0);
         }
     }
-    return vec4<f32>(mix(base.rgb, operand.rgb, w), sdf_combine(base.w, operand.w, op, width, chamfer));
+    return vec4<f32>(mix(base.rgb, operand.rgb, w), sdf_combine(base.w, operand.w, op, width, chamfer, relief));
 }
 
 fn sdf_color_fold(p: vec3<f32>, base: vec4<f32>, start: u32, end: u32) -> vec4<f32> {
@@ -256,7 +261,7 @@ fn sdf_color_fold(p: vec3<f32>, base: vec4<f32>, start: u32, end: u32) -> vec4<f
     for (var i = start; i < end; i++) {
         let shape = sdf.shapes[i];
         let operand = vec4<f32>(shape.color_paint.rgb, sdf_operand_distance(shape, p));
-        surface = sdf_combine_color(surface, operand, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.color_paint.w > 0.5);
+        surface = sdf_combine_color(surface, operand, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.color_paint.w > 0.5, shape.bound_half.x);
     }
     return surface;
 }
@@ -276,7 +281,7 @@ fn sdf_surface_color(p: vec3<f32>) -> vec3<f32> {
             }
         }
         let operand = vec4<f32>(select(inner.rgb, g.color_override.rgb, g.color_override.w > 0.5), inner.w);
-        surface = sdf_combine_color(surface, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5);
+        surface = sdf_combine_color(surface, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5, g.blend.w);
         next = g.codes.y;
     }
     return sdf_color_fold(p, surface, next, sdf.flags.x).rgb;

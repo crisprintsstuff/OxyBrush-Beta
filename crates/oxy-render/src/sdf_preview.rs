@@ -144,7 +144,10 @@ impl Scene {
                 Shape::RoundedBox { size, rounding, .. } => (4, (size * 0.5).extend(rounding).to_array()),
             };
             let center = p.center - origin;
-            let can_skip = mirror.is_none() && (i > 0 || !flat) && kind != 0 && p.operation != Operation::Intersect;
+            let can_skip = mirror.is_none()
+                && (i > 0 || !flat)
+                && kind != 0
+                && matches!(p.operation, Operation::Add | Operation::Subtract);
             let bound_half = if can_skip {
                 bounded += 1;
                 // Center the calculation at zero to preserve small extents
@@ -155,7 +158,8 @@ impl Scene {
                 let margin = scale.max(1.0) * (64.0 * f32::EPSILON);
                 half + Vec3::splat(p.blend + margin)
             } else {
-                Vec3::ZERO
+                // Relief operands put their displacement in the unused bound slot.
+                Vec3::X * p.operation.relief_amount()
             };
             has_colors |= style != OperandStyle::default();
             shapes[i] = ShapeUniform {
@@ -172,7 +176,12 @@ impl Scene {
         for (g, packed) in prepared_groups.iter().zip(&mut groups) {
             *packed = GroupUniform {
                 codes: [g.start as u32, g.end as u32, operation_code(g.operation), mirror_code(g.mirror)],
-                blend: [g.blend, blend_code(g.blend_profile), f32::from(g.style.paint_only), 0.0],
+                blend: [
+                    g.blend,
+                    blend_code(g.blend_profile),
+                    f32::from(g.style.paint_only),
+                    g.operation.relief_amount(),
+                ],
                 color_override: g.style.linear_color().map_or([0.0; 4], |c| c.extend(1.0).to_array()),
             };
         }
@@ -240,6 +249,8 @@ fn operation_code(operation: Operation) -> u32 {
         Operation::Add => 0,
         Operation::Subtract => 1,
         Operation::Intersect => 2,
+        Operation::Emboss { .. } => 3,
+        Operation::Engrave { .. } => 4,
     }
 }
 

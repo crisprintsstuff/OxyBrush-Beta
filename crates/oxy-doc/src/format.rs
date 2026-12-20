@@ -228,6 +228,9 @@
 //!   Version 16 adds chamfered boxes and filleted or chamfered cylinders.
 //!   Version 17 uses bit 2 of the operation byte for chamfer blends.
 //!   Version 18 adds spline sweeps with a radius and a counted list of XYZ controls.
+//!   Version 19 adds operation 3 for emboss and 8 for engrave. Each
+//!   primitive and group stores a model-unit f32 relief amount after the
+//!   primitive operation byte or group enabled byte. Bit 2 still selects chamfer.
 //!   The generated surface can be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
@@ -3216,6 +3219,7 @@ const SDF_PRIMITIVE_BYTES: usize = 26;
 const SDF_ROTATED_PRIMITIVE_BYTES: usize = SDF_PRIMITIVE_BYTES + 12;
 const SDF_EDITABLE_PRIMITIVE_BYTES: usize = SDF_ROTATED_PRIMITIVE_BYTES + 9;
 const SDF_GROUP_BYTES: usize = 48;
+const SDF_RELIEF_BYTES: usize = 4;
 const SDF_STROKE_HEADER_BYTES: usize = 13;
 const SDF_POINT_BYTES: usize = 12;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
@@ -3227,7 +3231,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 8 + 24 * oxy_mesh::sdf::MAX_SOURCE_ELEMENTS // SDFM v11 mesh counts and records
     + 1 // SDFM v12 source flag
     + 4 + SDF_GROUP_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v14 groups
-    + (1 + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SPLINE_CONTROLS) * oxy_mesh::sdf::MAX_SHAPES; // SDFM v18 controls
+    + (1 + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SPLINE_CONTROLS) * oxy_mesh::sdf::MAX_SHAPES // SDFM v18 controls
+    + 2 * SDF_RELIEF_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v19 relief amounts
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3235,21 +3240,29 @@ fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sd
         Operation::Add => 0,
         Operation::Subtract => 1,
         Operation::Intersect => 2,
+        Operation::Emboss { .. } => 3,
+        Operation::Engrave { .. } => 8,
     };
     op | (u8::from(profile == BlendProfile::Chamfer) << 2)
 }
 
-fn decode_sdf_boolean(code: u8, version: u32) -> Option<(oxy_mesh::sdf::Operation, oxy_mesh::sdf::BlendProfile)> {
+fn decode_sdf_boolean(
+    code: u8,
+    version: u32,
+    amount: f32,
+) -> Option<(oxy_mesh::sdf::Operation, oxy_mesh::sdf::BlendProfile)> {
     use oxy_mesh::sdf::{BlendProfile, Operation};
     let (operation, profile) =
         if version >= 17 && code & 4 != 0 { (code & !4, BlendProfile::Chamfer) } else { (code, BlendProfile::Smooth) };
     let operation = match operation {
-        0 => Operation::Add,
-        1 => Operation::Subtract,
-        2 if version >= 13 => Operation::Intersect,
+        0 if amount == 0.0 => Operation::Add,
+        1 if amount == 0.0 => Operation::Subtract,
+        2 if version >= 13 && amount == 0.0 => Operation::Intersect,
+        3 if version >= 19 => Operation::Emboss { height: amount },
+        8 if version >= 19 => Operation::Engrave { depth: amount },
         _ => return None,
     };
-    Some((operation, profile))
+    operation.valid().then_some((operation, profile))
 }
 
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
@@ -3262,7 +3275,11 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || p.blend != 0.0
                 || !p.enabled
         });
-    let version = if model.primitives.iter().any(|p| matches!(p.shape, Shape::Spline { .. })) {
+    let version = if model.primitives.iter().any(|p| p.operation.is_relief())
+        || model.groups.iter().any(|g| g.operation.is_relief())
+    {
+        19
+    } else if model.primitives.iter().any(|p| matches!(p.shape, Shape::Spline { .. })) {
         18
     } else if model.primitives.iter().any(|p| p.blend_profile == BlendProfile::Chamfer)
         || model.groups.iter().any(|g| g.blend_profile == BlendProfile::Chamfer)
@@ -3308,6 +3325,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        19 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_RELIEF_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3339,6 +3357,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         };
         raw.push(kind);
         raw.push(encode_sdf_boolean(primitive.operation, primitive.blend_profile));
+        if version >= 19 {
+            raw.extend_from_slice(&primitive.operation.relief_amount().to_le_bytes());
+        }
         for value in primitive.center.to_array().into_iter().chain(size.to_array()) {
             raw.extend_from_slice(&value.to_le_bytes());
         }
@@ -3411,6 +3432,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 encode_sdf_boolean(g.operation, g.blend_profile),
                 u8::from(g.enabled),
             ]);
+            if version >= 19 {
+                raw.extend_from_slice(&g.operation.relief_amount().to_le_bytes());
+            }
             for value in g
                 .pivot
                 .to_array()
@@ -3440,6 +3464,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
         13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
+        19 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_RELIEF_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -3457,7 +3482,9 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let mut primitives = Vec::with_capacity(count);
     for _ in 0..count {
         let kind = r.u8()?;
-        let (operation, blend_profile) = decode_sdf_boolean(r.u8()?, version).ok_or_else(invalid)?;
+        let code = r.u8()?;
+        let amount = if version >= 19 { r.f32()? } else { 0.0 };
+        let (operation, blend_profile) = decode_sdf_boolean(code, version, amount).ok_or_else(invalid)?;
         let center = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let size = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
         let degrees = if version >= 2 { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ZERO };
@@ -3596,16 +3623,19 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         if (version == 14 && count == 0) || count > primitives.len() {
             return Err(invalid());
         }
-        r.check(count, SDF_GROUP_BYTES)?;
+        let relief_bytes = if version >= 19 { SDF_RELIEF_BYTES } else { 0 };
+        r.check(count, SDF_GROUP_BYTES + relief_bytes)?;
         for _ in 0..count {
             let start = r.u8()? as usize;
             let count = r.u8()? as usize;
-            let (operation, blend_profile) = decode_sdf_boolean(r.u8()?, version).ok_or_else(invalid)?;
+            let code = r.u8()?;
             let enabled = match r.u8()? {
                 0 => false,
                 1 => true,
                 _ => return Err(invalid()),
             };
+            let amount = if version >= 19 { r.f32()? } else { 0.0 };
+            let (operation, blend_profile) = decode_sdf_boolean(code, version, amount).ok_or_else(invalid)?;
             let mut xyz = || -> Result<Vec3> { Ok(Vec3::new(r.f32()?, r.f32()?, r.f32()?)) };
             let pivot = xyz()?;
             let center = xyz()?;
@@ -4903,6 +4933,47 @@ mod tests {
         let mut raw = encode_fur_styles(&coat);
         raw[26..30].copy_from_slice(&1_u32.to_le_bytes());
         assert!(decode_fur_styles(&raw, &coat).is_none());
+    }
+
+    #[test]
+    fn sdf_relief_recipes_round_trip_and_validate_model_units() {
+        use oxy_mesh::sdf::{BlendProfile, Group, Operation, Primitive, Shape};
+
+        let shape = Shape::Sphere { radius: 1.0 };
+        let solid = Primitive::new(shape, Vec3::ZERO, Operation::Add);
+        let stamp = Primitive {
+            blend: 0.07,
+            blend_profile: BlendProfile::Chamfer,
+            ..Primitive::new(shape, Vec3::X, Operation::Emboss { height: 0.28 })
+        };
+        let mut piece = crate::Piece::new("Relief", oxy_mesh::primitives::icosphere(1, 1.0));
+        let mut model = crate::sdf::SdfModel::new(vec![solid, stamp, solid], 72, &piece.mesh);
+        model.groups.push(Group {
+            operation: Operation::Engrave { depth: 0.43 },
+            center: Vec3::X,
+            scale: 1.3,
+            ..Group::new(2, 1, Vec3::ZERO)
+        });
+        let raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &19_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+
+        let mut invalid_amount = raw;
+        let offset = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_RELIEF_BYTES + 2;
+        invalid_amount[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_sdf_model(&invalid_amount).is_err());
+
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let scene = crate::Scene::new(piece);
+        let loaded = decode(&encode(&scene.to_data())).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+
+        model.primitives[1].operation = Operation::Add;
+        model.groups[0].operation = Operation::Subtract;
+        let old = encode_sdf_model(&model);
+        assert_eq!(&old[..4], &17_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&old).unwrap(), model);
+        assert!(decode_sdf_boolean(3, 18, 0.0).is_none());
     }
 
     #[test]
