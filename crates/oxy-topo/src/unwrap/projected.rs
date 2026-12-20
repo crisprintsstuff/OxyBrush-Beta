@@ -115,22 +115,70 @@ pub(super) fn unwrap(
         // Nearby fallback patches can join after taking out the hinted charts.
         if curved::merge(positions, triangles, &areas, &neighbors, &mut rejoined_labels, &mut rejoined_uv, &retained)
             && let Some(result) =
-                pack_layout(triangles, &neighbors, &areas, &rejoined_labels, &rejoined_uv, marked_count)
+                pack_layout(positions, triangles, &neighbors, &areas, &rejoined_labels, &rejoined_uv, marked_count)
         {
             return Some(result);
         }
-        if let Some(result) = pack_layout(triangles, &neighbors, &areas, &labels, &corners, marked_count) {
+        if let Some(result) = pack_layout(positions, triangles, &neighbors, &areas, &labels, &corners, marked_count) {
             return Some(result);
         }
     }
-    if merged && let Some(result) = pack_layout(triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
+    if merged
+        && let Some(result) =
+            pack_layout(positions, triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
     {
         return Some(result);
     }
-    pack_layout(triangles, &neighbors, &areas, &labels, &projected, marked_count)
+    pack_layout(positions, triangles, &neighbors, &areas, &labels, &projected, marked_count)
 }
 
 fn pack_layout(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    neighbors: &[Neighbors],
+    areas: &[f64],
+    labels: &[usize],
+    corners: &[[DVec2; 3]],
+    marked_count: usize,
+) -> Option<Unwrapped> {
+    let result = pack_candidate(triangles, neighbors, areas, labels, corners, marked_count)?;
+    let (mut overlaps, complete) = review::check_overlaps(&result.corners);
+    if !complete {
+        return None;
+    }
+    if overlaps.is_empty() {
+        return Some(result);
+    }
+    // Packed f32 UVs can close small gaps. Recover a few faces locally so
+    // the existing shell layout can still be used.
+    if overlaps.len() > (triangles.len() / 500).clamp(4, 128) {
+        return None;
+    }
+    let mut kept = vec![true; triangles.len()];
+    for &face in &overlaps {
+        kept[face] = false;
+    }
+    overlaps.sort_unstable_by(|&a, &b| areas[b].total_cmp(&areas[a]).then_with(|| a.cmp(&b)));
+    review::recover_clear_faces(&result.corners, &mut kept, overlaps.iter().copied());
+    let mut labels = labels.to_vec();
+    let mut corners = corners.to_vec();
+    let first_label = labels.iter().max()? + 1;
+    for (index, face) in overlaps.into_iter().filter(|&face| !kept[face]).enumerate() {
+        let points = triangles[face].map(|v| positions[v as usize]);
+        let [a, b, c] = points.map(|point| point.as_dvec3());
+        let sides = [b - a, c - b, a - c];
+        let start = (0..3).max_by(|&i, &j| sides[i].length_squared().total_cmp(&sides[j].length_squared()))?;
+        let reordered = std::array::from_fn(|i| points[(start + i) % 3].as_dvec3());
+        let projection = Projection::new(reordered, sides[0].cross(sides[1]) / areas[face]);
+        labels[face] = first_label + index;
+        corners[face] = points.map(|point| projection.point(point));
+    }
+    let result = pack_candidate(triangles, neighbors, areas, &labels, &corners, marked_count)?;
+    let (overlaps, complete) = review::check_overlaps(&result.corners);
+    (complete && overlaps.is_empty()).then_some(result)
+}
+
+fn pack_candidate(
     triangles: &[[u32; 3]],
     neighbors: &[Neighbors],
     areas: &[f64],
@@ -173,10 +221,7 @@ fn pack_layout(
         .filter(|((vertices, _), _)| !vertices.is_empty())
         .map(|((vertices, uv), [surface, flat])| flat_chart(vertices, uv, (surface / flat).sqrt()))
         .collect::<Option<Vec<_>>>()?;
-    let result = pack_cut(flat, &cut, marked_count).ok()?;
-    // Quantization into packed f32 coordinates can collapse small gaps.
-    let (overlaps, complete) = review::check_overlaps(&result.corners);
-    (complete && overlaps.is_empty()).then_some(result)
+    pack_cut(flat, &cut, marked_count).ok()
 }
 
 fn edge_key(triangle: [u32; 3], side: usize) -> [u32; 2] {
@@ -283,4 +328,22 @@ fn cells(bounds: [DVec2; 2], inverse_cell: f64) -> Option<impl Iterator<Item = I
     // Fall back to the whole chart for projected faces spanning many cells.
     (size.x.saturating_mul(size.y) <= 64)
         .then(move || (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| IVec2::new(x, y))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_few_overlaps_do_not_discard_the_projection_layout() {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y];
+        let triangles = [[0, 1, 2], [3, 4, 5]];
+        let neighbors = adjacency(&triangles, &[]);
+        let corners = [[DVec2::ZERO, DVec2::X, DVec2::Y]; 2];
+        let result = pack_layout(&positions, &triangles, &neighbors, &[1.0; 2], &[0; 2], &corners, 0).unwrap();
+        assert_eq!(review::check_overlaps(&result.corners), (Vec::new(), true));
+        for [a, b, c] in result.corners {
+            assert!((b - a).perp_dot(c - a) > 0.0);
+        }
+    }
 }

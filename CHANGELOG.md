@@ -7,6 +7,11 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Fixed
 
 - **OxyRemesh field refinement.** Keep the original mesh-neighbor pairs between hierarchy levels so nearby surfaces do not exchange field directions across a thin gap. Use a stable neighbor order when fitting the field. [RFC 0044](docs/rfcs/0044-auto-retopology.md#shared-chart-grid-preview)
+- **Auto Unwrap after OxyRemesh.** Generate an editable UV layout on dense remeshes that previously exhausted the overlap check. Keep the larger projection shells when only a few faces need to be separated to clear the overlap. [RFC 0067](docs/rfcs/0067-texture-paint.md#keep-automatic-islands-connected)
+
+### Changed
+
+- **UV packing.** Align elongated shells and try quarter turns to use more of the tile while keeping padding between shells. [RFC 0067](docs/rfcs/0067-texture-paint.md#keep-automatic-islands-connected)
 
 ## [6.0.0-beta.12] - 2026-12-20
 
