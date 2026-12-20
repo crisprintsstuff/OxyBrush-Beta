@@ -330,7 +330,9 @@ when applying will remove the old UV layout.
 ### Shared chart grid preview
 
 Enable **Try shared chart grid** in **OxyRemesh flow guides…** to try
-extracting quad rows over chart seams. Relax the field by averaging equivalent
+extracting quad rows over chart seams. Transfer the field between hierarchy
+levels through the mesh-neighbor pairs used to build each level. Keep the
+neighbor order stable when fitting the field. Relax the field by averaging equivalent
 quarter turns together while retaining guide and crease directions. Transport
 the field between adjacent triangles, joining smooth edges with well-aligned
 directions before less certain ones. Cut where the transported direction
@@ -365,6 +367,13 @@ folds in some fits. The Ork still fell back at both 25,000 and 100,000
 requested faces. The regular refined cage preserved the baseline
 crease coverage of 54% and 71%, respectively. None of the three
 shoulder-to-arm guides formed a full connected row at either target.
+
+The later locked-row workflow connects the selected shoulder-to-arm guide
+at both targets through regular refinement. In the shared-grid probe at
+25,000 faces, unfolding still rejects maps with folded triangles whose
+three corners are fixed by integer seam cycles. Moving free UV vertices
+cannot repair those triangles. The next shared-grid fit needs to account
+for their orientation when choosing seam offsets.
 
 ### Refine coarse flow
 
