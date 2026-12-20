@@ -10,6 +10,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
+- **OxyRemesh shared grid.** Check fixed-triangle orientation when choosing integer seam offsets, and retry nearby offsets while keeping seam cycles closed. [RFC 0044](docs/rfcs/0044-auto-retopology.md#shared-chart-grid-preview)
 - **OxyRemesh field refinement.** Keep the original mesh-neighbor pairs between hierarchy levels so nearby surfaces do not exchange field directions across a thin gap. Use a stable neighbor order when fitting the field. [RFC 0044](docs/rfcs/0044-auto-retopology.md#shared-chart-grid-preview)
 - **Auto Unwrap after OxyRemesh.** Generate an editable UV layout on dense remeshes that previously exhausted the overlap check. Keep the larger projection shells when only a few faces need to be separated to clear the overlap. [RFC 0067](docs/rfcs/0067-texture-paint.md#keep-automatic-islands-connected)
 

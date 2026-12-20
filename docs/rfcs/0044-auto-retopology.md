@@ -369,11 +369,23 @@ crease coverage of 54% and 71%, respectively. None of the three
 shoulder-to-arm guides formed a full connected row at either target.
 
 The later locked-row workflow connects the selected shoulder-to-arm guide
-at both targets through regular refinement. In the shared-grid probe at
-25,000 faces, unfolding still rejects maps with folded triangles whose
-three corners are fixed by integer seam cycles. Moving free UV vertices
-cannot repair those triangles. The next shared-grid fit needs to account
-for their orientation when choosing seam offsets.
+at both targets through regular refinement. A nonzero rotational seam cycle
+fixes the vertex at its center of rotation. A triangle with all three
+corners fixed cannot be unfolded by moving free chart vertices.
+
+Before fitting the interiors, try quarter- and half-cell grid phases and
+prefer a consistent set of integer offsets that keeps every fixed triangle
+positively oriented. If a few folds remain, try nearby seam offsets and
+route the resulting corrections through adjacent fans to keep translation
+cycles closed. Recompute the affected rotational centers and score the
+fixed triangles before accepting an edit. Keep the seam rotations exact.
+Then run the existing unfolding, extraction, projection, and coverage
+checks. The regular fallback still applies if any check fails.
+
+The repaired Ork still uses regular refinement at the 25,000- and
+100,000-face targets. Some candidate charts clear the fixed folds and
+then develop folds during the interior fit. Both outputs keep the full
+locked shoulder-to-arm row and the previous 55% and 72% crease coverage.
 
 ### Refine coarse flow
 

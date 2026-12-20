@@ -98,9 +98,12 @@ pub(super) fn close_shared(cut: &UvCutTopology, transitions: &mut [UvSeamTransit
     route(cut, transitions, cut.seams.len().saturating_mul(2).max(128), 128, 2.0)
 }
 
-struct Search {
+struct Search<'a> {
     probes: usize,
     shift_limit: f64,
+    blocked: Option<usize>,
+    reverse: bool,
+    protected_terminals: Option<&'a [bool]>,
 }
 
 fn route(
@@ -110,22 +113,18 @@ fn route(
     probes_per_edge: usize,
     shift_limit: f64,
 ) -> Option<()> {
-    let loops = translation_loops(cut, transitions)?;
-    let mut shared = vec![[None; 2]; cut.seams.len()];
-    let mut residuals = vec![DVec2::ZERO; loops.len()];
+    let Routing { loops, shared } = Routing::new(cut, transitions)?;
     let initial: Vec<_> = transitions.iter().map(|t| t.translation.as_dvec2()).collect();
-    for (i, terms) in loops.iter().enumerate() {
-        for &term in terms {
-            let incident = &mut shared[term.seam];
-            if incident.iter().flatten().any(|&(j, _)| i == j) {
-                return None;
-            }
-            *incident.iter_mut().find(|entry| entry.is_none())? = Some((i, term.turns));
-            residuals[i] += term.apply(initial[term.seam]);
-        }
-    }
+    let mut residuals: Vec<DVec2> =
+        loops.iter().map(|terms| terms.iter().map(|&term| term.apply(initial[term.seam])).sum()).collect();
 
-    let mut search = Search { probes: cut.seams.len().saturating_mul(probes_per_edge).max(32), shift_limit };
+    let mut search = Search {
+        probes: cut.seams.len().saturating_mul(probes_per_edge).max(32),
+        shift_limit,
+        blocked: None,
+        reverse: false,
+        protected_terminals: None,
+    };
     for _ in 0..corrections {
         let Some(start) = residuals.iter().position(|&p| p != DVec2::ZERO) else { return Some(()) };
         let dir = DIRECTIONS.iter().position(|&e| residuals[start].dot(e) > 0.0)?;
@@ -146,6 +145,73 @@ fn route(
     residuals.iter().all(|&p| p == DVec2::ZERO).then_some(())
 }
 
+/// Reuse the translation-loop graph while exploring nearby seam offsets.
+pub(super) struct Routing {
+    loops: Vec<Vec<Term>>,
+    shared: Vec<Incidence>,
+}
+
+impl Routing {
+    pub(super) fn new(cut: &UvCutTopology, transitions: &[UvSeamTransition]) -> Option<Self> {
+        let loops = translation_loops(cut, transitions)?;
+        let mut shared = vec![[None; 2]; cut.seams.len()];
+        for (i, terms) in loops.iter().enumerate() {
+            for &term in terms {
+                let incident = &mut shared[term.seam];
+                if incident.iter().flatten().any(|&(j, _)| i == j) {
+                    return None;
+                }
+                *incident.iter_mut().find(|entry| entry.is_none())? = Some((i, term.turns));
+            }
+        }
+        Some(Self { loops, shared })
+    }
+
+    /// Change one seam and send its new residual along other seams. The
+    /// starting solution closes exactly, so only loops along the route
+    /// need their offsets adjusted.
+    pub(super) fn perturb(
+        &self,
+        transitions: &mut [UvSeamTransition],
+        seam: usize,
+        delta: DVec2,
+        reverse: bool,
+        protected_terminals: Option<&[bool]>,
+    ) -> Option<Vec<usize>> {
+        let initial: Vec<_> = transitions.iter().map(|t| t.translation.as_dvec2()).collect();
+        let mut residuals = vec![DVec2::ZERO; self.loops.len()];
+        let mut changed = Vec::new();
+        let mut apply = |seam: usize, delta: DVec2, transitions: &mut [UvSeamTransition], residuals: &mut [DVec2]| {
+            transitions[seam].translation = grid_translation(transitions[seam].translation.as_dvec2() + delta)?;
+            changed.push(seam);
+            for &(i, turns) in self.shared[seam].iter().flatten() {
+                residuals[i] += Transform::rotate(delta, turns);
+            }
+            Some(())
+        };
+        apply(seam, delta, transitions, &mut residuals)?;
+        let mut search = Search { probes: 4096, shift_limit: 2.0, blocked: Some(seam), reverse, protected_terminals };
+        for _ in 0..16 {
+            let Some(start) = residuals.iter().position(|&p| p != DVec2::ZERO) else {
+                changed.sort_unstable();
+                changed.dedup();
+                return Some(changed);
+            };
+            let dir = DIRECTIONS.iter().position(|&e| residuals[start].dot(e) > 0.0)?;
+            let (mut hop, mut trail) =
+                find_path(&self.loops, &self.shared, &residuals, transitions, &initial, (start, dir), &mut search)?;
+            loop {
+                apply(hop.seam, hop.delta, transitions, &mut residuals)?;
+                if hop.from == start {
+                    break;
+                }
+                hop = trail[hop.from].take()?;
+            }
+        }
+        None
+    }
+}
+
 fn find_path(
     loops: &[Vec<Term>],
     shared: &[Incidence],
@@ -153,13 +219,18 @@ fn find_path(
     transitions: &[UvSeamTransition],
     initial: &[DVec2],
     (start, direction): (usize, usize),
-    search: &mut Search,
+    search: &mut Search<'_>,
 ) -> Option<(Hop, Vec<Option<Hop>>)> {
     let mut trail: Vec<Option<Hop>> = (0..loops.len()).map(|_| None).collect();
     let mut queue = VecDeque::from([(start, direction)]);
     while let Some((i, dir)) = queue.pop_front() {
-        for &term in &loops[i] {
+        let terms = &loops[i];
+        for k in 0..terms.len() {
+            let term = terms[if search.reverse { terms.len() - 1 - k } else { k }];
             search.probes = search.probes.checked_sub(1)?;
+            if search.blocked == Some(term.seam) {
+                continue;
+            }
             // Cancel one cell in this fan, expressed in the seam frame.
             let delta_dir = (dir + 2 + 4 - usize::from(term.turns)) % 4;
             let delta = DIRECTIONS[delta_dir];
@@ -171,6 +242,9 @@ fn find_path(
             }
             let hop = Hop { from: i, seam: term.seam, delta };
             let Some(&(j, turns)) = shared[term.seam].iter().flatten().find(|&&(j, _)| j != i) else {
+                if search.protected_terminals.is_some_and(|terminals| terminals[term.seam]) {
+                    continue;
+                }
                 return Some((hop, trail));
             };
             if j == start || trail[j].is_some() {
@@ -203,5 +277,14 @@ mod tests {
             .map(|translation| UvSeamTransition { quarter_turns: 1, translation });
         close(&cut, &mut transitions).expect("route the correction between nonadjacent loops");
         assert!(transitions.iter().all(|seam| seam.translation == transitions[0].translation));
+
+        let target = transitions[0].translation + IVec2::Y;
+        let routing = Routing::new(&cut, &transitions).unwrap();
+        let changed = routing
+            .perturb(&mut transitions, 0, DVec2::Y, false, None)
+            .expect("route an offset trial without reopening the loops");
+        assert!(changed.len() > 1);
+        assert_eq!(transitions[0].translation, target);
+        assert!(cut.fit_seam_uvs(&[glam::Vec2::ZERO; 8], &transitions).is_some());
     }
 }
