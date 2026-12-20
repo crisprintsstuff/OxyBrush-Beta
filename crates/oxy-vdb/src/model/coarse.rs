@@ -20,9 +20,20 @@ struct Source {
 }
 
 impl Source {
+    fn is_cutter(self) -> bool {
+        matches!(self.primitive.operation, Operation::Subtract | Operation::Push { .. })
+    }
+
+    fn shape_distance(self, point: Vec3) -> f32 {
+        shape_distance(self.primitive.shape, point - self.primitive.center, self.inverse_rotation)
+    }
+
+    fn signed_distance(self, distance: f32) -> f32 {
+        if self.is_cutter() { -(distance - self.primitive.operation.clearance()) } else { distance }
+    }
+
     fn distance(self, point: Vec3) -> f32 {
-        let distance = shape_distance(self.primitive.shape, point - self.primitive.center, self.inverse_rotation);
-        if self.primitive.operation == Operation::Subtract { -distance } else { distance }
+        self.signed_distance(self.shape_distance(point))
     }
 
     fn limits(self, bounds: Aabb) -> (f32, f32) {
@@ -31,7 +42,12 @@ impl Source {
             let extent = bounds.extent() * 0.5;
             let lo = (offset - extent).max(Vec3::ZERO).length() - radius;
             let hi = (offset + extent).length() - radius;
-            return if self.primitive.operation == Operation::Subtract { (-hi, -lo) } else { (lo, hi) };
+            return if self.is_cutter() {
+                let clearance = self.primitive.operation.clearance();
+                (-(hi - clearance), -(lo - clearance))
+            } else {
+                (lo, hi)
+            };
         }
         // An affine face reaches its extrema at the corners.
         (0..8)
@@ -90,17 +106,17 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
     let mut winner = None;
     for &(primitive, inverse_rotation) in local {
         let source = Source { primitive, inverse_rotation };
-        let next = source.distance(bounds.center());
+        let shape = source.shape_distance(bounds.center());
+        let next = source.signed_distance(shape);
         let clear = (center - next).abs() > separation + primitive.blend;
         let wins = match primitive.operation {
             Operation::Add => next < center,
-            Operation::Subtract | Operation::Intersect => next > center,
+            Operation::Subtract | Operation::Intersect | Operation::Push { .. } => next > center,
             // A capped edit may select the shifted prefix as its surface.
             // The one-primitive interpolant cannot represent that branch.
             Operation::Emboss { .. } | Operation::Engrave { .. } => return None,
         };
         if !clear {
-            let shape = if primitive.operation == Operation::Subtract { -next } else { next };
             center = compose(center, shape, primitive.operation, primitive.blend, primitive.blend_profile);
             winner = None;
         } else if wins {
@@ -243,6 +259,23 @@ impl CoarseTile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coarse_push_samples_use_the_expanded_sphere_distance() {
+        let body =
+            Primitive::new(Shape::Box { size: Vec3::splat(8.0), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
+        let push = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Push { clearance: 0.3 });
+        let local = [(body, None), (push, None)];
+        let center = Vec3::X * 1.3;
+        let bounds = Aabb { min: center - Vec3::splat(0.07), max: center + Vec3::splat(0.07) };
+        let source = single_source(&local, bounds, 0.02).unwrap();
+        let (lo, hi) = source.limits(bounds);
+        assert_eq!(source.primitive.operation, push.operation);
+        assert!(source.distance(center).abs() < 1e-6 && lo < 0.0 && hi > 0.0);
+        for x in [1.25, 1.30, 1.35] {
+            assert!((source.distance(Vec3::X * x) - (1.3 - x)).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn edited_tiles_keep_exact_boundaries_and_reject_inaccurate_interiors() {

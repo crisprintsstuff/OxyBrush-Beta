@@ -590,3 +590,27 @@ operation code, with zero for the existing Boolean operations. Older
 recipes retain their previous encoding. A reader without version 19
 support can still open the baked `PIEC` geometry. The editable recipe
 requires a version 19 reader.
+
+## Analytic Push for OxyShape
+
+An editable primitive or group can use `Operation::Push { clearance }`
+from `oxy_mesh::sdf`. Clearance is finite and nonnegative in model units.
+With preceding field `f` and operand distance `d`, Push evaluates
+`-blend_min(-f, d - clearance)`. At zero clearance it behaves like
+Subtract, including its blend and cut color. A standalone cutter has
+no surface.
+
+The engine evaluates transforms, combines a group's members, and mirrors
+the operand before applying its outer clearance. Scaling a group scales
+the clearance of each member. The group's outer clearance stays in
+model units. Push expands operand bounds and leaves the enclosing
+stack's surface bounds conservative. Smooth and chamfer blends use the
+expanded operand, as does the existing cut-color mix. Color-only
+operands retain their original paint footprint and preserve geometry.
+
+The same `Stack` works with the analytic CPU bake APIs and
+`oxy_render::SdfPreview`. Recipes with Push use `SDFM` version 20 and
+operation code 9, with the existing f32 operation field storing the
+clearance. Earlier recipes retain their original encoding and remain
+readable. Readers without version 20 support can still open the baked
+piece geometry.

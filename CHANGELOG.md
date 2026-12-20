@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Shared SDF Push.** Subtract an editable primitive or group with adjustable model-unit clearance in the preview and mesh bake. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#analytic-push-for-oxyshape)
 - **Shared SDF relief.** Analytic Emboss and Engrave for editable primitives and groups, with model-unit height or depth and matching preview and bake evaluation. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 
 ### Changed
