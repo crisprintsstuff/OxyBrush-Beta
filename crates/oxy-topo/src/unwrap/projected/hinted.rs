@@ -89,14 +89,17 @@ pub(super) fn join(
     let mut layout = result?;
     // Extracting a larger chart can disconnect patches of the baseline
     // layout. Give each remaining connected component a separate placement.
-    let mut labels = vec![0; triangles.len()];
+    layout.labels = connected_chart_labels(neighbors, &layout.labels, &layout.corners);
+    Some(layout)
+}
+
+pub(super) fn connected_chart_labels(neighbors: &[Neighbors], old: &[usize], corners: &[[DVec2; 3]]) -> Vec<usize> {
+    let mut labels = vec![0; neighbors.len()];
     let mut id = 0;
     visit_components(
         neighbors,
         |_| true,
-        |face, side, other| {
-            layout.labels[face] == layout.labels[other.face] && joined(&layout.corners, face, side, other)
-        },
+        |face, side, other| old[face] == old[other.face] && joined(corners, face, side, other),
         |faces| {
             for &face in faces {
                 labels[face] = id;
@@ -104,8 +107,7 @@ pub(super) fn join(
             id += 1;
         },
     );
-    layout.labels = labels;
-    Some(layout)
+    labels
 }
 
 fn flatten(
@@ -143,15 +145,7 @@ fn flatten(
     // otherwise useful part of the solve. Keep the existing treatment of
     // large openings, where an overlap can span much of the chart.
     let recover_overlaps = loops.len() > 1 && perimeters.iter().sum::<f64>() - outer_length <= outer_length * 0.25;
-    let local_neighbors: Vec<_> = faces
-        .iter()
-        .map(|&face| {
-            neighbors[face].map(|link| {
-                let link = link?;
-                Some(Link { face: *indices.get(&link.face)?, ..link })
-            })
-        })
-        .collect();
+    let local_neighbors = local_neighbors(neighbors, faces, &indices);
     let mut best = None;
     // A curved shell can fold near its free borders. Try a few anchor
     // directions along the outer border before giving up on the join.
@@ -184,7 +178,23 @@ fn flatten(
     best.map(|(_, faces)| faces)
 }
 
-fn select_region(
+pub(super) fn local_neighbors(
+    neighbors: &[Neighbors],
+    faces: &[usize],
+    indices: &HashMap<usize, usize>,
+) -> Vec<Neighbors> {
+    faces
+        .iter()
+        .map(|&face| {
+            neighbors[face].map(|link| {
+                let link = link?;
+                Some(Link { face: *indices.get(&link.face)?, ..link })
+            })
+        })
+        .collect()
+}
+
+pub(super) fn select_region(
     positions: &[Vec3],
     source: &[[u32; 3]],
     neighbors: &[Neighbors],
@@ -269,7 +279,7 @@ fn select_region(
     Some(connected)
 }
 
-fn visit_components(
+pub(super) fn visit_components(
     neighbors: &[Neighbors],
     include: impl Fn(usize) -> bool,
     cross: impl Fn(usize, usize, Link) -> bool,

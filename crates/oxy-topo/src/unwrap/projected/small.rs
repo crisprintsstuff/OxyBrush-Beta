@@ -3,7 +3,7 @@
 use glam::{DVec2, Vec3};
 use std::collections::HashMap;
 
-use super::{Neighbors, ProjectionGrid, curved};
+use super::{ChartLayout, Neighbors, ProjectionGrid, curved};
 use crate::unwrap::conformal;
 use crate::uv_cut::UvCutTopology;
 
@@ -15,18 +15,13 @@ struct Border {
     marked: bool,
 }
 
-pub(super) struct Reattached {
-    pub labels: Vec<usize>,
-    pub corners: Vec<[DVec2; 3]>,
-}
-
 pub(super) fn reattach(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     neighbors: &[Neighbors],
     labels: &[usize],
     corners: &[[DVec2; 3]],
-) -> Option<Reattached> {
+) -> Option<ChartLayout> {
     let mut groups = vec![Vec::new(); labels.iter().max()? + 1];
     for (face, &group) in labels.iter().enumerate() {
         groups[group].push(face);
@@ -95,7 +90,7 @@ pub(super) fn reattach(
             break;
         }
     }
-    changed.then_some(Reattached { labels, corners })
+    changed.then_some(ChartLayout { labels, corners })
 }
 
 fn chart_grid(faces: &[usize], corners: &[[DVec2; 3]]) -> ProjectionGrid {

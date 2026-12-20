@@ -11,8 +11,14 @@ const MIN_NORMAL_DOT: f64 = 0.52;
 
 mod curved;
 mod hinted;
+mod sleeve;
 mod small;
 type Neighbors = [Option<Link>; 3];
+
+struct ChartLayout {
+    labels: Vec<usize>,
+    corners: Vec<[DVec2; 3]>,
+}
 
 #[derive(Clone, Copy)]
 struct Link {
@@ -133,13 +139,28 @@ pub(super) fn unwrap(
             return Some(result);
         }
     }
-    if merged
+    let small = small::reattach(positions, triangles, &neighbors, base_labels, base_uv);
+    let (candidate_labels, candidate_uv) =
+        small.as_ref().map_or((base_labels, base_uv), |joins| (&joins.labels, &joins.corners));
+    if let Some(ChartLayout { labels, corners }) =
+        sleeve::join(positions, triangles, &neighbors, &areas, candidate_labels, candidate_uv)
         && let Some(result) =
-            pack_with_small_joins(positions, triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
+            pack_with_small_joins(positions, triangles, &neighbors, &areas, &labels, &corners, marked_count)
     {
         return Some(result);
     }
-    pack_with_small_joins(positions, triangles, &neighbors, &areas, &labels, &projected, marked_count)
+    if let Some(joins) = small
+        && let Some(result) =
+            pack_layout(positions, triangles, &neighbors, &areas, &joins.labels, &joins.corners, marked_count)
+    {
+        return Some(result);
+    }
+    if let Some(result) = pack_layout(positions, triangles, &neighbors, &areas, base_labels, base_uv, marked_count) {
+        return Some(result);
+    }
+    merged
+        .then(|| pack_with_small_joins(positions, triangles, &neighbors, &areas, &labels, &projected, marked_count))
+        .flatten()
 }
 
 fn pack_with_small_joins(
@@ -151,8 +172,7 @@ fn pack_with_small_joins(
     corners: &[[DVec2; 3]],
     marked_count: usize,
 ) -> Option<Unwrapped> {
-    if let Some(small::Reattached { labels, corners }) =
-        small::reattach(positions, triangles, neighbors, labels, corners)
+    if let Some(ChartLayout { labels, corners }) = small::reattach(positions, triangles, neighbors, labels, corners)
         && let Some(layout) = pack_layout(positions, triangles, neighbors, areas, &labels, &corners, marked_count)
     {
         return Some(layout);
