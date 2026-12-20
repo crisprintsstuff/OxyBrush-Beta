@@ -156,6 +156,7 @@ fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32, amo
         case 3u: { return max(sdf_blend_min(field, d, width, chamfer), field - amount); }
         case 4u: { return min(-sdf_blend_min(-field, d, width, chamfer), field + amount); }
         case 5u: { return -sdf_blend_min(-field, d - amount, width, chamfer); }
+        case 6u: { return select(field, max(field, -field - amount), amount > 0.0); }
         default: { return sdf_blend_min(field, d, width, chamfer); }
     }
 }
@@ -241,6 +242,9 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
     }
     if ((op == 3u || op == 4u) && amount == 0.0) {
         return base;
+    }
+    if (op == 6u) {
+        return vec4<f32>(base.rgb, sdf_combine(base.w, operand.w, op, width, chamfer, amount));
     }
     let a = select(base.w, -base.w, op != 0u && op != 3u);
     let b = select(select(operand.w, -operand.w, op == 2u), operand.w - amount, op == 5u);

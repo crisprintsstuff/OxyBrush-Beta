@@ -112,9 +112,9 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
         let wins = match primitive.operation {
             Operation::Add => next < center,
             Operation::Subtract | Operation::Intersect | Operation::Push { .. } => next > center,
-            // A capped edit may select the shifted prefix as its surface.
+            // Relief and Shell can select an offset of the preceding field.
             // The one-primitive interpolant cannot represent that branch.
-            Operation::Emboss { .. } | Operation::Engrave { .. } => return None,
+            Operation::Emboss { .. } | Operation::Engrave { .. } | Operation::Shell { .. } => return None,
         };
         if !clear {
             center = compose(center, shape, primitive.operation, primitive.blend, primitive.blend_profile);

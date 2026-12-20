@@ -232,7 +232,8 @@
 //!   primitive and group stores a model-unit f32 relief amount after the
 //!   primitive operation byte or group enabled byte. Bit 2 still selects chamfer.
 //!   Version 20 adds operation 9 for Push and uses the same f32 field for
-//!   clearance. The generated surface can be read without this section.
+//!   clearance. Version 21 adds operation 10 for Shell, with its wall
+//!   thickness in that field. The generated surface can be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3244,6 +3245,7 @@ fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sd
         Operation::Emboss { .. } => 3,
         Operation::Engrave { .. } => 8,
         Operation::Push { .. } => 9,
+        Operation::Shell { .. } => 10,
     };
     op | (u8::from(profile == BlendProfile::Chamfer) << 2)
 }
@@ -3263,6 +3265,7 @@ fn decode_sdf_boolean(
         3 if version >= 19 => Operation::Emboss { height: amount },
         8 if version >= 19 => Operation::Engrave { depth: amount },
         9 if version >= 20 => Operation::Push { clearance: amount },
+        10 if version >= 21 => Operation::Shell { thickness: amount },
         _ => return None,
     };
     operation.valid().then_some((operation, profile))
@@ -3279,7 +3282,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || !p.enabled
         });
     let mut operations = model.primitives.iter().map(|p| p.operation).chain(model.groups.iter().map(|g| g.operation));
-    let version = if operations.clone().any(|op| matches!(op, Operation::Push { .. })) {
+    let version = if operations.clone().any(|op| matches!(op, Operation::Shell { .. })) {
+        21
+    } else if operations.clone().any(|op| matches!(op, Operation::Push { .. })) {
         20
     } else if operations.any(Operation::is_relief) {
         19
@@ -3329,7 +3334,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     let record_bytes = match version {
         1 => SDF_PRIMITIVE_BYTES,
         13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
-        19 | 20 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
+        19..=21 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3468,7 +3473,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         1 => SDF_PRIMITIVE_BYTES,
         2..=12 => SDF_ROTATED_PRIMITIVE_BYTES,
         13..=18 => SDF_EDITABLE_PRIMITIVE_BYTES,
-        19 | 20 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
+        19..=21 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
         _ => return Err(invalid()),
     };
     let resolution = r.u32()?;
@@ -5008,6 +5013,35 @@ mod tests {
         corrupt[offset..offset + 4].copy_from_slice(&(-0.01_f32).to_le_bytes());
         assert!(decode_sdf_model(&corrupt).is_err());
         assert!(decode_sdf_boolean(9, 19, 0.0).is_none());
+
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn sdf_shell_round_trips_wall_thickness_for_shapes_and_groups() {
+        use oxy_mesh::sdf::{Group, Operation, Primitive, Shape};
+
+        let shape = Shape::Sphere { radius: 1.0 };
+        let body = Primitive::new(shape, Vec3::ZERO, Operation::Add);
+        let shell = Primitive { operation: Operation::Shell { thickness: 0.28 }, ..body };
+        let mut piece = crate::Piece::new("Shell", oxy_mesh::primitives::icosphere(1, 1.0));
+        let mut model = crate::sdf::SdfModel::new(vec![body, shell, body], 72, &piece.mesh);
+        model.groups.push(Group {
+            operation: Operation::Shell { thickness: 0.43 },
+            scale: 1.5,
+            ..Group::new(2, 1, Vec3::ZERO)
+        });
+        let raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &21_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        assert!(decode_sdf_boolean(10, 20, 0.28).is_none());
+
+        let mut invalid = raw;
+        let offset = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + 2;
+        invalid[offset..offset + 4].copy_from_slice(&(-0.01_f32).to_le_bytes());
+        assert!(decode_sdf_model(&invalid).is_err());
 
         piece.sdf_model = Some(Box::new(model.clone()));
         let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();

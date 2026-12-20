@@ -249,6 +249,11 @@ pub enum Operation {
     Push {
         clearance: f32,
     },
+    /// Hollow the preceding field inward by this wall thickness in model units.
+    /// Zero thickness leaves the field unchanged.
+    Shell {
+        thickness: f32,
+    },
 }
 
 impl Operation {
@@ -277,6 +282,7 @@ impl Operation {
     pub const fn distance_parameter(self) -> f32 {
         match self {
             Self::Push { clearance } => clearance,
+            Self::Shell { thickness } => thickness,
             _ => self.relief_amount(),
         }
     }
@@ -284,7 +290,7 @@ impl Operation {
     pub fn valid(self) -> bool {
         match self {
             Self::Push { clearance } => clearance.is_finite() && clearance >= 0.0,
-            _ => (0.0..=MAX_SIZE).contains(&self.relief_amount()),
+            _ => (0.0..=MAX_SIZE).contains(&self.distance_parameter()),
         }
     }
 
@@ -294,6 +300,7 @@ impl Operation {
             Self::Engrave { depth } => Self::Engrave { depth: depth * scale },
             // A clearance at this limit already removes every supported shape.
             Self::Push { clearance } => Self::Push { clearance: (clearance * scale).min(f32::MAX) },
+            Self::Shell { thickness } => Self::Shell { thickness: thickness * scale },
             _ => self,
         }
     }
@@ -832,6 +839,27 @@ impl PreparedStack {
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn shell_preserves_bounds_and_scales_only_member_thickness() {
+        let shape = Shape::Sphere { radius: 1.0 };
+        let body = Primitive::new(shape, Vec3::ZERO, Operation::Add);
+        let shell = Primitive::new(shape, Vec3::X * 4.0, Operation::Shell { thickness: 0.25 });
+        assert_eq!(Stack::flat(&[body, shell]).bounds(Aabb::EMPTY), body.bounds());
+        assert!(Stack::flat(&[shell]).bounds(Aabb::EMPTY).is_empty());
+        assert!(Operation::Shell { thickness: 0.0 }.valid());
+        for thickness in [f32::NAN, f32::INFINITY, -0.01, MAX_SIZE + 1.0] {
+            assert!(!Operation::Shell { thickness }.valid());
+        }
+
+        let group =
+            Group { scale: 2.0, operation: Operation::Shell { thickness: 0.3 }, ..Group::new(1, 2, Vec3::ZERO) };
+        let stack = Stack { primitives: &[body, body, shell], groups: &[group] };
+        let prepared = stack.prepare(Vec3::ZERO);
+        assert_eq!(prepared.groups[0].operation, group.operation);
+        assert_eq!(prepared.shapes[2].0.operation, Operation::Shell { thickness: 0.5 });
+        assert_eq!(prepared.bounds(Aabb::EMPTY), body.bounds());
+    }
 
     #[test]
     fn push_expands_operand_bounds_without_growing_the_stack() {

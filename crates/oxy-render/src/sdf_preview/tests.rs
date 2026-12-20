@@ -629,6 +629,52 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         }
     }
 
+    // Follow Shell with a section cut so the same view can see both walls.
+    mirrors.set(OperandMirrors::default());
+    let section = Primitive::new(
+        Shape::Box { size: Vec3::new(0.94, 0.95, 1.5), degrees: Vec3::ZERO },
+        Vec3::Z * 0.75,
+        Operation::Subtract,
+    );
+    for (grouped, thickness) in [(false, 0.18), (true, 0.28)] {
+        let shell = Operation::Shell { thickness };
+        let carrier =
+            Primitive::new(Shape::Sphere { radius: 0.2 }, Vec3::X * 4.0, if grouped { Operation::Add } else { shell });
+        let shapes = [relief_body, carrier, section];
+        let groups = [Group { scale: 1.5, operation: shell, ..Group::new(1, 1, Vec3::ZERO) }];
+        let stack = Stack { primitives: &shapes, groups: if grouped { &groups } else { &[] } };
+        let mut shell_styles = OperandStyles::default();
+        shell_styles.shapes[0].color = Some([240, 30, 30]);
+        if grouped {
+            shell_styles.groups[0].color = Some([30, 30, 240]);
+        } else {
+            shell_styles.shapes[1].color = Some([30, 30, 240]);
+        }
+        styles.set(shell_styles);
+        let mut contour =
+            oxy_vdb::model::bake_colored_stack(stack, mirrors.get(), &shell_styles, 96, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        for (point, depth) in [(Vec3::ZERO, -0.45 + thickness), (Vec3::X * 0.72, 0.45)] {
+            let pixel = pixel_at(point);
+            for delta in [-0.025, 0.025] {
+                let mut probe = plate(depth + delta);
+                renderer.sync(&device, &queue, 5, &mut probe, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+                let plate_pixels = render_stack(&mut renderer, &view, &settings, &[crossing], None);
+                let raster = render_stack(&mut renderer, &view, &settings, &[mesh, crossing], None);
+                assert!(visible(&plate_pixels[pixel]));
+                assert_eq!(raster[pixel] == plate_pixels[pixel], delta > 0.0, "Shell bake depth at {point:?}");
+                for moving in [false, true] {
+                    let ray = render_stack(&mut renderer, &view, &settings, &[crossing], Some((stack, moving)));
+                    let color = ray[pixel];
+                    assert_eq!(color == plate_pixels[pixel], delta > 0.0, "Shell preview depth at {point:?}");
+                    if delta < 0.0 {
+                        assert!(u16::from(color[0]) > u16::from(color[2]) * 2, "Shell inherits the prefix color");
+                    }
+                }
+            }
+        }
+    }
+
     // A transformed and mirrored group paints two footprints on a flat face.
     let body =
         Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
