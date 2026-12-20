@@ -112,7 +112,7 @@ impl Scene {
         let flat = prepared_groups.is_empty();
         let shapes_in_order = flat_shapes
             .chain(group_shapes)
-            .skip_while(|(p, _, _, _, style)| flat && (style.paint_only || p.operation != Operation::Add));
+            .skip_while(|(p, _, _, _, style)| flat && (style.paint_only || !p.operation.seeds_surface()));
         let mut has_colors = prepared_groups.iter().any(|g| g.style != OperandStyle::default());
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
@@ -264,6 +264,7 @@ fn operation_code(operation: Operation) -> u32 {
         Operation::Engrave { .. } => 4,
         Operation::Push { .. } => 5,
         Operation::Shell { .. } => 6,
+        Operation::RetainedPush { .. } => 7,
     }
 }
 

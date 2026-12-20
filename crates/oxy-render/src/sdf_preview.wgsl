@@ -167,6 +167,13 @@ fn sdf_blend_min(a: f32, b: f32, width: f32, chamfer: f32) -> f32 {
     return hard;
 }
 
+fn sdf_push_socket(field: f32, d: f32, gap: f32, width: f32, chamfer: f32) -> f32 {
+    if (gap == 0.0) {
+        return field;
+    }
+    return -sdf_blend_min(-field, d - gap, width, chamfer);
+}
+
 fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32, amount: f32) -> f32 {
     switch operation {
         case 1u: { return -sdf_blend_min(-field, d, width, chamfer); }
@@ -175,6 +182,7 @@ fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32, amo
         case 4u: { return min(-sdf_blend_min(-field, d, width, chamfer), field + amount); }
         case 5u: { return -sdf_blend_min(-field, d - amount, width, chamfer); }
         case 6u: { return select(field, max(field, -field - amount), amount > 0.0); }
+        case 7u: { return min(sdf_push_socket(field, d, amount, width, chamfer), d); }
         default: { return sdf_blend_min(field, d, width, chamfer); }
     }
 }
@@ -263,6 +271,10 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
     }
     if (op == 6u) {
         return vec4<f32>(base.rgb, sdf_combine(base.w, operand.w, op, width, chamfer, amount));
+    }
+    if (op == 7u) {
+        let socket = sdf_push_socket(base.w, operand.w, amount, width, chamfer);
+        return select(vec4<f32>(base.rgb, socket), operand, operand.w <= socket);
     }
     let a = select(base.w, -base.w, op != 0u && op != 3u);
     let b = select(select(operand.w, -operand.w, op == 2u), operand.w - amount, op == 5u);

@@ -151,16 +151,12 @@ fn operand_distance(stack: &PreparedStack, index: usize, p: Vec3) -> f32 {
 }
 
 fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: BlendProfile) -> f32 {
-    let join = |a: f32, b: f32| match profile {
-        // The mean gives the same bevel plane as a normalized sum, and keeps
-        // the field 1-Lipschitz so the preview can keep its usual trace step.
-        BlendProfile::Chamfer if blend > 0.0 => a.min(b).min((a + b - blend) * 0.5),
-        _ => smooth_min(a, b, blend),
-    };
+    let join = |a, b| blend_min(a, b, blend, profile);
     match operation {
         Operation::Add => join(field, shape),
         Operation::Subtract => -join(-field, shape),
         Operation::Push { clearance } => -join(-field, shape - clearance),
+        Operation::RetainedPush { gap } => retained_push_socket(field, shape, gap, blend, profile).min(shape),
         Operation::Intersect => -join(-field, -shape),
         Operation::Emboss { height } => join(field, shape).max(field - height),
         Operation::Engrave { depth } => (-join(-field, shape)).min(field + depth),
@@ -172,6 +168,21 @@ fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: Bl
             }
         }
     }
+}
+
+fn blend_min(a: f32, b: f32, blend: f32, profile: BlendProfile) -> f32 {
+    match profile {
+        // The mean gives the same bevel plane as a normalized sum, and keeps
+        // the field 1-Lipschitz so the preview can keep its usual trace step.
+        BlendProfile::Chamfer if blend > 0.0 => a.min(b).min((a + b - blend) * 0.5),
+        _ => smooth_min(a, b, blend),
+    }
+}
+
+fn retained_push_socket(field: f32, shape: f32, gap: f32, blend: f32, profile: BlendProfile) -> f32 {
+    // With no clearance there is no socket. Subtracting exactly the insert
+    // and putting it back would introduce a spurious internal zero surface.
+    if gap == 0.0 { field } else { -blend_min(-field, shape - gap, blend, profile) }
 }
 
 // A mesh-backed prefix needs signed distances this far from its surface.

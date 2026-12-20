@@ -689,6 +689,68 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         }
     }
 
+    // A through socket exposes the gap even with the insert in front.
+    for (grouped, gap, profile) in
+        [(false, 0.0, BlendProfile::Smooth), (false, 0.13, BlendProfile::Smooth), (true, 0.13, BlendProfile::Chamfer)]
+    {
+        let operation = Operation::RetainedPush { gap };
+        let center = Vec3::X * 0.48;
+        let insert = Primitive::new(
+            Shape::Box { size: Vec3::new(0.40, 0.42, 1.7), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        )
+        .with_local_scale(Vec3::new(1.1, 0.75, 1.0));
+        let group = Group {
+            center,
+            degrees: Vec3::Z * 24.0,
+            scale: 0.9,
+            operation,
+            blend: 0.11,
+            blend_profile: profile,
+            ..Group::new(1, 1, Vec3::ZERO)
+        };
+        let shapes = [
+            relief_body,
+            if grouped {
+                insert
+            } else {
+                Primitive { operation, center, blend: 0.11, blend_profile: profile, ..insert }
+            },
+        ];
+        let groups = [group];
+        let stack = Stack { primitives: &shapes, groups: if grouped { &groups } else { &[] } };
+        let mut push_mirrors = OperandMirrors::default();
+        if grouped {
+            push_mirrors.groups[0] = Some(Axis::X);
+        } else {
+            push_mirrors.shapes[1] = Some(Axis::X);
+        }
+        let mut push_styles = OperandStyles::default();
+        push_styles.shapes[0].color = Some([240, 30, 30]);
+        push_styles.shapes[1].color = Some([30, 30, 240]);
+        mirrors.set(push_mirrors);
+        styles.set(push_styles);
+        let mut contour =
+            oxy_vdb::model::bake_colored_stack(stack, push_mirrors, &push_styles, 96, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let side = Vec3::Y * (0.21 * 0.75 + 0.045);
+        let in_gap = if grouped { group.to_world(side) } else { center + side };
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+            let (common, union) = similarity(&raster, &ray);
+            assert!(common * 100 > union * 96, "retained Push silhouette {common}/{union}, moving {moving}");
+            for sign in [Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0)] {
+                let gap_pixel = pixel_at(in_gap * sign);
+                assert_eq!(visible(&ray[gap_pixel]), gap == 0.0, "retained Push gap, moving {moving}");
+                assert_eq!(visible(&ray[gap_pixel]), visible(&raster[gap_pixel]));
+                let color = ray[pixel_at(center * sign)];
+                assert!(u16::from(color[2]) > u16::from(color[0]) * 2, "retained insert color");
+            }
+        }
+    }
+
     // Follow Shell with a section cut so the same view can see both walls.
     mirrors.set(OperandMirrors::default());
     let section = Primitive::new(

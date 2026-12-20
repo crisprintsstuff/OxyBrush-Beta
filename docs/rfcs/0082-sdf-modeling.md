@@ -615,6 +615,31 @@ clearance. Earlier recipes retain their original encoding and remain
 readable. Readers without version 20 support can still open the baked
 piece geometry.
 
+## Retained-insert Push for OxyShape
+
+Use `oxy_mesh::sdf::Operation::RetainedPush { gap }` on an editable
+primitive or group. The gap is finite and nonnegative in model units.
+The original `Operation::Push { clearance }` remains an empty clearance
+cut and keeps its recipe code.
+
+For positive gap, subtract the combined operand field expanded by the
+gap, using the step's blend width and profile on the socket rim. Take a
+hard union with the original operand so the insert keeps its own surface
+and color and the blend cannot bridge the gap. The socket wall keeps the
+preceding surface's color. At zero gap the result is a hard union without
+a socket and there are no coincident internal surfaces.
+
+Mirrors and local scale are applied to the operand before the offset.
+A group's own gap stays in model units and its members' gaps scale with
+the group. Non-uniformly scaled shapes use the same conservative
+model-space field as the rest of the engine. The insert, including any
+protruding part or mirrored copy, contributes its unblended bounds.
+
+`SDFM` version 23 introduces operation code 11, with the existing chamfer
+flag and amount field. The record layout otherwise matches version 22.
+Recipes without the operation still use their earliest compatible
+version, including version 20 with code 9 for legacy clearance cuts.
+
 ## Analytic Shell for OxyShape
 
 Use `oxy_mesh::sdf::Operation::Shell { thickness }` on an editable
