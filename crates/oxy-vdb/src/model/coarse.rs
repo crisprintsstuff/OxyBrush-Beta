@@ -25,7 +25,8 @@ impl Source {
     }
 
     fn shape_distance(self, point: Vec3) -> f32 {
-        shape_distance(self.primitive.shape, point - self.primitive.center, self.inverse_rotation)
+        let offset = point - self.primitive.center;
+        shape_distance(self.primitive.shape, self.inverse_rotation.map_or(offset, |rotation| rotation * offset))
     }
 
     fn signed_distance(self, distance: f32) -> f32 {

@@ -499,6 +499,66 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         }
     }
 
+    let scaled_cylinder = Primitive::new(
+        Shape::Cylinder { radius: 0.65, height: 1.55, degrees: Vec3::new(22.0, -28.0, 18.0) },
+        Vec3::new(0.04, 0.12, 0.04),
+        Operation::Add,
+    )
+    .with_local_scale(Vec3::new(1.55, 0.81, 0.52));
+    let scaled_cut = Primitive::new(
+        Shape::TaperedCylinder { bottom_radius: 0.34, top_radius: 0.25, height: 2.4, degrees: Vec3::X * 13.0 },
+        Vec3::ZERO,
+        Operation::Subtract,
+    )
+    .with_local_scale(Vec3::new(0.8, 1.15, 1.42));
+    for grouped in [false, true] {
+        let shapes = [scaled_cylinder, scaled_cut];
+        let groups = [Group {
+            center: Vec3::new(-0.10, 0.05, 0.0),
+            degrees: Vec3::new(-10.0, 15.0, -23.0),
+            scale: 1.1,
+            ..Group::new(0, 2, Vec3::ZERO)
+        }];
+        let stack = if grouped { Stack { primitives: &shapes, groups: &groups } } else { Stack::flat(&shapes[..1]) };
+        let mut contour = oxy_vdb::model::bake_stack(None, stack, &[], 128, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        for view in [view, Camera { yaw: 1.04, pitch: 0.72, ..view }] {
+            let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+            for moving in [false, true] {
+                let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+                let (common, union) = similarity(&raster, &ray);
+                assert!(
+                    union > 500 && common * 100 > union * 97,
+                    "local scale silhouette grouped {grouped}, moving {moving}: {common}/{union}"
+                );
+            }
+        }
+    }
+
+    let aligned =
+        [Primitive::new(Shape::Cylinder { radius: 0.6, height: 1.6, degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add)
+            .with_local_scale(Vec3::new(1.5, 0.75, 0.55))];
+    let aligned_stack = Stack::flat(&aligned);
+    let mut contour = oxy_vdb::model::bake_stack(None, aligned_stack, &[], 128, false).unwrap().unwrap();
+    renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let depth_view = Camera { orthographic: true, ..camera };
+    // At 60% of the X radius, the front surface is at 80% of the Z radius.
+    let ellipse = Vec3::new(0.9 * 0.6, 0.0, 0.33 * 0.8);
+    let pixel = depth_view.project(ellipse, Vec2::new(111.0, 112.0)).unwrap() + Vec2::new(9.0, 6.0);
+    let pixel = pixel.y as usize * SIDE as usize + pixel.x as usize;
+    for delta in [-0.025, 0.025] {
+        let mut probe = plate(ellipse.z + delta);
+        renderer.sync(&device, &queue, 5, &mut probe, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let plate_pixels = render_stack(&mut renderer, &depth_view, &settings, &[crossing], None);
+        assert!(visible(&plate_pixels[pixel]));
+        let raster = render_stack(&mut renderer, &depth_view, &settings, &[mesh, crossing], None);
+        assert_eq!(raster[pixel] == plate_pixels[pixel], delta > 0.0, "elliptical cylinder bake depth");
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &depth_view, &settings, &[crossing], Some((aligned_stack, moving)));
+            assert_eq!(ray[pixel] == plate_pixels[pixel], delta > 0.0, "elliptical cylinder preview depth");
+        }
+    }
+
     // Use polygon plates to bracket the actual depth, since the relief
     // lies on the front face and would pass a silhouette-only comparison.
     let relief_body =
@@ -735,6 +795,7 @@ fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {
             Vec3::new(-0.72, 0.13, 0.24),
             Operation::Add,
         )
+        .with_local_scale(Vec3::new(1.35, 0.68, 1.12))
     };
     let distant = |i| Primitive {
         blend: 0.04 * i as f32,

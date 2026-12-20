@@ -639,3 +639,28 @@ that resolves the thickness. `SDFM` version 21 stores Shell as
 operation code 10 with thickness in the existing f32 distance field.
 Earlier recipes retain their encoding and remain readable. Older
 readers can still open the baked piece geometry.
+
+## Local axis scaling
+
+Use `oxy_mesh::sdf::Primitive::with_local_scale(Vec3)` or set the
+`local_scale` field. The three finite factors range from 0.05 to 20
+and default to `(1, 1, 1)`. Scaling acts along the primitive's axes
+before its rotation, translation, and parent group transform. For a
+cylinder, X and Z set the radii of its elliptical section and Y adjusts
+its height. Uniform group scale still applies to all child geometry,
+and local scaling leaves blend widths and operation distances in model
+units. `local_half_size()` returns the scaled half-extents in shape space.
+
+The CPU and shader evaluate the same inverse transform and preserve the
+transformed shape boundary. For non-uniform curved shapes the field is
+a conservative distance estimate, so a blend or offset can have a
+different Euclidean thickness along different axes. The distance to
+the enclosing box supplies a lower bound for preview skipping and
+sampling bounds. Plain boxes and uniformly scaled shapes retain their
+ordinary distance formulas.
+
+`SDFM` version 22 adds three little-endian f32 factors to each primitive
+after its enabled byte and before any spline controls. Earlier recipes
+load with identity factors. Recipes using identity throughout keep their
+earlier encodings, and readers that lack version 22 can still open the
+baked geometry.

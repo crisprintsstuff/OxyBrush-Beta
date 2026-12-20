@@ -17,7 +17,7 @@ impl Draft {
         let p = *self.shapes.get(self.selected)?;
         let owner = self.member_group();
         let (world, rotation) = owner.map_or((p, p.shape.rotation()), |g| g.transform_shape(p));
-        Some((world.center, world.shape.half_size(), rotation, p.enabled && owner.is_none_or(|g| g.enabled)))
+        Some((world.center, world.local_half_size(), rotation, p.enabled && owner.is_none_or(|g| g.enabled)))
     }
 
     pub(super) fn group_for(&self, member: usize) -> Option<usize> {
