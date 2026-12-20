@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.11](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.11).
+Download [OxyBrush Beta 6.0.0-beta.12](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.12).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.11](https://github.com/crisprintsstuff/OxyBru
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.11-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.12-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.0.0-beta.12 workflow
+
+1. On a closed sculpt, open **Mesh > OxyRemesh flow guides…** and draw an open guide across a curved area. Select it and choose **Lock as edge row**. Enable **Refine coarse flow** and preview at 25k and 100k. Compare the longest connected row, crease coverage, and wireframe around the guide.
+2. Add nearby guides and preview again. Check alignment and continuity on each guide as well as the locked row. Turn on **Try shared chart grid** to compare the preview method. Apply a successful preview and undo once to recover the source mesh.
+3. In an OxyShape build that exposes the new shared SDF operations, try Emboss or Engrave across a solid, Push with visible clearance, and Shell followed by a cut that exposes the inner wall. Compare the live preview and bake, then save and reopen the editable project.
 
 ## 6.0.0-beta.11 workflow
 
