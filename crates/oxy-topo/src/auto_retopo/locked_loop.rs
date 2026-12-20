@@ -58,7 +58,7 @@ pub(super) struct Guide {
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
-    arc: f32,
+    pub(super) arc: f32,
     pub(super) distance_sq: f32,
 }
 

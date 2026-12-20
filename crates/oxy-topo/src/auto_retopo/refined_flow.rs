@@ -132,9 +132,10 @@ fn refine_strip(
     }
     let coarse_opts = AutoRetopoOptions { transfer_attributes: false, ..options.clone() };
     let base = solve(source, coarse_opts.clone(), true).ok()?;
-    let (coarse, row) = super::guide_grid::fit_centered(source, &base.mesh, path, &coarse_opts)?;
     let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
+    // Use one arc-length trace for the coarse row and its descendants.
     let trace = super::locked_loop::open::trace(source, path, dense_target);
+    let (coarse, row) = super::guide_grid::fit_centered(source, &base.mesh, &trace, &coarse_opts)?;
     let guide = Guide::from_points(&trace, false);
     let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
     let mut cage = polyedit::cage_from_mesh(&coarse);

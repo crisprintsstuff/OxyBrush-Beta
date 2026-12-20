@@ -442,9 +442,12 @@ sharp edge coverage.
 
 On a closed mesh with one open lock, **Refine coarse flow** first tries to
 build a quad strip around the guide in the coarse cage. The strip shares
-its boundary with the surrounding quads. Its center row stays on the
-surface trace through subdivision and projection. The preview keeps the
-strip when it spans the full guide and preserves measured alignment,
+its boundary with the surrounding quads. If the projected rails cannot
+fit, the preview can use the boundary of the surrounding cage directly.
+It inserts the guide inside that boundary and uses transition triangles
+where the two sides have different spacing. Subdivision turns those
+triangles into quads and keeps the center row on the surface trace.
+The preview keeps the strip when it spans the full guide and preserves measured alignment,
 continuity, and crease coverage. If the strip cannot fit, the preview
 tries to fit a row in the ordinary refined cage.
 
