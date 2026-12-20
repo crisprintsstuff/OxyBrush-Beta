@@ -7,6 +7,40 @@ use glam::{DVec2, DVec3, Vec3};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 
+mod patch;
+
+type Faces = Vec<(usize, [DVec2; 3])>;
+
+pub(super) struct HandChart {
+    pub(super) faces: Faces,
+    pub(super) full: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Coverage {
+    total: usize,
+    shoulder: usize,
+    tips: usize,
+}
+
+impl Coverage {
+    fn full(self, available: Self) -> bool {
+        self.total * 100 >= available.total * 80
+            && self.shoulder * 100 >= available.shoulder * 94
+            && self.tips * 100 >= available.tips * 60
+    }
+
+    fn partial(self, available: Self) -> bool {
+        self.total * 100 >= available.total * 65
+            && self.shoulder * 100 >= available.shoulder * 97
+            && self.tips * 100 >= available.tips * 20
+    }
+
+    fn improves(self, previous: Self) -> bool {
+        self.total > previous.total && self.shoulder >= previous.shoulder && self.tips >= previous.tips
+    }
+}
+
 const PROFILE_BINS: usize = 19;
 const SOLVE_WORK: usize = 260_000_000;
 const MAX_ATTEMPT_WORK: usize = 105_000_000;
@@ -17,7 +51,7 @@ pub(super) fn unwrap(
     neighbors: &[super::Neighbors],
     outward: DVec3,
     bulk: f64,
-) -> Option<Vec<(usize, [DVec2; 3])>> {
+) -> Option<HandChart> {
     let mesh = UvCutTopology::from_seams(source, &[])?;
     let points: Vec<_> = mesh.source_vertices.iter().map(|&v| positions[v as usize].as_dvec3()).collect();
     let border = chart_border(&mesh.triangles, points.len(), false)?;
@@ -39,8 +73,11 @@ pub(super) fn unwrap(
     let across = outward.any_orthonormal_vector();
     let up = outward.cross(across);
     let face_plane = palm_plane(&centers, &fraction, across, up);
+    let available = coverage(fraction.iter().copied());
+    let tilt = up * 15.0_f64.to_radians().tan();
     let mut work = SOLVE_WORK;
-    for normal in [up, across, face_plane] {
+    let mut partial: Option<(Faces, Coverage)> = None;
+    for normal in [up, across, face_plane, (across + tilt).normalize(), (across - tilt).normalize()] {
         let sides = outline_sides(&centers, &fraction, normal);
         let Some(mut path) =
             find_outline(&mesh.triangles, neighbors, &points, &depth, &border, &sides, hi - 0.07 * span)
@@ -64,18 +101,51 @@ pub(super) fn unwrap(
         cuts.sort_by_key(Vec::len);
         for seams in cuts {
             if work == 0 {
-                return None;
+                break;
             }
             let mut budget = work.min(MAX_ATTEMPT_WORK);
             let start = budget;
             let chart = fit_outline(positions, source, neighbors, &seams, &fraction, outward, &mut budget);
             work -= start - budget;
-            if chart.is_some() {
-                return chart;
+            let Some((mut chart, mut score)) = chart else { continue };
+            if work > 0
+                && score.total * 100 >= available.total * 55
+                && score.shoulder * 100 >= available.shoulder * 90
+                && score.tips * 100 >= available.tips * 20
+                && score.shoulder * 100 < available.shoulder * 99
+                && let Some(opening) = patch::seam(&mesh, neighbors, &points, &border, &fraction, &chart, &seams)
+            {
+                let mut expanded = seams;
+                expanded.extend(opening);
+                let mut budget = work.min(MAX_ATTEMPT_WORK);
+                let start = budget;
+                if let Some((trial, result)) =
+                    fit_outline(positions, source, neighbors, &expanded, &fraction, outward, &mut budget)
+                    && result.improves(score)
+                {
+                    chart = trial;
+                    score = result;
+                }
+                work -= start - budget;
+            }
+            if score.full(available) {
+                return Some(HandChart { faces: chart, full: true });
+            }
+            if score.partial(available) && partial.as_ref().is_none_or(|(_, best)| score.improves(*best)) {
+                partial = Some((chart, score));
             }
         }
     }
-    None
+    partial.map(|(faces, _)| HandChart { faces, full: false })
+}
+
+fn coverage(fraction: impl IntoIterator<Item = f64>) -> Coverage {
+    fraction.into_iter().fold(Coverage { total: 0, shoulder: 0, tips: 0 }, |mut result, fraction| {
+        result.total += 1;
+        result.shoulder += usize::from(fraction < 0.7);
+        result.tips += usize::from(fraction > 0.88);
+        result
+    })
 }
 
 fn has_branches(neighbors: &[super::Neighbors], fraction: &[f64]) -> bool {
@@ -209,7 +279,7 @@ fn fit_outline(
     fraction: &[f64],
     outward: DVec3,
     work: &mut usize,
-) -> Option<Vec<(usize, [DVec2; 3])>> {
+) -> Option<(Faces, Coverage)> {
     let cut = UvCutTopology::from_seams(source, seams)?;
     let points: Vec<_> = cut.source_vertices.iter().map(|&v| positions[v as usize].as_dvec3()).collect();
     chart_border(&cut.triangles, points.len(), false)?;
@@ -243,12 +313,8 @@ fn fit_outline(
             *uv = [DVec2::ZERO; 3];
         }
     }
-    let policy = hinted::RegionPolicy { recover_overlaps: true, min_coverage: 80, prefer_area: true };
+    let policy = hinted::RegionPolicy { recover_overlaps: true, min_coverage: 55, prefer_area: true };
     let keep = hinted::select_region(positions, source, neighbors, &corners, policy)?;
-    let base_total = fraction.iter().filter(|&&f| f < 0.7).count();
-    let base_kept = keep.iter().filter(|&&face| fraction[face] < 0.7).count();
-    let tip_total = fraction.iter().filter(|&&f| f > 0.88).count();
-    let tip_kept = keep.iter().filter(|&&face| fraction[face] > 0.88).count();
-    (base_kept * 100 >= base_total * 94 && tip_kept * 100 >= tip_total * 60)
-        .then(|| keep.into_iter().map(|face| (face, corners[face])).collect())
+    let score = coverage(keep.iter().map(|&face| fraction[face]));
+    Some((keep.into_iter().map(|face| (face, corners[face])).collect(), score))
 }

@@ -184,6 +184,13 @@ fingertips without overlaps or triangles with very low relative density.
 Faces that fail those checks remain in separate shells. A single shell
 through all the fingertips remains a separate quality target.
 
+If the first outline leaves a connected side branch such as the thumb
+folded away from the arm, try adding a seam from the branch to the
+existing outline. Keep the new fit when it recovers more coverage
+without giving up wrist or fingertip coverage. A partial hand fit can
+also replace an open band if it keeps nearly all of the band's proximal
+coverage and adds a useful part of the hand.
+
 On the 38,990-triangle repaired Ork, the current unwrap puts 7,538 of
 7,756 faces from the imported face-and-scalp shell together. Each hand
 region beyond the wrist plane at `|X| > 1.03` has 5,216 triangles. Those
