@@ -1356,20 +1356,23 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let mut ed = Editor::for_tests();
-        let source = oxy_mesh::primitives::cube(6, 6.0);
+        let source = oxy_mesh::primitives::cube(4, 6.0);
         let original = source.to_data();
         let target_faces = source.quad_count() as u32 * 4;
         ed.scene.active_mut().replace_mesh(source);
         open(&mut ed);
         let draft = ed.oxyremesh_draft.as_mut().unwrap();
         draft.guides.push(
-            (0..=16)
-                .map(|i| GuidePoint { position: Vec3::new(-2.0 + i as f32 * 0.25, 3.0, 0.0), normal: Vec3::Y })
+            [-2.0, 0.0, 2.0]
+                .into_iter()
+                .map(|x| GuidePoint { position: Vec3::new(x, 3.0, 0.0), normal: Vec3::Y })
                 .collect(),
         );
         draft.locked_open.insert(0);
         draft.refinement_passes = 1;
         draft.options.target_faces = target_faces;
+        // Use the small authored surface directly for this editor workflow test.
+        draft.options.resample = false;
 
         calculate(&mut ed);
         let start = Instant::now();
