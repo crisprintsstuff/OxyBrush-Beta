@@ -1387,11 +1387,10 @@ impl Graph {
             }
         }
 
-        let neighbors: Vec<Vec<u32>> = neighbors.into_iter().map(|s| s.into_iter().collect()).collect();
         Self {
             positions: mesh.positions.clone(),
             normals,
-            neighbors,
+            neighbors: sorted_neighbors(neighbors),
             area: vec![1.0; n],
             parent: vec![None; n],
             crease: crease_vert,
@@ -1407,6 +1406,17 @@ impl Graph {
     fn len(&self) -> usize {
         self.positions.len()
     }
+}
+
+fn sorted_neighbors(neighbors: Vec<HashSet<u32>>) -> Vec<Vec<u32>> {
+    neighbors
+        .into_iter()
+        .map(|neighbors| {
+            let mut neighbors: Vec<_> = neighbors.into_iter().collect();
+            neighbors.sort_unstable();
+            neighbors
+        })
+        .collect()
 }
 
 fn surface_area(mesh: &Mesh) -> f32 {
@@ -1724,7 +1734,7 @@ fn smooth_position(g: &Graph, o: &[Vec3], p: &mut [Vec3], rho: f32, extrinsic: b
 }
 
 /// One hierarchy level: collapse high-scoring adjacent pairs (~halve verts).
-fn coarsen(g: &Graph) -> Graph {
+fn coarsen(g: &Graph) -> (Graph, Vec<Option<u32>>) {
     let n = g.len();
     let mut scores: Vec<(f32, u32, u32)> = Vec::new();
     for i in 0..n {
@@ -1809,57 +1819,36 @@ fn coarsen(g: &Graph) -> Graph {
             }
         }
     }
-    Graph {
+    let coarse = Graph {
         positions: new_positions,
         normals: new_normals,
-        neighbors: neighbors.into_iter().map(|s| s.into_iter().collect()).collect(),
+        neighbors: sorted_neighbors(neighbors),
         area: new_area,
         parent: vec![None; cn],
         crease: new_crease,
         crease_edges,
         frequency: new_frequency,
-    }
+    };
+    (coarse, parent_of)
 }
 
 fn build_hierarchy(fine: &Graph) -> Vec<Graph> {
     let mut levels = vec![fine.clone()];
     // Stop when small enough or no further collapse.
     while levels.last().unwrap().len() > 32 {
-        let next = coarsen(levels.last().unwrap());
+        let (next, parents) = coarsen(levels.last().unwrap());
         if next.len() >= levels.last().unwrap().len() {
             break;
         }
-        // Record parent links on the finer level for prolongation.
-        let fine_idx = levels.len() - 1;
-        // Rebuild parent on fine from coarsen's fine_to_coarse — coarsen doesn't return map.
-        // Re-run a lightweight parent assignment:
-        let parent_map = parent_map_for_coarsen(&levels[fine_idx], &next);
-        levels[fine_idx].parent = parent_map;
+        // A spatial lookup can put a vertex on the other side of a thin
+        // surface. Prolong each field through the pairs that were coarsened.
+        levels.last_mut().unwrap().parent = parents;
         levels.push(next);
         if levels.len() > 16 {
             break;
         }
     }
     levels
-}
-
-fn parent_map_for_coarsen(fine: &Graph, coarse: &Graph) -> Vec<Option<u32>> {
-    // Nearest coarse vertex by position (stable enough for prolongation).
-    fine.positions
-        .iter()
-        .map(|&p| {
-            let mut best = 0u32;
-            let mut best_d = f32::MAX;
-            for (ci, &cp) in coarse.positions.iter().enumerate() {
-                let d = p.distance_squared(cp);
-                if d < best_d {
-                    best_d = d;
-                    best = ci as u32;
-                }
-            }
-            Some(best)
-        })
-        .collect()
 }
 
 fn prolong_orientation(fine: &Graph, _coarse: &Graph, coarse_o: &[Vec3]) -> Vec<Vec3> {
@@ -2464,6 +2453,31 @@ mod tests {
     use super::*;
     use oxy_mesh::primitives;
 
+    #[test]
+    fn prolongation_keeps_the_matched_parent_across_close_surfaces() {
+        let mut positions = vec![Vec3::ZERO, Vec3::X * 4.0, Vec3::Y * 0.12, Vec3::new(0.3, 0.12, 0.0)];
+        let mut normals = vec![Vec3::Z, Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Z];
+        let mut neighbors = vec![vec![1], vec![0, 3], vec![3], vec![1, 2]];
+        positions.extend((4..34).map(|i| Vec3::X * i as f32));
+        normals.resize(34, Vec3::Z);
+        neighbors.resize_with(34, Vec::new);
+        let levels = build_hierarchy(&Graph {
+            positions,
+            normals,
+            neighbors,
+            area: vec![1.0; 34],
+            parent: vec![None; 34],
+            crease: vec![false; 34],
+            crease_edges: HashSet::new(),
+            frequency: Vec::new(),
+        });
+        let [fine, coarse] = levels.as_slice() else { panic!("expected two hierarchy levels") };
+        assert_eq!(fine.parent[..4], [Some(0), Some(0), Some(1), Some(1)]);
+        let point = fine.positions[0];
+        assert!(point.distance_squared(coarse.positions[1]) < point.distance_squared(coarse.positions[0]));
+        let directions = prolong_orientation(fine, coarse, &[Vec3::X, Vec3::Y]);
+        assert_eq!(&directions[..4], &[Vec3::X, Vec3::X, Vec3::Y, Vec3::Y]);
+    }
     #[test]
     fn source_diagnostics_distinguish_a_clean_boundary_from_non_manifold_edges() {
         let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, -Vec3::Y];

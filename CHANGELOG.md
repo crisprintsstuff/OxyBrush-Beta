@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **OxyRemesh field refinement.** Keep the original mesh-neighbor pairs between hierarchy levels so nearby surfaces do not exchange field directions across a thin gap. Use a stable neighbor order when fitting the field. [RFC 0044](docs/rfcs/0044-auto-retopology.md#shared-chart-grid-preview)
+
 ## [6.0.0-beta.12] - 2026-12-20
 
 ### Added
