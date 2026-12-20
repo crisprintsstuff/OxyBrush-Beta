@@ -80,6 +80,23 @@ fn sdf_box_distance(p: vec3<f32>, half_size: vec3<f32>) -> f32 {
     return length(max(d, vec3<f32>(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
 }
 
+fn sdf_tapered_span(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>) -> f32 {
+    let delta = b.xyz - a.xyz;
+    let span = length(delta);
+    let rise = b.w - a.w;
+    if (span <= abs(rise) || span < 1e-10) {
+        return select(length(p - a.xyz) - a.w, length(p - b.xyz) - b.w, rise >= 0.0);
+    }
+    let direction = delta / span;
+    let offset = p - a.xyz;
+    let axial = dot(offset, direction);
+    let radial = length(offset - direction * axial);
+    let tangent = rise / sqrt((span - abs(rise)) * (span + abs(rise)));
+    let along = clamp(axial + radial * tangent, 0.0, span);
+    let t = along / span;
+    return length(offset - direction * along) - (a.w * (1.0 - t) + b.w * t);
+}
+
 fn sdf_shape_distance(shape: SdfShape, p: vec3<f32>) -> f32 {
     let size = shape.parameters;
     switch shape.codes.x {
@@ -120,7 +137,18 @@ fn sdf_shape_distance(shape: SdfShape, p: vec3<f32>) -> f32 {
             // All adjacent samples bound a continuous span of the sweep.
             let row = i32(size.y);
             let count = i32(size.z);
-            var previous = textureLoad(sdf_spline_points, vec2<i32>(0, row), 0).xyz;
+            let first = textureLoad(sdf_spline_points, vec2<i32>(0, row), 0);
+            if (size.w > 0.5) {
+                var previous = first;
+                var best = length(p - first.xyz) - first.w;
+                for (var i = 1; i < count; i += 1) {
+                    let next = textureLoad(sdf_spline_points, vec2<i32>(i, row), 0);
+                    best = min(best, sdf_tapered_span(p, previous, next));
+                    previous = next;
+                }
+                return best;
+            }
+            var previous = first.xyz;
             let start = p - previous;
             var best = dot(start, start);
             for (var i = 1; i < count; i += 1) {

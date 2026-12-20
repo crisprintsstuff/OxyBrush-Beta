@@ -510,6 +510,36 @@ group transforms, mirrors, and Boolean blends. An SDFM version 18 spline
 record appends the point count and local XYZ coordinates to the primitive
 record. Projects without splines keep their existing SDFM versions.
 
+### Per-control spline radii
+
+An explicit profile stores one positive local radius per control. Set it
+with `SplinePoints::with_radii`, read effective values with `radius_at`,
+and change one value with `set_radius`. The first edit starts the other
+controls at the shape's uniform radius. Insert and remove operations keep
+points and radii paired. To insert on an existing span, use
+`interpolate(segment, t, uniform_radius)` and pass its returned
+`SplineControl` to `insert_with_radius(segment + 1, control, uniform_radius)`.
+The inserted control uses the current interpolated values. The adjacent
+cubic segments are then fitted using the updated control list.
+
+The centerline keeps its existing interpolating cubic. Radius interpolates
+monotonically between the adjacent values with cubic smoothstep
+`t²(3 - 2t)`, with zero radius slope at each control. Sampling considers
+both centerline and radius error and keeps every control in the sweep.
+Each sampled edge sweeps a ball with linearly varying radius. CPU and GPU
+both evaluate its continuous envelope. Coincident centers and edges whose
+radius changes at least as fast as their length use the larger ball.
+Equal radii reuse the uniform sweep. Bounds use the cubic centerline hull
+and the largest active radius. Group scaling scales the centerline and
+radii together. Local XYZ scaling and mirrors follow the same rules as
+uniform sweeps.
+
+Explicit profiles use SDFM version 24 and primitive kind 10. A record has
+the same layout as a uniform spline, followed by one `f32` radius per
+control in the same order as the XYZ points. Uniform spline kind 9 and
+all Boolean operation codes keep their existing layout. Recipes without
+profiles keep their earliest compatible SDFM version.
+
 ## Primitive edge profiles for OxyShape
 
 Boxes and straight cylinders offer fillets and chamfers within their outer

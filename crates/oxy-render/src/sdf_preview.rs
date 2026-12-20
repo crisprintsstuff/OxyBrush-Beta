@@ -101,38 +101,38 @@ impl Scene {
         let flat_shapes = raw
             .iter()
             .filter(|p| p.enabled)
-            .map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None, OperandStyle::default()));
+            .map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None, None, OperandStyle::default()));
         let group_shapes = prepared.as_ref().into_iter().flat_map(|s| {
-            s.shapes
-                .iter()
-                .enumerate()
-                .map(|(i, &(p, inverse))| (p, inverse, s.mirrors[i], s.splines[i].as_deref(), s.styles[i]))
+            s.shapes.iter().enumerate().map(|(i, &(p, inverse))| {
+                (p, inverse, s.mirrors[i], s.splines[i].as_deref(), s.spline_radii[i].as_deref(), s.styles[i])
+            })
         });
         let prepared_groups = prepared.as_ref().map_or(&[][..], |s| s.groups.as_slice());
         let flat = prepared_groups.is_empty();
         let shapes_in_order = flat_shapes
             .chain(group_shapes)
-            .skip_while(|(p, _, _, _, style)| flat && (style.paint_only || !p.operation.seeds_surface()));
+            .skip_while(|(p, _, _, _, _, style)| flat && (style.paint_only || !p.operation.seeds_surface()));
         let mut has_colors = prepared_groups.iter().any(|g| g.style != OperandStyle::default());
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
         let mut spline_points = None;
         let mut trace_scale = 1.0_f32;
-        for (i, (p, inverse_rotation, mirror, samples, style)) in shapes_in_order.enumerate() {
+        for (i, (p, inverse_rotation, mirror, samples, radii, style)) in shapes_in_order.enumerate() {
             let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
             let scale = p.prepare_local_scale();
             if !matches!(p.shape, Shape::Box { .. }) && !style.paint_only {
                 trace_scale = trace_scale.min(scale.minimum / p.local_scale.max_element());
             }
             let (kind, parameters) = match p.shape {
-                Shape::Spline { radius, .. } => {
+                Shape::Spline { controls, radius, .. } => {
+                    let radius = controls.radius_at(0, radius).unwrap_or(radius);
                     let samples = samples.expect("spline samples are prepared before packing");
                     let table = spline_points.get_or_insert_with(|| vec![[0.0; 4]; MAX_SHAPES * MAX_SPLINE_SAMPLES]);
                     let begin = i * MAX_SPLINE_SAMPLES;
-                    for (slot, point) in table[begin..begin + samples.len()].iter_mut().zip(samples) {
-                        *slot = point.extend(0.0).to_array();
+                    for (j, (slot, point)) in table[begin..begin + samples.len()].iter_mut().zip(samples).enumerate() {
+                        *slot = point.extend(radii.map_or(radius, |r| r[j])).to_array();
                     }
-                    (9, [radius, i as f32, samples.len() as f32, 0.0])
+                    (9, [radius, i as f32, samples.len() as f32, f32::from(radii.is_some())])
                 }
                 Shape::Sphere { radius } => (0, [radius, 0.0, 0.0, 0.0]),
                 Shape::Box { size, .. } => (1, (size * 0.5).extend(0.0).to_array()),

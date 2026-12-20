@@ -7,7 +7,9 @@ use glam::{EulerRot, Mat3, Quat, Vec3};
 mod appearance;
 mod spline;
 pub use appearance::{OperandStyle, OperandStyles};
-pub use spline::{MAX_SPLINE_CONTROLS, MAX_SPLINE_SAMPLES, SplinePoints, spline_distance};
+pub use spline::{
+    MAX_SPLINE_CONTROLS, MAX_SPLINE_SAMPLES, SplineControl, SplinePoints, spline_distance, tapered_spline_distance,
+};
 
 pub const MAX_SHAPES: usize = 16;
 pub const MIN_RESOLUTION: u32 = 32;
@@ -132,7 +134,7 @@ impl Shape {
     pub fn half_size(self) -> Vec3 {
         match self {
             Self::Sphere { radius } => Vec3::splat(radius),
-            Self::Spline { controls, radius, .. } => controls.half_size() + radius,
+            Self::Spline { controls, radius, .. } => controls.half_size() + controls.max_radius(radius),
             Self::Box { size, .. } | Self::RoundedBox { size, .. } | Self::ChamferedBox { size, .. } => size * 0.5,
             Self::Cylinder { radius, height, .. } | Self::ProfiledCylinder { radius, height, .. } => {
                 Vec3::new(radius, height * 0.5, radius)
@@ -670,9 +672,7 @@ impl Group {
                 degrees,
             },
             Shape::Spline { mut controls, radius, degrees } => {
-                for point in controls.as_mut_slice() {
-                    *point *= self.scale;
-                }
+                controls.scale_by(self.scale);
                 Shape::Spline { controls, radius: radius * self.scale, degrees }
             }
             Shape::Capsule { radius, length, degrees } => {
@@ -776,6 +776,7 @@ impl<'a> Stack<'a> {
             mirrors: [None; MAX_SHAPES],
             styles: [OperandStyle::default(); MAX_SHAPES],
             splines: std::array::from_fn(|_| None),
+            spline_radii: std::array::from_fn(|_| None),
             local_scales: [PreparedLocalScale::default(); MAX_SHAPES],
             origin,
         };
@@ -840,6 +841,8 @@ pub struct PreparedStack {
     pub mirrors: [Option<Axis>; MAX_SHAPES],
     pub styles: [OperandStyle; MAX_SHAPES],
     pub splines: [Option<Vec<Vec3>>; MAX_SHAPES],
+    /// Per-sample radii for non-uniform profiles, paired with `splines`.
+    pub spline_radii: [Option<Vec<f32>>; MAX_SHAPES],
     pub local_scales: [PreparedLocalScale; MAX_SHAPES],
     origin: Vec3,
 }
@@ -858,7 +861,9 @@ impl PreparedStack {
     fn push_shape(&mut self, p: Primitive, inverse: Option<Quat>) {
         self.local_scales[self.shapes.len()] = p.prepare_local_scale();
         if let Shape::Spline { controls, radius, .. } = p.shape {
-            self.splines[self.shapes.len()] = Some(controls.samples(radius));
+            let (points, radii) = controls.sweep_samples(radius);
+            self.splines[self.shapes.len()] = Some(points);
+            self.spline_radii[self.shapes.len()] = radii;
         }
         self.shapes.push((p, inverse));
     }
