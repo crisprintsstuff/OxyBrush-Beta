@@ -10,6 +10,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **OxyRemesh coarse guide strips.** Refine a fitted strip around one locked open guide on a closed mesh, keeping its center row connected through subdivision and projection. [RFC 0044](docs/rfcs/0044-auto-retopology.md#lock-an-open-edge-row)
 - **OxyRemesh shared chart grid.** Keep smooth regions in larger charts, align seam offsets, and repair local grid folds while preserving quarter turns. [RFC 0044](docs/rfcs/0044-auto-retopology.md)
 
 ## [6.0.0-beta.11] - 2026-12-19
