@@ -43,6 +43,8 @@ pub(super) fn join(
     let mut result = None;
     let next_label = labels.iter().max()? + 1;
     for (side, (sign, endpoint)) in [(-1.0, -low), (1.0, high)].into_iter().enumerate() {
+        let mut partial = None;
+        let mut chosen = None;
         // Try a hand outline before falling back to a band with open distal rims.
         for reach in [0.0, 0.075, 0.095] {
             let interval = reach * span..0.32 * span;
@@ -77,20 +79,42 @@ pub(super) fn join(
                 continue;
             }
             let source: Vec<_> = candidate.iter().map(|&face| triangles[face]).collect();
-            let chart = if reach == 0.0 {
-                hand::unwrap(positions, &source, &local, axis * sign, bulk)
-            } else {
-                unwrap_band(positions, &source, &local, axis * sign, bulk)
+            let global = |faces: Vec<(usize, [DVec2; 3])>| {
+                faces.into_iter().map(|(face, uv)| (candidate[face], uv)).collect::<Vec<_>>()
             };
-            let Some(chart) = chart else { continue };
-            let layout =
-                result.get_or_insert_with(|| ChartLayout { labels: labels.to_vec(), corners: corners.to_vec() });
-            for (face, uv) in chart {
-                let face = candidate[face];
-                layout.labels[face] = next_label + side;
-                layout.corners[face] = uv;
+            if reach == 0.0 {
+                if let Some(chart) = hand::unwrap(positions, &source, &local, axis * sign, bulk) {
+                    let faces = global(chart.faces);
+                    if chart.full {
+                        partial = None;
+                        chosen = Some(faces);
+                        break;
+                    }
+                    partial = Some(faces);
+                }
+            } else if let Some(chart) = unwrap_band(positions, &source, &local, axis * sign, bulk) {
+                chosen = Some(global(chart));
+                break;
             }
-            break;
+        }
+        let proximal_faces = |faces: &[(usize, [DVec2; 3])]| {
+            faces.iter().filter(|&&(face, _)| endpoint - sign * projected_centers[face] > 0.096 * span).count()
+        };
+        // A partial hand fit must add coverage overall and keep nearly
+        // as much of the shoulder-to-wrist region as the open band.
+        let chart = match (chosen, partial) {
+            (Some(band), Some(hand))
+                if hand.len() > band.len() && proximal_faces(&hand) * 100 >= proximal_faces(&band) * 99 =>
+            {
+                hand
+            }
+            (Some(chart), _) | (None, Some(chart)) => chart,
+            (None, None) => continue,
+        };
+        let layout = result.get_or_insert_with(|| ChartLayout { labels: labels.to_vec(), corners: corners.to_vec() });
+        for (face, uv) in chart {
+            layout.labels[face] = next_label + side;
+            layout.corners[face] = uv;
         }
     }
     let mut layout = result?;
