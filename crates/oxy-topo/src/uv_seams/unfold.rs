@@ -3,13 +3,22 @@
 use super::{Grid, Transform};
 use glam::{DVec2, Vec2};
 
-const MIN_AREA: f64 = 4e-6;
+pub(super) const MIN_AREA: f64 = 4e-6;
 const MAX_SWEEPS: usize = 96;
 
 struct Face {
     vertices: [usize; 3],
     min_area: f64,
     max_step: f64,
+}
+
+pub(super) fn pinned_folds(grid: &Grid, triangles: &[[usize; 3]]) -> usize {
+    triangles
+        .iter()
+        .filter(|face| {
+            face.iter().all(|&v| grid.fixed[grid.maps[v].0]) && !positive(face.map(|v| grid.coordinates[v]), MIN_AREA)
+        })
+        .count()
 }
 
 pub(super) fn repair(grid: &mut Grid, triangles: &[[usize; 3]], step: impl Fn(usize, usize) -> Vec2) -> Option<()> {

@@ -296,7 +296,7 @@ mod tests {
         let mut source = sdf_model::mesh(&[shape], 48).unwrap().unwrap();
         let rotation = Quat::from_euler(glam::EulerRot::XYZ, 0.32, -0.46, 1.18);
         source.replace_positions(source.positions.iter().map(|&p| rotation * p + Vec3::new(4.0, 2.0, 1.0)).collect());
-        let opts = AutoRetopoOptions { target_faces: 2400, ..Default::default() };
+        let opts = AutoRetopoOptions { target_faces: 2400, shared_chart_grid: true, ..Default::default() };
         let mesh = super::super::refined_flow::remesh(&source, opts, 2).unwrap().mesh;
         let poles = (0..mesh.vertex_count() as u32).filter(|&v| mesh.polygon_neighbors(v).len() != 4).count();
         let mut lengths = Vec::new();

@@ -7,6 +7,7 @@ use crate::uv_cut::UvCutTopology;
 mod chains;
 mod grid;
 mod loops;
+mod orientation;
 mod unfold;
 
 /// Map the first side of a cut to its second side, rotating counterclockwise
@@ -115,7 +116,7 @@ impl UvCutTopology {
     /// Neighboring loops can then trade a cell of translation across
     /// their shared seam before the exact fit checks every cycle.
     pub fn fit_automatic_seam_uvs(&self, initial: &[Vec2]) -> Option<Vec<Vec2>> {
-        self.automatic_grid(initial, false, None).map(Grid::into_uvs)
+        self.automatic_grid(initial, false, None).map(|(grid, _)| grid.into_uvs())
     }
 
     /// Fit chart gradients while holding the same integer transitions on
@@ -126,13 +127,44 @@ impl UvCutTopology {
         step: impl Fn(usize, usize) -> Vec2,
         turns: Option<&[u8]>,
     ) -> Option<Vec<Vec2>> {
-        let mut grid = self.automatic_grid(initial, true, turns)?;
-        grid::fit(&mut grid, &self.triangles, initial, &step)?;
+        // Different fractions of a grid cell can round the same fitted
+        // seam to different integer translations. Prefer a consistent
+        // phase whose rotational pins already leave every face oriented.
+        let phases = [Vec2::ZERO, Vec2::new(0.5, 0.0), Vec2::splat(0.25), Vec2::new(0.5, 0.25)];
+        let mut best = None;
+        for offset in phases {
+            if turns.is_none() && offset != Vec2::ZERO {
+                break;
+            }
+            let shifted: Vec<_> = initial.iter().map(|&uv| uv + offset).collect();
+            let Some((grid, transitions)) = self.automatic_grid(&shifted, true, turns) else { continue };
+            let folded = unfold::pinned_folds(&grid, &self.triangles);
+            if folded > orientation::MAX_FOLDS {
+                break;
+            }
+            if best.as_ref().is_none_or(|&(count, _, _, _)| folded < count) {
+                best = Some((folded, shifted, grid, transitions));
+            }
+            if folded == 0 {
+                break;
+            }
+        }
+        let (folded, shifted, mut grid, transitions) = best?;
+        if folded != 0 {
+            let transitions = orientation::choose(self, &grid, transitions)?;
+            grid = self.resolve_grid(&shifted, &transitions)?;
+        }
+        grid::fit(&mut grid, &self.triangles, &shifted, &step)?;
         unfold::repair(&mut grid, &self.triangles, step)?;
         Some(grid.into_uvs())
     }
 
-    fn automatic_grid(&self, initial: &[Vec2], shared: bool, turns: Option<&[u8]>) -> Option<Grid> {
+    fn automatic_grid(
+        &self,
+        initial: &[Vec2],
+        shared: bool,
+        turns: Option<&[u8]>,
+    ) -> Option<(Grid, Vec<UvSeamTransition>)> {
         let candidates = match turns {
             Some(turns) => {
                 if self.seams.len() != turns.len() || self.source_vertices.len() != initial.len() {
@@ -152,14 +184,14 @@ impl UvCutTopology {
         };
         let mut transitions: Vec<_> = candidates.iter().map(|&(transition, _)| transition).collect();
         if let Some(fitted) = self.resolve_grid(initial, &transitions) {
-            return Some(fitted);
+            return Some((fitted, transitions));
         }
         let mut order: Vec<_> = (0..self.seams.len()).collect();
         order.sort_unstable_by(|&a, &b| candidates[a].1.total_cmp(&candidates[b].1).then(a.cmp(&b)));
         if self.close_in_order(&mut transitions, &order, initial.len()).is_some()
             && let Some(fitted) = self.resolve_grid(initial, &transitions)
         {
-            return Some(fitted);
+            return Some((fitted, transitions));
         }
         for (transition, (nearest, _)) in transitions.iter_mut().zip(candidates) {
             *transition = nearest;
@@ -169,7 +201,7 @@ impl UvCutTopology {
         } else {
             loops::close(self, &mut transitions)?;
         }
-        self.resolve_grid(initial, &transitions)
+        self.resolve_grid(initial, &transitions).map(|grid| (grid, transitions))
     }
 
     fn close_in_order(&self, transitions: &mut [UvSeamTransition], order: &[usize], vertex_count: usize) -> Option<()> {
