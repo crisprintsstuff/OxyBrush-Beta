@@ -17,6 +17,8 @@ mod appearance;
 mod coarse;
 mod field;
 #[cfg(test)]
+mod push_tests;
+#[cfg(test)]
 mod relief_tests;
 
 pub use appearance::bake_colored_stack;
@@ -146,6 +148,7 @@ fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: Bl
     match operation {
         Operation::Add => join(field, shape),
         Operation::Subtract => -join(-field, shape),
+        Operation::Push { clearance } => -join(-field, shape - clearance),
         Operation::Intersect => -join(-field, -shape),
         Operation::Emboss { height } => join(field, shape).max(field - height),
         Operation::Engrave { depth } => (-join(-field, shape)).min(field + depth),

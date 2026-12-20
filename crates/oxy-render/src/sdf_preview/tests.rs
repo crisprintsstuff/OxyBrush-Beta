@@ -565,6 +565,70 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
     assert!(u16::from(raised[0]) > u16::from(raised[2]) * 2 && u16::from(cut[2]) > u16::from(cut[0]) * 2);
     styles.set(OperandStyles::default());
 
+    // Bracket the floors of the expanded cutter in both preview modes.
+    let cut_at = Vec3::new(0.47, 0.12, 0.60);
+    for (grouped, clearance) in [(false, 0.18), (true, 0.0), (true, 0.18)] {
+        let cutter = Primitive::new(
+            Shape::Box { size: Vec3::new(0.52, 0.46, 0.60), degrees: Vec3::ZERO },
+            Vec3::ZERO,
+            Operation::Add,
+        );
+        let operation = Operation::Push { clearance };
+        let group = [Group {
+            center: cut_at,
+            degrees: Vec3::Z * 24.0,
+            scale: 0.9,
+            operation,
+            blend: 0.04,
+            blend_profile: BlendProfile::Chamfer,
+            ..Group::new(1, 1, Vec3::ZERO)
+        }];
+        let shapes = [
+            relief_body,
+            if grouped { cutter } else { Primitive { center: cut_at, operation, blend: 0.04, ..cutter } },
+        ];
+        let stack = Stack { primitives: &shapes, groups: if grouped { &group } else { &[] } };
+        let mut cut_mirrors = OperandMirrors::default();
+        if grouped {
+            cut_mirrors.groups[0] = Some(Axis::X);
+        } else {
+            cut_mirrors.shapes[1] = Some(Axis::X);
+        }
+        mirrors.set(cut_mirrors);
+        let mut cut_styles = OperandStyles::default();
+        cut_styles.shapes[0].color = Some([240, 30, 30]);
+        if grouped {
+            cut_styles.groups[0].color = Some([30, 30, 240]);
+        } else {
+            cut_styles.shapes[1].color = Some([30, 30, 240]);
+        }
+        styles.set(cut_styles);
+        let mut contour =
+            oxy_vdb::model::bake_colored_stack(stack, cut_mirrors, &cut_styles, 96, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let floor = cut_at.z - if grouped { 0.27 } else { 0.30 } - clearance;
+        let pixels = [pixel_at(cut_at), pixel_at(cut_at * Vec3::new(-1.0, 1.0, 1.0))];
+        for delta in [-0.035, 0.035] {
+            let mut probe = plate(floor + delta);
+            renderer.sync(&device, &queue, 5, &mut probe, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+            let plate_pixels = render_stack(&mut renderer, &view, &settings, &[crossing], None);
+            let raster = render_stack(&mut renderer, &view, &settings, &[mesh, crossing], None);
+            for pixel in pixels {
+                assert!(visible(&plate_pixels[pixel]));
+                assert_eq!(raster[pixel] == plate_pixels[pixel], delta > 0.0, "Push bake depth");
+            }
+            for moving in [false, true] {
+                let ray = render_stack(&mut renderer, &view, &settings, &[crossing], Some((stack, moving)));
+                for pixel in pixels {
+                    assert_eq!(ray[pixel] == plate_pixels[pixel], delta > 0.0, "Push preview depth, moving {moving}");
+                    if delta < 0.0 {
+                        assert!(u16::from(ray[pixel][2]) > u16::from(ray[pixel][0]) * 2, "Push floor color");
+                    }
+                }
+            }
+        }
+    }
+
     // A transformed and mirrored group paints two footprints on a flat face.
     let body =
         Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);

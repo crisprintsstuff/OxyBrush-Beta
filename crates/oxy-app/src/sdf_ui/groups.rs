@@ -242,6 +242,7 @@ pub(super) fn operation_name(operation: sdf_model::Operation) -> &'static str {
         sdf_model::Operation::Intersect => "Intersect",
         sdf_model::Operation::Emboss { .. } => "Emboss",
         sdf_model::Operation::Engrave { .. } => "Engrave",
+        sdf_model::Operation::Push { .. } => "Push",
     }
 }
 

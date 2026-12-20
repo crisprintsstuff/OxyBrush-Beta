@@ -245,6 +245,10 @@ pub enum Operation {
     Engrave {
         depth: f32,
     },
+    /// Subtract the operand expanded by this clearance in model units.
+    Push {
+        clearance: f32,
+    },
 }
 
 impl Operation {
@@ -261,14 +265,35 @@ impl Operation {
         }
     }
 
+    /// Outward operand offset for Push, in model units.
+    pub const fn clearance(self) -> f32 {
+        match self {
+            Self::Push { clearance } => clearance,
+            _ => 0.0,
+        }
+    }
+
+    /// The operation's distance parameter for recipe and preview data.
+    pub const fn distance_parameter(self) -> f32 {
+        match self {
+            Self::Push { clearance } => clearance,
+            _ => self.relief_amount(),
+        }
+    }
+
     pub fn valid(self) -> bool {
-        (0.0..=MAX_SIZE).contains(&self.relief_amount())
+        match self {
+            Self::Push { clearance } => clearance.is_finite() && clearance >= 0.0,
+            _ => (0.0..=MAX_SIZE).contains(&self.relief_amount()),
+        }
     }
 
     fn scaled(self, scale: f32) -> Self {
         match self {
             Self::Emboss { height } => Self::Emboss { height: height * scale },
             Self::Engrave { depth } => Self::Engrave { depth: depth * scale },
+            // A clearance at this limit already removes every supported shape.
+            Self::Push { clearance } => Self::Push { clearance: (clearance * scale).min(f32::MAX) },
             _ => self,
         }
     }
@@ -450,7 +475,7 @@ impl Primitive {
             let axes = Mat3::from_quat(rotation);
             half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
         }
-        Aabb { min: self.center - half, max: self.center + half }
+        expand(Aabb { min: self.center - half, max: self.center + half }, self.operation.clearance())
     }
 }
 
@@ -466,7 +491,12 @@ pub fn primitive_bounds(primitives: &[Primitive], mut bounds: Aabb) -> Aabb {
 }
 
 fn expand(bounds: Aabb, amount: f32) -> Aabb {
-    Aabb { min: bounds.min - Vec3::splat(amount), max: bounds.max + Vec3::splat(amount) }
+    if bounds.is_empty() || amount == 0.0 {
+        return bounds;
+    }
+    let limit = Vec3::splat(f32::MAX);
+    let delta = Vec3::splat(amount);
+    Aabb { min: (bounds.min - delta).max(-limit), max: (bounds.max + delta).min(limit) }
 }
 
 fn grow_stack_bounds(bounds: &mut Aabb, growth: &mut f32, operand: Aabb, operation: Operation, join_growth: f32) {
@@ -596,10 +626,11 @@ impl Group {
     }
 
     pub fn bounds(self, members: &[Primitive]) -> Aabb {
-        members.iter().fold(Aabb::EMPTY, |bounds, &p| {
+        let bounds = members.iter().fold(Aabb::EMPTY, |bounds, &p| {
             let (p, rotation) = self.transform_shape(p);
             bounds.union(&p.bounds_with_rotation(rotation))
-        })
+        });
+        expand(bounds, self.operation.clearance())
     }
 
     fn valid(self) -> bool {
@@ -801,6 +832,29 @@ impl PreparedStack {
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn push_expands_operand_bounds_without_growing_the_stack() {
+        let ball = Shape::Sphere { radius: 1.0 };
+        let body = Primitive::new(ball, Vec3::ZERO, Operation::Add);
+        let push = Primitive::new(ball, Vec3::X, Operation::Push { clearance: 0.25 });
+        assert_eq!(push.bounds().max, Vec3::new(2.25, 1.25, 1.25));
+        assert_eq!(Stack::flat(&[body, push]).bounds(Aabb::EMPTY), body.bounds());
+        assert!(Stack::flat(&[push]).bounds(Aabb::EMPTY).is_empty());
+        for clearance in [f32::NAN, f32::INFINITY, -0.1] {
+            assert!(!Operation::Push { clearance }.valid());
+        }
+        assert!(Operation::Push { clearance: 0.0 }.valid());
+
+        let group = Group { scale: 2.0, operation: Operation::Push { clearance: 0.4 }, ..Group::new(1, 2, Vec3::X) };
+        let shapes = [body, body, push];
+        let groups = [group];
+        let stack = Stack { primitives: &shapes, groups: &groups };
+        let prepared = stack.prepare(Vec3::ZERO);
+        assert_eq!(prepared.groups[0].operation, group.operation);
+        assert_eq!(prepared.shapes[2].0.operation, Operation::Push { clearance: 0.5 });
+        assert_eq!(prepared.bounds(Aabb::EMPTY), body.bounds());
+    }
 
     #[test]
     fn relief_bounds_cap_growth_and_groups_scale_only_child_displacements() {

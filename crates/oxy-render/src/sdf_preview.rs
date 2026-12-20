@@ -158,8 +158,8 @@ impl Scene {
                 let margin = scale.max(1.0) * (64.0 * f32::EPSILON);
                 half + Vec3::splat(p.blend + margin)
             } else {
-                // Relief operands put their displacement in the unused bound slot.
-                Vec3::X * p.operation.relief_amount()
+                // Operations with a distance parameter reuse the unused bound slot.
+                Vec3::X * p.operation.distance_parameter()
             };
             has_colors |= style != OperandStyle::default();
             shapes[i] = ShapeUniform {
@@ -180,7 +180,7 @@ impl Scene {
                     g.blend,
                     blend_code(g.blend_profile),
                     f32::from(g.style.paint_only),
-                    g.operation.relief_amount(),
+                    g.operation.distance_parameter(),
                 ],
                 color_override: g.style.linear_color().map_or([0.0; 4], |c| c.extend(1.0).to_array()),
             };
@@ -251,6 +251,7 @@ fn operation_code(operation: Operation) -> u32 {
         Operation::Intersect => 2,
         Operation::Emboss { .. } => 3,
         Operation::Engrave { .. } => 4,
+        Operation::Push { .. } => 5,
     }
 }
 
