@@ -9,6 +9,8 @@ use locked_loop::{Guide, GuidePoint};
 use oxy_mesh::raycast::RaycastIndex;
 use oxy_mesh::{EdgeSet, Mesh};
 
+mod corridor;
+
 /// Try a rectangular grid between two open, adjacent guides. Keep the cage
 /// outside the fitted boundary, and use the very same vertices at its seams.
 pub fn fit(source: &Mesh, output: &Mesh, guides: [&[GuidePoint]; 2], options: &AutoRetopoOptions) -> Option<Mesh> {
@@ -24,8 +26,7 @@ pub(super) fn fit_centered(
     if !locked_loop::open::can_lock(path) {
         return None;
     }
-    let path = locked_loop::open::trace(source, path, options.target_faces);
-    let center = Guide::from_points(&path, false);
+    let center = Guide::from_points(path, false);
     let spacing = (surface_area(source) / output.quad_count().max(1) as f32).sqrt();
     if center.length < 2.0 * spacing {
         return None;
@@ -56,7 +57,7 @@ pub(super) fn fit_centered(
             return Some(result);
         }
     }
-    None
+    corridor::fit(source, output, &center, spacing, options)
 }
 
 fn fit_grid(
