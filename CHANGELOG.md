@@ -16,6 +16,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Changed
 
 - **Auto Unwrap.** Try a continuous chart on elongated limb sections by cutting along their length. Keep the existing charts when the join exceeds the stretch or overlap limits. [RFC 0067](docs/rfcs/0067-texture-paint.md#longitudinal-seams-for-limb-sections)
+- **Auto Unwrap.** Extend fragmented arm shells through the palms and fingers where a hand-outline seam keeps texel density and overlap in check. [RFC 0067](docs/rfcs/0067-texture-paint.md#longitudinal-seams-for-limb-sections)
 - **Auto Unwrap.** Rejoin small UV fragments along an unmarked border when the placement clears stretch and overlap checks. The larger shell keeps its shape. [RFC 0067](docs/rfcs/0067-texture-paint.md#keep-automatic-islands-connected)
 - **UV packing.** Align elongated shells and try quarter turns to use more of the tile while keeping padding between shells. [RFC 0067](docs/rfcs/0067-texture-paint.md#keep-automatic-islands-connected)
 
