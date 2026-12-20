@@ -49,17 +49,17 @@ impl Segment {
     }
 }
 
-struct Guide {
+pub(super) struct Guide {
     segments: Vec<Segment>,
-    length: f32,
+    pub(super) length: f32,
     bounds: Aabb,
     closed: bool,
 }
 
 #[derive(Clone, Copy)]
-struct Sample {
+pub(super) struct Sample {
     arc: f32,
-    distance_sq: f32,
+    pub(super) distance_sq: f32,
 }
 
 impl Guide {
@@ -67,7 +67,7 @@ impl Guide {
         Self::from_points(points, true)
     }
 
-    fn from_points(points: &[GuidePoint], closed: bool) -> Self {
+    pub(super) fn from_points(points: &[GuidePoint], closed: bool) -> Self {
         let mut length = 0.0;
         let segments = points
             .iter()
@@ -89,7 +89,7 @@ impl Guide {
             && (other.bounds.min - self.bounds.max).max_element() <= reach
     }
 
-    fn nearest(&self, p: Vec3, normal: Vec3) -> Option<Sample> {
+    pub(super) fn nearest(&self, p: Vec3, normal: Vec3) -> Option<Sample> {
         self.segments
             .iter()
             .filter_map(|segment| {
@@ -108,7 +108,7 @@ impl Guide {
         if self.closed { arc.rem_euclid(self.length) } else { arc }
     }
 
-    fn at(&self, arc: f32) -> GuidePoint {
+    pub(super) fn at(&self, arc: f32) -> GuidePoint {
         let arc = self.distance_along(arc);
         let index = self.segments.partition_point(|segment| segment.offset <= arc).saturating_sub(1);
         let segment = &self.segments[index];
@@ -833,7 +833,7 @@ fn face_penalty([a, b, c]: [Vec3; 3], cross: Vec3, reference: Vec3) -> f32 {
         + 4.0 * (1.0 - cross.dot(reference) / area_twice)
 }
 
-fn remap_cycle(mesh: &Mesh, cycle: &[u32], original_vertices: usize) -> Option<Vec<u32>> {
+pub(super) fn remap_cycle(mesh: &Mesh, cycle: &[u32], original_vertices: usize) -> Option<Vec<u32>> {
     if cycle.is_empty() {
         return Some(Vec::new());
     }

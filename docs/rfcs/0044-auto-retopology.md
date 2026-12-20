@@ -438,7 +438,15 @@ connected row of existing polygon edges from the start to the end of the
 surface trace. It fits that row onto the source and holds open rim vertices
 and previously locked rows in place. Fitting keeps the face count and
 rejects steps that flip triangles, collapse their area, or reduce measured
-sharp edge coverage. **Refine coarse flow** can still supply the preview cage.
+sharp edge coverage.
+
+On a closed mesh with one open lock, **Refine coarse flow** first tries to
+build a quad strip around the guide in the coarse cage. The strip shares
+its boundary with the surrounding quads. Its center row stays on the
+surface trace through subdivision and projection. The preview keeps the
+strip when it spans the full guide and preserves measured alignment,
+continuity, and crease coverage. If the strip cannot fit, the preview
+tries to fit a row in the ordinary refined cage.
 
 **Longest connected row** estimates how much of the selected guide one
 ordered edge row follows. The local alignment score can also count pieces

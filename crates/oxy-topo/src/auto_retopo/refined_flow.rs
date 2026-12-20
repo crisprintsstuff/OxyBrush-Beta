@@ -2,7 +2,9 @@
 
 use super::{
     AutoRetopoError, AutoRetopoMethod, AutoRetopoOptions, AutoRetopoResult, closed_islands, covers_source_bounds,
-    covers_source_samples, preview,
+    covers_source_samples,
+    locked_loop::{Guide, GuidePoint},
+    preview,
     refined_creases::{CreaseRow, Creases},
     refined_guides, solve, source_topology_error,
 };
@@ -16,11 +18,64 @@ struct ProjectedCage {
     mesh: Mesh,
     reference: Option<Vec<Vec3>>,
     coarse_spacing: f32,
+    locked: Vec<u32>,
 }
 
 /// Build a lower-density cage for each closed island, then refine and fit it.
 /// One pass gives four times the coarse quad count. Two passes give sixteen.
-pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<AutoRetopoResult, AutoRetopoError> {
+pub fn remesh(source: &Mesh, options: AutoRetopoOptions, passes: u8) -> Result<AutoRetopoResult, AutoRetopoError> {
+    remesh_inner(source, options, passes, None)
+}
+
+/// Try carrying a single open guide through the subdivision of a locally
+/// rebuilt coarse strip. Return the ordinary refinement if the strip cannot
+/// connect the whole guide or would lose crease or flow coverage.
+pub fn remesh_with_open_row(
+    source: &Mesh,
+    options: AutoRetopoOptions,
+    passes: u8,
+    path: &[GuidePoint],
+) -> Result<(AutoRetopoResult, Option<Vec<u32>>), AutoRetopoError> {
+    if !options.snap_to_surface || !super::locked_loop::open::can_lock(path) {
+        return remesh(source, options, passes).map(|output| (output, None));
+    }
+    let locations = std::cell::RefCell::new(Vec::new());
+    let candidate = remesh_inner(source, options.clone(), passes, Some((path, &locations)))?;
+    let locations = locations.into_inner();
+    if locations.is_empty() {
+        return Ok((candidate, None));
+    }
+
+    let locate = |p: Vec3| p.to_array().map(f32::to_bits);
+    let by_position: std::collections::HashMap<_, _> =
+        candidate.mesh.positions.iter().enumerate().map(|(i, &p)| (locate(p), i as u32)).collect();
+    let row: Option<Vec<_>> = locations.iter().map(|&p| by_position.get(&locate(p)).copied()).collect();
+    let spacing = (source.surface_area() / options.target_faces.max(4) as f32).sqrt();
+    let trace = surface_guides(source, &[path.iter().map(|p| p.position).collect()], options.target_faces);
+    let full_row = row.as_ref().is_some_and(|row| {
+        row.windows(2).all(|edge| candidate.mesh.polygon_neighbors(edge[0]).contains(&edge[1]))
+            && super::locked_loop::open::connected_percent(&candidate.mesh, &trace[0], spacing) == Some(100)
+    });
+    let baseline = remesh(source, options.clone(), passes)?;
+    if full_row {
+        let guides = surface_guides(source, &guide_paths(&options, spacing), options.target_faces);
+        let before = preview::measure_with_continuity(source, &baseline.mesh, &guides, &options);
+        let after = preview::measure_with_continuity(source, &candidate.mesh, &guides, &options);
+        if keeps_guide_and_crease_coverage(&before, &after) {
+            return Ok((candidate, row));
+        }
+    }
+    Ok((baseline, None))
+}
+
+type LockRequest<'a> = (&'a [GuidePoint], &'a std::cell::RefCell<Vec<Vec3>>);
+
+fn remesh_inner(
+    source: &Mesh,
+    mut options: AutoRetopoOptions,
+    passes: u8,
+    lock: Option<LockRequest<'_>>,
+) -> Result<AutoRetopoResult, AutoRetopoError> {
     if source.triangle_count() == 0 {
         return Err(AutoRetopoError::Empty);
     }
@@ -35,20 +90,77 @@ pub fn remesh(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Resu
     options.pure_quad = true;
     options.target_faces = options.target_faces.div_ceil(multiplier);
     options.prefer_source_mesh &= source.triangle_count() <= options.target_faces as usize * 8;
+    let rebuild = |shell: &Mesh, options: AutoRetopoOptions| {
+        if let Some((path, locations)) = lock
+            && locations.borrow().is_empty()
+            && let Some((result, row)) = refine_strip(shell, &options, passes, path)
+        {
+            *locations.borrow_mut() = row;
+            return Ok(result);
+        }
+        refine(shell, options, passes)
+    };
     let mut result = if source.island_ids().contains(&1) {
-        closed_islands::remesh_with(source, options, |shell, options| refine(shell, options, passes)).map_err(
-            |error| match error {
-                AutoRetopoError::IslandBudget { islands, minimum } => {
-                    AutoRetopoError::IslandBudget { islands, minimum: minimum.saturating_mul(multiplier) }
-                }
-                other => other,
-            },
-        )?
+        closed_islands::remesh_with(source, options, rebuild).map_err(|error| match error {
+            AutoRetopoError::IslandBudget { islands, minimum } => {
+                AutoRetopoError::IslandBudget { islands, minimum: minimum.saturating_mul(multiplier) }
+            }
+            other => other,
+        })?
     } else {
-        refine(source, options, passes)?
+        rebuild(source, options)?
     };
     result.method = AutoRetopoMethod::RefinedFlow;
     Ok(result)
+}
+
+fn refine_strip(
+    source: &Mesh,
+    options: &AutoRetopoOptions,
+    passes: u8,
+    path: &[GuidePoint],
+) -> Option<(AutoRetopoResult, Vec<Vec3>)> {
+    let coarse_spacing = (source.surface_area() / options.target_faces.max(4) as f32).sqrt();
+    let reach = 0.3 * coarse_spacing;
+    let surfaces = [source];
+    let source_projector = crate::SurfaceProjector::new(&surfaces);
+    if path.iter().any(|p| {
+        source.bounds().distance_sq(p.position) > reach.powi(2)
+            || source_projector.closest_point(p.position).is_none_or(|q| q.distance_squared(p.position) > reach.powi(2))
+    }) {
+        return None;
+    }
+    let coarse_opts = AutoRetopoOptions { transfer_attributes: false, ..options.clone() };
+    let base = solve(source, coarse_opts.clone(), true).ok()?;
+    let (coarse, row) = super::guide_grid::fit_centered(source, &base.mesh, path, &coarse_opts)?;
+    let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
+    let trace = super::locked_loop::open::trace(source, path, dense_target);
+    let guide = Guide::from_points(&trace, false);
+    let spacing = (source.surface_area() / coarse.quad_count().max(1) as f32).sqrt();
+    let mut cage = polyedit::cage_from_mesh(&coarse);
+    let creases = Creases::new(source, spacing * 0.6, options.sharp_angle_deg);
+    let features = creases.as_ref().map(|creases| (creases, creases.match_rows(&mut cage)));
+    let mut projected = project_cage(source, cage, passes, options, spacing, features, Some((&row, &guide)))?;
+    if let Some(reference) = projected.reference.take() {
+        recover_dense_creases(source, options, &mut projected, &reference, dense_target);
+        even_dense_spacing(source, options, &mut projected, &reference, dense_target);
+    }
+    let audit = oxy_mesh::topo::inspect_import(&projected.mesh);
+    if audit.has_findings() {
+        return None;
+    }
+    let positions = projected.locked.iter().map(|&v| projected.mesh.positions[v as usize]).collect();
+    if options.transfer_attributes {
+        crate::transfer_attributes(&[source], &mut projected.mesh);
+    }
+    Some((
+        AutoRetopoResult {
+            mesh: projected.mesh,
+            method: AutoRetopoMethod::RefinedFlow,
+            shared_grid_islands: base.shared_grid_islands,
+        },
+        positions,
+    ))
 }
 
 /// Densify curved guide spans for measuring the edge fit against the source.
@@ -256,7 +368,7 @@ fn refine_cage(
                 if fit_positions(&mut coarse, targets) {
                     feature_cage.positions.clone_from(&coarse.positions);
                 }
-                project_cage(source, feature_cage, passes, options, spacing, Some((&creases, rows)))
+                project_cage(source, feature_cage, passes, options, spacing, Some((&creases, rows)), None)
             }
         } else {
             None
@@ -264,7 +376,7 @@ fn refine_cage(
 
     // Retain the ordinary refinement if the matched rows fail projection or coverage checks.
     fitted
-        .or_else(|| project_cage(source, cage, passes, options, spacing, None))
+        .or_else(|| project_cage(source, cage, passes, options, spacing, None, None))
         .ok_or(AutoRetopoError::UnsafeRefinedProjection)
 }
 
@@ -275,14 +387,33 @@ fn project_cage(
     options: &AutoRetopoOptions,
     spacing: f32,
     features: Option<(&Creases<'_>, Vec<CreaseRow>)>,
+    lock: Option<(&[u32], &Guide)>,
 ) -> Option<ProjectedCage> {
-    let (creases, mut rows) = features.map_or((None, Vec::new()), |(creases, rows)| (Some(creases), rows));
+    let (creases, rows) = features.map_or((None, Vec::new()), |(creases, rows)| (Some(creases), rows));
+    let mut tracks: Vec<_> = rows.into_iter().map(|(edge, crease)| (edge, Some(crease))).collect();
+    if let Some((row, _)) = lock {
+        tracks.extend(row.windows(2).map(|edge| ([edge[0], edge[1]], None)));
+    }
     for _ in 0..passes {
-        let mut next = catmull_clark::subdivide_with_edge_tracks(&cage, &mut rows);
+        let mut next = catmull_clark::subdivide_with_edge_tracks(&cage, &mut tracks);
         next.positions[..cage.positions.len()].copy_from_slice(&cage.positions);
         cage = next;
     }
     let (mut output, order) = cage.build_mesh_with_order()?;
+    let mut rows = Vec::new();
+    let mut edges = Vec::new();
+    for (edge, feature) in tracks {
+        let edge = edge.map(|v| order[v as usize]);
+        match feature {
+            Some(crease) => rows.push((edge, crease)),
+            None => edges.push(edge),
+        }
+    }
+    let locked = if let Some((row, _)) = lock {
+        ordered_track(&edges, order[row[0] as usize], order[*row.last()? as usize])?
+    } else {
+        Vec::new()
+    };
     let reference = if options.snap_to_surface {
         let sources = [source];
         let projector = crate::SurfaceProjector::new(&sources);
@@ -290,17 +421,28 @@ fn project_cage(
         let mut targets: Vec<_> =
             output.positions.par_iter().map(|&p| projector.closest_point(p).unwrap_or(p)).collect();
         if let Some(creases) = creases {
-            for (edge, _) in &mut rows {
-                *edge = edge.map(|v| order[v as usize]);
-            }
             creases.align_targets(&output.positions, &rows, &mut targets);
         }
+        let mut lock_positions = Vec::new();
+        if let Some((_, guide)) = lock {
+            let rays = oxy_mesh::raycast::RaycastIndex::new(source);
+            for (i, &vertex) in locked.iter().enumerate() {
+                let point = guide.at(guide.length * i as f32 / (locked.len() - 1) as f32);
+                let hit = super::guide_grid::project(&rays, source, point.position, point.normal, spacing)?;
+                targets[vertex as usize] = hit.position;
+                lock_positions.push(hit.position);
+            }
+        }
         let reference = output.positions.clone();
-        if !fit_positions(&mut output, targets) {
+        if !fit_positions(&mut output, targets)
+            || locked.iter().zip(lock_positions).any(|(&v, target)| {
+                output.positions[v as usize].distance_squared(target) > (0.05 * spacing / (1 << passes) as f32).powi(2)
+            })
+        {
             return None;
         }
         if !options.orientation_constraints.is_empty() {
-            follow_dense_guides(source, &mut output, options, &projector, &rows, &reference, spacing);
+            follow_dense_guides(source, &mut output, options, &projector, (&rows, &locked), &reference, spacing);
         }
         Some(reference)
     } else {
@@ -308,7 +450,32 @@ fn project_cage(
     };
     (covers_source_bounds(source.bounds(), output.bounds(), spacing * 2.0)
         && covers_source_samples(source, &output, spacing * 2.0))
-    .then_some(ProjectedCage { mesh: output, reference, coarse_spacing: spacing })
+    .then_some(ProjectedCage { mesh: output, reference, coarse_spacing: spacing, locked })
+}
+
+fn ordered_track(edges: &[[u32; 2]], first: u32, last: u32) -> Option<Vec<u32>> {
+    let mut adjacent: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for &[a, b] in edges {
+        adjacent.entry(a).or_default().push(b);
+        adjacent.entry(b).or_default().push(a);
+    }
+    if adjacent.get(&first)?.len() != 1 || adjacent.get(&last)?.len() != 1 {
+        return None;
+    }
+    let mut row = vec![first];
+    let mut current = first;
+    let mut previous = first;
+    for _ in edges {
+        let choices = adjacent.get(&current)?;
+        if choices.len() > 2 {
+            return None;
+        }
+        let &next = choices.iter().find(|&&v| v != previous)?;
+        row.push(next);
+        previous = current;
+        current = next;
+    }
+    (current == last).then_some(row)
 }
 
 fn recover_dense_creases(
@@ -327,7 +494,10 @@ fn recover_dense_creases(
     if before.missed_sharp_edges.is_empty() {
         return;
     }
-    let fixed = fixed_vertices(mesh, &[], angle);
+    let mut fixed = fixed_vertices(mesh, &[], angle);
+    for &v in &projected.locked {
+        fixed[v as usize] = true;
+    }
     let Some(targets) = creases.recover_targets(mesh, &before.missed_sharp_edges, &fixed) else { return };
     let mut candidate = mesh.clone();
     let reach = projected.coarse_spacing * 2.0;
@@ -356,6 +526,9 @@ fn even_dense_spacing(
     let dense_options = AutoRetopoOptions { target_faces: dense_target, ..options.clone() };
     let guides = dense_constraints(source, options, spacing);
     let mut fixed = fixed_vertices(mesh, &[], options.sharp_angle_deg);
+    for &v in &projected.locked {
+        fixed[v as usize] = true;
+    }
     preview::hold_guide_matches(mesh, &guides, spacing, &mut fixed);
     preview::hold_guide_matches(mesh, &options.orientation_constraints, spacing, &mut fixed);
     let neighbors: Vec<_> = (0..mesh.vertex_count() as u32)
@@ -444,12 +617,15 @@ fn follow_dense_guides(
     mesh: &mut Mesh,
     options: &AutoRetopoOptions,
     projector: &crate::SurfaceProjector<'_>,
-    rows: &[CreaseRow],
+    (rows, locked): (&[CreaseRow], &[u32]),
     reference: &[Vec3],
     coarse_spacing: f32,
 ) {
     let spacing = (source.surface_area() / mesh.quad_count().max(1) as f32).sqrt();
-    let fixed = fixed_vertices(mesh, rows, options.sharp_angle_deg);
+    let mut fixed = fixed_vertices(mesh, rows, options.sharp_angle_deg);
+    for &v in locked {
+        fixed[v as usize] = true;
+    }
     let guides = dense_constraints(source, options, spacing);
     let Some(mut targets) = refined_guides::guide_targets(mesh, &guides, spacing, &fixed) else { return };
     targets.par_iter_mut().zip(&mesh.positions).for_each(|(p, &before)| {
@@ -516,7 +692,7 @@ fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
     (b - a).cross(c - a)
 }
 
-fn fit_positions(mesh: &mut Mesh, targets: Vec<Vec3>) -> bool {
+pub(super) fn fit_positions(mesh: &mut Mesh, targets: Vec<Vec3>) -> bool {
     fit_positions_with_reference(mesh, targets, None)
 }
 
@@ -586,7 +762,7 @@ mod tests {
         crowded[center].x += 0.23;
         mesh.replace_positions(crowded);
         let triangles = mesh.triangles.clone();
-        let mut projected = ProjectedCage { mesh, reference: None, coarse_spacing: 0.5 };
+        let mut projected = ProjectedCage { mesh, reference: None, coarse_spacing: 0.5, locked: Vec::new() };
         even_dense_spacing(&source, &opts, &mut projected, &reference, opts.target_faces);
         let mesh = projected.mesh;
         assert!(mesh.positions[center].x.abs() < 0.06);
@@ -626,7 +802,7 @@ mod tests {
         let mesh = wedge(0.23);
         let reference = mesh.positions.clone();
         let triangles = mesh.triangles.clone();
-        let mut projected = ProjectedCage { mesh, reference: None, coarse_spacing: 0.5 };
+        let mut projected = ProjectedCage { mesh, reference: None, coarse_spacing: 0.5, locked: Vec::new() };
         let options = AutoRetopoOptions { target_faces: 4, sharp_angle_deg: 45.0, ..Default::default() };
         assert_eq!(preview::measure(&source, &projected.mesh, &[], &options).sharp_edges, Some(0));
 
@@ -680,6 +856,28 @@ mod tests {
     }
 
     #[test]
+    fn open_strip_keeps_a_full_row_through_subdivision() {
+        let source = oxy_mesh::primitives::cube(6, 6.0);
+        let guide: Vec<_> = (0..=16)
+            .map(|i| GuidePoint { position: Vec3::new(-2.0 + i as f32 * 0.25, 3.0, 0.0), normal: Vec3::Y })
+            .collect();
+        for passes in [1, 2] {
+            let options = AutoRetopoOptions {
+                target_faces: source.quad_count() as u32 * (1 << (2 * passes)),
+                ..Default::default()
+            };
+            let (result, row) = remesh_with_open_row(&source, options, passes, &guide).unwrap();
+            let row = row.expect("the coarse strip survives subdivision");
+            let mesh = result.mesh;
+            assert!(row.len() > 4 * (1 << passes));
+            assert!(mesh.positions[row[0] as usize].distance(guide[0].position) < 1e-4);
+            assert!(mesh.positions[*row.last().unwrap() as usize].distance(guide[16].position) < 1e-4);
+            assert!(row.windows(2).all(|edge| mesh.polygon_neighbors(edge[0]).contains(&edge[1])));
+            assert!(!oxy_mesh::topo::inspect_import(&mesh).has_findings());
+        }
+    }
+
+    #[test]
     fn shared_grid_rejects_regressions_in_dense_guide_rows_and_creases() {
         let quality = |alignment, connected, crease| preview::Quality {
             guides: vec![Some(alignment)],
@@ -713,7 +911,7 @@ mod tests {
         });
         assert!(!sharp_faces.is_empty());
         let original = output.clone();
-        follow_dense_guides(&source, &mut output, &options, &projector, &[], &reference, 0.5);
+        follow_dense_guides(&source, &mut output, &options, &projector, (&[], &[]), &reference, 0.5);
         assert!(preview::guides_improved(&original, &output, &options.orientation_constraints, 0.125));
         for face in sharp_faces {
             for vertex in output.triangles[face as usize] {

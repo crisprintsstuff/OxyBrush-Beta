@@ -298,10 +298,12 @@ pub(crate) fn calculate(ed: &mut Editor) {
     ed.start_draft_job(JOB.into(), move || {
         let mut remesh_options = options.clone();
         remesh_options.transfer_attributes &= !refit;
-        let mut output = if refinement_passes == 0 {
-            oxy_topo::auto_retopo_with_report(&mesh, remesh_options)
+        let (mut output, mut refined_row) = if refinement_passes == 0 {
+            oxy_topo::auto_retopo_with_report(&mesh, remesh_options).map(|result| (result, None))
+        } else if let [(_, path)] = open.as_slice() {
+            refined_flow::remesh_with_open_row(&mesh, remesh_options, refinement_passes, path)
         } else {
-            refined_flow::remesh(&mesh, remesh_options, refinement_passes)
+            refined_flow::remesh(&mesh, remesh_options, refinement_passes).map(|result| (result, None))
         }
         .map_err(|err| err.to_string())?;
         let paths: Vec<_> = locked.iter().map(|(_, path)| path.as_slice()).collect();
@@ -311,7 +313,8 @@ pub(crate) fn calculate(ed: &mut Editor) {
         let locked_open_rows = open
             .into_iter()
             .map(|(index, path)| {
-                let row = guide_row::fit(&mesh, &mut output.mesh, &path, &held, &options);
+                let row =
+                    refined_row.take().or_else(|| guide_row::fit(&mesh, &mut output.mesh, &path, &held, &options));
                 if let Some(row) = &row {
                     held.extend(row);
                 }
@@ -1343,6 +1346,45 @@ mod tests {
         assert_eq!(preview.output.mesh.quad_and_triangle_counts(), (384, 0));
         let staged = preview.output.mesh.to_data();
         apply(&mut ed);
+        assert_eq!(ed.scene.active().mesh.to_data(), staged);
+        ed.undo();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
+    fn refined_open_row_is_staged_and_applies_as_one_undo_step() {
+        use std::time::{Duration, Instant};
+
+        let mut ed = Editor::for_tests();
+        let source = oxy_mesh::primitives::cube(6, 6.0);
+        let original = source.to_data();
+        let target_faces = source.quad_count() as u32 * 4;
+        ed.scene.active_mut().replace_mesh(source);
+        open(&mut ed);
+        let draft = ed.oxyremesh_draft.as_mut().unwrap();
+        draft.guides.push(
+            (0..=16)
+                .map(|i| GuidePoint { position: Vec3::new(-2.0 + i as f32 * 0.25, 3.0, 0.0), normal: Vec3::Y })
+                .collect(),
+        );
+        draft.locked_open.insert(0);
+        draft.refinement_passes = 1;
+        draft.options.target_faces = target_faces;
+
+        calculate(&mut ed);
+        let start = Instant::now();
+        while ed.documents[0].job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{}", ed.status);
+            ed.poll_job();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        let preview = ed.oxyremesh_draft.as_ref().unwrap().preview.as_ref().expect(&ed.status);
+        assert!(preview.can_apply(), "{}", ed.status);
+        assert!(preview.locked_open_rows[0].1.is_some());
+        let staged = preview.output.mesh.to_data();
+        apply(&mut ed);
+        assert_eq!(ed.history.undo_labels().count(), 1);
         assert_eq!(ed.scene.active().mesh.to_data(), staged);
         ed.undo();
         assert_eq!(ed.scene.active().mesh.to_data(), original);

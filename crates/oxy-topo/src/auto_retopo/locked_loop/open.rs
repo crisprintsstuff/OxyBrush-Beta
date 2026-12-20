@@ -128,7 +128,7 @@ pub fn fit(
     None
 }
 
-fn trace(source: &Mesh, points: &[GuidePoint], target: u32) -> Vec<GuidePoint> {
+pub(in crate::auto_retopo) fn trace(source: &Mesh, points: &[GuidePoint], target: u32) -> Vec<GuidePoint> {
     use crate::transfer::SurfaceLookup;
     let Some(lookup) = SurfaceLookup::new(&source.positions, &source.triangles) else { return points.to_vec() };
     let spacing = (surface_area(source) / target.max(4) as f32).sqrt();
