@@ -330,25 +330,41 @@ when applying will remove the old UV layout.
 ### Shared chart grid preview
 
 Enable **Try shared chart grid** in **OxyRemesh flow guides…** to try
-extracting quad rows over chart seams. Each cut edge gets a quarter-turn
-and an integer translation. At the seam, fit both charts to the same grid
-nodes. Refit chart interiors together against the surface direction field.
+extracting quad rows over chart seams. Relax the field by averaging equivalent
+quarter turns together while retaining guide and crease directions. Transport
+the field between adjacent triangles, joining smooth edges with well-aligned
+directions before less certain ones. Cut where the transported direction
+still disagrees by a quarter turn. Use that turn during fitting, and round one
+integer translation for an entire seam chain with the same transition. At the
+seam, fit both charts to the same grid nodes and refit their interiors together
+against the surface direction field.
 During extraction, join matching seam crossings and omit intermediate
 seam samples along nearly straight edges so a quad can span the cut.
 
+Before extraction, try to unfold inverted chart triangles by moving their
+shared grid vertices in the seam's coordinate frame. Rotational pins stay
+fixed throughout the repair. Use the repaired coordinates only when every
+chart triangle has positive area and the cage passes the existing topology,
+coverage, and projection checks.
+
 The preview can use this grid for the coarse cage in **Refine coarse flow**.
 It reports how many islands used the grid when another method title covers
-the whole result. The option defaults to off. If the fit folds a chart,
-misses too much of the source, or fails the topology or winding checks,
-preview continues with regular OxyRemesh.
+the whole result. The option defaults to off. Try the original cut layouts
+if the sparse layout fails fitting, extraction, or the surface checks. The
+preview uses regular OxyRemesh if all shared-grid candidates fail. When a
+shared grid supplies the refined cage, compare with regular refinement and
+keep the regular cage if the grid loses guide or crease coverage or shortens
+any connected row.
 
-The rotated-seam strip and cut-plane tests both produce connected quads.
-On the repaired Ork with three shoulder-to-arm guides, the shared fit
-folded charts at both 25,000 and 100,000 requested faces. The regular
-refined cage preserved the baseline crease coverage of 54% and 71%,
-respectively. None of the three guides formed a full connected row at
-either target. A usable grid on this sculpt still requires a cut layout
-and integer transitions that allow a nonfolding fit.
+The rotated-seam strip and cut-plane tests produce connected quads. An
+open ring with a quarter turn in its field uses one five-edge cut and
+reconstructs a connected surface with both rims open. On the repaired Ork,
+the sparse cut layout used about one third as many cuts as the previous
+compact candidate. Relaxing the field and repairing folded triangles reduced
+folds in some fits. The Ork still fell back at both 25,000 and 100,000
+requested faces. The regular refined cage preserved the baseline
+crease coverage of 54% and 71%, respectively. None of the three
+shoulder-to-arm guides formed a full connected row at either target.
 
 ### Refine coarse flow
 

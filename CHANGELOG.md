@@ -8,6 +8,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Shared SDF relief.** Analytic Emboss and Engrave for editable primitives and groups, with model-unit height or depth and matching preview and bake evaluation. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
 
+### Changed
+
+- **OxyRemesh shared chart grid.** Keep smooth regions in larger charts, align seam offsets, and repair local grid folds while preserving quarter turns. [RFC 0044](docs/rfcs/0044-auto-retopology.md)
+
 ## [6.0.0-beta.11] - 2026-12-19
 
 ### Added

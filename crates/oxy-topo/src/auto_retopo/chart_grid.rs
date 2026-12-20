@@ -5,6 +5,23 @@ use crate::uv_cut::UvCutTopology;
 use glam::{Quat, Vec2, Vec3};
 use std::collections::HashMap;
 
+mod cut_layout;
+mod smooth;
+
+pub(super) use smooth::relax as relax_field;
+
+pub(super) fn fit_on_face_cuts(
+    triangles: &[[u32; 3]],
+    graph: &Graph,
+    orientations: &[Vec3],
+    spacing: f32,
+) -> Option<(Vec<Vec2>, UvCutTopology)> {
+    let layout = cut_layout::layout(triangles, graph, orientations)?;
+    let initial = coordinates(&layout.cut, graph, orientations, spacing, Some(&layout.frames))?;
+    let fitted = layout.cut.fit_shared_grid_uvs(&initial.uv, |a, b| initial.step(a, b), Some(&layout.turns))?;
+    Some((fitted, layout.cut))
+}
+
 pub(super) struct ChartCoordinates {
     pub uv: Vec<Vec2>,
     steps: HashMap<[usize; 2], (Vec2, f32)>,
@@ -22,6 +39,7 @@ pub(super) fn coordinates(
     graph: &Graph,
     orientations: &[Vec3],
     spacing: f32,
+    frames: Option<&[[Vec3; 2]]>,
 ) -> Option<ChartCoordinates> {
     let mut neighbors = vec![Vec::new(); cut.source_vertices.len()];
     for &[a, b, c] in &cut.triangles {
@@ -36,22 +54,26 @@ pub(super) fn coordinates(
     }
     let gather = |values: &[Vec3]| cut.source_vertices.iter().map(|&v| values[v as usize]).collect::<Vec<_>>();
     let normals = gather(&graph.normals);
-    let frames = gather(orientations);
-    let field = comb_field(&normals, &frames, neighbors);
+    let vertex_frames = gather(orientations);
+    let field = comb_field(&normals, &vertex_frames, neighbors);
     let positions = gather(&graph.positions);
     let mut steps: HashMap<[usize; 2], (Vec2, f32)> = HashMap::new();
-    for &indices in &cut.triangles {
-        let [a, b, c] = indices.map(|v| positions[v]);
-        let normal = (b - a).cross(c - a).try_normalize()?;
-        // Vertex normals can reflect a different incident face at a sharp
-        // edge. Use the triangle's right-handed frame for its gradient.
-        let transported = indices.map(|i| Quat::from_rotation_arc(field.normals[i], normal) * field.frames[i]);
-        let along = transported
-            .iter()
-            .map(|&frame| best_rosy_match(frame, normal, transported[0]))
-            .sum::<Vec3>()
-            .normalize_or(tangent_basis(normal).0);
-        let across = normal.cross(along);
+    for (face, &indices) in cut.triangles.iter().enumerate() {
+        let [along, across] = if let Some(frames) = frames {
+            frames[face]
+        } else {
+            let [a, b, c] = indices.map(|v| positions[v]);
+            let normal = (b - a).cross(c - a).try_normalize()?;
+            // Vertex normals can reflect a different incident face at a sharp
+            // edge. Use the triangle's right-handed frame for its gradient.
+            let transported = indices.map(|i| Quat::from_rotation_arc(field.normals[i], normal) * field.frames[i]);
+            let along = transported
+                .iter()
+                .map(|&frame| best_rosy_match(frame, normal, transported[0]))
+                .sum::<Vec3>()
+                .normalize_or(tangent_basis(normal).0);
+            [along, normal.cross(along)]
+        };
         for [u, v] in [[indices[0], indices[1]], [indices[1], indices[2]], [indices[2], indices[0]]] {
             let [u, v] = [u.min(v), u.max(v)];
             let rate =

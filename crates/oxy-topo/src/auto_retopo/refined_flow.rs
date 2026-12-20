@@ -78,12 +78,63 @@ pub fn surface_guides(source: &Mesh, guides: &[Vec<Vec3>], target_faces: u32) ->
 
 fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<AutoRetopoResult, AutoRetopoError> {
     let transfer_attributes = std::mem::replace(&mut options.transfer_attributes, false);
-    let rounded = super::box_charts::extract_rounded(source, &options)
-        .and_then(|cage| refine_cage(source, &options, passes, cage).ok());
+    let candidate = refine_candidate(source, &options, passes);
+    let mut result = if options.shared_chart_grid
+        && !candidate.as_ref().is_ok_and(|result| result.shared_grid_islands == 0)
+    {
+        let regular = AutoRetopoOptions { shared_chart_grid: false, ..options.clone() };
+        match (candidate, refine_candidate(source, &regular, passes)) {
+            (Ok(grid), Ok(base)) if shared_grid_preserves_quality(source, &base.mesh, &grid.mesh, &options, passes) => {
+                grid
+            }
+            (_, Ok(base)) => base,
+            (candidate, Err(_)) => candidate?,
+        }
+    } else {
+        candidate?
+    };
+    if transfer_attributes {
+        crate::transfer_attributes(&[source], &mut result.mesh);
+    }
+    Ok(result)
+}
+
+fn shared_grid_preserves_quality(
+    source: &Mesh,
+    baseline: &Mesh,
+    candidate: &Mesh,
+    options: &AutoRetopoOptions,
+    passes: u8,
+) -> bool {
+    let dense_options =
+        AutoRetopoOptions { target_faces: options.target_faces.saturating_mul(1 << (2 * passes)), ..options.clone() };
+    let spacing = (source.surface_area() / dense_options.target_faces.max(4) as f32).sqrt();
+    let paths = surface_guides(source, &guide_paths(options, spacing), dense_options.target_faces);
+    let before = preview::measure_with_continuity(source, baseline, &paths, &dense_options);
+    let after = preview::measure_with_continuity(source, candidate, &paths, &dense_options);
+    keeps_guide_and_crease_coverage(&before, &after)
+}
+
+fn keeps_guide_and_crease_coverage(before: &preview::Quality, after: &preview::Quality) -> bool {
+    let keeps = |old: &[Option<u8>], new: &[Option<u8>]| {
+        old.len() == new.len() && old.iter().zip(new).all(|(old, new)| new >= old)
+    };
+    after.sharp_edges >= before.sharp_edges
+        && keeps(&before.guides, &after.guides)
+        && keeps(&before.connected_guides, &after.connected_guides)
+}
+
+fn refine_candidate(
+    source: &Mesh,
+    options: &AutoRetopoOptions,
+    passes: u8,
+) -> Result<AutoRetopoResult, AutoRetopoError> {
+    let rounded = super::box_charts::extract_rounded(source, options)
+        .and_then(|cage| refine_cage(source, options, passes, cage).ok());
     let rounded_grid = rounded.is_some();
     let refine_field = || {
         let result = solve(source, options.clone(), true)?;
-        let projected = refine_cage(source, &options, passes, result.mesh)?;
+        let projected = refine_cage(source, options, passes, result.mesh)?;
         Ok((projected, result.shared_grid_islands))
     };
     let (mut projected, shared_grid_islands) = if let Some(cage) = rounded {
@@ -94,17 +145,14 @@ fn refine(source: &Mesh, mut options: AutoRetopoOptions, passes: u8) -> Result<A
         .flatten()
     {
         let guided_options = AutoRetopoOptions { orientation_constraints: guides, ..options.clone() };
-        refine_traced_cage(source, &options, guided_options, passes).or_else(|_| refine_field())?
+        refine_traced_cage(source, options, guided_options, passes).or_else(|_| refine_field())?
     } else {
         refine_field()?
     };
     if !rounded_grid && let Some(reference) = projected.reference.take() {
         let dense_target = options.target_faces.saturating_mul(1 << (2 * passes));
-        recover_dense_creases(source, &options, &mut projected, &reference, dense_target);
-        even_dense_spacing(source, &options, &mut projected, &reference, dense_target);
-    }
-    if transfer_attributes {
-        crate::transfer_attributes(&[source], &mut projected.mesh);
+        recover_dense_creases(source, options, &mut projected, &reference, dense_target);
+        even_dense_spacing(source, options, &mut projected, &reference, dense_target);
     }
     Ok(AutoRetopoResult { mesh: projected.mesh, method: AutoRetopoMethod::RefinedFlow, shared_grid_islands })
 }
@@ -132,14 +180,7 @@ fn refine_traced_cage(
     let dense_options =
         AutoRetopoOptions { target_faces: options.target_faces.saturating_mul(1 << (2 * passes)), ..options.clone() };
     let fine_spacing = spacing / (1 << passes) as f32;
-    let paths: Vec<_> = options
-        .orientation_constraints
-        .chunk_by(|a, b| (a.position + a.direction).distance_squared(b.position) < (fine_spacing * 0.25).powi(2))
-        .map(|stroke| {
-            std::iter::once(stroke[0].position).chain(stroke.iter().map(|s| s.position + s.direction)).collect()
-        })
-        .collect();
-    let paths = surface_guides(source, &paths, dense_options.target_faces);
+    let paths = surface_guides(source, &guide_paths(options, fine_spacing), dense_options.target_faces);
     let reference =
         original.as_ref().ok().map(|projected| preview::measure(source, &projected.mesh, &paths, &dense_options));
 
@@ -170,6 +211,16 @@ fn refine_traced_cage(
         }
     }
     original.map(|cage| (cage, result.shared_grid_islands))
+}
+
+fn guide_paths(options: &AutoRetopoOptions, fine_spacing: f32) -> Vec<Vec<Vec3>> {
+    options
+        .orientation_constraints
+        .chunk_by(|a, b| (a.position + a.direction).distance_squared(b.position) < (fine_spacing * 0.25).powi(2))
+        .map(|stroke| {
+            std::iter::once(stroke[0].position).chain(stroke.iter().map(|s| s.position + s.direction)).collect()
+        })
+        .collect()
 }
 
 fn improves_strokes(before: &preview::Quality, after: &preview::Quality) -> bool {
@@ -626,6 +677,21 @@ mod tests {
         assert!(!improves_strokes(&before, &quality([83, 90, 94], 61)));
         assert!(!improves_strokes(&before, &quality([83, 90, 92], 62)));
         assert!(!improves_strokes(&before, &quality([80, 90, 93], 62)));
+    }
+
+    #[test]
+    fn shared_grid_rejects_regressions_in_dense_guide_rows_and_creases() {
+        let quality = |alignment, connected, crease| preview::Quality {
+            guides: vec![Some(alignment)],
+            connected_guides: vec![Some(connected)],
+            sharp_edges: Some(crease),
+            ..Default::default()
+        };
+        let before = quality(90, 49, 54);
+        assert!(keeps_guide_and_crease_coverage(&before, &quality(90, 100, 54)));
+        assert!(!keeps_guide_and_crease_coverage(&before, &quality(89, 100, 54)));
+        assert!(!keeps_guide_and_crease_coverage(&before, &quality(95, 48, 54)));
+        assert!(!keeps_guide_and_crease_coverage(&before, &quality(95, 100, 53)));
     }
 
     #[test]
