@@ -11,6 +11,7 @@ const MIN_NORMAL_DOT: f64 = 0.52;
 
 mod curved;
 mod hinted;
+mod small;
 type Neighbors = [Option<Link>; 3];
 
 #[derive(Clone, Copy)]
@@ -114,22 +115,49 @@ pub(super) fn unwrap(
         let mut rejoined_uv = corners.clone();
         // Nearby fallback patches can join after taking out the hinted charts.
         if curved::merge(positions, triangles, &areas, &neighbors, &mut rejoined_labels, &mut rejoined_uv, &retained)
-            && let Some(result) =
-                pack_layout(positions, triangles, &neighbors, &areas, &rejoined_labels, &rejoined_uv, marked_count)
+            && let Some(result) = pack_with_small_joins(
+                positions,
+                triangles,
+                &neighbors,
+                &areas,
+                &rejoined_labels,
+                &rejoined_uv,
+                marked_count,
+            )
         {
             return Some(result);
         }
-        if let Some(result) = pack_layout(positions, triangles, &neighbors, &areas, &labels, &corners, marked_count) {
+        if let Some(result) =
+            pack_with_small_joins(positions, triangles, &neighbors, &areas, &labels, &corners, marked_count)
+        {
             return Some(result);
         }
     }
     if merged
         && let Some(result) =
-            pack_layout(positions, triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
+            pack_with_small_joins(positions, triangles, &neighbors, &areas, &merged_labels, &merged_uv, marked_count)
     {
         return Some(result);
     }
-    pack_layout(positions, triangles, &neighbors, &areas, &labels, &projected, marked_count)
+    pack_with_small_joins(positions, triangles, &neighbors, &areas, &labels, &projected, marked_count)
+}
+
+fn pack_with_small_joins(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    neighbors: &[Neighbors],
+    areas: &[f64],
+    labels: &[usize],
+    corners: &[[DVec2; 3]],
+    marked_count: usize,
+) -> Option<Unwrapped> {
+    if let Some(small::Reattached { labels, corners }) =
+        small::reattach(positions, triangles, neighbors, labels, corners)
+        && let Some(layout) = pack_layout(positions, triangles, neighbors, areas, &labels, &corners, marked_count)
+    {
+        return Some(layout);
+    }
+    pack_layout(positions, triangles, neighbors, areas, labels, corners, marked_count)
 }
 
 fn pack_layout(
@@ -278,6 +306,14 @@ impl ProjectionGrid {
     }
 
     fn insert(&mut self, points: [DVec2; 3], budget: &mut usize) -> Option<bool> {
+        if !self.fits(points, budget)? {
+            return Some(false);
+        }
+        self.push(points);
+        Some(true)
+    }
+
+    fn fits(&mut self, points: [DVec2; 3], budget: &mut usize) -> Option<bool> {
         let [a, b, c] = points;
         let area = (b - a).perp_dot(c - a);
         if area <= 0.0 || !area.is_finite() {
@@ -308,17 +344,22 @@ impl ProjectionGrid {
                 }
             }
         }
+        Some(true)
+    }
+
+    fn push(&mut self, points: [DVec2; 3]) {
+        let [a, b, c] = points;
+        let bounds = [a.min(b).min(c), a.max(b).max(c)];
         let id = self.faces.len();
         self.faces.push((bounds, points));
         self.checked.push(0);
-        if let Some(cells) = cells {
+        if let Some(cells) = cells(bounds, self.inverse_cell) {
             for cell in cells {
                 self.buckets.entry(cell).or_default().push(id);
             }
         } else {
             self.wide.push(id);
         }
-        Some(true)
     }
 }
 

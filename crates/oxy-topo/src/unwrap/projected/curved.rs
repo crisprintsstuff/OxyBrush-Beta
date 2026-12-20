@@ -168,7 +168,7 @@ fn flatten(
     None
 }
 
-fn fit_border(placed: &[[Option<DVec2>; 2]]) -> Option<Vec<DVec2>> {
+pub(super) fn fit_border(placed: &[[Option<DVec2>; 2]]) -> Option<Vec<DVec2>> {
     let common: Vec<_> = placed.iter().filter_map(|&p| Some([p[0]?, p[1]?])).collect();
     if common.len() < 2 {
         return None;
@@ -190,7 +190,7 @@ fn fit_border(placed: &[[Option<DVec2>; 2]]) -> Option<Vec<DVec2>> {
     placed.iter().map(|&p| p[0].or_else(|| Some(a + conformal::product(rotation, p[1]? - b)))).collect()
 }
 
-fn valid_chart(points: &[DVec3], local: &[[usize; 3]], uv: &[DVec2]) -> bool {
+pub(super) fn valid_chart(points: &[DVec3], local: &[[usize; 3]], uv: &[DVec2]) -> bool {
     let mut stretched = 0;
     for face in local {
         let Some((energy, det)) = review::distortion(face.map(|v| points[v]), face.map(|v| uv[v])) else {
