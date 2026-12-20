@@ -26,6 +26,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Added
 
 - **Shared SDF Shell.** Hollow the preceding editable SDF geometry inward with a model-unit wall thickness in the live preview and mesh bake. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#analytic-shell-for-oxyshape)
+- **Shared SDF spline radii.** Editable sweeps support a radius at each control. The CPU bake and ray-marched preview share the same tapered sweep. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#per-control-spline-radii)
 - **Shared SDF retained Push.** Keep an insert and its color inside a socket with an adjustable gap. Existing clearance cuts keep their empty sockets. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#retained-insert-push-for-oxyshape)
 - **Shared SDF Push.** Subtract an editable primitive or group with adjustable model-unit clearance in the preview and mesh bake. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#analytic-push-for-oxyshape)
 - **Shared SDF relief.** Analytic Emboss and Engrave for editable primitives and groups, with model-unit height or depth and matching preview and bake evaluation. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)

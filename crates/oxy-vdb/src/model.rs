@@ -6,7 +6,7 @@ use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode, VdbFloatGrid, VolumeToM
 use coarse::CoarseTile;
 use field::{FieldTile, SampledField};
 use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
-use oxy_mesh::sdf::{EdgeProfile, PreparedStack, spline_distance};
+use oxy_mesh::sdf::{EdgeProfile, PreparedStack, spline_distance, tapered_spline_distance};
 use oxy_mesh::{Aabb, Mesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -24,6 +24,8 @@ mod relief_tests;
 mod scale_tests;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod spline_tests;
 
 pub use appearance::bake_colored_stack;
 
@@ -41,7 +43,14 @@ fn box_distance(p: Vec3, half: Vec3) -> f32 {
 fn shape_distance(shape: Shape, p: Vec3) -> f32 {
     match shape {
         Shape::Sphere { radius } => p.length() - radius,
-        Shape::Spline { controls, radius, .. } => spline_distance(p, &controls.samples(radius), radius),
+        Shape::Spline { controls, radius, .. } => {
+            let (points, radii) = controls.sweep_samples(radius);
+            if let Some(radii) = radii {
+                tapered_spline_distance(p, &points, &radii)
+            } else {
+                spline_distance(p, &points, controls.radius_at(0, radius).unwrap_or(radius))
+            }
+        }
         Shape::Box { size, .. } => box_distance(p, size * 0.5),
         Shape::Cylinder { radius, height, .. } => {
             let q = glam::Vec2::new(p.xz().length() - radius, p.y.abs() - height * 0.5);
@@ -137,11 +146,16 @@ fn operand_distance(stack: &PreparedStack, index: usize, p: Vec3) -> f32 {
             return box_distance(local, half);
         }
         let point = local * scale.inverse;
-        let d = if let (Some(samples), Shape::Spline { radius, .. }) = (&stack.splines[index], primitive.shape) {
-            spline_distance(point, samples, radius)
-        } else {
-            shape_distance(primitive.shape, point)
-        } * scale.minimum;
+        let d =
+            if let (Some(samples), Shape::Spline { controls, radius, .. }) = (&stack.splines[index], primitive.shape) {
+                if let Some(radii) = &stack.spline_radii[index] {
+                    tapered_spline_distance(point, samples, radii)
+                } else {
+                    spline_distance(point, samples, controls.radius_at(0, radius).unwrap_or(radius))
+                }
+            } else {
+                shape_distance(primitive.shape, point)
+            } * scale.minimum;
         // Both estimates are 1-Lipschitz. The box keeps the field above
         // the distance to the enclosing bounds used by blend growth and skipping.
         scale.scaled_half_size.map_or(d, |half| d.max(box_distance(local, half)))

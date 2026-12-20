@@ -1,7 +1,7 @@
 //! Bounded half-resolution sampling for smooth parts of the
 //! signed field. The contour uses the same fine lattice at every seam.
 
-use super::{Operation, Primitive, Shape, compose, field::FieldTile, shape_distance};
+use super::{Operation, Primitive, Shape, box_distance, compose, field::FieldTile, shape_distance};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode};
 use glam::{IVec3, Mat3, Quat, Vec3};
 use oxy_mesh::Aabb;
@@ -13,38 +13,58 @@ const SIDE: usize = LEAF_DIM as usize;
 const INNER: usize = SIDE - 2;
 const BOUNDARY_SAMPLES: usize = LEAF_VOXELS - INNER * INNER * INNER;
 
+// Only these shapes can pass the interpolation error test. Store the compact
+// geometry on each accepted tile so other primitive data stays in the stack.
+#[derive(Clone, Copy)]
+enum CoarseShape {
+    Sphere(f32),
+    Box(Vec3),
+}
+
 #[derive(Clone, Copy)]
 struct Source {
-    primitive: Primitive,
+    shape: CoarseShape,
+    center: Vec3,
+    operation: Operation,
     inverse_rotation: Option<Quat>,
 }
 
+fn is_cutter(operation: Operation) -> bool {
+    matches!(operation, Operation::Subtract | Operation::Push { .. })
+}
+
+fn signed_distance(operation: Operation, distance: f32) -> f32 {
+    if is_cutter(operation) { -(distance - operation.clearance()) } else { distance }
+}
+
 impl Source {
-    fn is_cutter(self) -> bool {
-        matches!(self.primitive.operation, Operation::Subtract | Operation::Push { .. })
-    }
-
-    fn shape_distance(self, point: Vec3) -> f32 {
-        let offset = point - self.primitive.center;
-        shape_distance(self.primitive.shape, self.inverse_rotation.map_or(offset, |rotation| rotation * offset))
-    }
-
-    fn signed_distance(self, distance: f32) -> f32 {
-        if self.is_cutter() { -(distance - self.primitive.operation.clearance()) } else { distance }
+    fn from_primitive(primitive: Primitive, inverse_rotation: Option<Quat>) -> Option<Self> {
+        let shape = match primitive.shape {
+            Shape::Sphere { radius } => CoarseShape::Sphere(radius),
+            Shape::Box { size, .. } => CoarseShape::Box(size),
+            _ => return None,
+        };
+        Some(Self { shape, center: primitive.center, operation: primitive.operation, inverse_rotation })
     }
 
     fn distance(self, point: Vec3) -> f32 {
-        self.signed_distance(self.shape_distance(point))
+        let offset = point - self.center;
+        let local = self.inverse_rotation.map_or(offset, |rotation| rotation * offset);
+        let distance = match self.shape {
+            CoarseShape::Sphere(radius) => local.length() - radius,
+            CoarseShape::Box(size) => box_distance(local, size * 0.5),
+        };
+        signed_distance(self.operation, distance)
     }
 
     fn limits(self, bounds: Aabb) -> (f32, f32) {
-        if let Shape::Sphere { radius } = self.primitive.shape {
-            let offset = (bounds.center() - self.primitive.center).abs();
+        if let CoarseShape::Sphere(radius) = self.shape {
+            let offset = (bounds.center() - self.center).abs();
             let extent = bounds.extent() * 0.5;
             let lo = (offset - extent).max(Vec3::ZERO).length() - radius;
             let hi = (offset + extent).length() - radius;
-            return if self.is_cutter() {
-                let clearance = self.primitive.operation.clearance();
+            return if is_cutter(self.operation) {
+                let clearance = self.operation.clearance();
                 (-(hi - clearance), -(lo - clearance))
             } else {
                 (lo, hi)
@@ -61,15 +81,15 @@ impl Source {
 
     fn smooth_over(self, bounds: Aabb, spacing: f32) -> bool {
         let half_extent = bounds.extent() * 0.5;
-        let offset = bounds.center() - self.primitive.center;
-        match self.primitive.shape {
-            Shape::Sphere { .. } => {
+        let offset = bounds.center() - self.center;
+        match self.shape {
+            CoarseShape::Sphere(_) => {
                 // The distance to the center bounds the sphere field's Hessian.
                 // Trilinear error is at most 3 * (2h)^2 / (8 * min_radius).
                 let min_radius = (offset.abs() - half_extent).max(Vec3::ZERO).length();
                 1.5 * spacing < MAX_ERROR_CELLS * min_radius
             }
-            Shape::Box { size, .. } => {
+            CoarseShape::Box(size) => {
                 let rotation = self.inverse_rotation.unwrap_or(Quat::IDENTITY);
                 let axes = Mat3::from_quat(rotation);
                 let extent = axes.x_axis.abs() * half_extent.x
@@ -88,13 +108,6 @@ impl Source {
                             .all(|other| max[other] < -tolerance && min[axis] > max[other] + tolerance)
                 })
             }
-            Shape::Cylinder { .. }
-            | Shape::TaperedCylinder { .. }
-            | Shape::ProfiledCylinder { .. }
-            | Shape::ChamferedBox { .. }
-            | Shape::Spline { .. }
-            | Shape::Capsule { .. }
-            | Shape::RoundedBox { .. } => false,
         }
     }
 }
@@ -106,9 +119,9 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
     let mut center = f32::INFINITY;
     let mut winner = None;
     for &(primitive, inverse_rotation) in local {
-        let source = Source { primitive, inverse_rotation };
-        let shape = source.shape_distance(bounds.center());
-        let next = source.signed_distance(shape);
+        let offset = bounds.center() - primitive.center;
+        let shape = shape_distance(primitive.shape, inverse_rotation.map_or(offset, |rotation| rotation * offset));
+        let next = signed_distance(primitive.operation, shape);
         let clear = (center - next).abs() > separation + primitive.blend;
         let wins = match primitive.operation {
             Operation::Add => next < center,
@@ -124,7 +137,7 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
             winner = None;
         } else if wins {
             center = next;
-            winner = Some(source);
+            winner = Source::from_primitive(primitive, inverse_rotation);
         }
     }
     winner.filter(|source| source.smooth_over(bounds, spacing))
@@ -273,7 +286,7 @@ mod tests {
         let bounds = Aabb { min: center - Vec3::splat(0.07), max: center + Vec3::splat(0.07) };
         let source = single_source(&local, bounds, 0.02).unwrap();
         let (lo, hi) = source.limits(bounds);
-        assert_eq!(source.primitive.operation, push.operation);
+        assert_eq!(source.operation, push.operation);
         assert!(source.distance(center).abs() < 1e-6 && lo < 0.0 && hi > 0.0);
         for x in [1.25, 1.30, 1.35] {
             assert!((source.distance(Vec3::X * x) - (1.3 - x)).abs() < 1e-6);
