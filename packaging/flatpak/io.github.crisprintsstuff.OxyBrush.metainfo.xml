@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.0.0~beta.12" date="2026-12-20" type="development">
+      <description>
+        <p>Keep locked OxyRemesh guide rows connected through dense projection and add shared SDF operations for OxyShape.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.12</url>
+    </release>
     <release version="6.0.0~beta.11" date="2026-12-19" type="development">
       <description>
         <p>Refine dense OxyRemesh flow and creases, edit UV components directly, and tint Matcaps live.</p>

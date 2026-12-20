@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.12] - 2026-12-20
+
 ### Added
 
 - **Shared SDF Shell.** Hollow the preceding editable SDF geometry inward with a model-unit wall thickness in the live preview and mesh bake. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#analytic-shell-for-oxyshape)
