@@ -164,6 +164,22 @@ and the sides of fingers. Check checker distortion, texel density, and
 overlap alongside shell count. A guided single-shell layout is a separate
 goal for artists who want fewer seams and can direct their placement.
 
+#### Longitudinal seams for limb sections
+
+For a heavily fragmented region that extends along the model's dominant
+axis, try an elongated band with a base rim and one or more distal rims.
+Use surface edges to open the band lengthwise and branch the seam to
+each distal rim. Fit the whole connected band before packing so its
+opposite sides share the same shell. Marked seams and valid charts
+recovered from existing UVs take precedence.
+
+Keep the joined chart only when almost the whole band remains connected,
+with limited directional stretch, variation in texel density, and zero
+overlap after packing. Leave folded pockets and details beyond the
+accepted band in the automatic chart layout. The first pass targets
+arms and regions extending toward the palm. A single shell through all
+the fingertips remains a separate quality target.
+
 On the 38,990-triangle repaired Ork, the current unwrap puts 7,538 of
 7,756 faces from the imported face-and-scalp shell together. Each hand
 region beyond the wrist plane at `|X| > 1.03` has 5,216 triangles. Those
