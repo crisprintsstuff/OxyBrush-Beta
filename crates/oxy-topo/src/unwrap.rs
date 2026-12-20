@@ -7,6 +7,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use crate::uv_cut::UvCutTopology;
 
 mod conformal;
+mod pack;
 mod projected;
 mod review;
 pub use review::{UnwrapReview, review_layout, stretch_count};
@@ -228,7 +229,7 @@ fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize
 }
 
 fn pack_cut(mut flat: Vec<FlatChart>, cut: &UvCutTopology, marked_count: usize) -> Result<Unwrapped, UnwrapError> {
-    let packed = pack(&mut flat, cut.source_vertices.len()).ok_or(UnwrapError::PackingFailed)?;
+    let packed = pack::pack(&mut flat, cut.source_vertices.len()).ok_or(UnwrapError::PackingFailed)?;
     let corners: Vec<_> = cut.triangles.iter().map(|t| t.map(|v| packed[v])).collect();
     if corners.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 0.0) {
         return Err(UnwrapError::PackingFailed);
@@ -313,6 +314,33 @@ fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<
 }
 
 fn flat_chart(vertices: Vec<usize>, mut uv: Vec<DVec2>, scale: f64) -> Option<FlatChart> {
+    // Align elongated shells before packing. Retain the current orientation
+    // when the principal direction would leave a larger rectangle.
+    let (min, max) = bounds(&uv);
+    let size = max - min;
+    let center = uv.iter().copied().sum::<DVec2>() / uv.len() as f64;
+    let covariance = uv
+        .iter()
+        .map(|&point| {
+            let DVec2 { x, y } = point - center;
+            DVec2::new(x * x - y * y, 2.0 * x * y)
+        })
+        .sum::<DVec2>();
+    if covariance.is_finite() && covariance != DVec2::ZERO {
+        let axis = DVec2::from_angle(0.5 * covariance.y.atan2(covariance.x));
+        let rotate = |point: DVec2| DVec2::new(axis.dot(point - center), axis.perp_dot(point - center));
+        let (lo, hi) = uv
+            .iter()
+            .copied()
+            .map(rotate)
+            .fold((DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)), |(lo, hi), point| {
+                (lo.min(point), hi.max(point))
+            });
+        let rotated = hi - lo;
+        if rotated.x * rotated.y < 0.98 * size.x * size.y {
+            uv.iter_mut().for_each(|point| *point = rotate(*point));
+        }
+    }
     let (min, max) = bounds(&uv);
     if (max - min).y > (max - min).x {
         for p in &mut uv {
@@ -420,56 +448,6 @@ pub(crate) fn solve_harmonic(rows: &[Vec<usize>], fixed: &[bool], mut values: Ve
         rr = next;
     }
     (rr <= tolerance).then_some(values)
-}
-
-fn pack(charts: &mut [FlatChart], vertices: usize) -> Option<Vec<Vec2>> {
-    // Rectangular shelves give an explicit non-overlap bound and keep relative
-    // surface areas. Leave four pixels of padding per side at 1024 by default.
-    // Reduce it for unusually fragmented meshes so the padding alone can fit.
-    let pad = (4.0 / 1024.0_f64).min(0.2 / (charts.len() as f64).sqrt().ceil());
-    charts.sort_by(|a, b| b.size.y.total_cmp(&a.size.y));
-    let largest = charts.iter().map(|chart| chart.size.max_element()).fold(0.0, f64::max);
-    let mut lo = 0.0;
-    let mut hi = (1.0 - 2.0 * pad) / largest;
-    let mut offsets = vec![DVec2::ZERO; charts.len()];
-    let mut fit = |scale: f64, write: bool| {
-        let (mut x, mut y, mut height) = (0.0_f64, 0.0_f64, 0.0_f64);
-        for (i, chart) in charts.iter().enumerate() {
-            let size = chart.size * scale + DVec2::splat(2.0 * pad);
-            if x + size.x > 1.0 {
-                y += height;
-                x = 0.0;
-                height = 0.0;
-            }
-            if size.x > 1.0 || y + size.y > 1.0 {
-                return false;
-            }
-            if write {
-                offsets[i] = DVec2::new(x + pad, y + pad);
-            }
-            x += size.x;
-            height = height.max(size.y);
-        }
-        true
-    };
-    for _ in 0..30 {
-        let mid = (lo + hi) * 0.5;
-        if fit(mid, false) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    if lo <= 0.0 || !fit(lo, true) {
-        return None;
-    }
-    let mut output = vec![Vec2::ZERO; vertices];
-    for (chart, offset) in charts.iter().zip(offsets) {
-        for (&v, &p) in chart.vertices.iter().zip(&chart.coordinates) {
-            output[v] = (offset + p * lo).as_vec2();
-        }
-    }
-    Some(output)
 }
 
 #[cfg(test)]

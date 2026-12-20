@@ -179,6 +179,57 @@ impl<'a> Node<'a> {
         }
         ControlFlow::Continue(())
     }
+
+    // Walk two branches together. Disjoint pairs skip whole subtrees,
+    // and a pair of triangles is considered only once.
+    fn visit_pairs(
+        &self,
+        other: &Self,
+        budget: &mut usize,
+        check: &mut impl FnMut(usize, usize),
+    ) -> ControlFlow<SearchStop> {
+        spend(budget)?;
+        if !intersects(self.bounds, other.bounds) {
+            return ControlFlow::Continue(());
+        }
+        let same_node = std::ptr::eq(self, other);
+        match (&self.children, &other.children) {
+            (Children::Leaves(a), Children::Leaves(b)) => {
+                for (i, first) in a.iter().enumerate() {
+                    let start = if same_node { i + 1 } else { 0 };
+                    for second in &b[start..] {
+                        spend(budget)?;
+                        if intersects(first.bounds, second.bounds) {
+                            check(first.index, second.index);
+                        }
+                    }
+                }
+            }
+            (Children::Branch(nodes), _) if same_node => {
+                nodes[0].visit_pairs(&nodes[0], budget, check)?;
+                nodes[0].visit_pairs(&nodes[1], budget, check)?;
+                nodes[1].visit_pairs(&nodes[1], budget, check)?;
+            }
+            (Children::Branch(a), Children::Branch(b)) => {
+                for first in a.iter() {
+                    for second in b.iter() {
+                        first.visit_pairs(second, budget, check)?;
+                    }
+                }
+            }
+            (Children::Branch(nodes), Children::Leaves(_)) => {
+                for node in nodes.iter() {
+                    node.visit_pairs(other, budget, check)?;
+                }
+            }
+            (Children::Leaves(_), Children::Branch(nodes)) => {
+                for node in nodes.iter() {
+                    self.visit_pairs(node, budget, check)?;
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 fn spend(budget: &mut usize) -> ControlFlow<SearchStop> {
@@ -197,25 +248,16 @@ fn find_overlaps(corners: &[[Vec2; 3]], mut budget: usize) -> (Vec<usize>, bool)
     let mut faces: Vec<_> = corners.iter().enumerate().filter_map(|(i, &uv)| Face::new(i, uv)).collect();
     let tree = Node::build(&mut faces);
     let mut overlaps = vec![false; corners.len()];
-    let mut complete = true;
-    for (index, &triangle) in corners.iter().enumerate() {
-        if overlaps[index] {
-            continue;
-        }
-        let Some(face) = Face::new(index, triangle) else { continue };
-        let a = triangle.map(|p| p.as_dvec2());
-        if let ControlFlow::Break(SearchStop::LimitReached) = tree.visit(face.bounds, &mut budget, &mut |other| {
-            if index != other.index && overlaps_area(a, corners[other.index].map(|p| p.as_dvec2())) {
-                overlaps[index] = true;
-                overlaps[other.index] = true;
-                return true;
+    let complete = tree
+        .visit_pairs(&tree, &mut budget, &mut |a, b| {
+            if !(overlaps[a] && overlaps[b])
+                && overlaps_area(corners[a].map(|p| p.as_dvec2()), corners[b].map(|p| p.as_dvec2()))
+            {
+                overlaps[a] = true;
+                overlaps[b] = true;
             }
-            false
-        }) {
-            complete = false;
-            break;
-        }
-    }
+        })
+        .is_continue();
     (overlaps.into_iter().enumerate().filter_map(|(i, overlap)| overlap.then_some(i)).collect(), complete)
 }
 
@@ -232,6 +274,23 @@ pub(super) fn overlaps_area(a: [DVec2; 3], b: [DVec2; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_tiles_clear_the_overlap_budget_and_detect_a_duplicate() {
+        let mut triangles: Vec<_> = (0..64)
+            .flat_map(|y| {
+                (0..64).map(move |x| {
+                    let p = Vec2::new(x as f32, y as f32);
+                    [p, p + Vec2::X * 0.5, p + Vec2::Y * 0.5]
+                })
+            })
+            .collect();
+        let budget = triangles.len() * 12;
+        assert_eq!(find_overlaps(&triangles, budget), (Vec::new(), true));
+        let other = triangles.len();
+        triangles.push(triangles[0]);
+        assert_eq!(find_overlaps(&triangles, budget), (vec![0, other], true));
+    }
 
     #[test]
     fn stretch_is_independent_of_rotation_and_uniform_scale() {
