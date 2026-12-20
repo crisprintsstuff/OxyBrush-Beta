@@ -7,6 +7,8 @@ use glam::{DMat3, DVec2, DVec3, Vec3};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+mod hand;
+
 const MIN_FACES: usize = 384;
 const MAX_FACES: usize = 30_000;
 const SOLVE_WORK: usize = 48_000_000;
@@ -41,8 +43,8 @@ pub(super) fn join(
     let mut result = None;
     let next_label = labels.iter().max()? + 1;
     for (side, (sign, endpoint)) in [(-1.0, -low), (1.0, high)].into_iter().enumerate() {
-        // Try extending into the hand before falling back to the wrist.
-        for reach in [0.075, 0.095] {
+        // Try a hand outline before falling back to a band with open distal rims.
+        for reach in [0.0, 0.075, 0.095] {
             let interval = reach * span..0.32 * span;
             let mut candidate = Vec::new();
             hinted::visit_components(
@@ -75,7 +77,12 @@ pub(super) fn join(
                 continue;
             }
             let source: Vec<_> = candidate.iter().map(|&face| triangles[face]).collect();
-            let Some(chart) = unwrap_band(positions, &source, &local, axis * sign, bulk) else { continue };
+            let chart = if reach == 0.0 {
+                hand::unwrap(positions, &source, &local, axis * sign, bulk)
+            } else {
+                unwrap_band(positions, &source, &local, axis * sign, bulk)
+            };
+            let Some(chart) = chart else { continue };
             let layout =
                 result.get_or_insert_with(|| ChartLayout { labels: labels.to_vec(), corners: corners.to_vec() });
             for (face, uv) in chart {
@@ -210,7 +217,8 @@ fn unwrap_band(
             continue;
         };
         let corners: Vec<_> = cut.triangles.iter().map(|f| f.map(|v| uv[v])).collect();
-        let Some(keep) = hinted::select_region(positions, source, neighbors, &corners, true) else { continue };
+        let policy = hinted::RegionPolicy { recover_overlaps: true, min_coverage: 90, prefer_area: false };
+        let Some(keep) = hinted::select_region(positions, source, neighbors, &corners, policy) else { continue };
         if keep.len() * 100 < source.len() * 98 || !even_enough(positions, source, &corners, &keep) {
             continue;
         }

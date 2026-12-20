@@ -3,6 +3,12 @@
 
 use glam::{DVec2, DVec3};
 
+mod metric;
+mod preconditioner;
+
+pub(super) use metric::balance_density;
+use preconditioner::Cholesky;
+
 pub(super) fn flatten(
     points: &[DVec3],
     faces: &[[usize; 3]],
@@ -46,10 +52,32 @@ pub(super) fn solve(
 pub(super) fn solve_with_limit(
     points: &[DVec3],
     faces: &[[usize; 3]],
+    uv: Vec<DVec2>,
+    fixed: &[bool],
+    iterations: usize,
+    work: &mut usize,
+) -> Option<Vec<DVec2>> {
+    solve_system(points, faces, uv, fixed, iterations, work, false)
+}
+
+pub(super) fn solve_preconditioned(
+    points: &[DVec3],
+    faces: &[[usize; 3]],
+    uv: Vec<DVec2>,
+    fixed: &[bool],
+    work: &mut usize,
+) -> Option<Vec<DVec2>> {
+    solve_system(points, faces, uv, fixed, 2048, work, true)
+}
+
+fn solve_system(
+    points: &[DVec3],
+    faces: &[[usize; 3]],
     mut uv: Vec<DVec2>,
     fixed: &[bool],
     iterations: usize,
     work: &mut usize,
+    preconditioned: bool,
 ) -> Option<Vec<DVec2>> {
     let mut diagonal = vec![0.0; points.len()];
     let mut rows = vec![Vec::<(usize, DVec2)>::new(); points.len()];
@@ -83,26 +111,45 @@ pub(super) fn solve_with_limit(
             return None;
         }
         residual[v] = -(uv[v] * diagonal[v] + rows[v].iter().map(|&(j, m)| product(m, uv[j])).sum::<DVec2>());
-        rows[v].retain(|(j, _)| !fixed[*j]);
-        rows[v].sort_unstable_by_key(|&(j, _)| j);
-        let mut len = 0;
-        for i in 0..rows[v].len() {
-            let (j, coefficient) = rows[v][i];
-            if len > 0 && rows[v][len - 1].0 == j {
-                rows[v][len - 1].1 += coefficient;
-            } else {
-                rows[v][len] = (j, coefficient);
-                len += 1;
-            }
+        compact_row(&mut rows[v], fixed);
+    }
+    let factor = preconditioned.then(|| Cholesky::new(&diagonal, &rows, &free));
+    iterate(&mut uv, &free, &diagonal, &rows, residual, iterations, work, factor.as_ref())?;
+    Some(uv)
+}
+
+fn compact_row(row: &mut Vec<(usize, DVec2)>, fixed: &[bool]) {
+    row.retain(|(j, _)| !fixed[*j]);
+    row.sort_unstable_by_key(|&(j, _)| j);
+    let mut len = 0;
+    for i in 0..row.len() {
+        let (j, coefficient) = row[i];
+        if len > 0 && row[len - 1].0 == j {
+            row[len - 1].1 += coefficient;
+        } else {
+            row[len] = (j, coefficient);
+            len += 1;
         }
-        rows[v].truncate(len);
     }
-    let mut direction = vec![DVec2::ZERO; points.len()];
+    row.truncate(len);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn iterate(
+    uv: &mut [DVec2],
+    free: &[usize],
+    diagonal: &[f64],
+    rows: &[Vec<(usize, DVec2)>],
+    mut residual: Vec<DVec2>,
+    iterations: usize,
+    work: &mut usize,
+    factor: Option<&Cholesky>,
+) -> Option<()> {
+    let mut direction = vec![DVec2::ZERO; uv.len()];
     let mut applied = direction.clone();
-    for &v in &free {
-        direction[v] = residual[v] / diagonal[v];
-    }
-    let mut rr = preconditioned_norm(&free, &residual, &diagonal);
+    let mut conditioned = direction.clone();
+    let mut rr = precondition(free, diagonal, factor, &residual, &mut conditioned);
+    direction.copy_from_slice(&conditioned);
     let tolerance = rr * 1e-12 + 1e-30;
     for _ in 0..iterations {
         if rr <= tolerance {
@@ -113,7 +160,7 @@ pub(super) fn solve_with_limit(
             break;
         };
         *work = remaining;
-        for &v in &free {
+        for &v in free {
             applied[v] =
                 direction[v] * diagonal[v] + rows[v].iter().map(|&(j, m)| product(m, direction[j])).sum::<DVec2>();
         }
@@ -122,24 +169,38 @@ pub(super) fn solve_with_limit(
         if denom <= 0.0 || !step.is_finite() {
             return None;
         }
-        for &v in &free {
+        for &v in free {
             uv[v] += direction[v] * step;
             residual[v] -= applied[v] * step;
         }
-        let next = preconditioned_norm(&free, &residual, &diagonal);
+        let next = precondition(free, diagonal, factor, &residual, &mut conditioned);
         let beta = next / rr;
-        for &v in &free {
-            direction[v] = residual[v] / diagonal[v] + direction[v] * beta;
+        for &v in free {
+            direction[v] = conditioned[v] + direction[v] * beta;
         }
         rr = next;
     }
-    uv.iter().all(|p| p.is_finite()).then_some(uv)
+    uv.iter().all(|p| p.is_finite()).then_some(())
 }
 
 pub(super) fn product(a: DVec2, b: DVec2) -> DVec2 {
     DVec2::new(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x)
 }
 
-fn preconditioned_norm(free: &[usize], residual: &[DVec2], diagonal: &[f64]) -> f64 {
-    free.iter().map(|&v| residual[v].length_squared() / diagonal[v]).sum()
+fn precondition(
+    free: &[usize],
+    diagonal: &[f64],
+    factor: Option<&Cholesky>,
+    residual: &[DVec2],
+    conditioned: &mut [DVec2],
+) -> f64 {
+    if let Some(factor) = factor {
+        factor.apply(free, residual, conditioned);
+        free.iter().map(|&v| residual[v].dot(conditioned[v])).sum()
+    } else {
+        for &v in free {
+            conditioned[v] = residual[v] / diagonal[v];
+        }
+        free.iter().map(|&v| residual[v].length_squared() / diagonal[v]).sum()
+    }
 }

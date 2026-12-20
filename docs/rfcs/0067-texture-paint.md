@@ -176,9 +176,13 @@ recovered from existing UVs take precedence.
 Keep the joined chart only when almost the whole band remains connected,
 with limited directional stretch, variation in texel density, and zero
 overlap after packing. Leave folded pockets and details beyond the
-accepted band in the automatic chart layout. The first pass targets
-arms and regions extending toward the palm. A single shell through all
-the fingertips remains a separate quality target.
+accepted band in the automatic chart layout. For a band with several distal branches, first try a cut along the
+hand outline while leaving part of the seam joined. Balance the fit's
+angular distortion and texel density before packing. Retain the connected
+part only if it covers most of the arm and a substantial part of the
+fingertips without overlaps or triangles with very low relative density.
+Faces that fail those checks remain in separate shells. A single shell
+through all the fingertips remains a separate quality target.
 
 On the 38,990-triangle repaired Ork, the current unwrap puts 7,538 of
 7,756 faces from the imported face-and-scalp shell together. Each hand

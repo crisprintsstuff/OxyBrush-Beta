@@ -165,7 +165,8 @@ fn flatten(
             continue;
         };
         let corners: Vec<_> = cut.triangles.iter().map(|f| f.map(|v| uv[v])).collect();
-        if let Some(connected) = select_region(positions, &source, &local_neighbors, &corners, recover_overlaps) {
+        let policy = RegionPolicy { recover_overlaps, min_coverage: 90, prefer_area: false };
+        if let Some(connected) = select_region(positions, &source, &local_neighbors, &corners, policy) {
             let retained = connected.len();
             if best.as_ref().is_none_or(|(count, _)| retained > *count) {
                 best = Some((retained, connected.into_iter().map(|i| (faces[i], corners[i])).collect()));
@@ -194,12 +195,19 @@ pub(super) fn local_neighbors(
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RegionPolicy {
+    pub recover_overlaps: bool,
+    pub min_coverage: usize,
+    pub prefer_area: bool,
+}
+
 pub(super) fn select_region(
     positions: &[Vec3],
     source: &[[u32; 3]],
     neighbors: &[Neighbors],
     corners: &[[DVec2; 3]],
-    recover_overlaps: bool,
+    policy: RegionPolicy,
 ) -> Option<Vec<usize>> {
     let mut valid = Vec::with_capacity(corners.len());
     let preview: Vec<_> = corners
@@ -209,7 +217,7 @@ pub(super) fn select_region(
             let area = (b - a).perp_dot(c - a);
             let keep = area.is_finite() && area > 0.0;
             valid.push(keep);
-            if keep || !recover_overlaps { [a, b, c] } else { [Vec2::ZERO; 3] }
+            if keep || !policy.recover_overlaps { [a, b, c] } else { [Vec2::ZERO; 3] }
         })
         .collect();
     let review = review::review_layout(positions, source, &preview);
@@ -236,11 +244,11 @@ pub(super) fn select_region(
         connected
     };
     let mut connected = largest_connected(&valid);
-    if recover_overlaps && !review.overlapping.is_empty() {
+    if policy.recover_overlaps && !review.overlapping.is_empty() {
         let mut candidates: Vec<_> = review
             .overlapping
             .into_iter()
-            .filter(|face| review.stretched.binary_search(face).is_err())
+            .filter(|face| policy.prefer_area || review.stretched.binary_search(face).is_err())
             .map(|face| {
                 let p = source[face].map(|v| positions[v as usize].as_dvec3());
                 let (edges, joined, perimeter) = (0..3).fold((0, 0.0, 0.0), |(edges, joined, perimeter), side| {
@@ -248,18 +256,22 @@ pub(super) fn select_region(
                     let supported = neighbors[face][side].is_some_and(|link| !link.marked && valid[link.face]);
                     (edges + usize::from(supported), joined + if supported { length } else { 0.0 }, perimeter + length)
                 });
-                (face, edges, joined / perimeter)
+                (face, edges, joined / perimeter, (p[1] - p[0]).cross(p[2] - p[0]).length_squared())
             })
             .collect();
         // Two short edges can connect a thin triangle as strongly as one
         // long edge. Try both orders and keep the larger connected region.
-        for by_length in [false, true] {
-            candidates.sort_unstable_by(|&(a, edges_a, support_a), &(b, edges_b, support_b)| {
-                let rank = if by_length { support_b.total_cmp(&support_a) } else { edges_b.cmp(&edges_a) };
+        for order in 0..if policy.prefer_area { 3 } else { 2 } {
+            candidates.sort_unstable_by(|&(a, edges_a, support_a, area_a), &(b, edges_b, support_b, area_b)| {
+                let rank = match order {
+                    0 => edges_b.cmp(&edges_a),
+                    1 => support_b.total_cmp(&support_a),
+                    _ => area_b.total_cmp(&area_a),
+                };
                 rank.then_with(|| a.cmp(&b))
             });
             let mut kept = valid.clone();
-            review::recover_clear_faces(&preview, &mut kept, candidates.iter().map(|&(face, _, _)| face));
+            review::recover_clear_faces(&preview, &mut kept, candidates.iter().map(|&(face, _, _, _)| face));
             let recovered = largest_connected(&kept);
             if recovered.len() > connected.len() {
                 connected = recovered;
@@ -273,7 +285,7 @@ pub(super) fn select_region(
         kept[i] = true;
     }
     let stretched = review.stretched.iter().filter(|&&face| kept[face]).count();
-    if connected.len() * 10 < source.len() * 9 || stretched * 20 > connected.len() {
+    if connected.len() * 100 < source.len() * policy.min_coverage || stretched * 20 > connected.len() {
         return None;
     }
     Some(connected)
