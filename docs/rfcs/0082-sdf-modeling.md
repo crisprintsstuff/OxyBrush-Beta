@@ -558,3 +558,35 @@ Settled previews reuse unaffected field and contour tiles.
 [Kizamu, §§4.2, 4.4, 5.1–5.3, 7.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
 [Quadratic smooth minimum](https://iquilezles.org/articles/smin/)
+
+## Analytic Emboss and Engrave for OxyShape
+
+An editable primitive or group can use `Operation::Emboss { height }` or
+`Operation::Engrave { depth }` from `oxy_mesh::sdf`. Both values are finite
+model-unit distances from zero through `MAX_SIZE`. A zero distance preserves
+the preceding field and its color in geometry mode.
+
+The analytic operand clips the relief as a three-dimensional footprint.
+Place it across the intended surface and extend it past the desired cap.
+Given preceding field `f` and operand distance `d`, Emboss takes
+`max(blend_min(f, d), f - height)`. Engrave takes
+`min(-blend_min(-f, d), f + depth)`. The existing smooth or chamfer blend
+shapes the joins while the cap limits each operation. Relief applies in
+stack order and uses the prior field, including any preceding relief.
+A group combines and mirrors its footprint before applying its outer
+operation once. A group's uniform scale scales its children's relief
+distances. The outer operation retains its model-unit height or depth.
+
+The same `Stack` goes to `oxy_vdb::model::bake_stack`,
+`bake_mirrored_stack`, or `bake_colored_stack` and to
+`oxy_render::SdfPreview`. A colored relief operand uses the existing
+join colors on its modified surface. Color-only operands still preserve
+the geometry field. Mesh-based bakes extend signed source sampling when
+relief reaches beyond the usual narrow band.
+
+Recipes with either operation use `SDFM` version 19. Each primitive and
+group record stores a little-endian f32 relief distance alongside its
+operation code, with zero for the existing Boolean operations. Older
+recipes retain their previous encoding. A reader without version 19
+support can still open the baked `PIEC` geometry. The editable recipe
+requires a version 19 reader.

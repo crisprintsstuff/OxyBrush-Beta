@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Shared SDF relief.** Analytic Emboss and Engrave for editable primitives and groups, with model-unit height or depth and matching preview and bake evaluation. [RFC 0082](docs/rfcs/0082-sdf-modeling.md)
+
 ### Changed
 
 - **OxyRemesh coarse guide strips.** Refine a fitted strip around one locked open guide on a closed mesh, keeping its center row connected through subdivision and projection. [RFC 0044](docs/rfcs/0044-auto-retopology.md#lock-an-open-edge-row)
