@@ -249,6 +249,11 @@ pub enum Operation {
     Push {
         clearance: f32,
     },
+    /// Cut a socket around the operand and retain the operand as an insert.
+    /// Gap is measured in model units. Zero gap produces a hard union.
+    RetainedPush {
+        gap: f32,
+    },
     /// Hollow the preceding field inward by this wall thickness in model units.
     /// Zero thickness leaves the field unchanged.
     Shell {
@@ -282,6 +287,7 @@ impl Operation {
     pub const fn distance_parameter(self) -> f32 {
         match self {
             Self::Push { clearance } => clearance,
+            Self::RetainedPush { gap } => gap,
             Self::Shell { thickness } => thickness,
             _ => self.relief_amount(),
         }
@@ -289,7 +295,9 @@ impl Operation {
 
     pub fn valid(self) -> bool {
         match self {
-            Self::Push { clearance } => clearance.is_finite() && clearance >= 0.0,
+            Self::Push { clearance } | Self::RetainedPush { gap: clearance } => {
+                clearance.is_finite() && clearance >= 0.0
+            }
             _ => (0.0..=MAX_SIZE).contains(&self.distance_parameter()),
         }
     }
@@ -300,13 +308,19 @@ impl Operation {
             Self::Engrave { depth } => Self::Engrave { depth: depth * scale },
             // A clearance at this limit already removes every supported shape.
             Self::Push { clearance } => Self::Push { clearance: (clearance * scale).min(f32::MAX) },
+            Self::RetainedPush { gap } => Self::RetainedPush { gap: (gap * scale).min(f32::MAX) },
             Self::Shell { thickness } => Self::Shell { thickness: thickness * scale },
             _ => self,
         }
     }
 
+    /// Whether this operation can produce a solid from an empty field.
+    pub const fn seeds_surface(self) -> bool {
+        matches!(self, Self::Add | Self::RetainedPush { .. })
+    }
+
     fn grows_surface(self) -> bool {
-        self == Self::Add || matches!(self, Self::Emboss { height } if height > 0.0)
+        self.seeds_surface() || matches!(self, Self::Emboss { height } if height > 0.0)
     }
 }
 
@@ -564,6 +578,11 @@ fn grow_stack_bounds(bounds: &mut Aabb, growth: &mut f32, operand: Aabb, operati
             }
             *bounds = bounds.union(&operand);
         }
+        Operation::RetainedPush { .. } => {
+            // Socket blending only removes material. The retained insert
+            // contributes its own bounds without any blend expansion.
+            *bounds = bounds.union(&operand);
+        }
         Operation::Emboss { height } if height > 0.0 && !bounds.is_empty() => {
             // The relief is limited both by the preceding field offset and
             // by the blended union. Intersect their enclosing boxes.
@@ -782,7 +801,7 @@ impl<'a> Stack<'a> {
             let members = group
                 .range()
                 .filter(|&i| self.primitives[i].enabled)
-                .skip_while(|&i| self.primitives[i].operation != Operation::Add || styles.shapes[i].paint_only);
+                .skip_while(|&i| !self.primitives[i].operation.seeds_surface() || styles.shapes[i].paint_only);
             for index in members {
                 let (p, rotation) = group.transform_shape(self.primitives[index]);
                 prepared.mirrors[prepared.shapes.len()] = mirrors.shapes[index];
@@ -893,6 +912,25 @@ impl PreparedStack {
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn retained_push_validates_gap_and_adds_only_the_insert_to_bounds() {
+        let ball = Shape::Sphere { radius: 0.5 };
+        let insert = Primitive { blend: 1.0, ..Primitive::new(ball, Vec3::X, Operation::RetainedPush { gap: 4.0 }) };
+        let stack = Stack::flat(std::slice::from_ref(&insert));
+        assert!(stack.valid());
+        assert_eq!(stack.bounds(Aabb::EMPTY), insert.bounds());
+        assert_eq!(stack.bounds(Aabb::EMPTY).max.x, 1.5);
+        for gap in [-0.1, f32::NAN, f32::INFINITY] {
+            assert!(!Operation::RetainedPush { gap }.valid());
+        }
+
+        let groups = [Group { scale: 1.5, ..Group::new(0, 1, Vec3::ZERO) }];
+        let stack = Stack { primitives: &[insert], groups: &groups };
+        let prepared = stack.prepare(Vec3::ZERO);
+        assert_eq!(prepared.shapes[0].0.operation, Operation::RetainedPush { gap: 6.0 });
+        assert_eq!(prepared.bounds(Aabb::EMPTY).max.x, 2.25);
+    }
 
     #[test]
     fn local_scale_is_validated_and_precedes_primitive_and_group_rotation() {

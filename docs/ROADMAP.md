@@ -52,7 +52,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-20 (OxyRemesh field hierarchy, dense UV packing, UV fragment joins, hand-outline seams, and local SDF scaling, RFCs 0044, 0067, and 0082)
+> **Last updated:** 2026-12-20 (OxyRemesh field hierarchy, dense UV packing, UV fragment joins, hand-outline seams, local SDF scaling, and retained-insert Push, RFCs 0044, 0067, and 0082)
 
 
 

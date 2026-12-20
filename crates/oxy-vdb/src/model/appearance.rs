@@ -5,7 +5,7 @@ use oxy_mesh::sdf::{
 };
 use rayon::prelude::*;
 
-use super::{bake_mirrored_stack, compose, operand_distance};
+use super::{bake_mirrored_stack, compose, operand_distance, retained_push_socket};
 
 /// Sample the colors of an analytic stack at the contour's vertices.
 /// Paint operands preserve the geometry bake's field, lattice, and topology.
@@ -86,6 +86,10 @@ impl Sample {
             Operation::Subtract | Operation::Engrave { .. } => (-self.distance, other.distance),
             Operation::Intersect => (-self.distance, -other.distance),
             Operation::Push { clearance } => (-self.distance, other.distance - clearance),
+            Operation::RetainedPush { gap } => {
+                let socket = retained_push_socket(self.distance, other.distance, gap, width, profile);
+                return if other.distance <= socket { other } else { Self { distance: socket, ..self } };
+            }
             Operation::Shell { .. } => {
                 return Self { distance: compose(self.distance, other.distance, operation, width, profile), ..self };
             }
