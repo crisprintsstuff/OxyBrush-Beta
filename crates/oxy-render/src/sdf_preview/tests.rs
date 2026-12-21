@@ -836,6 +836,58 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         assert!(u16::from(green[1]) > u16::from(green[0]) * 2, "group color survives radial repetition");
     }
 
+    // An array must render exactly like consecutive source duplicates, including
+    // the flat unstyled path and the grouped path with a nonzero pivot.
+    {
+        use oxy_mesh::sdf::{ArraySpace, LinearArray};
+        let step = LinearArray { enabled: true, count: 2, spacing: Vec3::X * 0.74, space: ArraySpace::World };
+        let body = sphere(0.22, Vec3::NEG_X * 0.37, Operation::Add).with_local_scale(Vec3::new(1.1, 0.88, 1.0));
+        let array = [body.with_array(step)];
+        styles.set(OperandStyles::default());
+        let flat = [body, Primitive { center: body.center + step.spacing, ..body }];
+        let draw = |renderer: &mut ViewportRenderer, stack| {
+            render_stack(renderer, &view, &settings, &[], Some((stack, false)))
+        };
+        assert_eq!(draw(&mut renderer, Stack::flat(&array)), draw(&mut renderer, Stack::flat(&flat)));
+
+        let group = Group {
+            center: Vec3::new(-0.37, -0.35, 0.0),
+            degrees: Vec3::Z * 35.0,
+            scale: 1.25,
+            ..Group::new(0, 1, body.center)
+        };
+        let rise = LinearArray { spacing: Vec3::Y * 0.7, ..step };
+        let groups = [group.with_array(rise)];
+        let stack = Stack { primitives: &array, groups: &groups };
+        let mut colors = OperandStyles::default();
+        colors.groups[0].color = Some([40, 200, 35]);
+        styles.set(colors);
+        let ray = draw(&mut renderer, stack);
+        let second =
+            Primitive { center: body.center + group.rotation().conjugate() * step.spacing / group.scale, ..body };
+        let explicit = [body, second, body, second];
+        let pairs =
+            [Group { count: 2, ..group }, Group { start: 2, count: 2, center: group.center + rise.spacing, ..group }];
+        let mut repeated = colors;
+        repeated.groups[1] = colors.groups[0];
+        styles.set(repeated);
+        assert_eq!(ray, draw(&mut renderer, Stack { primitives: &explicit, groups: &pairs }));
+        let mut contour =
+            oxy_vdb::model::bake_colored_stack(stack, mirrors.get(), &colors, 64, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        let (common, union) = similarity(&raster, &ray);
+        assert!(common * 100 > union * 95, "array silhouette {common}/{union}");
+        for g in pairs {
+            for p in [body, second] {
+                for image in [&ray, &raster] {
+                    let pixel = image[pixel_at(g.to_world(p.center))];
+                    assert!(u16::from(pixel[1]) > u16::from(pixel[0]) * 2);
+                }
+            }
+        }
+    }
+
     // Follow Shell with a section cut so the same view can see both walls.
     let section = Primitive::new(
         Shape::Box { size: Vec3::new(0.94, 0.95, 1.5), degrees: Vec3::ZERO },
