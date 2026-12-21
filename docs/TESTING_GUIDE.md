@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.13](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.13).
+Download [OxyBrush Beta 6.0.0-beta.14](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.14).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.13](https://github.com/crisprintsstuff/OxyBru
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.13-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.14-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.0.0-beta.14 workflow
+
+1. Open **Tools > SDF modeling…**. Set **Color** on the base shape. Add a shape that crosses the surface, give it a second color, and turn on **Paint only**. Adjust **Feather** and compare the ray-marched preview and baked colors. Save the editable model, reopen the `.oxb`, change the paint color, and update the model in place.
+2. In a compatible OxyShape build, export a colored SDF stack as an editable `.oxb`. Open it in OxyBrush, change a swatch, save, and import the project back into OxyShape. Check that disabled rows retain their colors and paint flags.
+3. On a sculpt with a locked guide, enable **Refine coarse flow** and compare previews with **Try shared chart grid** off and on. Check the reported method, guide continuity, and creases in the wireframe.
 
 ## 6.0.0-beta.13 workflow
 
