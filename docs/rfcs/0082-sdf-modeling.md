@@ -719,3 +719,36 @@ after its enabled byte and before any spline controls. Earlier recipes
 load with identity factors. Recipes using identity throughout keep their
 earlier encodings, and readers that lack version 22 can still open the
 baked geometry.
+
+## Radial and mirror symmetry for OxyShape
+
+`Primitive::with_symmetry` and `Group::with_symmetry` select one
+`OperandSymmetry` per row. `Radial { axis, repetitions }` takes world X,
+Y, or Z through the origin. It evaluates equally spaced rotations and
+uses the nearest copy, including the original. One repetition keeps the
+original by itself. The maximum is 12 repetitions per operand and 192
+primitive evaluations per sample after multiplying member copies by
+their group's copies. Copies share the original stack row.
+
+`Mirror { axis, width, profile }` reflects across the world-origin plane
+perpendicular to the axis. A positive width uses a smooth or chamfered
+union of the original and reflected fields. The independent mirror
+width stays in model units, including on transformed members. At zero
+width the union is hard. Explicit symmetry takes precedence over legacy
+`OperandMirrors` on the same row. Existing callers using only that API
+still get a hard mirror.
+
+Local scale and the primitive and group transforms apply before member
+symmetry. Each member's copies combine before that member's Boolean.
+Group symmetry then repeats the complete result of the group's internal
+Booleans before the group applies its operation to the preceding stack.
+Copies inherit colors and paint behavior. For mirrored groups with a
+positive width the same blend weights control the field and color join.
+
+`SDFM` version 25 adds `mode:u8 axis:u8 parameter:u8 width:f32` after
+primitive scale and after group blend width. Mode 0 has all remaining
+fields zero. Mode 1 uses parameter 0 for smooth or 1 for chamfer. Mode
+2 stores the repetition count in the parameter and a zero width. Axis
+codes 0, 1, and 2 mean X, Y, and Z. Older recipes load without explicit
+symmetry and still save in their earliest compatible encodings. Boolean
+and spline codes retain their existing layout.

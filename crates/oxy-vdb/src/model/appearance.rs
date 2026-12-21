@@ -1,7 +1,8 @@
 use glam::Vec3;
 use oxy_mesh::Mesh;
 use oxy_mesh::sdf::{
-    BlendProfile, MAX_SHAPES, OperandMirrors, OperandStyle, OperandStyles, Operation, PreparedStack, Stack,
+    BlendProfile, MAX_SHAPES, OperandMirrors, OperandStyle, OperandStyles, OperandSymmetry, Operation, PreparedStack,
+    Stack,
 };
 use rayon::prelude::*;
 
@@ -19,7 +20,7 @@ pub fn bake_colored_stack(
     if styles.is_empty() {
         return bake_mirrored_stack(stack, mirrors, resolution, adaptive_detail);
     }
-    if !stack.valid() {
+    if !stack.valid_with_mirrors(&mirrors) {
         return Err("SDF stack has invalid operands or exceeds its resolution limit");
     }
     let mut primitives = stack.primitives.to_vec();
@@ -67,6 +68,10 @@ struct Sample {
 
 impl Sample {
     const EMPTY: Self = Self { distance: f32::INFINITY, color: Vec3::ONE };
+
+    fn nearer(self, other: Self) -> Self {
+        if other.distance < self.distance { other } else { self }
+    }
 
     fn combine(self, other: Self, operation: Operation, width: f32, profile: BlendProfile, paint: bool) -> Self {
         if paint {
@@ -121,13 +126,21 @@ fn sample(stack: &PreparedStack, colors: &[Vec3; MAX_SHAPES], groups: &[Option<V
     for (i, group) in stack.groups.iter().enumerate() {
         field = fold(p, field, next..group.start);
         let inner = |p| fold(p, Sample::EMPTY, group.start..group.end);
-        let mut hit = inner(p);
-        if let Some(axis) = group.mirror {
-            let reflected = inner(stack.reflect(p, axis));
-            if reflected.distance < hit.distance {
-                hit = reflected;
+        let original = inner(p);
+        let mut hit = match group.symmetry {
+            OperandSymmetry::None => original,
+            symmetry @ OperandSymmetry::Mirror { width, profile, .. } => {
+                let reflected = inner(stack.symmetry_sample(symmetry, p, 1));
+                if width == 0.0 {
+                    original.nearer(reflected)
+                } else {
+                    original.combine(reflected, Operation::Add, width, profile, false)
+                }
             }
-        }
+            symmetry @ OperandSymmetry::Radial { repetitions, .. } => {
+                (1..repetitions).fold(original, |hit, copy| hit.nearer(inner(stack.symmetry_sample(symmetry, p, copy))))
+            }
+        };
         hit.color = groups[i].unwrap_or(hit.color);
         field = field.combine(hit, group.operation, group.blend, group.blend_profile, group.style.paint_only);
         next = group.end;

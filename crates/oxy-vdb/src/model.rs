@@ -26,13 +26,16 @@ mod scale_tests;
 mod shell_tests;
 #[cfg(test)]
 mod spline_tests;
+#[cfg(test)]
+mod symmetry_tests;
 
 pub use appearance::bake_colored_stack;
 
 pub use oxy_mesh::sdf::{
     BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
-    MAX_GRAB_RADIUS_FRACTION, MAX_POSITION, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS,
-    MAX_STROKE_POINTS, MIN_RESOLUTION, MIN_SIZE, MeshSource, OperandMirrors, Operation, Primitive, Shape, Stack,
+    MAX_GRAB_RADIUS_FRACTION, MAX_POSITION, MAX_RADIAL_REPETITIONS, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE,
+    MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MAX_SYMMETRY_EVALUATIONS, MIN_RESOLUTION, MIN_SIZE, MeshSource,
+    OperandMirrors, OperandSymmetry, Operation, Primitive, Shape, Stack,
 };
 
 fn box_distance(p: Vec3, half: Vec3) -> f32 {
@@ -119,10 +122,7 @@ fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
     for group in &stack.groups {
         field = compose_primitives(field, stack, next..group.start, p);
         let inner = |sample| compose_primitives(f32::INFINITY, stack, group.start..group.end, sample);
-        let mut operand = inner(p);
-        if let Some(axis) = group.mirror {
-            operand = operand.min(inner(stack.reflect(p, axis)));
-        }
+        let operand = symmetric_distance(stack, group.symmetry, p, inner);
         field = compose(field, operand, group.operation, group.blend, group.blend_profile);
         next = group.end;
     }
@@ -160,8 +160,25 @@ fn operand_distance(stack: &PreparedStack, index: usize, p: Vec3) -> f32 {
         // the distance to the enclosing bounds used by blend growth and skipping.
         scale.scaled_half_size.map_or(d, |half| d.max(box_distance(local, half)))
     };
-    let shape = distance(p);
-    stack.mirrors[index].map_or(shape, |axis| shape.min(distance(stack.reflect(p, axis))))
+    symmetric_distance(stack, primitive.symmetry, p, distance)
+}
+
+fn symmetric_distance(
+    stack: &PreparedStack,
+    symmetry: OperandSymmetry,
+    p: Vec3,
+    distance: impl Fn(Vec3) -> f32,
+) -> f32 {
+    let original = distance(p);
+    match symmetry {
+        OperandSymmetry::None => original,
+        OperandSymmetry::Mirror { width, profile, .. } => {
+            blend_min(original, distance(stack.symmetry_sample(symmetry, p, 1)), width, profile)
+        }
+        OperandSymmetry::Radial { repetitions, .. } => {
+            (1..repetitions).fold(original, |field, copy| field.min(distance(stack.symmetry_sample(symmetry, p, copy))))
+        }
+    }
 }
 
 fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: BlendProfile) -> f32 {
@@ -477,7 +494,7 @@ pub fn bake_mirrored_stack(
     if mirrors.is_empty() {
         return bake_stack(None, stack, &[], resolution, adaptive_detail);
     }
-    if !(MIN_RESOLUTION..=MAX_BAKE_RESOLUTION).contains(&resolution) || !stack.valid() {
+    if !(MIN_RESOLUTION..=MAX_BAKE_RESOLUTION).contains(&resolution) || !stack.valid_with_mirrors(&mirrors) {
         return Err("SDF stack has invalid operands or exceeds its resolution limit");
     }
     let bounds = stack.prepare_with_mirrors(Vec3::ZERO, mirrors).bounds(Aabb::EMPTY);
@@ -892,8 +909,10 @@ impl StrokePreviewCache {
             && layout.dense
             && resolution >= 64
             && stack.groups.is_empty()
-            // The analytic coarse interpolant's error bounds assume unscaled primitives.
-            && !stack.primitives.iter().any(|p| p.enabled && (p.local_scale != Vec3::ONE || matches!(p.shape, Shape::Spline { .. })));
+            // The analytic coarse interpolant assumes a single unscaled copy.
+            && !stack.primitives.iter().any(|p| {
+                p.enabled && (p.local_scale != Vec3::ONE || p.symmetry.copies() > 1 || matches!(p.shape, Shape::Spline { .. }))
+            });
         // Match the lattice and the entire stored stroke prefix before
         // reusing a field, including after undo or a divergent edit.
         let matches = |saved: &Checkpoint| {
