@@ -90,8 +90,9 @@ impl Scene {
             return None;
         }
         let has_spline = stack.primitives.iter().any(|p| p.enabled && matches!(p.shape, Shape::Spline { .. }));
-        let prepared = (!stack.groups.is_empty() || !mirrors.is_empty() || has_spline || !styles.is_empty())
-            .then(|| stack.prepare_with_styles(Vec3::ZERO, mirrors, styles));
+        let prepared =
+            (!stack.groups.is_empty() || !mirrors.is_empty() || has_spline || stack.has_arrays() || !styles.is_empty())
+                .then(|| stack.prepare_with_styles(Vec3::ZERO, mirrors, styles));
         let bounds = prepared.as_ref().map_or_else(|| stack.bounds(Aabb::EMPTY), |stack| stack.bounds(Aabb::EMPTY));
         if bounds.is_empty() {
             return None;

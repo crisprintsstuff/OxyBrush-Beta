@@ -5,6 +5,8 @@ use crate::symmetry::Axis;
 use glam::{EulerRot, Mat3, Quat, Vec3};
 
 mod appearance;
+mod array;
+pub use array::{ArraySpace, ExpandedStack, LinearArray};
 mod operand_symmetry;
 mod spline;
 pub use appearance::{OperandStyle, OperandStyles};
@@ -476,6 +478,7 @@ pub struct Primitive {
     pub blend: f32,
     pub blend_profile: BlendProfile,
     pub symmetry: OperandSymmetry,
+    pub array: Option<LinearArray>,
     pub enabled: bool,
 }
 
@@ -491,6 +494,7 @@ impl Primitive {
             blend: 0.0,
             blend_profile: BlendProfile::Smooth,
             symmetry: OperandSymmetry::None,
+            array: None,
             enabled: true,
         }
     }
@@ -498,6 +502,11 @@ impl Primitive {
     /// Set local factors. `valid` checks that all three factors are supported.
     pub fn with_local_scale(mut self, scale: Vec3) -> Self {
         self.local_scale = scale;
+        self
+    }
+
+    pub fn with_array(mut self, array: LinearArray) -> Self {
+        self.array = Some(array);
         self
     }
 
@@ -513,6 +522,7 @@ impl Primitive {
             && self.center.abs().max_element() <= MAX_POSITION
             && self.local_scale.to_array().into_iter().all(|factor| Self::LOCAL_SCALE_RANGE.contains(&factor))
             && self.symmetry.valid()
+            && self.array.is_none_or(|a| a.allowed(self.operation))
             && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 
@@ -522,6 +532,12 @@ impl Primitive {
     }
 
     pub fn bounds_with_rotation(self, rotation: Quat) -> Aabb {
+        if self.array.is_some() {
+            return LinearArray::offsets(self.array, rotation).fold(Aabb::EMPTY, |bounds, offset| {
+                let copy = Self { center: self.center + offset, array: None, ..self };
+                bounds.union(&copy.symmetry.bounds(copy.base_bounds(rotation), Vec3::ZERO))
+            });
+        }
         self.symmetry.bounds(self.base_bounds(rotation), Vec3::ZERO)
     }
 
@@ -570,6 +586,9 @@ impl Default for PreparedLocalScale {
 /// field and extend the surface beyond the operands. Keep earlier additive
 /// bounds even after cutters, since subsequent blends can use that field.
 pub fn primitive_bounds(primitives: &[Primitive], mut bounds: Aabb) -> Aabb {
+    if primitives.iter().any(|p| p.array.is_some()) {
+        return Stack::flat(primitives).prepare(Vec3::ZERO).bounds(bounds);
+    }
     let mut growth = 0.0;
     for p in primitives.iter().filter(|p| p.enabled && p.operation.grows_surface()) {
         grow_stack_bounds(&mut bounds, &mut growth, p.bounds(), p.operation, p.blend_profile.bound_growth(p.blend));
@@ -626,6 +645,7 @@ pub struct Group {
     pub blend: f32,
     pub blend_profile: BlendProfile,
     pub symmetry: OperandSymmetry,
+    pub array: Option<LinearArray>,
     pub enabled: bool,
 }
 
@@ -644,12 +664,18 @@ impl Group {
             blend: 0.0,
             blend_profile: BlendProfile::Smooth,
             symmetry: OperandSymmetry::None,
+            array: None,
             enabled: true,
         }
     }
 
     pub fn range(self) -> std::ops::Range<usize> {
         self.start..self.start.saturating_add(self.count)
+    }
+
+    pub fn with_array(mut self, array: LinearArray) -> Self {
+        self.array = Some(array);
+        self
     }
 
     pub fn with_symmetry(mut self, symmetry: OperandSymmetry) -> Self {
@@ -703,14 +729,16 @@ impl Group {
                 Shape::RoundedBox { size: size * self.scale, rounding: rounding * self.scale, degrees }
             }
         };
-        let rotation =
-            if matches!(shape, Shape::Sphere { .. }) && p.local_scale.min_element() == p.local_scale.max_element() {
-                Quat::IDENTITY
-            } else if self.degrees == Vec3::ZERO {
-                p.shape.rotation()
-            } else {
-                (self.rotation() * p.shape.rotation()).normalize()
-            };
+        let rotation = if matches!(shape, Shape::Sphere { .. })
+            && p.local_scale.min_element() == p.local_scale.max_element()
+            && p.array.is_none()
+        {
+            Quat::IDENTITY
+        } else if self.degrees == Vec3::ZERO {
+            p.shape.rotation()
+        } else {
+            (self.rotation() * p.shape.rotation()).normalize()
+        };
         (
             Primitive {
                 shape,
@@ -724,6 +752,17 @@ impl Group {
     }
 
     pub fn bounds(self, members: &[Primitive]) -> Aabb {
+        if self.array.is_some() || members.iter().any(|p| p.array.is_some()) {
+            let groups = [Self { start: 0, count: members.len(), ..self }];
+            let stack = Stack { primitives: members, groups: &groups };
+            let Ok(expanded) = stack.expand_arrays(OperandMirrors::default(), &OperandStyles::default()) else {
+                return Aabb::EMPTY;
+            };
+            return expanded
+                .groups
+                .iter()
+                .fold(Aabb::EMPTY, |bounds, g| bounds.union(&g.bounds(&expanded.primitives[g.range()])));
+        }
         let bounds = members.iter().fold(Aabb::EMPTY, |bounds, &p| {
             let (p, rotation) = self.transform_shape(p);
             bounds.union(&p.bounds_with_rotation(rotation))
@@ -738,6 +777,7 @@ impl Group {
             && Self::SCALE_RANGE.contains(&self.scale)
             && self.operation.valid()
             && self.symmetry.valid()
+            && self.array.is_none_or(|a| a.allowed(self.operation))
             && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 }
@@ -773,6 +813,13 @@ impl<'a> Stack<'a> {
 
     /// Apply the same evaluation budget when existing clients use legacy mirrors.
     pub fn valid_with_mirrors(self, mirrors: &OperandMirrors) -> bool {
+        if self.has_arrays() {
+            return self.expand_arrays(*mirrors, &OperandStyles::default()).is_ok();
+        }
+        self.valid_rows() && self.symmetry_evaluations(mirrors) <= MAX_SYMMETRY_EVALUATIONS
+    }
+
+    fn valid_rows(self) -> bool {
         let mut after = 0;
         self.primitives.len() <= MAX_SHAPES
             && self.primitives.iter().all(|p| p.valid())
@@ -784,7 +831,6 @@ impl<'a> Stack<'a> {
                 after = range.end;
                 valid
             })
-            && self.symmetry_evaluations(mirrors) <= MAX_SYMMETRY_EVALUATIONS
     }
 
     fn symmetry_evaluations(self, mirrors: &OperandMirrors) -> usize {
@@ -817,6 +863,16 @@ impl<'a> Stack<'a> {
     }
 
     pub fn prepare_with_styles(self, origin: Vec3, mirrors: OperandMirrors, styles: &OperandStyles) -> PreparedStack {
+        if self.has_arrays() {
+            return match self.expand_arrays(mirrors, styles) {
+                Ok(expanded) => expanded.stack().prepare_rows(origin, OperandMirrors::default(), &expanded.styles),
+                Err(_) => Stack::flat(&[]).prepare_rows(origin, mirrors, styles),
+            };
+        }
+        self.prepare_rows(origin, mirrors, styles)
+    }
+
+    fn prepare_rows(self, origin: Vec3, mirrors: OperandMirrors, styles: &OperandStyles) -> PreparedStack {
         let mut prepared = PreparedStack {
             shapes: Vec::with_capacity(self.primitives.len()),
             groups: Vec::new(),

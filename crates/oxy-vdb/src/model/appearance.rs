@@ -63,6 +63,15 @@ fn styled_contour(
     styles: &OperandStyles,
     contour: impl FnOnce(Stack<'_>, OperandMirrors) -> Result<Option<Mesh>, &'static str>,
 ) -> Result<Option<Mesh>, &'static str> {
+    // Expand before splitting paint from geometry so masks, groups and style
+    // indices refer to the same copies. Volume strokes run after this stack.
+    let expanded;
+    let (stack, mirrors, styles) = if stack.has_arrays() {
+        expanded = stack.expand_arrays(mirrors, styles)?;
+        (expanded.stack(), OperandMirrors::default(), &expanded.styles)
+    } else {
+        (stack, mirrors, styles)
+    };
     if styles.is_empty() {
         return contour(stack, mirrors);
     }

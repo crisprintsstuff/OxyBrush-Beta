@@ -240,6 +240,9 @@
 //!   enables the sRGB swatch and flag 2 selects color-only behavior. A
 //!   final flag precedes the optional 32-byte baked-color digest. The
 //!   generated surface can be read without this section.
+//!   Version 27 appends one array tag per primitive, then per group.
+//!   0 = absent, 1 = disabled, 2 = enabled. Each nonzero tag is followed
+//!   by count:u8, space:u8 (0 world, 1 local), spacing:f32*3 in XYZ order.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3235,6 +3238,7 @@ const SDF_RETAINED_PUSH_VERSION: u32 = 23;
 const SDF_SPLINE_RADII_VERSION: u32 = 24;
 const SDF_OPERAND_SYMMETRY_VERSION: u32 = 25;
 const SDF_OPERAND_STYLES_VERSION: u32 = 26;
+const SDF_ARRAY_VERSION: u32 = 27;
 const SDF_SYMMETRY_BYTES: usize = 7;
 const SDF_STYLE_BYTES: usize = 4;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
@@ -3251,7 +3255,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v22 local scale
     + 4 * oxy_mesh::sdf::MAX_SPLINE_CONTROLS * oxy_mesh::sdf::MAX_SHAPES // SDFM v24 control radii
     + 2 * SDF_SYMMETRY_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v25 operand symmetry
-    + 2 * SDF_STYLE_BYTES * oxy_mesh::sdf::MAX_SHAPES + 33; // SDFM v26 styles and color digest
+    + 2 * SDF_STYLE_BYTES * oxy_mesh::sdf::MAX_SHAPES + 33 // SDFM v26 styles and color digest
+    + 2 * (3 + SDF_POINT_BYTES) * oxy_mesh::sdf::MAX_SHAPES; // SDFM v27 arrays
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3355,7 +3360,10 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         .iter()
         .take(model.primitives.len())
         .chain(model.styles.groups.iter().take(model.groups.len()));
-    let version = if styles.clone().any(|style| *style != Default::default()) {
+    let arrays = model.primitives.iter().map(|p| p.array).chain(model.groups.iter().map(|g| g.array));
+    let version = if arrays.clone().any(|a| a.is_some()) {
+        SDF_ARRAY_VERSION
+    } else if styles.clone().any(|style| *style != Default::default()) {
         SDF_OPERAND_STYLES_VERSION
     } else if model.primitives.iter().any(|p| p.symmetry != OperandSymmetry::None)
         || model.groups.iter().any(|g| g.symmetry != OperandSymmetry::None)
@@ -3427,7 +3435,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_OPERAND_STYLES_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_ARRAY_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3579,6 +3587,20 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             raw.extend_from_slice(&color_digest);
         }
     }
+    if version >= SDF_ARRAY_VERSION {
+        for array in arrays {
+            let Some(array) = array else {
+                raw.push(0);
+                continue;
+            };
+            raw.push(1 + u8::from(array.enabled));
+            raw.push(array.count);
+            raw.push(u8::from(array.space == oxy_mesh::sdf::ArraySpace::Local));
+            for value in array.spacing.to_array() {
+                raw.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
     raw
 }
 
@@ -3600,7 +3622,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_OPERAND_STYLES_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_ARRAY_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3690,7 +3712,8 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             }
             _ => return Err(invalid()),
         };
-        let primitive = Primitive { shape, center, local_scale, operation, blend, blend_profile, symmetry, enabled };
+        let primitive =
+            Primitive { shape, center, local_scale, operation, blend, blend_profile, symmetry, array: None, enabled };
         if !primitive.valid() {
             return Err(invalid());
         }
@@ -3808,11 +3831,9 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 blend,
                 blend_profile,
                 symmetry,
+                array: None,
                 enabled,
             });
-        }
-        if !(Stack { primitives: &primitives, groups: &groups }).valid() {
-            return Err(invalid());
         }
     }
     let mut styles = OperandStyles::default();
@@ -3831,6 +3852,29 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             1 => baked_colors = Some(r.take(32)?.try_into().expect("32 bytes")),
             _ => return Err(invalid()),
         }
+    }
+    if version >= SDF_ARRAY_VERSION {
+        use oxy_mesh::sdf::{ArraySpace, LinearArray};
+        for slot in primitives.iter_mut().map(|p| &mut p.array).chain(groups.iter_mut().map(|g| &mut g.array)) {
+            let enabled = match r.u8()? {
+                0 => continue,
+                1 => false,
+                2 => true,
+                _ => return Err(invalid()),
+            };
+            let count = r.u8()?;
+            let space = match r.u8()? {
+                0 => ArraySpace::World,
+                1 => ArraySpace::Local,
+                _ => return Err(invalid()),
+            };
+            let spacing = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+            *slot = Some(LinearArray { enabled, count, spacing, space });
+        }
+    }
+    let stack = Stack { primitives: &primitives, groups: &groups };
+    if !stack.valid() || (version >= SDF_ARRAY_VERSION && !stack.has_arrays()) {
+        return Err(invalid());
     }
     if r.pos != raw.len()
         || !(source.is_some()
@@ -4955,6 +4999,12 @@ fn decode_multires_parts(r: &mut Reader) -> Result<MultiresParts> {
 
 /// Write atomically: temp file in the same directory, flush, then rename.
 pub fn save(scene: &SceneData, path: &Path) -> Result<()> {
+    for model in scene.pieces.iter().filter_map(|piece| piece.sdf_model.as_ref()) {
+        let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
+        if stack.has_arrays() && !stack.valid() {
+            return Err(Error::Corrupt("invalid SDF array recipe".into()));
+        }
+    }
     write_atomic(&RealFs, path, &encode(scene)).map_err(Error::Io)
 }
 
@@ -5298,6 +5348,54 @@ mod tests {
         piece.sdf_model = Some(Box::new(model.clone()));
         let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn sdf_array_recipe_preserves_source_strokes_and_all_modifier_states() {
+        use oxy_mesh::sdf::{
+            ArraySpace, BrushOperation, BrushStroke, Group, LinearArray, MeshSource, OperandStyle, OperandSymmetry,
+            Operation, Primitive, Shape, SplinePoints,
+        };
+        use oxy_mesh::symmetry::Axis;
+
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.0);
+        let controls = SplinePoints::new(&[Vec3::ZERO, Vec3::Y]).unwrap().with_radii(&[0.2, 0.45]).unwrap();
+        let p =
+            Primitive::new(Shape::Spline { controls, radius: 0.2, degrees: Vec3::X * 25.0 }, Vec3::X, Operation::Add)
+                .with_symmetry(OperandSymmetry::Radial { axis: Axis::Z, repetitions: 3 });
+        let mut model = crate::sdf::SdfModel::new(vec![p, Primitive { enabled: false, ..p }, p], 64, &mesh);
+        model.groups.push(Group::new(0, 2, Vec3::Y));
+        model.styles.shapes[2] = OperandStyle { color: Some([18, 54, 180]), paint_only: true };
+        model.source = Some(std::sync::Arc::new(MeshSource::new(mesh.positions, mesh.triangles).unwrap()));
+        model.brush_strokes.push(BrushStroke::new(BrushOperation::PaintMask, 0.25, 0.0, vec![Vec3::X]));
+        let old = encode_sdf_model(&model);
+        assert_eq!(old[..4], 26_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&old).unwrap(), model);
+
+        let a = LinearArray { enabled: true, count: 2, spacing: Vec3::new(-0.5, 0.0, 0.2), space: ArraySpace::Local };
+        model.primitives[1].array = Some(LinearArray { enabled: false, count: 16, ..a });
+        model.primitives[2].array = Some(LinearArray { count: 1, space: ArraySpace::World, ..a });
+        model.groups[0].array = Some(a);
+        let raw = encode_sdf_model(&model);
+        assert_eq!(raw[..4], 27_u32.to_le_bytes());
+        let decoded = decode_sdf_model(&raw).unwrap();
+        assert_eq!(decoded, model);
+        assert_eq!(encode_sdf_model(&decoded), raw);
+        let group = raw.len() - 15;
+        let axis = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + 1;
+        for (i, b) in
+            [(axis, 9), (group, 3), (group + 1, 0), (group + 1, 17), (group + 1, 8), (group + 2, 2), (old.len() + 2, 0)]
+        {
+            let mut bad = raw.clone();
+            bad[i] = b;
+            assert!(decode_sdf_model(&bad).is_err(), "accepted byte {i} = {b}");
+        }
+        for value in [f32::NAN, f32::INFINITY, 40_000.0] {
+            let mut bad = raw.clone();
+            bad[group + 3..group + 7].copy_from_slice(&value.to_le_bytes());
+            assert!(decode_sdf_model(&bad).is_err());
+        }
+        assert!(decode_sdf_model(&raw[..raw.len() - 1]).is_err());
     }
 
     #[test]
