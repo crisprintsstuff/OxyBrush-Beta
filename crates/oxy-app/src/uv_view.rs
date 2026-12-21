@@ -18,12 +18,13 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 mod edges;
 mod island_transform;
 mod selection;
+mod wire;
 use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
 use island_transform::{IslandEditor, primary_release};
 use selection::{Component, SelectionGesture};
+pub(crate) use wire::UvTargetFormat;
+use wire::Wire;
 
-const MAX_DRAWN_EDGES: usize = 12_000;
-const MAX_DRAWN_BORDERS: usize = 32_000;
 const UV_DIVIDER_WIDTH: f32 = 8.0;
 const MIN_PANE_WIDTH: f32 = 172.0;
 const SEAM_PICK_PT: f32 = 9.0;
@@ -33,56 +34,6 @@ const STRETCH_COLOR: Color32 = Color32::from_rgb(242, 198, 83);
 const OVERLAP_COLOR: Color32 = Color32::from_rgb(255, 104, 126);
 const ACTIVE_ISLAND_COLOR: Color32 = Color32::from_rgb(80, 194, 252);
 const PIN_COLOR: Color32 = Color32::from_rgb(108, 226, 177);
-
-/// Keep the complete wireframe at close zoom. On dense views, give each
-/// UV-space cell its own share of the budget so islands later in mesh order
-/// retain detail as the pane pans across earlier islands.
-struct WireDetail {
-    visible: [Vec2; 2],
-    cells_per_uv: f32,
-    per_cell: usize,
-    lines: Vec<(Vec2, egui::Shape)>,
-    counts: Option<HashMap<glam::I64Vec2, usize>>,
-}
-
-impl WireDetail {
-    fn new(rect: Rect, visible: [Vec2; 2], scale: f32) -> Self {
-        let cell = 64.0_f32.max(rect.width().max(rect.height()) / 60.0);
-        let cols = ((rect.width() + 12.0) / cell).ceil() as usize + 1;
-        let rows = ((rect.height() + 12.0) / cell).ceil() as usize + 1;
-        Self {
-            visible,
-            cells_per_uv: scale / cell,
-            per_cell: MAX_DRAWN_EDGES / (cols * rows).max(1),
-            lines: Vec::new(),
-            counts: None,
-        }
-    }
-
-    fn push(&mut self, at: Vec2, line: egui::Shape) {
-        if self.counts.is_none() && self.lines.len() == MAX_DRAWN_EDGES {
-            self.counts = Some(HashMap::new());
-            for (at, line) in std::mem::take(&mut self.lines) {
-                self.push(at, line);
-            }
-        }
-        if let Some(counts) = &mut self.counts {
-            let cell = (at.clamp(self.visible[0], self.visible[1]).as_dvec2() * f64::from(self.cells_per_uv))
-                .floor()
-                .as_i64vec2();
-            let used = counts.entry(cell).or_default();
-            if *used >= self.per_cell {
-                return;
-            }
-            *used += 1;
-        }
-        self.lines.push((at, line));
-    }
-
-    fn lines(self) -> impl Iterator<Item = egui::Shape> {
-        self.lines.into_iter().map(|(_, line)| line)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SeamTool {
@@ -151,6 +102,32 @@ struct LayoutDraft {
     show_stretch: bool,
     show_overlap: bool,
     revision: u64,
+}
+
+impl LayoutDraft {
+    fn highlights(&self, view: &edges::UvCanvas, [lo, hi]: [Vec2; 2]) -> egui::Mesh {
+        let mut highlights = egui::Mesh::default();
+        for (shown, faces, color) in [
+            (self.show_stretch, &self.review.stretched, STRETCH_COLOR),
+            (self.show_overlap, &self.review.overlapping, OVERLAP_COLOR),
+        ] {
+            if !shown {
+                continue;
+            }
+            let tint = color.gamma_multiply(0.55);
+            for &face in faces {
+                let points @ [a, b, c] = self.layout.corners[face];
+                if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all() {
+                    let start = highlights.vertices.len() as u32;
+                    for point in points {
+                        highlights.colored_vertex(view.screen(point), tint);
+                    }
+                    highlights.add_triangle(start, start + 1, start + 2);
+                }
+            }
+        }
+        highlights
+    }
 }
 
 struct LayoutJob {
@@ -278,7 +255,6 @@ impl Layout {
                 id
             })
             .collect();
-        // Keep island outlines first when tessellation exceeds the pane's draw budget.
         edges.sort_by_key(|edge| edge.shared);
         let fans = (0..uv_parents.len()).map(|i| root(&mut uv_parents, i) as u32).collect();
         Self { islands, corners, fans, edges, bounds: [lo, hi], island_bounds, count }
@@ -871,23 +847,9 @@ impl UvView {
                 }
             }
         }
+        let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
         if let Some(draft) = &self.draft {
-            let mut highlights = egui::Mesh::default();
-            for (shown, faces, color) in [
-                (draft.show_stretch, &draft.review.stretched, STRETCH_COLOR),
-                (draft.show_overlap, &draft.review.overlapping, OVERLAP_COLOR),
-            ] {
-                if shown {
-                    let step = faces.len().div_ceil(MAX_DRAWN_EDGES).max(1);
-                    for &face in faces.iter().step_by(step) {
-                        let start = highlights.vertices.len() as u32;
-                        for point in layout.corners[face] {
-                            highlights.colored_vertex(screen(point), color.gamma_multiply(0.55));
-                        }
-                        highlights.add_triangle(start, start + 1, start + 2);
-                    }
-                }
-            }
+            let highlights = draft.highlights(&view, [visible_lo, visible_hi]);
             if !highlights.indices.is_empty() {
                 painter.add(egui::Shape::mesh(highlights));
             }
@@ -925,12 +887,11 @@ impl UvView {
         };
         let point_click =
             if editing_points { click.map(|pos| layout.pick_pin(view.uv(pos), 7.0 / view.scale, None)) } else { None };
-        let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
         let proposed = self.draft.as_ref().filter(|draft| draft.show_proposed).map(|draft| &draft.proposed);
-        let mut wire = WireDetail::new(response.rect, [visible_lo, visible_hi], view.scale);
-        let mut borders = Vec::new();
+        let mut wire = Wire::default();
+        let mut borders = Wire::default();
+        let mut accents = Wire::default();
         let mut nearest = None::<(f32, UvEdge, bool)>;
-        let mut border_limit = false;
         for edge in &layout.edges {
             let id = layout.islands[edge.face];
             let points =
@@ -947,61 +908,42 @@ impl UvView {
                     nearest = Some((distance, key, edge.shared));
                 }
             }
-            if !edge.shared && borders.len() == MAX_DRAWN_BORDERS {
-                border_limit = true;
-                continue;
-            }
-            let stroke = if editing_edges && self.edge_editor.selected(key) {
-                Stroke::new(2.0, ui.visuals().selection.stroke.color)
+            if editing_edges && self.edge_editor.selected(key) {
+                accents.line(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
             } else if seams.binary_search(&edge.vertices).is_ok() {
-                Stroke::new(1.6, SEAM_COLOR)
+                accents.line(segment, Stroke::new(1.6, SEAM_COLOR));
             } else if !edge.shared && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
-                Stroke::new(1.6, PROPOSED_COLOR)
+                accents.line(segment, Stroke::new(1.6, PROPOSED_COLOR));
             } else if selected.contains(&id) {
-                Stroke::new(1.6, ACTIVE_ISLAND_COLOR)
+                accents.line(segment, Stroke::new(1.6, ACTIVE_ISLAND_COLOR));
             } else if edge.shared {
-                Stroke::new(1.0, Color32::from_gray(108))
+                wire.line(segment, Stroke::new(1.0, Color32::from_gray(108)));
             } else {
-                Stroke::new(1.2, Color32::from_gray(167))
-            };
-            let line = egui::Shape::line_segment(segment, stroke);
-            if edge.shared {
-                wire.push((a + b) * 0.5, line);
-            } else {
-                borders.push(line);
+                borders.line(segment, Stroke::new(1.2, Color32::from_gray(167)));
             }
         }
-        painter.extend(wire.lines());
-        painter.extend(borders);
+        wire.append(borders);
+        wire.append(accents);
         if editing_points {
-            let mut dots = WireDetail::new(response.rect, [visible_lo, visible_hi], view.scale);
-            let mut selected_dots = Vec::new();
+            let mut selected_dots = Wire::default();
+            let point_rect = response.rect.expand(4.0);
             for (index, &fan) in layout.fans.iter().enumerate() {
                 if index != fan as usize || layout.islands[index / 3] == 0 {
                     continue;
                 }
                 let uv = transformed_point(layout.corners[index / 3][index % 3], index / 3, index % 3);
                 let point = screen(uv);
-                if response.rect.contains(point) {
+                if point_rect.contains(point) {
                     if self.points.contains(&fan) {
-                        selected_dots.push(egui::Shape::circle_filled(point, 3.2, SEAM_COLOR));
+                        selected_dots.point(point, 3.2, SEAM_COLOR);
                     } else {
-                        dots.push(uv, egui::Shape::circle_filled(point, 1.6, Color32::GRAY));
+                        wire.point(point, 1.6, Color32::GRAY);
                     }
                 }
             }
-            painter.extend(dots.lines());
-            painter.extend(selected_dots);
+            wire.append(selected_dots);
         }
-        if border_limit {
-            painter.text(
-                response.rect.left_bottom() + egui::vec2(4.0, -4.0),
-                egui::Align2::LEFT_BOTTOM,
-                "Zoom in to see more island edges",
-                egui::TextStyle::Small.resolve(ui.style()),
-                ui.visuals().text_color(),
-            );
-        }
+        wire.paint(&painter, layout.edges.len());
         let mut drawn_pins = HashSet::new();
         for &pin in pins {
             let Some(&point) = layout.fans.get(pin as usize) else { continue };
@@ -2086,19 +2028,28 @@ mod tests {
     }
 
     #[test]
-    fn dense_wire_budget_keeps_detail_for_later_islands_when_panning() {
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 480.0));
-        for left in [0.0, 0.1] {
-            let mut wire = WireDetail::new(rect, [Vec2::new(left, 0.0), Vec2::new(left + 1.0, 0.75)], 640.0);
-            let shape = |color| egui::Shape::line_segment([Pos2::ZERO, Pos2::new(1.0, 1.0)], Stroke::new(1.0, color));
-            for _ in 0..MAX_DRAWN_EDGES + 30 {
-                wire.push(Vec2::new(0.24, 0.3), shape(Color32::GRAY));
-            }
-            wire.push(Vec2::new(0.8, 0.3), shape(SEAM_COLOR));
-            let lines: Vec<_> = wire.lines().collect();
-            assert!(lines.len() <= MAX_DRAWN_EDGES);
-            assert_eq!(lines.last(), Some(&shape(SEAM_COLOR)));
-        }
+    fn dense_review_preserves_visible_faces_in_both_overlays() {
+        let mut editor = paint_editor(oxy_mesh::primitives::icosphere(0, 1.0));
+        let ctx = egui::Context::default();
+        preview(&mut editor, &ctx, LayoutRequest::Unwrap);
+        let draft = editor.uv_view.draft.as_mut().unwrap();
+        let visible = [Vec2::ZERO, Vec2::X, Vec2::Y];
+        let mut corners = vec![visible; 12_002];
+        corners[0] = visible.map(|p| p + Vec2::splat(2.0));
+        draft.layout.corners = corners;
+        draft.review.stretched = (0..12_002).collect();
+        draft.review.overlapping = (0..12_002).collect();
+        draft.show_stretch = true;
+        draft.show_overlap = true;
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let response = ui.allocate_response(egui::vec2(640.0, 480.0), egui::Sense::hover());
+            let view = EdgeEditor::default().view(&response, [Vec2::ZERO, Vec2::ONE], false).unwrap();
+            let both = draft.highlights(&view, [Vec2::ZERO, Vec2::ONE]);
+            assert_eq!(both.indices.len(), 2 * 12_001 * 3);
+            draft.show_stretch = false;
+            let single = draft.highlights(&view, [Vec2::splat(2.0), Vec2::splat(3.0)]);
+            assert_eq!(single.indices.len(), 3);
+        });
     }
 
     #[test]

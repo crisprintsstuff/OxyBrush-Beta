@@ -36,14 +36,17 @@ without editing the texture, UVs, or undo history.
 
 Drag the divider to resize either view. Scroll or pinch to zoom the UV pane
 and middle-drag to pan. The 3D camera keeps its view. **Fit UVs** frames the
-entire layout. When dense wireframes exceed the draw budget, the UV pane
-keeps interior lines across the visible atlas and shows full detail as you zoom in.
+entire layout. Keep every visible edge, border and point when panning or
+zooming. Keep the same level of detail as more shells enter the pane.
+For dense layouts, batch strokes and points as GPU instances clipped to the
+UV pane. Choose the drawing path from the full layout so the same mesh
+keeps the same appearance throughout navigation. Draw every visible
+stretch and overlap highlight. Picking and selection use the original UVs.
 
 Inspection supports existing UVs across tiles on pieces up to 500,000
-triangles. Dense layouts prioritize visible island borders over internal
-edges. Zoom in to inspect edges that exceed the drawing limit. A 3D pick
-can distinguish overlapping charts that occupy the same coordinates. The
-2D view keeps the current chart selected when it is among the hits.
+triangles. A 3D pick can distinguish overlapping charts that occupy the
+same coordinates. The 2D view keeps the current chart selected when it
+is among the hits.
 
 ## Base color layers
 
