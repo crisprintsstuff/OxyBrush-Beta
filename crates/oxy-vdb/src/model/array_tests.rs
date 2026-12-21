@@ -72,6 +72,7 @@ fn sdf_array_masks_and_volume_strokes_match_one_pass_after_the_stack() {
     assert!(preview.to_data() == expected.to_data());
     let plain = bake_stack(Some(&source), Stack::flat(&rows[..1]), &strokes, 32, false).unwrap().unwrap();
     assert!(plain.positions == preview.positions && plain.triangles == preview.triangles);
-    let invalid = [body.with_array(LinearArray { count: 16, ..array }), paint];
+    let copies = body.with_array(LinearArray { count: 16, ..array });
+    let invalid = [copies, copies, copies, copies, paint];
     assert!(bake_stack_with_styles(None, Stack::flat(&invalid), &styles, &[], 32, false).is_err());
 }

@@ -71,6 +71,10 @@ struct Uniforms {
     group_count: [u32; 4],
 }
 
+// WebGPU guarantees a 16 KiB uniform binding. Keep the complete analytic
+// stack in one binding, including the final group and shape.
+const _: () = assert!(std::mem::size_of::<Uniforms>() <= 16 * 1024);
+
 struct Scene {
     bounds: Aabb,
     shapes: [ShapeUniform; MAX_SHAPES],
