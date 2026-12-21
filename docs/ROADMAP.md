@@ -56,7 +56,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-21 (face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
+> **Last updated:** 2026-12-21 (UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
 
 
 
@@ -64,6 +64,7 @@
 
 | | |
 |---|---|
+| **UV seam loops** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-marking) Hold Ctrl/Cmd to preview an edge loop, then click to mark or clear it in one Undo step. |
 | **Unwrap by face groups** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-by-face-groups) uses group borders alone or with marked seams, holds UV pins and previews additional cuts. |
 | **Auto Unwrap** | [RFC 0067](rfcs/0067-texture-paint.md#keep-automatic-islands-connected) recovers thin faces on dense remeshes by retrying shell orientation inside the packing margin. |
 | **Project viewport** | [RFC 0088](rfcs/0088-project-viewport.md) saves working cameras, split layout, scene matcap, lights, and shading in `.oxb` projects. |
@@ -233,8 +234,6 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 the connected head chart. Test texel density, distortion, overlap, and undoable UV edits. On the same Ork, measure
 quad spacing, guide alignment, and how closely OxyRemesh hits the face target. Use eyelids, hole rims, the open tube,
 and the two-cutout sheet to verify closed loops, preserved openings, and predictable recovery.
-
-- **Manual UV seams** · Offer face group borders alone or combined with marked seams as unwrap inputs. Let Ctrl-click mark a whole edge loop in the seam tool.
 
 - [Delete and dissolve edges in Poly Edit](rfcs/0040-poly-edit-delete-edge.md)
   exposes separate actions for opening a hole and merging faces.

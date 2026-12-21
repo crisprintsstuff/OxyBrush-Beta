@@ -73,7 +73,17 @@ triangle limits above.
 
 In **Paint > UV view**, select **Mark seam** or **Clear seam** and click
 interior edges in the 3D viewport. Editing shows the piece's wireframe.
-Marked edges use a depth-tested highlight and each edit is undoable.
+Hold **Ctrl** (**Cmd** on macOS) over an edge to preview the path in
+orange. Click with the key held to mark or clear that path as one Undo
+step. A plain click edits one edge. Marked edges use a depth-tested
+highlight.
+
+Trace both directions through vertices with four visible polygon edges,
+skipping triangulation diagonals. Stop at an open boundary, a hidden face,
+a pole or an ambiguous junction. A closed loop visits each edge once.
+Face group borders do not stop the trace. **Face groups + marked seams**
+uses the union of both sets of cuts, including where they cross.
+
 A piece can have marks before it has UV coordinates. The marks save with
 single-level pieces in the optional `UVSM` section. The unwrap uses those
 marks as cuts. Marks are stored separately from coordinates

@@ -17,6 +17,7 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 mod edges;
 mod island_transform;
+mod seam_loop;
 mod selection;
 mod wire;
 use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
@@ -716,10 +717,12 @@ impl UvView {
             ui.add_enabled_ui(can_mark && self.layout_job.is_none(), |ui| {
                 let previous = self.seam_tool;
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Inspect, "Inspect");
-                ui.selectable_value(&mut self.seam_tool, SeamTool::Mark, "Mark seam")
-                    .on_hover_text("Click an interior edge on the model to mark it for unwrapping");
-                ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam")
-                    .on_hover_text("Click a marked edge on the model to clear the mark");
+                ui.selectable_value(&mut self.seam_tool, SeamTool::Mark, "Mark seam").on_hover_text(
+                    "Click an interior edge on the model to mark it. Ctrl/Cmd+click marks the whole edge loop.",
+                );
+                ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam").on_hover_text(
+                    "Click a marked edge on the model to clear it. Ctrl/Cmd+click clears marks along the loop.",
+                );
                 ui.add_enabled_ui(self.layout.as_ref().is_some_and(|layout| layout.count > 0), |ui| {
                     ui.selectable_value(&mut self.seam_tool, SeamTool::Pin, "UV pins")
                         .on_hover_text("Click a UV point to pin or unpin it. Scroll to zoom.");
@@ -1534,8 +1537,8 @@ impl Editor {
         self.uv_seam_wire_piece()?;
         match self.uv_view.seam_tool {
             SeamTool::Inspect | SeamTool::Pin => None,
-            SeamTool::Mark => Some("Click an interior edge to mark a seam · drag empty space to orbit"),
-            SeamTool::Clear => Some("Click a marked edge to clear it · drag empty space to orbit"),
+            SeamTool::Mark => Some("Click to mark a seam · Ctrl/Cmd+click to mark an edge loop"),
+            SeamTool::Clear => Some("Click to clear a seam · Ctrl/Cmd+click to clear an edge loop"),
         }
     }
 
@@ -1569,24 +1572,44 @@ impl Editor {
             .map(|(_, edge)| edge)
     }
 
+    pub(crate) fn uv_loop_modifier(&self) -> bool {
+        let keys = self.active_modifiers();
+        keys.ctrl && !keys.alt && !keys.shift
+    }
+
+    fn uv_seam_selection(&self, position: Vec2) -> Option<Vec<[u32; 2]>> {
+        let edge = self.uv_edge_at(position)?;
+        Some(if self.uv_loop_modifier() { seam_loop::trace(&self.scene.active().mesh, edge) } else { vec![edge] })
+    }
+
     /// Consume a click on a seam. Misses continue to orbit the viewport.
     pub(crate) fn edit_uv_seam(&mut self, position: Vec2) -> bool {
-        let Some(edge) = self.uv_edge_at(position) else { return false };
+        let Some(edges) = self.uv_seam_selection(position) else { return false };
         if self.job_blocks_active() {
             return true;
         }
         let mark = self.uv_view.seam_tool == SeamTool::Mark;
         let piece = self.scene.active_mut();
-        if piece.mesh.set_uv_seam(edge, mark) {
-            let label = if mark { "Mark UV seam" } else { "Clear UV seam" };
-            let step = oxy_history::Step::UvSeam {
-                piece: piece.id,
-                topology: piece.mesh.topology_version(),
-                edge,
-                previous: !mark,
-            };
-            self.history.record(label, step);
-            self.status = if mark { "Marked UV seam" } else { "Cleared UV seam" }.into();
+        let mut steps = Vec::new();
+        for &edge in &edges {
+            if piece.mesh.set_uv_seam(edge, mark) {
+                steps.push(oxy_history::Step::UvSeam {
+                    piece: piece.id,
+                    topology: piece.mesh.topology_version(),
+                    edge,
+                    previous: !mark,
+                });
+            }
+        }
+        if !steps.is_empty() {
+            let verb = if mark { "Mark" } else { "Clear" };
+            if edges.len() == 1 {
+                self.status = format!("{verb}ed UV seam");
+                self.history.record(format!("{verb} UV seam"), steps.pop().unwrap());
+            } else {
+                self.status = format!("{verb}ed UV seam loop ({} edges)", edges.len());
+                self.history.record_compound(format!("{verb} UV seam loop"), steps);
+            }
         }
         true
     }
@@ -1595,11 +1618,15 @@ impl Editor {
         if self.uv_seam_wire_piece().is_none() {
             return;
         }
-        let Some(edge) = self.uv_edge_at(position) else { return };
+        let Some(edges) = self.uv_seam_selection(position) else { return };
         let mesh = &self.scene.active().mesh;
-        let [Some(a), Some(b)] = edge.map(|v| self.retopo_project(mesh.positions[v as usize])) else { return };
         let screen = |p: Vec2| Pos2::new(p.x / self.pixels_per_point, p.y / self.pixels_per_point);
-        ui.painter().with_clip_rect(canvas).line_segment([screen(a), screen(b)], Stroke::new(2.0, SEAM_COLOR));
+        let painter = ui.painter().with_clip_rect(canvas);
+        for edge in edges {
+            if let [Some(a), Some(b)] = edge.map(|v| self.retopo_project(mesh.positions[v as usize])) {
+                painter.line_segment([screen(a), screen(b)], Stroke::new(2.0, SEAM_COLOR));
+            }
+        }
     }
 
     /// Share the modeling overlay's depth test and upload only when the mesh,
@@ -1799,6 +1826,48 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(3));
             frame(editor, ctx);
         }
+    }
+
+    #[test]
+    fn uv_seam_loop_crosses_a_group_border_and_both_cuts_survive_unwrap() {
+        let mut data = oxy_mesh::primitives::plane(4, 2.).to_data();
+        for p in &mut data.positions {
+            *p = glam::Vec3::new(p.x, -p.z, 0.);
+        }
+        let mut mesh = Mesh::from_data(data);
+        mesh.set_groups(
+            mesh.triangles.iter().map(|t| u32::from(t.iter().any(|&v| mesh.positions[v as usize].y > 0.))).collect(),
+        );
+        let mut ed = paint_editor(mesh);
+        ed.camera.snap(0., 0.);
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        let ctx = egui::Context::default();
+        frame(&mut ed, &ctx);
+        ed.uv_view.seam_tool = SeamTool::Mark;
+        ed.modifiers.ctrl = true;
+        let cursor = ed.camera.project(glam::Vec3::new(0.001, 0.25, 0.), ed.canvas_size()).unwrap();
+        let mut hover = ed.uv_seam_selection(cursor).unwrap();
+        hover.sort_unstable();
+        assert_eq!(hover.len(), 4);
+        assert!(ed.edit_uv_seam(cursor));
+        let mesh = &ed.scene.active().mesh;
+        assert_eq!(mesh.uv_seams(), hover);
+        assert!(hover.iter().flatten().all(|&v| mesh.positions[v as usize].x == 0.));
+        ed.modifiers.ctrl = false;
+        preview(&mut ed, &ctx, LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks));
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.layout.count, 4);
+        assert_eq!(draft.proposed.len(), 4);
+        assert!(draft.review.overlap_complete && draft.review.overlapping.is_empty());
+        assert!(ed.apply_unwrap());
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(saved.pieces[0].mesh.uv_seams, hover);
+        assert_eq!(saved.pieces[0].mesh.uv, ed.scene.active().mesh.uvs());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), hover);
+        ed.undo_scene();
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
     }
 
     #[test]

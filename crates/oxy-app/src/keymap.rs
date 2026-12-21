@@ -1281,6 +1281,10 @@ impl Keymap {
             "Hold Shift while dragging vertically".into(),
             "Adjust depth with Voxel Sculpt’s Carve Path or Add Clay".into(),
         ));
+        rows.push((
+            "Ctrl/Cmd+click an edge in UV view".into(),
+            "Mark or clear an edge loop with the active seam tool".into(),
+        ));
         match self.mask_empty {
             MaskEmpty::Box => {
                 rows.push((
