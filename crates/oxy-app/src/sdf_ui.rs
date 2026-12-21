@@ -1394,9 +1394,9 @@ mod tests {
         };
         check(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap(), 2);
         save_model(&mut ed);
-        let id = ed.scene.active().id;
         let bytes = oxy_doc::format::encode(&ed.scene.to_data());
         ed.scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        let id = ed.scene.active().id;
         check(&ed.scene.active().mesh, 2);
 
         open(&mut ed);
