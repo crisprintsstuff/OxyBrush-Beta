@@ -3486,8 +3486,11 @@ impl Editor {
         let mask_preview = !self.brush_roles().ctrl && crate::texture_bake::active(self);
         if !mask_preview && (editing_seams || picking_uvs || self.uv_draft_active()) {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
-            let picked = action.is_none()
-                && if editing_seams { self.edit_uv_seam(p) } else { picking_uvs && self.pick_uv_island(p) };
+            let picked = if editing_seams {
+                (action.is_none() || self.uv_loop_modifier()) && self.edit_uv_seam(p)
+            } else {
+                action.is_none() && picking_uvs && self.pick_uv_island(p)
+            };
             self.drag =
                 if picked { Drag::None } else { self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button) };
             return;
@@ -15874,6 +15877,50 @@ mod tests {
         assert!(!ed.can_undo());
         ed.scene = Scene::new(Piece::new("New", primitives::icosphere(1, 1.0)));
         assert!(!ed.uv_picking(), "changing pieces invalidates the layout immediately");
+    }
+
+    #[test]
+    fn uv_seam_ctrl_click_marks_and_clears_a_closed_loop_in_one_step() {
+        use crate::uv_view::SeamTool;
+
+        let mut ed = editor_with_uv_card();
+        ed.scene.active_mut().mesh = primitives::lathe(&[(1., -1.), (1., 0.), (1., 1.)], 12, false, false);
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            ed.uv_view_canvas(ui, rect);
+        });
+        frame.textures_delta.clear();
+        let click = |ed: &mut Editor, tool, ctrl| {
+            ed.uv_view.seam_tool = tool;
+            ed.modifiers.ctrl = ctrl;
+            ed.pointer = ed.camera.project(Vec3::new(0.25, 0.002, 0.93), ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+        };
+        click(&mut ed, SeamTool::Mark, false);
+        let before = ed.scene.active().mesh.uv_seams().to_vec();
+        assert_eq!(before.len(), 1);
+        click(&mut ed, SeamTool::Mark, true);
+        let mesh = &ed.scene.active().mesh;
+        let ring = mesh.uv_seams().to_vec();
+        assert_eq!(ring.len(), 12);
+        assert!(ring.iter().flatten().all(|&v| mesh.positions[v as usize].y == 0.0));
+        let revision = ed.history.revision();
+        click(&mut ed, SeamTool::Mark, true);
+        assert_eq!(ed.history.revision(), revision);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), before);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), ring);
+        click(&mut ed, SeamTool::Clear, true);
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), ring);
     }
 
     #[test]
