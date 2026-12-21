@@ -64,6 +64,7 @@
 
 | | |
 |---|---|
+| **Auto Unwrap** | [RFC 0067](rfcs/0067-texture-paint.md#keep-automatic-islands-connected) recovers thin faces on dense remeshes by retrying shell orientation inside the packing margin. |
 | **Project viewport** | [RFC 0088](rfcs/0088-project-viewport.md) saves working cameras, split layout, scene matcap, lights, and shading in `.oxb` projects. |
 | **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) supports saved, ordered Boolean operations, bakes up to 512 cells, and sculpting an operand while the result updates. Previews reuse unchanged fields through modest changes in bounds. A Linux probe with four 480,000-triangle operands reduced the median bounds-growing move at resolution 128 from 1.77 s to 0.66 s. |
 | **In development** | [OxyMorph](rfcs/0056-sculpt-variants.md) Beta includes linked A / Mix / B views, paintable pins, projected pairs, paint and material mixing, saving and resuming unfinished mixes, and animated GLB export. OxySpheres quad base mesh supports up to six links per joint for hands and feet ([RFC 0038](rfcs/0038-oxyspheres-quad-base-mesh.md)). |
@@ -231,6 +232,8 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 the connected head chart. Test texel density, distortion, overlap, and undoable UV edits. On the same Ork, measure
 quad spacing, guide alignment, and how closely OxyRemesh hits the face target. Use eyelids, hole rims, the open tube,
 and the two-cutout sheet to verify closed loops, preserved openings, and predictable recovery.
+
+- **Manual UV seams** · Offer face group borders alone or combined with marked seams as unwrap inputs. Let Ctrl-click mark a whole edge loop in the seam tool.
 
 - [Delete and dissolve edges in Poly Edit](rfcs/0040-poly-edit-delete-edge.md)
   exposes separate actions for opening a hole and merging faces.

@@ -130,7 +130,15 @@ packing. Bound the amount of merge and solve work. Align elongated charts
 and try quarter turns to fit them into the tile with padding and consistent
 relative surface area. Check overlap across pairs of spatial tree branches so
 dense layouts can skip entire groups of distant triangles. If rounding into
-the packed tile makes a few faces overlap, separate those faces and validate
+the packed tile collapses or reverses a thin triangle, first check that
+the original chart has positive area on every face. Retry affected shells
+with small rigid rotations inside their padding, always from the original
+double-precision coordinates. Check the stored corners for positive winding
+in both picking and overlap arithmetic. Keep all cuts, welded corners and
+relative scales. Limit retries and overlap checks across the tile and reject
+a recovery if validation is incomplete.
+
+If a few faces overlap after packing, separate those faces and validate
 the whole atlas again. If the merged layout still fails validation, use the
 projected charts and the existing fallbacks.
 

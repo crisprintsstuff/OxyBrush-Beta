@@ -14,6 +14,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **UV transforms.** Keep the drop visible while the layout updates and preserve the UV view when moving between tiles. Report triangles flipped by a manual transform. [RFC 0067](docs/rfcs/0067-texture-paint.md#transform-uv-components)
 
+- **Auto Unwrap.** Retry the placement of a shell when rounding would flatten or flip a thin triangle on a remeshed piece. Keep the shell connected and check for overlap before showing the preview. [RFC 0067](docs/rfcs/0067-texture-paint.md#keep-automatic-islands-connected)
+
 ## [6.0.0-beta.14] - 2026-12-21
 
 ### Added

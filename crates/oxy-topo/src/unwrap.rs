@@ -230,11 +230,8 @@ fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize
 }
 
 fn pack_cut(mut flat: Vec<FlatChart>, cut: &UvCutTopology, marked_count: usize) -> Result<Unwrapped, UnwrapError> {
-    let packed = pack::pack(&mut flat, cut.source_vertices.len()).ok_or(UnwrapError::PackingFailed)?;
+    let packed = pack::pack(&mut flat, cut.source_vertices.len(), &cut.triangles).ok_or(UnwrapError::PackingFailed)?;
     let corners: Vec<_> = cut.triangles.iter().map(|t| t.map(|v| packed[v])).collect();
-    if corners.iter().any(|&[a, b, c]| (b - a).perp_dot(c - a) <= 0.0) {
-        return Err(UnwrapError::PackingFailed);
-    }
     let cut_edges = cut.seams.iter().map(|&[side, _]| side.map(|v| cut.source_vertices[v])).collect();
     Ok(Unwrapped { corners, automatic_cuts: cut.seams.len().saturating_sub(marked_count), cut_edges })
 }
