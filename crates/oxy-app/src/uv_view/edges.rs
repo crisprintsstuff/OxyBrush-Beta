@@ -15,6 +15,7 @@ pub(super) struct EdgeEditor {
     selection: BTreeMap<UvEdge, bool>,
     pan: Vec2,
     zoom: f32,
+    fitted_bounds: Option<[Vec2; 2]>,
 }
 
 impl EdgeEditor {
@@ -79,10 +80,12 @@ impl EdgeEditor {
     pub(super) fn fit(&mut self) {
         self.pan = Vec2::ZERO;
         self.zoom = 0.0;
+        self.fitted_bounds = None;
     }
 
     pub(super) fn view(&mut self, response: &Response, bounds: [Vec2; 2], navigate: bool) -> Option<UvCanvas> {
-        let [lo, hi] = bounds;
+        // Moving a shell into another tile must not reframe the canvas under the pointer.
+        let [lo, hi] = *self.fitted_bounds.get_or_insert(bounds);
         let span = hi - lo;
         let fitted = response.rect.shrink(10.0);
         let base_scale = (fitted.width() / span.x).min(fitted.height() / span.y);
