@@ -127,6 +127,24 @@ in the draft, except the first vertex when closing. A draft can end on
 an existing seam. It cannot continue through it. The draft is temporary.
 Only finished marks are saved or used by **Face groups + marked seams**.
 
+### Preview seam regions
+
+In **Paint > UV view**, enable **Preview seam regions** to color the
+connected areas of the active mesh before unwrapping. This also works
+without UVs. Marked seams block connectivity across shared edges. Turn
+on **Face group borders** to include boundaries between unlike group IDs.
+Count the entire piece, including temporarily hidden faces, as unwrap does.
+
+A red cross marks a loose end inside the surface. An open rim, an included
+group boundary or another cut can anchor an endpoint. An intentional slit
+can have loose ends. A closed loop on a handle can leave a single region.
+The region count describes connectivity before automatic cuts and packing.
+
+Use **Inspect** and click the model to focus one region. Click again or
+choose **Show all** to restore the colors. Mark, clear, undo, redo and
+waypoint edits refresh the preview. A staged path contributes until it is
+canceled or committed. The preview changes no stored mesh or UV data.
+
 ## Auto Unwrap
 
 Open **Paint > UV view** and choose **Auto Unwrap…** for a visible,

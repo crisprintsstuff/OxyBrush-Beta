@@ -17,6 +17,7 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 mod edges;
 mod island_transform;
+mod regions;
 mod seam_loop;
 mod seam_path;
 mod selection;
@@ -67,6 +68,7 @@ pub(crate) struct UvView {
     island_editor: IslandEditor,
     pub(crate) seam_tool: SeamTool,
     seam_path: Option<seam_path::Pick>,
+    regions: regions::Regions,
     component: Component,
     selection_gesture: SelectionGesture,
     points: HashSet<u32>,
@@ -690,6 +692,11 @@ impl UvView {
     }
 
     #[cfg(test)]
+    pub(crate) fn enable_test_regions(&mut self) {
+        self.regions.enabled = true;
+    }
+
+    #[cfg(test)]
     pub(crate) fn enable_test_picking(&mut self, target: Target) {
         self.finish_pending_layout();
         assert!(self.ready(target).is_some(), "the UV worker should prepare the active layout");
@@ -700,10 +707,11 @@ impl UvView {
         &mut self,
         ui: &mut Ui,
         message: &str,
-        can_mark: bool,
+        mark_target: Option<LayoutTarget>,
         has_textures: bool,
         mesh: Option<&Mesh>,
     ) -> Option<LayoutAction> {
+        let can_mark = mark_target.is_some();
         let seams = if self.draft.as_ref().is_some_and(LayoutDraft::ignores_marks) {
             &[][..]
         } else {
@@ -741,6 +749,16 @@ impl UvView {
             .response
             .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit UVs");
         });
+        let show_regions = if let (Some(target), Some(mesh)) = (mark_target, mesh)
+            && showing_components
+            && self.seam_tool != SeamTool::Pin
+        {
+            let path = self.seam_path.as_ref().filter(|_| self.seam_tool == SeamTool::Waypoints);
+            self.regions.controls(ui, target, mesh, path, self.seam_tool);
+            self.regions.enabled
+        } else {
+            false
+        };
         if showing_components && self.seam_tool == SeamTool::Inspect && self.layout.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(pending.is_none(), |ui| {
@@ -815,12 +833,14 @@ impl UvView {
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(self.layout.is_some() || self.draft.is_some(), |ui| {
-                if self.draft.is_none() {
+                if self.draft.is_none() && !show_regions {
                     ui.checkbox(&mut self.checker, "Checker")
                         .on_hover_text("Show a tiled checker on the model to spot stretched UVs");
                 }
                 ui.add_enabled(
-                    self.component == Component::Shell && (self.seam_tool == SeamTool::Inspect || !can_mark),
+                    !show_regions
+                        && self.component == Component::Shell
+                        && (self.seam_tool == SeamTool::Inspect || !can_mark),
                     egui::Checkbox::new(&mut self.pick, "Pick islands"),
                 )
                 .on_hover_text("Click the model to select an island. Turn off to resume painting.");
@@ -1114,6 +1134,7 @@ impl Editor {
             self.apply_layout(job_target);
         }
         if !self.uv_view.shown {
+            self.uv_view.regions.clear();
             self.uv_view.pane_rect = None;
             self.uv_view.island_editor.cancel();
             return canvas;
@@ -1146,10 +1167,10 @@ impl Editor {
         // the root layout would cover the viewport with egui's hit area.
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().id_salt("uv_inspector").max_rect(pane.shrink(9.0)));
         pane_ui.set_clip_rect(pane.intersect(pane_ui.clip_rect()));
-        let can_mark = layout_target.is_some() && !self.job_blocks_active();
+        let mark_target = layout_target.filter(|_| !self.job_blocks_active());
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
-        match self.uv_view.panel(&mut pane_ui, message, can_mark, has_textures, piece.map(|p| &p.mesh)) {
+        match self.uv_view.panel(&mut pane_ui, message, mark_target, has_textures, piece.map(|p| &p.mesh)) {
             Some(LayoutAction::Waypoint(action)) => self.waypoint_action(action),
             Some(LayoutAction::Unwrap) => self.begin_unwrap(ui.ctx()),
             Some(LayoutAction::UnwrapGroups(mode)) => {
@@ -1566,6 +1587,9 @@ impl Editor {
     }
 
     pub(crate) fn uv_seam_hint(&self) -> Option<&'static str> {
+        if self.uv_view.seam_tool == SeamTool::Inspect && self.previewing_regions() {
+            return Some("Click a region to focus · Click again to show all · Drag empty space to orbit");
+        }
         self.uv_seam_wire_piece()?;
         if self.waypoints_active() {
             return Some("Finish to mark · Back to remove the last point · Esc to cancel");
@@ -1715,17 +1739,20 @@ impl Editor {
         let preview = self.uv_view.draft.as_ref().filter(|draft| Some(draft.target) == self.layout_target());
         let marks = if preview.is_some_and(LayoutDraft::ignores_marks) { &[][..] } else { mesh.uv_seams() };
         let draft = preview.filter(|draft| draft.show_proposed && !draft.proposed.is_empty());
-        let selection = self.active_uv_layout().filter(|_| match self.uv_view.component {
-            Component::Point => !self.uv_view.points.is_empty(),
-            Component::Edge => self.uv_view.edge_editor.selection().next().is_some(),
-            Component::Shell => !self.uv_view.displayed_selection().is_empty(),
-        });
+        let selection =
+            self.active_uv_layout().filter(|_| !self.previewing_regions()).filter(|_| match self.uv_view.component {
+                Component::Point => !self.uv_view.points.is_empty(),
+                Component::Edge => self.uv_view.edge_editor.selection().next().is_some(),
+                Component::Shell => !self.uv_view.displayed_selection().is_empty(),
+            });
         let waypoints = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
-        if marks.is_empty() && draft.is_none() && selection.is_none() && waypoints.is_none() {
+        let regions = self.region_data();
+        if marks.is_empty() && draft.is_none() && selection.is_none() && waypoints.is_none() && regions.is_none() {
             return false;
         }
         let mut version = DefaultHasher::new();
         mesh.uv_seam_version().hash(&mut version);
+        regions.map(|_| self.uv_view.regions.revision).hash(&mut version);
         preview.is_some_and(LayoutDraft::ignores_marks).hash(&mut version);
         draft.map(|draft| draft.revision).hash(&mut version);
         if selection.is_some() {
@@ -1756,6 +1783,22 @@ impl Editor {
                 .filter(|&(edge, _)| visible(*edge))
                 .map(|(&edge, style)| line(edge, style))
                 .collect();
+            if let Some(data) = regions {
+                lines.extend(
+                    data.borders
+                        .iter()
+                        .copied()
+                        .filter(|&edge| visible(edge))
+                        .map(|edge| line(edge, ModelingEdgeStyle::UvProposedSeam)),
+                );
+                lines.extend(
+                    data.loose_ends
+                        .iter()
+                        .copied()
+                        .filter(|&v| visible([v; 2]))
+                        .map(|v| line([v; 2], ModelingEdgeStyle::UvLooseEnd)),
+                );
+            }
             if let Some(path) = waypoints {
                 lines.extend(path.edges.iter().map(|&edge| line(edge, ModelingEdgeStyle::UvProposedSeam)));
                 lines.extend(path.vertices().map(|v| line([v; 2], ModelingEdgeStyle::UvPoint)));
@@ -1812,6 +1855,9 @@ impl Editor {
     }
 
     pub(crate) fn uv_picking(&self) -> bool {
+        if self.previewing_regions() {
+            return self.uv_view.seam_tool == SeamTool::Inspect;
+        }
         self.uv_seam_wire_piece().is_none()
             && (self.uv_view.pick || self.uv_view.component != Component::Shell)
             && self.active_uv_layout().is_some_and(|layout| layout.count > 0)
@@ -1820,12 +1866,20 @@ impl Editor {
     /// Empty space still orbits. A visible face on the active piece selects
     /// the same ID stored by the UV pane.
     pub(crate) fn pick_uv_island(&mut self, position: Vec2) -> bool {
-        let Some(layout) = self.active_uv_layout() else { return false };
         let (origin, direction) = self.camera.ray(self.canvas_local(position), self.canvas_size());
         let Some((piece, hit)) = self.pick_piece(origin, direction) else { return false };
         if piece != self.scene.active_index() {
             return false;
         }
+        if self.previewing_regions() {
+            if let Some(data) = self.region_data() {
+                let region = data.ids[hit.triangle as usize];
+                let focus = &mut self.uv_view.regions.focus;
+                *focus = (*focus != Some(region)).then_some(region);
+            }
+            return true;
+        }
+        let Some(layout) = self.active_uv_layout() else { return false };
         let island = layout.islands.get(hit.triangle as usize).copied().filter(|&id| id != 0);
         if self.uv_view.component == Component::Shell
             && self.uv_view.pending_transform().is_none()
@@ -1939,12 +1993,65 @@ mod tests {
         }
     }
 
+    fn expect_regions(ed: &mut Editor, ctx: &egui::Context, count: u32, ends: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            frame(ed, ctx);
+            if let Some(data) = ed.region_data() {
+                assert_eq!(data.count, count);
+                assert_eq!(data.loose_ends.len(), ends);
+                assert_eq!(data.ids.len(), ed.scene.active().mesh.triangle_count());
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn uv_seam_regions_follow_edits_and_group_borders_on_an_unmapped_piece() {
+        let ctx = egui::Context::default();
+        let mut ed = seam_grid(&ctx);
+        ed.uv_view.regions.enabled = true;
+        ed.uv_view.regions.groups = true;
+        expect_regions(&mut ed, &ctx, 2, 0);
+        let ring = ed.region_data().unwrap().borders.clone();
+        assert_eq!(ring.len(), 4);
+        ed.uv_view.regions.groups = false;
+        // Start a calculation and edit again before polling its result.
+        frame(&mut ed, &ctx);
+        ed.apply_seam_edges(&ring, "loop");
+        expect_regions(&mut ed, &ctx, 2, 0);
+        ed.uv_view.seam_tool = SeamTool::Clear;
+        let gap = ring
+            .iter()
+            .find(|e| e.iter().all(|&v| ed.scene.active().mesh.positions[v as usize].x.abs() < 0.99))
+            .unwrap();
+        ed.apply_seam_edges(&[*gap], "edge");
+        assert!(ed.region_data().is_none());
+        expect_regions(&mut ed, &ctx, 1, 2);
+        assert_eq!(ed.region_data().unwrap().loose_ends, *gap);
+        ed.undo_scene();
+        expect_regions(&mut ed, &ctx, 2, 0);
+        ed.redo_scene();
+        expect_regions(&mut ed, &ctx, 1, 2);
+        ed.uv_view.regions.groups = true;
+        ed.uv_view.seam_tool = SeamTool::Inspect;
+        expect_regions(&mut ed, &ctx, 2, 0);
+        assert_eq!(ed.region_data().unwrap().borders, [*gap]);
+        ed.uv_view.regions.enabled = false;
+        frame(&mut ed, &ctx);
+        assert!(ed.region_data().is_none());
+        assert!(!ed.uv_picking());
+    }
+
     #[test]
     fn uv_seam_waypoints_queue_clicks_revise_a_loop_and_commit_once() {
         use seam_path::Action;
         let ctx = egui::Context::default();
         let mut ed = seam_grid(&ctx);
         ed.uv_view.seam_tool = SeamTool::Waypoints;
+        ed.uv_view.regions.enabled = true;
         let points = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
             .map(|(x, y)| ed.camera.project(glam::Vec3::new(x + 0.001, y + 0.002, 0.), ed.canvas_size()).unwrap());
         for p in points {
@@ -1952,17 +2059,21 @@ mod tests {
         }
         wait_for_waypoints(&mut ed, &ctx);
         assert_eq!(ed.active_seam_path().unwrap().edges.len(), 6);
+        expect_regions(&mut ed, &ctx, 1, 2);
         ed.waypoint_action(Action::Close);
+        expect_regions(&mut ed, &ctx, 2, 0);
         let mut ring = ed.active_seam_path().unwrap().edges.clone();
         assert_eq!(ring.len(), 8);
         ed.waypoint_action(Action::Back);
         wait_for_waypoints(&mut ed, &ctx);
         assert_eq!(ed.active_seam_path().unwrap().edges.len(), 6);
+        expect_regions(&mut ed, &ctx, 1, 2);
         assert!(ed.edit_uv_seam(points[0]));
         assert_eq!(ed.active_seam_path().unwrap().edges, ring);
         assert!(ed.scene.active().mesh.uv_seams().is_empty());
         assert!(!ed.can_undo());
         ed.waypoint_action(Action::Finish);
+        expect_regions(&mut ed, &ctx, 2, 0);
         ring.sort_unstable();
         assert_eq!(ed.scene.active().mesh.uv_seams(), ring);
         ed.undo_scene();
@@ -1970,6 +2081,8 @@ mod tests {
         assert!(ed.scene.active().mesh.uv_seams().is_empty());
         ed.redo_scene();
         assert_eq!(ed.scene.active().mesh.uv_seams(), ring);
+        ed.uv_view.regions.groups = true;
+        expect_regions(&mut ed, &ctx, 4, 0);
         preview(&mut ed, &ctx, LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks));
         let draft = ed.uv_view.draft.as_ref().unwrap();
         assert_eq!(draft.layout.count, 4);

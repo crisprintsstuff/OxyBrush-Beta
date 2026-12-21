@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Preview seam regions.** See connected regions and loose seam ends on the model before unwrapping. Include face group borders and preview a waypoint loop before committing it. [RFC 0067](docs/rfcs/0067-texture-paint.md#preview-seam-regions)
+
 - **UV seam waypoints.** In Paint → UV view, click vertices to steer a seam around a limb or across irregular junctions. Review the route, step back, or close the loop before marking it in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-waypoints)
 
 - **Shortest seam paths.** In Paint → UV view, Shift+click two vertices with **Mark seam** to close a gap across irregular junctions, or use **Clear seam** to remove a marked path. Preview the route and undo the whole edit in one step. [RFC 0067](docs/rfcs/0067-texture-paint.md#shortest-seam-paths)

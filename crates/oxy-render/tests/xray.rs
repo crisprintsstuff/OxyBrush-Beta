@@ -107,7 +107,11 @@ fn xray_and_glass_respect_opaque_depth() {
     };
     let rear = DrawItem { id: 2, active: false, ..item };
     let settings = ViewSettings { ambient_occlusion: 0.0, cavity: 0.0, ..Default::default() };
+    let regions = std::cell::Cell::new(None);
     let mut render = |settings: &ViewSettings, items: &[DrawItem], plane: Option<ReferencePlane>| -> Vec<u8> {
+        if let Some(preview) = regions.get() {
+            viewport.sync_seam_regions(&device, &queue, 4, &open, preview);
+        }
         viewport.set_reference_planes(&device, &queue, plane.into_iter());
         let depth = modeling_depth.get();
         let seam = seam_visible.get();
@@ -485,4 +489,19 @@ fn xray_and_glass_respect_opaque_depth() {
         assert!(divider_pixels().any(|pixel| pixel[0] > 0));
         assert!(divider_pixels().all(|pixel| pixel[0] == pixel[1] && pixel[2] > pixel[0]));
     }
+
+    // The same unmapped card can split, focus and rejoin without changing its UV version.
+    assert!(!open.has_uvs());
+    let show = |ids: &'static [u32], revision, selected| {
+        regions.set(Some(oxy_render::SeamRegionPreview { ids, revision, selected }));
+    };
+    show(&[1, 1], 1, None);
+    let joined = render(&settings, &[front_card], None);
+    show(&[1, 2], 2, None);
+    let split = render(&settings, &[front_card], None);
+    assert_ne!(joined, split);
+    show(&[1, 2], 2, Some(1));
+    assert_ne!(split, render(&settings, &[front_card], None));
+    show(&[1, 1], 3, None);
+    assert_eq!(joined, render(&settings, &[front_card], None));
 }

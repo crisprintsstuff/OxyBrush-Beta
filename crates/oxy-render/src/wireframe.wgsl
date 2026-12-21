@@ -99,13 +99,18 @@ struct ModelingOut {
 
 @vertex
 fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) style: f32, @location(2) offset: vec2<f32>) -> ModelingOut {
-    var clip = u.view_proj * vec4<f32>(toward_camera(position, 0.0005), 1.0);
+    // A loose-end cross spans several pixels on a sloping surface.
+    let lift = select(0.0005, 0.004, style < -2.5);
+    var clip = u.view_proj * vec4<f32>(toward_camera(position, lift), 1.0);
     clip = vec4<f32>(clip.xy + offset * clip.w, clip.zw);
     return ModelingOut(clip, style);
 }
 
 @fragment
 fn fs_modeling_edge(v: ModelingOut) -> @location(0) vec4<f32> {
+    if v.style < -2.5 {
+        return vec4<f32>(1.0, 0.02, 0.08, 1.0);
+    }
     if v.style < -1.5 {
         return vec4<f32>(0.05, 0.68, 0.84, 1.0);
     }

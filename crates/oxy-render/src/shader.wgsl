@@ -522,7 +522,7 @@ fn fs_uv(
     }
     let uv = i.surface_uv * 10.0;
     let frequency = max(fwidth(uv.x), fwidth(uv.y));
-    if (uv_display.y != 0u && i.uv_island != 0u) {
+    if (uv_display.y == 1u && i.uv_island != 0u) {
         let parity = (i32(floor(uv.x)) ^ i32(floor(uv.y))) & 1;
         // Fade to the average where the checker is too fine to resolve.
         let fade = smoothstep(0.25, 0.9, frequency);
@@ -534,7 +534,15 @@ fn fs_uv(
         material = textureSample(material_map, base_color_sampler, vec2<f32>(i.surface_uv.x, 1.0 - i.surface_uv.y)).gb;
     }
     var shaded = shade_mesh(i, front, gc, base, (uv_display.w & 1u) != 0u, material);
-    if (i.uv_island != 0u && i.uv_island == uv_display.z) {
+    if (uv_display.y == 2u) {
+        // Spread consecutive region IDs around the hue wheel. Preserve
+        // surface lighting while suppressing the material's original tint.
+        let phase = fract(f32(i.uv_island) * 0.618034) * 6.2831853;
+        let tint = vec3<f32>(0.44) + 0.38 * cos(vec3<f32>(phase) + vec3<f32>(0.0, 2.0944, 4.1888));
+        let light = dot(shaded.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let dim = uv_display.z != 0u && uv_display.z != i.uv_island;
+        shaded.color = vec4<f32>(select(tint, vec3<f32>(0.085), dim) * (0.38 + 1.35 * light), shaded.color.a);
+    } else if (i.uv_island != 0u && i.uv_island == uv_display.z) {
         shaded.color = vec4<f32>(mix(shaded.color.rgb, vec3<f32>(0.08, 0.53, 0.95), 0.45), shaded.color.a);
     }
     return shaded;
