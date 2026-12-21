@@ -746,11 +746,9 @@ impl App {
         log::info!("exact face-group colors: {}", viewport.exact_face_colors());
         self.editor.system_info.exact_face_colors = Some(viewport.exact_face_colors());
         // egui does its own gamma handling and prefers a non-sRGB target.
-        let egui_renderer = egui_wgpu::Renderer::new(
-            &device,
-            config.format.remove_srgb_suffix(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let ui_format = config.format.remove_srgb_suffix();
+        let mut egui_renderer = egui_wgpu::Renderer::new(&device, ui_format, egui_wgpu::RendererOptions::default());
+        egui_renderer.callback_resources.insert(crate::uv_view::UvTargetFormat(ui_format));
         let egui_state = egui_winit::State::new(
             self.egui_ctx.clone(),
             egui::ViewportId::ROOT,
