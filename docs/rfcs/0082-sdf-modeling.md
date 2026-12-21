@@ -752,3 +752,31 @@ fields zero. Mode 1 uses parameter 0 for smooth or 1 for chamfer. Mode
 codes 0, 1, and 2 mean X, Y, and Z. Older recipes load without explicit
 symmetry and still save in their earliest compatible encodings. Boolean
 and spline codes retain their existing layout.
+
+
+## Editable operand colors
+
+Set `OperandStyles::shapes` and `OperandStyles::groups` by their original
+stack indices. Each `OperandStyle` stores an optional sRGB swatch and a
+`paint_only` flag. Disabled rows keep their style for later use. A paint
+operand supplies a color footprint. It leaves the preceding distance
+field, sampling bounds, and mesh topology intact. Its blend width
+feathers the footprint in linear RGB. Group transforms and symmetry
+apply to the footprint just as they do to a solid operand.
+
+Use `oxy_vdb::model::bake_stack_with_styles` to bake recipes, including
+those with an embedded source mesh or volume strokes. The analytic
+`set_sdf_preview_with_styles` path uses the same style indices and color
+blending. A new recipe can store styles with `SdfModel::with_styles`.
+Pass the mesh produced by that recipe to record the generated colors.
+OxyBrush uses that record to allow updates in place while protecting
+later vertex painting.
+
+`SDFM` version 26 appends a four-byte style for each primitive, then each
+group, after the version 25 records. Flag bit 0 marks a present swatch,
+bit 1 marks paint only, and the remaining bits are zero. The next three
+bytes hold sRGB channels, or zero when the swatch is absent. A final
+byte is zero if the recipe has no baked color digest and one when a
+32-byte digest follows. Versions 1–25 load with empty styles. Unstyled
+recipes continue to use the earliest compatible version. Older readers
+can still open the baked mesh and its vertex colors.

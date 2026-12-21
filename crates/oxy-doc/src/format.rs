@@ -235,8 +235,11 @@
 //!   clearance. Version 21 adds operation 10 for Shell, with its wall
 //!   thickness in that field. Version 25 adds operand symmetry after the
 //!   primitive's local scale or the group's blend width. Its record is
-//!   `mode:u8 axis:u8 parameter:u8 width:f32`. The generated surface can
-//!   be read without this section.
+//!   `mode:u8 axis:u8 parameter:u8 width:f32`. Version 26 appends a style
+//!   record `flags:u8 rgb:u8*3` for every primitive and group. Flag 1
+//!   enables the sRGB swatch and flag 2 selects color-only behavior. A
+//!   final flag precedes the optional 32-byte baked-color digest. The
+//!   generated surface can be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3231,7 +3234,9 @@ const SDF_LOCAL_SCALE_VERSION: u32 = 22;
 const SDF_RETAINED_PUSH_VERSION: u32 = 23;
 const SDF_SPLINE_RADII_VERSION: u32 = 24;
 const SDF_OPERAND_SYMMETRY_VERSION: u32 = 25;
+const SDF_OPERAND_STYLES_VERSION: u32 = 26;
 const SDF_SYMMETRY_BYTES: usize = 7;
+const SDF_STYLE_BYTES: usize = 4;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_EDITABLE_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
     + 4
@@ -3245,7 +3250,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 2 * SDF_OPERATION_AMOUNT_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v19+ operation amounts
     + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v22 local scale
     + 4 * oxy_mesh::sdf::MAX_SPLINE_CONTROLS * oxy_mesh::sdf::MAX_SHAPES // SDFM v24 control radii
-    + 2 * SDF_SYMMETRY_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v25 operand symmetry
+    + 2 * SDF_SYMMETRY_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v25 operand symmetry
+    + 2 * SDF_STYLE_BYTES * oxy_mesh::sdf::MAX_SHAPES + 33; // SDFM v26 styles and color digest
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3343,7 +3349,15 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || !p.enabled
         });
     let mut operations = model.primitives.iter().map(|p| p.operation).chain(model.groups.iter().map(|g| g.operation));
-    let version = if model.primitives.iter().any(|p| p.symmetry != OperandSymmetry::None)
+    let styles = model
+        .styles
+        .shapes
+        .iter()
+        .take(model.primitives.len())
+        .chain(model.styles.groups.iter().take(model.groups.len()));
+    let version = if styles.clone().any(|style| *style != Default::default()) {
+        SDF_OPERAND_STYLES_VERSION
+    } else if model.primitives.iter().any(|p| p.symmetry != OperandSymmetry::None)
         || model.groups.iter().any(|g| g.symmetry != OperandSymmetry::None)
     {
         SDF_OPERAND_SYMMETRY_VERSION
@@ -3413,7 +3427,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_OPERAND_STYLES_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3555,6 +3569,16 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             }
         }
     }
+    if version >= SDF_OPERAND_STYLES_VERSION {
+        for style in styles {
+            raw.push(u8::from(style.color.is_some()) | (u8::from(style.paint_only) << 1));
+            raw.extend_from_slice(&style.color.unwrap_or([0; 3]));
+        }
+        raw.push(u8::from(model.baked_colors.is_some()));
+        if let Some(color_digest) = model.baked_colors {
+            raw.extend_from_slice(&color_digest);
+        }
+    }
     raw
 }
 
@@ -3562,7 +3586,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     use oxy_mesh::sdf::{
         BrushOperation, BrushStroke, ChiselProfile, EdgeProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
         MAX_RESOLUTION, MAX_SHAPES, MAX_SOURCE_ELEMENTS, MAX_SPLINE_CONTROLS, MAX_STROKE_POINTS, MIN_RESOLUTION,
-        MeshSource, Primitive, Shape, SplinePoints, Stack,
+        MeshSource, OperandStyle, OperandStyles, Primitive, Shape, SplinePoints, Stack,
     };
 
     let invalid = || Error::Corrupt("invalid SDF recipe".into());
@@ -3576,7 +3600,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_OPERAND_STYLES_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3791,6 +3815,23 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             return Err(invalid());
         }
     }
+    let mut styles = OperandStyles::default();
+    let mut baked_colors = None;
+    if version >= SDF_OPERAND_STYLES_VERSION {
+        for style in styles.shapes[..primitives.len()].iter_mut().chain(&mut styles.groups[..groups.len()]) {
+            let flags = r.u8()?;
+            let rgb = [r.u8()?, r.u8()?, r.u8()?];
+            if flags & !3 != 0 || (flags & 1 == 0 && rgb != [0; 3]) {
+                return Err(invalid());
+            }
+            *style = OperandStyle { color: (flags & 1 != 0).then_some(rgb), paint_only: flags & 2 != 0 };
+        }
+        match r.u8()? {
+            0 => {}
+            1 => baked_colors = Some(r.take(32)?.try_into().expect("32 bytes")),
+            _ => return Err(invalid()),
+        }
+    }
     if r.pos != raw.len()
         || !(source.is_some()
             || primitives.iter().any(|p| p.enabled && p.operation.seeds_surface())
@@ -3803,12 +3844,14 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         source,
         primitives,
         groups,
+        styles,
         brush_strokes,
         resolution,
         adaptive_detail,
         vertices,
         triangles,
         surface,
+        baked_colors,
     })
 }
 
@@ -5255,6 +5298,60 @@ mod tests {
         piece.sdf_model = Some(Box::new(model.clone()));
         let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn sdf_operand_styles_round_trip_including_disabled_operands() {
+        use oxy_mesh::sdf::{Group, OperandStyle, OperandStyles, OperandSymmetry, Operation, Primitive, Shape};
+        use oxy_mesh::symmetry::Axis;
+
+        let mut piece = crate::Piece::new("Styled stack", oxy_mesh::primitives::icosphere(1, 1.0));
+        let mut body = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::X * 0.2, Operation::Add);
+        body.symmetry = OperandSymmetry::Radial { axis: Axis::Y, repetitions: 3 };
+        let disabled = Primitive { enabled: false, ..body };
+        let mut model = crate::sdf::SdfModel::new(vec![body, disabled, body], 64, &piece.mesh);
+        model.groups.push(Group { enabled: false, ..Group::new(2, 1, Vec3::ZERO) });
+        let previous = encode_sdf_model(&model);
+        assert_eq!(previous[..4], 25_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&previous).unwrap().styles, OperandStyles::default());
+
+        let mut styles = OperandStyles::default();
+        styles.shapes[0].color = Some([0; 3]);
+        styles.shapes[1] = OperandStyle { color: Some([20, 180, 32]), paint_only: true };
+        styles.shapes[2].paint_only = true;
+        styles.groups[0] = OperandStyle { color: Some([8, 120, 232]), paint_only: true };
+        for (i, color) in piece.mesh.color.iter_mut().enumerate() {
+            *color = Vec3::new(0.8, i as f32 / 50.0, 0.4);
+        }
+        model = model.with_styles(styles, &piece.mesh);
+        let raw = encode_sdf_model(&model);
+        assert_eq!(raw[..4], 26_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        let tail = previous.len();
+        for (offset, value) in [(tail, 128), (tail + 9, 1), (tail + 16, 2)] {
+            let mut invalid = raw.clone();
+            invalid[offset] = value;
+            assert!(decode_sdf_model(&invalid).is_err());
+        }
+        assert!(decode_sdf_model(&raw[..raw.len() - 1]).is_err());
+
+        piece.sdf_model = Some(Box::new(model));
+        let scene = crate::Scene::new(piece);
+        let reopen =
+            |scene: &crate::Scene| crate::Scene::from_data(decode(&encode(&scene.to_data())).unwrap()).unwrap();
+        let mut opened = reopen(&scene);
+        let loaded = opened.active();
+        let model = loaded.sdf_model.as_ref().unwrap();
+        assert_eq!(model.styles, styles);
+        assert!(model.matches(&loaded.mesh));
+        assert!(model.matches_baked_colors(&loaded.mesh));
+
+        opened.active_mut().mesh.color[0] = Vec3::Y;
+        let reopened = reopen(&opened);
+        let loaded = reopened.active();
+        let model = loaded.sdf_model.as_ref().unwrap();
+        assert!(model.matches(&loaded.mesh));
+        assert!(!model.matches_baked_colors(&loaded.mesh));
     }
 
     #[test]

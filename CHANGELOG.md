@@ -7,6 +7,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 ### Added
 
 - **Shared SDF operand symmetry.** Repeat shapes or groups around a world axis and smooth or chamfer the join with a mirrored copy. Compose the copies before applying the operand Boolean, and keep the settings in editable recipes for OxyShape. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#radial-and-mirror-symmetry-for-oxyshape)
+- **Editable SDF colors.** Give shapes and groups their own color or use them to paint the surface without changing its geometry. OxyBrush saves the colors and paint settings in the editable recipe and restores them when you reopen the project. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#editable-operand-colors)
 
 ### Changed
 

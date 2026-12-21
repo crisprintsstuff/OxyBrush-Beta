@@ -886,19 +886,23 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
     let mask = Primitive::new(Shape::Sphere { radius: 0.29 }, Vec3::Z * 0.45, Operation::Add);
     let shapes = [body, mask];
-    let group = [Group { center: Vec3::X * 0.54, blend: 0.2, ..Group::new(1, 1, Vec3::ZERO) }];
+    let group = [Group {
+        center: Vec3::X * 0.54,
+        operation: Operation::Intersect,
+        blend: 0.2,
+        symmetry: OperandSymmetry::Mirror { axis: Axis::X, width: 0.0, profile: BlendProfile::Smooth },
+        ..Group::new(1, 1, Vec3::ZERO)
+    }];
     let stack = Stack { primitives: &shapes, groups: &group };
-    let mut mirror = OperandMirrors::default();
-    mirror.groups[0] = Some(Axis::X);
     let mut colors = OperandStyles::default();
     colors.shapes[0].color = Some([231, 42, 30]);
     colors.groups[0] = OperandStyle { color: Some([30, 102, 234]), paint_only: true };
-    let painted = oxy_vdb::model::bake_colored_stack(stack, mirror, &colors, 96, false).unwrap().unwrap();
+    let painted = oxy_vdb::model::bake_stack_with_styles(None, stack, &colors, &[], 96, false).unwrap().unwrap();
     let plain = oxy_vdb::model::bake_stack(None, Stack::flat(&[body]), &[], 96, false).unwrap().unwrap();
     assert_eq!(painted.positions, plain.positions);
     assert_eq!(painted.triangles, plain.triangles);
 
-    mirrors.set(mirror);
+    mirrors.set(OperandMirrors::default());
     styles.set(colors);
     let view = Camera { orthographic: true, ..camera };
     let to_linear = |c: Vec3| c.map(|x| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) });
