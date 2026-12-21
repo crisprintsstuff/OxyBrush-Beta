@@ -1,6 +1,6 @@
 //! Transient connectivity before unwrapping. Keep one worker in flight and
 //! coalesce rapid edits. A result belongs only to the exact marks it sampled.
-use super::{Editor, LayoutTarget, SeamTool, seam_path};
+use super::{Editor, GroupCuts, LayoutAction, LayoutRequest, LayoutTarget, SeamTool, seam_path};
 use oxy_mesh::Mesh;
 use oxy_topo::uv_edit::{SeamRegionGraph, SeamRegions, UvEditError};
 use std::thread::JoinHandle;
@@ -63,7 +63,8 @@ impl Regions {
         mesh: &Mesh,
         path: Option<&seam_path::Pick>,
         tool: SeamTool,
-    ) {
+    ) -> Option<LayoutAction> {
+        let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.enabled, "Preview seam regions")
                 .on_hover_text("Color connected faces before unwrapping. The unwrap may add more cuts.");
@@ -74,7 +75,7 @@ impl Regions {
         });
         if !self.enabled {
             self.clear();
-            return;
+            return None;
         }
         if tool != SeamTool::Inspect {
             self.focus = None;
@@ -113,6 +114,23 @@ impl Regions {
                     } else {
                         ui.small("Click the model to focus a region.");
                     }
+                    if !mesh.has_uvs() {
+                        if ui
+                            .button("Unwrap all regions…")
+                            .on_hover_text("Create the first UV layout for the whole piece using the previewed cuts.")
+                            .clicked()
+                        {
+                            let mode = if self.groups { GroupCuts::BordersAndMarks } else { GroupCuts::Marks };
+                            action = Some(LayoutAction::Preview(LayoutRequest::UnwrapGroups(mode)));
+                        }
+                    } else if self.focus.is_some()
+                        && ui
+                            .button("Unwrap selected region…")
+                            .on_hover_text("Rebuild the focused faces only. Keep pins and all other UVs in place.")
+                            .clicked()
+                    {
+                        action = Some(LayoutAction::Preview(LayoutRequest::UnwrapRegion));
+                    }
                 }
             }
             Some((_, Err(error))) => {
@@ -122,6 +140,7 @@ impl Regions {
                 ui.small("Finding seam regions…");
             }
         }
+        action
     }
 
     fn sync(&mut self, ctx: &egui::Context, key: Key, mesh: &Mesh, path: Option<&seam_path::Pick>) {
