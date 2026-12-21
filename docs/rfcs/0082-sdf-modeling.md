@@ -780,3 +780,66 @@ byte is zero if the recipe has no baked color digest and one when a
 32-byte digest follows. Versions 1–25 load with empty styles. Unstyled
 recipes continue to use the earliest compatible version. Older readers
 can still open the baked mesh and its vertex colors.
+
+## Linear arrays
+
+`Primitive::array` and `Group::array` each hold an `Option<LinearArray>`.
+Both constructors start with `None`. Use `with_array` on either type or
+edit the field in place. Struct literals need the new field. For example,
+
+```rust
+use glam::Vec3;
+use oxy_mesh::sdf::{ArraySpace, Group, LinearArray, Operation, Primitive, Shape, Stack};
+
+let step = LinearArray {
+    enabled: true,
+    count: 3,
+    spacing: Vec3::X * 0.6,
+    space: ArraySpace::Local,
+};
+let rows = [Primitive::new(Shape::Sphere { radius: 0.2 }, Vec3::ZERO, Operation::Add)
+    .with_array(step)];
+let groups = [Group::new(0, 1, Vec3::ZERO)
+    .with_array(LinearArray { count: 2, spacing: Vec3::NEG_Y, ..step })];
+let stack = Stack { primitives: &rows, groups: &groups };
+assert!(stack.valid());
+```
+
+Count includes the original. For each index from zero to count minus one,
+translate by the index times the signed XYZ spacing in model units.
+World spacing uses the vector directly. Local spacing rotates it by the
+operand's world orientation, including the parent rotation. Neither
+parent scale nor primitive scale changes the step. Convert member
+offsets back through the inverse parent rotation and scale. Translate
+each group center, retaining its source pivot and member order.
+
+Each translated row applies world symmetry, then its Boolean, blend and
+style as a separate operand. A group finishes its members in order before
+applying its own symmetry and Boolean. Zero spacing still applies repeated
+blends. Run volume strokes once after the complete stack. Keep source
+rows, group ranges and style indices in the editor and in `SdfModel`.
+`Stack::expand_arrays(mirrors, &styles)` produces temporary explicit rows
+and styles for evaluation. It folds legacy mirrors into symmetry.
+
+Each count must be 1–16 and each component finite. A disabled modifier
+emits one row. Disabled operands still reserve slots. Reject arrays on
+Shell carriers, invalid positions, more than 16 expanded primitive slots
+or more than 192 active symmetry evaluations across both levels. Validate
+the entire stack before committing an edit.
+
+`SDFM` version 27 appends a tag for every source primitive and then every
+group after the v26 color digest field. Tag 0 means absent, 1 disabled,
+2 enabled. A nonzero tag stores count and space as one byte each (0 world,
+1 local for space), then three little-endian f32 spacing components in XYZ
+order. Older recipes load with absent modifiers. Recipes without arrays
+still use their previous encoding. An older reader can use the baked mesh
+but needs v27 support to edit the recipe.
+
+The [original interoperability fixture](../../crates/oxy-app/tests/data/linear-array-v27.oxb)
+has five source rows. A group rotated −12° about Z and scaled by 1.25
+covers rows 0–1. Its two local Y copies each contain two rounded boxes
+(local X) followed by two cylinder cuts (world X). Row 2 paints orange
+without an array, row 3 has an enabled one-count array and disabled row
+4 retains a disabled 16-count array. Expect one source group and 11
+expanded slots, including the disabled row. The editor regression updates
+the model in place five times and checks the embedded mesh after each reload.

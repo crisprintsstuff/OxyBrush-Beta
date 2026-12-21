@@ -1,5 +1,7 @@
 //! Per-project SDF modeling draft and its background mesh preview.
 
+#[cfg(test)]
+mod array_tests;
 mod brush;
 mod groups;
 
@@ -155,7 +157,7 @@ impl Draft {
     }
 
     fn save_ready(&self) -> bool {
-        self.settled() && (self.mesh.is_some() || !self.shapes.is_empty())
+        self.settled() && (self.mesh.is_some() || !self.shapes.is_empty()) && self.stack().valid()
     }
 
     fn bake_ready(&self) -> bool {
@@ -737,6 +739,12 @@ fn shape_name(shape: Shape) -> &'static str {
 }
 
 fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
+    // A single source edit can exceed the slot or world-position limit in a
+    // distant copy. Roll back the entire edit including selection and styles.
+    let before = draft
+        .stack()
+        .has_arrays()
+        .then(|| (draft.shapes.clone(), draft.groups.clone(), draft.styles, draft.selected, draft.selected_group));
     let mut changed = false;
     let degrees = Vec3::ZERO;
     ui.add_enabled_ui(draft.shapes.len() < sdf_model::MAX_SHAPES, |ui| {
@@ -872,6 +880,14 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         }
     }
     changed |= groups::stack_actions(ui, draft);
+    if changed
+        && let Some(previous) = before
+        && !draft.stack().valid()
+    {
+        (draft.shapes, draft.groups, draft.styles, draft.selected, draft.selected_group) = previous;
+        ui.label("Edit exceeds the SDF array limits.");
+        return false;
+    }
     changed
 }
 
@@ -1155,8 +1171,12 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
         DragTarget::Group(index, original) => {
             let group = groups::drag_group(original, mode, transform);
             if group != draft.groups[index] {
-                draft.groups[index] = group;
-                draft.changed();
+                let previous = std::mem::replace(&mut draft.groups[index], group);
+                if draft.stack().valid() {
+                    draft.changed();
+                } else {
+                    draft.groups[index] = previous;
+                }
             }
             return true;
         }
@@ -1217,8 +1237,12 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
         _ => {}
     }
     if shape.valid() && shape != draft.shapes[index] {
-        draft.shapes[index] = shape;
-        draft.changed();
+        let previous = std::mem::replace(&mut draft.shapes[index], shape);
+        if draft.stack().valid() {
+            draft.changed();
+        } else {
+            draft.shapes[index] = previous;
+        }
     }
     true
 }

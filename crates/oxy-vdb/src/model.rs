@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod appearance;
+#[cfg(test)]
+mod array_tests;
 mod coarse;
 mod field;
 #[cfg(test)]
@@ -32,9 +34,9 @@ mod symmetry_tests;
 pub use appearance::{bake_colored_stack, bake_stack_with_styles};
 
 pub use oxy_mesh::sdf::{
-    BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,
-    MAX_GRAB_RADIUS_FRACTION, MAX_POSITION, MAX_RADIAL_REPETITIONS, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE,
-    MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MAX_SYMMETRY_EVALUATIONS, MIN_RESOLUTION, MIN_SIZE, MeshSource,
+    ArraySpace, BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, LinearArray, MAX_BRUSH_POINTS,
+    MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION, MAX_POSITION, MAX_RADIAL_REPETITIONS, MAX_RESOLUTION, MAX_SHAPES,
+    MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MAX_SYMMETRY_EVALUATIONS, MIN_RESOLUTION, MIN_SIZE, MeshSource,
     OperandMirrors, OperandSymmetry, Operation, Primitive, Shape, Stack,
 };
 
@@ -833,9 +835,15 @@ impl StrokePreviewCache {
         if !(MIN_RESOLUTION..=max_resolution).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
         }
-        if !stack.valid() {
+        let expanded;
+        let stack = if stack.has_arrays() {
+            expanded = stack.expand_arrays(OperandMirrors::default(), &Default::default())?;
+            expanded.stack()
+        } else if stack.valid() {
+            stack
+        } else {
             return Err("SDF stack has invalid shapes or groups");
-        }
+        };
         let all = strokes.iter().chain(pending);
         let count = strokes.len() + usize::from(pending.is_some());
         if count > MAX_BRUSH_STROKES
