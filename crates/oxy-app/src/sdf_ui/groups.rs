@@ -1,6 +1,6 @@
 //! Selection and ordered edits for single-level SDF groups.
 
-use super::{Draft, Group, Primitive, dimension, sdf_model, xyz};
+use super::{Draft, Group, OperandStyle, Primitive, dimension, sdf_model, xyz};
 use crate::pose::{self, GizmoMode};
 use egui::{Button, Ui};
 use glam::{Mat3, Vec3};
@@ -50,6 +50,7 @@ impl Draft {
             self.groups[i].count += 1;
         }
         self.shapes.insert(index, shape);
+        insert_style(&mut self.styles.shapes, index);
         self.select_shape(index);
     }
 
@@ -70,16 +71,14 @@ impl Draft {
         let pivot = bounds.center().clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
         let index = self.groups.partition_point(|g| g.start < range.start);
         let seed = &mut self.shapes[range.start];
-        let group = Group {
-            operation: seed.operation,
-            blend: seed.blend,
-            blend_profile: seed.blend_profile,
-            ..Group::new(range.start, range.len(), pivot)
-        };
-        seed.operation = sdf_model::Operation::Add;
-        seed.blend = 0.0;
-        seed.blend_profile = sdf_model::BlendProfile::Smooth;
+        let mut group = Group::new(range.start, range.len(), pivot);
+        if !self.styles.shapes[range.start].paint_only {
+            group.operation = std::mem::replace(&mut seed.operation, sdf_model::Operation::Add);
+            group.blend = std::mem::take(&mut seed.blend);
+            group.blend_profile = std::mem::take(&mut seed.blend_profile);
+        }
         self.groups.insert(index, group);
+        insert_style(&mut self.styles.groups, index);
         self.select_group(index);
         true
     }
@@ -112,7 +111,9 @@ impl Draft {
         let grouped = self.selected_group.is_some();
         let range = self.selection_range();
         let (left, right) = if earlier { (neighbor, range) } else { (range, neighbor) };
+        let group_order = (self.group_for(left.start), self.group_for(right.start));
         self.shapes[left.start..right.end].rotate_left(left.len());
+        self.styles.shapes[left.start..right.end].rotate_left(left.len());
         for g in &mut self.groups {
             if g.start == left.start {
                 g.start += right.len();
@@ -120,7 +121,10 @@ impl Draft {
                 g.start = left.start;
             }
         }
-        self.groups.sort_by_key(|g| g.start);
+        if let (Some(a), Some(b)) = group_order {
+            self.groups.swap(a, b);
+            self.styles.groups.swap(a, b);
+        }
         let selected = if earlier { left.start } else { left.start + right.len() };
         if grouped {
             self.select_group(self.group_for(selected).expect("moved group"));
@@ -130,14 +134,16 @@ impl Draft {
         true
     }
 
-    fn remove_selection(&mut self) {
+    pub(super) fn remove_selection(&mut self) {
         let range = self.selection_range();
         if let Some(i) = self.selected_group {
             self.groups.remove(i);
+            remove_styles(&mut self.styles.groups, i..i + 1);
         } else if let Some(i) = self.group_for(self.selected) {
             self.groups[i].count -= 1;
             if self.groups[i].count == 0 {
                 self.groups.remove(i);
+                remove_styles(&mut self.styles.groups, i..i + 1);
             }
         }
         for g in &mut self.groups {
@@ -146,15 +152,28 @@ impl Draft {
             }
         }
         self.shapes.drain(range.clone());
+        remove_styles(&mut self.styles.shapes, range.clone());
         self.select_shape(range.start.min(self.shapes.len().saturating_sub(1)));
     }
+}
+
+fn insert_style(styles: &mut [OperandStyle], index: usize) {
+    styles[index..].rotate_right(1);
+    styles[index] = OperandStyle::default();
+}
+
+fn remove_styles(styles: &mut [OperandStyle], range: Range<usize>) {
+    let end = styles.len();
+    styles[range.start..].rotate_left(range.len());
+    styles[end - range.len()..].fill(OperandStyle::default());
 }
 
 pub(super) fn group_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     let Some(i) = draft.selected_group else { return false };
     viewport_controls(ui, &mut draft.gizmo, true);
     let group = &mut draft.groups[i];
-    let mut changed = boolean_controls(ui, &mut group.operation, &mut group.blend, &mut group.enabled);
+    let mut changed =
+        boolean_controls(ui, &mut group.operation, &mut group.blend, &mut group.enabled, &mut draft.styles.groups[i]);
     let limit = sdf_model::MAX_POSITION;
     changed |= xyz(ui, "Position", &mut group.center, 0.01, -limit..=limit);
     changed |= xyz(ui, "Rotation (°)", &mut group.degrees, 0.5, -180.0..=180.0);
@@ -217,22 +236,43 @@ pub(super) fn boolean_controls(
     operation: &mut sdf_model::Operation,
     blend: &mut f32,
     enabled: &mut bool,
+    style: &mut OperandStyle,
 ) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        for value in [sdf_model::Operation::Add, sdf_model::Operation::Subtract, sdf_model::Operation::Intersect] {
-            changed |= ui.selectable_value(operation, value, operation_name(value)).changed();
+        changed |= ui
+            .checkbox(&mut style.paint_only, "Paint only")
+            .on_hover_text("Color the preceding volume without changing its shape.")
+            .changed();
+        let mut has_color = style.color.is_some();
+        if ui.checkbox(&mut has_color, "Color").changed() {
+            style.color = has_color.then_some([255; 3]);
+            changed = true;
+        }
+        if let Some(color) = &mut style.color {
+            changed |= ui.color_edit_button_srgb(color).changed();
         }
     });
     ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(!style.paint_only, |ui| {
+            for value in [sdf_model::Operation::Add, sdf_model::Operation::Subtract, sdf_model::Operation::Intersect] {
+                changed |= ui.selectable_value(operation, value, operation_name(value)).changed();
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
         changed |= ui.checkbox(enabled, "Enabled").on_hover_text("Include this row in the result.").changed();
-        ui.label("Blend");
+        ui.label(if style.paint_only { "Feather" } else { "Blend" });
         changed |= ui
             .add(egui::DragValue::new(blend).speed(0.01).range(0.0..=sdf_model::MAX_SIZE))
-            .on_hover_text("Join width. Zero gives a sharp edge.")
+            .on_hover_text("Width in model units. Zero gives a sharp edge.")
             .changed();
     });
     changed
+}
+
+pub(super) fn row_operation(operation: sdf_model::Operation, style: OperandStyle) -> &'static str {
+    if style.paint_only { "Paint" } else { operation_name(operation) }
 }
 
 pub(super) fn operation_name(operation: sdf_model::Operation) -> &'static str {

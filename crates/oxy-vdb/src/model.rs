@@ -29,7 +29,7 @@ mod spline_tests;
 #[cfg(test)]
 mod symmetry_tests;
 
-pub use appearance::bake_colored_stack;
+pub use appearance::{bake_colored_stack, bake_stack_with_styles};
 
 pub use oxy_mesh::sdf::{
     BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES,

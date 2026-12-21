@@ -1,7 +1,7 @@
 //! Source, primitive, and brush recipe accompanying a generated SDF piece.
 
 use glam::Vec3;
-use oxy_mesh::sdf::{BrushStroke, Group, MeshSource, Primitive};
+use oxy_mesh::sdf::{BrushStroke, Group, MeshSource, OperandStyles, Primitive};
 use oxy_mesh::{Mesh, MeshData};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -11,6 +11,7 @@ pub struct SdfModel {
     pub source: Option<Arc<MeshSource>>,
     pub primitives: Vec<Primitive>,
     pub groups: Vec<Group>,
+    pub styles: OperandStyles,
     pub brush_strokes: Vec<BrushStroke>,
     pub resolution: u32,
     pub adaptive_detail: bool,
@@ -18,6 +19,8 @@ pub struct SdfModel {
     pub(crate) triangles: u32,
     /// Digest of the generated positions and faces in the current mesh order.
     pub(crate) surface: [u8; 32],
+    /// Colors generated with the recipe, before any separate vertex painting.
+    pub(crate) baked_colors: Option<[u8; 32]>,
 }
 
 impl SdfModel {
@@ -26,13 +29,27 @@ impl SdfModel {
             source: None,
             primitives,
             groups: Vec::new(),
+            styles: OperandStyles::default(),
             brush_strokes: Vec::new(),
             resolution,
             adaptive_detail: false,
             vertices: mesh.vertex_count() as u32,
             triangles: mesh.triangle_count() as u32,
             surface: surface(&mesh.positions, &mesh.triangles),
+            baked_colors: None,
         }
+    }
+
+    /// Store styles and remember the contour's vertex colors for in-place editing.
+    pub fn with_styles(mut self, styles: OperandStyles, mesh: &Mesh) -> Self {
+        self.styles = styles;
+        self.baked_colors = (!styles.is_empty() && mesh.is_painted()).then(|| color_digest(&mesh.color));
+        self
+    }
+
+    /// Check whether the baked colors can be replaced without discarding later paint edits.
+    pub fn matches_baked_colors(&self, mesh: &Mesh) -> bool {
+        self.baked_colors.map_or_else(|| !mesh.is_painted(), |saved| saved == color_digest(&mesh.color))
     }
 
     pub fn matches(&self, mesh: &Mesh) -> bool {
@@ -45,10 +62,17 @@ impl SdfModel {
         self.matches_geometry(&data.positions, &data.triangles)
     }
 
-    pub(crate) fn rebind(&mut self, mesh: &Mesh) {
+    pub(crate) fn matches_saved_colors(&self, colors: &[Vec3]) -> bool {
+        self.baked_colors.is_some_and(|saved| saved == color_digest(colors))
+    }
+
+    pub(crate) fn rebind(&mut self, mesh: &Mesh, colors_match: bool) {
         self.vertices = mesh.vertex_count() as u32;
         self.triangles = mesh.triangle_count() as u32;
         self.surface = surface(&mesh.positions, &mesh.triangles);
+        if colors_match {
+            self.baked_colors = Some(color_digest(&mesh.color));
+        }
     }
 
     fn matches_geometry(&self, positions: &[Vec3], triangles: &[[u32; 3]]) -> bool {
@@ -56,6 +80,14 @@ impl SdfModel {
             && triangles.len() == self.triangles as usize
             && self.surface == surface(positions, triangles)
     }
+}
+
+fn color_digest(colors: &[Vec3]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for value in colors.iter().flat_map(|color| color.to_array()) {
+        hash.update(value.to_le_bytes());
+    }
+    hash.finalize().into()
 }
 
 fn surface(positions: &[Vec3], triangles: &[[u32; 3]]) -> [u8; 32] {

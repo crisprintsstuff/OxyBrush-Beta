@@ -657,9 +657,10 @@ impl PieceData {
         });
         let mut sdf_model = self.sdf_model.take();
         let sdf_matches = sdf_model.as_ref().is_some_and(|model| model.matches_data(&self.mesh));
+        let sdf_colors_match = sdf_model.as_ref().is_some_and(|model| model.matches_saved_colors(&self.mesh.color));
         let mesh = Mesh::from_data(self.mesh);
         if sdf_matches && let Some(model) = &mut sdf_model {
-            model.rebind(&mesh);
+            model.rebind(&mesh, sdf_colors_match);
         }
         let fur = self.fur.and_then(|mut coat| {
             let valid = !fur_fits_saved_mesh || Arc::make_mut(&mut coat).renumber_after_load(&mesh);

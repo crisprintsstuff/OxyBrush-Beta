@@ -12,6 +12,7 @@ use oxy_doc::sdf::SdfModel;
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
+use oxy_mesh::sdf::{OperandStyle, OperandStyles};
 use oxy_topo::sdf_model::{
     self, BrushOperation, Group, MeshSource, Operation, PreviewPages, Primitive, Shape, Stack, StrokePreviewCache,
 };
@@ -36,6 +37,7 @@ pub(crate) struct Draft {
     copy: bool,
     shapes: Vec<Primitive>,
     groups: Vec<Group>,
+    pub(crate) styles: OperandStyles,
     anchor: Vec3,
     selected: usize,
     selected_group: Option<usize>,
@@ -104,6 +106,7 @@ impl Draft {
             copy: false,
             shapes,
             groups: Vec::new(),
+            styles: OperandStyles::default(),
             anchor,
             selected: 0,
             selected_group: None,
@@ -139,6 +142,7 @@ impl Draft {
 
     fn move_selected_shape(&mut self, index: usize) {
         self.shapes.swap(self.selected, index);
+        self.styles.shapes.swap(self.selected, index);
         self.selected = index;
     }
 
@@ -189,6 +193,7 @@ impl Draft {
         self.target.and_then(|(id, _)| scene.get(id)?.sdf_model.as_deref()).is_none_or(|model| {
             model.primitives != self.shapes
                 || model.groups != self.groups
+                || model.styles != self.styles
                 || model.brush_strokes != self.brushes.strokes
                 || model.resolution != self.resolution
                 || model.adaptive_detail != self.adaptive_detail
@@ -259,6 +264,7 @@ pub(crate) fn open(ed: &mut Editor) {
     let span = if bounds.is_empty() { framing } else { bounds }.extent().max_element();
     let mut draft = Draft::new(anchor, model.primitives.clone(), span);
     draft.groups.clone_from(&model.groups);
+    draft.styles = model.styles;
     draft.selected = selected;
     draft.source = model.source.clone();
     draft.resolution = model.resolution;
@@ -375,11 +381,10 @@ fn can_update(ed: &Editor, piece: &Piece) -> bool {
             .as_ref()
             .and_then(|scan| scan.binding.as_ref())
             .is_some_and(|b| b.target == piece.id)
-        && !mesh.is_painted()
         && !mesh.has_uvs()
         && mesh.uv_seams().is_empty()
         && !mesh.any_hidden()
-        && piece.sdf_model.as_ref().is_some_and(|model| model.matches(mesh))
+        && piece.sdf_model.as_ref().is_some_and(|model| model.matches(mesh) && model.matches_baked_colors(mesh))
         && mesh.mask.iter().all(|&m| m == 0.0)
         && mesh.groups().iter().all(|&group| group == 0)
 }
@@ -422,11 +427,16 @@ fn schedule(ed: &mut Editor) {
     }
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
     let groups = draft.groups.clone();
+    let styles = draft.styles;
     let source = draft.source.clone();
     let strokes = draft.brushes.strokes.clone();
     let pending = draft.brushes.pending();
     let show_mask = draft.brushes.has_mask() || pending.as_ref().is_some_and(|s| s.operation.is_mask());
-    let page_preview = draft.voxel_sculpt && draft.enable_viewport_pages && draft.brushes.drag.is_some() && !show_mask;
+    let page_preview = draft.voxel_sculpt
+        && draft.enable_viewport_pages
+        && draft.brushes.drag.is_some()
+        && !show_mask
+        && styles.is_empty();
     let interactive = draft.previewing();
     let dragging = draft.interacting();
     let adaptive_detail = draft.adaptive_detail && !dragging;
@@ -448,9 +458,10 @@ fn schedule(ed: &mut Editor) {
                 .map(DraftPreview::Pages)
         } else {
             cache
-                .mesh_with_stack(
+                .mesh_with_styles(
                     source.as_ref(),
                     Stack { primitives: &shapes, groups: &groups },
+                    &styles,
                     &strokes,
                     pending.as_ref(),
                     resolution,
@@ -573,11 +584,13 @@ fn bake_mesh(ed: &mut Editor, guides: bool) {
         let (id, revision, history) = (draft.id, draft.revision, ed.history.revision());
         let (source, shapes, strokes) = (draft.source.clone(), draft.shapes.clone(), draft.brushes.strokes.clone());
         let groups = draft.groups.clone();
+        let styles = draft.styles;
         let adaptive_detail = draft.adaptive_detail;
         ed.start_draft_job(BAKE_JOB.into(), move || {
-            let mesh = sdf_model::bake_stack(
+            let mesh = sdf_model::bake_stack_with_styles(
                 source.as_ref(),
                 Stack { primitives: &shapes, groups: &groups },
+                &styles,
                 &strokes,
                 resolution,
                 adaptive_detail,
@@ -660,7 +673,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     let draft = ed.sdf_draft.take().unwrap();
     let mut mesh = draft.mesh.unwrap_or_else(|| Mesh::new(Vec::new(), Vec::new()));
     mesh.mask.fill(0.0);
-    let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh);
+    let mut model = SdfModel::new(draft.shapes, draft.resolution, &mesh).with_styles(draft.styles, &mesh);
     model.groups = draft.groups;
     model.source = draft.source;
     model.brush_strokes = draft.brushes.strokes;
@@ -751,7 +764,11 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 let g = draft.groups[i];
                 if index == g.start {
                     let disabled = if g.enabled { "" } else { " (disabled)" };
-                    let label = format!("{} group {}{disabled}", groups::operation_name(g.operation), i + 1);
+                    let label = format!(
+                        "{} group {}{disabled}",
+                        groups::row_operation(g.operation, draft.styles.groups[i]),
+                        i + 1
+                    );
                     if ui.selectable_label(draft.selected_group == Some(i), label).clicked() {
                         draft.select_group(i);
                     }
@@ -761,7 +778,7 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
             let label = format!(
                 "{}. {} {}{disabled}",
                 index + 1,
-                groups::operation_name(shape.operation),
+                groups::row_operation(shape.operation, draft.styles.shapes[index]),
                 shape_name(shape.shape)
             );
             let selected = draft.selected_group.is_none() && draft.selected == index;
@@ -781,7 +798,13 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         let member = draft.member_group();
         if let Some(p) = draft.shapes.get_mut(draft.selected) {
             groups::viewport_controls(ui, &mut draft.gizmo, !matches!(p.shape, Shape::Sphere { .. }));
-            changed |= groups::boolean_controls(ui, &mut p.operation, &mut p.blend, &mut p.enabled);
+            changed |= groups::boolean_controls(
+                ui,
+                &mut p.operation,
+                &mut p.blend,
+                &mut p.enabled,
+                &mut draft.styles.shapes[draft.selected],
+            );
             let max = sdf_model::MAX_POSITION;
             if let Some(group) = member {
                 let mut local = p.center - group.pivot;
@@ -1337,28 +1360,104 @@ mod tests {
     }
 
     #[test]
+    fn styled_sdf_reopens_for_in_place_edits_and_rebakes_vertex_colors() {
+        let mut ed = Editor::for_tests();
+        ed.scene = Scene::empty();
+        let body = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
+        let mask = Primitive::new(Shape::Sphere { radius: 0.38 }, Vec3::Z, Operation::Add);
+        let mut draft = Draft::new(Vec3::ZERO, vec![body, mask], 2.0);
+        draft.groups.push(Group { operation: Operation::Intersect, blend: 0.12, ..Group::new(1, 1, Vec3::ZERO) });
+        draft.styles.shapes[0].color = Some([220, 40, 32]);
+        draft.styles.groups[0] = OperandStyle { color: Some([20, 50, 230]), paint_only: true };
+        let styles = draft.styles;
+        draft.resolution = 32;
+        ed.sdf_draft = Some(draft);
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+
+        let check = |mesh: &Mesh, paint_channel: usize| {
+            let color_at = |p: Vec3| {
+                let i = mesh
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+                    .unwrap()
+                    .0;
+                assert!(mesh.positions[i].distance(p) < 0.15);
+                mesh.color[i]
+            };
+            assert!(color_at(Vec3::NEG_Z).x > 0.8);
+            assert!(color_at(Vec3::Z)[paint_channel] > 0.8);
+            assert!(color_at(Vec3::Z).x < 0.25);
+            assert!(mesh.bounds().max.z <= 1.01);
+        };
+        check(ed.sdf_draft.as_ref().unwrap().mesh.as_ref().unwrap(), 2);
+        save_model(&mut ed);
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        ed.scene = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        let id = ed.scene.active().id;
+        check(&ed.scene.active().mesh, 2);
+
+        open(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert_eq!(draft.target.unwrap().0, id);
+        assert_eq!(draft.styles, styles);
+        draft.styles.groups[0].color = Some([20, 240, 45]);
+        draft.changed();
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        save_model(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 1);
+        assert_eq!(ed.scene.active().id, id);
+        check(&ed.scene.active().mesh, 1);
+
+        open(&mut ed);
+        wait_preview(&mut ed);
+        ed.sdf_draft.as_mut().unwrap().bake_resolution = Some(64);
+        bake(&mut ed);
+        wait_preview(&mut ed);
+        assert_eq!(ed.scene.pieces.len(), 2);
+        check(&ed.scene.active().mesh, 1);
+    }
+
+    #[test]
     fn sdf_group_edits_keep_member_ranges_and_root_order() {
         let p = Primitive::new(Shape::Sphere { radius: 0.33 }, Vec3::ZERO, Operation::Add);
         let mut draft =
             Draft::new(Vec3::ZERO, (0..5).map(|i| Primitive { center: Vec3::X * i as f32, ..p }).collect(), 5.0);
         draft.shapes[1].operation = Operation::Subtract;
         draft.shapes[1].blend = 0.2;
+        draft.styles.shapes[1].color = Some([30, 120, 240]);
         draft.select_shape(1);
         assert!(draft.group_through(2));
         assert_eq!(draft.groups[0].operation, Operation::Subtract);
         assert_eq!(draft.groups[0].blend, 0.2);
         assert_eq!(draft.shapes[1].operation, Operation::Add);
+        draft.styles.groups[0].color = Some([1, 2, 3]);
         draft.select_shape(3);
         assert!(draft.group_through(4));
+        draft.styles.groups[1].paint_only = true;
         assert!(draft.move_selection(true));
         assert_eq!(draft.groups[0].range(), 1..3);
         assert_eq!(draft.shapes[1].center.x, 3.0);
         assert_eq!(draft.shapes[3].center.x, 1.0);
+        assert!(draft.styles.groups[0].paint_only);
+        assert_eq!(draft.styles.groups[1].color, Some([1, 2, 3]));
+        assert_eq!(draft.styles.shapes[3].color, Some([30, 120, 240]));
         draft.insert_shape(Primitive { center: Vec3::X * 6.0, ..p });
         assert_eq!(draft.groups[0].range(), 1..4);
         assert_eq!(draft.groups[1].range(), 4..6);
         assert!(draft.move_selection(true));
         assert_eq!(draft.shapes[2].center.x, 6.0);
+        assert_eq!(draft.styles.shapes[2], OperandStyle::default());
+        assert_eq!(draft.styles.shapes[4].color, Some([30, 120, 240]));
+        draft.select_group(0);
+        draft.remove_selection();
+        assert_eq!(draft.styles.groups[0].color, Some([1, 2, 3]));
+        assert_eq!(draft.styles.groups[1], OperandStyle::default());
+        assert_eq!(draft.styles.shapes[1].color, Some([30, 120, 240]));
         assert!(draft.stack().valid());
     }
 

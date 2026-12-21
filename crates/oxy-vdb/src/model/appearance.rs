@@ -1,12 +1,13 @@
 use glam::Vec3;
-use oxy_mesh::Mesh;
 use oxy_mesh::sdf::{
-    BlendProfile, MAX_SHAPES, OperandMirrors, OperandStyle, OperandStyles, OperandSymmetry, Operation, PreparedStack,
-    Stack,
+    BlendProfile, BrushStroke, MAX_SHAPES, MeshSource, OperandMirrors, OperandStyle, OperandStyles, OperandSymmetry,
+    Operation, PreparedStack, Stack,
 };
+use oxy_mesh::{Mesh, raycast::RaycastIndex};
 use rayon::prelude::*;
+use std::sync::Arc;
 
-use super::{bake_mirrored_stack, compose, operand_distance, retained_push_socket};
+use super::{StrokePreviewCache, bake_mirrored_stack, bake_stack, compose, operand_distance, retained_push_socket};
 
 /// Sample the colors of an analytic stack at the contour's vertices.
 /// Paint operands preserve the geometry bake's field, lattice, and topology.
@@ -17,32 +18,79 @@ pub fn bake_colored_stack(
     resolution: u32,
     adaptive_detail: bool,
 ) -> Result<Option<Mesh>, &'static str> {
+    styled_contour(None, stack, mirrors, styles, |geometry, mirrors| {
+        bake_mirrored_stack(geometry, mirrors, resolution, adaptive_detail)
+    })
+}
+
+/// Bake a saved SDF recipe, applying styles at the final contour's vertices.
+pub fn bake_stack_with_styles(
+    source: Option<&Arc<MeshSource>>,
+    stack: Stack<'_>,
+    styles: &OperandStyles,
+    strokes: &[BrushStroke],
+    resolution: u32,
+    adaptive_detail: bool,
+) -> Result<Option<Mesh>, &'static str> {
+    styled_contour(source.map(Arc::as_ref), stack, OperandMirrors::default(), styles, |geometry, _| {
+        bake_stack(source, geometry, strokes, resolution, adaptive_detail)
+    })
+}
+
+impl StrokePreviewCache {
+    /// Cache the geometry field separately from the recipe's vertex colors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mesh_with_styles(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        stack: Stack<'_>,
+        styles: &OperandStyles,
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+    ) -> Result<Option<Mesh>, &'static str> {
+        styled_contour(source.map(Arc::as_ref), stack, OperandMirrors::default(), styles, |geometry, _| {
+            self.mesh_with_stack(source, geometry, strokes, pending, resolution, adaptive_detail)
+        })
+    }
+}
+
+fn styled_contour(
+    source: Option<&MeshSource>,
+    stack: Stack<'_>,
+    mirrors: OperandMirrors,
+    styles: &OperandStyles,
+    contour: impl FnOnce(Stack<'_>, OperandMirrors) -> Result<Option<Mesh>, &'static str>,
+) -> Result<Option<Mesh>, &'static str> {
     if styles.is_empty() {
-        return bake_mirrored_stack(stack, mirrors, resolution, adaptive_detail);
+        return contour(stack, mirrors);
     }
     if !stack.valid_with_mirrors(&mirrors) {
         return Err("SDF stack has invalid operands or exceeds its resolution limit");
     }
-    let mut primitives = stack.primitives.to_vec();
-    let mut groups = stack.groups.to_vec();
-    let mut geometry_mirrors = mirrors;
-    for (i, primitive) in primitives.iter_mut().enumerate() {
-        if styles.shapes[i].paint_only {
-            primitive.enabled = false;
-            geometry_mirrors.shapes[i] = None;
+    let mesh = if styles.shapes.iter().chain(&styles.groups).any(|style| style.paint_only) {
+        let mut primitives = stack.primitives.to_vec();
+        let mut groups = stack.groups.to_vec();
+        let mut geometry_mirrors = mirrors;
+        for (i, primitive) in primitives.iter_mut().enumerate() {
+            if styles.shapes[i].paint_only {
+                primitive.enabled = false;
+                geometry_mirrors.shapes[i] = None;
+            }
         }
-    }
-    for (i, group) in groups.iter_mut().enumerate() {
-        if styles.groups[i].paint_only {
-            group.enabled = false;
-            geometry_mirrors.groups[i] = None;
-            geometry_mirrors.shapes[group.range()].fill(None);
+        for (i, group) in groups.iter_mut().enumerate() {
+            if styles.groups[i].paint_only {
+                group.enabled = false;
+                geometry_mirrors.groups[i] = None;
+                geometry_mirrors.shapes[group.range()].fill(None);
+            }
         }
-    }
-    let geometry = Stack { primitives: &primitives, groups: &groups };
-    let Some(mut mesh) = bake_mirrored_stack(geometry, geometry_mirrors, resolution, adaptive_detail)? else {
-        return Ok(None);
+        contour(Stack { primitives: &primitives, groups: &groups }, geometry_mirrors)?
+    } else {
+        contour(stack, mirrors)?
     };
+    let Some(mut mesh) = mesh else { return Ok(None) };
     let origin = mesh.bounds().center();
     let prepared = stack.prepare_with_styles(origin, mirrors, styles);
     if prepared.styles.iter().all(|s| *s == OperandStyle::default())
@@ -52,10 +100,29 @@ pub fn bake_colored_stack(
     }
     let shapes = prepared.styles.map(|style| style.linear_color().unwrap_or(Vec3::ONE));
     let groups = std::array::from_fn(|i| prepared.groups.get(i).and_then(|g| g.style.linear_color()));
+    let source = source.map(|source| {
+        let mesh = Mesh::new(source.positions().iter().map(|&p| p - origin).collect(), source.triangles().to_vec());
+        let index = RaycastIndex::new(&mesh);
+        let winding = mesh.signed_volume().signum();
+        (mesh, index, winding)
+    });
     mesh.color = mesh
         .positions
         .par_iter()
-        .map(|&p| sample(&prepared, &shapes, &groups, p - origin).color.map(linear_to_srgb))
+        .map(|&p| {
+            let p = p - origin;
+            let base = source.as_ref().map_or(f32::INFINITY, |(mesh, index, winding)| {
+                let distance = index.surface_distance(mesh, p, f32::INFINITY);
+                let direction = Vec3::new(1.0, 0.394, 0.287);
+                // On a closed, consistently wound mesh, the first crossing
+                // in either direction exits the surface when the sample is inside.
+                let inside = index.nearest_on_line(mesh, p, direction).is_some_and(|hit| {
+                    mesh.face_normal_unnormalized(hit.triangle).dot(direction) * hit.t * winding > 0.0
+                });
+                if inside { -distance } else { distance }
+            });
+            sample(&prepared, &shapes, &groups, p, base).color.map(linear_to_srgb)
+        })
         .collect();
     Ok(Some(mesh))
 }
@@ -113,7 +180,13 @@ impl Sample {
     }
 }
 
-fn sample(stack: &PreparedStack, colors: &[Vec3; MAX_SHAPES], groups: &[Option<Vec3>; MAX_SHAPES], p: Vec3) -> Sample {
+fn sample(
+    stack: &PreparedStack,
+    colors: &[Vec3; MAX_SHAPES],
+    groups: &[Option<Vec3>; MAX_SHAPES],
+    p: Vec3,
+    base_distance: f32,
+) -> Sample {
     let fold = |p, base, range: std::ops::Range<usize>| {
         range.fold(base, |field: Sample, i| {
             let shape = stack.shapes[i].0;
@@ -122,7 +195,7 @@ fn sample(stack: &PreparedStack, colors: &[Vec3; MAX_SHAPES], groups: &[Option<V
         })
     };
     let mut next = 0;
-    let mut field = Sample::EMPTY;
+    let mut field = Sample { distance: base_distance, ..Sample::EMPTY };
     for (i, group) in stack.groups.iter().enumerate() {
         field = fold(p, field, next..group.start);
         let inner = |p| fold(p, Sample::EMPTY, group.start..group.end);
@@ -150,4 +223,33 @@ fn sample(stack: &PreparedStack, colors: &[Vec3; MAX_SHAPES], groups: &[Option<V
 
 fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxy_mesh::sdf::{Primitive, Shape};
+
+    #[test]
+    fn paint_on_a_mesh_source_recolors_cached_geometry_without_changing_it() {
+        let cube = oxy_mesh::primitives::cube(1, 2.0);
+        let source = Arc::new(MeshSource::new(cube.positions, cube.triangles).unwrap());
+        let paint =
+            [Primitive { blend: 0.2, ..Primitive::new(Shape::Sphere { radius: 0.4 }, Vec3::Z, Operation::Subtract) }];
+        let stack = Stack::flat(&paint);
+        let mut styles = OperandStyles::default();
+        let mut cache = StrokePreviewCache::default();
+        let plain = bake_stack(Some(&source), Stack::flat(&[]), &[], 32, false).unwrap().unwrap();
+        for (color, channel) in [([255, 0, 0], 0), ([0, 0, 255], 2)] {
+            styles.shapes[0] = OperandStyle { color: Some(color), paint_only: true };
+            let mesh = bake_stack_with_styles(Some(&source), stack, &styles, &[], 32, false).unwrap().unwrap();
+            let cached = cache.mesh_with_styles(Some(&source), stack, &styles, &[], None, 32, false).unwrap().unwrap();
+            assert_eq!(mesh.positions, plain.positions);
+            assert_eq!(mesh.triangles, plain.triangles);
+            assert_eq!(cached.to_data(), mesh.to_data());
+            assert!(mesh.color.iter().any(|c| c[channel] > 0.99 && c.min_element() < 0.01));
+            assert!(mesh.color.iter().any(|c| (0.05..0.95).contains(&c.min_element())));
+            assert!(mesh.color.iter().any(|c| c.min_element() > 0.99));
+        }
+    }
 }
