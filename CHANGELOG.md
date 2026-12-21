@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Unwrap selected region.** Rebuild the faces you focus in Preview seam regions while preserving pins and every UV outside that region. On an unmapped model, create the first layout from the previewed cuts. [RFC 0067](docs/rfcs/0067-texture-paint.md#unwrap-a-selected-seam-region)
+
 - **Preview seam regions.** See connected regions and loose seam ends on the model before unwrapping. Include face group borders and preview a waypoint loop before committing it. [RFC 0067](docs/rfcs/0067-texture-paint.md#preview-seam-regions)
 
 - **UV seam waypoints.** In Paint → UV view, click vertices to steer a seam around a limb or across irregular junctions. Review the route, step back, or close the loop before marking it in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-waypoints)

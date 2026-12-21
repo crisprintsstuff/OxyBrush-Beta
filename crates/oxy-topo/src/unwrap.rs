@@ -58,7 +58,7 @@ pub fn unwrap_and_pack_with_seam_hints(
     seams: &[[u32; 2]],
     existing: &[[Vec2; 3]],
 ) -> Result<Unwrapped, UnwrapError> {
-    unwrap_layout(positions, triangles, seams, existing, 0)
+    unwrap_layout(positions, triangles, seams, existing, ChartMode::Automatic)
 }
 
 /// Group cuts describe entire regions. Give curved regions a free-boundary
@@ -68,9 +68,21 @@ pub(crate) fn unwrap_group_charts(
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
 ) -> Result<Unwrapped, UnwrapError> {
-    // Bound the extra work across all groups, in free vertex iterations.
-    const GROUP_SOLVE_BUDGET: usize = 48_000_000;
-    unwrap_layout(positions, triangles, seams, &[], GROUP_SOLVE_BUDGET)
+    unwrap_layout(positions, triangles, seams, &[], ChartMode::Groups)
+}
+
+pub(crate) fn unwrap_region_charts(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+) -> Result<Unwrapped, UnwrapError> {
+    unwrap_layout(positions, triangles, seams, &[], ChartMode::Region)
+}
+
+enum ChartMode {
+    Automatic,
+    Groups,
+    Region,
 }
 
 fn unwrap_layout(
@@ -78,7 +90,7 @@ fn unwrap_layout(
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
     existing: &[[Vec2; 3]],
-    solve_budget: usize,
+    mode: ChartMode,
 ) -> Result<Unwrapped, UnwrapError> {
     if triangles.is_empty() {
         return Err(UnwrapError::InvalidSurface);
@@ -95,7 +107,24 @@ fn unwrap_layout(
         .collect::<Result<_, _>>()?;
     let marked = UvCutTopology::from_seams(triangles, seams).ok_or(UnwrapError::InvalidSurface)?;
     let marked_count = marked.seams.len();
+    // Bound the extra work across all charts, in free vertex iterations.
+    let solve_budget = match mode {
+        ChartMode::Automatic => 0,
+        ChartMode::Groups | ChartMode::Region => 48_000_000,
+    };
     if let Ok(result) = flatten_and_pack(positions, &marked, marked_count, solve_budget) {
+        // A disk can be valid but compress a branching surface into its
+        // narrow rim. Try extra cuts only for a focused region with more
+        // than 5% of triangles above the 2:1 stretch warning threshold.
+        if matches!(mode, ChartMode::Region) {
+            let stretched = stretch_count(positions, triangles, &result.corners);
+            if stretched > triangles.len() / 20
+                && let Some(split) = projected::unwrap(positions, triangles, &normals, seams, marked_count, existing)
+                && stretch_count(positions, triangles, &split.corners) < stretched
+            {
+                return Ok(split);
+            }
+        }
         return Ok(result);
     }
     drop(marked);
@@ -508,6 +537,23 @@ mod tests {
         assert!(hi_a.x < lo_b.x || hi_b.x < lo_a.x || hi_a.y < lo_b.y || hi_b.y < lo_a.y);
         assert_eq!(split.automatic_cuts, 0);
         assert_eq!(split.cut_edges, [[0, 2]]);
+    }
+
+    #[test]
+    fn focused_region_can_split_a_stretched_capped_tube_but_keeps_a_flat_disk() {
+        // The narrow open rim forces the wider capped end into the center.
+        let profile = [(0.5, 0.), (1., 0.5), (1., 1.)];
+        let mesh = oxy_mesh::primitives::lathe(&profile, 8, false, true);
+        let (p, t) = (&mesh.positions, &mesh.triangles);
+        let single = unwrap_group_charts(p, t, &[]).unwrap();
+        let region = unwrap_region_charts(p, t, &[]).unwrap();
+        assert_eq!(single.automatic_cuts, 0);
+        assert!(region.automatic_cuts > 0);
+        assert!(stretch_count(p, t, &region.corners) < stretch_count(p, t, &single.corners));
+        assert_eq!(check_overlaps(&region.corners), (vec![], true));
+
+        let plane = oxy_mesh::primitives::plane(4, 2.);
+        assert_eq!(unwrap_region_charts(&plane.positions, &plane.triangles, &[]).unwrap().automatic_cuts, 0);
     }
 
     #[test]

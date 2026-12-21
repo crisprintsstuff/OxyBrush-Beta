@@ -5,11 +5,13 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 mod face_groups;
 mod pins;
+mod region_unwrap;
 mod regions;
 mod relax;
 mod reunwrap;
 mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
+pub use region_unwrap::unwrap_seam_region;
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{relax, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};

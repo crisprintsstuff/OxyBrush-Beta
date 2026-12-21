@@ -151,6 +151,7 @@ struct LayoutJob {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GroupCuts {
+    Marks,
     Borders,
     BordersAndMarks,
 }
@@ -158,6 +159,7 @@ enum GroupCuts {
 impl GroupCuts {
     fn label(self) -> &'static str {
         match self {
+            Self::Marks => "Marked seams",
             Self::Borders => "Face groups",
             Self::BordersAndMarks => "Face groups + marked seams",
         }
@@ -167,7 +169,7 @@ impl GroupCuts {
 enum LayoutAction {
     Waypoint(seam_path::Action),
     Unwrap,
-    UnwrapGroups(GroupCuts),
+    Preview(LayoutRequest),
     Edit(LayoutRequest),
     Apply,
     Cancel,
@@ -182,6 +184,7 @@ enum LayoutRequest {
     Edge(EdgeEdit),
     Relax,
     ReunwrapIsland(u32),
+    UnwrapRegion,
     Transform { islands: Vec<u32>, transform: IslandTransform },
     TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: IslandTransform },
 }
@@ -203,6 +206,7 @@ enum DraftOperation {
     Stitch,
     Relax { previous_stretch: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
+    UnwrapRegion { previous_stretch: usize, outside_base_tile: bool, faces: usize },
     Transform { islands: Vec<u32>, outside_base_tile: bool, flipped_faces: usize },
 }
 
@@ -614,7 +618,7 @@ impl UvView {
                             (GroupCuts::BordersAndMarks, "Cut at face group borders and all marked seams."),
                         ] {
                             if ui.button(mode.label()).on_hover_text(tip).clicked() {
-                                action = Some(LayoutAction::UnwrapGroups(mode));
+                                action = Some(LayoutAction::Preview(LayoutRequest::UnwrapGroups(mode)));
                                 ui.close();
                             }
                         }
@@ -672,6 +676,12 @@ impl UvView {
                 }
                 DraftOperation::ReunwrapIsland { outside_base_tile: true, .. } => {
                     ui.small("The rebuilt island is outside the base tile.");
+                }
+                DraftOperation::UnwrapRegion { faces, outside_base_tile, .. } => {
+                    ui.small(format!("Selected region · {faces} triangles · Other UVs fixed"));
+                    if outside_base_tile {
+                        ui.small("Some pinned UVs extend outside the base tile.");
+                    }
                 }
                 DraftOperation::UnwrapGroups { mode, borders, extra, outside_base_tile } => {
                     ui.small(format!("{} · Group border edges {borders} · Extra cuts {extra}", mode.label()));
@@ -749,12 +759,15 @@ impl UvView {
             .response
             .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit UVs");
         });
+        let mut region_action = None;
         let show_regions = if let (Some(target), Some(mesh)) = (mark_target, mesh)
             && showing_components
             && self.seam_tool != SeamTool::Pin
         {
             let path = self.seam_path.as_ref().filter(|_| self.seam_tool == SeamTool::Waypoints);
-            self.regions.controls(ui, target, mesh, path, self.seam_tool);
+            region_action = ui
+                .add_enabled_ui(pending.is_none(), |ui| self.regions.controls(ui, target, mesh, path, self.seam_tool))
+                .inner;
             self.regions.enabled
         } else {
             false
@@ -785,6 +798,7 @@ impl UvView {
         } else {
             self.layout_controls(ui, can_mark && pending.is_none() && !editing_path, has_textures)
         };
+        action = region_action.or(action);
         let editing_edges = self.component == Component::Edge && showing_components;
         let editing_points = self.component == Component::Point && showing_components;
         if editing_edges
@@ -867,6 +881,7 @@ impl UvView {
                     DraftOperation::Unwrap { .. }
                         | DraftOperation::UnwrapGroups { .. }
                         | DraftOperation::ReunwrapIsland { .. }
+                        | DraftOperation::UnwrapRegion { .. }
                 ) {
                     ui.checkbox(
                         &mut draft.show_proposed,
@@ -877,6 +892,9 @@ impl UvView {
                 let stretch = draft.review.stretched.len();
                 let stretch_label = match draft.operation {
                     DraftOperation::Relax { previous_stretch } => format!("Stretch ({previous_stretch} → {stretch})"),
+                    DraftOperation::UnwrapRegion { previous_stretch, .. } => {
+                        format!("Region stretch ({previous_stretch} → {stretch})")
+                    }
                     DraftOperation::ReunwrapIsland { previous_stretch, .. } => {
                         format!("Island stretch ({previous_stretch} → {stretch})")
                     }
@@ -1173,9 +1191,7 @@ impl Editor {
         match self.uv_view.panel(&mut pane_ui, message, mark_target, has_textures, piece.map(|p| &p.mesh)) {
             Some(LayoutAction::Waypoint(action)) => self.waypoint_action(action),
             Some(LayoutAction::Unwrap) => self.begin_unwrap(ui.ctx()),
-            Some(LayoutAction::UnwrapGroups(mode)) => {
-                self.begin_layout_job(ui.ctx(), LayoutRequest::UnwrapGroups(mode), false)
-            }
+            Some(LayoutAction::Preview(request)) => self.begin_layout_job(ui.ctx(), request, false),
             Some(LayoutAction::Edit(request)) => self.begin_layout_job(ui.ctx(), request, true),
             Some(LayoutAction::Apply) => {
                 self.apply_unwrap();
@@ -1271,6 +1287,14 @@ impl Editor {
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
         let mut selected_faces = match &request {
+            LayoutRequest::UnwrapRegion => {
+                let Some(data) = self.region_data() else { return };
+                let Some(id) = self.uv_view.regions.focus else { return };
+                if self.uv_view.seam_tool != SeamTool::Inspect || !self.scene.active().mesh.has_uvs() {
+                    return;
+                }
+                data.ids.iter().enumerate().filter_map(|(face, &label)| (label == id).then_some(face)).collect()
+            }
             LayoutRequest::ReunwrapIsland(island) => {
                 let Some(layout) = self.uv_view.ready(target.layout) else { return };
                 layout.islands.iter().enumerate().filter_map(|(face, id)| (id == island).then_some(face)).collect()
@@ -1291,7 +1315,9 @@ impl Editor {
         let uses_seams = unwrap
             || matches!(
                 &request,
-                LayoutRequest::ReunwrapIsland(_) | LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks)
+                LayoutRequest::ReunwrapIsland(_)
+                    | LayoutRequest::UnwrapRegion
+                    | LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks | GroupCuts::Marks)
             );
         if uses_seams || grouped {
             self.uv_view.set_component(Component::Shell);
@@ -1308,7 +1334,11 @@ impl Editor {
             if commit && (transform.is_some() || !pack_ids.is_empty()) { Vec::new() } else { mesh.positions.clone() };
         let triangles = mesh.triangles.clone();
         let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
-        let groups = if grouped { mesh.groups().to_vec() } else { Vec::new() };
+        let groups = match &request {
+            LayoutRequest::UnwrapGroups(GroupCuts::Marks) => vec![0; triangles.len()],
+            LayoutRequest::UnwrapGroups(_) => mesh.groups().to_vec(),
+            _ => Vec::new(),
+        };
         let uvs = if grouped && pins.is_empty() { Vec::new() } else { mesh.uvs().to_vec() };
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
@@ -1329,7 +1359,8 @@ impl Editor {
             commit,
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
-                LayoutRequest::UnwrapGroups(_) => "Unwrapping face groups…",
+                LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
+                LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
@@ -1417,6 +1448,18 @@ impl Editor {
                             })
                             .map_err(|error| error.to_string())
                     }
+                    LayoutRequest::UnwrapRegion => {
+                        uv_edit::unwrap_seam_region(&positions, &triangles, &uvs, &seams, &selected_faces, &pins)
+                            .map(|result| {
+                                let operation = DraftOperation::UnwrapRegion {
+                                    faces: selected_faces.len(),
+                                    previous_stretch: result.previous_stretch,
+                                    outside_base_tile: result.outside_base_tile,
+                                };
+                                (operation, result.corners, result.proposed_seams)
+                            })
+                            .map_err(|error| error.to_string())
+                    }
                     LayoutRequest::Unwrap | LayoutRequest::ReunwrapIsland(_) => {
                         uv_edit::reunwrap_island_with_pins(&positions, &triangles, &uvs, &seams, &selected_faces, &pins)
                             .map(|result| {
@@ -1439,7 +1482,8 @@ impl Editor {
                     } else {
                         oxy_topo::unwrap::review_layout(&positions, &triangles, &corners)
                     };
-                    if matches!(operation, DraftOperation::ReunwrapIsland { .. }) {
+                    if matches!(operation, DraftOperation::ReunwrapIsland { .. } | DraftOperation::UnwrapRegion { .. })
+                    {
                         review.stretched.retain(|face| selected_faces.binary_search(face).is_ok());
                     }
                     let layout = Layout::build(triangles, corners);
@@ -1522,6 +1566,7 @@ impl Editor {
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
                 | DraftOperation::Cut { outside_base_tile: true }
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
+                | DraftOperation::UnwrapRegion { outside_base_tile: true, .. }
                 | DraftOperation::Transform { outside_base_tile: true, .. }
         );
         let mut flipped_faces = 0;
@@ -1529,6 +1574,7 @@ impl Editor {
             DraftOperation::Pack => ("Pack UV shells", "Packed UV shells"),
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::UnwrapGroups { mode, .. } => match mode {
+                GroupCuts::Marks => ("Unwrap seam regions", "Applied seam region UV layout"),
                 GroupCuts::Borders => ("Unwrap by face groups", "Applied face group UV layout"),
                 GroupCuts::BordersAndMarks => {
                     ("Unwrap by face groups and marked seams", "Applied face group and seam UV layout")
@@ -1537,6 +1583,7 @@ impl Editor {
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
+            DraftOperation::UnwrapRegion { .. } => ("Unwrap selected region", "Applied UVs to the selected region"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),
             DraftOperation::Transform { islands, flipped_faces: flipped, .. } => {
                 self.uv_view.selected = islands;
@@ -2192,6 +2239,42 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.uv_seams(), hover);
         ed.undo_scene();
         assert!(ed.scene.active().mesh.uv_seams().is_empty());
+    }
+
+    #[test]
+    fn uv_seam_unwrap_uses_current_group_boundaries_and_discards_stale_results() {
+        let ctx = egui::Context::default();
+        let mut ed = seam_grid(&ctx);
+        ed.uv_view.seam_tool = SeamTool::Inspect;
+        ed.uv_view.regions.enabled = true;
+        expect_regions(&mut ed, &ctx, 1, 0);
+        preview(&mut ed, &ctx, LayoutRequest::UnwrapGroups(GroupCuts::Marks));
+        assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 1);
+        assert!(ed.apply_unwrap());
+        let old = ed.scene.active().mesh.to_data();
+        ed.uv_view.regions.groups = true;
+        expect_regions(&mut ed, &ctx, 2, 0);
+        let data = ed.region_data().unwrap();
+        let borders = data.borders.clone();
+        let labels = data.ids.clone();
+        ed.uv_view.regions.focus = Some(1);
+        preview(&mut ed, &ctx, LayoutRequest::UnwrapRegion);
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.proposed, borders);
+        assert_eq!(draft.layout.count, 2);
+        assert!(draft.review.overlap_complete && draft.review.overlapping.is_empty());
+        for (face, id) in labels.iter().enumerate() {
+            if *id != 1 {
+                assert_eq!(draft.layout.corners[face], old.uv[face]);
+            }
+        }
+        assert!(ed.scene.active_mut().mesh.set_uv_seam(borders[0], true));
+        assert!(!ed.apply_unwrap());
+        frame(&mut ed, &ctx);
+        assert!(ed.uv_view.draft.is_none());
+        assert_eq!(ed.scene.active().mesh.uvs(), old.uv);
+        ed.begin_layout_job(&ctx, LayoutRequest::UnwrapRegion, false);
+        assert!(ed.uv_view.layout_job.is_none());
     }
 
     #[test]

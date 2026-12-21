@@ -145,6 +145,29 @@ choose **Show all** to restore the colors. Mark, clear, undo, redo and
 waypoint edits refresh the preview. A staged path contributes until it is
 canceled or committed. The preview changes no stored mesh or UV data.
 
+### Unwrap a selected seam region
+
+In **Preview seam regions**, use **Inspect** to focus a connected region.
+On an unmapped piece, **Unwrap all regions…** first creates a complete
+layout using committed marks and, when enabled, face group borders.
+Finish or cancel any waypoint draft first.
+
+On a mapped piece, **Unwrap selected region…** rebuilds just the focused
+faces. A region may span several old islands or cut across one. Its
+interior marks remain cuts. Fit new shells into available tile space and
+respect pins. All other corners keep their exact coordinates. If there
+is no safe fit or pins would close a cut, leave the layout unchanged.
+
+If the direct flattening puts more than 5% of the region's triangles
+above 2:1 stretch, compare a layout with extra cuts. Use the alternative
+only if it reduces that count. This comparison happens before fitting
+pins and placing shells.
+
+Review the region's stretch before and after, additional cuts and full
+layout overlap. **Cancel** discards the draft. **Apply UV layout** stores
+one Undo step. Moving a seam, changing face groups or switching pieces
+invalidates a stale result.
+
 ## Auto Unwrap
 
 Open **Paint > UV view** and choose **Auto Unwrap…** for a visible,

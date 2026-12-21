@@ -15765,6 +15765,97 @@ mod tests {
         ed
     }
 
+    fn uv_frame(ed: &mut Editor, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+            ed.uv_view_canvas(ui, rect);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn click_uv_button(ed: &mut Editor, ctx: &egui::Context, label: &str) {
+        let shapes = uv_frame(ed, ctx, vec![]);
+        let pos = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        uv_frame(ed, ctx, vec![egui::Event::PointerMoved(pos)]);
+        uv_frame(ed, ctx, vec![button(true)]);
+        uv_frame(ed, ctx, vec![button(false)]);
+    }
+
+    #[test]
+    fn uv_seam_region_buttons_create_then_rebuild_only_the_focused_faces() {
+        let mut ed = editor_with_uv_card();
+        let mesh = &mut ed.scene.active_mut().mesh;
+        assert!(mesh.swap_uvs(&mut Vec::new()));
+        let seam: Vec<_> =
+            mesh.positions.iter().enumerate().filter_map(|(i, p)| (p.x == 0.0).then_some(i as u32)).collect();
+        assert!(mesh.set_uv_seam(seam.try_into().unwrap(), true));
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        ed.uv_view.enable_test_regions();
+        let ctx = egui::Context::default();
+        let wait = |ed: &mut Editor, draft: bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                uv_frame(ed, &ctx, vec![]);
+                let ready = if draft {
+                    ed.uv_draft_active()
+                } else {
+                    ed.uv_view.seam_region_preview(ed.seam_region_key()).is_some()
+                };
+                if ready {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        wait(&mut ed, false);
+        click_uv_button(&mut ed, &ctx, "Unwrap all regions…");
+        wait(&mut ed, true);
+        assert!(!ed.scene.active().mesh.has_uvs());
+        click_uv_button(&mut ed, &ctx, "Apply UV layout");
+        wait(&mut ed, false);
+        let original = ed.scene.active().mesh.to_data();
+        assert_eq!(original.uv.len(), 4);
+        let position = ed.camera.project(Vec3::new(-0.5, 0.1, 0.), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_island(position));
+        for apply in [false, true] {
+            click_uv_button(&mut ed, &ctx, "Unwrap selected region…");
+            wait(&mut ed, true);
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            wait(&mut ed, false);
+        }
+        let changed = ed.scene.active().mesh.to_data();
+        assert_ne!(changed.uv, original.uv);
+        for (i, tri) in original.triangles.iter().enumerate() {
+            if tri.iter().any(|&v| original.positions[v as usize].x > 0.0) {
+                assert_eq!(changed.uv[i], original.uv[i]);
+            }
+        }
+        assert_eq!(changed.uv_seams, original.uv_seams);
+        let saved = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), changed.uv);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), changed);
+    }
+
     #[test]
     fn uv_pack_buttons_commit_once_and_keep_the_other_shell_fixed() {
         let mut ed = editor_with_uv_card();
@@ -15776,45 +15867,19 @@ mod tests {
         ed.uv_view.open = true;
         ed.show_panels = true;
         let ctx = egui::Context::default();
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let frame = |ed: &mut Editor, events| {
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
-                ed.uv_view_canvas(ui, rect);
-            });
-            out.textures_delta.clear();
-            out.shapes
-        };
-        frame(&mut ed, vec![]);
+        uv_frame(&mut ed, &ctx, vec![]);
         ed.uv_view.enable_test_picking(ed.uv_target().unwrap());
         let position = ed.camera.project(Vec3::new(-0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
         assert!(ed.pick_uv_island(position));
         let original = ed.scene.active().mesh.to_data();
         let click = |ed: &mut Editor, label: &str| {
-            let shapes = frame(ed, vec![]);
-            let pos = shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.job.text == label => {
-                        Some(text.pos + text.galley.size() * 0.5)
-                    }
-                    _ => None,
-                })
-                .expect("pack button");
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            frame(ed, vec![egui::Event::PointerMoved(pos)]);
-            frame(ed, vec![button(true)]);
             let version = ed.scene.active().mesh.uv_version();
-            frame(ed, vec![button(false)]);
+            click_uv_button(ed, &ctx, label);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while version == ed.scene.active().mesh.uv_version() {
                 assert!(std::time::Instant::now() < deadline, "{label}: {}", ed.status);
                 std::thread::sleep(std::time::Duration::from_millis(3));
-                frame(ed, vec![]);
+                uv_frame(ed, &ctx, vec![]);
             }
         };
         click(&mut ed, "Pack selected");
