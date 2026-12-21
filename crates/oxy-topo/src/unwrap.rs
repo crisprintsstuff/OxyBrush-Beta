@@ -10,6 +10,7 @@ mod conformal;
 mod pack;
 mod projected;
 mod review;
+pub use pack::pack_islands;
 pub use review::{UnwrapReview, review_layout, stretch_count};
 pub(crate) use review::{check_overlaps, clear_of_unselected_uvs};
 

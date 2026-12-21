@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Pack UV shells.** In Paint → UV view, use **Pack all** or **Pack selected** to arrange existing shells in one tile without unwrapping. Unselected UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#pack-existing-uv-islands)
+
 ### Fixed
 
 - **UV transforms.** Keep the drop visible while the layout updates and preserve the UV view when moving between tiles. Report triangles flipped by a manual transform. [RFC 0067](docs/rfcs/0067-texture-paint.md#transform-uv-components)

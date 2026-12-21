@@ -15763,6 +15763,85 @@ mod tests {
     }
 
     #[test]
+    fn uv_pack_buttons_commit_once_and_keep_the_other_shell_fixed() {
+        let mut ed = editor_with_uv_card();
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let seam: Vec<_> =
+            mesh.positions.iter().enumerate().filter_map(|(i, p)| (p.x == 0.0).then_some(i as u32)).collect();
+        assert!(mesh.set_uv_seam(seam.try_into().unwrap(), true));
+        assert!(mesh.swap_uv_pins(&mut vec![0, 9]));
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |ed: &mut Editor, events| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                ed.uv_view_canvas(ui, rect);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        frame(&mut ed, vec![]);
+        ed.uv_view.enable_test_picking(ed.uv_target().unwrap());
+        let position = ed.camera.project(Vec3::new(-0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_island(position));
+        let original = ed.scene.active().mesh.to_data();
+        let click = |ed: &mut Editor, label: &str| {
+            let shapes = frame(ed, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("pack button");
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(ed, vec![egui::Event::PointerMoved(pos)]);
+            frame(ed, vec![button(true)]);
+            let version = ed.scene.active().mesh.uv_version();
+            frame(ed, vec![button(false)]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while version == ed.scene.active().mesh.uv_version() {
+                assert!(std::time::Instant::now() < deadline, "{label}: {}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                frame(ed, vec![]);
+            }
+        };
+        click(&mut ed, "Pack selected");
+        let selected = ed.scene.active().mesh.to_data();
+        for (before, after) in original.uv.iter().zip(&selected.uv) {
+            assert_eq!(before == after, before[0].x > 0.5);
+        }
+        click(&mut ed, "Pack all");
+        let packed = ed.scene.active().mesh.to_data();
+        assert_ne!(packed.uv, selected.uv);
+        assert_eq!(packed.triangles, original.triangles);
+        assert_eq!(packed.positions, original.positions);
+        assert_eq!(packed.uv_pins, original.uv_pins);
+        assert_eq!(packed.uv_seams, original.uv_seams);
+        let saved = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = oxy_doc::Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), packed.uv);
+        assert_eq!(reopened.active().mesh.uv_pins(), packed.uv_pins);
+        assert_eq!(reopened.active().mesh.uv_seams(), packed.uv_seams);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), selected);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), packed);
+    }
+
+    #[test]
     fn picking_a_uv_island_in_the_viewport_leaves_the_project_untouched() {
         let mut ed = editor_with_uv_card();
         ed.texture_paint = true;

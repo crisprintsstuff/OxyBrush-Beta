@@ -244,6 +244,21 @@ charts to their pins and distribute the remaining adjustment over unpinned
 points. If the constraints would collapse, fold, or overlap the rebuilt
 layout, report the conflict and keep the saved layout available.
 
+### Pack existing UV islands
+
+In **Paint → UV view**, **Pack all** fits the existing shells into the
+0–1 tile. **Pack selected** works on whole selected shells and treats
+unselected triangles as fixed obstacles. Both commands use translation,
+quarter turns and a common positive scale. With other shells fixed, keep
+the selected scale at or below its original size. Pins travel with their
+shells, as they do during a manual transform. Preserve seams, winding,
+relative shell sizes and unmapped faces. Each successful pack is one
+undoable edit.
+
+Use conservative padded rectangles and a bounded search for free space.
+If no safe placement fits, leave the layout unchanged. Packing separates
+shells but cannot unfold self-overlap or separate two fixed shells.
+
 ### Transform UV components
 
 Select points, edges, or shells in Inspect. Choose the **Move**, **Rotate**,

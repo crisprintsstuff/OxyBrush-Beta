@@ -172,6 +172,7 @@ enum LayoutAction {
 
 enum LayoutRequest {
     Unwrap,
+    Pack(Option<Vec<u32>>),
     Edge(EdgeEdit),
     Relax,
     ReunwrapIsland(u32),
@@ -189,6 +190,7 @@ impl LayoutRequest {
 }
 
 enum DraftOperation {
+    Pack,
     Unwrap { outside_base_tile: bool },
     Cut { outside_base_tile: bool },
     Stitch,
@@ -554,7 +556,9 @@ impl UvView {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
                     }
-                    self.select_island(None, false);
+                    if !matches!(draft.operation, DraftOperation::Pack) {
+                        self.select_island(None, false);
+                    }
                 }
                 self.draft = Some(draft);
                 None
@@ -594,11 +598,27 @@ impl UvView {
                 {
                     action = Some(LayoutAction::Unwrap);
                 }
+                let mapped = enabled && self.layout.as_ref().is_some_and(|layout| layout.count > 0);
                 if ui
-                    .add_enabled(
-                        enabled && self.layout.as_ref().is_some_and(|layout| layout.count > 0),
-                        egui::Button::new("Relax UVs"),
+                    .add_enabled(mapped, egui::Button::new("Pack all"))
+                    .on_hover_text(
+                        "Fit all existing shells into the 0–1 tile without unwrapping. Pins move with shells.",
                     )
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Edit(LayoutRequest::Pack(None)));
+                }
+                let shells = self.component == Component::Shell && !self.selected.is_empty();
+                if ui
+                    .add_enabled(mapped && shells, egui::Button::new("Pack selected"))
+                    .on_hover_text("Fit selected shells into free space in the 0–1 tile. Other UVs stay fixed.")
+                    .on_disabled_hover_text("Select one or more UV shells to pack")
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Edit(LayoutRequest::Pack(Some(self.selected.clone()))));
+                }
+                if ui
+                    .add_enabled(mapped, egui::Button::new("Relax UVs"))
                     .on_hover_text("Reduce stretch while holding island borders and pins in place")
                     .clicked()
                 {
@@ -1222,7 +1242,14 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let transform = request.transform();
-        let positions = if commit && transform.is_some() { Vec::new() } else { mesh.positions.clone() };
+        let pack_ids = if matches!(&request, LayoutRequest::Pack(_)) {
+            let Some(layout) = self.uv_view.ready(target.layout) else { return };
+            layout.islands.clone()
+        } else {
+            Vec::new()
+        };
+        let positions =
+            if commit && (transform.is_some() || !pack_ids.is_empty()) { Vec::new() } else { mesh.positions.clone() };
         let triangles = mesh.triangles.clone();
         let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
         let uvs = mesh.uvs().to_vec();
@@ -1244,6 +1271,7 @@ impl Editor {
             commit,
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
+                LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
                 LayoutRequest::Relax => "Relaxing UVs…",
@@ -1262,6 +1290,11 @@ impl Editor {
                                     .collect();
                                 (DraftOperation::Unwrap { outside_base_tile: false }, result.corners, proposed)
                             })
+                            .map_err(|error| error.to_string())
+                    }
+                    LayoutRequest::Pack(selected) => {
+                        oxy_topo::unwrap::pack_islands(&uvs, &pack_ids, selected.as_deref())
+                            .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
                             .map_err(|error| error.to_string())
                     }
                     LayoutRequest::Edge(EdgeEdit::Cut(selection)) => uv_edit::cut(&triangles, &uvs, &selection)
@@ -1389,6 +1422,17 @@ impl Editor {
             return false;
         }
         let mut draft = self.uv_view.draft.take().expect("current UV draft");
+        // Rounding a tiny gap to f32 must never weld a slit in a shell.
+        if matches!(draft.operation, DraftOperation::Pack)
+            && self
+                .uv_view
+                .layout
+                .as_ref()
+                .is_none_or(|before| before.islands != draft.layout.islands || before.fans != draft.layout.fans)
+        {
+            self.status = "Packing would change UV connectivity. The layout is unchanged.".into();
+            return false;
+        }
         let piece = self.scene.active_mut();
         if piece.mesh.uvs() == draft.layout.corners || !piece.mesh.swap_uvs(&mut draft.layout.corners) {
             return false;
@@ -1399,7 +1443,7 @@ impl Editor {
             topology: piece.mesh.topology_version(),
             previous: std::mem::replace(&mut draft.layout.corners, piece.mesh.uvs().to_vec()),
         };
-        let keeps_selection = matches!(&draft.operation, DraftOperation::Transform { .. });
+        let keeps_selection = matches!(&draft.operation, DraftOperation::Transform { .. } | DraftOperation::Pack);
         let outside_tile = matches!(
             &draft.operation,
             DraftOperation::Unwrap { outside_base_tile: true }
@@ -1409,6 +1453,7 @@ impl Editor {
         );
         let mut flipped_faces = 0;
         let (label, status) = match draft.operation {
+            DraftOperation::Pack => ("Pack UV shells", "Packed UV shells"),
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),

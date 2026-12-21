@@ -1,5 +1,8 @@
 //! Place UV shells in disjoint padded rectangles.
 
+mod existing;
+pub use existing::pack_islands;
+
 use super::FlatChart;
 use glam::{DVec2, Vec2};
 
@@ -17,19 +20,35 @@ struct Rect {
     size: DVec2,
 }
 
+impl Rect {
+    const TILE: Self = Self { origin: DVec2::ZERO, size: DVec2::ONE };
+}
+
 pub(super) fn pack(charts: &mut [FlatChart], vertices: usize) -> Option<Vec<Vec2>> {
+    let (scale, placements) = arrange(charts, &[Rect::TILE], f64::INFINITY)?;
+    let mut output = vec![Vec2::ZERO; vertices];
+    for (chart, placement) in charts.iter().zip(placements) {
+        placement.write(chart, scale, &mut output);
+    }
+    Some(output)
+}
+
+fn arrange(charts: &mut [FlatChart], regions: &[Rect], max_scale: f64) -> Option<(f64, Vec<Placement>)> {
+    let largest_region = *regions.first()?;
     // Leave four pixels of padding per side at 1024 by default. Reduce
     // it for unusually fragmented surfaces so the padding itself fits.
     let pad = (4.0 / 1024.0_f64).min(0.2 / (charts.len() as f64).sqrt().ceil());
     charts.sort_by(|a, b| b.size.y.total_cmp(&a.size.y));
     let largest = charts.iter().map(|chart| chart.size.max_element()).fold(0.0, f64::max);
-    let limit = (1.0 - 2.0 * pad) / largest;
+    let limit = ((1.0 - 2.0 * pad) / largest).min(max_scale);
     let mut placements = vec![Placement::default(); charts.len()];
 
     // Shelves are linear in the chart count and provide a fallback for
     // surfaces with many thousands of islands.
-    let mut scale = search_scale(0.0, limit, |scale| shelves(charts, scale, pad, &mut placements));
-    if scale <= 0.0 || !shelves(charts, scale, pad, &mut placements) {
+    let mut fit_shelves = |scale| shelves(charts, scale, pad, largest_region, &mut placements);
+    let mut scale =
+        if limit == max_scale && fit_shelves(limit) { limit } else { search_scale(0.0, limit, &mut fit_shelves) };
+    if scale > 0.0 && !fit_shelves(scale) {
         return None;
     }
     if charts.len() <= MAX_COMPACT_CHARTS {
@@ -40,22 +59,28 @@ pub(super) fn pack(charts: &mut [FlatChart], vertices: usize) -> Option<Vec<Vec2
         });
         let mut candidate = placements.clone();
         let mut free = Vec::with_capacity(charts.len() + 1);
-        let mut fit = |scale| compact(charts, &order, scale, pad, &mut free, &mut candidate);
-        let compact_scale = search_scale(scale, limit, &mut fit);
+        let mut fit = |scale| {
+            free.clear();
+            free.extend_from_slice(regions);
+            compact(charts, &order, scale, pad, &mut free, &mut candidate)
+        };
+        let compact_scale = if limit == max_scale && fit(limit) { limit } else { search_scale(scale, limit, &mut fit) };
         if compact_scale > scale && fit(compact_scale) {
             scale = compact_scale;
             placements = candidate;
         }
     }
 
-    let mut output = vec![Vec2::ZERO; vertices];
-    for (chart, placement) in charts.iter().zip(placements) {
+    (scale > 0.0).then_some((scale, placements))
+}
+
+impl Placement {
+    fn write(self, chart: &FlatChart, scale: f64, output: &mut [Vec2]) {
         for (&vertex, &point) in chart.vertices.iter().zip(&chart.coordinates) {
-            let point = if placement.quarter_turn { DVec2::new(chart.size.y - point.y, point.x) } else { point };
-            output[vertex] = (placement.origin + point * scale).as_vec2();
+            let point = if self.quarter_turn { DVec2::new(chart.size.y - point.y, point.x) } else { point };
+            output[vertex] = (self.origin + point * scale).as_vec2();
         }
     }
-    Some(output)
 }
 
 fn search_scale(mut lo: f64, mut hi: f64, mut fit: impl FnMut(f64) -> bool) -> f64 {
@@ -70,19 +95,19 @@ fn search_scale(mut lo: f64, mut hi: f64, mut fit: impl FnMut(f64) -> bool) -> f
     lo
 }
 
-fn shelves(charts: &[FlatChart], scale: f64, pad: f64, placements: &mut [Placement]) -> bool {
+fn shelves(charts: &[FlatChart], scale: f64, pad: f64, region: Rect, placements: &mut [Placement]) -> bool {
     let (mut x, mut y, mut height) = (0.0_f64, 0.0_f64, 0.0_f64);
     for (chart, placement) in charts.iter().zip(placements) {
         let size = chart.size * scale + DVec2::splat(2.0 * pad);
-        if x + size.x > 1.0 {
+        if x + size.x > region.size.x {
             y += height;
             x = 0.0;
             height = 0.0;
         }
-        if size.x > 1.0 || y + size.y > 1.0 {
+        if size.x > region.size.x || y + size.y > region.size.y {
             return false;
         }
-        *placement = Placement { origin: DVec2::new(x + pad, y + pad), quarter_turn: false };
+        *placement = Placement { origin: region.origin + DVec2::new(x + pad, y + pad), quarter_turn: false };
         x += size.x;
         height = height.max(size.y);
     }
@@ -97,8 +122,6 @@ fn compact(
     free: &mut Vec<Rect>,
     placements: &mut [Placement],
 ) -> bool {
-    free.clear();
-    free.push(Rect { origin: DVec2::ZERO, size: DVec2::ONE });
     for &chart in order {
         let size = charts[chart].size * scale + DVec2::splat(2.0 * pad);
         let mut best = None;
@@ -147,7 +170,7 @@ mod tests {
             size,
         });
         let pad = 0.01;
-        let mut free = Vec::new();
+        let mut free = vec![Rect::TILE];
         let mut placements = [Placement::default(); 2];
         assert!(compact(&charts, &[0, 1], 1.0, pad, &mut free, &mut placements));
         assert_ne!(placements[0].quarter_turn, placements[1].quarter_turn);
