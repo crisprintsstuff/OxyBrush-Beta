@@ -58,6 +58,28 @@ pub fn unwrap_and_pack_with_seam_hints(
     seams: &[[u32; 2]],
     existing: &[[Vec2; 3]],
 ) -> Result<Unwrapped, UnwrapError> {
+    unwrap_layout(positions, triangles, seams, existing, 0)
+}
+
+/// Group cuts describe entire regions. Give curved regions a free-boundary
+/// conformal solve before falling back to the usual automatic cuts.
+pub(crate) fn unwrap_group_charts(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+) -> Result<Unwrapped, UnwrapError> {
+    // Bound the extra work across all groups, in free vertex iterations.
+    const GROUP_SOLVE_BUDGET: usize = 48_000_000;
+    unwrap_layout(positions, triangles, seams, &[], GROUP_SOLVE_BUDGET)
+}
+
+fn unwrap_layout(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+    existing: &[[Vec2; 3]],
+    solve_budget: usize,
+) -> Result<Unwrapped, UnwrapError> {
     if triangles.is_empty() {
         return Err(UnwrapError::InvalidSurface);
     }
@@ -73,7 +95,7 @@ pub fn unwrap_and_pack_with_seam_hints(
         .collect::<Result<_, _>>()?;
     let marked = UvCutTopology::from_seams(triangles, seams).ok_or(UnwrapError::InvalidSurface)?;
     let marked_count = marked.seams.len();
-    if let Ok(result) = flatten_and_pack(positions, &marked, marked_count) {
+    if let Ok(result) = flatten_and_pack(positions, &marked, marked_count, solve_budget) {
         return Ok(result);
     }
     drop(marked);
@@ -89,13 +111,13 @@ pub fn unwrap_and_pack_with_seam_hints(
     for side in [1, 2, 4] {
         extra = automatic_seams(positions, triangles, &normals, seams, side);
         let cut = UvCutTopology::from_seams(triangles, &extra).ok_or(UnwrapError::InvalidSurface)?;
-        if let Ok(result) = flatten_and_pack(positions, &cut, marked_count) {
+        if let Ok(result) = flatten_and_pack(positions, &cut, marked_count, 0) {
             return Ok(result);
         }
     }
 
     let cut = UvCutTopology::complete(triangles, &extra).ok_or(UnwrapError::InvalidSurface)?;
-    flatten_and_pack(positions, &cut, marked_count)
+    flatten_and_pack(positions, &cut, marked_count, 0)
 }
 
 fn automatic_seams(
@@ -162,7 +184,12 @@ struct FlatChart {
     size: DVec2,
 }
 
-fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize) -> Result<Unwrapped, UnwrapError> {
+fn flatten_and_pack(
+    positions: &[Vec3],
+    cut: &UvCutTopology,
+    marked_count: usize,
+    mut solve_budget: usize,
+) -> Result<Unwrapped, UnwrapError> {
     // A single-edge slit can keep both endpoints joined through their fans.
     // Complete the cuts in that case so it really becomes a UV border.
     if cut.seams.iter().any(|&[a, b]| a == b) {
@@ -220,7 +247,7 @@ fn flatten_and_pack(positions: &[Vec3], cut: &UvCutTopology, marked_count: usize
                     row
                 })
                 .collect();
-            flatten_chart(chart, &vertices, &rows)
+            flatten_chart(chart, &vertices, &rows, &mut solve_budget)
         })
         .collect::<Option<Vec<_>>>()
     else {
@@ -295,9 +322,20 @@ fn chart_boundaries(faces: &[[usize; 3]], vertex_count: usize) -> Option<(Vec<us
     (!loops.is_empty() && vertex_count + faces.len() + loops.len() == edge_count + 2).then_some((border, loops))
 }
 
-fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>]) -> Option<FlatChart> {
+fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>], solve_budget: &mut usize) -> Option<FlatChart> {
     let border = disk_border(&chart.faces, points.len())?;
-    let uv = planar_chart(points, &chart.faces, &border).or_else(|| harmonic_chart(points, rows, &border))?;
+    let uv = planar_chart(points, &chart.faces, &border).or_else(|| {
+        let initial = harmonic_chart(points, rows, &border)?;
+        // A fixed circular border can compress the ends of a long strip.
+        // Retain the disk if freeing its boundary would fold or overlap it.
+        if *solve_budget > 0
+            && let Some((_, solved)) = conformal::flatten(points, &chart.faces, &border, &initial, solve_budget)
+            && projected::curved::valid_chart(points, &chart.faces, &solved)
+        {
+            return Some(solved);
+        }
+        Some(initial)
+    })?;
     let mut surface_area = 0.0;
     let mut uv_area = 0.0;
     for &[a, b, c] in &chart.faces {

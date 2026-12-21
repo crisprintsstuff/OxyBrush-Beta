@@ -190,7 +190,7 @@ pub(super) fn fit_border(placed: &[[Option<DVec2>; 2]]) -> Option<Vec<DVec2>> {
     placed.iter().map(|&p| p[0].or_else(|| Some(a + conformal::product(rotation, p[1]? - b)))).collect()
 }
 
-pub(super) fn valid_chart(points: &[DVec3], local: &[[usize; 3]], uv: &[DVec2]) -> bool {
+pub(in crate::unwrap) fn valid_chart(points: &[DVec3], local: &[[usize; 3]], uv: &[DVec2]) -> bool {
     let mut stretched = 0;
     for face in local {
         let Some((energy, det)) = review::distortion(face.map(|v| points[v]), face.map(|v| uv[v])) else {
