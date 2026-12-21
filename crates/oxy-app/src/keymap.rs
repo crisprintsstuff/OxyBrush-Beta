@@ -1285,6 +1285,10 @@ impl Keymap {
             "Ctrl/Cmd+click an edge in UV view".into(),
             "Mark or clear an edge loop with the active seam tool".into(),
         ));
+        rows.push((
+            "Shift+click two vertices in UV view".into(),
+            "Mark or clear the shortest seam path on the model".into(),
+        ));
         match self.mask_empty {
             MaskEmpty::Box => {
                 rows.push((

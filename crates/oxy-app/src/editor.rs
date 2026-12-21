@@ -3487,7 +3487,7 @@ impl Editor {
         if !mask_preview && (editing_seams || picking_uvs || self.uv_draft_active()) {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
             let picked = if editing_seams {
-                (action.is_none() || self.uv_loop_modifier()) && self.edit_uv_seam(p)
+                (action.is_none() || self.uv_seam_modifier()) && self.edit_uv_seam(p)
             } else {
                 action.is_none() && picking_uvs && self.pick_uv_island(p)
             };
@@ -15877,6 +15877,56 @@ mod tests {
         assert!(!ed.can_undo());
         ed.scene = Scene::new(Piece::new("New", primitives::icosphere(1, 1.0)));
         assert!(!ed.uv_picking(), "changing pieces invalidates the layout immediately");
+    }
+
+    #[test]
+    fn uv_seam_shift_click_marks_and_clears_one_undoable_path() {
+        use crate::uv_view::SeamTool;
+        let mut ed = editor_with_uv_card();
+        let mut data = primitives::plane(4, 2.).to_data();
+        for p in &mut data.positions {
+            *p = Vec3::new(p.x, -p.z, 0.);
+        }
+        ed.scene.active_mut().mesh = Mesh::from_data(data);
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        ed.modifiers.shift = true;
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        let frame = |ed: &mut Editor| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                ed.uv_view_canvas(ui, rect);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut ed);
+        let click = |ed: &mut Editor, y| {
+            ed.pointer = ed.camera.project(Vec3::new(0.001, y, 0.), ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+        };
+        for tool in [SeamTool::Mark, SeamTool::Clear] {
+            ed.uv_view.seam_tool = tool;
+            let revision = ed.history.revision();
+            click(&mut ed, -0.998);
+            assert_eq!(ed.history.revision(), revision);
+            click(&mut ed, 0.998);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while ed.history.revision() == revision {
+                assert!(Instant::now() < deadline, "{}", ed.status);
+                frame(&mut ed);
+            }
+            let marks = ed.scene.active().mesh.uv_seams();
+            assert_eq!(marks.len(), if tool == SeamTool::Mark { 4 } else { 0 });
+            assert!(marks.iter().flatten().all(|&v| ed.scene.active().mesh.positions[v as usize].x == 0.));
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams().len(), 4);
+        ed.undo_scene();
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams().len(), 4);
     }
 
     #[test]
