@@ -233,7 +233,10 @@
 //!   primitive operation byte or group enabled byte. Bit 2 still selects chamfer.
 //!   Version 20 adds operation 9 for Push and uses the same f32 field for
 //!   clearance. Version 21 adds operation 10 for Shell, with its wall
-//!   thickness in that field. The generated surface can be read without this section.
+//!   thickness in that field. Version 25 adds operand symmetry after the
+//!   primitive's local scale or the group's blend width. Its record is
+//!   `mode:u8 axis:u8 parameter:u8 width:f32`. The generated surface can
+//!   be read without this section.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3227,6 +3230,8 @@ const SDF_POINT_BYTES: usize = 12;
 const SDF_LOCAL_SCALE_VERSION: u32 = 22;
 const SDF_RETAINED_PUSH_VERSION: u32 = 23;
 const SDF_SPLINE_RADII_VERSION: u32 = 24;
+const SDF_OPERAND_SYMMETRY_VERSION: u32 = 25;
+const SDF_SYMMETRY_BYTES: usize = 7;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + SDF_EDITABLE_PRIMITIVE_BYTES * oxy_mesh::sdf::MAX_SHAPES
     + 4
@@ -3239,7 +3244,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + (1 + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SPLINE_CONTROLS) * oxy_mesh::sdf::MAX_SHAPES // SDFM v18 controls
     + 2 * SDF_OPERATION_AMOUNT_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v19+ operation amounts
     + SDF_POINT_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v22 local scale
-    + 4 * oxy_mesh::sdf::MAX_SPLINE_CONTROLS * oxy_mesh::sdf::MAX_SHAPES; // SDFM v24 control radii
+    + 4 * oxy_mesh::sdf::MAX_SPLINE_CONTROLS * oxy_mesh::sdf::MAX_SHAPES // SDFM v24 control radii
+    + 2 * SDF_SYMMETRY_BYTES * oxy_mesh::sdf::MAX_SHAPES; // SDFM v25 operand symmetry
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3278,8 +3284,56 @@ fn decode_sdf_boolean(
     operation.valid().then_some((operation, profile))
 }
 
+fn encode_sdf_symmetry(raw: &mut Vec<u8>, symmetry: oxy_mesh::sdf::OperandSymmetry) {
+    use oxy_mesh::sdf::{BlendProfile, OperandSymmetry};
+    use oxy_mesh::symmetry::Axis;
+    let axis_code = |axis| match axis {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    };
+    let (header, width) = match symmetry {
+        OperandSymmetry::None => ([0, 0, 0], 0.0),
+        OperandSymmetry::Mirror { axis, width, profile } => {
+            ([1, axis_code(axis), u8::from(profile == BlendProfile::Chamfer)], width)
+        }
+        OperandSymmetry::Radial { axis, repetitions } => ([2, axis_code(axis), repetitions], 0.0),
+    };
+    raw.extend_from_slice(&header);
+    raw.extend_from_slice(&width.to_le_bytes());
+}
+
+fn decode_sdf_symmetry(r: &mut Reader<'_>, version: u32) -> Result<oxy_mesh::sdf::OperandSymmetry> {
+    use oxy_mesh::sdf::{BlendProfile, OperandSymmetry};
+    use oxy_mesh::symmetry::Axis;
+    if version < SDF_OPERAND_SYMMETRY_VERSION {
+        return Ok(OperandSymmetry::None);
+    }
+    let invalid = || Error::Corrupt("invalid SDF operand symmetry".into());
+    let mode = r.u8()?;
+    let axis_code = r.u8()?;
+    let parameter = r.u8()?;
+    let width = r.f32()?;
+    let axis = match axis_code {
+        0 => Axis::X,
+        1 => Axis::Y,
+        2 => Axis::Z,
+        _ => return Err(invalid()),
+    };
+    let symmetry = match mode {
+        0 if axis_code == 0 && parameter == 0 && width == 0.0 => OperandSymmetry::None,
+        1 if parameter <= 1 => {
+            let profile = if parameter == 0 { BlendProfile::Smooth } else { BlendProfile::Chamfer };
+            OperandSymmetry::Mirror { axis, width, profile }
+        }
+        2 if width == 0.0 => OperandSymmetry::Radial { axis, repetitions: parameter },
+        _ => return Err(invalid()),
+    };
+    symmetry.valid().then_some(symmetry).ok_or_else(invalid)
+}
+
 fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
-    use oxy_mesh::sdf::{BlendProfile, BrushOperation, ChiselProfile, EdgeProfile, Operation, Shape};
+    use oxy_mesh::sdf::{BlendProfile, BrushOperation, ChiselProfile, EdgeProfile, OperandSymmetry, Operation, Shape};
 
     let extended = model.triangles == 0
         || model.primitives.iter().any(|p| {
@@ -3289,7 +3343,11 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
                 || !p.enabled
         });
     let mut operations = model.primitives.iter().map(|p| p.operation).chain(model.groups.iter().map(|g| g.operation));
-    let version = if model
+    let version = if model.primitives.iter().any(|p| p.symmetry != OperandSymmetry::None)
+        || model.groups.iter().any(|g| g.symmetry != OperandSymmetry::None)
+    {
+        SDF_OPERAND_SYMMETRY_VERSION
+    } else if model
         .primitives
         .iter()
         .any(|p| matches!(p.shape, Shape::Spline { controls, .. } if controls.radii().is_some()))
@@ -3355,6 +3413,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
+        SDF_OPERAND_SYMMETRY_VERSION => {
+            SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
+        }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
     };
     let mut raw = Vec::with_capacity(SDF_HEADER_BYTES + record_bytes * model.primitives.len());
@@ -3408,6 +3469,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             for factor in primitive.local_scale.to_array() {
                 raw.extend_from_slice(&factor.to_le_bytes());
             }
+        }
+        if version >= SDF_OPERAND_SYMMETRY_VERSION {
+            encode_sdf_symmetry(&mut raw, primitive.symmetry);
         }
         if let Shape::Spline { controls, .. } = primitive.shape {
             raw.push(controls.as_slice().len() as u8);
@@ -3486,6 +3550,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             {
                 raw.extend_from_slice(&value.to_le_bytes());
             }
+            if version >= SDF_OPERAND_SYMMETRY_VERSION {
+                encode_sdf_symmetry(&mut raw, g.symmetry);
+            }
         }
     }
     raw
@@ -3508,6 +3575,9 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         19..=21 => SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES,
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
+        }
+        SDF_OPERAND_SYMMETRY_VERSION => {
+            SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
     };
@@ -3546,6 +3616,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         };
         let local_scale =
             if version >= SDF_LOCAL_SCALE_VERSION { Vec3::new(r.f32()?, r.f32()?, r.f32()?) } else { Vec3::ONE };
+        let symmetry = decode_sdf_symmetry(&mut r, version)?;
         let shape = match kind {
             0 if size.y == 0.0 && size.z == 0.0 && degrees == Vec3::ZERO && rounding == 0.0 => {
                 Shape::Sphere { radius: size.x }
@@ -3595,7 +3666,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             }
             _ => return Err(invalid()),
         };
-        let primitive = Primitive { shape, center, local_scale, operation, blend, blend_profile, enabled };
+        let primitive = Primitive { shape, center, local_scale, operation, blend, blend_profile, symmetry, enabled };
         if !primitive.valid() {
             return Err(invalid());
         }
@@ -3681,8 +3752,9 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         if (version == 14 && count == 0) || count > primitives.len() {
             return Err(invalid());
         }
-        let amount_bytes = if version >= 19 { SDF_OPERATION_AMOUNT_BYTES } else { 0 };
-        r.check(count, SDF_GROUP_BYTES + amount_bytes)?;
+        let extra = SDF_OPERATION_AMOUNT_BYTES * usize::from(version >= 19)
+            + SDF_SYMMETRY_BYTES * usize::from(version >= SDF_OPERAND_SYMMETRY_VERSION);
+        r.check(count, SDF_GROUP_BYTES + extra)?;
         for _ in 0..count {
             let start = r.u8()? as usize;
             let count = r.u8()? as usize;
@@ -3700,6 +3772,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             let degrees = xyz()?;
             let scale = r.f32()?;
             let blend = r.f32()?;
+            let symmetry = decode_sdf_symmetry(&mut r, version)?;
             groups.push(Group {
                 start,
                 count,
@@ -3710,6 +3783,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 operation,
                 blend,
                 blend_profile,
+                symmetry,
                 enabled,
             });
         }
@@ -5130,6 +5204,52 @@ mod tests {
         let mut invalid = raw;
         let offset = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + 2;
         invalid[offset..offset + 4].copy_from_slice(&(-0.01_f32).to_le_bytes());
+        assert!(decode_sdf_model(&invalid).is_err());
+
+        piece.sdf_model = Some(Box::new(model.clone()));
+        let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
+        assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn sdf_operand_symmetry_round_trips_with_scaled_splines_and_retained_push() {
+        use oxy_mesh::sdf::{BlendProfile, Group, OperandSymmetry, Operation, Primitive, Shape, SplinePoints};
+        use oxy_mesh::symmetry::Axis;
+
+        let mut piece = crate::Piece::new("Symmetric stack", oxy_mesh::primitives::icosphere(1, 1.0));
+        let spline = Primitive::new(
+            Shape::Spline {
+                controls: SplinePoints::new(&[Vec3::ZERO, Vec3::Y]).unwrap().with_radii(&[0.2, 0.45]).unwrap(),
+                radius: 0.3,
+                degrees: Vec3::Z * 25.0,
+            },
+            Vec3::X,
+            Operation::Add,
+        )
+        .with_local_scale(Vec3::new(1.0, 0.85, 1.5));
+        let group = Group { operation: Operation::RetainedPush { gap: 0.1 }, ..Group::new(0, 1, Vec3::ZERO) };
+        let mut model = crate::sdf::SdfModel::new(vec![spline], 64, &piece.mesh);
+        model.groups.push(group);
+        let previous = encode_sdf_model(&model);
+        assert_eq!(previous[..4], 24_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&previous).unwrap(), model);
+
+        model.primitives[0].symmetry = OperandSymmetry::Radial { axis: Axis::Z, repetitions: 6 };
+        model.groups[0].symmetry =
+            OperandSymmetry::Mirror { axis: Axis::Y, width: 0.3, profile: BlendProfile::Chamfer };
+        let raw = encode_sdf_model(&model);
+        assert_eq!(raw[..4], 25_u32.to_le_bytes());
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        let symmetry_offset =
+            SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES;
+        for (field, value) in [(0, 3), (1, 3), (2, 0), (2, 13)] {
+            let mut invalid = raw.clone();
+            invalid[symmetry_offset + field] = value;
+            assert!(decode_sdf_model(&invalid).is_err());
+        }
+        let mut invalid = raw;
+        let width = invalid.len() - SDF_OPERATION_AMOUNT_BYTES;
+        invalid[width..].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_sdf_model(&invalid).is_err());
 
         piece.sdf_model = Some(Box::new(model.clone()));

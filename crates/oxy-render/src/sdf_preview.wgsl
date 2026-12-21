@@ -8,12 +8,14 @@ struct SdfShape {
     bound_half: vec4<f32>,
     color_paint: vec4<f32>,
     codes: vec4<u32>,
+    symmetry_blend: vec4<f32>,
 };
 
 struct SdfGroup {
     codes: vec4<u32>,
     blend: vec4<f32>,
     color_override: vec4<f32>,
+    symmetry_blend: vec4<f32>,
 };
 
 struct SdfUniforms {
@@ -224,11 +226,56 @@ fn sdf_reflect(p: vec3<f32>, code: u32) -> vec3<f32> {
     return reflected;
 }
 
+fn sdf_rotate(p: vec3<f32>, axis: u32, turn: vec2<f32>) -> vec3<f32> {
+    let c = turn.x;
+    let s = turn.y;
+    switch axis {
+        case 1u: { return vec3<f32>(p.x, c * p.y - s * p.z, s * p.y + c * p.z); }
+        case 2u: { return vec3<f32>(s * p.z + c * p.x, p.y, c * p.z - s * p.x); }
+        default: { return vec3<f32>(c * p.x - s * p.y, s * p.x + c * p.y, p.z); }
+    }
+}
+
+fn sdf_copy_count(code: u32) -> u32 {
+    return max(select(1u, 2u, code != 0u), code >> 2u);
+}
+
+fn sdf_next_turn(turn: vec2<f32>, step: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(turn.x * step.x - turn.y * step.y, turn.y * step.x + turn.x * step.y);
+}
+
+fn sdf_copy_sample(p: vec3<f32>, code: u32, copy: u32, turn: vec2<f32>) -> vec3<f32> {
+    if (copy == 0u) {
+        return p;
+    }
+    if (code < 4u) {
+        return sdf_reflect(p, code);
+    }
+    let axis = code & 3u;
+    let origin = sdf.origin_pixel.xyz;
+    return sdf_rotate(p, axis, turn) + (sdf_rotate(origin, axis, turn) - origin);
+}
+
 fn sdf_operand_distance(shape: SdfShape, p: vec3<f32>) -> f32 {
-    var d = sdf_distance(shape, p - shape.center_blend.xyz);
-    if (shape.codes.w != 0u) {
-        let reflected = sdf_reflect(p, shape.codes.w);
-        d = min(d, sdf_distance(shape, reflected - shape.center_blend.xyz));
+    let code = shape.codes.w;
+    let count = sdf_copy_count(code);
+    let blend = shape.symmetry_blend;
+    var d = 1e30;
+    var copy = 0u;
+    var turn = vec2<f32>(1.0, 0.0);
+    loop {
+        let sample = sdf_copy_sample(p, code, copy, turn);
+        let next = sdf_distance(shape, sample - shape.center_blend.xyz);
+        if (copy == 0u) {
+            d = next;
+        } else {
+            d = sdf_blend_min(d, next, blend.x, blend.y);
+        }
+        copy++;
+        if (copy == count) {
+            break;
+        }
+        turn = sdf_next_turn(turn, blend.zw);
     }
     return d;
 }
@@ -276,9 +323,24 @@ fn sdf_field(p: vec3<f32>) -> f32 {
         if (g.blend.z > 0.5) {
             continue;
         }
-        var inner = sdf_fold(p, empty, g.codes.x, g.codes.y);
-        if (g.codes.w != 0u) {
-            inner = min(inner, sdf_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y));
+        let count = sdf_copy_count(g.codes.w);
+        let blend = g.symmetry_blend;
+        var inner = empty;
+        var copy = 0u;
+        var turn = vec2<f32>(1.0, 0.0);
+        loop {
+            let sample = sdf_copy_sample(p, g.codes.w, copy, turn);
+            let candidate = sdf_fold(sample, empty, g.codes.x, g.codes.y);
+            if (copy == 0u) {
+                inner = candidate;
+            } else {
+                inner = sdf_blend_min(inner, candidate, blend.x, blend.y);
+            }
+            copy++;
+            if (copy == count) {
+                break;
+            }
+            turn = sdf_next_turn(turn, blend.zw);
         }
         field = sdf_combine(field, inner, g.codes.z, g.blend.x, g.blend.y, g.blend.w);
     }
@@ -336,12 +398,24 @@ fn sdf_surface_color(p: vec3<f32>) -> vec3<f32> {
     for (var i = 0u; i < sdf.group_count.x; i++) {
         let g = sdf.groups[i];
         surface = sdf_color_fold(p, surface, next, g.codes.x);
-        var inner = sdf_color_fold(p, empty, g.codes.x, g.codes.y);
-        if (g.codes.w != 0u) {
-            let reflected = sdf_color_fold(sdf_reflect(p, g.codes.w), empty, g.codes.x, g.codes.y);
-            if (reflected.w < inner.w) {
-                inner = reflected;
+        let count = sdf_copy_count(g.codes.w);
+        let blend = g.symmetry_blend;
+        var inner = empty;
+        var copy = 0u;
+        var turn = vec2<f32>(1.0, 0.0);
+        loop {
+            let sample = sdf_copy_sample(p, g.codes.w, copy, turn);
+            let candidate = sdf_color_fold(sample, empty, g.codes.x, g.codes.y);
+            if (copy > 0u && blend.x > 0.0) {
+                inner = sdf_combine_color(inner, candidate, 0u, blend.x, blend.y, false, 0.0);
+            } else if (copy == 0u || candidate.w < inner.w) {
+                inner = candidate;
             }
+            copy++;
+            if (copy == count) {
+                break;
+            }
+            turn = sdf_next_turn(turn, blend.zw);
         }
         let operand = vec4<f32>(select(inner.rgb, g.color_override.rgb, g.color_override.w > 0.5), inner.w);
         surface = sdf_combine_color(surface, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5, g.blend.w);

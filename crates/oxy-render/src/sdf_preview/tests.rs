@@ -2,8 +2,8 @@ use super::Scene;
 use crate::{BackgroundStyle, Camera, DrawItem, DrawKind, RenderTarget, SdfPreview, ViewSettings, ViewportRenderer};
 use glam::{Vec2, Vec3};
 use oxy_mesh::sdf::{
-    BlendProfile, EdgeProfile, Group, OperandMirrors, OperandStyle, OperandStyles, Operation, Primitive, Shape,
-    SplinePoints, Stack,
+    BlendProfile, EdgeProfile, Group, OperandMirrors, OperandStyle, OperandStyles, OperandSymmetry, Operation,
+    Primitive, Shape, SplinePoints, Stack,
 };
 use oxy_mesh::symmetry::Axis;
 use std::cell::Cell;
@@ -759,8 +759,84 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         }
     }
 
-    // Follow Shell with a section cut so the same view can see both walls.
+    // Copies agree with the colored contour after operand transforms and Booleans.
     mirrors.set(OperandMirrors::default());
+    let sphere = |radius, center, op| Primitive::new(Shape::Sphere { radius }, center, op);
+    let radial = |axis, repetitions| OperandSymmetry::Radial { axis, repetitions };
+    for (grouped, profile) in
+        [(false, BlendProfile::Smooth), (true, BlendProfile::Smooth), (true, BlendProfile::Chamfer)]
+    {
+        let cutter = Primitive::new(
+            Shape::Cylinder { radius: 0.105, height: 1.7, degrees: Vec3::X * 90.0 },
+            Vec3::X * 0.36,
+            Operation::Subtract,
+        )
+        .with_local_scale(Vec3::new(1.25, 1.0, 0.8))
+        .with_symmetry(radial(Axis::Z, 4));
+        let a = sphere(0.44, Vec3::X * 0.4, Operation::Add);
+        let b = sphere(0.145, Vec3::new(0.50, 0.14, 0.53), Operation::Add).with_symmetry(radial(Axis::X, 3));
+        let shape_mirror = OperandSymmetry::Mirror { axis: Axis::X, width: 0.28, profile };
+        let mut shapes = vec![a.with_symmetry(shape_mirror), cutter];
+        let mut groups = Vec::new();
+        let mut colors = OperandStyles::default();
+        colors.shapes[0].color = Some([230, 28, 20]);
+        if grouped {
+            shapes = vec![a, b, cutter];
+            groups.push(Group {
+                center: Vec3::Y * -0.04,
+                degrees: Vec3::X * 15.0,
+                scale: 1.12,
+                ..Group::new(0, 2, Vec3::ZERO).with_symmetry(shape_mirror)
+            });
+            colors.shapes[1].color = Some([20, 28, 230]);
+        }
+        styles.set(colors);
+        let stack = Stack { primitives: &shapes, groups: &groups };
+        let mut contour =
+            oxy_vdb::model::bake_colored_stack(stack, mirrors.get(), &colors, 96, false).unwrap().unwrap();
+        renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        for moving in [false, true] {
+            let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+            let (common, union) = similarity(&raster, &ray);
+            assert!(common * 100 > union * 95, "operand symmetry silhouette {common}/{union}, moving {moving}");
+            assert!(visible(&ray[pixel_at(Vec3::ZERO)]), "blended mirror bridge");
+            for sign in [-1.0, 1.0] {
+                assert!(!visible(&ray[pixel_at(Vec3::X * 0.36 * sign)]), "radial cut");
+                if grouped {
+                    let point = groups[0].to_world(b.center) * Vec3::new(sign, 1.0, 1.0);
+                    let blue = ray[pixel_at(point)];
+                    assert!(u16::from(blue[2]) > u16::from(blue[0]) * 2, "member color survives group mirror");
+                }
+            }
+        }
+    }
+
+    let grouped_shapes = [sphere(0.23, Vec3::ZERO, Operation::Add), sphere(0.09, Vec3::Z * 0.2, Operation::Subtract)];
+    let radial_groups = [Group {
+        center: Vec3::X * 0.55,
+        degrees: Vec3::Y * 15.0,
+        ..Group::new(0, 2, Vec3::ZERO).with_symmetry(radial(Axis::Z, 5))
+    }];
+    let mut group_colors = OperandStyles::default();
+    group_colors.groups[0].color = Some([20, 220, 35]);
+    styles.set(group_colors);
+    let stack = Stack { primitives: &grouped_shapes, groups: &radial_groups };
+    let mut contour =
+        oxy_vdb::model::bake_colored_stack(stack, mirrors.get(), &group_colors, 96, false).unwrap().unwrap();
+    renderer.sync(&device, &queue, 1, &mut contour, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+    let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, false)));
+    let (common, union) = similarity(&raster, &ray);
+    assert!(common * 100 > union * 95, "radial group silhouette {common}/{union}");
+    for i in 0..5 {
+        let angle = std::f32::consts::TAU * i as f32 / 5.0;
+        let position = glam::Quat::from_rotation_z(angle) * radial_groups[0].center;
+        let green = ray[pixel_at(position)];
+        assert!(u16::from(green[1]) > u16::from(green[0]) * 2, "group color survives radial repetition");
+    }
+
+    // Follow Shell with a section cut so the same view can see both walls.
     let section = Primitive::new(
         Shape::Box { size: Vec3::new(0.94, 0.95, 1.5), degrees: Vec3::ZERO },
         Vec3::Z * 0.75,

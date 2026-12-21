@@ -8,8 +8,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use oxy_mesh::Aabb;
 use oxy_mesh::sdf::{
-    BlendProfile, EdgeProfile, MAX_SHAPES, MAX_SPLINE_SAMPLES, OperandMirrors, OperandStyle, OperandStyles, Operation,
-    Primitive, Shape, Stack,
+    BlendProfile, EdgeProfile, MAX_SHAPES, MAX_SPLINE_SAMPLES, OperandMirrors, OperandStyle, OperandStyles,
+    OperandSymmetry, Operation, Primitive, Shape, Stack,
 };
 use oxy_mesh::symmetry::Axis;
 
@@ -43,6 +43,7 @@ struct ShapeUniform {
     bound_half: [f32; 4],
     color_paint: [f32; 4],
     codes: [u32; 4],
+    symmetry_blend: [f32; 4],
 }
 
 #[repr(C)]
@@ -51,6 +52,7 @@ struct GroupUniform {
     codes: [u32; 4],
     blend: [f32; 4],
     color_override: [f32; 4],
+    symmetry_blend: [f32; 4],
 }
 
 #[repr(C)]
@@ -84,7 +86,7 @@ struct Scene {
 impl Scene {
     fn new(preview: SdfPreview<'_>, mirrors: OperandMirrors, styles: &OperandStyles) -> Option<Self> {
         let stack = preview.stack;
-        if !stack.valid() {
+        if !stack.valid_with_mirrors(&mirrors) {
             return None;
         }
         let has_spline = stack.primitives.iter().any(|p| p.enabled && matches!(p.shape, Shape::Spline { .. }));
@@ -101,23 +103,23 @@ impl Scene {
         let flat_shapes = raw
             .iter()
             .filter(|p| p.enabled)
-            .map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None, None, OperandStyle::default()));
+            .map(|&p| (p, Some(p.shape.rotation().conjugate()), None, None, OperandStyle::default()));
         let group_shapes = prepared.as_ref().into_iter().flat_map(|s| {
             s.shapes.iter().enumerate().map(|(i, &(p, inverse))| {
-                (p, inverse, s.mirrors[i], s.splines[i].as_deref(), s.spline_radii[i].as_deref(), s.styles[i])
+                (p, inverse, s.splines[i].as_deref(), s.spline_radii[i].as_deref(), s.styles[i])
             })
         });
         let prepared_groups = prepared.as_ref().map_or(&[][..], |s| s.groups.as_slice());
         let flat = prepared_groups.is_empty();
         let shapes_in_order = flat_shapes
             .chain(group_shapes)
-            .skip_while(|(p, _, _, _, _, style)| flat && (style.paint_only || !p.operation.seeds_surface()));
+            .skip_while(|(p, _, _, _, style)| flat && (style.paint_only || !p.operation.seeds_surface()));
         let mut has_colors = prepared_groups.iter().any(|g| g.style != OperandStyle::default());
         let mut count = 0;
         let mut shapes = [ShapeUniform::zeroed(); MAX_SHAPES];
         let mut spline_points = None;
         let mut trace_scale = 1.0_f32;
-        for (i, (p, inverse_rotation, mirror, samples, radii, style)) in shapes_in_order.enumerate() {
+        for (i, (p, inverse_rotation, samples, radii, style)) in shapes_in_order.enumerate() {
             let inverse_rotation = inverse_rotation.unwrap_or(Quat::IDENTITY);
             let scale = p.prepare_local_scale();
             if !matches!(p.shape, Shape::Box { .. }) && !style.paint_only {
@@ -152,7 +154,8 @@ impl Scene {
                 Shape::RoundedBox { size, rounding, .. } => (4, (size * 0.5).extend(rounding).to_array()),
             };
             let center = p.center - origin;
-            let can_skip = mirror.is_none()
+            let (symmetry, symmetry_blend) = pack_symmetry(p.symmetry);
+            let can_skip = symmetry == 0
                 && (i > 0 || !flat)
                 && kind != 0
                 && matches!(p.operation, Operation::Add | Operation::Subtract);
@@ -178,14 +181,16 @@ impl Scene {
                 parameters,
                 bound_half: bound_half.extend(blend_code(p.blend_profile)).to_array(),
                 color_paint: style.linear_color().unwrap_or(Vec3::ONE).extend(f32::from(style.paint_only)).to_array(),
-                codes: [kind, operation_code(p.operation), u32::from(can_skip), mirror_code(mirror)],
+                codes: [kind, operation_code(p.operation), u32::from(can_skip), symmetry],
+                symmetry_blend,
             };
             count += 1;
         }
         let mut groups = [GroupUniform::zeroed(); MAX_SHAPES];
         for (g, packed) in prepared_groups.iter().zip(&mut groups) {
+            let (symmetry, symmetry_blend) = pack_symmetry(g.symmetry);
             *packed = GroupUniform {
-                codes: [g.start as u32, g.end as u32, operation_code(g.operation), mirror_code(g.mirror)],
+                codes: [g.start as u32, g.end as u32, operation_code(g.operation), symmetry],
                 blend: [
                     g.blend,
                     blend_code(g.blend_profile),
@@ -193,6 +198,7 @@ impl Scene {
                     g.operation.distance_parameter(),
                 ],
                 color_override: g.style.linear_color().map_or([0.0; 4], |c| c.extend(1.0).to_array()),
+                symmetry_blend,
             };
         }
         Some(Self {
@@ -246,12 +252,20 @@ fn blend_code(profile: BlendProfile) -> f32 {
     }
 }
 
-fn mirror_code(axis: Option<Axis>) -> u32 {
-    match axis {
-        None => 0,
-        Some(Axis::X) => 1,
-        Some(Axis::Y) => 2,
-        Some(Axis::Z) => 3,
+fn pack_symmetry(symmetry: OperandSymmetry) -> (u32, [f32; 4]) {
+    let axis_code = |axis| match axis {
+        Axis::X => 1,
+        Axis::Y => 2,
+        Axis::Z => 3,
+    };
+    match symmetry {
+        OperandSymmetry::Mirror { axis, width, profile } => (axis_code(axis), [width, blend_code(profile), 0.0, 0.0]),
+        OperandSymmetry::Radial { axis, repetitions } if repetitions > 1 => {
+            // Keep axis in the low two bits and leave zero for the no-copy shader path.
+            let (sin, cos) = (-std::f32::consts::TAU / f32::from(repetitions)).sin_cos();
+            ((u32::from(repetitions) << 2) | axis_code(axis), [0.0, 0.0, cos, sin])
+        }
+        _ => (0, [0.0; 4]),
     }
 }
 
