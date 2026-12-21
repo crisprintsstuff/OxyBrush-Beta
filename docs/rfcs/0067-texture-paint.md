@@ -252,9 +252,11 @@ or **Scale** icon, then drag in the UV pane or enter precise values and choose
 bounds as the pivot.
 
 The transform carries the selection's UV pins with it. Surrounding UV
-coordinates stay fixed. Release the drag to record one Undo step. Press
-Escape during the drag to cancel it. The status bar flags placement outside
-the base tile.
+coordinates stay fixed. Release the drag to record one Undo step. The UV pane
+keeps its framing and shows the drop while the layout updates. Press Escape
+during the drag to cancel it. Manual edits can flip UV triangles. The status
+bar reports flips and placement outside the base tile, and an edit that
+collapses a triangle is rejected.
 
 ## Paintable layer masks
 

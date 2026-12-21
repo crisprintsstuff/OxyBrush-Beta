@@ -2,7 +2,7 @@
 
 use glam::{DAffine2, DMat2, DVec2, Vec2};
 
-use super::{UvEditError, valid_edit};
+use super::{UvEditError, signed_area};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IslandTransform {
@@ -48,6 +48,7 @@ impl IslandTransform {
 pub struct TransformedIslands {
     pub corners: Vec<[Vec2; 3]>,
     pub outside_base_tile: bool,
+    pub flipped_faces: usize,
 }
 
 /// The caller supplies the faces in the selected islands. Pins are associated
@@ -86,6 +87,7 @@ pub fn transform_corners(
     let affine = transform.affine();
     let mut corners = uvs.to_vec();
     let mut outside_base_tile = false;
+    let mut flipped_faces = 0;
     let mut changed = false;
     for (face, change) in selection {
         let &before = uvs.get(face).ok_or(UvEditError::TransformSelection)?;
@@ -95,9 +97,11 @@ pub fn transform_corners(
         if !after.into_iter().all(Vec2::is_finite) {
             return Err(UvEditError::InvalidTransform);
         }
-        if !valid_edit(before, after) {
-            return Err(UvEditError::Collapsed);
+        let area = signed_area(after);
+        if !area.is_finite() || area == 0.0 {
+            return Err(UvEditError::CollapsedTransform);
         }
+        flipped_faces += usize::from(area * signed_area(before) < 0.0);
         outside_base_tile |= after.iter().any(|p| !p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all());
         changed |= before != after;
         corners[face] = after;
@@ -105,7 +109,7 @@ pub fn transform_corners(
     if !changed {
         return Err(UvEditError::NoTransformation);
     }
-    Ok(TransformedIslands { corners, outside_base_tile })
+    Ok(TransformedIslands { corners, outside_base_tile, flipped_faces })
 }
 
 #[cfg(test)]
@@ -136,10 +140,22 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_corner_move_reports_a_flip_and_rejects_an_exact_collapse() {
+        let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y]];
+        let selected = [(0, [false, false, true])];
+        let move_by = |y| IslandTransform { translation: Vec2::Y * y, ..Default::default() };
+
+        let result = transform_corners(&uv, selected, move_by(-1.1)).unwrap();
+        assert_eq!(result.flipped_faces, 1);
+        assert_eq!(result.corners[0], [Vec2::ZERO, Vec2::X, Vec2::Y + Vec2::Y * -1.1]);
+        assert!(matches!(transform_corners(&uv, selected, move_by(-1.0)), Err(UvEditError::CollapsedTransform)));
+    }
+
+    #[test]
     fn transform_rejects_a_scale_that_collapses_the_rounded_coordinates() {
         let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y]];
         let transform = IslandTransform { pivot: Vec2::splat(0.5), scale: 1e-20, ..Default::default() };
-        assert!(matches!(transform_islands(&uv, &[0], transform), Err(UvEditError::Collapsed)));
+        assert!(matches!(transform_islands(&uv, &[0], transform), Err(UvEditError::CollapsedTransform)));
         let transform = IslandTransform { scale: -1.0, ..Default::default() };
         assert!(matches!(transform_islands(&uv, &[0], transform), Err(UvEditError::InvalidTransform)));
     }

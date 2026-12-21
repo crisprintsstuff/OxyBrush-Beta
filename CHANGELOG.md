@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **UV transforms.** Keep the drop visible while the layout updates and preserve the UV view when moving between tiles. Report triangles flipped by a manual transform. [RFC 0067](docs/rfcs/0067-texture-paint.md#transform-uv-components)
+
 ## [6.0.0-beta.14] - 2026-12-21
 
 ### Added

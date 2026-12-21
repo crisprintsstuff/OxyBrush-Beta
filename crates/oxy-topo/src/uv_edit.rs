@@ -34,6 +34,7 @@ pub enum UvEditError {
     PinConflict,
     TransformSelection,
     InvalidTransform,
+    CollapsedTransform,
     NoTransformation,
 }
 
@@ -54,6 +55,7 @@ impl std::fmt::Display for UvEditError {
             Self::PinConflict => "The pins prevent a valid unwrap here. Remove a pin and try again.",
             Self::TransformSelection => "Select at least one UV island to transform.",
             Self::InvalidTransform => "Use finite values and a positive UV scale.",
+            Self::CollapsedTransform => "The transform would collapse a UV triangle.",
             Self::NoTransformation => "The transform leaves the UVs unchanged.",
         })
     }

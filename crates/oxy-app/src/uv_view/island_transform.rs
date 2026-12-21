@@ -62,6 +62,11 @@ pub(super) struct IslandEditor {
 }
 
 impl IslandEditor {
+    #[cfg(test)]
+    pub(super) fn enable_test_move(&mut self) {
+        self.tool = Some(Tool::Move);
+    }
+
     pub(super) fn cancel(&mut self) {
         self.drag = None;
         self.values = IslandTransform::default();

@@ -31,6 +31,7 @@ const SEAM_COLOR: Color32 = Color32::from_rgb(255, 148, 31);
 const PROPOSED_COLOR: Color32 = Color32::from_rgb(65, 216, 238);
 const STRETCH_COLOR: Color32 = Color32::from_rgb(242, 198, 83);
 const OVERLAP_COLOR: Color32 = Color32::from_rgb(255, 104, 126);
+const ACTIVE_ISLAND_COLOR: Color32 = Color32::from_rgb(80, 194, 252);
 const PIN_COLOR: Color32 = Color32::from_rgb(108, 226, 177);
 
 /// Keep the complete wireframe at close zoom. On dense views, give each
@@ -155,7 +156,7 @@ struct LayoutDraft {
 struct LayoutJob {
     target: Option<LayoutTarget>,
     message: &'static str,
-    keeps_selection: bool,
+    transform: Option<IslandTransform>,
     commit: bool,
     worker: JoinHandle<Result<LayoutDraft, String>>,
 }
@@ -179,8 +180,11 @@ enum LayoutRequest {
 }
 
 impl LayoutRequest {
-    fn keeps_selection(&self) -> bool {
-        matches!(self, Self::Transform { .. } | Self::TransformCorners { .. })
+    fn transform(&self) -> Option<IslandTransform> {
+        match self {
+            Self::Transform { transform, .. } | Self::TransformCorners { transform, .. } => Some(*transform),
+            _ => None,
+        }
     }
 }
 
@@ -190,7 +194,7 @@ enum DraftOperation {
     Stitch,
     Relax { previous_stretch: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
-    Transform { islands: Vec<u32>, outside_base_tile: bool },
+    Transform { islands: Vec<u32>, outside_base_tile: bool, flipped_faces: usize },
 }
 
 struct Layout {
@@ -524,6 +528,10 @@ impl UvView {
         })
     }
 
+    fn pending_transform(&self) -> Option<IslandTransform> {
+        self.layout_job.as_ref().filter(|job| job.commit && job.target.is_some())?.transform
+    }
+
     fn sync_layout_job(&mut self, current: Option<LayoutTarget>, ctx: &egui::Context) -> Option<String> {
         if self.draft.as_ref().is_some_and(|draft| Some(draft.target) != current) {
             self.draft = None;
@@ -542,10 +550,10 @@ impl UvView {
         job.target?;
         match result {
             Ok(Ok(draft)) => {
-                if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
-                    self.edge_editor.fit();
-                }
                 if !matches!(draft.operation, DraftOperation::Transform { .. }) {
+                    if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
+                        self.edge_editor.fit();
+                    }
                     self.select_island(None, false);
                 }
                 self.draft = Some(draft);
@@ -566,7 +574,9 @@ impl UvView {
                 if ui.button("Cancel").clicked() {
                     action = Some(LayoutAction::Cancel);
                 }
-            } else if let Some(job) = &self.layout_job {
+            } else if let Some(job) = &self.layout_job
+                && self.pending_transform().is_none()
+            {
                 ui.spinner();
                 if job.target.is_some() {
                     ui.label(job.message);
@@ -651,6 +661,8 @@ impl UvView {
         let seams = mesh.map_or(&[][..], Mesh::uv_seams);
         let pins = mesh.map_or(&[][..], Mesh::uv_pins);
         let triangles = mesh.map_or(&[][..], |mesh| mesh.triangles.as_slice());
+        let pending = self.pending_transform();
+        let showing_components = self.draft.is_none() && (self.layout_job.is_none() || pending.is_some());
         ui.horizontal_wrapped(|ui| {
             ui.strong("UVs");
             if self.draft.is_some() {
@@ -674,27 +686,29 @@ impl UvView {
             .response
             .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit UVs");
         });
-        if self.draft.is_none()
-            && self.layout_job.is_none()
-            && self.seam_tool == SeamTool::Inspect
-            && self.layout.is_some()
-        {
+        if showing_components && self.seam_tool == SeamTool::Inspect && self.layout.is_some() {
             ui.horizontal_wrapped(|ui| {
-                for (mode, label) in
-                    [(Component::Point, "UV points"), (Component::Edge, "UV edges"), (Component::Shell, "UV shells")]
-                {
-                    if ui.selectable_label(self.component == mode, label).clicked() {
-                        self.set_component(mode);
+                ui.add_enabled_ui(pending.is_none(), |ui| {
+                    for (mode, label) in [
+                        (Component::Point, "UV points"),
+                        (Component::Edge, "UV edges"),
+                        (Component::Shell, "UV shells"),
+                    ] {
+                        if ui.selectable_label(self.component == mode, label).clicked() {
+                            self.set_component(mode);
+                        }
                     }
-                }
-                ui.separator();
-                self.selection_gesture.controls(ui);
+                    ui.separator();
+                    self.selection_gesture.controls(ui);
+                });
             });
         }
-        let mut action = self.layout_controls(ui, can_mark, has_textures);
-        let editing_edges = self.component == Component::Edge && self.draft.is_none() && self.layout_job.is_none();
-        let editing_points = self.component == Component::Point && self.draft.is_none() && self.layout_job.is_none();
-        if editing_edges && let Some(edit) = self.edge_editor.controls(ui, can_mark && self.layout.is_some()) {
+        let mut action = self.layout_controls(ui, can_mark && pending.is_none(), has_textures);
+        let editing_edges = self.component == Component::Edge && showing_components;
+        let editing_points = self.component == Component::Point && showing_components;
+        if editing_edges
+            && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
+        {
             action = Some(LayoutAction::Edit(LayoutRequest::Edge(edit)));
         }
         if can_mark && matches!(self.seam_tool, SeamTool::Mark | SeamTool::Clear) {
@@ -704,8 +718,7 @@ impl UvView {
         let mut transform_fans = HashSet::new();
         let transform_pivot = if can_mark
             && self.seam_tool == SeamTool::Inspect
-            && self.draft.is_none()
-            && self.layout_job.is_none()
+            && showing_components
             && let Some(layout) = &self.layout
         {
             transform_fans = self.transform_fans(triangles, layout);
@@ -718,7 +731,8 @@ impl UvView {
             None
         };
         if let Some(pivot) = transform_pivot {
-            if let Some(transform) = self.island_editor.controls(ui, pivot)
+            let transform = ui.add_enabled_ui(pending.is_none(), |ui| self.island_editor.controls(ui, pivot)).inner;
+            if let Some(transform) = transform
                 && let Some(layout) = &self.layout
             {
                 action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
@@ -795,7 +809,8 @@ impl UvView {
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         if response.hovered()
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
-            && self.draft.as_ref().is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. }))
+            && (pending.is_some()
+                || self.draft.as_ref().is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. })))
         {
             action = Some(LayoutAction::Cancel);
         }
@@ -808,11 +823,12 @@ impl UvView {
         let Some(view) = self.edge_editor.view(&response, layout.bounds, navigate) else { return action };
         let release = primary_release(&response);
         let finished = transform_pivot
+            .filter(|_| pending.is_none())
             .and_then(|pivot| self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos)));
         if let Some(transform) = finished {
             action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
         }
-        let live = finished.or_else(|| self.island_editor.live_transform()).map(IslandTransform::affine);
+        let live = pending.or(finished).or_else(|| self.island_editor.live_transform()).map(IslandTransform::affine);
         let area = if selecting_area {
             self.selection_gesture.update(&response, release)
         } else {
@@ -856,8 +872,7 @@ impl UvView {
                 painter.add(egui::Shape::mesh(highlights));
             }
         }
-        let click = response
-            .clicked_by(PointerButton::Primary)
+        let click = (pending.is_none() && response.clicked_by(PointerButton::Primary))
             .then(|| release.map(|(pos, _)| pos).or_else(|| response.interact_pointer_pos()))
             .flatten();
         let primary = self.selected.last().copied();
@@ -888,7 +903,6 @@ impl UvView {
             })
             .map_or(point, |affine| affine.transform_point2(point.as_dvec2()).as_vec2())
         };
-        let accent = Color32::from_rgb(80, 194, 252);
         let point_click =
             if editing_points { click.map(|pos| layout.pick_pin(view.uv(pos), 7.0 / view.scale, None)) } else { None };
         let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
@@ -924,7 +938,7 @@ impl UvView {
             } else if !edge.shared && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
                 Stroke::new(1.6, PROPOSED_COLOR)
             } else if selected.contains(&id) {
-                Stroke::new(1.6, accent)
+                Stroke::new(1.6, ACTIVE_ISLAND_COLOR)
             } else if edge.shared {
                 Stroke::new(1.0, Color32::from_gray(108))
             } else {
@@ -982,7 +996,7 @@ impl UvView {
         }
         if transforming && let Some(pivot) = transform_pivot {
             let pivot = live.map_or(pivot, |affine| affine.transform_point2(pivot.as_dvec2()).as_vec2());
-            painter.circle_stroke(screen(pivot), 5.0, Stroke::new(1.5, accent));
+            painter.circle_stroke(screen(pivot), 5.0, Stroke::new(1.5, ACTIVE_ISLAND_COLOR));
         }
         self.selection_gesture.paint(&painter, Stroke::new(1.5, SEAM_COLOR));
         if editing_edges && click.is_some() {
@@ -1044,10 +1058,15 @@ impl Editor {
         self.uv_view.shown = self.uv_view_active() && canvas.width() >= 360.0 && canvas.height() >= 135.0;
         let layout_target = self.layout_target();
         let commit = self.uv_view.layout_job.as_ref().is_some_and(|job| job.commit);
-        if let Some(error) = self.uv_view.sync_layout_job(layout_target, ui.ctx()) {
+        let pending_transform = self.uv_view.pending_transform().is_some();
+        // A dropped transform still belongs to the mesh if the UV pane closes while it is rebuilding.
+        let job_target = if pending_transform { self.editable_layout_target() } else { layout_target };
+        if pending_transform && self.job_blocks_active() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        } else if let Some(error) = self.uv_view.sync_layout_job(job_target, ui.ctx()) {
             self.status = error;
         } else if commit && self.uv_view.draft.is_some() {
-            self.apply_unwrap();
+            self.apply_layout(job_target);
         }
         if !self.uv_view.shown {
             self.uv_view.pane_rect = None;
@@ -1116,10 +1135,19 @@ impl Editor {
     }
 
     fn layout_target(&self) -> Option<LayoutTarget> {
-        let layout = self.uv_target()?;
-        let piece = self.uv_seam_piece()?;
+        self.uv_target()?;
+        self.editable_layout_target()
+    }
+
+    fn editable_layout_target(&self) -> Option<LayoutTarget> {
+        let piece = self.seam_editable_piece()?;
         Some(LayoutTarget {
-            layout,
+            layout: Target {
+                document: self.id,
+                piece: piece.id,
+                topology: piece.mesh.topology_version(),
+                uv: piece.mesh.uv_version(),
+            },
             geometry: piece.mesh.edit_version(),
             seams: piece.mesh.uv_seam_version(),
             pins: piece.mesh.uv_pin_version(),
@@ -1193,7 +1221,8 @@ impl Editor {
             self.uv_view.set_component(Component::Shell);
         }
         let mesh = &self.scene.active().mesh;
-        let positions = if commit && request.keeps_selection() { Vec::new() } else { mesh.positions.clone() };
+        let transform = request.transform();
+        let positions = if commit && transform.is_some() { Vec::new() } else { mesh.positions.clone() };
         let triangles = mesh.triangles.clone();
         let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
         let uvs = mesh.uvs().to_vec();
@@ -1205,10 +1234,13 @@ impl Editor {
         let revision = self.uv_view.next_draft;
         self.uv_view.seam_tool = SeamTool::Inspect;
         self.uv_view.island_editor.cancel();
+        if commit && transform.is_some() {
+            self.status = "Updating UVs…".into();
+        }
         let ctx = ctx.clone();
         self.uv_view.layout_job = Some(LayoutJob {
             target: Some(target),
-            keeps_selection: request.keeps_selection(),
+            transform,
             commit,
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
@@ -1254,7 +1286,11 @@ impl Editor {
                         uv_edit::transform_islands(&uvs, &selected_faces, transform)
                             .map(|result| {
                                 (
-                                    DraftOperation::Transform { islands, outside_base_tile: result.outside_base_tile },
+                                    DraftOperation::Transform {
+                                        islands,
+                                        outside_base_tile: result.outside_base_tile,
+                                        flipped_faces: result.flipped_faces,
+                                    },
                                     result.corners,
                                     Vec::new(),
                                 )
@@ -1268,6 +1304,7 @@ impl Editor {
                                     DraftOperation::Transform {
                                         islands: Vec::new(),
                                         outside_base_tile: result.outside_base_tile,
+                                        flipped_faces: result.flipped_faces,
                                     },
                                     result.corners,
                                     Vec::new(),
@@ -1332,7 +1369,7 @@ impl Editor {
 
     pub(crate) fn cancel_unwrap(&mut self) {
         let keeps_selection = self.uv_view.draft.take().map_or_else(
-            || self.uv_view.layout_job.as_ref().is_some_and(|job| job.keeps_selection),
+            || self.uv_view.layout_job.as_ref().is_some_and(|job| job.transform.is_some()),
             |draft| matches!(draft.operation, DraftOperation::Transform { .. }),
         );
         if !keeps_selection {
@@ -1344,7 +1381,11 @@ impl Editor {
     }
 
     pub(crate) fn apply_unwrap(&mut self) -> bool {
-        if !self.uv_draft_active() || self.job_blocks_active() {
+        self.apply_layout(self.layout_target())
+    }
+
+    fn apply_layout(&mut self, target: Option<LayoutTarget>) -> bool {
+        if self.uv_view.draft.as_ref().is_none_or(|draft| Some(draft.target) != target) || self.job_blocks_active() {
             return false;
         }
         let mut draft = self.uv_view.draft.take().expect("current UV draft");
@@ -1366,14 +1407,16 @@ impl Editor {
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
                 | DraftOperation::Transform { outside_base_tile: true, .. }
         );
+        let mut flipped_faces = 0;
         let (label, status) = match draft.operation {
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),
-            DraftOperation::Transform { islands, .. } => {
+            DraftOperation::Transform { islands, flipped_faces: flipped, .. } => {
                 self.uv_view.selected = islands;
+                flipped_faces = flipped;
                 ("Transform UVs", "Transformed UV selection")
             }
         };
@@ -1388,8 +1431,15 @@ impl Editor {
         self.uv_view.layout = Some(draft.layout);
         self.history.record(label, step);
         self.uv_view.checker = true;
-        self.status =
-            if outside_tile { format!("{status} · Some UVs are outside the base tile") } else { status.into() };
+        self.status = status.into();
+        if flipped_faces == 1 {
+            self.status.push_str(" · 1 UV triangle flipped");
+        } else if flipped_faces > 1 {
+            self.status.push_str(&format!(" · {flipped_faces} UV triangles flipped"));
+        }
+        if outside_tile {
+            self.status.push_str(" · Some UVs are outside the base tile");
+        }
         true
     }
 
@@ -1595,6 +1645,7 @@ impl Editor {
         }
         let island = layout.islands.get(hit.triangle as usize).copied().filter(|&id| id != 0);
         if self.uv_view.component == Component::Shell
+            && self.uv_view.pending_transform().is_none()
             && !self
                 .uv_view
                 .draft
@@ -2006,6 +2057,96 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_uv_shell_keeps_its_screen_position_during_and_after_commit() {
+        let mut data =
+            Mesh::new(vec![Vec2::ZERO.extend(0.0), Vec2::X.extend(0.0), Vec2::Y.extend(0.0)], vec![[0, 1, 2]])
+                .to_data();
+        data.uv = vec![[Vec2::new(0.76, 0.2), Vec2::new(0.92, 0.24), Vec2::new(0.76, 0.42)]];
+        let mut editor = paint_editor(Mesh::from_data(data));
+        let before = editor.scene.active().mesh.uvs().to_vec();
+        let ctx = egui::Context::default();
+        frame(&mut editor, &ctx);
+        editor.uv_view.finish_pending_layout();
+        editor.uv_view.select_island(Some(1), false);
+        editor.uv_view.island_editor.enable_test_move();
+
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let draw = |editor: &mut Editor, events| {
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                editor.uv_view_canvas(ui, rect);
+            });
+            let mut points: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { points, stroke } if stroke.color == ACTIVE_ISLAND_COLOR => Some(*points),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            assert_eq!(points.len(), 6);
+            points
+        };
+        let initial = draw(&mut editor, vec![]);
+        let start = Pos2::ZERO + initial.iter().fold(egui::Vec2::ZERO, |sum, point| sum + point.to_vec2()) / 6.0;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut editor, vec![egui::Event::PointerMoved(start)]);
+        draw(&mut editor, vec![button(start, true)]);
+        draw(&mut editor, vec![egui::Event::PointerMoved(start + egui::vec2(20.0, 0.0))]);
+        let delta = egui::vec2(30.0, 0.0);
+        let drop = draw(&mut editor, vec![button(start + delta, false)]);
+        for (initial, dropped) in initial.iter().zip(&drop) {
+            assert!((dropped.distance(*initial + delta)) < 0.001, "{initial:?} → {dropped:?}");
+        }
+
+        // Hold the worker result so the next paint definitely takes the pending path.
+        let job = editor.uv_view.layout_job.take().expect("drop starts an edit");
+        let (resume, paused) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = job.worker.join().unwrap();
+            paused.recv().unwrap();
+            result
+        });
+        editor.uv_view.layout_job = Some(LayoutJob { worker, ..job });
+        assert_eq!(editor.scene.active().mesh.uvs(), before);
+        assert_eq!(draw(&mut editor, vec![]), drop);
+        editor.uv_view.open = false;
+        frame(&mut editor, &ctx);
+        resume.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !editor.uv_view.layout_job.as_ref().unwrap().worker.is_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        frame(&mut editor, &ctx);
+        assert!(editor.uv_view.layout_job.is_none());
+        assert_ne!(editor.scene.active().mesh.uvs(), before);
+        editor.uv_view.open = true;
+        let committed = draw(&mut editor, vec![]);
+        for (before, after) in drop.iter().zip(committed) {
+            assert!(before.distance(after) < 0.001, "committing the drop moved the view");
+        }
+
+        let after = editor.scene.active().mesh.uvs().to_vec();
+        assert_ne!(before, after);
+        assert!(after[0].iter().any(|p| p.x > 1.0), "the drop crosses the tile boundary");
+        editor.undo_scene();
+        assert_eq!(editor.scene.active().mesh.uvs(), before);
+        assert!(!editor.can_undo());
+        editor.redo_scene();
+        assert_eq!(editor.scene.active().mesh.uvs(), after);
+        let saved = oxy_doc::format::encode(&editor.scene.to_data());
+        let reopened = oxy_doc::Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), after);
+    }
+
+    #[test]
     fn moving_a_selected_uv_point_commits_once_and_leaves_other_corners_unchanged() {
         let mut data = oxy_mesh::primitives::plane(1, 1.0).to_data();
         data.uv = data
@@ -2033,7 +2174,8 @@ mod tests {
         let affected = layout.fans.clone();
         editor.uv_view.component = Component::Point;
         editor.uv_view.points.insert(fan);
-        let translation = (Vec2::splat(0.4) - before[0][0]) * 0.05;
+        let opposite_edge = (before[0][1] + before[0][2]) * 0.5;
+        let translation = (opposite_edge - before[0][0]) * 1.2;
         let request =
             editor.uv_view.transform_request(layout, &fans, IslandTransform { translation, ..Default::default() });
         editor.begin_layout_job(&ctx, request, true);
@@ -2043,6 +2185,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
         assert!(!editor.uv_draft_active());
+        assert!(editor.status.contains("flipped"), "{}", editor.status);
         let after = editor.scene.active().mesh.uvs().to_vec();
         assert_ne!(after, before);
         for (index, (&a, &b)) in before.iter().flatten().zip(after.iter().flatten()).enumerate() {
