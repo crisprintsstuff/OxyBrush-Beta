@@ -138,6 +138,7 @@ pub(super) fn choose(
     cut: &UvCutTopology,
     grid: &Grid,
     mut transitions: Vec<UvSeamTransition>,
+    coincident: &mut Vec<[u32; 2]>,
 ) -> Option<Vec<UvSeamTransition>> {
     let pinned = Pinned::new(cut, grid)?;
     let routing = Routing::new(cut, &transitions)?;
@@ -215,7 +216,23 @@ pub(super) fn choose(
                 break;
             }
         }
-        let (_, trial, changed_fans) = best?;
+        let Some((_, trial, changed_fans)) = best else {
+            for face in &pinned.faces {
+                if penalty(face.map(|v| uv[v])).0 == 0 {
+                    continue;
+                }
+                let [a, b, c] = *face;
+                for [from, to] in [[a, b], [b, c], [c, a]] {
+                    if uv[from].distance_squared(uv[to]) <= MIN_AREA * MIN_AREA {
+                        let [u, v] = [from, to].map(|i| cut.source_vertices[i]);
+                        coincident.push([u.min(v), u.max(v)]);
+                    }
+                }
+            }
+            coincident.sort_unstable();
+            coincident.dedup();
+            return None;
+        };
         for i in changed_fans {
             pinned.fans[i].positions(&trial, &mut uv)?;
         }
@@ -244,7 +261,7 @@ mod tests {
         let before = cut.resolve_grid(&initial, &folded).unwrap();
         assert_eq!(super::super::unfold::pinned_folds(&before, &cut.triangles), 1);
 
-        let repaired = choose(&cut, &before, folded).expect("find an orientation-preserving offset");
+        let repaired = choose(&cut, &before, folded, &mut Vec::new()).expect("find an orientation-preserving offset");
         let after = cut.resolve_grid(&initial, &repaired).unwrap();
         assert_eq!(super::super::unfold::pinned_folds(&after, &cut.triangles), 0);
         assert!(repaired.iter().all(|seam| seam.quarter_turns == 2));

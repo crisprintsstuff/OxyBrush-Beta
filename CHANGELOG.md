@@ -8,6 +8,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Shared SDF operand symmetry.** Repeat shapes or groups around a world axis and smooth or chamfer the join with a mirrored copy. Compose the copies before applying the operand Boolean, and keep the settings in editable recipes for OxyShape. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#radial-and-mirror-symmetry-for-oxyshape)
 
+### Changed
+
+- **OxyRemesh shared grid.** Try moving a chart cut across an adjacent face when integer seam offsets leave two fixed corners coincident. Keep new cuts away from flow guides and validate each candidate with the existing quality checks. [RFC 0044](docs/rfcs/0044-auto-retopology.md#shared-chart-grid-preview)
+
 ## [6.0.0-beta.13] - 2026-12-20
 
 ### Added
