@@ -716,7 +716,7 @@ impl UvView {
             ui.small(if count == 1 { "1 marked seam".to_owned() } else { format!("{count} marked seams") });
         }
         let mut transform_fans = HashSet::new();
-        let transform_pivot = if can_mark
+        let transform_pivot = if (can_mark || pending.is_some())
             && self.seam_tool == SeamTool::Inspect
             && showing_components
             && let Some(layout) = &self.layout
@@ -2072,9 +2072,11 @@ mod tests {
 
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let draw = |editor: &mut Editor, events| {
-            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
-                editor.uv_view_canvas(ui, rect);
-            });
+            let mut output =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                    editor.uv_view_canvas(ui, rect);
+                });
+            output.textures_delta.clear();
             let mut points: Vec<_> = output
                 .shapes
                 .iter()
