@@ -56,7 +56,7 @@ impl StrokePreviewCache {
     }
 }
 
-fn styled_contour(
+pub(super) fn styled_contour(
     source: Option<&MeshSource>,
     stack: Stack<'_>,
     mirrors: OperandMirrors,
@@ -101,11 +101,24 @@ fn styled_contour(
     };
     let Some(mut mesh) = mesh else { return Ok(None) };
     let origin = mesh.bounds().center();
+    if let Some(color) = color_sampler(source, stack, mirrors, styles, origin) {
+        mesh.color = mesh.positions.par_iter().map(|&p| color(p)).collect();
+    }
+    Ok(Some(mesh))
+}
+
+pub(super) fn color_sampler(
+    source: Option<&MeshSource>,
+    stack: Stack<'_>,
+    mirrors: OperandMirrors,
+    styles: &OperandStyles,
+    origin: Vec3,
+) -> Option<impl Fn(Vec3) -> Vec3 + Sync> {
     let prepared = stack.prepare_with_styles(origin, mirrors, styles);
     if prepared.styles.iter().all(|s| *s == OperandStyle::default())
         && prepared.groups.iter().all(|g| g.style == OperandStyle::default())
     {
-        return Ok(Some(mesh));
+        return None;
     }
     let shapes = prepared.styles.map(|style| style.linear_color().unwrap_or(Vec3::ONE));
     let groups = std::array::from_fn(|i| prepared.groups.get(i).and_then(|g| g.style.linear_color()));
@@ -115,25 +128,20 @@ fn styled_contour(
         let winding = mesh.signed_volume().signum();
         (mesh, index, winding)
     });
-    mesh.color = mesh
-        .positions
-        .par_iter()
-        .map(|&p| {
-            let p = p - origin;
-            let base = source.as_ref().map_or(f32::INFINITY, |(mesh, index, winding)| {
-                let distance = index.surface_distance(mesh, p, f32::INFINITY);
-                let direction = Vec3::new(1.0, 0.394, 0.287);
-                // On a closed, consistently wound mesh, the first crossing
-                // in either direction exits the surface when the sample is inside.
-                let inside = index.nearest_on_line(mesh, p, direction).is_some_and(|hit| {
-                    mesh.face_normal_unnormalized(hit.triangle).dot(direction) * hit.t * winding > 0.0
-                });
-                if inside { -distance } else { distance }
-            });
-            sample(&prepared, &shapes, &groups, p, base).color.map(linear_to_srgb)
-        })
-        .collect();
-    Ok(Some(mesh))
+    Some(move |p: Vec3| {
+        let p = p - origin;
+        let base = source.as_ref().map_or(f32::INFINITY, |(mesh, index, winding)| {
+            let distance = index.surface_distance(mesh, p, f32::INFINITY);
+            let direction = Vec3::new(1.0, 0.394, 0.287);
+            // On a closed, consistently wound mesh, the first crossing
+            // in either direction exits the surface when the sample is inside.
+            let inside = index
+                .nearest_on_line(mesh, p, direction)
+                .is_some_and(|hit| mesh.face_normal_unnormalized(hit.triangle).dot(direction) * hit.t * winding > 0.0);
+            if inside { -distance } else { distance }
+        });
+        sample(&prepared, &shapes, &groups, p, base).color.map(linear_to_srgb)
+    })
 }
 
 #[derive(Clone, Copy)]

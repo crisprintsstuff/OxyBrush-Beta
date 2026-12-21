@@ -843,3 +843,42 @@ without an array, row 3 has an enabled one-count array and disabled row
 4 retains a disabled 16-count array. Expect one source group and 11
 expanded slots, including the disabled row. The editor regression updates
 the model in place five times and checks the embedded mesh after each reload.
+
+## Incremental styled preview pages
+
+One StrokePreviewCache serves one ordered consumer. Call pages_with_styles
+with the same inputs as mesh_with_styles. Clear all previous pages on reset,
+replace each origin with its complete Some(mesh), and delete each None.
+A successful call advances the baseline even when the caller discards its
+result. If a result is lost or applied out of order, discard the cache and
+request the latest state on a fresh cache. Apply the reset before drawing.
+Start a fresh cache when switching documents without a distinct source.
+
+Keep the full contour's normals and color sampling origin across boundaries.
+Global speck removal and adaptive coarsening can affect neighboring pages.
+Compare final drawable attributes after geometry edits, and reuse geometry
+for swatch changes. Procedural inputs and SDFM stay unchanged.
+
+### Styled page measurements
+
+Run `cargo run --release -p oxy-vdb --example styled_pages` to repeat the
+96-cell sphere, cutter and Color only brush sequence. This Linux sample
+used two Rayon workers, opt-level 2 for oxy-mesh and oxy-vdb, and debug
+dependencies. CPU sums scheduled thread time, RSS is process residency
+after each call, and bytes count positions, normals, colors and indices.
+These single calls illustrate invalidation, not a frame-rate guarantee.
+
+| Edit | Changed pages | Upload bytes | CPU ms | RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Initial reset | 35 | 2,763,168 | 132.38 | 26,980 |
+| Move cutter | 3 | 141,936 | 80.48 | 25,736 |
+| Recolor | 1 | 61,272 | 8.62 | 25,736 |
+| Pending carve | 2 | 120,732 | 46.22 | 26,540 |
+| Commit carve | 0 | 0 | 51.60 | 26,636 |
+| Undo | 2 | 89,772 | 76.54 | 27,704 |
+| New converted source | 44 | 2,757,936 | 196.77 | 31,644 |
+
+Changing a Boolean can affect distant regions. Re-evaluate its field and
+reuse unchanged contour tiles when the lattice matches. Geometry edits
+still assemble and shade the complete contour before comparing pages.
+Swatch edits resample all cached vertices, including distant copies.
