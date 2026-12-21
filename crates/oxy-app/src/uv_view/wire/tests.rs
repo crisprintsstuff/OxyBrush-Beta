@@ -60,7 +60,7 @@ fn dense_uv_wire_draws_late_borders_interiors_and_points() {
     let ctx = egui::Context::default();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0));
     let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-        pane.panel(ui, "", false, false, None);
+        pane.panel(ui, "", None, false, None);
     });
     let canvas = output.shapes.iter().find(|s| matches!(s.shape, egui::Shape::Callback(_))).unwrap().clip_rect;
     let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);

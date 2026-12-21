@@ -17,6 +17,7 @@ pub enum ModelingEdgeStyle {
     UvSeam,
     UvProposedSeam,
     UvPoint,
+    UvLooseEnd,
 }
 
 #[repr(C)]
@@ -96,8 +97,17 @@ impl ModelingPass {
                     ModelingEdgeStyle::Crease(amount) => amount,
                     ModelingEdgeStyle::UvSeam | ModelingEdgeStyle::UvPoint => -1.0,
                     ModelingEdgeStyle::UvProposedSeam => -2.0,
+                    ModelingEdgeStyle::UvLooseEnd => -3.0,
                 };
-                if matches!(edge.style, ModelingEdgeStyle::UvPoint) {
+                if matches!(edge.style, ModelingEdgeStyle::UvLooseEnd) {
+                    let position = edge.ends[0].to_array();
+                    for x in [-0.002, 0.0, 0.002] {
+                        for offset in [[x - 0.012, -0.016], [x + 0.012, 0.016], [x - 0.012, 0.016], [x + 0.012, -0.016]]
+                        {
+                            vertices.push(Vertex { position, style, offset });
+                        }
+                    }
+                } else if matches!(edge.style, ModelingEdgeStyle::UvPoint) {
                     let position = edge.ends[0].to_array();
                     for offset in [[-0.006, 0.0], [0.006, 0.0], [0.0, -0.008], [0.0, 0.008]] {
                         vertices.push(Vertex { position, style, offset });

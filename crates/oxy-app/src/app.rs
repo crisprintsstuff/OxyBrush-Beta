@@ -1189,7 +1189,8 @@ impl App {
         let paint_piece = (ed.texture_paint_active() && compare.is_none()).then_some(active);
         let uv_target = ed.uv_target();
         let uv_inspection = uv_target.and_then(|target| ed.uv_view.inspection(target));
-        let uv_piece = (paint_piece.is_some() || uv_inspection.is_some()).then_some(active);
+        let regions = ed.uv_view.seam_region_preview(ed.seam_region_key());
+        let uv_piece = (paint_piece.is_some() || uv_inspection.is_some() || regions.is_some()).then_some(active);
         if uv_piece.is_none() || !ed.scene.get(active).is_some_and(shown) {
             g.viewport.clear_base_color_preview();
         }
@@ -1365,7 +1366,11 @@ impl App {
                 navigation_stages.pages = g.viewport.resident_page_counts(p.id);
                 navigation_stages.coarse = show_navigation_preview;
             }
-            if uv_piece == Some(p.id) {
+            if uv_piece == Some(p.id)
+                && let Some(regions) = regions
+            {
+                g.viewport.sync_seam_regions(&g.device, &g.queue, p.id, &p.mesh, regions);
+            } else if uv_piece == Some(p.id) {
                 let preview = paint_piece.filter(|&id| id == p.id).and_then(|_| {
                     texture_stroke.or_else(|| {
                         p.render_textures.base_color.as_ref().map(|texture| oxy_render::BaseColorPreview::Stored {

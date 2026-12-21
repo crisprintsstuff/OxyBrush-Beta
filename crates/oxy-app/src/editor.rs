@@ -15880,6 +15880,38 @@ mod tests {
     }
 
     #[test]
+    fn uv_seam_region_clicks_focus_without_painting_or_changing_uvs() {
+        let mut ed = editor_with_uv_card();
+        ed.texture_paint = true;
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        ed.uv_view.enable_test_regions();
+        let before = ed.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ed.uv_view.seam_region_preview(ed.seam_region_key()).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                ed.uv_view_canvas(ui, rect);
+            });
+            frame.textures_delta.clear();
+            std::thread::yield_now();
+        }
+        assert!(ed.uv_picking());
+        ed.pointer = ed.camera.project(Vec3::new(0.1, 0.2, 0.), ed.canvas_size());
+        for focused in [true, false] {
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+            let preview = ed.uv_view.seam_region_preview(ed.seam_region_key()).unwrap();
+            assert_eq!(preview.selected.is_some(), focused);
+        }
+        assert!(!ed.can_undo());
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+    }
+
+    #[test]
     fn uv_seam_waypoint_clicks_never_sculpt_or_commit_on_escape() {
         let mut ed = editor_with_uv_card();
         ed.show_panels = true;

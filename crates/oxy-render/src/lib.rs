@@ -84,9 +84,17 @@ struct UvPreview {
     mesh: Option<(u64, UvMesh)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UvLabels {
+    None,
+    Islands,
+    Draft(u64),
+    Regions(u64),
+}
+
 struct UvMesh {
     vertices: wgpu::Buffer,
-    geometry: (u64, u64, u64, u64, u32, bool, Option<u64>),
+    geometry: (u64, u64, u64, u64, u32, UvLabels),
     params: wgpu::Buffer,
     display: [u32; 4],
     group: wgpu::BindGroup,
@@ -111,6 +119,14 @@ pub enum BaseColorPreview<'a> {
 pub struct TexturePreviews<'a> {
     pub base_color: Option<BaseColorPreview<'a>>,
     pub material: Option<BaseColorPreview<'a>>,
+}
+
+/// Face labels before unwrapping. Change revision whenever the IDs change.
+#[derive(Clone, Copy)]
+pub struct SeamRegionPreview<'a> {
+    pub ids: &'a [u32],
+    pub selected: Option<u32>,
+    pub revision: u64,
 }
 
 /// Transient checker and linked selection for one UV-mapped piece.
@@ -2169,13 +2185,48 @@ impl ViewportRenderer {
         previews: TexturePreviews<'_>,
         inspection: Option<UvInspection<'_>>,
     ) {
+        self.sync_uv_preview(device, queue, id, mesh, previews, inspection, None);
+    }
+
+    /// Display region labels even on a mesh that has no UV coordinates.
+    pub fn sync_seam_regions(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &Mesh,
+        regions: SeamRegionPreview<'_>,
+    ) {
+        let inspection = UvInspection { islands: regions.ids, selected: regions.selected, checker: false, draft: None };
+        self.sync_uv_preview(
+            device,
+            queue,
+            id,
+            mesh,
+            TexturePreviews::default(),
+            Some(inspection),
+            Some(regions.revision),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync_uv_preview(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        mesh: &Mesh,
+        previews: TexturePreviews<'_>,
+        inspection: Option<UvInspection<'_>>,
+        regions: Option<u64>,
+    ) {
         let inspection = inspection.filter(|state| state.islands.len() == mesh.triangle_count());
         let draft =
             inspection.and_then(|state| state.draft).filter(|draft| draft.corners.len() == mesh.triangle_count());
         let corners = draft.map_or_else(|| mesh.uvs(), |draft| draft.corners);
         let Some(gpu) = self.meshes.get(&id).filter(|_| {
             (previews.base_color.is_some() || previews.material.is_some() || inspection.is_some())
-                && !corners.is_empty()
+                && (regions.is_some() || !corners.is_empty())
                 && mesh.triangle_count() <= oxy_mesh::render_material::MAX_TEXTURE_PAINT_TRIANGLES
         }) else {
             self.uv_preview.mesh = None;
@@ -2210,7 +2261,7 @@ impl ViewportRenderer {
         let islands = inspection.map(|state| state.islands);
         let display = [
             u32::from(textures[0].is_some()),
-            u32::from(inspection.is_some_and(|state| state.checker)),
+            if regions.is_some() { 2 } else { u32::from(inspection.is_some_and(|state| state.checker)) },
             inspection.and_then(|state| state.selected).unwrap_or(0),
             u32::from(textures[0].as_ref().is_some_and(|(_, _, _, baked)| *baked))
                 | (u32::from(textures[1].is_some()) << 1),
@@ -2221,8 +2272,12 @@ impl ViewportRenderer {
             mesh.edit_version(),
             mesh.uv_version(),
             gpu.split_angle.to_bits(),
-            islands.is_some(),
-            draft.map(|draft| draft.revision),
+            match (regions, draft, islands) {
+                (Some(revision), _, _) => UvLabels::Regions(revision),
+                (_, Some(draft), _) => UvLabels::Draft(draft.revision),
+                (_, _, Some(_)) => UvLabels::Islands,
+                _ => UvLabels::None,
+            },
         );
         let uv = &mut self.uv_preview;
         if uv.mesh.as_ref().is_none_or(|(piece, _)| *piece != id) {
@@ -3171,11 +3226,11 @@ fn uv_vertices(
     let corner_vertices: Vec<_> = mesh
         .triangles
         .par_iter()
-        .zip(corners)
         .zip(mesh.hidden())
         .enumerate()
         .filter(|(_, (_, hidden))| !**hidden)
-        .flat_map_iter(|(face, ((&triangle, &uv), _))| {
+        .flat_map_iter(|(face, (&triangle, _))| {
+            let uv = corners.get(face).copied().unwrap_or_default();
             gpu.hard.remap(face as u32, triangle).into_iter().zip(uv).map(move |(index, uv)| UvVertex {
                 vertex: vertices[index as usize],
                 uv: uv.to_array(),
