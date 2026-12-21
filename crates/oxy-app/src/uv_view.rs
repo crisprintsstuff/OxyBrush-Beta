@@ -204,6 +204,7 @@ enum DraftOperation {
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
     Stitch,
+    StitchChain { previous_stretch: usize, outside_base_tile: bool },
     Relax { previous_stretch: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
     UnwrapRegion { previous_stretch: usize, outside_base_tile: bool, faces: usize },
@@ -671,6 +672,12 @@ impl UvView {
         }
         if let Some(draft) = &self.draft {
             match draft.operation {
+                DraftOperation::StitchChain { outside_base_tile, .. } => {
+                    ui.small("2 shells → 1 · Selected side and pins fixed");
+                    if outside_base_tile {
+                        ui.small("The stitched shell extends outside the base tile.");
+                    }
+                }
                 DraftOperation::Cut { outside_base_tile: true } => {
                     ui.small("The cut placed detached UVs outside the base tile.");
                 }
@@ -704,6 +711,20 @@ impl UvView {
     #[cfg(test)]
     pub(crate) fn enable_test_regions(&mut self) {
         self.regions.enabled = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_test_border(&mut self, vertices: [u32; 2]) {
+        self.finish_pending_layout();
+        let edge = self
+            .layout
+            .as_ref()
+            .unwrap()
+            .edges
+            .iter()
+            .find(|edge| !edge.shared && edge.vertices == vertices && edge.positions[0].x < 0.5)
+            .unwrap();
+        self.edge_editor.select(Some((UvEdge { face: edge.face, vertices }, false)), false);
     }
 
     #[cfg(test)]
@@ -804,7 +825,11 @@ impl UvView {
         if editing_edges
             && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
         {
-            action = Some(LayoutAction::Edit(LayoutRequest::Edge(edit)));
+            action = Some(if matches!(edit, EdgeEdit::StitchChain(_)) {
+                LayoutAction::Preview(LayoutRequest::Edge(edit))
+            } else {
+                LayoutAction::Edit(LayoutRequest::Edge(edit))
+            });
         }
         if can_mark && self.seam_tool == SeamTool::Waypoints && !editing_path {
             ui.small("Click a vertex on the model to start a seam.");
@@ -889,9 +914,19 @@ impl UvView {
                     )
                     .on_hover_text("Show the new cuts on the model and UV layout. Marked seams are orange.");
                 }
+                if matches!(draft.operation, DraftOperation::StitchChain { .. }) {
+                    ui.checkbox(
+                        &mut draft.show_proposed,
+                        egui::RichText::new(format!("Joined edges ({})", draft.proposed.len())).color(PROPOSED_COLOR),
+                    )
+                    .on_hover_text("Show the stitched border on the model and UV layout. Marked seams are retained.");
+                }
                 let stretch = draft.review.stretched.len();
                 let stretch_label = match draft.operation {
-                    DraftOperation::Relax { previous_stretch } => format!("Stretch ({previous_stretch} → {stretch})"),
+                    DraftOperation::Relax { previous_stretch }
+                    | DraftOperation::StitchChain { previous_stretch, .. } => {
+                        format!("Stretch ({previous_stretch} → {stretch})")
+                    }
                     DraftOperation::UnwrapRegion { previous_stretch, .. } => {
                         format!("Region stretch ({previous_stretch} → {stretch})")
                     }
@@ -1008,6 +1043,8 @@ impl UvView {
         let point_click =
             if editing_points { click.map(|pos| layout.pick_pin(view.uv(pos), 7.0 / view.scale, None)) } else { None };
         let proposed = self.draft.as_ref().filter(|draft| draft.show_proposed).map(|draft| &draft.proposed);
+        let joining =
+            self.draft.as_ref().is_some_and(|draft| matches!(draft.operation, DraftOperation::StitchChain { .. }));
         let mut wire = Wire::default();
         let mut borders = Wire::default();
         let mut accents = Wire::default();
@@ -1030,6 +1067,8 @@ impl UvView {
             }
             if editing_edges && self.edge_editor.selected(key) {
                 accents.line(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
+            } else if joining && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
+                accents.line(segment, Stroke::new(2.0, PROPOSED_COLOR));
             } else if seams.binary_search(&edge.vertices).is_ok() {
                 accents.line(segment, Stroke::new(1.6, SEAM_COLOR));
             } else if !edge.shared && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
@@ -1363,6 +1402,7 @@ impl Editor {
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
+                LayoutRequest::Edge(EdgeEdit::StitchChain(_)) => "Fitting UV borders…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
                 LayoutRequest::Relax => "Relaxing UVs…",
                 LayoutRequest::ReunwrapIsland(_) => "Re-unwrapping island…",
@@ -1412,6 +1452,22 @@ impl Editor {
                     LayoutRequest::Edge(EdgeEdit::Stitch(edge)) => uv_edit::stitch(&triangles, &uvs, edge)
                         .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
                         .map_err(|error| error.to_string()),
+                    LayoutRequest::Edge(EdgeEdit::StitchChain(selection)) => {
+                        uv_edit::stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
+                            .map(|result| {
+                                let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
+                                let outside_base_tile = result.corners.iter().zip(&uvs).any(|(after, before)| {
+                                    after != before
+                                        && after.iter().any(|p| !p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all())
+                                });
+                                (
+                                    DraftOperation::StitchChain { previous_stretch, outside_base_tile },
+                                    result.corners,
+                                    result.edges,
+                                )
+                            })
+                            .map_err(|error| error.to_string())
+                    }
                     LayoutRequest::Relax => uv_edit::relax_with_pins(&positions, &triangles, &uvs, &pins)
                         .map(|corners| {
                             let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
@@ -1565,6 +1621,7 @@ impl Editor {
             DraftOperation::Unwrap { outside_base_tile: true }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
                 | DraftOperation::Cut { outside_base_tile: true }
+                | DraftOperation::StitchChain { outside_base_tile: true, .. }
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
                 | DraftOperation::UnwrapRegion { outside_base_tile: true, .. }
                 | DraftOperation::Transform { outside_base_tile: true, .. }
@@ -1582,6 +1639,7 @@ impl Editor {
             },
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
+            DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::UnwrapRegion { .. } => ("Unwrap selected region", "Applied UVs to the selected region"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),

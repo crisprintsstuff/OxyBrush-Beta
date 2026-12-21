@@ -342,6 +342,30 @@ translate that island to align both endpoints. Cut and Stitch each record
 one Undo step. Existing texture pixels stay in place and may appear on
 different parts of the model after an edit.
 
+### Stitch a UV chain
+
+In **UV edges**, select one border edge on the shell to hold fixed and
+choose **Stitch chain…**. Follow the matching border in both directions.
+Stop when either UV fan ends or the neighboring shell changes. To limit
+the join, Shift-click a connected run on the same side before previewing.
+The two sides must share source edges. A split at a common mesh vertex
+does not connect two separate runs.
+
+Fit the other shell to the exact border coordinates and its own pins.
+Use an orientation-preserving similarity and distribute the residual
+offsets harmonically. Relax free points on that shell with the join and
+pins fixed. Check for flipped or collapsed triangles, accidental welds,
+self-overlap and collisions with stationary UVs. If relaxation cannot fit,
+try the unrelaxed alignment. Reject unsafe results and incomplete collision
+checks. UVs may extend outside the base tile.
+
+Review the joined edges in cyan on both views. The stretch comparison
+covers the entire layout. Joining a tight bend or closing a hole can increase
+stretch, especially if every point is constrained. Cancel to try a shorter
+run or the other side. **Apply UV layout** records one Undo step. Other
+shells, stored seam marks, pin indices and texture pixels stay unchanged.
+A later unwrap that uses the marks can split the border again.
+
 ### Relax island interiors
 
 **Relax UVs** in UV view reduces directional stretch in an applied layout.

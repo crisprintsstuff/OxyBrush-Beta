@@ -9,12 +9,14 @@ mod region_unwrap;
 mod regions;
 mod relax;
 mod reunwrap;
+mod stitch_chain;
 mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use region_unwrap::unwrap_seam_region;
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{relax, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
+pub use stitch_chain::{StitchedChain, stitch_chain};
 pub use transform::{IslandTransform, TransformedIslands, transform_corners, transform_islands};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,6 +34,8 @@ pub enum UvEditError {
     IncompleteCut,
     StitchSelection,
     StitchFold,
+    StitchOverlap,
+    StitchPins,
     Collapsed,
     NoRelaxation,
     IslandSelection,
@@ -52,8 +56,10 @@ impl std::fmt::Display for UvEditError {
             Self::NonManifold => "UV editing needs manifold mesh edges.",
             Self::CutSelection => "Select interior edges of a UV island to cut.",
             Self::IncompleteCut => "Extend the cut between island borders or close it into a loop.",
-            Self::StitchSelection => "Select one border edge with a matching edge on a separate UV island.",
+            Self::StitchSelection => "Select a border with a matching edge on another UV island. For a chain, select connected edges on one side.",
             Self::StitchFold => "Stitching would fold the faces over the selected edge.",
+            Self::StitchOverlap => "No clear space for this stitch. Move nearby UVs or try the opposite border.",
+            Self::StitchPins => "This stitch conflicts with pinned UVs. Try the other side or release the pins.",
             Self::Collapsed => "The edited island would have collapsed or flipped UV triangles.",
             Self::NoRelaxation => "No interior UVs could be relaxed with the current fixed points.",
             Self::IslandSelection => "Select an existing UV island to re-unwrap.",

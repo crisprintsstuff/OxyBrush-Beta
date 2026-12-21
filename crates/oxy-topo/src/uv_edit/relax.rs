@@ -175,8 +175,45 @@ pub fn relax_with_pins(
         let vertex = *corners.get(pin as usize).ok_or(UvEditError::InvalidLayout)?;
         pinned[vertex] = true;
     }
-    let indices = corners.as_chunks::<3>().0;
-    let mut points: Vec<_> = uv.iter().flatten().map(|p| p.as_dvec2()).collect();
+    optimize(&faces, uv, corners.as_chunks::<3>().0, &pinned)
+}
+
+/// A stitched chart already has explicit fan IDs and constraints. Its free
+/// outline can move because the caller checks the final fit for collisions.
+pub(super) fn relax_stitch(
+    positions: &[Vec3],
+    cut: &crate::uv_cut::UvCutTopology,
+    uv: &[[Vec2; 3]],
+    anchors: &[usize],
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    let faces: Vec<_> = cut
+        .triangles
+        .iter()
+        .zip(uv)
+        .map(|(&ids, &uv)| StretchFace::new(positions, ids.map(|i| cut.source_vertices[i]), uv))
+        .collect();
+    if faces.iter().any(Option::is_none) {
+        return Err(UvEditError::NoRelaxation);
+    }
+    let mut pinned = vec![false; cut.source_vertices.len()];
+    for &i in anchors {
+        pinned[cut.triangles[i / 3][i % 3]] = true;
+    }
+    optimize(&faces, uv, &cut.triangles, &pinned)
+}
+
+fn optimize(
+    faces: &[Option<StretchFace>],
+    uv: &[[Vec2; 3]],
+    indices: &[[usize; 3]],
+    pinned: &[bool],
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    let mut points = vec![DVec2::ZERO; pinned.len()];
+    for (ids, face) in indices.iter().zip(uv) {
+        for (&id, point) in ids.iter().zip(face) {
+            points[id] = point.as_dvec2();
+        }
+    }
     let mut incident = vec![Vec::<(usize, usize)>::new(); points.len()];
     for (face, ids) in indices.iter().enumerate() {
         if faces[face].is_some() {

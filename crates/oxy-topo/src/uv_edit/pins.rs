@@ -14,6 +14,16 @@ pub(super) fn fit_pinned_charts(
     original: &[[Vec2; 3]],
     pins: &[usize],
 ) -> Option<Vec<[Vec2; 3]>> {
+    fit_charts(cut, placed, original, pins, true)
+}
+
+pub(super) fn fit_charts(
+    cut: &UvCutTopology,
+    placed: &[[Vec2; 3]],
+    original: &[[Vec2; 3]],
+    pins: &[usize],
+    allow_reflection: bool,
+) -> Option<Vec<[Vec2; 3]>> {
     let count = cut.source_vertices.len();
     let mut points = vec![DVec2::ZERO; count];
     let mut neighbors = vec![Vec::new(); count];
@@ -85,7 +95,7 @@ pub(super) fn fit_pinned_charts(
             });
         // Three or more anchors can specify a reflected chart. Choose the
         // orientation with the lower anchor residual, keeping ties unreflected.
-        let mirror = reflected.length_squared() > covariance.length_squared() * (1.0 + 1e-12);
+        let mirror = allow_reflection && reflected.length_squared() > covariance.length_squared() * (1.0 + 1e-12);
         let covariance = if mirror { reflected } else { covariance };
         let transform = if spread > 0.0 && covariance != DVec2::ZERO { covariance / spread } else { DVec2::X };
         for vertex in chart {

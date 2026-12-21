@@ -15857,6 +15857,51 @@ mod tests {
     }
 
     #[test]
+    fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
+        let mut ed = editor_with_uv_card();
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let seam: Vec<_> =
+            mesh.positions.iter().enumerate().filter_map(|(i, p)| (p.x == 0.).then_some(i as u32)).collect();
+        let edge = seam.try_into().unwrap();
+        assert!(mesh.set_uv_seam(edge, true));
+        let pin = mesh.uvs().iter().flatten().position(|p| p.x < 0.5).unwrap();
+        assert!(mesh.swap_uv_pins(&mut vec![pin as u32]));
+        let original = mesh.to_data();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.enable_test_picking(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        for apply in [false, true] {
+            ed.uv_view.select_test_border(edge);
+            click_uv_button(&mut ed, &ctx, "Stitch chain…");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ed.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                uv_frame(&mut ed, &ctx, vec![]);
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            assert!(!ed.uv_draft_active());
+        }
+        let joined = ed.scene.active().mesh.to_data();
+        assert_ne!(joined.uv, original.uv);
+        assert_eq!(joined.uv_pins, original.uv_pins);
+        assert_eq!(joined.uv_seams, original.uv_seams);
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), joined.uv);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), joined);
+    }
+
+    #[test]
     fn uv_pack_buttons_commit_once_and_keep_the_other_shell_fixed() {
         let mut ed = editor_with_uv_card();
         let mesh = &mut ed.scene.active_mut().mesh;
