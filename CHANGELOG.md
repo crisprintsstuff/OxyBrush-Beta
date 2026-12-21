@@ -12,6 +12,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **UV seam loops.** In Paint → UV view, hold Ctrl/Cmd to preview an edge loop on the model. Click to mark or clear it in one Undo step. Use **Face groups + marked seams** to unwrap along both the loop and group borders. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-marking)
 
+- **Styled SDF preview pages.** Shared engine clients can update just the changed regions of a colored SDF preview and retain the geometry during recoloring. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#incremental-styled-preview-pages)
+
 - **Unwrap by face groups.** In Paint → UV view, choose **Unwrap by…** to cut at face group borders alone or combine them with marked seams. Preview extra cuts, stretch and overlap before applying the layout in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#unwrap-by-face-groups)
 
 - **Shared SDF linear arrays.** Repeat shapes or groups with signed world or local spacing. OxyBrush keeps the original rows and array settings when you update and reopen an OxyShape model. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#linear-arrays)

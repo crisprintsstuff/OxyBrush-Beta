@@ -28,6 +28,7 @@ mod scale_tests;
 mod shell_tests;
 #[cfg(test)]
 mod spline_tests;
+mod styled_pages;
 #[cfg(test)]
 mod symmetry_tests;
 
@@ -523,6 +524,7 @@ pub fn sculpted_mesh(
 /// Keeps the committed field and tiled contour across live and settled edits.
 #[derive(Default)]
 pub struct StrokePreviewCache {
+    styled: Option<Box<styled_pages::Snapshot>>,
     checkpoint: Option<Checkpoint>,
     history: VecDeque<(usize, Checkpoint)>,
     #[cfg(test)]
@@ -533,12 +535,14 @@ pub struct StrokePreviewCache {
 pub struct PreviewPages {
     /// The consumer must discard pages from the previous lattice.
     pub reset: bool,
-    /// A missing mesh removes the page at the supplied origin.
+    /// After reset, replace the whole page at each origin with Some(mesh).
+    /// None deletes that origin, and omitted origins are unchanged.
     pub updates: Vec<([i32; 3], Option<Mesh>)>,
 }
 
 enum PreviewMode {
     Mesh { adaptive_detail: bool, max_resolution: u32 },
+    StyledPages { adaptive_detail: bool },
     Pages,
 }
 
@@ -813,6 +817,10 @@ impl StrokePreviewCache {
         pending: Option<&BrushStroke>,
         resolution: u32,
     ) -> Result<PreviewPages, &'static str> {
+        // The raw tile stream has a different page ownership scheme.
+        if self.styled.take().is_some() {
+            self.checkpoint = None;
+        }
         match self.evaluate(source, stack, strokes, pending, resolution, PreviewMode::Pages)? {
             PreviewResult::Pages(pages) => Ok(pages),
             PreviewResult::Mesh(_) => unreachable!(),
@@ -831,6 +839,7 @@ impl StrokePreviewCache {
         let (adaptive_detail, max_resolution) = match mode {
             PreviewMode::Mesh { adaptive_detail, max_resolution } => (adaptive_detail, max_resolution),
             PreviewMode::Pages => (false, MAX_RESOLUTION),
+            PreviewMode::StyledPages { adaptive_detail } => (adaptive_detail, MAX_RESOLUTION),
         };
         if !(MIN_RESOLUTION..=max_resolution).contains(&resolution) {
             return Err("SDF draft exceeds its shape or resolution limit");
@@ -864,7 +873,7 @@ impl StrokePreviewCache {
             self.checkpoint = None;
             self.history.clear();
             return Ok(match mode {
-                PreviewMode::Mesh { .. } => PreviewResult::Mesh(None),
+                PreviewMode::Mesh { .. } | PreviewMode::StyledPages { .. } => PreviewResult::Mesh(None),
                 PreviewMode::Pages => PreviewResult::Pages(PreviewPages { reset: true, updates: Vec::new() }),
             });
         }
@@ -937,7 +946,16 @@ impl StrokePreviewCache {
                 && strokes.starts_with(&saved.strokes)
         };
         let matched = self.checkpoint.as_ref().is_some_and(matches);
+        let mut reused = None;
         if !matched {
+            // A Boolean edit can affect the whole field. Re-evaluate the
+            // samples, but retain contour cells whose band is unchanged.
+            if matches!(mode, PreviewMode::StyledPages { .. })
+                && let Some(old) = &mut self.checkpoint
+                && old.layout == layout
+            {
+                reused = old.surface.take();
+            }
             self.checkpoint = Some(
                 if let Some((_, saved)) =
                     self.history.iter().filter(|(_, saved)| matches(saved)).max_by_key(|(_, saved)| saved.strokes.len())
@@ -971,7 +989,13 @@ impl StrokePreviewCache {
         {
             self.replay_start = saved.strokes.len();
         }
-        let changed = saved.append_strokes(strokes);
+        let mut changed = saved.append_strokes(strokes);
+        if let Some(surface) = reused {
+            changed.extend(surface.band.leaves.keys().copied());
+            changed.extend(saved.field.grid.leaves.keys().copied());
+            changed.extend(saved.field.coarse.keys().copied());
+            saved.surface = Some(surface);
+        }
         if matched && appended {
             remember_field(&mut self.history, saved, matches);
         }
@@ -1001,7 +1025,7 @@ impl StrokePreviewCache {
         };
         let surface = saved.update_surface(&overlay, changed);
         Ok(match mode {
-            PreviewMode::Mesh { .. } => {
+            PreviewMode::Mesh { .. } | PreviewMode::StyledPages { .. } => {
                 PreviewResult::Mesh(surface.tiles.mesh(surface.band.transform, fine_tiles.as_ref()).map(Box::new))
             }
             PreviewMode::Pages => PreviewResult::Pages(surface.tiles.take_pages(&surface.band)),
