@@ -90,6 +90,29 @@ marks as cuts. Marks are stored separately from coordinates
 and textures. Rebuilding the topology can remove marks, and Undo restores
 the seam marks with the original mesh.
 
+### Shortest seam paths
+
+In **Mark seam**, Shift+click a vertex at one end of a gap. Hold Shift over
+the other end to preview the route in cyan. Shift+click it to commit the
+path as one Undo step. Esc or Shift+clicking the start again cancels.
+Use **Clear seam** with the same gesture to remove the shortest marked
+path between two vertices.
+
+Find the least total 3D edge length with Dijkstra's algorithm. Follow
+polygon edges with two visible incident triangles, skipping internal
+diagonals, mesh borders and non-manifold edges. A path can pass through
+irregular junctions. Mark follows unmarked edges and may start or finish
+on a seam. It cannot cross another marked vertex mid-path, which prevents
+a bridge from branching back into the loop. A detour can be long, so check
+the preview first. To place a waypoint, finish the first path there and
+start the next one from that vertex.
+
+Compute the paths from the first vertex once in a worker. Reuse the tree
+for hover and commit. Discard it if the target, geometry, visibility,
+marks or tool change. A failed route keeps the first endpoint available.
+Completed paths use ordinary seam marks and work with **Face groups +
+marked seams**.
+
 ## Auto Unwrap
 
 Open **Paint > UV view** and choose **Auto Unwrap…** for a visible,

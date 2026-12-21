@@ -56,7 +56,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-21 (UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
+> **Last updated:** 2026-12-21 (shortest seam paths, UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
 
 
 
@@ -64,6 +64,7 @@
 
 | | |
 |---|---|
+| **Shortest seam paths** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#shortest-seam-paths) Shift+click two vertices to bridge a gap across irregular junctions or clear a marked path. |
 | **UV seam loops** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-marking) Hold Ctrl/Cmd to preview an edge loop, then click to mark or clear it in one Undo step. |
 | **Unwrap by face groups** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-by-face-groups) uses group borders alone or with marked seams, holds UV pins and previews additional cuts. |
 | **Auto Unwrap** | [RFC 0067](rfcs/0067-texture-paint.md#keep-automatic-islands-connected) recovers thin faces on dense remeshes by retrying shell orientation inside the packing margin. |
