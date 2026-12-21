@@ -75,7 +75,7 @@ fn place_shell(
     uvs: &[[Vec2; 3]],
     output: &mut [[Vec2; 3]],
 ) -> Result<(), UvEditError> {
-    let faces = chart.vertices.chunks_exact(3).map(|corners| corners[0] / 3);
+    let faces = chart.vertices.as_chunks::<3>().0.iter().map(|corners| corners[0] / 3);
     let area = |[a, b, c]: [Vec2; 3]| (b - a).perp_dot(c - a);
     let overlaps = |layout: &[[Vec2; 3]]| {
         let shell: Vec<_> = faces.clone().map(|i| layout[i]).collect();
