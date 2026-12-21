@@ -3,10 +3,12 @@
 use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+mod face_groups;
 mod pins;
 mod relax;
 mod reunwrap;
 mod transform;
+pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use relax::{relax, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
 pub use transform::{IslandTransform, TransformedIslands, transform_corners, transform_islands};
@@ -78,8 +80,10 @@ impl Side {
     }
 }
 
+type Edges = HashMap<[u32; 2], (Side, Option<Side>)>;
+
 struct Topology {
-    edges: HashMap<[u32; 2], (Side, Option<Side>)>,
+    edges: Edges,
     mapped: Vec<bool>,
 }
 
@@ -88,7 +92,12 @@ impl Topology {
         if triangles.len() != uvs.len() || uvs.iter().flatten().any(|uv| !uv.is_finite()) {
             return Err(UvEditError::InvalidLayout);
         }
-        let mut edges: HashMap<_, (Side, Option<Side>)> = HashMap::with_capacity(triangles.len());
+        let edges = Self::edges(triangles)?;
+        Ok(Self { edges, mapped: uvs.iter().map(|&uv| signed_area(uv) != 0.0).collect() })
+    }
+
+    fn edges(triangles: &[[u32; 3]]) -> Result<Edges, UvEditError> {
+        let mut edges = Edges::with_capacity(triangles.len());
         for (face, triangle) in triangles.iter().enumerate() {
             for i in 0..3 {
                 let j = (i + 1) % 3;
@@ -109,7 +118,7 @@ impl Topology {
                 }
             }
         }
-        Ok(Self { edges, mapped: uvs.iter().map(|&uv| signed_area(uv) != 0.0).collect() })
+        Ok(edges)
     }
 
     fn pair(&self, selection: UvEdge) -> Option<(Side, Side)> {

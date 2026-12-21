@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 // dot product with the chart normal. Keep a margin under 2:1 stretch.
 const MIN_NORMAL_DOT: f64 = 0.52;
 
-mod curved;
+pub(super) mod curved;
 mod hinted;
 mod sleeve;
 mod small;

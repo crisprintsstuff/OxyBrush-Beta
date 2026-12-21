@@ -95,6 +95,36 @@ and applying the new coordinates changes where the pixels appear.
 Undo restores the earlier coordinates. The first unwrap expects manifold,
 nondegenerate triangles.
 
+### Unwrap by face groups
+
+In **Paint > UV view > Unwrap by…**, choose **Face groups** or
+**Face groups + marked seams**. Both rebuild the entire piece, including
+a remesh without UVs. Every interior edge between different face group
+IDs becomes a required cut. Zero is a regular ID. Disconnected regions
+with the same ID remain separate. Open boundaries already form borders.
+
+**Face groups** ignores stored marks and hides them during preview.
+**Face groups + marked seams** adds the marks to the required cuts.
+An edge on a group border that is also marked counts as one cut.
+Neither mode uses the previous UV layout to infer seams. Pins retain
+their exact coordinates. Conflicting pins that would close a required
+cut or cause an overlap prevent the edit.
+
+For example, put the two caps and the side of a cylinder in three groups.
+Mark one path along the side from rim to rim. The combined mode can then
+lay out two disks and a continuous strip. For curved disks, try a
+free-boundary conformal fit and check winding, distortion and overlap
+before accepting it. The solve has a shared work budget across groups.
+If the required cuts cannot yield a valid packed layout, automatic
+charting may introduce more cuts. One group can produce several shells.
+
+The preview counts group border edges and additional automatic cuts.
+Cyan shows proposed cuts and orange shows included marks. Review the
+checker, stretch and overlap before applying. **Apply UV layout** changes
+only UV coordinates, in one Undo step. **Cancel** discards the preview.
+Changing face groups invalidates a pending result. Group IDs and marked
+seams remain editable and save independently of the layout.
+
 ### Review an unwrap
 
 During **Auto Unwrap**, show the proposed automatic seams in cyan and the
