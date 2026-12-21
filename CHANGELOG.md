@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.14] - 2026-12-21
+
 ### Added
 
 - **Shared SDF operand symmetry.** Repeat shapes or groups around a world axis and smooth or chamfer the join with a mirrored copy. Compose the copies before applying the operand Boolean, and keep the settings in editable recipes for OxyShape. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#radial-and-mirror-symmetry-for-oxyshape)
