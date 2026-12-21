@@ -12,6 +12,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Unwrap by face groups.** In Paint → UV view, choose **Unwrap by…** to cut at face group borders alone or combine them with marked seams. Preview extra cuts, stretch and overlap before applying the layout in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#unwrap-by-face-groups)
 
+- **Larger editable SDF stacks.** Use up to 64 expanded shapes. Projects using more than 16 slots need SDFM v28 to keep editing. [Compatibility](docs/rfcs/0082-sdf-modeling.md#expanded-stack-capacity)
+
 - **Shared SDF linear arrays.** Repeat shapes or groups with signed world or local spacing. OxyBrush keeps the original rows and array settings when you update and reopen an OxyShape model. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#linear-arrays)
 
 - **Pack UV shells.** In Paint → UV view, use **Pack all** or **Pack selected** to arrange existing shells in one tile without unwrapping. Unselected UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#pack-existing-uv-islands)

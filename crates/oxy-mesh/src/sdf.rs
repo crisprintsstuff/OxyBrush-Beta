@@ -15,7 +15,10 @@ pub use spline::{
     MAX_SPLINE_CONTROLS, MAX_SPLINE_SAMPLES, SplineControl, SplinePoints, spline_distance, tapered_spline_distance,
 };
 
-pub const MAX_SHAPES: usize = 16;
+/// Expanded primitive slots including disabled rows and Color only operands.
+pub const MAX_SHAPES: usize = 64;
+/// Independent limit per linear array, including the original.
+pub const MAX_ARRAY_COUNT: u8 = 16;
 pub const MIN_RESOLUTION: u32 = 32;
 pub const MAX_RESOLUTION: u32 = 128;
 pub const MIN_SIZE: f32 = 0.01;
@@ -790,10 +793,16 @@ pub struct Stack<'a> {
 
 /// One world-origin mirror plane per source operand. Entries follow the
 /// original stack indices, including disabled operands.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct OperandMirrors {
     pub shapes: [Option<Axis>; MAX_SHAPES],
     pub groups: [Option<Axis>; MAX_SHAPES],
+}
+
+impl Default for OperandMirrors {
+    fn default() -> Self {
+        Self { shapes: [None; MAX_SHAPES], groups: [None; MAX_SHAPES] }
+    }
 }
 
 impl OperandMirrors {

@@ -243,6 +243,7 @@
 //!   Version 27 appends one array tag per primitive, then per group.
 //!   0 = absent, 1 = disabled, 2 = enabled. Each nonzero tag is followed
 //!   by count:u8, space:u8 (0 world, 1 local), spacing:f32*3 in XYZ order.
+//!   Version 28 uses the same records when expansion needs 17–64 slots.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3239,6 +3240,9 @@ const SDF_SPLINE_RADII_VERSION: u32 = 24;
 const SDF_OPERAND_SYMMETRY_VERSION: u32 = 25;
 const SDF_OPERAND_STYLES_VERSION: u32 = 26;
 const SDF_ARRAY_VERSION: u32 = 27;
+// Same records as v27, but older readers only support 16 expanded slots.
+const SDF_LARGE_STACK_VERSION: u32 = 28;
+const LEGACY_SDF_SLOTS: usize = 16;
 const SDF_SYMMETRY_BYTES: usize = 7;
 const SDF_STYLE_BYTES: usize = 4;
 const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
@@ -3361,7 +3365,10 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         .take(model.primitives.len())
         .chain(model.styles.groups.iter().take(model.groups.len()));
     let arrays = model.primitives.iter().map(|p| p.array).chain(model.groups.iter().map(|g| g.array));
-    let version = if arrays.clone().any(|a| a.is_some()) {
+    let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
+    let version = if stack.expanded_len().is_ok_and(|n| n > LEGACY_SDF_SLOTS) {
+        SDF_LARGE_STACK_VERSION
+    } else if arrays.clone().any(|a| a.is_some()) {
         SDF_ARRAY_VERSION
     } else if styles.clone().any(|style| *style != Default::default()) {
         SDF_OPERAND_STYLES_VERSION
@@ -3435,7 +3442,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_ARRAY_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_LARGE_STACK_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3622,7 +3629,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_ARRAY_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_LARGE_STACK_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3873,7 +3880,10 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         }
     }
     let stack = Stack { primitives: &primitives, groups: &groups };
-    if !stack.valid() || (version >= SDF_ARRAY_VERSION && !stack.has_arrays()) {
+    let slots = stack.expanded_len().map_err(|_| invalid())?;
+    if (version == SDF_LARGE_STACK_VERSION) != (slots > LEGACY_SDF_SLOTS)
+        || (version == SDF_ARRAY_VERSION && !stack.has_arrays())
+    {
         return Err(invalid());
     }
     if r.pos != raw.len()
@@ -5001,8 +5011,8 @@ fn decode_multires_parts(r: &mut Reader) -> Result<MultiresParts> {
 pub fn save(scene: &SceneData, path: &Path) -> Result<()> {
     for model in scene.pieces.iter().filter_map(|piece| piece.sdf_model.as_ref()) {
         let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
-        if stack.has_arrays() && !stack.valid() {
-            return Err(Error::Corrupt("invalid SDF array recipe".into()));
+        if !stack.valid() {
+            return Err(Error::Corrupt("invalid SDF stack".into()));
         }
     }
     write_atomic(&RealFs, path, &encode(scene)).map_err(Error::Io)
@@ -5348,6 +5358,28 @@ mod tests {
         piece.sdf_model = Some(Box::new(model.clone()));
         let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn sdf_large_stack_versions_follow_expanded_slots() {
+        use oxy_mesh::sdf::{ArraySpace, LinearArray, Operation, Primitive, Shape};
+        let mesh = oxy_mesh::primitives::icosphere(0, 1.);
+        let p = Primitive::new(Shape::Sphere { radius: 0.25 }, Vec3::ZERO, Operation::Add);
+        let array = LinearArray { enabled: true, count: 16, space: ArraySpace::World, spacing: Vec3::X };
+        for rows in [vec![p; 64], vec![p.with_array(array); 4], vec![p.with_array(array), p]] {
+            let mut model = crate::sdf::SdfModel::new(rows, 32, &mesh);
+            let last = model.primitives.len() - 1;
+            model.styles.shapes[last].color = Some([42, 54, 212]);
+            let mut raw = encode_sdf_model(&model);
+            assert_eq!(raw[..4], 28_u32.to_le_bytes());
+            assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+            raw[0] = 27;
+            assert!(decode_sdf_model(&raw).is_err());
+        }
+        let mut small = crate::sdf::SdfModel::new(vec![p.with_array(array)], 32, &mesh);
+        assert_eq!(encode_sdf_model(&small)[0], 27);
+        small.primitives = vec![p; 16];
+        assert_eq!(encode_sdf_model(&small)[0], 1);
     }
 
     #[test]

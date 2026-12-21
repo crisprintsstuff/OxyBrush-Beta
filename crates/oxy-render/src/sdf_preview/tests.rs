@@ -978,6 +978,58 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
             assert!(difference < 0.12, "color at {point:?}, moving {moving}: {actual:?} vs {expected:?}");
         }
     }
+    // Exercise the final primitive, group and spline texture row. The
+    // blue paint on the front of the block disappears if any is truncated.
+    for count in [16, 32, 64] {
+        let mut shapes = vec![body];
+        let mut colors = OperandStyles::default();
+        colors.shapes[0].color = Some([220, 30, 20]);
+        for i in 1..count - 1 {
+            let x = 0.20 + 0.115 * ((i - 1) % 7) as f32;
+            let y = -0.56 + 0.136 * ((i - 1) / 7) as f32;
+            shapes.push(sphere(0.052, Vec3::new(x, y, 0.45), Operation::Subtract));
+        }
+        let controls =
+            SplinePoints::new(&[Vec3::NEG_Y * 0.29, Vec3::Y * 0.29]).unwrap().with_radii(&[0.11, 0.17]).unwrap();
+        shapes.push(Primitive::new(
+            Shape::Spline { controls, radius: 0.14, degrees: Vec3::ZERO },
+            Vec3::Z * 0.45,
+            Operation::Add,
+        ));
+        let mut groups: Vec<_> = (0..count).map(|i| Group::new(i, 1, Vec3::ZERO)).collect();
+        for (i, g) in groups.iter_mut().enumerate().take(count - 1).skip(1) {
+            g.operation = Operation::Subtract;
+            shapes[i].operation = Operation::Add;
+        }
+        let last = &mut groups[count - 1];
+        last.center = Vec3::NEG_X * 0.43;
+        last.degrees = Vec3::Z * 14.;
+        last.symmetry = OperandSymmetry::Mirror { axis: Axis::X, width: 0., profile: BlendProfile::Smooth };
+        colors.groups[count - 1] = OperandStyle { color: Some([20, 45, 220]), paint_only: true };
+        styles.set(colors);
+        let stack = Stack { primitives: &shapes, groups: &groups };
+        assert_eq!(stack.expanded_len(), Ok(count));
+        let start = std::time::Instant::now();
+        let mut dense = oxy_vdb::model::bake_stack_with_styles(None, stack, &colors, &[], 48, false).unwrap().unwrap();
+        let bake = start.elapsed();
+        let center = Vec3::new(-0.43, 0., 0.45);
+        assert!(dense.positions.iter().zip(&dense.color).any(|(&p, c)| p.distance(center) < 0.06 && c.z > 0.8));
+        renderer.sync(&device, &queue, 1, &mut dense, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+        let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
+        let start = std::time::Instant::now();
+        let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, false)));
+        let elapsed = start.elapsed();
+        let (common, union) = similarity(&ray, &raster);
+        eprintln!(
+            "dense {count}: uniform={} bake={bake:?} ray+readback={elapsed:?} silhouette={common}/{union}",
+            std::mem::size_of::<super::Uniforms>()
+        );
+        assert!(common * 100 > union * 95);
+        for pixels in [&ray, &raster] {
+            let pixel = pixels[pixel_at(center)];
+            assert!(u16::from(pixel[2]) > u16::from(pixel[0]) * 2, "slot {count}: {pixel:?}");
+        }
+    }
 }
 
 fn skipping_fixture(shapes: &[Primitive]) -> Vec<Primitive> {

@@ -21,10 +21,16 @@ impl OperandStyle {
 }
 
 /// Styles indexed by original stack order, including disabled operands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperandStyles {
     pub shapes: [OperandStyle; MAX_SHAPES],
     pub groups: [OperandStyle; MAX_SHAPES],
+}
+
+impl Default for OperandStyles {
+    fn default() -> Self {
+        Self { shapes: [OperandStyle::default(); MAX_SHAPES], groups: [OperandStyle::default(); MAX_SHAPES] }
+    }
 }
 
 impl OperandStyles {

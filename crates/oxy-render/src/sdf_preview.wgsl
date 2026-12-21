@@ -27,8 +27,8 @@ struct SdfUniforms {
     depth_projection: vec4<f32>,
     flags: vec4<u32>,
     matcap_color: vec4<f32>,
-    shapes: array<SdfShape, 16>,
-    groups: array<SdfGroup, 16>,
+    shapes: array<SdfShape, 64>,
+    groups: array<SdfGroup, 64>,
     group_count: vec4<u32>,
 };
 

@@ -738,13 +738,26 @@ fn shape_name(shape: Shape) -> &'static str {
     }
 }
 
+// Group edits can exceed the evaluation budget even with no arrays.
+// Commit rows, styles and selection together or restore the whole edit.
+fn try_stack_edit(draft: &mut Draft, edit: impl FnOnce(&mut Draft) -> bool) -> Option<bool> {
+    let before = (draft.shapes.clone(), draft.groups.clone(), draft.styles, draft.selected, draft.selected_group);
+    let changed = edit(draft);
+    if changed && !draft.stack().valid() {
+        (draft.shapes, draft.groups, draft.styles, draft.selected, draft.selected_group) = before;
+        return None;
+    }
+    Some(changed)
+}
+
 fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
-    // A single source edit can exceed the slot or world-position limit in a
-    // distant copy. Roll back the entire edit including selection and styles.
-    let before = draft
-        .stack()
-        .has_arrays()
-        .then(|| (draft.shapes.clone(), draft.groups.clone(), draft.styles, draft.selected, draft.selected_group));
+    try_stack_edit(draft, |draft| edit_shape_controls(ui, draft)).unwrap_or_else(|| {
+        ui.label("Edit exceeds SDF shape, position or symmetry limits.");
+        false
+    })
+}
+
+fn edit_shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     let mut changed = false;
     let degrees = Vec3::ZERO;
     ui.add_enabled_ui(draft.shapes.len() < sdf_model::MAX_SHAPES, |ui| {
@@ -880,14 +893,6 @@ fn shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
         }
     }
     changed |= groups::stack_actions(ui, draft);
-    if changed
-        && let Some(previous) = before
-        && !draft.stack().valid()
-    {
-        (draft.shapes, draft.groups, draft.styles, draft.selected, draft.selected_group) = previous;
-        ui.label("Edit exceeds the SDF array limits.");
-        return false;
-    }
     changed
 }
 

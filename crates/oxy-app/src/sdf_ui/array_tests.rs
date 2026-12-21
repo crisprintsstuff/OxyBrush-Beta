@@ -137,10 +137,162 @@ fn sdf_array_invalid_save_leaves_the_existing_project_untouched() {
     let bytes = include_bytes!("../../tests/data/linear-array-v27.oxb");
     let mut data = oxy_doc::format::decode(bytes).unwrap();
     let model = data.pieces[0].sdf_model.as_mut().unwrap();
-    model.groups[0].array.as_mut().unwrap().count = 4;
+    model.groups[0].array.as_mut().unwrap().count = 16;
     let path = std::env::temp_dir().join(format!("oxy-invalid-array-{}.oxb", std::process::id()));
     std::fs::write(&path, bytes).unwrap();
     assert!(oxy_doc::format::save(&data, &path).is_err());
     assert!(std::fs::read(&path).unwrap() == bytes);
     std::fs::remove_file(path).unwrap();
+}
+
+fn large_draft() -> Draft {
+    let mut draft = fixture_draft();
+    draft.groups[0].center.y = 1.9;
+    draft.groups[0].array.as_mut().unwrap().count = 5;
+    let controls = oxy_mesh::sdf::SplinePoints::new(&[Vec3::NEG_X * 0.3, Vec3::X * 0.3])
+        .unwrap()
+        .with_radii(&[0.12, 0.18])
+        .unwrap();
+    draft.shapes.push(Primitive::new(
+        Shape::Spline { controls, radius: 0.15, degrees: Vec3::ZERO },
+        Vec3::new(0.1, 0.1, 0.15),
+        Operation::Add,
+    ));
+    draft.styles.shapes[5].color = Some([241, 130, 12]);
+    draft
+}
+
+#[test]
+#[ignore = "regenerates the shared editable SDF fixture"]
+fn generate_large_sdf_fixture() {
+    let draft = large_draft();
+    let mesh = sdf_model::bake_stack_with_styles(None, draft.stack(), &draft.styles, &[], 32, false).unwrap().unwrap();
+    let mut model = SdfModel::new(draft.shapes, 32, &mesh).with_styles(draft.styles, &mesh);
+    model.groups = draft.groups;
+    let mut piece = Piece::new("Five links", mesh);
+    piece.sdf_model = Some(Box::new(model));
+    oxy_doc::format::save(&Scene::new(piece).to_data(), std::path::Path::new("tests/data/large-stack-v28.oxb"))
+        .unwrap();
+}
+
+#[test]
+fn sdf_large_stack_update_save_reopen_and_atomic_rejection() {
+    let mut ed = Editor::for_tests();
+    let original = include_bytes!("../../tests/data/large-stack-v28.oxb");
+    ed.scene = Scene::from_data(oxy_doc::format::decode(original).unwrap()).unwrap();
+    let mut expected = large_draft();
+    for i in 0..=2 {
+        let piece = ed.scene.active();
+        let model = piece.sdf_model.as_ref().unwrap();
+        assert_eq!(model.primitives, expected.shapes);
+        assert_eq!(model.groups, expected.groups);
+        assert_eq!(model.styles, expected.styles);
+        assert!(model.matches(&piece.mesh) && model.matches_baked_colors(&piece.mesh));
+        if i == 2 {
+            break;
+        }
+        open(&mut ed);
+        wait_preview(&mut ed);
+        let draft = ed.sdf_draft.as_mut().unwrap();
+        assert!(draft.target.is_some() && !draft.copy);
+        assert_eq!(draft.stack().expanded_len(), Ok(24));
+        for d in [draft, &mut expected] {
+            if i == 0 {
+                d.groups[0].degrees.y += 6.;
+            } else {
+                d.styles.shapes[5].color = Some([20, 220, 100]);
+            }
+            d.changed();
+        }
+        schedule(&mut ed);
+        wait_preview(&mut ed);
+        let fresh = sdf_model::bake_stack_with_styles(None, expected.stack(), &expected.styles, &[], 32, false)
+            .unwrap()
+            .unwrap();
+        save_model(&mut ed);
+        assert!(ed.scene.active().mesh.to_data() == fresh.to_data());
+        ed.scene =
+            Scene::from_data(oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap()).unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("oxy-large-stack-{}.oxb", std::process::id()));
+    std::fs::write(&path, original).unwrap();
+    let mut data = ed.scene.to_data();
+    let model = data.pieces[0].sdf_model.as_mut().unwrap();
+    model.groups.clear();
+    model.primitives = vec![model.primitives[2]; 65];
+    assert!(oxy_doc::format::save(&data, &path).is_err());
+    assert!(std::fs::read(&path).unwrap() == original.as_slice());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn sdf_full_stack_glb_matches_explicit_copies_and_last_slot_color() {
+    let shape = Shape::Sphere { radius: 0.12 };
+    let row = Primitive::new(shape, Vec3::new(-0.91, -0.91, 0.), Operation::Add).with_array(LinearArray {
+        enabled: true,
+        count: 8,
+        space: ArraySpace::World,
+        spacing: Vec3::X * 0.26,
+    });
+    let group = Group::new(0, 1, Vec3::ZERO).with_array(LinearArray {
+        enabled: true,
+        count: 8,
+        space: ArraySpace::World,
+        spacing: Vec3::Y * 0.26,
+    });
+    let stack = Stack { primitives: &[row], groups: &[group] };
+    let mut colors = OperandStyles::default();
+    colors.shapes[0].color = Some([32, 85, 220]);
+    let expanded = stack.expand_arrays(Default::default(), &colors).unwrap();
+    assert_eq!(expanded.primitives.len(), 64);
+    let bake = |s, styles: &OperandStyles| {
+        sdf_model::bake_stack_with_styles(None, s, styles, &[], 48, false).unwrap().unwrap()
+    };
+    let mesh = bake(stack, &colors);
+    let flat = bake(expanded.stack(), &expanded.styles);
+    assert!(mesh.to_data() == flat.to_data());
+    assert!(mesh.positions.iter().zip(&mesh.color).any(|(&p, c)| p.x > 0.9 && p.y > 0.9 && c.z > 0.8));
+    let path = std::env::temp_dir().join(format!("oxy-capacity-{}.glb", std::process::id()));
+    let export = |m: &oxy_mesh::Mesh| {
+        oxy_io::export(m, &path).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    assert!(export(&mesh) == export(&flat));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn sdf_over_budget_edit_restores_style_selection_and_rows() {
+    use oxy_mesh::{sdf::OperandSymmetry, symmetry::Axis};
+    let sphere = Primitive::new(Shape::Sphere { radius: 0.1 }, Vec3::ZERO, Operation::Add);
+    let rows = vec![sphere.with_symmetry(OperandSymmetry::Radial { axis: Axis::X, repetitions: 3 }); 64];
+    let mut draft = Draft::new(Vec3::ZERO, rows.clone(), 1.);
+    draft.styles.shapes[63].color = Some([4, 6, 8]);
+    let original = draft.styles;
+    assert!(draft.stack().valid());
+    let selected = draft.selected;
+    assert_eq!(
+        try_stack_edit(&mut draft, |d| {
+            d.select_shape(63);
+            d.styles.shapes[63].color = None;
+            d.shapes[63].symmetry = OperandSymmetry::Radial { axis: Axis::X, repetitions: 4 };
+            true
+        }),
+        None
+    );
+    assert_eq!(draft.selected, selected);
+    assert_eq!(draft.shapes, rows);
+    assert_eq!(draft.styles, original);
+    let mut draft = fixture_draft();
+    let rows = draft.shapes.clone();
+    let groups = draft.groups.clone();
+    assert_eq!(
+        try_stack_edit(&mut draft, |d| {
+            d.groups[0].array.as_mut().unwrap().count = 16;
+            true
+        }),
+        None
+    );
+    assert_eq!(draft.groups, groups);
+    assert_eq!(draft.shapes, rows);
 }

@@ -25,7 +25,7 @@ pub struct LinearArray {
 
 impl LinearArray {
     pub fn valid(self) -> bool {
-        (1..=MAX_SHAPES).contains(&usize::from(self.count)) && self.spacing.is_finite()
+        (1..=super::MAX_ARRAY_COUNT).contains(&self.count) && self.spacing.is_finite()
     }
 
     pub(super) fn allowed(self, operation: Operation) -> bool {
@@ -62,6 +62,19 @@ impl ExpandedStack {
 }
 
 impl Stack<'_> {
+    /// Count slots after expanding group and member arrays. Includes
+    /// disabled rows. Symmetry consumes evaluations but no additional slots.
+    /// Invalid recipes return an error, never a truncated count.
+    pub fn expanded_len(self) -> Result<usize, &'static str> {
+        if self.has_arrays() {
+            Ok(self.expand_arrays(OperandMirrors::default(), &OperandStyles::default())?.primitives.len())
+        } else if self.valid() {
+            Ok(self.primitives.len())
+        } else {
+            Err("Invalid SDF stack or evaluation budget exceeded")
+        }
+    }
+
     pub fn has_arrays(self) -> bool {
         self.primitives.iter().any(|p| p.array.is_some()) || self.groups.iter().any(|g| g.array.is_some())
     }
@@ -150,7 +163,10 @@ mod tests {
         let copies = |count| p.with_array(LinearArray { count, ..ARRAY });
         assert!(Stack::flat(&[copies(16)]).valid());
         assert!(Stack::flat(&[copies(15), disabled]).valid());
-        assert!(!Stack::flat(&[copies(16), disabled]).valid());
+        let full = [copies(16); 4];
+        assert_eq!(Stack::flat(&full).expanded_len(), Ok(64));
+        assert!(Stack::flat(&[copies(16), copies(16), copies(16), copies(16), disabled]).expanded_len().is_err());
+        assert!(Stack::flat(&[disabled; 65]).expanded_len().is_err());
         let shell = Operation::Shell { thickness: 0.1 };
         let group = Group::new(0, 1, Vec3::ZERO).with_array(ARRAY);
         for invalid in [
@@ -174,7 +190,19 @@ mod tests {
         // 2 groups x 2 members x 12 x 4 = 192.
         assert!(Stack { primitives: &[copies(2).with_symmetry(radial(4))], groups: &groups }.valid());
         assert!(!Stack { primitives: &[copies(2).with_symmetry(radial(5))], groups: &groups }.valid());
-        assert!(!Stack { primitives: &[copies(9)], groups: &[group] }.valid());
+        assert_eq!(
+            Stack { primitives: &[copies(16), copies(16)], groups: &[Group { count: 2, ..group }] }.expanded_len(),
+            Ok(64)
+        );
+        assert!(
+            Stack { primitives: &[copies(16), copies(16), disabled], groups: &[Group { count: 2, ..group }] }
+                .expanded_len()
+                .is_err()
+        );
+        assert!(Stack::flat(&[p.with_symmetry(radial(3)); 64]).valid());
+        let mut over = [p.with_symmetry(radial(3)); 64];
+        over[63].symmetry = radial(4);
+        assert!(!Stack::flat(&over).valid());
     }
 
     #[test]

@@ -301,7 +301,7 @@ updates its viewport pages directly during a drag. This adapts Kizamu’s local
 triangle regeneration to the existing dual contourer.
 [Kizamu, §6.2](https://www.ronaldperry.org/SIG2001_Kizamu.pdf)
 
-The prototype supports up to 16 shapes, 64 brush strokes, 256 points per
+The prototype supports up to 64 expanded primitive slots, 64 brush strokes, 256 points per
 stroke, 4,096 points per model, and 32–128 cells along the longest
 additive dimension. A composition with no extractable surface stays
 empty in the preview. Very small features need enough cells across them
@@ -781,6 +781,50 @@ byte is zero if the recipe has no baked color digest and one when a
 recipes continue to use the earliest compatible version. Older readers
 can still open the baked mesh and its vertex colors.
 
+## Expanded stack capacity
+
+Use `Stack::expanded_len()?` to preflight an edit. It validates the whole
+stack and returns the number of expanded slots. Include disabled shapes,
+Color only masks and every linear copy. An enabled group array repeats
+all its member slots. For example, eight groups of eight spheres fill
+all 64 slots. Each array still accepts 1–16 copies. Symmetry has its own
+192-evaluation limit. A 64-slot stack with three radial copies per shape
+fits exactly. Reject the whole edit if one of those shapes needs four.
+
+`MAX_SHAPES` is now 64. Rebuild engine consumers together. Use
+`OperandStyles::default()` and `OperandMirrors::default()` or size the
+arrays using the shared constant. The Rust and WGSL blocks reserve 64
+shape and 64 group records. The complete 13,504-byte uniform stays
+within the 16 KiB minimum binding size. Spline samples stay in a texture.
+
+SDFM v28 uses v27 records for recipes requiring 17–64 slots, even when
+fewer source rows are stored. Opening those editable stacks requires a
+v28 reader. Smaller stacks retain their previous versions. The
+[24-slot fixture](../../crates/oxy-app/tests/data/large-stack-v28.oxb)
+has six source rows. A transformed group repeats two rounded blocks and
+two cylinder cuts five times. The other four rows include a color mask,
+a single copy, a disabled operand and a tapered spline.
+
+### Capacity measurements
+
+The Linux CPU example (`cargo run --release -p oxy-vdb --example stack_capacity`)
+adds cylindrical cutters to a colored plate at 48 cells. This sample used
+two Rayon workers, opt-level 2 for oxy-mesh and oxy-vdb and debug dependencies.
+Times are medians of five fresh styled bakes after a warm-up.
+
+| Slots | Triangles | Styled bake | Software Vulkan draw and readback |
+| ---: | ---: | ---: | ---: |
+| 16 | 17,908 | 29.75 ms | 54.44 ms |
+| 32 | 23,572 | 85.81 ms | 64.92 ms |
+| 64 | 34,912 | 103.14 ms | 213.11 ms |
+
+The separate Vulkan regression uses one group per row, subtractive
+spheres and a transformed mirrored paint spline in the final slot. Each
+single draw includes readback from a 128 × 128 target on Mesa lavapipe
+during a concurrent build. At all three sizes the ray and raster silhouettes
+shared 8,642 of 8,658 pixels and the final blue mask was visible in both.
+Hardware frame times and performance at maximum resolution remain untested.
+
 ## Linear arrays
 
 `Primitive::array` and `Group::array` each hold an `Option<LinearArray>`.
@@ -823,7 +867,7 @@ and styles for evaluation. It folds legacy mirrors into symmetry.
 
 Each count must be 1–16 and each component finite. A disabled modifier
 emits one row. Disabled operands still reserve slots. Reject arrays on
-Shell carriers, invalid positions, more than 16 expanded primitive slots
+Shell carriers, invalid positions, more than 64 expanded primitive slots
 or more than 192 active symmetry evaluations across both levels. Validate
 the entire stack before committing an edit.
 
@@ -831,7 +875,7 @@ the entire stack before committing an edit.
 group after the v26 color digest field. Tag 0 means absent, 1 disabled,
 2 enabled. A nonzero tag stores count and space as one byte each (0 world,
 1 local for space), then three little-endian f32 spacing components in XYZ
-order. Older recipes load with absent modifiers. Recipes without arrays
+order. Older recipes load with absent modifiers. Recipes using up to 16 slots without arrays
 still use their previous encoding. An older reader can use the baked mesh
 but needs v27 support to edit the recipe.
 
