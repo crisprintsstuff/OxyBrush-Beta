@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **UV seam waypoints.** In Paint → UV view, click vertices to steer a seam around a limb or across irregular junctions. Review the route, step back, or close the loop before marking it in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-waypoints)
+
 - **Shortest seam paths.** In Paint → UV view, Shift+click two vertices with **Mark seam** to close a gap across irregular junctions, or use **Clear seam** to remove a marked path. Preview the route and undo the whole edit in one step. [RFC 0067](docs/rfcs/0067-texture-paint.md#shortest-seam-paths)
 
 - **UV seam loops.** In Paint → UV view, hold Ctrl/Cmd to preview an edge loop on the model. Click to mark or clear it in one Undo step. Use **Face groups + marked seams** to unwrap along both the loop and group borders. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-marking)

@@ -5,7 +5,7 @@ use super::{Editor, LayoutTarget, SEAM_PICK_PT, SeamTool, Vec2};
 use oxy_mesh::Mesh;
 use std::{
     cmp::Reverse,
-    collections::BinaryHeap,
+    collections::{BinaryHeap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -37,7 +37,7 @@ struct Routes {
 }
 
 impl Routes {
-    fn build(mesh: &Mesh, start: u32, mark: bool, cancelled: &AtomicBool) -> Self {
+    fn build(mesh: &Mesh, start: u32, mark: bool, first: u32, staged: &[[u32; 2]], cancelled: &AtomicBool) -> Self {
         // A new cut may terminate on an existing seam, but cannot pass
         // through it and turn a gap closure into a figure eight.
         let mut terminal = vec![false; mesh.vertex_count()];
@@ -45,10 +45,21 @@ impl Routes {
             for &v in mesh.uv_seams().iter().flatten() {
                 terminal[v as usize] = true;
             }
-            terminal[start as usize] = false;
+            if staged.is_empty() {
+                terminal[start as usize] = false;
+            }
         }
         let mut previous = vec![u32::MAX; mesh.vertex_count()];
         let mut distances = vec![f64::INFINITY; mesh.vertex_count()];
+        // Reserve the draft vertices. Only its origin can be reached again,
+        // as a destination, never as a shortcut through a previous leg.
+        if !staged.is_empty() {
+            for &v in staged.iter().flatten() {
+                distances[v as usize] = 0.;
+            }
+            distances[first as usize] = f64::INFINITY;
+            terminal[first as usize] = true;
+        }
         distances[start as usize] = 0.;
         // Nonnegative distances sort by their bits. Break ties by vertex
         // number so previewing the same two endpoints is deterministic.
@@ -63,6 +74,11 @@ impl Routes {
             }
             let p = mesh.positions[v as usize].as_dvec3();
             for &w in &mesh.neighbors(v) {
+                // When the first leg is a single edge, don't close by
+                // walking straight back over it.
+                if staged.len() == 1 && v == start && w == first {
+                    continue;
+                }
                 let candidate = distance + p.distance(mesh.positions[w as usize].as_dvec3());
                 if candidate < distances[w as usize] && traversable(mesh, edge(v, w), mark) {
                     distances[w as usize] = candidate;
@@ -89,6 +105,7 @@ impl Routes {
 }
 
 enum Search {
+    Closed,
     Pending(mpsc::Receiver<Routes>),
     Ready(Routes),
 }
@@ -96,8 +113,11 @@ enum Search {
 pub(super) struct Pick {
     target: LayoutTarget,
     tool: SeamTool,
-    pub(super) start: u32,
-    end: Option<u32>,
+    mesh: Arc<Mesh>,
+    // Vertex and cumulative edge count after reaching that vertex.
+    points: Vec<(u32, usize)>,
+    pub(super) edges: Vec<[u32; 2]>,
+    queued: VecDeque<u32>,
     search: Search,
     cancelled: Arc<AtomicBool>,
 }
@@ -108,7 +128,106 @@ impl Drop for Pick {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Back,
+    Close,
+    Finish,
+    Cancel,
+}
+
 impl Pick {
+    fn new(target: LayoutTarget, tool: SeamTool, mesh: &Mesh, start: u32) -> Self {
+        let mut pick = Self {
+            target,
+            tool,
+            mesh: Arc::new(mesh.clone()),
+            points: vec![(start, 0)],
+            edges: Vec::new(),
+            queued: VecDeque::new(),
+            search: Search::Closed,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        pick.search_from_last();
+        pick
+    }
+
+    pub(super) fn anchor(&self) -> u32 {
+        self.points.last().unwrap().0
+    }
+
+    pub(super) fn vertices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.points.iter().map(|&(v, _)| v)
+    }
+
+    fn search_from_last(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        let start = self.anchor();
+        let first = self.points[0].0;
+        if !self.edges.is_empty() && start == first {
+            self.search = Search::Closed;
+            self.queued.clear();
+            return;
+        }
+        self.cancelled = Arc::new(AtomicBool::new(false));
+        let stop = self.cancelled.clone();
+        let mesh = self.mesh.clone();
+        let staged = self.edges.clone();
+        let mark = self.tool != SeamTool::Clear;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Routes::build(&mesh, start, mark, first, &staged, &stop));
+        });
+        self.search = Search::Pending(rx);
+    }
+
+    fn append(&mut self, v: u32, leg: Vec<[u32; 2]>) {
+        self.edges.extend(leg);
+        self.points.push((v, self.edges.len()));
+        self.search_from_last();
+    }
+
+    fn back(&mut self) {
+        if self.queued.pop_back().is_none() && self.points.len() > 1 {
+            self.points.pop();
+            self.edges.truncate(self.points.last().unwrap().1);
+            self.search_from_last();
+        }
+    }
+
+    pub(super) fn controls(&self, ui: &mut egui::Ui) -> Option<Action> {
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            let idle = self.queued.is_empty();
+            let has_path = !self.edges.is_empty();
+            if ui.add_enabled(!idle || has_path, egui::Button::new("Back")).clicked() {
+                action = Some(Action::Back);
+            }
+            if ui
+                .add_enabled(
+                    idle && has_path && matches!(self.search, Search::Ready(_)),
+                    egui::Button::new("Close loop"),
+                )
+                .clicked()
+            {
+                action = Some(Action::Close);
+            }
+            if ui.add_enabled(idle && has_path, egui::Button::new("Finish")).clicked() {
+                action = Some(Action::Finish);
+            }
+            if ui.button("Cancel").clicked() {
+                action = Some(Action::Cancel);
+            }
+        });
+        let state = match self.search {
+            Search::Closed => "Loop closed",
+            Search::Pending(_) => "Finding paths…",
+            Search::Ready(_) => "Click the next vertex",
+        };
+        ui.small(format!("{state} · {} edges", self.edges.len()));
+        action
+    }
+
     pub(super) fn searching(&self) -> bool {
         matches!(self.search, Search::Pending(_))
     }
@@ -116,7 +235,7 @@ impl Pick {
     pub(super) fn preview(&self, v: u32) -> Option<Vec<[u32; 2]>> {
         match &self.search {
             Search::Ready(routes) => routes.path(v),
-            Search::Pending(_) => None,
+            Search::Closed | Search::Pending(_) => None,
         }
     }
 }
@@ -146,36 +265,62 @@ impl Editor {
             return true;
         }
         if let Some(pick) = self.active_seam_path() {
-            if pick.start == v {
+            if pick.tool != SeamTool::Waypoints && pick.anchor() == v {
                 self.uv_view.seam_path = None;
             } else if pick.searching() {
-                // A quick second click is valid even before the first preview.
-                self.uv_view.seam_path.as_mut().unwrap().end = Some(v);
+                // Keep each waypoint in click order. Two-point tools only
+                // need the most recent destination.
+                let pick = self.uv_view.seam_path.as_mut().unwrap();
+                if pick.tool != SeamTool::Waypoints {
+                    pick.queued.clear();
+                }
+                pick.queued.push_back(v);
             } else {
                 self.finish_seam_path(v);
             }
         } else {
-            let tool = self.uv_view.seam_tool;
-            let mesh = self.scene.active().mesh.clone();
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let stop = cancelled.clone();
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(Routes::build(&mesh, v, tool == SeamTool::Mark, &stop));
-            });
-            self.uv_view.seam_path =
-                Some(Pick { target, tool, start: v, end: None, search: Search::Pending(rx), cancelled });
+            self.uv_view.seam_path = Some(Pick::new(target, self.uv_view.seam_tool, &self.scene.active().mesh, v));
         }
         true
     }
 
     fn finish_seam_path(&mut self, end: u32) {
-        let Some(edges) = self.active_seam_path().and_then(|pick| pick.preview(end)) else {
-            self.status = "No connected seam path. Shift+click another vertex or press Esc.".into();
+        let Some(pick) = self.uv_view.seam_path.as_mut() else { return };
+        if matches!(pick.search, Search::Closed) {
+            return;
+        }
+        let Some(edges) = pick.preview(end) else {
+            pick.queued.clear();
+            self.status = "No connected seam path. Choose another vertex or press Esc.".into();
             return;
         };
+        if pick.tool == SeamTool::Waypoints {
+            if !edges.is_empty() {
+                pick.append(end, edges);
+            }
+            return;
+        }
         self.uv_view.seam_path = None;
         self.apply_seam_edges(&edges, "path");
+    }
+
+    pub(super) fn waypoint_action(&mut self, action: Action) {
+        let Some(pick) = self.active_seam_path() else { return };
+        if pick.tool != SeamTool::Waypoints || self.job_blocks_active() {
+            return;
+        }
+        match action {
+            Action::Back => self.uv_view.seam_path.as_mut().unwrap().back(),
+            Action::Cancel => self.uv_view.seam_path = None,
+            Action::Close => self.finish_seam_path(pick.points[0].0),
+            Action::Finish => {
+                if !pick.queued.is_empty() || pick.edges.is_empty() {
+                    return;
+                }
+                let pick = self.uv_view.seam_path.take().unwrap();
+                self.apply_seam_edges(&pick.edges, "path");
+            }
+        }
     }
 
     pub(super) fn sync_seam_path(&mut self, ui: &egui::Ui) {
@@ -203,7 +348,12 @@ impl Editor {
                 return;
             }
         }
-        if let Some(end) = pick.end.take() {
+        while let Some(pick) = self.uv_view.seam_path.as_mut() {
+            if pick.searching() {
+                ui.ctx().request_repaint();
+                break;
+            }
+            let Some(end) = pick.queued.pop_front() else { break };
             self.finish_seam_path(end);
         }
     }
@@ -222,7 +372,18 @@ mod tests {
     }
 
     fn routes(mesh: &Mesh, start: u32, mark: bool) -> Routes {
-        Routes::build(mesh, start, mark, &AtomicBool::new(false))
+        Routes::build(mesh, start, mark, start, &[], &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn closing_a_draft_cannot_retrace_a_single_edge_or_cross_a_previous_leg() {
+        let (mesh, [a, b, c, d, e, f]) = tube();
+        let build = |v, staged: &[[u32; 2]]| Routes::build(&mesh, v, true, a, staged, &AtomicBool::new(false));
+        let one = build(b, &[edge(a, b)]);
+        assert_eq!(one.path(a).unwrap().len(), 5);
+        let two = build(c, &[edge(a, b), edge(b, c)]);
+        assert!(two.path(b).is_none());
+        assert_eq!(two.path(a).unwrap(), [edge(a, f), edge(f, e), edge(e, d), edge(d, c)]);
     }
 
     #[test]

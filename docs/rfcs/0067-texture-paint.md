@@ -104,14 +104,28 @@ diagonals, mesh borders and non-manifold edges. A path can pass through
 irregular junctions. Mark follows unmarked edges and may start or finish
 on a seam. It cannot cross another marked vertex mid-path, which prevents
 a bridge from branching back into the loop. A detour can be long, so check
-the preview first. To place a waypoint, finish the first path there and
-start the next one from that vertex.
+the preview first. Use **Waypoints** to steer a longer path.
 
 Compute the paths from the first vertex once in a worker. Reuse the tree
 for hover and commit. Discard it if the target, geometry, visibility,
 marks or tool change. A failed route keeps the first endpoint available.
 Completed paths use ordinary seam marks and work with **Face groups +
 marked seams**.
+
+### Seam waypoints
+
+In **Paint > UV view > Waypoints**, click vertices on the model to guide a
+cut. For a sleeve, place points on the front, outside, back and inside.
+The cyan path follows the surface between consecutive vertices. Choose
+**Close loop** to preview the return to the first vertex, or click that
+vertex again. **Back** removes one segment, including the closing segment.
+**Finish** marks the open or closed path in one Undo step. **Cancel** or
+Esc drops the draft. The existing two-click tools keep their shortcuts.
+
+Each leg uses the shortest-path rules above and avoids vertices already
+in the draft, except the first vertex when closing. A draft can end on
+an existing seam. It cannot continue through it. The draft is temporary.
+Only finished marks are saved or used by **Face groups + marked seams**.
 
 ## Auto Unwrap
 

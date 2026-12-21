@@ -42,6 +42,7 @@ pub(crate) enum SeamTool {
     #[default]
     Inspect,
     Mark,
+    Waypoints,
     Clear,
     Pin,
 }
@@ -162,6 +163,7 @@ impl GroupCuts {
 }
 
 enum LayoutAction {
+    Waypoint(seam_path::Action),
     Unwrap,
     UnwrapGroups(GroupCuts),
     Edit(LayoutRequest),
@@ -722,6 +724,8 @@ impl UvView {
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Mark, "Mark seam").on_hover_text(
                     "Click an interior edge on the model to mark it. Ctrl/Cmd+click marks the loop. Shift+click two vertices to bridge them along unmarked edges.",
                 );
+                ui.selectable_value(&mut self.seam_tool, SeamTool::Waypoints, "Waypoints")
+                    .on_hover_text("Click vertices to guide a seam. Finish marks the entire path in one Undo step.");
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam").on_hover_text(
                     "Click a marked edge on the model to clear it. Ctrl/Cmd+click clears the loop. Shift+click two vertices to clear the shortest marked path.",
                 );
@@ -755,13 +759,23 @@ impl UvView {
             });
         }
         let editing_path = self.seam_path.is_some();
-        let mut action = self.layout_controls(ui, can_mark && pending.is_none() && !editing_path, has_textures);
+        let mut action = if can_mark
+            && self.seam_tool == SeamTool::Waypoints
+            && let Some(path) = &self.seam_path
+        {
+            path.controls(ui).map(LayoutAction::Waypoint)
+        } else {
+            self.layout_controls(ui, can_mark && pending.is_none() && !editing_path, has_textures)
+        };
         let editing_edges = self.component == Component::Edge && showing_components;
         let editing_points = self.component == Component::Point && showing_components;
         if editing_edges
             && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
         {
             action = Some(LayoutAction::Edit(LayoutRequest::Edge(edit)));
+        }
+        if can_mark && self.seam_tool == SeamTool::Waypoints && !editing_path {
+            ui.small("Click a vertex on the model to start a seam.");
         }
         if can_mark && matches!(self.seam_tool, SeamTool::Mark | SeamTool::Clear) {
             if let Some(path) = &self.seam_path {
@@ -1136,6 +1150,7 @@ impl Editor {
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
         match self.uv_view.panel(&mut pane_ui, message, can_mark, has_textures, piece.map(|p| &p.mesh)) {
+            Some(LayoutAction::Waypoint(action)) => self.waypoint_action(action),
             Some(LayoutAction::Unwrap) => self.begin_unwrap(ui.ctx()),
             Some(LayoutAction::UnwrapGroups(mode)) => {
                 self.begin_layout_job(ui.ctx(), LayoutRequest::UnwrapGroups(mode), false)
@@ -1542,14 +1557,22 @@ impl Editor {
     }
 
     pub(crate) fn uv_seam_wire_piece(&self) -> Option<u64> {
-        matches!(self.uv_view.seam_tool, SeamTool::Mark | SeamTool::Clear).then_some(())?;
+        matches!(self.uv_view.seam_tool, SeamTool::Mark | SeamTool::Clear | SeamTool::Waypoints).then_some(())?;
         self.uv_seam_piece().map(|piece| piece.id)
+    }
+
+    pub(crate) fn waypoints_active(&self) -> bool {
+        self.uv_view.seam_tool == SeamTool::Waypoints && self.active_seam_path().is_some()
     }
 
     pub(crate) fn uv_seam_hint(&self) -> Option<&'static str> {
         self.uv_seam_wire_piece()?;
+        if self.waypoints_active() {
+            return Some("Finish to mark · Back to remove the last point · Esc to cancel");
+        }
         match self.uv_view.seam_tool {
             SeamTool::Inspect | SeamTool::Pin => None,
+            SeamTool::Waypoints => Some("Click vertices to guide a seam · Finish to mark · Esc to cancel"),
             SeamTool::Mark => Some("Mark seam · Ctrl/Cmd+click loop · Shift+click two vertices for shortest path"),
             SeamTool::Clear => Some("Clear seam · Ctrl/Cmd+click loop · Shift+click two vertices for shortest path"),
         }
@@ -1596,7 +1619,7 @@ impl Editor {
     }
 
     fn uv_path_modifier(&self) -> bool {
-        self.uv_seam_modifier() && self.active_modifiers().shift
+        self.uv_view.seam_tool == SeamTool::Waypoints || (self.uv_seam_modifier() && self.active_modifiers().shift)
     }
 
     fn uv_seam_selection(&self, position: Vec2) -> Option<Vec<[u32; 2]>> {
@@ -1623,7 +1646,7 @@ impl Editor {
     }
 
     fn apply_seam_edges(&mut self, edges: &[[u32; 2]], kind: &str) {
-        let mark = self.uv_view.seam_tool == SeamTool::Mark;
+        let mark = self.uv_view.seam_tool != SeamTool::Clear;
         let piece = self.scene.active_mut();
         let mut steps = Vec::new();
         for &edge in edges {
@@ -1662,7 +1685,7 @@ impl Editor {
         };
         let path = self.active_seam_path();
         if let Some(path) = path {
-            point(path.start);
+            point(path.anchor());
         }
         let (edges, color) = if self.uv_path_modifier() {
             let Some(v) = self.uv_vertex_at(position) else { return };
@@ -1697,7 +1720,8 @@ impl Editor {
             Component::Edge => self.uv_view.edge_editor.selection().next().is_some(),
             Component::Shell => !self.uv_view.displayed_selection().is_empty(),
         });
-        if marks.is_empty() && draft.is_none() && selection.is_none() {
+        let waypoints = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
+        if marks.is_empty() && draft.is_none() && selection.is_none() && waypoints.is_none() {
             return false;
         }
         let mut version = DefaultHasher::new();
@@ -1706,6 +1730,11 @@ impl Editor {
         draft.map(|draft| draft.revision).hash(&mut version);
         if selection.is_some() {
             (mesh.uv_version(), self.uv_view.selection_revision).hash(&mut version);
+        }
+        if let Some(path) = waypoints {
+            for v in path.vertices() {
+                v.hash(&mut version);
+            }
         }
         let seam_key = version.finish();
         let key = (piece.id, [mesh.topology_version(), mesh.edit_version(), mesh.face_version(), seam_key]);
@@ -1727,6 +1756,10 @@ impl Editor {
                 .filter(|&(edge, _)| visible(*edge))
                 .map(|(&edge, style)| line(edge, style))
                 .collect();
+            if let Some(path) = waypoints {
+                lines.extend(path.edges.iter().map(|&edge| line(edge, ModelingEdgeStyle::UvProposedSeam)));
+                lines.extend(path.vertices().map(|v| line([v; 2], ModelingEdgeStyle::UvPoint)));
+            }
             if let Some(layout) = selection {
                 match self.uv_view.component {
                     Component::Shell => {
@@ -1895,6 +1928,79 @@ mod tests {
         frame(&mut ed, ctx);
         ed.uv_view.seam_tool = SeamTool::Mark;
         ed
+    }
+
+    fn wait_for_waypoints(ed: &mut Editor, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while ed.active_seam_path().unwrap().searching() {
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            frame(ed, ctx);
+        }
+    }
+
+    #[test]
+    fn uv_seam_waypoints_queue_clicks_revise_a_loop_and_commit_once() {
+        use seam_path::Action;
+        let ctx = egui::Context::default();
+        let mut ed = seam_grid(&ctx);
+        ed.uv_view.seam_tool = SeamTool::Waypoints;
+        let points = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+            .map(|(x, y)| ed.camera.project(glam::Vec3::new(x + 0.001, y + 0.002, 0.), ed.canvas_size()).unwrap());
+        for p in points {
+            assert!(ed.edit_uv_seam(p));
+        }
+        wait_for_waypoints(&mut ed, &ctx);
+        assert_eq!(ed.active_seam_path().unwrap().edges.len(), 6);
+        ed.waypoint_action(Action::Close);
+        let mut ring = ed.active_seam_path().unwrap().edges.clone();
+        assert_eq!(ring.len(), 8);
+        ed.waypoint_action(Action::Back);
+        wait_for_waypoints(&mut ed, &ctx);
+        assert_eq!(ed.active_seam_path().unwrap().edges.len(), 6);
+        assert!(ed.edit_uv_seam(points[0]));
+        assert_eq!(ed.active_seam_path().unwrap().edges, ring);
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        assert!(!ed.can_undo());
+        ed.waypoint_action(Action::Finish);
+        ring.sort_unstable();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), ring);
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams(), ring);
+        preview(&mut ed, &ctx, LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks));
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.layout.count, 4);
+        assert!(draft.review.overlap_complete && draft.review.overlapping.is_empty());
+        assert!(ed.apply_unwrap());
+        let saved = oxy_doc::format::decode(&oxy_doc::format::encode(&ed.scene.to_data())).unwrap();
+        assert_eq!(saved.pieces[0].mesh.uv_seams, ring);
+    }
+
+    #[test]
+    fn uv_seam_waypoints_cancel_and_finish_open_without_applying_a_queued_click() {
+        use seam_path::Action;
+        let ctx = egui::Context::default();
+        let mut ed = seam_grid(&ctx);
+        ed.uv_view.seam_tool = SeamTool::Waypoints;
+        let [a, b, c] = [-0.5, 0., 0.5]
+            .map(|y| ed.camera.project(glam::Vec3::new(0.001, y + 0.001, 0.), ed.canvas_size()).unwrap());
+        assert!(ed.edit_uv_seam(a));
+        assert!(ed.edit_uv_seam(b));
+        ed.waypoint_action(Action::Cancel);
+        frame(&mut ed, &ctx);
+        assert!(ed.active_seam_path().is_none());
+        assert!(!ed.can_undo());
+        for p in [a, b, c] {
+            assert!(ed.edit_uv_seam(p));
+        }
+        ed.waypoint_action(Action::Back);
+        wait_for_waypoints(&mut ed, &ctx);
+        assert_eq!(ed.active_seam_path().unwrap().edges.len(), 1);
+        ed.waypoint_action(Action::Finish);
+        assert_eq!(ed.scene.active().mesh.uv_seams().len(), 1);
     }
 
     #[test]
