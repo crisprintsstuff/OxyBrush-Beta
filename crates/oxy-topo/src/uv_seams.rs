@@ -127,6 +127,16 @@ impl UvCutTopology {
         step: impl Fn(usize, usize) -> Vec2,
         turns: Option<&[u8]>,
     ) -> Option<Vec<Vec2>> {
+        self.fit_shared_grid_recording_collapsed_edges(initial, step, turns, &mut Vec::new())
+    }
+
+    pub(crate) fn fit_shared_grid_recording_collapsed_edges(
+        &self,
+        initial: &[Vec2],
+        step: impl Fn(usize, usize) -> Vec2,
+        turns: Option<&[u8]>,
+        coincident: &mut Vec<[u32; 2]>,
+    ) -> Option<Vec<Vec2>> {
         // Different fractions of a grid cell can round the same fitted
         // seam to different integer translations. Prefer a consistent
         // phase whose rotational pins already leave every face oriented.
@@ -151,7 +161,7 @@ impl UvCutTopology {
         }
         let (folded, shifted, mut grid, transitions) = best?;
         if folded != 0 {
-            let transitions = orientation::choose(self, &grid, transitions)?;
+            let transitions = orientation::choose(self, &grid, transitions, coincident)?;
             grid = self.resolve_grid(&shifted, &transitions)?;
         }
         grid::fit(&mut grid, &self.triangles, &shifted, &step)?;

@@ -15,11 +15,64 @@ pub(super) fn fit_on_face_cuts(
     graph: &Graph,
     orientations: &[Vec3],
     spacing: f32,
+    guides: &HashMap<usize, Vec3>,
 ) -> Option<(Vec<Vec2>, UvCutTopology)> {
-    let layout = cut_layout::layout(triangles, graph, orientations)?;
-    let initial = coordinates(&layout.cut, graph, orientations, spacing, Some(&layout.frames))?;
-    let fitted = layout.cut.fit_shared_grid_uvs(&initial.uv, |a, b| initial.step(a, b), Some(&layout.turns))?;
-    Some((fitted, layout.cut))
+    let field = cut_layout::face_field(triangles, graph, orientations)?;
+    let layout = field.layout(triangles)?;
+    let fit = |layout: &cut_layout::Layout, collapsed: &mut Vec<_>| {
+        let initial = coordinates(&layout.cut, graph, orientations, spacing, Some(&layout.frames))?;
+        layout.cut.fit_shared_grid_recording_collapsed_edges(
+            &initial.uv,
+            |a, b| initial.step(a, b),
+            Some(&layout.turns),
+            collapsed,
+        )
+    };
+    let mut collapsed = Vec::new();
+    if let Some(fitted) = fit(&layout, &mut collapsed) {
+        return Some((fitted, layout.cut));
+    }
+    let source_edge = |[side, _]: [[usize; 2]; 2], cut: &UvCutTopology| side.map(|v| cut.source_vertices[v]);
+    let guided = |edge: &[u32; 2]| edge.iter().any(|&v| guides.contains_key(&(v as usize)));
+    let edges: Vec<_> = layout.cut.seams.iter().map(|&seam| source_edge(seam, &layout.cut)).collect();
+    if collapsed.is_empty() || collapsed.len() > 4 {
+        return None;
+    }
+    // A collapsed triangle edge can lie inside a chart. Look for an
+    // existing cut entering either pinned corner. Reframe a face to join
+    // across that cut and let the rotation mismatch take another route.
+    let mut joined: Vec<_> = collapsed
+        .iter()
+        .filter_map(|collapsed| {
+            edges
+                .iter()
+                .filter(|edge| edge.iter().any(|v| collapsed.contains(v)) && !guided(edge))
+                .min_by_key(|edge| (graph.crease_edges.contains(*edge), *edge != collapsed, **edge))
+                .copied()
+        })
+        .collect();
+    joined.sort_unstable();
+    joined.dedup();
+    if joined.is_empty() {
+        return None;
+    }
+    let trials =
+        std::iter::once(joined.as_slice()).chain(joined.iter().map(std::slice::from_ref).filter(|_| joined.len() > 1));
+    for joined in trials {
+        for second_side in [false, true] {
+            let Some(candidate) = field.reroute(triangles, &layout, joined, second_side) else { continue };
+            if candidate.cut.seams.iter().any(|&seam| {
+                let edge = source_edge(seam, &candidate.cut);
+                guided(&edge) && edges.binary_search(&edge).is_err()
+            }) {
+                continue;
+            }
+            if let Some(fitted) = fit(&candidate, &mut Vec::new()) {
+                return Some((fitted, candidate.cut));
+            }
+        }
+    }
+    None
 }
 
 pub(super) struct ChartCoordinates {

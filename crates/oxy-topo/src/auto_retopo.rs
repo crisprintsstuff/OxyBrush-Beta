@@ -709,7 +709,7 @@ fn extract_field_mesh<T>(
     if opts.shared_chart_grid {
         let relaxed = chart_grid::relax_field(&graph, &o, &constraints, &attractors);
         if let Some(candidate) =
-            extract_shared_chart_grid(mesh, &graph, [&relaxed, &o], rho, input_watertight, |extracted| {
+            extract_shared_chart_grid(mesh, &graph, [&relaxed, &o], rho, input_watertight, &constraints, |extracted| {
                 field_mesh_from_extract(extracted, rho, opts.pure_quad).and_then(|mesh| accept(mesh, true)).ok()
             })
         {
@@ -1013,10 +1013,11 @@ fn extract_shared_chart_grid<T>(
     [relaxed, orientations]: [&[Vec3]; 2],
     rho: f32,
     watertight: bool,
+    constraints: &HashMap<usize, Vec3>,
     accept: impl Fn(Extracted) -> Option<T>,
 ) -> Option<T> {
     for field in [relaxed, orientations] {
-        if let Some((fitted, cut)) = chart_grid::fit_on_face_cuts(&mesh.triangles, graph, field, rho)
+        if let Some((fitted, cut)) = chart_grid::fit_on_face_cuts(&mesh.triangles, graph, field, rho, constraints)
             && let Some(candidate) = extract_shared_grid(mesh, graph, rho, watertight, &cut, &fitted).and_then(&accept)
         {
             return Some(candidate);
@@ -2596,7 +2597,8 @@ mod tests {
                 Vec3::new(angle.cos(), angle.sin(), 0.0)
             })
             .collect();
-        let (uv, cut) = chart_grid::fit_on_face_cuts(&mesh.triangles, &graph, &field, 0.8).expect("fit ring");
+        let (uv, cut) =
+            chart_grid::fit_on_face_cuts(&mesh.triangles, &graph, &field, 0.8, &HashMap::new()).expect("fit ring");
         assert_eq!(cut.seams.len(), (RINGS - 1) as usize);
         let output = extract_shared_grid(&mesh, &graph, 0.8, false, &cut, &uv).expect("extract ring grid");
         let cage = mesh_from_polygons(&output, false).unwrap();

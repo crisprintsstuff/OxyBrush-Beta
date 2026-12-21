@@ -15769,24 +15769,17 @@ mod tests {
         ed.uv_view.open = true;
         ed.show_panels = true;
         let ctx = egui::Context::default();
-        let mut target = None;
-        for _ in 0..50 {
-            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-            let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
-            let mut frame = ctx.run_ui(raw, |ui| {
-                let available = ui.available_rect_before_wrap();
-                assert!(ed.uv_view_canvas(ui, available).width() < available.width());
-                assert_eq!(ui.available_rect_before_wrap(), available, "the 3D viewport must receive pointer input");
-            });
-            frame.textures_delta.clear();
-            target = ed.uv_target();
-            if target.is_some_and(|target| ed.uv_view.enable_test_picking(target)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        let mut frame = ctx.run_ui(raw, |ui| {
+            let available = ui.available_rect_before_wrap();
+            assert!(ed.uv_view_canvas(ui, available).width() < available.width());
+            assert_eq!(ui.available_rect_before_wrap(), available, "the 3D viewport must receive pointer input");
+        });
+        frame.textures_delta.clear();
+        let target = ed.uv_target().expect("the UV pane should have a target");
+        ed.uv_view.enable_test_picking(target);
         assert!(ed.uv_picking());
-        let target = target.unwrap();
         let uvs = ed.scene.active().mesh.uvs();
         let left = uvs.iter().position(|triangle| triangle[0].x < 0.5).unwrap();
         let right = uvs.iter().position(|triangle| triangle[0].x > 0.5).unwrap();

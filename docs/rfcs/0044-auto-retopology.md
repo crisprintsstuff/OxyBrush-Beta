@@ -382,10 +382,19 @@ fixed triangles before accepting an edit. Keep the seam rotations exact.
 Then run the existing unfolding, extraction, projection, and coverage
 checks. The regular fallback still applies if any check fails.
 
+When offset search stalls with coincident fixed corners, try joining a
+nearby cut by rotating one of its incident face frames. Recompute the
+affected cut turns and fit the integer offsets again. Try both sides of
+the cut, preferring cuts away from creases for the join. Reject trials
+that introduce cuts at the guide constraints.
+
 The repaired Ork still uses regular refinement at the 25,000- and
-100,000-face targets. Some candidate charts clear the fixed folds and
-then develop folds during the interior fit. Both outputs keep the full
-locked shoulder-to-arm row and the previous 55% and 72% crease coverage.
+100,000-face targets. At 25,000, reframing the faces incident to both
+blocked cuts clears the fixed folds on the main island. The continuous
+fit then leaves 13,193 of 38,682 triangles below the minimum signed
+area, and the unfolding check rejects the chart. Both outputs keep
+the full locked shoulder-to-arm row and the previous 55% and 72%
+crease coverage.
 
 ### Refine coarse flow
 

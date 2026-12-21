@@ -10,8 +10,10 @@ pub(super) struct Layout {
     pub cut: UvCutTopology,
     pub frames: Vec<[Vec3; 2]>,
     pub turns: Vec<u8>,
+    rotations: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
 struct Connection {
     edge: [u32; 2],
     faces: [usize; 2],
@@ -19,7 +21,12 @@ struct Connection {
     confidence: f32,
 }
 
-pub(super) fn layout(triangles: &[[u32; 3]], graph: &Graph, orientations: &[Vec3]) -> Option<Layout> {
+pub(super) struct Field {
+    frames: Vec<[Vec3; 2]>,
+    connections: Vec<Connection>,
+}
+
+pub(super) fn face_field(triangles: &[[u32; 3]], graph: &Graph, orientations: &[Vec3]) -> Option<Field> {
     let frames: Vec<_> = triangles
         .iter()
         .map(|&triangle| {
@@ -61,21 +68,67 @@ pub(super) fn layout(triangles: &[[u32; 3]], graph: &Graph, orientations: &[Vec3
             }
         }
     }
-    let (rotations, cuts) = comb_frames(frames.len(), connections);
-    if cuts.is_empty() {
-        return None;
+    Some(Field { frames, connections })
+}
+
+impl Field {
+    pub(super) fn layout(&self, triangles: &[[u32; 3]]) -> Option<Layout> {
+        let (rotations, cuts) = comb_frames(self.frames.len(), self.connections.clone());
+        self.build(triangles, rotations, cuts, &[])
     }
-    let (edges, turns): (Vec<_>, Vec<_>) = cuts.into_iter().unzip();
-    let cut = UvCutTopology::from_seams(triangles, &edges)?;
-    let frames = frames
-        .into_iter()
-        .zip(rotations)
-        .map(|([normal, x], turn)| {
-            let along = rosy(x, normal, turn as usize);
-            [along, normal.cross(along)]
-        })
-        .collect();
-    Some(Layout { cut, frames, turns })
+
+    /// Reframe the incident faces without recombing the rest of the island.
+    pub(super) fn reroute(
+        &self,
+        triangles: &[[u32; 3]],
+        previous: &Layout,
+        joined: &[[u32; 2]],
+        second_side: bool,
+    ) -> Option<Layout> {
+        let mut rotations = previous.rotations.clone();
+        for edge in joined {
+            let &Connection { faces: [a, b], turn, .. } = self.connections.iter().find(|c| c.edge == *edge)?;
+            if second_side {
+                rotations[b] = (rotations[a] + turn) % 4;
+            } else {
+                rotations[a] = (rotations[b] + 4 - turn) % 4;
+            }
+        }
+        let mut cuts: Vec<_> = self
+            .connections
+            .iter()
+            .filter_map(|&Connection { edge, faces: [a, b], turn, .. }| {
+                let residual = (rotations[a] + turn + 4 - rotations[b]) % 4;
+                (residual != 0).then_some((edge, residual))
+            })
+            .collect();
+        cuts.sort_unstable_by_key(|&(edge, _)| edge);
+        self.build(triangles, rotations, cuts, joined)
+    }
+
+    fn build(
+        &self,
+        triangles: &[[u32; 3]],
+        rotations: Vec<u8>,
+        cuts: Vec<CutEdge>,
+        joined: &[[u32; 2]],
+    ) -> Option<Layout> {
+        if cuts.is_empty() || cuts.iter().any(|(edge, _)| joined.binary_search(edge).is_ok()) {
+            return None;
+        }
+        let (edges, turns): (Vec<_>, Vec<_>) = cuts.into_iter().unzip();
+        let cut = UvCutTopology::from_seams(triangles, &edges)?;
+        let frames = self
+            .frames
+            .iter()
+            .zip(&rotations)
+            .map(|(&[normal, x], &turn)| {
+                let along = rosy(x, normal, turn as usize);
+                [along, normal.cross(along)]
+            })
+            .collect();
+        Some(Layout { cut, frames, turns, rotations })
+    }
 }
 
 type CutEdge = ([u32; 2], u8);
@@ -150,5 +203,27 @@ mod tests {
         assert_eq!((turns[2] + 4 - turns[1]) % 4, 1);
         assert_eq!(turns[2], turns[3]);
         assert_eq!(cuts, vec![([0, 1], 1)]);
+    }
+
+    #[test]
+    fn rerouting_joins_the_pinned_edge_and_moves_the_cut_to_adjacent_edges() {
+        let triangles = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let connections = [
+            ([0, 1], [0, 1], 1, 0.5),
+            ([0, 2], [0, 3], 0, 0.9),
+            ([0, 3], [1, 3], 0, 1.0),
+            ([1, 2], [0, 2], 0, 1.0),
+            ([1, 3], [1, 2], 0, 1.0),
+            ([2, 3], [2, 3], 0, 1.0),
+        ]
+        .map(|(edge, faces, turn, confidence)| Connection { edge, faces, turn, confidence });
+        let field = Field { frames: vec![[Vec3::Z, Vec3::X]; 4], connections: connections.to_vec() };
+        let initial = field.layout(&triangles).unwrap();
+        assert_eq!(initial.cut.seams.len(), 1);
+        let repaired = field.reroute(&triangles, &initial, &[[0, 1]], true).unwrap();
+        let seams: Vec<_> =
+            repaired.cut.seams.iter().map(|[side, _]| side.map(|v| repaired.cut.source_vertices[v])).collect();
+        assert_eq!(seams, [[0, 3], [1, 3]]);
+        assert_eq!(repaired.rotations, [0, 1, 0, 0]);
     }
 }

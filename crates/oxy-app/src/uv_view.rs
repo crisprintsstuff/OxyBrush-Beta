@@ -471,10 +471,7 @@ impl UvView {
             self.layout = None;
         }
         if self.pending.as_ref().is_some_and(|(_, job)| job.is_finished()) {
-            let (key, job) = self.pending.take().expect("finished job");
-            if self.target == Some(key) {
-                self.layout = job.join().ok();
-            }
+            self.finish_pending_layout();
         }
         if let Some((key, mesh)) = target
             && self.pending.is_none()
@@ -494,6 +491,14 @@ impl UvView {
         }
         if self.pending.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn finish_pending_layout(&mut self) {
+        if let Some((key, job)) = self.pending.take()
+            && self.target == Some(key)
+        {
+            self.layout = job.join().ok();
         }
     }
 
@@ -629,9 +634,10 @@ impl UvView {
     }
 
     #[cfg(test)]
-    pub(crate) fn enable_test_picking(&mut self, target: Target) -> bool {
-        self.pick = self.ready(target).is_some();
-        self.pick
+    pub(crate) fn enable_test_picking(&mut self, target: Target) {
+        self.finish_pending_layout();
+        assert!(self.ready(target).is_some(), "the UV worker should prepare the active layout");
+        self.pick = true;
     }
 
     fn panel(
