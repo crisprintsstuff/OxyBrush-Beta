@@ -15880,6 +15880,43 @@ mod tests {
     }
 
     #[test]
+    fn uv_seam_waypoint_clicks_never_sculpt_or_commit_on_escape() {
+        let mut ed = editor_with_uv_card();
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        ed.uv_view.seam_tool = crate::uv_view::SeamTool::Waypoints;
+        let original = ed.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        let frame = |ed: &mut Editor, events| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                ed.uv_view_canvas(ui, rect);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut ed, vec![]);
+        for y in [-0.798, 0.798] {
+            ed.pointer = ed.camera.project(Vec3::new(0.001, y, 0.), ed.canvas_size());
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+        }
+        assert!(ed.waypoints_active());
+        frame(
+            &mut ed,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!ed.waypoints_active());
+        assert!(!ed.can_undo());
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
     fn uv_seam_shift_click_marks_and_clears_one_undoable_path() {
         use crate::uv_view::SeamTool;
         let mut ed = editor_with_uv_card();

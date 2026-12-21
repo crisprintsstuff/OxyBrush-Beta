@@ -1289,6 +1289,10 @@ impl Keymap {
             "Shift+click two vertices in UV view".into(),
             "Mark or clear the shortest seam path on the model".into(),
         ));
+        rows.push((
+            "Click vertices in UV view > Waypoints".into(),
+            "Guide a seam on the model. Esc cancels the path".into(),
+        ));
         match self.mask_empty {
             MaskEmpty::Box => {
                 rows.push((
