@@ -90,6 +90,31 @@ marks as cuts. Marks are stored separately from coordinates
 and textures. Rebuilding the topology can remove marks, and Undo restores
 the seam marks with the original mesh.
 
+### Mirrored seam editing
+
+In **Paint > UV view**, choose **Mark seam**, **Clear seam** or
+**Waypoints**. **Mirror seams** starts at **Off**. Choose **X**, **Y** or
+**Z** to reflect each edit about the corresponding plane through the active
+piece's symmetry centre. This tool setting is independent of brush symmetry.
+Finish or cancel the current path before changing axes.
+
+Hover to preview both sides of a single edge, Ctrl/Cmd loop or Shift path.
+Waypoint drafts include the reflected edges on the model and in **Preview
+seam regions**. Back revises both sides. Finish records both in one Undo
+step. Shared edges, including those on the plane, are edited once. Existing
+UV coordinates and pins stay in place. Projects store the resulting seam
+marks using the existing format.
+
+The match uses source positions before or after unwrapping. Search within
+three quarters of the average incident edge length at each reflected point.
+Require a unique nearby vertex on the opposite side and compatible surface
+normals for approximate matches. A different local split can use two visible
+edges through a shared neighbor, or contract one step where two adjacent
+vertices map to one. This can produce different edge counts. Review the
+preview on asymmetric surfaces. Red hover indicates a failed match.
+If the full chain cannot be matched, neither side is committed. Shorten
+the run or switch mirroring off to work on one side.
+
 ### Shortest seam paths
 
 In **Mark seam**, Shift+click a vertex at one end of a gap. Hold Shift over

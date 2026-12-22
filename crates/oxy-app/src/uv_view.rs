@@ -19,6 +19,7 @@ mod edges;
 mod island_transform;
 mod regions;
 mod seam_loop;
+mod seam_mirror;
 mod seam_path;
 mod selection;
 mod wire;
@@ -68,6 +69,7 @@ pub(crate) struct UvView {
     island_editor: IslandEditor,
     pub(crate) seam_tool: SeamTool,
     seam_path: Option<seam_path::Pick>,
+    pub(crate) seam_mirror_axis: Option<usize>,
     regions: regions::Regions,
     component: Component,
     selection_gesture: SelectionGesture,
@@ -786,10 +788,14 @@ impl UvView {
                 ui.selectable_value(&mut self.seam_tool, SeamTool::Clear, "Clear seam").on_hover_text(
                     "Click a marked edge on the model to clear it. Ctrl/Cmd+click clears the loop. Shift+click two vertices to clear the shortest marked path.",
                 );
-                ui.add_enabled_ui(self.layout.as_ref().is_some_and(|layout| layout.count > 0), |ui| {
-                    ui.selectable_value(&mut self.seam_tool, SeamTool::Pin, "UV pins")
-                        .on_hover_text("Click a UV point to pin or unpin it. Scroll to zoom.");
-                });
+                let can_pin = self.layout.as_ref().is_some_and(|layout| layout.count > 0);
+                if ui
+                    .add_enabled(can_pin, egui::Button::selectable(self.seam_tool == SeamTool::Pin, "UV pins").wrap_mode(egui::TextWrapMode::Extend))
+                    .on_hover_text("Click a UV point to pin or unpin it. Scroll to zoom.")
+                    .clicked()
+                {
+                    self.seam_tool = SeamTool::Pin;
+                }
                 if self.seam_tool != previous {
                     self.seam_path = None;
                     self.set_component(Component::Shell);
@@ -798,6 +804,22 @@ impl UvView {
             .response
             .on_disabled_hover_text("Select a visible, single-level mesh of up to 500,000 triangles to edit UVs");
         });
+        if showing_components && matches!(self.seam_tool, SeamTool::Mark | SeamTool::Clear | SeamTool::Waypoints) {
+            ui.add_enabled_ui(can_mark && self.seam_path.is_none(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Mirror seams")
+                        .on_hover_text("Reflect seam edits about the active piece's symmetry centre");
+                    ui.selectable_value(&mut self.seam_mirror_axis, None, "Off");
+                    for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+                        ui.selectable_value(&mut self.seam_mirror_axis, Some(axis), label).on_hover_text(
+                            "Preview and edit both sides together. Nearby polygon edges can bridge a different split.",
+                        );
+                    }
+                });
+            })
+            .response
+            .on_disabled_hover_text("Finish or cancel the current path to change the mirror axis");
+        }
         let mut region_action = None;
         let show_regions = if let (Some(target), Some(mesh)) = (mark_target, mesh)
             && showing_components
@@ -1821,7 +1843,25 @@ impl Editor {
         true
     }
 
+    fn seam_mirror_plane(&self) -> Option<seam_mirror::Plane> {
+        self.uv_view.seam_mirror_axis.map(|axis| seam_mirror::Plane::new(axis, self.symmetry_center()))
+    }
+
     fn apply_seam_edges(&mut self, edges: &[[u32; 2]], kind: &str) {
+        if let Some(plane) = self.seam_mirror_plane() {
+            let Some(extra) = plane.extra(&self.scene.active().mesh, edges) else {
+                self.status = seam_mirror::NO_MATCH.into();
+                return;
+            };
+            let mut both = edges.to_vec();
+            both.extend(extra);
+            self.commit_seam_edges(&both, kind);
+        } else {
+            self.commit_seam_edges(edges, kind);
+        }
+    }
+
+    fn commit_seam_edges(&mut self, edges: &[[u32; 2]], kind: &str) {
         let mark = self.uv_view.seam_tool != SeamTool::Clear;
         let piece = self.scene.active_mut();
         let mut steps = Vec::new();
@@ -1841,7 +1881,11 @@ impl Editor {
                 self.status = format!("{verb}ed UV seam");
                 self.history.record(format!("{verb} UV seam"), steps.pop().unwrap());
             } else {
-                self.status = format!("{verb}ed UV seam {kind} ({} edges)", edges.len());
+                self.status = if self.uv_view.seam_mirror_axis.is_some() {
+                    format!("{verb}ed mirrored UV seams ({} edges)", steps.len())
+                } else {
+                    format!("{verb}ed UV seam {kind} ({} edges)", edges.len())
+                };
                 self.history.record_compound(format!("{verb} UV seam {kind}"), steps);
             }
         }
@@ -1872,7 +1916,9 @@ impl Editor {
             let Some(edges) = self.uv_seam_selection(position) else { return };
             (edges, SEAM_COLOR)
         };
-        for edge in edges {
+        let mirror = self.seam_mirror_plane().map(|plane| plane.extra(mesh, &edges));
+        let color = if matches!(mirror, Some(None)) { ui.visuals().error_fg_color } else { color };
+        for edge in edges.into_iter().chain(mirror.flatten().into_iter().flatten()) {
             if let [Some(a), Some(b)] = edge.map(|v| self.retopo_project(mesh.positions[v as usize])) {
                 painter.line_segment([screen(a), screen(b)], Stroke::new(2.0, color));
             }
@@ -1911,6 +1957,7 @@ impl Editor {
             (mesh.uv_version(), self.uv_view.selection_revision).hash(&mut version);
         }
         if let Some(path) = waypoints {
+            path.plane.hash(&mut version);
             for v in path.vertices() {
                 v.hash(&mut version);
             }
@@ -1952,7 +1999,7 @@ impl Editor {
                 );
             }
             if let Some(path) = waypoints {
-                lines.extend(path.edges.iter().map(|&edge| line(edge, ModelingEdgeStyle::UvProposedSeam)));
+                lines.extend(path.draft_edges().map(|edge| line(edge, ModelingEdgeStyle::UvProposedSeam)));
                 lines.extend(path.vertices().map(|v| line([v; 2], ModelingEdgeStyle::UvPoint)));
             }
             if let Some(layout) = selection {
@@ -2195,6 +2242,35 @@ mod tests {
         frame(&mut ed, &ctx);
         assert!(ed.region_data().is_none());
         assert!(!ed.uv_picking());
+    }
+
+    #[test]
+    fn uv_seam_mirrored_waypoint_preview_matches_finish_back_and_undo() {
+        let ctx = egui::Context::default();
+        let mut ed = seam_grid(&ctx);
+        ed.uv_view.seam_tool = SeamTool::Waypoints;
+        ed.uv_view.seam_mirror_axis = Some(0);
+        ed.uv_view.regions.enabled = true;
+        for y in [-0.998, 0.001, 0.998] {
+            let pos = ed.camera.project(glam::Vec3::new(0.501, y, 0.), ed.canvas_size()).unwrap();
+            assert!(ed.edit_uv_seam(pos));
+        }
+        wait_for_waypoints(&mut ed, &ctx);
+        expect_regions(&mut ed, &ctx, 3, 0);
+        assert_eq!(ed.active_seam_path().unwrap().draft_edges().count(), 8);
+        ed.waypoint_action(seam_path::Action::Back);
+        wait_for_waypoints(&mut ed, &ctx);
+        expect_regions(&mut ed, &ctx, 1, 2);
+        let mut draft: Vec<_> = ed.active_seam_path().unwrap().draft_edges().collect();
+        draft.sort_unstable();
+        assert_eq!(draft.len(), 4);
+        assert!(!ed.can_undo());
+        ed.waypoint_action(seam_path::Action::Finish);
+        expect_regions(&mut ed, &ctx, 1, 2);
+        assert_eq!(ed.scene.active().mesh.uv_seams(), draft);
+        ed.undo_scene();
+        assert!(ed.scene.active().mesh.uv_seams().is_empty());
+        assert!(!ed.can_undo());
     }
 
     #[test]

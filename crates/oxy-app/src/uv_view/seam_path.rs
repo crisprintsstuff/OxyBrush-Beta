@@ -1,7 +1,7 @@
 //! Shortest paths along visible polygon edges. Each anchor has one search
 //! tree, so moving the pointer only walks the proposed seam.
 
-use super::{Editor, LayoutTarget, SEAM_PICK_PT, SeamTool, Vec2};
+use super::{Editor, LayoutTarget, SEAM_PICK_PT, SeamTool, Vec2, seam_mirror};
 use oxy_mesh::Mesh;
 use std::{
     cmp::Reverse,
@@ -117,6 +117,8 @@ pub(super) struct Pick {
     // Vertex and cumulative edge count after reaching that vertex.
     points: Vec<(u32, usize)>,
     pub(super) edges: Vec<[u32; 2]>,
+    pub(super) plane: Option<seam_mirror::Plane>,
+    reflected: Option<Vec<[u32; 2]>>,
     queued: VecDeque<u32>,
     search: Search,
     cancelled: Arc<AtomicBool>,
@@ -137,13 +139,15 @@ pub(super) enum Action {
 }
 
 impl Pick {
-    fn new(target: LayoutTarget, tool: SeamTool, mesh: &Mesh, start: u32) -> Self {
+    fn new(target: LayoutTarget, tool: SeamTool, mesh: &Mesh, start: u32, plane: Option<seam_mirror::Plane>) -> Self {
         let mut pick = Self {
             target,
             tool,
             mesh: Arc::new(mesh.clone()),
             points: vec![(start, 0)],
             edges: Vec::new(),
+            plane,
+            reflected: Some(Vec::new()),
             queued: VecDeque::new(),
             search: Search::Closed,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -160,7 +164,16 @@ impl Pick {
         self.points.iter().map(|&(v, _)| v)
     }
 
+    pub(super) fn draft_edges(&self) -> impl Iterator<Item = [u32; 2]> + '_ {
+        self.edges.iter().chain(self.reflected.iter().flatten()).copied()
+    }
+
     fn search_from_last(&mut self) {
+        // Keep routing on the picked side. Only the overlay, region preview
+        // and final history step need the reflected edges.
+        if let Some(plane) = self.plane {
+            self.reflected = plane.extra(&self.mesh, &self.edges);
+        }
         self.cancelled.store(true, Ordering::Relaxed);
         let start = self.anchor();
         let first = self.points[0].0;
@@ -212,7 +225,7 @@ impl Pick {
             {
                 action = Some(Action::Close);
             }
-            if ui.add_enabled(idle && has_path, egui::Button::new("Finish")).clicked() {
+            if ui.add_enabled(idle && has_path && self.reflected.is_some(), egui::Button::new("Finish")).clicked() {
                 action = Some(Action::Finish);
             }
             if ui.button("Cancel").clicked() {
@@ -224,7 +237,11 @@ impl Pick {
             Search::Pending(_) => "Finding paths…",
             Search::Ready(_) => "Click the next vertex",
         };
-        ui.small(format!("{state} · {} edges", self.edges.len()));
+        if let Some(extra) = &self.reflected {
+            ui.small(format!("{state} · {} edges", self.edges.len() + extra.len()));
+        } else {
+            ui.colored_label(ui.visuals().error_fg_color, "Mirror unavailable. Use Back or cancel this path.");
+        }
         action
     }
 
@@ -255,7 +272,10 @@ impl Editor {
 
     pub(super) fn active_seam_path(&self) -> Option<&Pick> {
         let pick = self.uv_view.seam_path.as_ref()?;
-        (self.uv_view.seam_tool == pick.tool && self.layout_target() == Some(pick.target)).then_some(pick)
+        (self.uv_view.seam_tool == pick.tool
+            && self.layout_target() == Some(pick.target)
+            && self.seam_mirror_plane() == pick.plane)
+            .then_some(pick)
     }
 
     pub(super) fn pick_seam_path(&mut self, position: Vec2) -> bool {
@@ -279,7 +299,8 @@ impl Editor {
                 self.finish_seam_path(v);
             }
         } else {
-            self.uv_view.seam_path = Some(Pick::new(target, self.uv_view.seam_tool, &self.scene.active().mesh, v));
+            self.uv_view.seam_path =
+                Some(Pick::new(target, self.uv_view.seam_tool, &self.scene.active().mesh, v, self.seam_mirror_plane()));
         }
         true
     }
@@ -314,11 +335,12 @@ impl Editor {
             Action::Cancel => self.uv_view.seam_path = None,
             Action::Close => self.finish_seam_path(pick.points[0].0),
             Action::Finish => {
-                if !pick.queued.is_empty() || pick.edges.is_empty() {
+                if !pick.queued.is_empty() || pick.edges.is_empty() || pick.reflected.is_none() {
                     return;
                 }
-                let pick = self.uv_view.seam_path.take().unwrap();
-                self.apply_seam_edges(&pick.edges, "path");
+                let mut pick = self.uv_view.seam_path.take().unwrap();
+                pick.edges.extend(pick.reflected.take().unwrap());
+                self.commit_seam_edges(&pick.edges, "path");
             }
         }
     }
