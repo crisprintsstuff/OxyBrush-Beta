@@ -174,6 +174,7 @@ impl GroupCuts {
 }
 
 enum LayoutAction {
+    MarkSuggested,
     Waypoint(seam_path::Action),
     Unwrap,
     Preview(LayoutRequest),
@@ -1289,6 +1290,14 @@ impl Editor {
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
         match self.uv_view.panel(&mut pane_ui, message, mark_target, has_textures, piece.map(|p| &p.mesh)) {
+            Some(LayoutAction::MarkSuggested) => {
+                if let Some(edges) = self.suggested_seams().map(<[_]>::to_vec) {
+                    self.commit_seam_edges(&edges, "suggestions");
+                    let n = edges.len();
+                    let unit = if n == 1 { "edge" } else { "edges" };
+                    self.status = format!("Marked {n} suggested {unit}. Unwrap by face groups + marked seams.");
+                }
+            }
             Some(LayoutAction::Waypoint(action)) => self.waypoint_action(action),
             Some(LayoutAction::Unwrap) => self.begin_unwrap(ui.ctx()),
             Some(LayoutAction::Preview(request)) => self.begin_layout_job(ui.ctx(), request, false),
@@ -2077,12 +2086,14 @@ impl Editor {
             });
         let waypoints = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
         let regions = self.region_data();
+        let suggestions = self.suggested_seams();
         if marks.is_empty() && draft.is_none() && selection.is_none() && waypoints.is_none() && regions.is_none() {
             return false;
         }
         let mut version = DefaultHasher::new();
         mesh.uv_seam_version().hash(&mut version);
         regions.map(|_| self.uv_view.regions.revision).hash(&mut version);
+        suggestions.map(|_| self.uv_view.regions.focus).hash(&mut version);
         preview.is_some_and(LayoutDraft::ignores_marks).hash(&mut version);
         draft.map(|draft| draft.revision).hash(&mut version);
         if selection.is_some() {
@@ -2128,6 +2139,15 @@ impl Editor {
                         .copied()
                         .filter(|&v| visible([v; 2]))
                         .map(|v| line([v; 2], ModelingEdgeStyle::UvLooseEnd)),
+                );
+            }
+            if let Some(edges) = suggestions {
+                lines.extend(
+                    edges
+                        .iter()
+                        .copied()
+                        .filter(|&edge| visible(edge))
+                        .map(|edge| line(edge, ModelingEdgeStyle::UvSuggestion)),
                 );
             }
             if let Some(path) = waypoints {

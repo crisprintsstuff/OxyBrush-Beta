@@ -15813,6 +15813,61 @@ mod tests {
     }
 
     #[test]
+    fn uv_human_seam_suggestions_preview_mark_and_undo_only_the_focused_region() {
+        let mut ed = editor_with_uv_card();
+        ed.scene = Scene::new(Piece::new("Human", base_mesh(HUMAN_MALE)));
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        let wait = |ed: &mut Editor, label: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                if uv_frame(ed, &ctx, vec![]).iter().any(|shape| {
+                    matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.job.text == label)
+                }) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "missing {label}: {}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        click_uv_button(&mut ed, &ctx, "Preview seam regions");
+        click_uv_button(&mut ed, &ctx, "Face group borders");
+        wait(&mut ed, "78 groups need seams");
+        click_uv_button(&mut ed, &ctx, "Next problem");
+        wait(&mut ed, "Group 13 · Region 1");
+        click_uv_button(&mut ed, &ctx, "Suggest for region");
+        wait(&mut ed, "10 suggested edges");
+        click_uv_button(&mut ed, &ctx, "Dismiss");
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        click_uv_button(&mut ed, &ctx, "Suggest for region");
+        wait(&mut ed, "Mark suggested");
+        click_uv_button(&mut ed, &ctx, "Mark suggested");
+        wait(&mut ed, "77 groups need seams");
+        let mesh = &ed.scene.active().mesh;
+        assert_eq!(mesh.uvs(), original.uv);
+        assert_eq!(mesh.uv_seams().len(), 10);
+        for &[a, b] in mesh.uv_seams() {
+            let groups: Vec<_> = mesh
+                .vertex_triangles(a)
+                .iter()
+                .filter(|&face| mesh.triangles[face as usize].contains(&b))
+                .map(|face| mesh.groups()[face as usize])
+                .collect();
+            assert_eq!(groups, [13, 13]);
+        }
+        ed.undo_scene();
+        wait(&mut ed, "78 groups need seams");
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        wait(&mut ed, "77 groups need seams");
+    }
+
+    #[test]
     fn uv_human_group_highlights_follow_opening_and_closing_a_ring() {
         let mut ed = editor_with_uv_card();
         ed.scene = Scene::new(Piece::new("Human", base_mesh(HUMAN_MALE)));

@@ -5,6 +5,8 @@ use oxy_mesh::Mesh;
 use oxy_topo::uv_edit::{SeamRegionGraph, SeamRegions, UvEditError};
 use std::thread::JoinHandle;
 
+mod suggestions;
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct Surface {
     document: u64,
@@ -106,12 +108,14 @@ pub(super) struct Regions {
     worker: Option<Worker>,
     ready: Option<(Key, Result<Preview, String>)>,
     tint: Tint,
+    suggestions: suggestions::Suggestions,
     pub(super) revision: u64,
     pub(super) focus: Option<u32>,
 }
 
 impl Regions {
     pub(super) fn clear(&mut self) {
+        self.suggestions.discard();
         self.graph = None;
         self.ready = None;
         self.focus = None;
@@ -148,6 +152,7 @@ impl Regions {
         }
         if tool != SeamTool::Inspect {
             self.focus = None;
+            self.suggestions.discard();
         }
         if self.groups {
             ui.horizontal_wrapped(|ui| {
@@ -199,6 +204,14 @@ impl Regions {
                     } else {
                         ui.small("Click the model to focus a region.");
                     }
+                    if let Some(check) = check
+                        && !check.failed.is_empty()
+                        && self.focus.is_none_or(|id| check.failed.contains(&id))
+                    {
+                        action = self.suggestions.controls(ui, mesh, self.revision, self.focus);
+                    } else {
+                        self.suggestions.discard();
+                    }
                     if !mesh.has_uvs() {
                         if ui
                             .button("Unwrap all regions…")
@@ -249,6 +262,7 @@ impl Regions {
             return;
         }
         self.ready = None;
+        self.suggestions.discard();
         self.focus = None;
         if let Some(worker) = self.worker.take() {
             if !worker.job.is_finished() {
@@ -316,6 +330,15 @@ impl Editor {
         }
         let path = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
         Some(Key::new(self.layout_target()?, &self.uv_view.regions, path))
+    }
+
+    pub(super) fn suggested_seams(&self) -> Option<&[[u32; 2]]> {
+        let regions = &self.uv_view.regions;
+        if self.uv_view.seam_tool != SeamTool::Inspect {
+            return None;
+        }
+        regions.data(self.seam_region_key()?)?;
+        regions.suggestions.edges(regions.revision, regions.focus)
     }
 
     pub(super) fn region_data(&self) -> Option<&SeamRegions> {

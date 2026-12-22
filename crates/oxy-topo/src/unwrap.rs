@@ -10,9 +10,11 @@ mod conformal;
 mod pack;
 mod projected;
 mod review;
+mod suggest;
 pub use pack::pack_islands;
 pub use review::{UnwrapReview, review_layout, stretch_count};
 pub(crate) use review::{check_overlaps, clear_of_unselected_uvs, stretched_faces};
+pub use suggest::{SeamSuggestions, suggest_group_seams};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnwrapError {
