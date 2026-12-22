@@ -213,12 +213,15 @@ impl IslandEditor {
         });
 
         let tool = self.tool?;
-        let Some(pivot) = pivot else {
+        // Keep the canvas stationary between the first and second click.
+        if pivot.is_none() {
             self.cancel();
-            return None;
-        };
+        }
         let mut preview = false;
         ui.horizontal_wrapped(|ui| {
+            if pivot.is_none() {
+                ui.disable();
+            }
             match tool {
                 Tool::Move => {
                     ui.add(DragValue::new(&mut self.values.translation.x).speed(0.005).prefix("U ").max_decimals(5));
@@ -242,6 +245,7 @@ impl IslandEditor {
             }
             preview = ui.add_enabled(!self.values.is_identity(), egui::Button::new("Transform")).clicked();
         });
+        let pivot = pivot?;
         preview.then(|| {
             let mut transform = std::mem::take(&mut self.values);
             transform.pivot = pivot;

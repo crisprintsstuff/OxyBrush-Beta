@@ -12,7 +12,7 @@ fn edge(a: u32, b: u32) -> [u32; 2] {
 /// Walk the triangle fan once, counting only spokes shown in the wireframe.
 /// The second of four is opposite the incoming edge, even on a bent surface
 /// or when adjacent quads were triangulated in different directions.
-fn opposite(mesh: &Mesh, from: u32, at: u32) -> Option<u32> {
+pub(super) fn opposite(mesh: &Mesh, from: u32, at: u32) -> Option<u32> {
     let mut links = [[0; 2]; 8]; // Four quads touch at most eight triangles here.
     let mut n = 0;
     for face in mesh.vertex_triangles(at).iter() {
