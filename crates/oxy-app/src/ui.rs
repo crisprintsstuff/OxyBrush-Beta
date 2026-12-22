@@ -1818,6 +1818,12 @@ fn settings_general_tab(ui: &mut Ui, ed: &mut Editor) {
     tips::check_plain(ui, &mut ed.restore_session, "Reopen last session's projects at startup", plain::RESTORE_SESSION);
     tips::check_plain(
         ui,
+        &mut ed.bridge_listen,
+        "Listen for Blender sends",
+        "Receive models in this window through the local bridge inbox. Turn off to stop checking for sends. You can still open link files manually.",
+    );
+    tips::check_plain(
+        ui,
         &mut ed.discord_presence,
         "Discord Rich Presence",
         "Share “Sculpting in OxyBrush Beta” through the Discord desktop client when it is running.",

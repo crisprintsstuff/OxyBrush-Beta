@@ -184,7 +184,7 @@ OxyBrush remembers your window, layout, arrangement, brush order, theme, materia
 
 ### Working with other apps
 
-- **Blender:** Send selected mesh objects to the running OxyBrush window and sculpt them upright. Send Back converts them to Blender’s axes. See the [Blender bridge installation and workflow](integrations/blender/README.md).
+- **Blender:** Send selected mesh objects to the running OxyBrush window and sculpt them upright. Send Back converts them to Blender’s axes. Turn off **Preferences > General > Listen for Blender sends** to stop background inbox checks. You can still open link files manually. See the [Blender bridge installation and workflow](integrations/blender/README.md).
 - **OxyCharacter round trip.** In standalone [OxyCharacter 0.0.2-alpha](https://github.com/crisprintsstuff/OxyCharacter/releases/tag/v0.0.2-alpha), choose **File → Send to OxyBrush Beta**. Sculpt the linked body or add pieces, then choose **File → Send back to OxyCharacter** in OxyBrush. Keep the sending document open to review the sculpt as a morph and new pieces as accessories. Use subdivision levels to preserve the body topology for morph transfer.
 - **An AI agent on your computer** (off unless you turn it on): **Preferences > AI agent** lets a program on this computer sculpt in the same scene as you. It listens only on this machine, shows **Agent connected** while one is here, and its edits undo like yours. Setup for common agents is in [docs/mcp.md](docs/mcp.md).
 

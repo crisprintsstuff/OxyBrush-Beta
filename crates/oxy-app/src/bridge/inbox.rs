@@ -1,6 +1,6 @@
-//! Local handoff for `oxybrush --link`. A window holds an OS file lock for
-//! its lifetime. Launchers atomically enqueue a request when that lock is
-//! held, so simultaneous sends don't start competing receiver windows.
+//! Local handoff for `oxybrush --link`. While listening, the receiving
+//! window holds an OS file lock. Launchers atomically enqueue a request
+//! when that lock is held, so simultaneous sends share one receiver.
 
 use fs4::fs_std::FileExt;
 use std::fs::{self, File, OpenOptions};

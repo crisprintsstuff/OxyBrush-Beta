@@ -68,6 +68,13 @@ request files. The first regular window to acquire the OS file lock handles
 requests. Automated demo and screenshot runs leave the inbox alone. The
 handoff uses the local filesystem and keeps the manifest format unchanged.
 
+**Preferences > General > Listen for Blender sends** defaults to on. Turning
+it off releases the receiver lock, removes the inbox timer and saves the
+preference immediately. Turning it back on tries to acquire the lock once.
+Only one window per profile can receive sends at a time. A disabled
+listener still allows manual opens, Send Back, and explicit `--link`
+launches in a new window. Empty inbox checks never require a GPU frame.
+
 ### Why not MCP
 
 The local MCP server ([RFC 0003](0003-mcp.md)) could carry the same data,

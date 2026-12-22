@@ -32,7 +32,11 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Pack UV shells.** In Paint → UV view, use **Pack all** or **Pack selected** to arrange existing shells in one tile without unwrapping. Unselected UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#pack-existing-uv-islands)
 
+- **Listen for Blender sends** in Preferences > General lets you turn background inbox checks off and back on without restarting.
+
 ### Fixed
+
+- Idle windows stop redrawing for empty Blender bridge checks and routine maintenance. Autosave and background jobs continue while the viewport sleeps. (#401)
 
 - **UV view.** Panning or zooming a dense layout no longer drops interior edges, shell borders or points when more UVs enter the pane. Stretch and overlap previews show every visible flagged face. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
 
