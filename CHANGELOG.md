@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Relax selected UVs.** Reduce stretch inside a focused seam region or selected UV shells. Review the change while keeping borders, pins and surrounding UVs fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#relax-a-selected-region)
+
 - **Stitch chain.** Preview a join across a shared UV border or a selected run of edges. Keep pins and surrounding shells fixed, review stretch, and apply in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#stitch-a-uv-chain)
 
 - **Unwrap selected region.** Rebuild the faces you focus in Preview seam regions while preserving pins and every UV outside that region. On an unmapped model, create the first layout from the previewed cuts. [RFC 0067](docs/rfcs/0067-texture-paint.md#unwrap-a-selected-seam-region)

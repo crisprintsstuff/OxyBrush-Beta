@@ -1,7 +1,7 @@
 //! Minimize directional UV stretch with fixed chart borders.
 
 use glam::{DVec2, Vec2, Vec3};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use super::{Side, UvEditError, root, signed_area};
 
@@ -24,7 +24,12 @@ struct Fans {
 }
 
 impl Fans {
-    fn build(triangles: &[[u32; 3]], uv: &[[Vec2; 3]], faces: &[Option<StretchFace>]) -> Self {
+    fn build(
+        triangles: &[[u32; 3]],
+        uv: &[[Vec2; 3]],
+        faces: &[Option<StretchFace>],
+        marks: &HashSet<[u32; 2]>,
+    ) -> Self {
         let mut edges = HashMap::<_, Edge>::with_capacity(triangles.len());
         let mut pinned = vec![false; uv.len() * 3];
         let pin = |pinned: &mut [bool], side: Side| {
@@ -57,12 +62,16 @@ impl Fans {
             }
         }
         let mut parents: Vec<_> = (0..pinned.len()).collect();
-        for edge in edges.into_values() {
+        for (key, edge) in edges {
             match edge {
                 Edge::Boundary(side) => pin(&mut pinned, side),
                 Edge::Pair([a, b]) => {
                     let endpoints = a.endpoints(uv);
-                    if faces[a.face].is_none() || faces[b.face].is_none() || endpoints != b.endpoints(uv) {
+                    if faces[a.face].is_none()
+                        || faces[b.face].is_none()
+                        || endpoints != b.endpoints(uv)
+                        || marks.contains(&key)
+                    {
                         pin(&mut pinned, a);
                         pin(&mut pinned, b);
                         continue;
@@ -161,6 +170,50 @@ pub fn relax_with_pins(
     uv: &[[Vec2; 3]],
     pins: &[u32],
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    relax_faces(positions, triangles, uv, pins, None, &HashSet::new())
+}
+
+pub struct RelaxedSelection {
+    pub corners: Vec<[Vec2; 3]>,
+    /// Number of selected triangles above 2:1 directional stretch before the edit.
+    pub previous_stretch: usize,
+}
+
+/// Relax only the given source faces, which can cross UV shells or stop
+/// partway through one. Keep UV borders, the perimeter of the selection,
+/// marked edges (including loose ends) and pinned corner fans fixed.
+pub fn relax_selected(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uv: &[[Vec2; 3]],
+    selection: &[usize],
+    pins: &[u32],
+    marks: &[[u32; 2]],
+) -> Result<RelaxedSelection, UvEditError> {
+    if selection.is_empty() {
+        return Err(UvEditError::NoRelaxation);
+    }
+    let mut selected = vec![false; triangles.len()];
+    for &face in selection {
+        let flag = selected.get_mut(face).ok_or(UvEditError::InvalidLayout)?;
+        if std::mem::replace(flag, true) {
+            return Err(UvEditError::InvalidLayout);
+        }
+    }
+    let marks = marks.iter().map(|&[a, b]| [a.min(b), a.max(b)]).collect();
+    let corners = relax_faces(positions, triangles, uv, pins, Some(&selected), &marks)?;
+    let previous_stretch = crate::unwrap::stretched_faces(positions, triangles, uv).filter(|&i| selected[i]).count();
+    Ok(RelaxedSelection { corners, previous_stretch })
+}
+
+fn relax_faces(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uv: &[[Vec2; 3]],
+    pins: &[u32],
+    selected: Option<&[bool]>,
+    marks: &HashSet<[u32; 2]>,
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     if triangles.len() != uv.len()
         || uv.iter().flatten().any(|p| !p.is_finite())
         || triangles.iter().flatten().any(|&v| v as usize >= positions.len())
@@ -168,9 +221,19 @@ pub fn relax_with_pins(
         return Err(UvEditError::InvalidLayout);
     }
 
-    let faces: Vec<_> =
-        triangles.iter().zip(uv).map(|(&triangle, &uv)| StretchFace::new(positions, triangle, uv)).collect();
-    let Fans { corners, mut pinned } = Fans::build(triangles, uv, &faces);
+    // Keep all faces in the adjacency map. A missing stretch term pins
+    // both ends of each incident edge, even on a continuous UV shell.
+    let faces: Vec<_> = triangles
+        .iter()
+        .zip(uv)
+        .enumerate()
+        .map(
+            |(i, (&triangle, &uv))| {
+                if selected.is_some_and(|mask| !mask[i]) { None } else { StretchFace::new(positions, triangle, uv) }
+            },
+        )
+        .collect();
+    let Fans { corners, mut pinned } = Fans::build(triangles, uv, &faces, marks);
     for &pin in pins {
         let vertex = *corners.get(pin as usize).ok_or(UvEditError::InvalidLayout)?;
         pinned[vertex] = true;
@@ -346,6 +409,61 @@ mod tests {
         // The seam tip touches at a single UV point. It still belongs to an island border.
         uv[0][1].y -= 0.25;
         assert_eq!(relax(&positions, &FAN, &uv), Err(UvEditError::NoRelaxation));
+    }
+
+    #[test]
+    fn relax_selected_protects_a_continuous_border_and_unselected_distortion() {
+        // Two adjacent squares with a shared border but no UV cut.
+        let positions = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::new(1., 1., 0.),
+            Vec3::Y,
+            Vec3::new(0.5, 0.5, 0.),
+            Vec3::new(2., 0., 0.),
+            Vec3::new(2., 1., 0.),
+            Vec3::new(1.5, 0.5, 0.),
+        ];
+        let mut points = positions.map(|p| p.truncate());
+        points[4] = Vec2::new(0.8, 0.3);
+        points[7] = Vec2::new(1.8, 0.3);
+        points[5].y = -0.0;
+        let mut triangles = FAN.to_vec();
+        triangles.extend([[1, 5, 7], [5, 6, 7], [6, 2, 7], [2, 1, 7]]);
+        let uv: Vec<_> = triangles.iter().map(|face| face.map(|v| points[v as usize])).collect();
+        let selection = [3, 1, 2, 0];
+        let result = relax_selected(&positions, &triangles, &uv, &selection, &[], &[]).unwrap();
+        assert_eq!(result.previous_stretch, crate::unwrap::stretch_count(&positions, &FAN, &uv[..4]));
+        assert!(result.previous_stretch > 0);
+        let review = review_layout(&positions, &triangles, &result.corners);
+        assert!(review.overlap_complete && review.overlapping.is_empty());
+        assert!(!review.stretched.is_empty() && review.stretched.iter().all(|&i| i >= 4));
+        for (i, (a, b)) in uv.iter().zip(&result.corners).enumerate() {
+            for c in 0..3 {
+                if i >= 4 || c != 2 {
+                    assert_eq!(a[c].to_array().map(f32::to_bits), b[c].to_array().map(f32::to_bits));
+                }
+            }
+        }
+        // The excluded face makes the center a boundary of this partial fan.
+        for faces in [&selection[..3], &[]] {
+            assert!(matches!(
+                relax_selected(&positions, &triangles, &uv, faces, &[], &[]),
+                Err(UvEditError::NoRelaxation)
+            ));
+        }
+        for faces in [[0, 0], [0, 8]] {
+            assert!(matches!(
+                relax_selected(&positions, &triangles, &uv, &faces, &[], &[]),
+                Err(UvEditError::InvalidLayout)
+            ));
+        }
+        for (pins, marks) in [(&[2][..], &[][..]), (&[][..], &[[4, 1]][..])] {
+            assert!(matches!(
+                relax_selected(&positions, &triangles, &uv, &selection, pins, marks),
+                Err(UvEditError::NoRelaxation)
+            ));
+        }
     }
 
     #[test]

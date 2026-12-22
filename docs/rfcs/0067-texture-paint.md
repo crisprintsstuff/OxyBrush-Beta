@@ -374,6 +374,27 @@ current coordinates. It preserves every triangle's UV winding and leaves
 collapsed faces and existing folds in place. Islands with no movable
 interior points stay unchanged. The completed relaxation is one Undo step.
 
+### Relax a selected region
+
+With a UV layout applied, enable **Preview seam regions** and click a
+region on the model in **Inspect**. Choose **Relax selected region…**.
+The region can span several UV shells or cover only part of one. **Face
+group borders** includes group boundaries when determining the region.
+With region preview off, select one or more **UV shells** and choose
+**Relax selected shells…** to use their faces directly.
+
+The same fixed-border solver runs in both cases. Excluding a face
+constrains the shared edge even within a continuous UV shell. Stored seam
+marks, including loose ends, constrain both sides. Pinned points hold
+their entire UV corner fan. The edit keeps the existing layout, with no
+new cuts or packing. If no interior point can improve, leave UVs and
+history alone.
+
+**Selected stretch** counts triangles above 2:1 directional stretch
+in the selection before and after relaxing. **Overlap** still covers
+the full layout. **Apply UV layout** records one Undo step. **Cancel**
+discards the preview. **Relax UVs** remains the whole-layout command.
+
 ### Re-unwrap a selected island
 
 Select an island in the UV pane or pick it on the model. **Re-unwrap island**

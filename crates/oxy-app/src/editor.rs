@@ -15857,6 +15857,85 @@ mod tests {
     }
 
     #[test]
+    fn uv_seam_relax_button_preserves_other_faces_and_records_one_step() {
+        let mut ed = editor_with_uv_card();
+        let mut data = oxy_mesh::primitives::plane(4, 2.).to_data();
+        for p in &mut data.positions {
+            *p = Vec3::new(p.x, -p.z, 0.);
+        }
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|tri| {
+                tri.map(|v| {
+                    let p = data.positions[v as usize].truncate();
+                    if p.x.abs() == 0.5 && p.y == 0. { p + Vec2::new(0.3, 0.) } else { p }
+                })
+            })
+            .collect();
+        let mut mesh = Mesh::from_data(data);
+        let mut rim: Vec<_> =
+            mesh.positions.iter().enumerate().filter_map(|(i, p)| (p.x == 0.).then_some(i as u32)).collect();
+        rim.sort_by(|&a, &b| mesh.positions[a as usize].y.total_cmp(&mesh.positions[b as usize].y));
+        for edge in rim.windows(2) {
+            assert!(mesh.set_uv_seam([edge[0], edge[1]], true));
+        }
+        let pin = mesh
+            .triangles
+            .iter()
+            .flatten()
+            .position(|&v| mesh.positions[v as usize] == Vec3::new(-0.5, 0.5, 0.))
+            .unwrap();
+        assert!(mesh.swap_uv_pins(&mut vec![pin as u32]));
+        let original = mesh.to_data();
+        ed.scene = Scene::new(Piece::new("UV regions", mesh));
+        let bounds = ed.scene.bounds();
+        ed.camera.frame(bounds);
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        ed.uv_view.enable_test_regions();
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ed.uv_view.seam_region_preview(ed.seam_region_key()).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            uv_frame(&mut ed, &ctx, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let position = ed.camera.project(Vec3::new(-0.5, 0.1, 0.), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_island(position));
+        for apply in [false, true] {
+            click_uv_button(&mut ed, &ctx, "Relax selected region…");
+            while !ed.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                uv_frame(&mut ed, &ctx, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+        }
+        let after = ed.scene.active().mesh.to_data();
+        assert_ne!(after.uv, original.uv);
+        for (i, tri) in original.triangles.iter().enumerate() {
+            for (c, &v) in tri.iter().enumerate() {
+                if original.positions[v as usize].x >= 0. || i * 3 + c == pin {
+                    assert_eq!(original.uv[i][c], after.uv[i][c]);
+                }
+            }
+        }
+        assert_eq!(after.uv_seams, original.uv_seams);
+        assert_eq!(after.uv_pins, original.uv_pins);
+        let saved = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), after.uv);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
+    #[test]
     fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
         let mut ed = editor_with_uv_card();
         let mesh = &mut ed.scene.active_mut().mesh;
