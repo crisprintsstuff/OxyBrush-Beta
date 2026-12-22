@@ -26,21 +26,36 @@ stays available for PNG export if an edit drops the piece’s UVs.
 ## Linked UV inspection
 
 Open **Paint > UV view** to see the active piece’s charts beside the model.
-Choose **UV points**, **UV edges**, or **UV shells**. Click to select, or drag
+Choose **UV points**, **UV edges**, **UV faces** or **UV shells**. Click to select, or drag
 with Rectangle, Lasso, Ellipse, or Circle. A plain gesture replaces the
 selection. Shift adds, even on an already selected item. Ctrl or Cmd removes
 and takes precedence over Shift. The same modifiers work on the model.
 In the UV pane, **Select all** (Ctrl/Cmd+A) covers the entire layout, including
-offscreen tiles. **Select linked** (L) expands each selected point or edge
+offscreen tiles. **Select linked** (L) expands each selected point, edge or face
 to all components of that kind in its UV shell. Shells are already connected
 units. With an empty selection or in shell mode, L adds the shell under
 the pointer in the current mode. Only matching UVs across a shared mesh
 edge connect faces.
 
-Switching modes projects the selection onto incident edges, endpoints or
-containing shells. A shell projects to all its points or edges. Until the
-selection changes, each switch uses the original selection, so returning
-to the original mode restores even a single point or a partial border.
+Switching modes shows the corresponding components. A shell includes
+all its points, edges and faces. Until the selection changes, each switch
+uses the original selection, so returning to the original mode restores
+even a single point or a partial border.
+
+### Select UV faces
+
+Choose **UV faces** in Inspect. Click a polygon on the model or in the
+UV pane to highlight it in both views. In the pane, drag a selection
+shape to include every face it touches. Shift adds and Ctrl/Cmd removes.
+Quads and n-gons follow the model wire, stopping where a UV split
+separates their triangles. A click on overlapping UVs picks the first
+hit. Pick on the model to disambiguate.
+
+Switch to points for the corners of selected faces or to edges for their
+polygon edges, including edges shared by neighboring faces. From points
+or edges, switch to faces to see all incident faces on the selected UV
+side. Transforming faces moves their UV points, including points shared
+with adjacent faces. Cut first to move a patch independently.
 
 ### Double-click UV rows and borders
 
