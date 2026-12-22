@@ -27,7 +27,21 @@ stays available for PNG export if an edit drops the piece’s UVs.
 
 Open **Paint > UV view** to see the active piece’s charts beside the model.
 Choose **UV points**, **UV edges**, or **UV shells**. Click to select, or drag
-with Rectangle, Lasso, Ellipse, or Circle. Hold Shift to extend the selection.
+with Rectangle, Lasso, Ellipse, or Circle. A plain gesture replaces the
+selection. Shift adds, even on an already selected item. Ctrl or Cmd removes
+and takes precedence over Shift. The same rules apply to **Pick islands**.
+In the UV pane, **Select all** (Ctrl/Cmd+A) covers the entire layout, including
+offscreen tiles. **Select linked** (L) expands each selected point or edge
+to all components of that kind in its UV shell. Shells are already connected
+units. With an empty selection or in shell mode, L adds the shell under
+the pointer in the current mode. Only matching UVs across a shared mesh
+edge connect faces.
+
+Switching modes projects the selection onto incident edges, endpoints or
+containing shells. A shell projects to all its points or edges. Until the
+selection changes, each switch uses the original selection, so returning
+to the original mode restores even a single point or a partial border.
+
 Selected points, edges, and shell borders show in orange on the editable mesh.
 Turn on **Pick islands** to pick a chart from the 3D surface, or turn it off to
 resume painting. **Checker** shows

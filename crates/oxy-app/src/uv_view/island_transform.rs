@@ -5,13 +5,13 @@ use oxy_topo::uv_edit::IslandTransform;
 use super::edges::UvCanvas;
 use crate::widgets::{self, Icon};
 
-pub(super) fn primary_release(response: &Response) -> Option<(Pos2, bool)> {
-    // Capture the drop point and modifiers even if the mouse or Shift key
+pub(super) fn primary_release(response: &Response) -> Option<(Pos2, egui::Modifiers)> {
+    // Capture the drop point and modifiers even if the mouse or a modifier key
     // changed again before egui processed this frame.
     response.ctx.input(|input| {
         input.events.iter().rev().find_map(|event| match event {
             Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers } => {
-                Some((*pos, modifiers.shift))
+                Some((*pos, *modifiers))
             }
             _ => None,
         })

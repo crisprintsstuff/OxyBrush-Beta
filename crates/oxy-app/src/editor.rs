@@ -16038,6 +16038,82 @@ mod tests {
     }
 
     #[test]
+    fn uv_inspect_modifiers_and_shortcuts_follow_the_pane_without_editing_the_project() {
+        use crate::keymap::Chord;
+        use egui::{Event, Modifiers};
+        let mut ed = editor_with_uv_card();
+        let original = ed.scene.active().mesh.uvs().to_vec();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        let target = ed.uv_target().unwrap();
+        ed.uv_view.enable_test_picking(target);
+        click_uv_button(&mut ed, &ctx, "UV points");
+        let dots = |ed: &mut Editor| {
+            let mut dots: Vec<_> = uv_frame(ed, &ctx, vec![])
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Circle(dot) if dot.radius == 1.6 || dot.radius == 3.2 => Some(dot.center),
+                    _ => None,
+                })
+                .collect();
+            dots.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            assert_eq!(dots.len(), 8);
+            dots
+        };
+        let gesture = |ed: &mut Editor, start, end, modifiers| {
+            let button =
+                |pos, pressed| Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers };
+            uv_frame(ed, &ctx, vec![Event::PointerMoved(start)]);
+            uv_frame(ed, &ctx, vec![button(start, true)]);
+            uv_frame(ed, &ctx, vec![Event::PointerMoved(end)]);
+            // Modifiers have already changed on RawInput. The release
+            // event still carries the actual modifier at drop time.
+            uv_frame(ed, &ctx, vec![button(end, false)]);
+        };
+        let click = |ed: &mut Editor, index: usize, keys| {
+            let p = dots(ed)[index];
+            gesture(ed, p, p, keys);
+        };
+        click(&mut ed, 0, Modifiers::NONE);
+        click(&mut ed, 0, Modifiers::SHIFT);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        click(&mut ed, 7, Modifiers::SHIFT);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        click(&mut ed, 7, Modifiers::CTRL);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        click_uv_button(&mut ed, &ctx, "UV shells");
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert_eq!(ed.uv_view.selection_count(), 1);
+
+        let linked = Chord::parse("l").unwrap();
+        let all = Chord::parse("ctrl+a").unwrap();
+        ed.pointer = Some(Vec2::new(5.0, 10.0));
+        assert!(!ed.uv_selection_shortcut(all));
+        assert!(!ed.uv_selection_shortcut(linked));
+        ed.pointer = Some(Vec2::new(700.0, 450.0) * ed.pixels_per_point);
+        assert!(ed.uv_selection_shortcut(linked));
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        assert!(ed.uv_selection_shortcut(all));
+        assert_eq!(ed.uv_view.selection_count(), 8);
+        let pos = dots(&mut ed)[2];
+        let delta = egui::vec2(6.0, 6.0);
+        gesture(&mut ed, pos - delta, pos + delta, Modifiers::COMMAND);
+        assert_eq!(ed.uv_view.selection_count(), 7);
+        click_uv_button(&mut ed, &ctx, "Select linked");
+        assert_eq!(ed.uv_view.selection_count(), 8);
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        click_uv_button(&mut ed, &ctx, "Select all");
+        assert_eq!(ed.uv_view.selection_count(), 10);
+        ed.uv_view.open = false;
+        assert!(!ed.uv_selection_shortcut(all));
+        assert_eq!(ed.scene.active().mesh.uvs(), original);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn picking_a_uv_island_in_the_viewport_leaves_the_project_untouched() {
         let mut ed = editor_with_uv_card();
         ed.texture_paint = true;
