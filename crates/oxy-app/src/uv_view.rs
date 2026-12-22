@@ -25,7 +25,7 @@ mod selection;
 mod wire;
 use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
 use island_transform::{IslandEditor, primary_release};
-use selection::{Component, SelectionGesture};
+use selection::{Basis, Component, Hits, Modify, SelectionGesture};
 pub(crate) use wire::UvTargetFormat;
 use wire::Wire;
 
@@ -63,6 +63,7 @@ pub(crate) struct UvView {
     shown: bool,
     pane_rect: Option<Rect>,
     pane_fraction: Option<f32>,
+    hovered_uv: Option<Vec2>,
     checker: bool,
     pick: bool,
     edge_editor: EdgeEditor,
@@ -75,6 +76,7 @@ pub(crate) struct UvView {
     selection_gesture: SelectionGesture,
     points: HashSet<u32>,
     selection_revision: u64,
+    basis: Option<Basis>,
     selected: Vec<u32>,
     target: Option<Target>,
     layout: Option<Layout>,
@@ -414,31 +416,15 @@ impl UvView {
         }
     }
 
-    fn set_component(&mut self, component: Component) {
-        if self.component == component {
-            return;
-        }
-        self.component = component;
-        self.points.clear();
-        self.edge_editor.clear();
-        self.selection_gesture.cancel();
+    fn clear_islands(&mut self) {
+        self.selected.clear();
+        self.basis = None;
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         self.island_editor.cancel();
-        self.select_island(None, false);
     }
 
-    fn select_island(&mut self, island: Option<u32>, extend: bool) {
-        self.selection_revision = self.selection_revision.wrapping_add(1);
-        if !extend {
-            self.selected.clear();
-        }
-        if let Some(island) = island {
-            if let Some(index) = self.selected.iter().position(|&id| id == island) {
-                self.selected.remove(index);
-            } else {
-                self.selected.push(island);
-            }
-        }
-        self.island_editor.cancel();
+    fn select_island(&mut self, island: Option<u32>, change: Modify) {
+        self.select_hits(Hits { shells: island.into_iter().collect(), ..Hits::default() }, change);
     }
 
     fn split_pane(&mut self, ui: &Ui, canvas: Rect) -> (Rect, Rect) {
@@ -489,7 +475,7 @@ impl UvView {
             self.edge_editor.clear();
             self.points.clear();
             self.selection_gesture.cancel();
-            self.select_island(None, false);
+            self.clear_islands();
             self.target = key;
             self.layout = None;
         }
@@ -554,7 +540,7 @@ impl UvView {
     fn sync_layout_job(&mut self, current: Option<LayoutTarget>, ctx: &egui::Context) -> Option<String> {
         if self.draft.as_ref().is_some_and(|draft| Some(draft.target) != current) {
             self.draft = None;
-            self.select_island(None, false);
+            self.clear_islands();
         }
         let job = self.layout_job.as_mut()?;
         if job.target != current {
@@ -574,7 +560,7 @@ impl UvView {
                         self.edge_editor.fit();
                     }
                     if !matches!(draft.operation, DraftOperation::Pack | DraftOperation::RelaxSelected { .. }) {
-                        self.select_island(None, false);
+                        self.clear_islands();
                     }
                 }
                 self.draft = Some(draft);
@@ -744,7 +730,7 @@ impl UvView {
             .iter()
             .find(|edge| !edge.shared && edge.vertices == vertices && edge.positions[0].x < 0.5)
             .unwrap();
-        self.edge_editor.select(Some((UvEdge { face: edge.face, vertices }, false)), false);
+        self.select_hits(Hits { edges: vec![(edge.key(), false)], ..Hits::default() }, Modify::Replace);
     }
 
     #[cfg(test)]
@@ -762,6 +748,7 @@ impl UvView {
         has_textures: bool,
         mesh: Option<&Mesh>,
     ) -> Option<LayoutAction> {
+        self.hovered_uv = None;
         let can_mark = mark_target.is_some();
         let seams = if self.draft.as_ref().is_some_and(LayoutDraft::ignores_marks) {
             &[][..]
@@ -845,8 +832,26 @@ impl UvView {
                             self.set_component(mode);
                         }
                     }
-                    ui.separator();
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(pending.is_none(), |ui| {
                     self.selection_gesture.controls(ui);
+                    ui.separator();
+                    if ui.button("Select all").on_hover_text("Select all UVs in this mode (Ctrl/Cmd+A)").clicked() {
+                        self.select_all();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.selection_count() > 0 && (self.component != Component::Shell || self.basis.is_some()),
+                            egui::Button::new("Select linked"),
+                        )
+                        .on_hover_text("Expand to every component in the selected UV shells (L)")
+                        .on_disabled_hover_text("Select a point or edge, or hover a shell and press L")
+                        .clicked()
+                    {
+                        self.select_linked();
+                    }
                 });
             });
         }
@@ -1015,6 +1020,7 @@ impl UvView {
         let navigate = !(transforming || selecting_area)
             || !(response.dragged_by(PointerButton::Primary) || response.drag_stopped_by(PointerButton::Primary));
         let Some(view) = self.edge_editor.view(&response, layout.bounds, navigate) else { return action };
+        self.hovered_uv = response.hover_pos().map(|pos| view.uv(pos));
         let release = primary_release(&response);
         let finished = transform_pivot
             .filter(|_| pending.is_none())
@@ -1024,7 +1030,7 @@ impl UvView {
         }
         let live = pending.or(finished).or_else(|| self.island_editor.live_transform()).map(IslandTransform::affine);
         let area = if selecting_area {
-            self.selection_gesture.update(&response, release)
+            self.selection_gesture.update(&response, release.map(|(pos, _)| pos))
         } else {
             self.selection_gesture.cancel();
             None
@@ -1072,8 +1078,7 @@ impl UvView {
                 .as_ref()
                 .is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. }))
             {
-                let extend = release.map_or_else(|| ui.input(|i| i.modifiers.shift), |(_, shift)| shift);
-                island_click = Some((layout.pick(view.uv(pos), primary), extend));
+                island_click = Some(layout.pick(view.uv(pos), primary));
             }
         }
         let selected: HashSet<_> = self.displayed_selection().iter().copied().collect();
@@ -1101,7 +1106,7 @@ impl UvView {
                 continue;
             }
             let segment = points.map(screen);
-            let key = UvEdge { face: edge.face, vertices: edge.vertices };
+            let key = edge.key();
             if editing_edges && let Some(pointer) = click {
                 let distance = edge_distance_sq(segment, pointer);
                 if distance <= 6.0_f32.powi(2) && nearest.is_none_or(|(best, _, _)| distance < best) {
@@ -1163,41 +1168,21 @@ impl UvView {
             painter.circle_stroke(screen(pivot), 5.0, Stroke::new(1.5, ACTIVE_ISLAND_COLOR));
         }
         self.selection_gesture.paint(&painter, Stroke::new(1.5, SEAM_COLOR));
-        if editing_edges && click.is_some() {
-            self.edge_editor
-                .select(nearest.map(|(_, edge, shared)| (edge, shared)), release.is_some_and(|(_, shift)| shift));
-            self.selection_revision = self.selection_revision.wrapping_add(1);
-        }
-        if let Some(hit) = point_click {
-            if !release.is_some_and(|(_, shift)| shift) {
-                self.points.clear();
-            }
-            if let Some(fan) = hit
-                && !self.points.remove(&fan)
-            {
-                self.points.insert(fan);
-            }
-            self.selection_revision = self.selection_revision.wrapping_add(1);
-        }
-        if let Some(area) = area {
-            let hits = area.hits(layout, &view, self.component);
-            if !area.extend {
-                self.points.clear();
-                self.edge_editor.clear();
-                self.selected.clear();
-            }
-            self.points.extend(hits.points);
-            self.edge_editor.extend(hits.edges);
-            for shell in hits.shells {
-                if !self.selected.contains(&shell) {
-                    self.selected.push(shell);
-                }
-            }
-            self.selection_revision = self.selection_revision.wrapping_add(1);
-            ui.ctx().request_repaint();
-        }
-        if let Some((hit, extend)) = island_click {
-            self.select_island(hit, extend);
+        let hits = if let Some(area) = area {
+            Some(area.hits(layout, &view, self.component))
+        } else if editing_edges && click.is_some() {
+            Some(Hits {
+                edges: nearest.map(|(_, edge, shared)| (edge, shared)).into_iter().collect(),
+                ..Hits::default()
+            })
+        } else if let Some(hit) = point_click {
+            Some(Hits { points: hit.into_iter().collect(), ..Hits::default() })
+        } else {
+            island_click.map(|hit| Hits { shells: hit.into_iter().collect(), ..Hits::default() })
+        };
+        if let Some(hits) = hits {
+            let keys = release.map_or_else(|| ui.input(|i| i.modifiers), |(_, keys)| keys);
+            self.select_hits(hits, Modify::from_keys(keys.shift, keys.ctrl || keys.command));
             ui.ctx().request_repaint();
         }
         action
@@ -1284,6 +1269,35 @@ impl Editor {
             None => {}
         }
         canvas
+    }
+
+    pub(crate) fn uv_selection_shortcut(&mut self, chord: crate::keymap::Chord) -> bool {
+        use crate::keymap::KeyId;
+        if chord.alt
+            || chord.shift
+            || !self.pointer_in_uv_pane()
+            || self.uv_view.seam_tool != SeamTool::Inspect
+            || self.uv_view.layout_job.is_some()
+            || self.uv_view.draft.is_some()
+            || self.active_uv_layout().is_none()
+        {
+            return false;
+        }
+        match (chord.ctrl, chord.key) {
+            (true, KeyId::Char('a')) => self.uv_view.select_all(),
+            (false, KeyId::Char('l')) => {
+                let view = &mut self.uv_view;
+                if view.selection_count() == 0 || view.component == Component::Shell {
+                    if let Some(uv) = view.hovered_uv {
+                        view.link_at(uv);
+                    }
+                } else {
+                    view.select_linked();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub(crate) fn pointer_in_uv_pane(&self) -> bool {
@@ -1643,7 +1657,7 @@ impl Editor {
             |draft| matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::RelaxSelected { .. }),
         );
         if !keeps_selection {
-            self.uv_view.select_island(None, false);
+            self.uv_view.clear_islands();
         }
         if let Some(job) = self.uv_view.layout_job.as_mut() {
             job.target = None;
@@ -1719,6 +1733,7 @@ impl Editor {
             }
         };
         self.uv_view.target = Some(next_target);
+        self.uv_view.basis = None;
         if keeps_selection {
             self.uv_view.points =
                 self.uv_view.points.iter().filter_map(|&id| draft.layout.fans.get(id as usize).copied()).collect();
@@ -2088,7 +2103,8 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. }))
         {
-            self.uv_view.select_island(island, false);
+            let keys = self.active_modifiers();
+            self.uv_view.select_island(island, Modify::from_keys(keys.shift, keys.ctrl));
         }
         true
     }
@@ -2583,7 +2599,7 @@ mod tests {
         let first = ids[0];
         let other = *ids.iter().find(|&&id| id != first).unwrap();
         let before = ed.scene.active().mesh.to_data();
-        ed.uv_view.select_island(Some(first), false);
+        ed.uv_view.select_island(Some(first), Modify::Replace);
         preview(&mut ed, &ctx, LayoutRequest::RelaxShells(vec![first]));
         let draft = ed.uv_view.draft.as_ref().unwrap();
         assert!(draft.review.stretched.is_empty());
@@ -2595,7 +2611,7 @@ mod tests {
         }
         ed.cancel_unwrap();
         assert_eq!(ed.uv_view.selected, [first]);
-        ed.uv_view.select_island(Some(other), true);
+        ed.uv_view.select_island(Some(other), Modify::Add);
         preview(&mut ed, &ctx, LayoutRequest::RelaxShells(vec![first, other]));
         assert!(ed.apply_unwrap());
         assert_eq!(ed.uv_view.selected, [first, other]);
@@ -2702,7 +2718,7 @@ mod tests {
         let selected = layout.pick(Vec2::new(0.2, 0.02), None).unwrap();
         let stationary = layout.islands.iter().position(|&id| id != selected).unwrap();
         assert_eq!(layout.islands.iter().filter(|&&id| id == selected).count(), 4);
-        editor.uv_view.select_island(Some(selected), false);
+        editor.uv_view.select_island(Some(selected), Modify::Replace);
         preview(&mut editor, &ctx, LayoutRequest::ReunwrapIsland(selected));
         let draft = editor.uv_view.draft.as_ref().unwrap();
         assert!(
@@ -2753,7 +2769,7 @@ mod tests {
         let layout = editor.uv_view.layout.as_ref().unwrap();
         let island = layout.pick(pinned_uv, None).unwrap();
         let pin = layout.pick_pin(pinned_uv, 0.01, Some(island)).unwrap();
-        editor.uv_view.select_island(Some(island), false);
+        editor.uv_view.select_island(Some(island), Modify::Replace);
         editor.uv_view.set_component(Component::Shell);
         assert_eq!(editor.uv_view.selected, [island]);
         editor.edit_uv_pins(Some(pin));
@@ -2835,8 +2851,8 @@ mod tests {
         let stationary = layout.pick(Vec2::new(0.7, 0.15), None).unwrap() as usize - 1;
         let pivot = layout.selection_pivot(&[first, second]).unwrap();
         assert!(pivot.abs_diff_eq(Vec2::new(0.3, 0.2), 1e-6));
-        editor.uv_view.select_island(Some(first), false);
-        editor.uv_view.select_island(Some(second), true);
+        editor.uv_view.select_island(Some(first), Modify::Replace);
+        editor.uv_view.select_island(Some(second), Modify::Add);
         assert_eq!(editor.uv_view.selected, vec![first, second]);
         let transform = IslandTransform { pivot, translation: Vec2::Y * 0.2, angle: 0.7, scale: 1.25 };
         let request = || LayoutRequest::Transform { islands: vec![first, second], transform };
@@ -2925,7 +2941,7 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&mut editor, &ctx);
         editor.uv_view.finish_pending_layout();
-        editor.uv_view.select_island(Some(1), false);
+        editor.uv_view.select_island(Some(1), Modify::Replace);
         editor.uv_view.island_editor.enable_test_move();
 
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));

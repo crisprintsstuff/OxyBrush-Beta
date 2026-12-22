@@ -13,7 +13,7 @@ pub(super) enum EdgeEdit {
 #[derive(Default)]
 pub(super) struct EdgeEditor {
     // The value records whether the edge is shared by two UV faces.
-    selection: BTreeMap<UvEdge, bool>,
+    pub(super) selection: BTreeMap<UvEdge, bool>,
     pan: Vec2,
     zoom: f32,
     fitted_bounds: Option<[Vec2; 2]>,
@@ -64,23 +64,8 @@ impl EdgeEditor {
         self.selection.contains_key(&edge)
     }
 
-    pub(super) fn select(&mut self, hit: Option<(UvEdge, bool)>, extend: bool) {
-        if !extend {
-            self.clear();
-        }
-        if let Some((edge, shared)) = hit
-            && self.selection.remove(&edge).is_none()
-        {
-            self.selection.insert(edge, shared);
-        }
-    }
-
     pub(super) fn clear(&mut self) {
         self.selection.clear();
-    }
-
-    pub(super) fn extend(&mut self, edges: impl IntoIterator<Item = (UvEdge, bool)>) {
-        self.selection.extend(edges);
     }
 
     pub(super) fn selection(&self) -> impl Iterator<Item = UvEdge> + '_ {

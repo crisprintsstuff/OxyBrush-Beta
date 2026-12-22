@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **UV selection.** Shift adds and Ctrl/Cmd removes UVs with clicks and area tools. Use **Select all** or **Select linked** in the UV pane. Switching between points, edges and shells keeps the selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
+
 ## [6.0.0-beta.15] - 2026-12-22
 
 ### Added

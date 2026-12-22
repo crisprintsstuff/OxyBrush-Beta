@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use egui::{Painter, PointerButton, Pos2, Response, Stroke, Ui};
 use glam::Vec2;
 use oxy_topo::uv_edit::UvEdge;
 
-use super::{Layout, edges::UvCanvas};
+use super::{Layout, UvView, edges::UvCanvas};
 use crate::{
     editor::{SelectShape, point_in_polygon},
     select_shapes::select_outline,
@@ -27,7 +27,6 @@ pub(super) struct SelectionGesture {
 
 pub(super) struct Area {
     outline: Vec<Vec2>,
-    pub extend: bool,
 }
 
 #[derive(Default)]
@@ -35,6 +34,201 @@ pub(super) struct Hits {
     pub points: Vec<u32>,
     pub edges: Vec<(UvEdge, bool)>,
     pub shells: BTreeSet<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Modify {
+    Replace,
+    Add,
+    Remove,
+}
+
+impl Modify {
+    pub(super) fn from_keys(shift: bool, command: bool) -> Self {
+        if command {
+            Self::Remove
+        } else if shift {
+            Self::Add
+        } else {
+            Self::Replace
+        }
+    }
+}
+
+// Retain the exact selection across mode changes. Projecting a projection
+// (one point -> shell -> points) would otherwise grow it on every round trip.
+pub(super) enum Basis {
+    Points(HashSet<u32>),
+    Edges(BTreeMap<UvEdge, bool>),
+    Shells(Vec<u32>),
+}
+
+impl Layout {
+    fn components(&self, mode: Component, include: impl Fn(u32) -> bool) -> Hits {
+        let mut hits = Hits::default();
+        match mode {
+            Component::Point => {
+                for (corner, &fan) in self.fans.iter().enumerate() {
+                    let id = self.islands[corner / 3];
+                    if corner == fan as usize && id != 0 && include(id) {
+                        hits.points.push(fan);
+                    }
+                }
+            }
+            Component::Edge => {
+                for edge in &self.edges {
+                    if include(self.islands[edge.face]) {
+                        hits.edges.push((edge.key(), edge.shared));
+                    }
+                }
+            }
+            Component::Shell => hits.shells.extend(self.island_bounds.keys().copied().filter(|&id| include(id))),
+        }
+        hits
+    }
+}
+
+impl super::Edge {
+    pub(super) fn key(&self) -> UvEdge {
+        UvEdge { face: self.face, vertices: self.vertices }
+    }
+
+    fn fans(&self, layout: &Layout) -> [u32; 2] {
+        self.corners.map(|corner| layout.fans[3 * self.face + corner as usize])
+    }
+}
+
+impl UvView {
+    pub(super) fn set_component(&mut self, mode: Component) {
+        if self.component == mode {
+            return;
+        }
+        self.selection_gesture.cancel();
+        self.island_editor.cancel();
+        if self.selection_count() == 0 && self.basis.is_none() {
+            self.component = mode;
+            return;
+        }
+        let basis = self.basis.take().unwrap_or_else(|| match self.component {
+            Component::Point => Basis::Points(std::mem::take(&mut self.points)),
+            Component::Edge => Basis::Edges(std::mem::take(&mut self.edge_editor.selection)),
+            Component::Shell => Basis::Shells(std::mem::take(&mut self.selected)),
+        });
+        self.component = mode;
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.points.clear();
+        self.edge_editor.clear();
+        self.selected.clear();
+        let Some(layout) = &self.layout else { return };
+        match (mode, basis) {
+            (Component::Point, Basis::Points(points)) => self.points = points,
+            (Component::Edge, Basis::Edges(edges)) => self.edge_editor.selection = edges,
+            (Component::Shell, Basis::Shells(shells)) => self.selected = shells,
+            (_, basis) => {
+                let mut hits = Hits::default();
+                match &basis {
+                    Basis::Points(points) if mode == Component::Edge => {
+                        for edge in &layout.edges {
+                            if edge.fans(layout).iter().any(|id| points.contains(id)) {
+                                hits.edges.push((edge.key(), edge.shared));
+                            }
+                        }
+                    }
+                    Basis::Edges(edges) if mode == Component::Point => {
+                        for edge in &layout.edges {
+                            if edges.contains_key(&edge.key()) {
+                                hits.points.extend(edge.fans(layout));
+                            }
+                        }
+                    }
+                    Basis::Points(points) => hits.shells.extend(points.iter().map(|&p| layout.islands[p as usize / 3])),
+                    Basis::Edges(edges) => hits.shells.extend(edges.keys().map(|e| layout.islands[e.face])),
+                    Basis::Shells(shells) => {
+                        let ids: HashSet<_> = shells.iter().copied().collect();
+                        hits = layout.components(mode, |id| ids.contains(&id));
+                    }
+                }
+                self.points.extend(hits.points);
+                self.edge_editor.selection.extend(hits.edges);
+                self.selected.extend(hits.shells);
+                self.basis = Some(basis);
+            }
+        }
+    }
+
+    pub(super) fn select_hits(&mut self, hits: Hits, change: Modify) {
+        let before = self.selection_count();
+        if change == Modify::Replace {
+            self.points.clear();
+            self.edge_editor.clear();
+            self.selected.clear();
+        }
+        if change == Modify::Remove {
+            for p in hits.points {
+                self.points.remove(&p);
+            }
+            for (edge, _) in hits.edges {
+                self.edge_editor.selection.remove(&edge);
+            }
+            if !hits.shells.is_empty() {
+                self.selected.retain(|id| !hits.shells.contains(id));
+            }
+        } else {
+            self.points.extend(hits.points);
+            self.edge_editor.selection.extend(hits.edges);
+            if !hits.shells.is_empty() {
+                let mut new = hits.shells;
+                for id in &self.selected {
+                    new.remove(id);
+                }
+                self.selected.extend(new);
+            }
+        }
+        if change == Modify::Replace || before != self.selection_count() {
+            self.basis = None;
+            self.selection_revision = self.selection_revision.wrapping_add(1);
+            self.island_editor.cancel();
+        }
+    }
+
+    pub(crate) fn selection_count(&self) -> usize {
+        match self.component {
+            Component::Point => self.points.len(),
+            Component::Edge => self.edge_editor.selection.len(),
+            Component::Shell => self.selected.len(),
+        }
+    }
+
+    pub(super) fn select_all(&mut self) {
+        if let Some(layout) = &self.layout {
+            self.select_hits(layout.components(self.component, |_| true), Modify::Replace);
+        }
+    }
+
+    pub(super) fn link_at(&mut self, uv: Vec2) {
+        let Some(layout) = &self.layout else { return };
+        if let Some(id) = layout.pick(uv, self.selected.last().copied()) {
+            self.select_hits(layout.components(self.component, |shell| shell == id), Modify::Add);
+        }
+    }
+
+    pub(super) fn select_linked(&mut self) {
+        let Some(layout) = &self.layout else { return };
+        if self.selection_count() == 0 {
+            return;
+        }
+        // The mesh can have different UVs on each side of a seam, or
+        // unrelated shells at identical coordinates. Use UV island IDs.
+        let ids: HashSet<_> = match self.component {
+            Component::Point => self.points.iter().map(|&p| layout.islands[p as usize / 3]).collect(),
+            Component::Edge => self.edge_editor.selection().map(|e| layout.islands[e.face]).collect(),
+            Component::Shell => {
+                self.basis = None;
+                return;
+            }
+        };
+        self.select_hits(layout.components(self.component, |id| ids.contains(&id)), Modify::Replace);
+    }
 }
 
 impl SelectionGesture {
@@ -51,7 +245,7 @@ impl SelectionGesture {
         self.path.clear();
     }
 
-    pub fn update(&mut self, response: &Response, release: Option<(Pos2, bool)>) -> Option<Area> {
+    pub fn update(&mut self, response: &Response, release: Option<Pos2>) -> Option<Area> {
         if response.ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.cancel();
             return None;
@@ -66,7 +260,7 @@ impl SelectionGesture {
             self.cancel();
         }
         let first = *self.path.first()?;
-        let point = release.filter(|_| stopped).map(|(pos, _)| pos).or_else(|| response.interact_pointer_pos());
+        let point = release.filter(|_| stopped).or_else(|| response.interact_pointer_pos());
         if let Some(pos) = point {
             let p = vec2(pos);
             if self.shape == SelectShape::Lasso {
@@ -86,9 +280,7 @@ impl SelectionGesture {
             let meaningful = self.path.len() > 1 && self.path.iter().any(|&p| p.distance_squared(first) > 4.0);
             let outline = meaningful.then(|| select_outline(self.shape, &self.path));
             self.cancel();
-            return outline
-                .filter(|outline| outline.len() >= 3)
-                .map(|outline| Area { outline, extend: release.is_some_and(|(_, shift)| shift) });
+            return outline.filter(|outline| outline.len() >= 3).map(|outline| Area { outline });
         }
         None
     }
@@ -141,7 +333,7 @@ fn hits_uv(layout: &Layout, outline: &[Vec2], component: Component) -> Hits {
         Component::Edge => {
             for edge in &layout.edges {
                 if hits_segment(edge.positions) {
-                    hits.edges.push((UvEdge { face: edge.face, vertices: edge.vertices }, edge.shared));
+                    hits.edges.push((edge.key(), edge.shared));
                 }
             }
         }
@@ -174,6 +366,114 @@ fn crosses(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seam_view() -> UvView {
+        // Second shell shares source vertices with the first. Third shell
+        // has different vertices but lies exactly over the first.
+        let card = [Vec2::ZERO, Vec2::X, Vec2::Y];
+        let layout = Layout::build(
+            vec![[0, 1, 2], [2, 1, 3], [1, 3, 4], [5, 6, 7], [8, 9, 10]],
+            vec![card, [Vec2::Y, Vec2::X, Vec2::ONE], card.map(|p| p + 2.0 * Vec2::X), card, [Vec2::ZERO; 3]],
+        );
+        UvView { layout: Some(layout), ..Default::default() }
+    }
+
+    fn point(p: u32) -> Hits {
+        Hits { points: vec![p], ..Default::default() }
+    }
+
+    #[test]
+    fn linked_uses_uv_connectivity_and_all_includes_other_tiles_but_skips_degenerate_faces() {
+        let mut view = seam_view();
+        view.link_at(Vec2::new(2.1, 0.1));
+        assert_eq!(view.selected, [3]);
+        view.link_at(Vec2::splat(0.1));
+        assert_eq!(view.selected, [3, 1]);
+        view.set_component(Component::Point);
+        view.select_hits(point(1), Modify::Replace);
+        view.select_linked();
+        assert_eq!(view.points, HashSet::from([0, 1, 2, 5]));
+        view.select_hits(point(9), Modify::Add);
+        view.select_linked();
+        assert_eq!(view.points, HashSet::from([0, 1, 2, 5, 9, 10, 11]));
+        view.select_all();
+        assert_eq!(view.selection_count(), 10);
+
+        view.set_component(Component::Edge);
+        let border = UvEdge { face: 1, vertices: [1, 3] };
+        view.select_hits(Hits { edges: vec![(border, false)], ..Hits::default() }, Modify::Replace);
+        view.select_linked();
+        assert_eq!(view.selection_count(), 5);
+        assert!(view.edge_editor.selection().all(|e| e.face < 2));
+        assert_eq!(view.edge_editor.selection.values().filter(|&&shared| shared).count(), 1);
+        view.select_all();
+        assert_eq!(view.selection_count(), 11);
+        view.set_component(Component::Shell);
+        view.select_all();
+        assert_eq!(view.selected, [1, 3, 4]);
+    }
+
+    #[test]
+    fn round_trips_restore_exact_components_until_the_converted_selection_changes() {
+        let mut view = seam_view();
+        view.set_component(Component::Point);
+        view.select_hits(point(1), Modify::Replace);
+        view.set_component(Component::Shell);
+        assert_eq!(view.selected, [1]);
+        view.set_component(Component::Edge);
+        assert_eq!(view.selection_count(), 3);
+        view.set_component(Component::Point);
+        assert_eq!(view.points, HashSet::from([1]));
+
+        view.set_component(Component::Edge);
+        let edge = UvEdge { face: 1, vertices: [1, 3] };
+        let hit = || Hits { edges: vec![(edge, false)], ..Hits::default() };
+        view.select_hits(hit(), Modify::Replace);
+        view.select_hits(hit(), Modify::Add);
+        view.set_component(Component::Point);
+        assert_eq!(view.points, HashSet::from([1, 5]));
+        view.set_component(Component::Shell);
+        assert_eq!(view.selected, [1]);
+        view.select_island(Some(1), Modify::Add);
+        view.select_island(Some(4), Modify::Remove);
+        view.set_component(Component::Edge);
+        assert_eq!(view.edge_editor.selection, BTreeMap::from([(edge, false)]));
+        view.select_hits(hit(), Modify::Remove);
+        view.set_component(Component::Shell);
+        assert!(view.selected.is_empty());
+
+        view.select_island(Some(3), Modify::Replace);
+        view.select_island(Some(1), Modify::Add);
+        view.set_component(Component::Point);
+        assert_eq!(view.selection_count(), 7);
+        view.set_component(Component::Edge);
+        assert_eq!(view.selection_count(), 8);
+        view.set_component(Component::Shell);
+        assert_eq!(view.selected, [3, 1]);
+        view.set_component(Component::Point);
+        view.select_hits(point(6), Modify::Remove);
+        view.set_component(Component::Shell);
+        view.set_component(Component::Point);
+        assert_eq!(view.selection_count(), 6);
+        assert!(!view.points.contains(&6));
+    }
+
+    #[test]
+    fn area_modifiers_add_once_and_remove_only_hits_in_every_mode() {
+        for (mode, total) in [(Component::Point, 10), (Component::Edge, 11), (Component::Shell, 3)] {
+            let mut view = seam_view();
+            view.set_component(mode);
+            let outline = select_outline(SelectShape::Rectangle, &[Vec2::new(1.9, -0.1), Vec2::new(3.1, 1.1)]);
+            let hits = |view: &UvView| hits_uv(view.layout.as_ref().unwrap(), &outline, mode);
+            view.select_all();
+            view.select_hits(hits(&view), Modify::from_keys(true, true));
+            assert_eq!(view.selection_count(), total - if mode == Component::Shell { 1 } else { 3 });
+            for _ in 0..2 {
+                view.select_hits(hits(&view), Modify::from_keys(true, false));
+                assert_eq!(view.selection_count(), total);
+            }
+        }
+    }
 
     #[test]
     fn area_selection_distinguishes_points_crossed_edges_and_shells() {
