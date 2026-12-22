@@ -209,7 +209,8 @@ interior marks remain cuts. Fit new shells into available tile space and
 respect pins. All other corners keep their exact coordinates. If there
 is no safe fit or pins would close a cut, leave the layout unchanged.
 
-If the direct flattening puts more than 5% of the region's triangles
+**Allow extra cuts** is off by default and shared with **Unwrap by…**.
+Only when enabled, if direct flattening puts more than 5% of the region's triangles
 above 2:1 stretch, compare a layout with extra cuts. Use the alternative
 only if it reduces that count. This comparison happens before fitting
 pins and placing shells.
@@ -254,8 +255,15 @@ Mark one path along the side from rim to rim. The combined mode can then
 lay out two disks and a continuous strip. For curved disks, try a
 free-boundary conformal fit and check winding, distortion and overlap
 before accepting it. The solve has a shared work budget across groups.
-If the required cuts cannot yield a valid packed layout, automatic
-charting may introduce more cuts. One group can produce several shells.
+By default the solver stops if those cuts cannot produce a packed
+layout. UVs and marks stay intact. For closed regions or tubes, add
+opening seams and choose **Face groups + marked seams**.
+
+Enable **Allow extra cuts** before unwrapping to allow automatic charting
+if the first attempt fails. It may split multiple groups across the piece.
+This option also applies to all and selected seam regions. It defaults
+off in a new UV view and leaves **Auto Unwrap** unchanged. **Show group
+borders** and **Show cuts** control only the cyan overlay.
 
 The preview counts group border edges and additional automatic cuts.
 Cyan shows proposed cuts and orange shows included marks. Review the

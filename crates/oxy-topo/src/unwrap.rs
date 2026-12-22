@@ -67,19 +67,31 @@ pub(crate) fn unwrap_group_charts(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
+    extra: ExtraCuts,
 ) -> Result<Unwrapped, UnwrapError> {
-    unwrap_layout(positions, triangles, seams, &[], ChartMode::Groups)
+    let mode = if extra == ExtraCuts::Allow { ChartMode::Groups } else { ChartMode::RequiredOnly };
+    unwrap_layout(positions, triangles, seams, &[], mode)
 }
 
 pub(crate) fn unwrap_region_charts(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
+    extra: ExtraCuts,
 ) -> Result<Unwrapped, UnwrapError> {
-    unwrap_layout(positions, triangles, seams, &[], ChartMode::Region)
+    let mode = if extra == ExtraCuts::Allow { ChartMode::Region } else { ChartMode::RequiredOnly };
+    unwrap_layout(positions, triangles, seams, &[], mode)
+}
+
+/// Decide whether manual unwrapping may split regions beyond the supplied cuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtraCuts {
+    Forbid,
+    Allow,
 }
 
 enum ChartMode {
+    RequiredOnly,
     Automatic,
     Groups,
     Region,
@@ -110,9 +122,14 @@ fn unwrap_layout(
     // Bound the extra work across all charts, in free vertex iterations.
     let solve_budget = match mode {
         ChartMode::Automatic => 0,
-        ChartMode::Groups | ChartMode::Region => 48_000_000,
+        ChartMode::RequiredOnly | ChartMode::Groups | ChartMode::Region => 48_000_000,
     };
-    if let Ok(result) = flatten_and_pack(positions, &marked, marked_count, solve_budget) {
+    let initial = flatten_and_pack(positions, &marked, marked_count, solve_budget);
+    // A fallback here would recut even unrelated regions of the mesh.
+    if matches!(mode, ChartMode::RequiredOnly) {
+        return initial;
+    }
+    if let Ok(result) = initial {
         // A disk can be valid but compress a branching surface into its
         // narrow rim. Try extra cuts only for a focused region with more
         // than 5% of triangles above the 2:1 stretch warning threshold.
@@ -545,15 +562,21 @@ mod tests {
         let profile = [(0.5, 0.), (1., 0.5), (1., 1.)];
         let mesh = oxy_mesh::primitives::lathe(&profile, 8, false, true);
         let (p, t) = (&mesh.positions, &mesh.triangles);
-        let single = unwrap_group_charts(p, t, &[]).unwrap();
-        let region = unwrap_region_charts(p, t, &[]).unwrap();
+        let single = unwrap_group_charts(p, t, &[], ExtraCuts::Forbid).unwrap();
+        let region = unwrap_region_charts(p, t, &[], ExtraCuts::Allow).unwrap();
+        let strict = unwrap_region_charts(p, t, &[], ExtraCuts::Forbid).unwrap();
+        assert_eq!(strict.corners, single.corners);
+        assert_eq!(strict.automatic_cuts, 0);
         assert_eq!(single.automatic_cuts, 0);
         assert!(region.automatic_cuts > 0);
         assert!(stretch_count(p, t, &region.corners) < stretch_count(p, t, &single.corners));
         assert_eq!(check_overlaps(&region.corners), (vec![], true));
 
         let plane = oxy_mesh::primitives::plane(4, 2.);
-        assert_eq!(unwrap_region_charts(&plane.positions, &plane.triangles, &[]).unwrap().automatic_cuts, 0);
+        assert_eq!(
+            unwrap_region_charts(&plane.positions, &plane.triangles, &[], ExtraCuts::Allow).unwrap().automatic_cuts,
+            0
+        );
     }
 
     #[test]

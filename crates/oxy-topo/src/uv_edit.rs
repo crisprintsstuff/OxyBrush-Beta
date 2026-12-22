@@ -24,6 +24,10 @@ pub use transform::{
     IslandTransform, TransformedIslands, transform_corners, transform_corners_affine, transform_islands,
 };
 
+// Manual unwrapping with explicit permission to introduce additional cuts.
+pub use face_groups::unwrap_face_groups_with_cuts;
+pub use region_unwrap::unwrap_seam_region_with_cuts;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UvEdge {
     pub face: usize,

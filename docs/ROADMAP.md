@@ -82,7 +82,7 @@ Shared SDF preview API last updated 2026-12-21 for styled pages.
 | **UV seam waypoints** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-waypoints) Steer a seam through several points, revise the path or close a loop, then mark it in one Undo step. |
 | **Shortest seam paths** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#shortest-seam-paths) Shift+click two vertices to bridge a gap across irregular junctions or clear a marked path. |
 | **UV seam loops** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-marking) Hold Ctrl/Cmd to preview an edge loop, then click to mark or clear it in one Undo step. |
-| **Unwrap by face groups** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-by-face-groups) uses group borders alone or with marked seams, holds UV pins and previews additional cuts. |
+| **Unwrap by face groups** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-by-face-groups) uses group borders alone or with marked seams, holds UV pins and adds automatic cuts only with **Allow extra cuts**. Updated 2026-12-22. |
 | **Auto Unwrap** | [RFC 0067](rfcs/0067-texture-paint.md#keep-automatic-islands-connected) recovers thin faces on dense remeshes by retrying shell orientation inside the packing margin. |
 | **Project viewport** | [RFC 0088](rfcs/0088-project-viewport.md) saves working cameras, split layout, scene matcap, lights, and shading in `.oxb` projects. |
 | **Live Boolean** | [RFC 0086](rfcs/0086-live-boolean-preview.md) supports saved, ordered Boolean operations, bakes up to 512 cells, and sculpting an operand while the result updates. Previews reuse unchanged fields through modest changes in bounds. A Linux probe with four 480,000-triangle operands reduced the median bounds-growing move at resolution 128 from 1.77 s to 0.66 s. |

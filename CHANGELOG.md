@@ -13,6 +13,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Fixed
 
+- **Manual UV unwrapping.** Face groups and seam regions use only the requested cuts by default. Enable **Allow extra cuts** to let OxyBrush add splits. Auto Unwrap keeps automatic cuts. [RFC 0067](docs/rfcs/0067-texture-paint.md#unwrap-by-face-groups)
+
 - **Stitch chain** can now join short runs whose unselected ends touch. When a third shell blocks the join, review a new position for the unpinned pair before applying. Pins and unrelated UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#stitch-a-uv-chain)
 
 ## [6.0.0-beta.15] - 2026-12-22

@@ -10,7 +10,7 @@ use egui::{Color32, PointerButton, Pos2, Rect, Stroke, Ui};
 use glam::{DAffine2, Vec2};
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
-use oxy_topo::unwrap::UnwrapReview;
+use oxy_topo::unwrap::{ExtraCuts, UnwrapError, UnwrapReview};
 use oxy_topo::uv_edit::{self, UvEdge};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
@@ -577,7 +577,7 @@ impl UvView {
         }
     }
 
-    fn layout_controls(&self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
+    fn layout_controls(&mut self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             if self.draft.is_some() {
@@ -608,7 +608,11 @@ impl UvView {
                     action = Some(LayoutAction::Unwrap);
                 }
                 ui.add_enabled_ui(enabled, |ui| {
-                    ui.menu_button("Unwrap by…", |ui| {
+                    let config =
+                        egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    egui::menu::MenuButton::new("Unwrap by…").config(config).ui(ui, |ui| {
+                        self.regions.cut_option(ui);
+                        ui.separator();
                         for (mode, tip) in [
                             (
                                 GroupCuts::Borders,
@@ -971,11 +975,18 @@ impl UvView {
                         | DraftOperation::ReunwrapIsland { .. }
                         | DraftOperation::UnwrapRegion { .. }
                 ) {
-                    ui.checkbox(
-                        &mut draft.show_proposed,
-                        egui::RichText::new(format!("Proposed seams ({})", draft.proposed.len())).color(PROPOSED_COLOR),
-                    )
-                    .on_hover_text("Show the new cuts on the model and UV layout. Marked seams are orange.");
+                    let label = match draft.operation {
+                        DraftOperation::UnwrapGroups { extra: 0, .. } => "Show group borders",
+                        DraftOperation::UnwrapGroups { .. } | DraftOperation::UnwrapRegion { .. } => "Show cuts",
+                        _ => "Proposed seams",
+                    };
+                    if !draft.proposed.is_empty() {
+                        ui.checkbox(
+                            &mut draft.show_proposed,
+                            egui::RichText::new(format!("{label} ({})", draft.proposed.len())).color(PROPOSED_COLOR),
+                        )
+                        .on_hover_text("Only changes visibility. Marked seams are orange. Cancel to change the cuts.");
+                    }
                 }
                 if matches!(draft.operation, DraftOperation::StitchChain { .. }) {
                     ui.checkbox(
@@ -1451,6 +1462,7 @@ impl Editor {
             }
             _ => Vec::new(),
         };
+        let extra = if self.uv_view.regions.allow_extra_cuts { ExtraCuts::Allow } else { ExtraCuts::Forbid };
         let grouped = matches!(&request, LayoutRequest::UnwrapGroups(_));
         let uses_seams = unwrap
             || matches!(
@@ -1524,20 +1536,35 @@ impl Editor {
                 LayoutRequest::Transform { .. } | LayoutRequest::TransformCorners { .. } => "Updating UVs…",
             },
             worker: std::thread::spawn(move || {
-                let result = match request {
-                    LayoutRequest::UnwrapGroups(mode) => {
-                        uv_edit::unwrap_face_groups(&positions, &triangles, &groups, &seams, &uvs, &pins)
-                            .map(|result| {
-                                let operation = DraftOperation::UnwrapGroups {
-                                    mode,
-                                    borders: result.group_borders,
-                                    extra: result.automatic_cuts,
-                                    outside_base_tile: result.outside_base_tile,
-                                };
-                                (operation, result.corners, result.proposed_seams)
-                            })
-                            .map_err(|error| error.to_string())
+                let manual_error = |error: uv_edit::UvEditError| {
+                    if extra == ExtraCuts::Forbid
+                        && matches!(
+                            error,
+                            uv_edit::UvEditError::IslandUnwrap(
+                                UnwrapError::FlatteningFailed | UnwrapError::PackingFailed
+                            )
+                        )
+                    {
+                        "Cannot unwrap with these cuts alone. Include more marked seams or turn on Allow extra cuts."
+                            .to_owned()
+                    } else {
+                        error.to_string()
                     }
+                };
+                let result = match request {
+                    LayoutRequest::UnwrapGroups(mode) => uv_edit::unwrap_face_groups_with_cuts(
+                        &positions, &triangles, &groups, &seams, &uvs, &pins, extra,
+                    )
+                    .map(|result| {
+                        let operation = DraftOperation::UnwrapGroups {
+                            mode,
+                            borders: result.group_borders,
+                            extra: result.automatic_cuts,
+                            outside_base_tile: result.outside_base_tile,
+                        };
+                        (operation, result.corners, result.proposed_seams)
+                    })
+                    .map_err(manual_error),
                     LayoutRequest::Unwrap if pins.is_empty() => {
                         oxy_topo::unwrap::unwrap_and_pack_with_seam_hints(&positions, &triangles, &seams, &uvs)
                             .map(|result| {
@@ -1648,18 +1675,24 @@ impl Editor {
                             })
                             .map_err(|error| error.to_string())
                     }
-                    LayoutRequest::UnwrapRegion => {
-                        uv_edit::unwrap_seam_region(&positions, &triangles, &uvs, &seams, &selected_faces, &pins)
-                            .map(|result| {
-                                let operation = DraftOperation::UnwrapRegion {
-                                    faces: selected_faces.len(),
-                                    previous_stretch: result.previous_stretch,
-                                    outside_base_tile: result.outside_base_tile,
-                                };
-                                (operation, result.corners, result.proposed_seams)
-                            })
-                            .map_err(|error| error.to_string())
-                    }
+                    LayoutRequest::UnwrapRegion => uv_edit::unwrap_seam_region_with_cuts(
+                        &positions,
+                        &triangles,
+                        &uvs,
+                        &seams,
+                        &selected_faces,
+                        &pins,
+                        extra,
+                    )
+                    .map(|result| {
+                        let operation = DraftOperation::UnwrapRegion {
+                            faces: selected_faces.len(),
+                            previous_stretch: result.previous_stretch,
+                            outside_base_tile: result.outside_base_tile,
+                        };
+                        (operation, result.corners, result.proposed_seams)
+                    })
+                    .map_err(manual_error),
                     LayoutRequest::Unwrap | LayoutRequest::ReunwrapIsland(_) => {
                         uv_edit::reunwrap_island_with_pins(&positions, &triangles, &uvs, &seams, &selected_faces, &pins)
                             .map(|result| {
@@ -2587,6 +2620,37 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.uvs(), old.uv);
         ed.begin_layout_job(&ctx, LayoutRequest::UnwrapRegion, false);
         assert!(ed.uv_view.layout_job.is_none());
+    }
+
+    #[test]
+    fn uv_manual_unwrap_requires_permission_for_extra_cuts() {
+        let ctx = egui::Context::default();
+        let mut ed = paint_editor(oxy_mesh::primitives::cube(1, 1.0));
+        let original = ed.scene.active().mesh.to_data();
+        frame(&mut ed, &ctx);
+        let groups = || LayoutRequest::UnwrapGroups(GroupCuts::Borders);
+        ed.begin_layout_job(&ctx, groups(), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ed.uv_view.layout_job.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            frame(&mut ed, &ctx);
+            std::thread::yield_now();
+        }
+        assert!(ed.status.contains("Allow extra cuts"), "{}", ed.status);
+        assert!(!ed.uv_draft_active());
+        assert!(!ed.can_undo());
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+
+        preview(&mut ed, &ctx, LayoutRequest::Unwrap);
+        assert!(!ed.uv_view.draft.as_ref().unwrap().proposed.is_empty());
+        ed.cancel_unwrap();
+        ed.uv_view.regions.allow_extra_cuts = true;
+        preview(&mut ed, &ctx, groups());
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert!(matches!(draft.operation, DraftOperation::UnwrapGroups { extra, .. } if extra > 0));
+        assert!(ed.apply_unwrap());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
     }
 
     #[test]
