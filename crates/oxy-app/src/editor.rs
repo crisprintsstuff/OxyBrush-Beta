@@ -16262,6 +16262,59 @@ mod tests {
     }
 
     #[test]
+    fn uv_double_click_on_the_card_adds_and_removes_border_runs_without_an_edit() {
+        use egui::{Event, Modifiers as Keys};
+        let mut ed = editor_with_uv_card();
+        ed.canvas = [31., 55., 540., 440.];
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let original = ed.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert!(ed.uv_transform_shortcut(crate::keymap::Chord::parse("w").unwrap()));
+        let pair = |ed: &mut Editor, right: bool, modifiers| {
+            // Separate this pair from the previous toolbar click.
+            let time = ctx.input(|i| i.time) + 1.;
+            let _ = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {});
+            let mut dots = uv_frame(ed, &ctx, vec![])
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Circle(dot) if dot.radius == 1.6 || dot.radius == 3.2 => Some(dot.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let pos = if right { *dots.last().unwrap() } else { dots[0] };
+            let button =
+                |pressed| Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers };
+            uv_frame(ed, &ctx, vec![Event::PointerMoved(pos)]);
+            for _ in 0..2 {
+                uv_frame(ed, &ctx, vec![button(true)]);
+                uv_frame(ed, &ctx, vec![button(false)]);
+            }
+        };
+        pair(&mut ed, false, Keys::NONE);
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        pair(&mut ed, true, Keys::SHIFT);
+        assert_eq!(ed.uv_view.selection_count(), 8);
+        pair(&mut ed, false, Keys::COMMAND);
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        pair(&mut ed, true, Keys::CTRL);
+        assert_eq!(ed.uv_view.selection_count(), 0);
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        for _ in 0..2 {
+            ed.pointer = ed.retopo_project(Vec3::new(-0.99, 0., 0.));
+            ed.pointer_down(PointerButton::Primary);
+            ed.pointer_released();
+        }
+        assert_eq!(ed.uv_view.selection_count(), 3);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_transform_keys_and_handle_drags_leave_selection_gestures_available() {
         use crate::keymap::Chord;
         use egui::{Event, Modifiers as Keys, Pos2, vec2};

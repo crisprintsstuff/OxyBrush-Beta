@@ -53,9 +53,7 @@ impl EdgeEditor {
             {
                 action = Some(EdgeEdit::StitchChain(self.selection.keys().copied().collect()));
             }
-            if !self.selection.is_empty() {
-                ui.small(format!("{} selected", self.selection.len()));
-            }
+            ui.small(format!("{} selected", self.selection.len()));
         });
         action
     }

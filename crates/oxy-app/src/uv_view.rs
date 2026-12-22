@@ -17,6 +17,7 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 mod edges;
 mod island_transform;
+mod line;
 mod merge;
 mod regions;
 mod seam_loop;
@@ -76,6 +77,7 @@ pub(crate) struct UvView {
     regions: regions::Regions,
     component: Component,
     selection_gesture: SelectionGesture,
+    last_pick: Option<line::Click>,
     points: HashSet<u32>,
     selection_revision: u64,
     basis: Option<Basis>,
@@ -483,6 +485,7 @@ impl UvView {
             self.points.clear();
             self.selection_gesture.cancel();
             self.clear_islands();
+            self.last_pick = None;
             self.target = key;
             self.layout = None;
         }
@@ -846,7 +849,13 @@ impl UvView {
                         (Component::Edge, "UV edges"),
                         (Component::Shell, "UV shells"),
                     ] {
-                        if ui.selectable_label(self.component == mode, label).clicked() {
+                        let button = ui.selectable_label(self.component == mode, label);
+                        let button = match mode {
+                            Component::Point => button.on_hover_text("Double-click a border or aim just off a point along a row. Shift adds, Ctrl/Cmd removes."),
+                            Component::Edge => button.on_hover_text("Double-click a loop or matching border run. Shift adds, Ctrl/Cmd removes."),
+                            Component::Shell => button,
+                        };
+                        if button.clicked() {
                             self.paint_on_model = false;
                             self.set_component(mode);
                         }
@@ -1088,7 +1097,10 @@ impl UvView {
                 painter.add(egui::Shape::mesh(highlights));
             }
         }
-        let click = (!captured && pending.is_none() && response.clicked_by(PointerButton::Primary))
+        // The first click can place a transform handle under the second.
+        // A click without a drag may still complete the component gesture.
+        let double = response.double_clicked_by(PointerButton::Primary) && (editing_edges || editing_points);
+        let click = ((!captured || double) && pending.is_none() && response.clicked_by(PointerButton::Primary))
             .then(|| release.map(|(pos, _)| pos).or_else(|| response.interact_pointer_pos()))
             .flatten();
         let primary = self.selected.last().copied();
@@ -1213,9 +1225,27 @@ impl UvView {
         } else {
             island_click.map(|hit| Hits { shells: hit.into_iter().collect(), ..Hits::default() })
         };
-        if let Some(hits) = hits {
+        if let Some(mut hits) = hits {
             let keys = release.map_or_else(|| ui.input(|i| i.modifiers), |(_, keys)| keys);
-            self.select_hits(hits, Modify::from_keys(keys.shift, keys.ctrl || keys.command));
+            let change = Modify::from_keys(keys.shift, keys.ctrl || keys.command);
+            if let Some(pos) = click
+                && let Some(mesh) = mesh
+            {
+                let cursor = Vec2::new(pos.x, pos.y);
+                if line::Click::paired(&mut self.last_pick, &hits, cursor, change, line::Input::Pane { double }) {
+                    layout.expand_lines(mesh, &mut hits, |fan| {
+                        let i = fan as usize;
+                        let p = screen(layout.corners[i / 3][i % 3]);
+                        cursor - Vec2::new(p.x, p.y)
+                    });
+                } else if captured {
+                    self.last_pick = None;
+                    return action;
+                }
+            } else {
+                self.last_pick = None;
+            }
+            self.select_hits(hits, change);
             ui.ctx().request_repaint();
         }
         action
@@ -2255,24 +2285,30 @@ impl Editor {
         let tri = mesh.triangles[face];
         let keys = self.active_modifiers();
         let change = Modify::from_keys(keys.shift, keys.ctrl);
-        match self.uv_view.component {
+        let mut hits = match self.uv_view.component {
             Component::Point => {
-                let hits =
-                    self.closest_uv_vertex(position, tri).map(|v| layout.vertex_hits(mesh, v)).unwrap_or_default();
-                self.uv_view.select_hits(hits, change);
+                self.closest_uv_vertex(position, tri).map(|v| layout.vertex_hits(mesh, v)).unwrap_or_default()
             }
-            Component::Edge => {
-                let hits = self
-                    .closest_uv_edge(position, tri, |_| true)
-                    .map(|edge| layout.edge_hits(mesh, edge))
-                    .unwrap_or_default();
-                self.uv_view.select_hits(hits, change);
-            }
+            Component::Edge => self
+                .closest_uv_edge(position, tri, |_| true)
+                .map(|edge| layout.edge_hits(mesh, edge))
+                .unwrap_or_default(),
             Component::Shell => {
                 let island = layout.islands.get(face).copied().filter(|&id| id != 0);
                 self.uv_view.select_island(island, change);
+                return true;
             }
+        };
+        let mut last = self.uv_view.last_pick;
+        if line::Click::paired(&mut last, &hits, position / self.pixels_per_point, change, line::Input::Model) {
+            layout.expand_lines(mesh, &mut hits, |fan| {
+                let vertex = layout.vertex(mesh, fan);
+                self.retopo_project(mesh.positions[vertex as usize])
+                    .map_or(Vec2::ZERO, |p| (position - p) / self.pixels_per_point)
+            });
         }
+        self.uv_view.last_pick = last;
+        self.uv_view.select_hits(hits, change);
         true
     }
 }

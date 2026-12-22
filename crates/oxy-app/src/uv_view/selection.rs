@@ -81,18 +81,23 @@ impl Layout {
         hits
     }
 
+    // The layout stores each continuous edge only on its first face.
+    // Search the two face-ordered runs without scanning the whole mesh.
+    pub(super) fn owned_edges(&self, face: usize, shared: bool) -> impl Iterator<Item = &super::Edge> {
+        let (border, interior) = self.edges.split_at(self.edges.partition_point(|e| !e.shared));
+        let run = if shared { interior } else { border };
+        let start = run.partition_point(|e| e.face < face);
+        run[start..].iter().take_while(move |e| e.face == face)
+    }
+
     pub(super) fn edge_hits(&self, mesh: &Mesh, vertices: [u32; 2]) -> Hits {
         let mut hits = Hits::default();
-        // The layout stores each continuous edge only on its first face.
-        // Search both face-ordered runs instead of scanning the entire mesh.
-        let (border, shared) = self.edges.split_at(self.edges.partition_point(|e| !e.shared));
         for face in mesh.vertex_triangles(vertices[0]).iter().map(|f| f as usize) {
             if !mesh.triangles[face].contains(&vertices[1]) {
                 continue;
             }
-            for run in [border, shared] {
-                let start = run.partition_point(|e| e.face < face);
-                for edge in run[start..].iter().take_while(|e| e.face == face) {
+            for shared in [false, true] {
+                for edge in self.owned_edges(face, shared) {
                     if edge.vertices != vertices {
                         continue;
                     }
@@ -145,7 +150,7 @@ impl super::Edge {
         UvEdge { face: self.face, vertices: self.vertices }
     }
 
-    fn fans(&self, layout: &Layout) -> [u32; 2] {
+    pub(super) fn fans(&self, layout: &Layout) -> [u32; 2] {
         self.corners.map(|corner| layout.fans[3 * self.face + corner as usize])
     }
 }
@@ -155,6 +160,7 @@ impl UvView {
         if self.component == mode {
             return;
         }
+        self.last_pick = None;
         self.selection_gesture.cancel();
         self.island_editor.cancel();
         if self.selection_count() == 0 && self.basis.is_none() {

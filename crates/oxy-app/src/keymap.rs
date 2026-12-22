@@ -1282,6 +1282,7 @@ impl Keymap {
             "Adjust depth with Voxel Sculpt’s Carve Path or Add Clay".into(),
         ));
         rows.push(("Click the model in UV Inspect".into(), "Select a shell or all matching UV points or edges".into()));
+        rows.push(("Double-click in UV Inspect".into(), "Select a point or edge row or a matching border run".into()));
         rows.push(("Shift or Ctrl/Cmd in UV Inspect".into(), "Add or remove UVs in either view".into()));
         rows.push(("Right-click in UV points".into(), "Place the UV cursor for Merge".into()));
         rows.push(("W / E / R in UV Inspect".into(), "Move / Scale / Rotate UVs".into()));

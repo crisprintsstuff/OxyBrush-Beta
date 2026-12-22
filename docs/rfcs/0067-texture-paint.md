@@ -42,6 +42,26 @@ containing shells. A shell projects to all its points or edges. Until the
 selection changes, each switch uses the original selection, so returning
 to the original mode restores even a single point or a partial border.
 
+### Double-click UV rows and borders
+
+In **Inspect**, double-click a **UV edge** to follow its row in both
+directions. A closed loop stops when it reaches the start. Interior rows
+pass straight through regular four-way junctions, skipping triangulation
+diagonals. They stop at irregular junctions, hidden faces, marked seams
+and UV borders. Double-click a border to follow the continuous run where
+the opposite UVs also stay connected. The run stops at a slit tip, a
+branch or the change from a paired seam to an open mesh rim.
+
+In **UV points**, double-click just off the center of a point toward
+the desired row. An exact center hit favors the most horizontal row
+on screen. Border points follow the border. At an ambiguous junction,
+the point alone stays selected.
+
+In the UV pane, the gesture follows only the picked UV copy. On the
+model, it follows each visible copy independently. Hold Shift to add or
+Ctrl/Cmd to remove the run. The same modifier must apply to both clicks.
+A drag on a transform handle still transforms the selection.
+
 ### Pick UVs on the model
 
 With a layout open, Inspect uses the active piece’s visible surface for
