@@ -51,6 +51,12 @@ Quads and n-gons follow the model wire, stopping where a UV split
 separates their triangles. A click on overlapping UVs picks the first
 hit. Pick on the model to disambiguate.
 
+In **UV points** or **UV edges**, a light orange fill appears in both
+views when all the polygon’s points or all its perimeter edges are selected.
+Internal triangulation edges are optional. UV splits separate the two sides.
+Deselect any required point or edge to clear the fill. This cue leaves the
+active mode, selection and undo history unchanged.
+
 Switch to points for the corners of selected faces or to edges for their
 polygon edges, including edges shared by neighboring faces. From points
 or edges, switch to faces to see all incident faces on the selected UV
