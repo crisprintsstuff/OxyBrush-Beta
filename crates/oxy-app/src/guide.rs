@@ -258,7 +258,7 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
 - Choose Relax UVs to reduce stretch inside islands while holding their borders in place. Select one shell and choose Re-unwrap island to rebuild just that region. The surrounding UVs keep their coordinates. Both actions can be undone.\n\
 - Choose UV pins and click UV points to pin or unpin them. Zoom in to reach smaller points, or use Inspect to select an island before pinning points on overlapping charts. Relax, Re-unwrap island, and Auto Unwrap hold pinned coordinates. Use Clear pins to remove all pins on the piece. Pin edits save with the project and can be undone.\n\
 - Select components and choose the Move, Rotate, or Scale icon. Drag in the pane and release to commit one Undo step, or press Escape to cancel the drag. Enter precise values and choose Transform to apply them. Rotation and uniform scale use the selection's center. Pins follow the selection.\n\
-- In Inspect, select an island in the UV pane to see it on the model. Enable Pick islands to select from the model, and Checker to check for stretching. Switch to Inspect and turn off Pick islands and Checker when you are ready to paint. See Texture painting.",
+- In Inspect, click a vertex, edge, or face on the model to select UV points, edges, or a shell in the corresponding mode. A seam pick selects all matching copies. Click one side in the UV pane to choose the fixed border for Stitch. Drag empty space to orbit. Use Checker to inspect stretching. Enable Paint on model to use the brush, then choose a component mode to pick again. See Texture painting.",
     },
     Topic {
         title: "Texture painting",

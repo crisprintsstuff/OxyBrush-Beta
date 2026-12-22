@@ -33,6 +33,7 @@ fn xray_and_glass_respect_opaque_depth() {
     let target = RenderTarget { view: &view, size: (SIDE, SIDE), viewport: [4.0, 4.0, 56.0, 56.0], clear: true };
     let next_view = std::cell::Cell::new(None);
     let modeling_depth = std::cell::Cell::<Option<f32>>::new(None);
+    let point_visible = std::cell::Cell::new(false);
     let seam_visible = std::cell::Cell::new(false);
     let mut viewport = ViewportRenderer::new(&device, &queue, format);
     let mut front = oxy_mesh::primitives::icosphere(3, 0.85);
@@ -115,14 +116,21 @@ fn xray_and_glass_respect_opaque_depth() {
         viewport.set_reference_planes(&device, &queue, plane.into_iter());
         let depth = modeling_depth.get();
         let seam = seam_visible.get();
+        let point = point_visible.get();
         viewport.sync_modeling_edges(
             &device,
-            depth.map(|z| (item.id, [u64::from(z.to_bits()), 0, 0, seam.into()])),
+            depth.map(|z| (item.id, [u64::from(z.to_bits()), 0, point.into(), seam.into()])),
             || {
                 depth
-                    .map(|z| ModelingEdge {
-                        ends: [Vec3::new(-0.3, 0.0, z), Vec3::new(0.3, 0.0, z)],
-                        style: if seam { ModelingEdgeStyle::UvSeam } else { ModelingEdgeStyle::Crease(1.0) },
+                    .map(|z| {
+                        if point {
+                            ModelingEdge { ends: [Vec3::Z * z; 2], style: ModelingEdgeStyle::UvPoint }
+                        } else {
+                            ModelingEdge {
+                                ends: [Vec3::new(-0.3, 0.0, z), Vec3::new(0.3, 0.0, z)],
+                                style: if seam { ModelingEdgeStyle::UvSeam } else { ModelingEdgeStyle::Crease(1.0) },
+                            }
+                        }
                     })
                     .into_iter()
                     .collect()
@@ -212,6 +220,12 @@ fn xray_and_glass_respect_opaque_depth() {
     assert_eq!(render(&settings, &[item], None), solid, "a back-side UV seam is occluded");
     modeling_depth.set(Some(0.85));
     assert_ne!(render(&settings, &[item], None), solid, "a front-side UV seam stays visible");
+    point_visible.set(true);
+    let dot = render(&settings, &[item], None);
+    assert_ne!(sample(&dot, 33, 33), sample(&solid, 33, 33), "off-axis pixel inside UV dot");
+    assert_eq!(sample(&dot, 34, 34), sample(&solid, 34, 34), "corner outside UV dot");
+    modeling_depth.set(Some(-0.8));
+    assert_eq!(render(&settings, &[item], None), solid, "a back-side UV dot is occluded");
     modeling_depth.set(None);
     let mut xray = ViewSettings { xray: true, xray_scope: XrayScope::AllVisible, ..settings };
     let ghost = render(&xray, &[item], None);

@@ -30,6 +30,8 @@ struct Vertex {
 
 pub(super) struct ModelingPass {
     pipeline: wgpu::RenderPipeline,
+    dots: wgpu::RenderPipeline,
+    points: Option<(wgpu::Buffer, u32)>,
     key: Option<(u64, [u64; 4])>,
     lines: Option<(wgpu::Buffer, u32)>,
 }
@@ -41,7 +43,7 @@ impl ModelingPass {
         shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
     ) -> Self {
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mut desc = wgpu::RenderPipelineDescriptor {
             label: Some("oxy modeling edges"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
@@ -75,8 +77,22 @@ impl ModelingPass {
             }),
             multiview_mask: None,
             cache: None,
-        });
-        Self { pipeline, key: None, lines: None }
+        };
+        let pipeline = device.create_render_pipeline(&desc);
+        // A selected vertex needs only one world position, regardless of
+        // viewport size. Expand the disc on the GPU after camera projection.
+        desc.label = Some("oxy UV points");
+        desc.vertex.entry_point = Some("vs_uv_point");
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: 12,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        })];
+        desc.vertex.buffers = &buffers;
+        desc.primitive.topology = wgpu::PrimitiveTopology::TriangleStrip;
+        desc.fragment.as_mut().unwrap().entry_point = Some("fs_uv_point");
+        let dots = device.create_render_pipeline(&desc);
+        Self { pipeline, dots, key: None, lines: None, points: None }
     }
 
     pub(super) fn sync(
@@ -89,13 +105,19 @@ impl ModelingPass {
             return;
         }
         self.key = key;
+        self.points = None;
         self.lines = key.and_then(|_| {
             let edges = edges();
-            let mut vertices = Vec::<Vertex>::with_capacity(2 * edges.len());
+            let mut points = Vec::new();
+            let mut vertices = Vec::<Vertex>::new();
             for edge in edges {
                 let style = match edge.style {
                     ModelingEdgeStyle::Crease(amount) => amount,
-                    ModelingEdgeStyle::UvSeam | ModelingEdgeStyle::UvPoint => -1.0,
+                    ModelingEdgeStyle::UvSeam => -1.0,
+                    ModelingEdgeStyle::UvPoint => {
+                        points.push(edge.ends[0].to_array());
+                        continue;
+                    }
                     ModelingEdgeStyle::UvProposedSeam => -2.0,
                     ModelingEdgeStyle::UvLooseEnd => -3.0,
                 };
@@ -107,11 +129,6 @@ impl ModelingPass {
                             vertices.push(Vertex { position, style, offset });
                         }
                     }
-                } else if matches!(edge.style, ModelingEdgeStyle::UvPoint) {
-                    let position = edge.ends[0].to_array();
-                    for offset in [[-0.006, 0.0], [0.006, 0.0], [0.0, -0.008], [0.0, 0.008]] {
-                        vertices.push(Vertex { position, style, offset });
-                    }
                 } else {
                     vertices.extend(edge.ends.map(|position| Vertex {
                         position: position.to_array(),
@@ -119,6 +136,14 @@ impl ModelingPass {
                         offset: [0.0; 2],
                     }));
                 }
+            }
+            if !points.is_empty() {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("oxy selected UV points"),
+                    contents: bytemuck::cast_slice(&points),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                self.points = Some((buffer, points.len() as u32));
             }
             if vertices.is_empty() {
                 return None;
@@ -133,7 +158,8 @@ impl ModelingPass {
     }
 
     pub(super) fn shown<'a>(&self, mut items: impl Iterator<Item = &'a super::DrawItem>) -> bool {
-        self.lines.is_some() && self.key.is_some_and(|(id, _)| items.any(|item| item.id == id))
+        (self.lines.is_some() || self.points.is_some())
+            && self.key.is_some_and(|(id, _)| items.any(|item| item.id == id))
     }
 
     pub(super) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
@@ -141,6 +167,11 @@ impl ModelingPass {
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..*count, 0..1);
+        }
+        if let Some((buffer, count)) = &self.points {
+            pass.set_pipeline(&self.dots);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..4, 0..*count);
         }
     }
 }

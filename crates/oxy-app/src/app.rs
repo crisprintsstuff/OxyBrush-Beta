@@ -1203,7 +1203,8 @@ impl App {
         let retopo_piece = ed.retopo.as_ref().and_then(|r| r.cage_piece.filter(|&id| id != r.surface));
         // Poly Edit shows the piece's polygon edges as a depth-tested
         // wireframe, so the surface in front hides the edges behind it.
-        let tool_wire = ed.poly_wire_piece().or_else(|| ed.uv_seam_wire_piece());
+        let tool_wire =
+            ed.poly_wire_piece().or_else(|| ed.uv_seam_wire_piece()).or_else(|| ed.uv_component_wire_piece());
         let all_wires = ed.view.wireframe && ed.view.wireframe_opacity > 0.001;
         let paint_piece = (ed.texture_paint_active() && compare.is_none()).then_some(active);
         let uv_target = ed.uv_target();

@@ -3391,6 +3391,22 @@ impl Editor {
             self.drag = self.drag_for_nav(self.keymap.nav_action(nav_button, self.active_modifiers()), button);
             return;
         }
+        // Reserve UV clicks before the brush, curve and transform tools.
+        // Keep navigation on the other buttons and on empty space.
+        let editing_seams = self.uv_seam_wire_piece().is_some();
+        let picking_uvs = self.uv_picking();
+        let mask_preview = !self.brush_roles().ctrl && crate::texture_bake::active(self);
+        if !mask_preview && (editing_seams || picking_uvs || self.uv_draft_active()) {
+            let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
+            let picked = if editing_seams {
+                (action.is_none() || self.uv_seam_modifier()) && self.edit_uv_seam(p)
+            } else {
+                action.is_none() && picking_uvs && self.pick_uv_component(p)
+            };
+            self.drag =
+                if picked { Drag::None } else { self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button) };
+            return;
+        }
         if self.oxymorph_mix_focused() {
             let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
             self.drag = if action.is_none() && self.oxymorph_paint_start(p) {
@@ -3483,20 +3499,6 @@ impl Editor {
                 self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button)
             };
             self.dab_fur_on_press(p);
-            return;
-        }
-        let editing_seams = self.uv_seam_wire_piece().is_some();
-        let picking_uvs = self.uv_picking();
-        let mask_preview = !self.brush_roles().ctrl && crate::texture_bake::active(self);
-        if !mask_preview && (editing_seams || picking_uvs || self.uv_draft_active()) {
-            let action = self.keymap.nav_action(NavButton::Left, self.active_modifiers());
-            let picked = if editing_seams {
-                (action.is_none() || self.uv_seam_modifier()) && self.edit_uv_seam(p)
-            } else {
-                action.is_none() && picking_uvs && self.pick_uv_island(p)
-            };
-            self.drag =
-                if picked { Drag::None } else { self.drag_for_nav(Some(action.unwrap_or(NavAction::Orbit)), button) };
             return;
         }
         if self.texture_paint_active() && !self.brush_roles().ctrl {
@@ -15835,7 +15837,7 @@ mod tests {
         let original = ed.scene.active().mesh.to_data();
         assert_eq!(original.uv.len(), 4);
         let position = ed.camera.project(Vec3::new(-0.5, 0.1, 0.), ed.canvas_size()).unwrap();
-        assert!(ed.pick_uv_island(position));
+        assert!(ed.pick_uv_component(position));
         for apply in [false, true] {
             click_uv_button(&mut ed, &ctx, "Unwrap selected region…");
             wait(&mut ed, true);
@@ -15906,7 +15908,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let position = ed.camera.project(Vec3::new(-0.5, 0.1, 0.), ed.canvas_size()).unwrap();
-        assert!(ed.pick_uv_island(position));
+        assert!(ed.pick_uv_component(position));
         for apply in [false, true] {
             click_uv_button(&mut ed, &ctx, "Relax selected region…");
             while !ed.uv_draft_active() {
@@ -15954,7 +15956,7 @@ mod tests {
         ed.show_panels = true;
         let ctx = egui::Context::default();
         uv_frame(&mut ed, &ctx, vec![]);
-        ed.uv_view.enable_test_picking(ed.uv_target().unwrap());
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
         click_uv_button(&mut ed, &ctx, "UV edges");
         for apply in [false, true] {
             ed.uv_view.select_test_border(edge);
@@ -15996,9 +15998,9 @@ mod tests {
         ed.show_panels = true;
         let ctx = egui::Context::default();
         uv_frame(&mut ed, &ctx, vec![]);
-        ed.uv_view.enable_test_picking(ed.uv_target().unwrap());
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
         let position = ed.camera.project(Vec3::new(-0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
-        assert!(ed.pick_uv_island(position));
+        assert!(ed.pick_uv_component(position));
         let original = ed.scene.active().mesh.to_data();
         let click = |ed: &mut Editor, label: &str| {
             let version = ed.scene.active().mesh.uv_version();
@@ -16048,7 +16050,7 @@ mod tests {
         let ctx = egui::Context::default();
         uv_frame(&mut ed, &ctx, vec![]);
         let target = ed.uv_target().unwrap();
-        ed.uv_view.enable_test_picking(target);
+        ed.uv_view.finish_test_layout(target);
         click_uv_button(&mut ed, &ctx, "UV points");
         let dots = |ed: &mut Editor| {
             let mut dots: Vec<_> = uv_frame(ed, &ctx, vec![])
@@ -16114,6 +16116,86 @@ mod tests {
     }
 
     #[test]
+    fn uv_viewport_selects_seam_copies_in_both_panes_without_stroking() {
+        let mut ed = editor_with_uv_card();
+        ed.canvas = [31.0, 55.0, 540.0, 440.0];
+        ed.pixels_per_point = 1.5;
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        let before = ed.scene.active().mesh.to_data();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let pick = |ed: &mut Editor, x, y, shift, ctrl| {
+            ed.modifiers = Modifiers { shift, ctrl, alt: false };
+            ed.pointer = ed.retopo_project(Vec3::new(x, y, 0.0));
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::None));
+            ed.pointer_released();
+            ed.modifiers = Modifiers::default();
+        };
+
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert_eq!(ed.uv_component_wire_piece(), Some(ed.scene.active().id));
+        pick(&mut ed, -0.01, 0.79, false, false);
+        let mut selected = uv_frame(&mut ed, &ctx, vec![])
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Circle(dot) if dot.radius == 3.2 => Some(dot.center),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        selected.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(selected.len(), 2, "one vertex lights up both sides of the seam");
+        assert!(selected[1].x - selected[0].x > 10.);
+        pick(&mut ed, 0.01, 0.79, true, false);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        pick(&mut ed, 0.99, 0.79, true, false);
+        assert_eq!(ed.uv_view.selection_count(), 3);
+        pick(&mut ed, 0.01, 0.79, false, true);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+
+        ed.texture_paint = true;
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        pick(&mut ed, -0.01, 0., false, false);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        click_uv_button(&mut ed, &ctx, "UV shells");
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        pick(&mut ed, 0.01, 0., false, true);
+        assert_eq!(ed.uv_view.selection_count(), 0);
+        pick(&mut ed, 0.99, 0., false, false);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        pick(&mut ed, 0.55, 0.3, false, false);
+        assert_eq!(ed.uv_view.selection_count(), 0, "face interiors miss in edge mode");
+        click_uv_button(&mut ed, &ctx, "UV shells");
+        pick(&mut ed, -0.4, 0., false, false);
+        pick(&mut ed, 0.4, 0., true, false);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        pick(&mut ed, 0.4, 0., false, true);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+
+        ed.pointer = Some(Vec2::new(32., 56.));
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::Orbit));
+        ed.pointer_released();
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(ed.scene.active().render_textures.base_color.is_none());
+        assert!(!ed.can_undo());
+        click_uv_button(&mut ed, &ctx, "Paint on model");
+        assert!(!ed.uv_picking());
+        ed.pointer = ed.retopo_project(Vec3::new(0.5, 0., 0.));
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::TexturePaint(_)), "{}", ed.status);
+        ed.pointer_released();
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert!(ed.uv_picking());
+        ed.uv_view.open = false;
+        assert!(!ed.uv_picking());
+    }
+
+    #[test]
     fn picking_a_uv_island_in_the_viewport_leaves_the_project_untouched() {
         let mut ed = editor_with_uv_card();
         ed.texture_paint = true;
@@ -16129,7 +16211,7 @@ mod tests {
         });
         frame.textures_delta.clear();
         let target = ed.uv_target().expect("the UV pane should have a target");
-        ed.uv_view.enable_test_picking(target);
+        ed.uv_view.finish_test_layout(target);
         assert!(ed.uv_picking());
         let uvs = ed.scene.active().mesh.uvs();
         let left = uvs.iter().position(|triangle| triangle[0].x < 0.5).unwrap();

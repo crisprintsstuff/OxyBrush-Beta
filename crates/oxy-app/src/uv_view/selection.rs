@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use egui::{Painter, PointerButton, Pos2, Response, Stroke, Ui};
 use glam::Vec2;
+use oxy_mesh::Mesh;
 use oxy_topo::uv_edit::UvEdge;
 
 use super::{Layout, UvView, edges::UvCanvas};
@@ -64,6 +65,57 @@ pub(super) enum Basis {
 }
 
 impl Layout {
+    // Match source IDs, never positions. A seam may have several UV
+    // copies at identical coordinates, and unrelated shells can overlap.
+    fn visible_faces<'a>(&'a self, mesh: &'a Mesh, vertex: u32) -> impl Iterator<Item = usize> + 'a {
+        mesh.vertex_triangles(vertex).iter().map(|t| t as usize).filter(|&f| !mesh.hidden()[f] && self.islands[f] != 0)
+    }
+
+    pub(super) fn vertex_hits(&self, mesh: &Mesh, vertex: u32) -> Hits {
+        let mut hits = Hits::default();
+        for face in self.visible_faces(mesh, vertex) {
+            if let Some(corner) = mesh.triangles[face].iter().position(|&v| v == vertex) {
+                hits.points.push(self.fans[3 * face + corner]);
+            }
+        }
+        hits
+    }
+
+    pub(super) fn edge_hits(&self, mesh: &Mesh, vertices: [u32; 2]) -> Hits {
+        let mut hits = Hits::default();
+        // The layout stores each continuous edge only on its first face.
+        // Search both face-ordered runs instead of scanning the entire mesh.
+        let (border, shared) = self.edges.split_at(self.edges.partition_point(|e| !e.shared));
+        for face in mesh.vertex_triangles(vertices[0]).iter().map(|f| f as usize) {
+            if !mesh.triangles[face].contains(&vertices[1]) {
+                continue;
+            }
+            for run in [border, shared] {
+                let start = run.partition_point(|e| e.face < face);
+                for edge in run[start..].iter().take_while(|e| e.face == face) {
+                    if edge.vertices != vertices {
+                        continue;
+                    }
+                    // A continuous UV edge can be stored on a hidden
+                    // triangle while the other side is still visible.
+                    if !mesh.hidden()[face] || (edge.shared && self.has_visible_side(mesh, edge)) {
+                        hits.edges.push((edge.key(), edge.shared));
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    fn has_visible_side(&self, mesh: &Mesh, edge: &super::Edge) -> bool {
+        let fans = edge.fans(self);
+        self.visible_faces(mesh, edge.vertices[0]).any(|face| {
+            edge.vertices.iter().zip(fans).all(|(v, fan)| {
+                mesh.triangles[face].iter().position(|x| x == v).is_some_and(|c| self.fans[3 * face + c] == fan)
+            })
+        })
+    }
+
     fn components(&self, mode: Component, include: impl Fn(u32) -> bool) -> Hits {
         let mut hits = Hits::default();
         match mode {
@@ -366,6 +418,37 @@ fn crosses(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_picks_use_visible_uv_copies_even_if_the_shared_edge_owner_is_hidden() {
+        let mut mesh = Mesh::with_mask(
+            vec![glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y, glam::Vec3::ONE],
+            vec![[0, 1, 2], [2, 1, 3]],
+            vec![0.; 4],
+        );
+        let mut pair = mesh.triangles[0].into_iter().filter(|v| mesh.triangles[1].contains(v)).collect::<Vec<_>>();
+        pair.sort_unstable();
+        let vertices = [pair[0], pair[1]];
+        let mut uv: Vec<_> =
+            mesh.triangles.iter().map(|tri| tri.map(|v| mesh.positions[v as usize].truncate())).collect();
+        let layout = Layout::build(mesh.triangles.clone(), uv.clone());
+        let continuous = layout.edge_hits(&mesh, vertices).edges;
+        assert_eq!(continuous, [(UvEdge { face: 0, vertices }, true)]);
+        mesh.set_hidden(vec![true, false]);
+        assert_eq!(layout.edge_hits(&mesh, vertices).edges, continuous);
+
+        // Keep one endpoint coincident while the other side splits.
+        let c = mesh.triangles[1].iter().position(|&v| v == vertices[1]).unwrap();
+        uv[1][c] += Vec2::splat(0.1);
+        let layout = Layout::build(mesh.triangles.clone(), uv);
+        assert_eq!(layout.edge_hits(&mesh, vertices).edges, [(UvEdge { face: 1, vertices }, false)]);
+        assert_eq!(layout.vertex_hits(&mesh, vertices[0]).points.len(), 1);
+        mesh.set_hidden(vec![false, false]);
+        assert_eq!(layout.edge_hits(&mesh, vertices).edges.len(), 2);
+        let points = layout.vertex_hits(&mesh, vertices[0]).points;
+        assert_eq!(points.len(), 2);
+        assert_ne!(points[0], points[1]);
+    }
 
     fn seam_view() -> UvView {
         // Second shell shares source vertices with the first. Third shell
