@@ -29,7 +29,7 @@ Open **Paint > UV view** to see the active piece’s charts beside the model.
 Choose **UV points**, **UV edges**, or **UV shells**. Click to select, or drag
 with Rectangle, Lasso, Ellipse, or Circle. A plain gesture replaces the
 selection. Shift adds, even on an already selected item. Ctrl or Cmd removes
-and takes precedence over Shift. The same rules apply to **Pick islands**.
+and takes precedence over Shift. The same modifiers work on the model.
 In the UV pane, **Select all** (Ctrl/Cmd+A) covers the entire layout, including
 offscreen tiles. **Select linked** (L) expands each selected point or edge
 to all components of that kind in its UV shell. Shells are already connected
@@ -42,11 +42,23 @@ containing shells. A shell projects to all its points or edges. Until the
 selection changes, each switch uses the original selection, so returning
 to the original mode restores even a single point or a partial border.
 
-Selected points, edges, and shell borders show in orange on the editable mesh.
-Turn on **Pick islands** to pick a chart from the 3D surface, or turn it off to
-resume painting. **Checker** shows
-a tiled pattern to help spot stretching. These controls change the preview
-without editing the texture, UVs, or undo history.
+### Pick UVs on the model
+
+With a layout open, Inspect uses the active piece’s visible surface for
+selection by default. In **UV shells**, click a face to select its shell.
+In **UV points** or **UV edges**, use the polygon wire on the model to
+pick a vertex or edge. A pick selects every matching UV copy on visible
+faces, including both sides of a seam. Match mesh indices and UV connectivity
+so unrelated shells that overlap in the UV pane stay independent.
+Picking in the UV pane still selects one side, useful for choosing which
+border to hold fixed during Stitch.
+
+Selected points appear as orange dots. Edges and shell borders show as
+orange lines. The model hides marks behind its surface. Drag empty space
+to orbit. **Paint on model** lets the brush work with the pane open.
+Choosing a component mode, changing pieces or reopening UV view returns
+to model picking. **Checker** shows a tiled pattern to help spot stretching.
+Selection changes leave the texture, UVs and undo history untouched.
 
 Drag the divider to resize either view. Scroll or pinch to zoom the UV pane
 and middle-drag to pan. The 3D camera keeps its view. **Fit UVs** frames the

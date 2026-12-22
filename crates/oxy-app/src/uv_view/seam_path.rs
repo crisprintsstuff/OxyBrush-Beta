@@ -259,8 +259,11 @@ impl Pick {
 
 impl Editor {
     pub(super) fn uv_vertex_at(&self, position: Vec2) -> Option<u32> {
-        self.uv_triangle_at(position)?
-            .into_iter()
+        self.closest_uv_vertex(position, self.uv_triangle_at(position)?)
+    }
+
+    pub(super) fn closest_uv_vertex(&self, position: Vec2, tri: [u32; 3]) -> Option<u32> {
+        tri.into_iter()
             .filter_map(|v| {
                 let p = self.retopo_project(self.scene.active().mesh.positions[v as usize])?;
                 let distance = p.distance(position);

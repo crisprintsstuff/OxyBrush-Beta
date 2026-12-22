@@ -6,6 +6,8 @@ struct Uniforms {
     bg_center: vec4<f32>,
     bg_edge: vec4<f32>,
     wireframe_color: vec4<f32>,
+    floor: vec4<f32>,
+    floor_center: vec4<f32>,
 };
 
 struct Piece {
@@ -121,4 +123,24 @@ fn fs_modeling_edge(v: ModelingOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.58, 0.22, 1.0, mix(0.5, 1.0, v.style));
     }
     return vec4<f32>(u.wireframe_color.rgb, 0.8);
+}
+
+struct PointOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) offset: vec2<f32>,
+};
+
+@vertex
+fn vs_uv_point(@location(0) position: vec3<f32>, @builtin(vertex_index) index: u32) -> PointOut {
+    let sign_xy = vec2<f32>(f32(index & 1u), f32(index >> 1u)) * 2.0 - 1.0;
+    let viewport = u.floor_center.w * vec2<f32>(u.params.z, 1.0);
+    let clip = u.view_proj * vec4<f32>(toward_camera(position, 0.001), 1.0);
+    let offset = sign_xy * 3.0;
+    return PointOut(vec4<f32>(clip.xy + offset * (2.0 * clip.w) / viewport, clip.zw), offset);
+}
+
+@fragment
+fn fs_uv_point(v: PointOut) -> @location(0) vec4<f32> {
+    let coverage = 1.0 - smoothstep(2.0, 3.0, length(v.offset));
+    return vec4<f32>(1.0, 0.58, 0.12, coverage);
 }

@@ -167,8 +167,8 @@ struct Uniforms {
     /// Floor grid: height, cell size, fade radius, opacity (0 hides it).
     floor: [f32; 4],
     /// Floor grid: center x, center z; z: show vertex color (1) or not
-    /// (kept here, in a spare slot, so the block's layout, which the
-    /// wireframe shader shares, doesn't change); w unused.
+    /// (kept here, in a spare slot, so the block's layout stays fixed).
+    /// w: viewport height in pixels for the UV point overlay.
     floor_center: [f32; 4],
     /// Viewport lights (all zero: the matcap).
     lighting: lighting::GpuLighting,
@@ -2632,7 +2632,7 @@ impl ViewportRenderer {
             floor: settings.floor.map_or([0.0; 4], |f| [f.height, f.cell, f.radius, f.plane]),
             floor_center: {
                 let [x, z] = settings.floor.map_or([0.0; 2], |f| f.center);
-                [x, z, if settings.show_vertex_color { 1.0 } else { 0.0 }, 0.0]
+                [x, z, if settings.show_vertex_color { 1.0 } else { 0.0 }, viewport[3].max(1.0)]
             },
             lighting: gpu_lighting,
         };

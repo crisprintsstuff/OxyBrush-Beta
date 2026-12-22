@@ -65,7 +65,7 @@ pub(crate) struct UvView {
     pane_fraction: Option<f32>,
     hovered_uv: Option<Vec2>,
     checker: bool,
-    pick: bool,
+    paint_on_model: bool,
     edge_editor: EdgeEditor,
     island_editor: IslandEditor,
     pub(crate) seam_tool: SeamTool,
@@ -298,6 +298,7 @@ impl Layout {
                 id
             })
             .collect();
+        // Stable partition keeps each run in face order for model picking.
         edges.sort_by_key(|edge| edge.shared);
         let fans = (0..uv_parents.len()).map(|i| root(&mut uv_parents, i) as u32).collect();
         Self { islands, corners, fans, edges, bounds: [lo, hi], island_bounds, count }
@@ -471,6 +472,7 @@ impl UvView {
             let piece = |target: Option<Target>| target.map(|t| (t.document, t.piece, t.topology));
             if piece(self.target) != piece(key) {
                 self.edge_editor.fit();
+                self.paint_on_model = false;
             }
             self.edge_editor.clear();
             self.points.clear();
@@ -662,7 +664,7 @@ impl UvView {
                 if ui
                     .add_enabled(enabled && island.is_some(), egui::Button::new("Re-unwrap island"))
                     .on_hover_text("Rebuild only the selected island's UVs")
-                    .on_disabled_hover_text("Select one island in UV view or use Pick islands on the model")
+                    .on_disabled_hover_text("Select one shell in the UV pane or on the model")
                     .clicked()
                     && let Some(island) = island
                 {
@@ -734,10 +736,9 @@ impl UvView {
     }
 
     #[cfg(test)]
-    pub(crate) fn enable_test_picking(&mut self, target: Target) {
+    pub(crate) fn finish_test_layout(&mut self, target: Target) {
         self.finish_pending_layout();
         assert!(self.ready(target).is_some(), "the UV worker should prepare the active layout");
-        self.pick = true;
     }
 
     fn panel(
@@ -785,6 +786,7 @@ impl UvView {
                 }
                 if self.seam_tool != previous {
                     self.seam_path = None;
+                    self.paint_on_model = false;
                     self.set_component(Component::Shell);
                 }
             })
@@ -829,6 +831,7 @@ impl UvView {
                         (Component::Shell, "UV shells"),
                     ] {
                         if ui.selectable_label(self.component == mode, label).clicked() {
+                            self.paint_on_model = false;
                             self.set_component(mode);
                         }
                     }
@@ -921,13 +924,10 @@ impl UvView {
                     ui.checkbox(&mut self.checker, "Checker")
                         .on_hover_text("Show a tiled checker on the model to spot stretched UVs");
                 }
-                ui.add_enabled(
-                    !show_regions
-                        && self.component == Component::Shell
-                        && (self.seam_tool == SeamTool::Inspect || !can_mark),
-                    egui::Checkbox::new(&mut self.pick, "Pick islands"),
-                )
-                .on_hover_text("Click the model to select an island. Turn off to resume painting.");
+                if showing_components && !show_regions && self.seam_tool == SeamTool::Inspect {
+                    ui.add_enabled(pending.is_none(), egui::Checkbox::new(&mut self.paint_on_model, "Paint on model"))
+                        .on_hover_text("Use the brush in the viewport. Turn off to select UVs on the model.");
+                }
                 if ui.button("Fit UVs").on_hover_text("Frame the full UV layout").clicked() {
                     self.edge_editor.fit();
                 }
@@ -1219,6 +1219,7 @@ impl Editor {
             self.apply_layout(job_target);
         }
         if !self.uv_view.shown {
+            self.uv_view.paint_on_model = false;
             self.uv_view.regions.clear();
             self.uv_view.pane_rect = None;
             self.uv_view.island_editor.cancel();
@@ -1779,6 +1780,13 @@ impl Editor {
         if self.uv_view.seam_tool == SeamTool::Inspect && self.previewing_regions() {
             return Some("Click a region to focus · Click again to show all · Drag empty space to orbit");
         }
+        if self.uv_picking() {
+            return Some(match self.uv_view.component {
+                Component::Point => "Pick a vertex for all matching UVs · Shift adds · Ctrl/Cmd removes",
+                Component::Edge => "Pick an edge for both sides of a seam · Shift adds · Ctrl/Cmd removes",
+                Component::Shell => "Pick a face for its UV shell · Shift adds · Ctrl/Cmd removes",
+            });
+        }
         self.uv_seam_wire_piece()?;
         if self.waypoints_active() {
             return Some("Finish to mark · Back to remove the last point · Esc to cancel");
@@ -1804,15 +1812,18 @@ impl Editor {
     fn uv_edge_at(&self, position: Vec2) -> Option<[u32; 2]> {
         let tri = self.uv_triangle_at(position)?;
         let mesh = &self.scene.active().mesh;
+        self.closest_uv_edge(position, tri, |edge| mesh.is_uv_seam_edge(edge))
+    }
+
+    fn closest_uv_edge(&self, position: Vec2, tri: [u32; 3], allowed: impl Fn([u32; 2]) -> bool) -> Option<[u32; 2]> {
+        let mesh = &self.scene.active().mesh;
         let max_distance = SEAM_PICK_PT * self.pixels_per_point;
         [(0, 1), (1, 2), (2, 0)]
             .into_iter()
             .filter_map(|(a, b)| {
                 let [a, b] = [tri[a], tri[b]];
                 let edge = [a.min(b), a.max(b)];
-                if !mesh.is_uv_seam_edge(edge)
-                    || (mesh.is_inner_edge(edge) && mesh.uv_seams().binary_search(&edge).is_err())
-                {
+                if !allowed(edge) || (mesh.is_inner_edge(edge) && mesh.uv_seams().binary_search(&edge).is_err()) {
                     return None;
                 }
                 let [a, b] = edge.map(|v| self.retopo_project(mesh.positions[v as usize]));
@@ -2069,17 +2080,29 @@ impl Editor {
     }
 
     pub(crate) fn uv_picking(&self) -> bool {
-        if self.previewing_regions() {
-            return self.uv_view.seam_tool == SeamTool::Inspect;
+        let Some(target) = self.uv_target() else { return false };
+        let view = &self.uv_view;
+        if view.seam_tool != SeamTool::Inspect {
+            return false;
         }
-        self.uv_seam_wire_piece().is_none()
-            && (self.uv_view.pick || self.uv_view.component != Component::Shell)
-            && self.active_uv_layout().is_some_and(|layout| layout.count > 0)
+        // A press while the layout worker is running must never paint.
+        self.previewing_regions()
+            || (!view.paint_on_model
+                && (view.ready(target).is_some_and(|layout| layout.count > 0)
+                    || view.pending.as_ref().is_some_and(|(job, _)| *job == target)))
     }
 
-    /// Empty space still orbits. A visible face on the active piece selects
-    /// the same ID stored by the UV pane.
-    pub(crate) fn pick_uv_island(&mut self, position: Vec2) -> bool {
+    pub(crate) fn uv_component_wire_piece(&self) -> Option<u64> {
+        (self.uv_view.component != Component::Shell
+            && self.uv_picking()
+            && !self.previewing_regions()
+            && self.uv_view.draft.is_none())
+        .then(|| self.scene.active().id)
+    }
+
+    /// Only the frontmost visible face can seed a pick. Resolve the hit
+    /// against the same UV layout used by the pane, including seam copies.
+    pub(crate) fn pick_uv_component(&mut self, position: Vec2) -> bool {
         let (origin, direction) = self.camera.ray(self.canvas_local(position), self.canvas_size());
         let Some((piece, hit)) = self.pick_piece(origin, direction) else { return false };
         if piece != self.scene.active_index() {
@@ -2093,18 +2116,36 @@ impl Editor {
             }
             return true;
         }
-        let Some(layout) = self.active_uv_layout() else { return false };
-        let island = layout.islands.get(hit.triangle as usize).copied().filter(|&id| id != 0);
-        if self.uv_view.component == Component::Shell
-            && self.uv_view.pending_transform().is_none()
-            && !self
-                .uv_view
-                .draft
-                .as_ref()
-                .is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. }))
+        if self.uv_view.layout_job.is_some()
+            || self.uv_view.draft.as_ref().is_some_and(|d| {
+                self.uv_view.component != Component::Shell || matches!(d.operation, DraftOperation::Transform { .. })
+            })
         {
-            let keys = self.active_modifiers();
-            self.uv_view.select_island(island, Modify::from_keys(keys.shift, keys.ctrl));
+            return false;
+        }
+        let Some(layout) = self.active_uv_layout() else { return false };
+        let mesh = &self.scene.active().mesh;
+        let face = hit.triangle as usize;
+        let tri = mesh.triangles[face];
+        let keys = self.active_modifiers();
+        let change = Modify::from_keys(keys.shift, keys.ctrl);
+        match self.uv_view.component {
+            Component::Point => {
+                let hits =
+                    self.closest_uv_vertex(position, tri).map(|v| layout.vertex_hits(mesh, v)).unwrap_or_default();
+                self.uv_view.select_hits(hits, change);
+            }
+            Component::Edge => {
+                let hits = self
+                    .closest_uv_edge(position, tri, |_| true)
+                    .map(|edge| layout.edge_hits(mesh, edge))
+                    .unwrap_or_default();
+                self.uv_view.select_hits(hits, change);
+            }
+            Component::Shell => {
+                let island = layout.islands.get(face).copied().filter(|&id| id != 0);
+                self.uv_view.select_island(island, change);
+            }
         }
         true
     }

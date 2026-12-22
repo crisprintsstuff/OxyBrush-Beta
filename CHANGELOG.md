@@ -6,6 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **UV picking on the model.** In Inspect, select vertices, edges or whole shells from the 3D view. Picking a seam highlights matching UVs on both sides. Orange dots replace point crosses. Turn on **Paint on model** to use the brush with the pane open. [RFC 0067](docs/rfcs/0067-texture-paint.md#pick-uvs-on-the-model)
 - **UV selection.** Shift adds and Ctrl/Cmd removes UVs with clicks and area tools. Use **Select all** or **Select linked** in the UV pane. Switching between points, edges and shells keeps the selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
 
 ## [6.0.0-beta.15] - 2026-12-22

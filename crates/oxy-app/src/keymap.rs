@@ -1281,7 +1281,8 @@ impl Keymap {
             "Hold Shift while dragging vertically".into(),
             "Adjust depth with Voxel Sculpt’s Carve Path or Add Clay".into(),
         ));
-        rows.push(("Shift or Ctrl/Cmd in UV Inspect".into(), "Add or remove UVs with a click or drag".into()));
+        rows.push(("Click the model in UV Inspect".into(), "Select a shell or all matching UV points or edges".into()));
+        rows.push(("Shift or Ctrl/Cmd in UV Inspect".into(), "Add or remove UVs in either view".into()));
         rows.push(("Ctrl/Cmd+A in the UV pane".into(), "Select all UV components in the current mode".into()));
         rows.push(("L in the UV pane".into(), "Select linked UVs in the current mode".into()));
         rows.push((
