@@ -395,7 +395,7 @@ different parts of the model after an edit.
 
 ### Stitch a UV chain
 
-In **UV edges**, select one border edge on the shell to hold fixed and
+In **UV edges**, select one border edge on the preferred fixed side and
 choose **Stitch chain…**. Follow the matching border in both directions.
 Stop when either UV fan ends or the neighboring shell changes. To limit
 the join, Shift-click a connected run on the same side before previewing.
@@ -407,8 +407,23 @@ Use an orientation-preserving similarity and distribute the residual
 offsets harmonically. Relax free points on that shell with the join and
 pins fixed. Check for flipped or collapsed triangles, accidental welds,
 self-overlap and collisions with stationary UVs. If relaxation cannot fit,
-try the unrelaxed alignment. Reject unsafe results and incomplete collision
-checks. UVs may extend outside the base tile.
+try the unrelaxed alignment. For a short explicit run, the preview can
+also ease apart the free ends of the opposite shell to avoid a crossing or
+an unintended extra weld. This adjustment leaves the entire selected span
+unchanged and skips a moving shell with pins.
+
+If only other UVs block a clean fit, **Stitch chain…** can preview a
+translation of both shells together. A warning above the layout identifies
+this move. The pair keeps its fitted size and orientation. Try free space
+in the base tile first, then space to the right of the occupied UVs. Pin
+either shell to prevent relocation. The fixed-side API remains available
+as `stitch_chain`. The editor uses `preview_stitch_chain` and reports
+whether the proposed join requires relocation.
+
+Check the final rounded coordinates again for overlap, orientation and
+the exact requested welds. Reject unsafe results and incomplete collision
+checks. If the pair is outside the tile, **Pack all** can arrange the
+layout after applying the stitch.
 
 Review the joined edges in cyan on both views. The stretch comparison
 covers the entire layout. Joining a tight bend or closing a hole can increase

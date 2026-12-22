@@ -1,10 +1,10 @@
 //! Join one continuous pair of shell borders in the existing UV layout.
-use super::{Side, Topology, UvEdge, UvEditError, pins::fit_charts, root};
+use super::{Bounds, GUTTER, Side, Tile, Topology, UvEdge, UvEditError, pins::fit_charts, root, valid_edit};
 use crate::{
     unwrap::{check_overlaps, clear_of_unselected_uvs},
     uv_cut::UvCutTopology,
 };
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 
 pub struct StitchedChain {
@@ -24,6 +24,36 @@ pub fn stitch_chain(
     selection: &[UvEdge],
     pins: &[u32],
 ) -> Result<StitchedChain, UvEditError> {
+    fit_chain(positions, triangles, uvs, selection, pins, false).map(|preview| preview.joined)
+}
+
+pub struct StitchPreview {
+    pub joined: StitchedChain,
+    /// Both shells were translated together to avoid unrelated UVs.
+    pub relocated: bool,
+}
+
+/// Prefer the same anchored result as [`stitch_chain`]. If another shell
+/// obstructs the join, offer a translated pair for review before applying.
+/// A pin on either side always rules out translation.
+pub fn preview_stitch_chain(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    selection: &[UvEdge],
+    pins: &[u32],
+) -> Result<StitchPreview, UvEditError> {
+    fit_chain(positions, triangles, uvs, selection, pins, true)
+}
+
+fn fit_chain(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    selection: &[UvEdge],
+    pins: &[u32],
+    allow_relocation: bool,
+) -> Result<StitchPreview, UvEditError> {
     if triangles.iter().flatten().any(|&v| v as usize >= positions.len()) {
         return Err(UvEditError::InvalidLayout);
     }
@@ -106,40 +136,166 @@ pub fn stitch_chain(
     } else {
         UvEditError::StitchFold
     })?;
-    let clear = |candidate: &[[Vec2; 3]]| {
-        let (overlap, complete) = check_overlaps(candidate);
-        complete && overlap.is_empty() && clear_of_unselected_uvs(uvs, &selected, candidate)
-    };
-    let fitted = if let Ok(relaxed) = super::relax::relax_stitch(positions, &cut, &fitted, &anchors)
-        && clear(&relaxed)
-    {
-        relaxed
-    } else if clear(&fitted) {
-        fitted
-    } else {
-        return Err(UvEditError::StitchOverlap);
-    };
+    let relaxed = super::relax::relax_stitch(positions, &cut, &fitted, &anchors).ok();
     let mut corners = uvs.to_vec();
-    let destinations = corners.iter_mut().zip(&selected).filter_map(|(uv, &moving)| moving.then_some(uv));
-    for (dst, src) in destinations.zip(fitted) {
-        *dst = src;
-    }
-    for &pin in pins {
-        let i = pin as usize;
-        corners[i / 3][i % 3] = uvs[i / 3][i % 3];
-    }
-    // A coincident edge elsewhere could close a slit or join a third shell.
-    for (edge, (a, b)) in topology.edges {
-        if let Some(b) = b
-            && (selected[a.face] || selected[b.face])
-        {
-            let shared = a.endpoints(&corners) == b.endpoints(&corners);
-            if shared != (a.endpoints(uvs) == b.endpoints(uvs) || edges.binary_search(&edge).is_ok()) {
-                return Err(UvEditError::StitchFold);
+    let mut error = UvEditError::StitchOverlap;
+    let can_move = allow_relocation && !has_pins && !pins.iter().any(|&p| islands[p as usize / 3] == fixed);
+    let pair: Vec<_> = islands.iter().map(|&id| id == fixed || id == moving).collect();
+    let mut blocked = None;
+    let mut try_fit = |candidate: &[[Vec2; 3]], blocked: &mut Option<Vec<[Vec2; 3]>>| {
+        for (dst, src) in corners.iter_mut().zip(&selected).filter_map(|(face, &m)| m.then_some(face)).zip(candidate) {
+            *dst = *src;
+        }
+        for &pin in pins {
+            let i = pin as usize;
+            corners[i / 3][i % 3] = uvs[i / 3][i % 3];
+        }
+        // A coincident edge elsewhere could close a slit or join a third shell.
+        if !exact_join(&topology, &edges, uvs, &corners, &selected) {
+            error = UvEditError::StitchFold;
+            return false;
+        }
+        if clear_of_unselected_uvs(uvs, &selected, candidate) && clear_inside(candidate) {
+            return true;
+        }
+        if can_move && blocked.is_none() {
+            let joined: Vec<_> = corners.iter().zip(&pair).filter_map(|(&uv, &both)| both.then_some(uv)).collect();
+            if clear_inside(&joined) {
+                *blocked = Some(corners.clone());
+            } else {
+                error = UvEditError::StitchSelfOverlap;
             }
         }
+        false
+    };
+    // Exhaust both anchored fits before considering a change in placement.
+    if relaxed.iter().chain([&fitted]).any(|fit| try_fit(fit, &mut blocked)) {
+        return Ok(StitchPreview { joined: StitchedChain { corners, edges }, relocated: false });
     }
-    Ok(StitchedChain { corners, edges })
+    if allow_relocation && !has_pins && selection.len() > 1 && blocked.is_none() {
+        let sides = edges.iter().map(|e| pairs[e].0);
+        let found = open_ends(sides, uvs, &fitted).any(|opened| blocked.is_none() && try_fit(&opened, &mut blocked));
+        if found {
+            return Ok(StitchPreview { joined: StitchedChain { corners, edges }, relocated: false });
+        }
+    }
+    let mut corners = blocked.ok_or(error)?;
+    place_pair(&mut corners, &pair)?;
+    if !exact_join(&topology, &edges, uvs, &corners, &pair) {
+        return Err(UvEditError::StitchFold);
+    }
+    Ok(StitchPreview { joined: StitchedChain { corners, edges }, relocated: true })
+}
+
+// A short selection can leave the next border edges sitting on top of
+// each other. Shear the free ends outwards, leaving the entire projection
+// of the requested run unchanged. Use the length-weighted outward normal
+// so the direction is independent of which edge the artist clicked first.
+fn open_ends(
+    sides: impl Iterator<Item = Side> + Clone,
+    uvs: &[[Vec2; 3]],
+    fitted: &[[Vec2; 3]],
+) -> impl Iterator<Item = Vec<[Vec2; 3]>> {
+    let normal = sides
+        .clone()
+        .map(|side| {
+            let [a, b] = side.endpoints(uvs).map(|p| p.as_dvec2());
+            let n = (b - a).perp();
+            n * (a - uvs[side.face][side.opposite].as_dvec2()).dot(n).signum()
+        })
+        .sum::<DVec2>()
+        .normalize_or_zero();
+    let axis = normal.perp();
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in sides.flat_map(|side| side.endpoints(uvs)) {
+        let t = p.as_dvec2().dot(axis);
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    // Try a narrow opening first. Limit the shear to about 19 degrees.
+    [0.04, 0.15, 0.35].into_iter().filter_map(move |slope| {
+        let mut changed = false;
+        let mut opened = Vec::with_capacity(fitted.len());
+        for &tri in fitted {
+            let after = tri.map(|p| {
+                let t = p.as_dvec2().dot(axis);
+                let distance = (lo - t).max(t - hi);
+                if distance > 0. { (p.as_dvec2() + normal * (slope * distance)).as_vec2() } else { p }
+            });
+            if !valid_edit(tri, after) {
+                return None;
+            }
+            changed |= tri != after;
+            opened.push(after);
+        }
+        changed.then_some(opened)
+    })
+}
+
+fn exact_join(
+    topology: &Topology,
+    edges: &[[u32; 2]],
+    uvs: &[[Vec2; 3]],
+    corners: &[[Vec2; 3]],
+    affected: &[bool],
+) -> bool {
+    topology.edges.iter().all(|(edge, &(a, b))| {
+        let Some(b) = b else { return true };
+        if !affected[a.face] && !affected[b.face] {
+            return true;
+        }
+        let shared = a.endpoints(corners) == b.endpoints(corners);
+        shared == (a.endpoints(uvs) == b.endpoints(uvs) || edges.binary_search(edge).is_ok())
+    })
+}
+
+fn clear_inside(corners: &[[Vec2; 3]]) -> bool {
+    let (overlap, complete) = check_overlaps(corners);
+    complete && overlap.is_empty()
+}
+
+// Translate the entire pair by a single offset, with no rescaling. Reserve
+// stationary triangles in the same tile grid as Cut. When the tile is
+// crowded, try a separate staging area to the right of all occupied UVs.
+fn place_pair(corners: &mut [[Vec2; 3]], pair: &[bool]) -> Result<(), UvEditError> {
+    let mut bounds = Bounds::EMPTY;
+    let mut tile = Tile::default();
+    let mut right = 1.0_f64;
+    for (face, &joined) in corners.iter().zip(pair) {
+        if joined {
+            for p in face {
+                bounds.include(p.as_dvec2());
+            }
+        } else {
+            let mut obstacle = Bounds::EMPTY;
+            for p in face {
+                right = right.max(f64::from(p.x));
+                obstacle.include(p.as_dvec2().clamp(DVec2::ZERO, DVec2::ONE));
+            }
+            tile.mark(obstacle);
+        }
+    }
+    let origin = tile.place(bounds.hi - bounds.lo).unwrap_or_else(|| DVec2::new(right.ceil() + GUTTER, GUTTER));
+    let offset = origin - bounds.lo;
+    let mut moved = Vec::new();
+    for (face, &joined) in corners.iter_mut().zip(pair) {
+        if joined {
+            let after = face.map(|p| (p.as_dvec2() + offset).as_vec2());
+            if !valid_edit(*face, after) {
+                return Err(UvEditError::StitchFold);
+            }
+            moved.push(after);
+            *face = after;
+        }
+    }
+    if !clear_inside(&moved) {
+        return Err(UvEditError::StitchSelfOverlap);
+    }
+    if !clear_of_unselected_uvs(corners, pair, &moved) {
+        return Err(UvEditError::StitchOverlap);
+    }
+    Ok(())
 }
 
 type BorderPairs = HashMap<[u32; 2], (Side, Side)>;
@@ -289,6 +445,31 @@ mod tests {
     }
 
     #[test]
+    fn partial_stitch_opens_only_the_unselected_end_of_a_bent_border() {
+        let Strip { positions, triangles, mut uv, border } = strip();
+        for (&tri, face) in triangles.iter().zip(&mut uv).take(6) {
+            for (v, point) in tri.into_iter().zip(face) {
+                if v == 10 {
+                    point.x = 1.1;
+                }
+            }
+        }
+        let run = &border[..2];
+        assert!(matches!(stitch_chain(&positions, &triangles, &uv, run, &[]), Err(UvEditError::StitchOverlap)));
+        let preview = preview_stitch_chain(&positions, &triangles, &uv, run, &[]).unwrap();
+        assert!(!preview.relocated);
+        let joined = preview.joined;
+        assert_eq!(joined.edges, [[1, 4], [4, 7]]);
+        assert_eq!(joined.corners[..6], uv[..6]);
+        assert_eq!(check_overlaps(&joined.corners), (vec![], true));
+        let topology = Topology::new(&triangles, &joined.corners).unwrap();
+        let (a, b) = topology.pair(border[2]).unwrap();
+        assert_ne!(a.endpoints(&joined.corners), b.endpoints(&joined.corners));
+        let reverse = preview_stitch_chain(&positions, &triangles, &uv, &[run[1], run[0]], &[]).unwrap();
+        assert_eq!(joined.corners, reverse.joined.corners);
+    }
+
+    #[test]
     fn stitch_chain_does_not_cross_a_split_fan() {
         // Both borders reach vertex 1. Only the fixed side is continuous.
         let side = |face| Side { face, corners: [0, 1], opposite: 2 };
@@ -309,5 +490,56 @@ mod tests {
         triangles.push([12, 13, 14]);
         uv.push([Vec2::new(1.1, 0.1), Vec2::new(1.2, 0.1), Vec2::new(1.1, 0.2)]);
         assert!(matches!(stitch_chain(&positions, &triangles, &uv, &border, &[]), Err(UvEditError::StitchOverlap)));
+        // A pin on either shell prevents relocating the joined pair.
+        for pin in [0, 19] {
+            assert!(matches!(
+                preview_stitch_chain(&positions, &triangles, &uv, &border, &[pin]),
+                Err(UvEditError::StitchOverlap)
+            ));
+        }
+        // A pinned third shell blocks the join, but stays exactly in place.
+        let preview = preview_stitch_chain(&positions, &triangles, &uv, &border, &[36]).unwrap();
+        assert!(preview.relocated);
+        let joined = preview.joined;
+        assert_eq!(joined.corners[12], uv[12]);
+        assert!(joined.corners[..12].iter().flatten().all(|p| p.x > 1.2));
+        assert_eq!(check_overlaps(&joined.corners), (vec![], true));
+        assert!(uv.iter().zip(&joined.corners).all(|(&a, &b)| valid_edit(a, b)));
+        let topology = Topology::new(&triangles, &joined.corners).unwrap();
+        for edge in &border {
+            let (a, b) = topology.pair(*edge).unwrap();
+            assert_eq!(a.endpoints(&joined.corners), b.endpoints(&joined.corners));
+        }
+        // A smaller pair can use a gap in the same tile without rescaling.
+        for point in uv.iter_mut().flatten() {
+            *point = *point * 0.2 + Vec2::splat(0.1);
+        }
+        let preview = preview_stitch_chain(&positions, &triangles, &uv, &border, &[]).unwrap();
+        assert!(preview.relocated);
+        let placed = preview.joined.corners;
+        assert_eq!(placed[12], uv[12]);
+        assert!(placed.iter().flatten().all(|p| p.min_element() >= 0. && p.max_element() <= 1.));
+        assert_eq!(check_overlaps(&placed), (vec![], true));
+        let delta = placed[0][0] - uv[0][0];
+        for (a, b) in placed[..6].iter().flatten().zip(uv.iter().flatten()) {
+            assert!((*a - *b - delta).length() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn stitch_preview_prefers_the_anchored_fit_and_never_moves_away_a_self_overlap() {
+        let Strip { positions, triangles, mut uv, border } = strip();
+        let anchored = stitch_chain(&positions, &triangles, &uv, &border, &[]).unwrap();
+        let preview = preview_stitch_chain(&positions, &triangles, &uv, &border, &[]).unwrap();
+        assert!(!preview.relocated);
+        assert_eq!(preview.joined.corners, anchored.corners);
+        // The other island faces back over the held side after alignment.
+        for p in uv[6..].iter_mut().flatten() {
+            p.x = 4. - p.x;
+        }
+        assert!(matches!(
+            preview_stitch_chain(&positions, &triangles, &uv, &border, &[]),
+            Err(UvEditError::StitchSelfOverlap)
+        ));
     }
 }

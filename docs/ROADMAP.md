@@ -64,6 +64,8 @@
 
 ## Status at a glance
 
+UV editing last updated 2026-12-22 for Stitch chain placement.
+
 Shared SDF preview API last updated 2026-12-21 for styled pages.
 
 | | |
@@ -72,7 +74,7 @@ Shared SDF preview API last updated 2026-12-21 for styled pages.
 | **UV selection** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#linked-uv-inspection) Add, subtract, select all or expand to connected UVs. Keep the selection across component modes. |
 | **Mirror seams** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#mirrored-seam-editing) Reflect UV seam edits about the piece’s symmetry centre and undo both sides together. |
 | **Relax selected UVs** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#relax-a-selected-region) Preview and relax a focused seam region or selected shells while holding borders and pins fixed. |
-| **Stitch chain** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#stitch-a-uv-chain) Preview a matching border or a selected run, check stretch and join two shells with pins held fixed. |
+| **Stitch chain** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#stitch-a-uv-chain) Preview a matching border or a selected run. Open free ends and find room for a blocked pair without moving pins or unrelated shells. |
 | **Unwrap selected region** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-a-selected-seam-region) Unwrap the focused faces across old island boundaries or create a first layout from all previewed regions. |
 | **Preview seam regions** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#preview-seam-regions) Check connected faces and locate loose seam ends before unwrapping, with optional face group borders. |
 | **UV seam waypoints** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-waypoints) Steer a seam through several points, revise the path or close a loop, then mark it in one Undo step. |

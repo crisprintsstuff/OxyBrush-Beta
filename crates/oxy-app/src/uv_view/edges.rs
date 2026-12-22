@@ -47,7 +47,7 @@ impl EdgeEditor {
             let can_join = !self.selection.is_empty() && self.selection.values().all(|&shared| !shared);
             if ui
                 .add_enabled(enabled && can_join, egui::Button::new("Stitch chain…"))
-                .on_hover_text("One edge follows the matching border. Select several to limit the join. The selected side and pins stay fixed.")
+                .on_hover_text("One edge follows the matching border. Select several to limit the join. If blocked, the preview may move both shells together. Pins stay fixed.")
                 .on_disabled_hover_text("Select one border edge or a continuous run on one shell")
                 .clicked()
             {

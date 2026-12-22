@@ -211,7 +211,7 @@ enum DraftOperation {
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
     Stitch,
-    StitchChain { previous_stretch: usize, outside_base_tile: bool },
+    StitchChain { previous_stretch: usize, outside_base_tile: bool, relocated: bool },
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
@@ -677,10 +677,17 @@ impl UvView {
         }
         if let Some(draft) = &self.draft {
             match draft.operation {
-                DraftOperation::StitchChain { outside_base_tile, .. } => {
-                    ui.small("2 shells → 1 · Selected side and pins fixed");
+                DraftOperation::StitchChain { outside_base_tile, relocated, .. } => {
+                    if relocated {
+                        ui.label(
+                            egui::RichText::new("Both shells will move together to avoid nearby UVs.")
+                                .color(ui.visuals().warn_fg_color),
+                        );
+                    } else {
+                        ui.small("2 shells → 1 · Selected side and pins fixed");
+                    }
                     if outside_base_tile {
-                        ui.small("The stitched shell extends outside the base tile.");
+                        ui.small("The join extends outside the tile. Use Pack all after applying to fit it.");
                     }
                 }
                 DraftOperation::Cut { outside_base_tile: true } => {
@@ -1518,15 +1525,20 @@ impl Editor {
                         .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
                         .map_err(|error| error.to_string()),
                     LayoutRequest::Edge(EdgeEdit::StitchChain(selection)) => {
-                        uv_edit::stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
-                            .map(|result| {
+                        uv_edit::preview_stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
+                            .map(|preview| {
+                                let result = preview.joined;
                                 let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
                                 let outside_base_tile = result.corners.iter().zip(&uvs).any(|(after, before)| {
                                     after != before
                                         && after.iter().any(|p| !p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all())
                                 });
                                 (
-                                    DraftOperation::StitchChain { previous_stretch, outside_base_tile },
+                                    DraftOperation::StitchChain {
+                                        previous_stretch,
+                                        outside_base_tile,
+                                        relocated: preview.relocated,
+                                    },
                                     result.corners,
                                     result.edges,
                                 )
