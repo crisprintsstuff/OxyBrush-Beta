@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.14](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.14).
+Download [OxyBrush Beta 6.0.0-beta.15](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.15).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.14](https://github.com/crisprintsstuff/OxyBru
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.14-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.0.0-beta.15-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.0.0-beta.15 workflow
+
+- In **Paint > UV view**, mark a loop on a grouped mesh, leave a gap and check **Preview seam regions**. Close the gap with a shortest path. Try **Face groups + marked seams** and compare the preview to the cuts.
+- Unwrap one region, stitch a border and relax a selection with a pin. Undo each change. Move a shell and use **Pack selected**. Check surrounding UVs stay fixed as you zoom and pan.
+- Reopen an editable SDF project with linear arrays. Change one source shape, update, save and reopen twice. Confirm array counts and colors stay the same.
+- Leave an empty window and then a populated project untouched for 30 seconds each. Watch GPU activity settle. Move the pointer, run a subdivision and check that the result appears without extra input. Confirm an edited project autosaves.
+- With a single window listening, send a model from Blender. Turn off **Preferences > General > Listen for Blender sends**, restart, and check that the option stays off. Open a link file manually, then re-enable listening and try sending again.
 
 ## 6.0.0-beta.14 workflow
 
