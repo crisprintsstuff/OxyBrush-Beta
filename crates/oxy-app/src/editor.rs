@@ -15813,6 +15813,64 @@ mod tests {
     }
 
     #[test]
+    fn uv_human_group_highlights_follow_opening_and_closing_a_ring() {
+        let mut ed = editor_with_uv_card();
+        ed.scene = Scene::new(Piece::new("Human", base_mesh(HUMAN_MALE)));
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let original = ed.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        click_uv_button(&mut ed, &ctx, "Preview seam regions");
+        click_uv_button(&mut ed, &ctx, "Face group borders");
+        let wait = |ed: &mut Editor, label: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let shapes = uv_frame(ed, &ctx, vec![]);
+                if let Some(preview) = ed.uv_view.seam_region_preview(ed.seam_region_key()) {
+                    assert!(
+                        shapes.iter().any(|shape| matches!(&shape.shape,
+                        egui::Shape::Text(text) if text.galley.job.text == label)),
+                        "{label}"
+                    );
+                    return preview.ids.to_vec();
+                }
+                assert!(std::time::Instant::now() < deadline, "{label}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let first = wait(&mut ed, "78 groups need seams");
+        click_uv_button(&mut ed, &ctx, "Next problem");
+        assert!(ed.uv_view.seam_region_preview(ed.seam_region_key()).unwrap().selected.is_some());
+        click_uv_button(&mut ed, &ctx, "Show all");
+
+        // Group 27 is a tube. Opening it between the rims changes which
+        // regions flatten without changing the connected component count.
+        let set = |ed: &mut Editor, mark| {
+            for edge in [[4188, 4199], [4199, 4244]] {
+                assert!(ed.scene.active_mut().mesh.set_uv_seam(edge, mark));
+            }
+            assert!(ed.uv_view.seam_region_preview(ed.seam_region_key()).is_none());
+        };
+        set(&mut ed, true);
+        let opened = wait(&mut ed, "77 groups need seams");
+        for ((a, b), group) in first.iter().zip(opened).zip(ed.scene.active().mesh.groups()) {
+            assert_eq!(*a != b, *group == 27);
+        }
+        set(&mut ed, false);
+        assert_eq!(wait(&mut ed, "78 groups need seams"), first);
+        // Do not display an obsolete worker result even for one frame.
+        set(&mut ed, true);
+        uv_frame(&mut ed, &ctx, vec![]);
+        set(&mut ed, false);
+        assert_eq!(wait(&mut ed, "78 groups need seams"), first);
+        click_uv_button(&mut ed, &ctx, "All regions");
+        let plain = wait(&mut ed, "106 regions");
+        assert_eq!(plain.iter().copied().max(), Some(106));
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_seam_region_buttons_create_then_rebuild_only_the_focused_faces() {
         let mut ed = editor_with_uv_card();
         let mesh = &mut ed.scene.active_mut().mesh;

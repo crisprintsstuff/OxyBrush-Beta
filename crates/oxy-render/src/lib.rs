@@ -129,6 +129,14 @@ pub struct SeamRegionPreview<'a> {
     pub revision: u64,
 }
 
+impl SeamRegionPreview<'_> {
+    /// Encode a checked region for the viewport. The selected region keeps
+    /// its original ID. Two high bits are free under the Paint face limit.
+    pub const fn checked_label(id: u32, needs_seams: bool) -> u32 {
+        id | if needs_seams { 0x8000_0000 } else { 0x4000_0000 }
+    }
+}
+
 /// Transient checker and linked selection for one UV-mapped piece.
 #[derive(Clone, Copy)]
 pub struct UvInspection<'a> {

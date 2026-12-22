@@ -518,4 +518,17 @@ fn xray_and_glass_respect_opaque_depth() {
     assert_ne!(split, render(&settings, &[front_card], None));
     show(&[1, 1], 3, None);
     assert_eq!(joined, render(&settings, &[front_card], None));
+
+    // The diagnostic tint must change even when connectivity is unchanged.
+    const BAD: u32 = oxy_render::SeamRegionPreview::checked_label(1, true);
+    const GOOD: u32 = oxy_render::SeamRegionPreview::checked_label(1, false);
+    show(&[BAD, BAD], 4, None);
+    let failed = render(&settings, &[front_card], None);
+    show(&[BAD, BAD], 4, Some(1));
+    assert_eq!(failed, render(&settings, &[front_card], None));
+    show(&[GOOD, GOOD], 5, None);
+    let fixed = render(&settings, &[front_card], None);
+    assert_ne!(failed, fixed);
+    show(&[BAD, BAD], 6, None);
+    assert_eq!(failed, render(&settings, &[front_card], None));
 }

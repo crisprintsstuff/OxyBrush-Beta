@@ -19,6 +19,24 @@ pub struct SeamRegions {
     pub borders: Vec<[u32; 2]>,
 }
 
+impl SeamRegions {
+    /// One-based IDs of connected regions the manual solver cannot flatten
+    /// without more cuts. Supply the same marks (including drafts) as preview.
+    pub fn needs_seams(
+        &self,
+        positions: &[glam::Vec3],
+        triangles: &[[u32; 3]],
+        marks: &[[u32; 2]],
+    ) -> Result<Vec<u32>, UvEditError> {
+        if self.ids.len() != triangles.len() {
+            return Err(UvEditError::InvalidLayout);
+        }
+        let seams: Vec<_> = marks.iter().chain(&self.borders).copied().collect();
+        let failed = crate::unwrap::failed_charts(positions, triangles, &seams).map_err(UvEditError::IslandUnwrap)?;
+        Ok(failed.into_iter().map(|i| self.ids[i]).collect())
+    }
+}
+
 impl SeamRegionGraph {
     pub fn new(triangles: &[[u32; 3]]) -> Result<Self, UvEditError> {
         let mut links = Vec::with_capacity(triangles.len() * 3 / 2);
@@ -85,6 +103,30 @@ impl SeamRegionGraph {
 mod tests {
     use super::*;
     const TETRA: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+
+    #[test]
+    fn check_finds_only_failing_parts_of_a_group_and_follows_interior_slits() {
+        let mut p = vec![glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z];
+        p.extend([glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y]);
+        let mut faces = TETRA.to_vec();
+        faces.push([4, 5, 6]);
+        let graph = SeamRegionGraph::new(&faces).unwrap();
+        let check = |marks: &[[u32; 2]]| {
+            let regions = graph.preview(marks, Some(&[42; 5])).unwrap();
+            regions.needs_seams(&p, &faces, marks).unwrap()
+        };
+        assert_eq!(check(&[]), [1]);
+        assert_eq!(check(&[[0, 1]]), [1]);
+        assert!(check(&[[0, 1], [1, 2], [2, 0]]).is_empty());
+        assert_eq!(check(&[]), [1]);
+        let plane = oxy_mesh::primitives::plane(4, 1.);
+        let graph = SeamRegionGraph::new(&plane.triangles).unwrap();
+        let &[a, b] = &graph.links.iter().find(|(edge, _)| edge.iter().all(|v| !graph.rim.contains(v))).unwrap().0;
+        for (marks, expected) in [(&[][..], &[][..]), (&[[a, b]][..], &[1][..])] {
+            let regions = graph.preview(marks, None).unwrap();
+            assert_eq!(regions.needs_seams(&plane.positions, &plane.triangles, marks).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn open_close_and_reopen_a_loop_with_shared_group_edges() {
