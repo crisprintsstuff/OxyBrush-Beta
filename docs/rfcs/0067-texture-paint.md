@@ -215,6 +215,26 @@ marked seams and staged paths, including mirrored copies. Discard stale
 results after edits. This checks flattening before automatic cuts, pin
 fitting and packing. It does not place seams or change the UVs.
 
+#### Suggest additional seams
+
+With **Needs seams** active in **Inspect**, choose **Suggest seams** for
+all pink regions or **Suggest for region** for a focused problem.
+Review the green edges on the model. **Dismiss** drops the proposal.
+**Mark suggested** adds exactly the displayed edges in one Undo step.
+Existing marks, face groups and UV coordinates stay intact. Use
+**Face groups + marked seams** to preview the new layout.
+
+For each failing region, connect the rims using the fewest new mesh
+edges. A rim or existing seam costs zero. Paths can share branches.
+Break ties by surface length and test up to eight minimum-edge candidates
+for flattening and overlap. Prefer fewer triangles over 2:1 stretch.
+The search supports two to seven boundary components with a budget of
+one million vertex and subset combinations. For a closed surface or a
+single connected border, try short slits. The minimum applies to joining
+rims. It does not guarantee the best layout for arbitrary topology.
+Leave regions without a checked solution for manual cuts. Review pins,
+stretch and packing in the final unwrap.
+
 ### Unwrap a selected seam region
 
 In **Preview seam regions**, use **Inspect** to focus a connected region.

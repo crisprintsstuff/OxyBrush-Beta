@@ -110,6 +110,9 @@ fn vs_modeling_edge(@location(0) position: vec3<f32>, @location(1) style: f32, @
 
 @fragment
 fn fs_modeling_edge(v: ModelingOut) -> @location(0) vec4<f32> {
+    if v.style < -3.5 {
+        return vec4<f32>(0.18, 1.0, 0.12, 1.0);
+    }
     if v.style < -2.5 {
         return vec4<f32>(1.0, 0.02, 0.08, 1.0);
     }

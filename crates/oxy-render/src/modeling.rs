@@ -16,6 +16,7 @@ pub enum ModelingEdgeStyle {
     Crease(f32),
     UvSeam,
     UvProposedSeam,
+    UvSuggestion,
     UvPoint,
     UvLooseEnd,
 }
@@ -120,6 +121,7 @@ impl ModelingPass {
                     }
                     ModelingEdgeStyle::UvProposedSeam => -2.0,
                     ModelingEdgeStyle::UvLooseEnd => -3.0,
+                    ModelingEdgeStyle::UvSuggestion => -4.0,
                 };
                 if matches!(edge.style, ModelingEdgeStyle::UvLooseEnd) {
                     let position = edge.ends[0].to_array();
