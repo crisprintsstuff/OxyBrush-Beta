@@ -123,13 +123,25 @@ impl Regions {
                             let mode = if self.groups { GroupCuts::BordersAndMarks } else { GroupCuts::Marks };
                             action = Some(LayoutAction::Preview(LayoutRequest::UnwrapGroups(mode)));
                         }
-                    } else if self.focus.is_some()
-                        && ui
-                            .button("Unwrap selected region…")
-                            .on_hover_text("Rebuild the focused faces only. Keep pins and all other UVs in place.")
-                            .clicked()
-                    {
-                        action = Some(LayoutAction::Preview(LayoutRequest::UnwrapRegion));
+                    } else if self.focus.is_some() {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button("Unwrap selected region…")
+                                .on_hover_text("Rebuild the focused faces only. Keep pins and all other UVs in place.")
+                                .clicked()
+                            {
+                                action = Some(LayoutAction::Preview(LayoutRequest::UnwrapRegion));
+                            }
+                            if ui
+                                .button("Relax selected region…")
+                                .on_hover_text(
+                                    "Reduce stretch inside this region. Keep borders, marked seams and pins fixed.",
+                                )
+                                .clicked()
+                            {
+                                action = Some(LayoutAction::Preview(LayoutRequest::RelaxRegion));
+                            }
+                        });
                     }
                 }
             }

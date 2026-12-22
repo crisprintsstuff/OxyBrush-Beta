@@ -56,7 +56,7 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-21 (UV chain stitching, selected seam region unwrap, seam region preview, seam waypoints, shortest seam paths, UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
+> **Last updated:** 2026-12-21 (selected UV relaxation, UV chain stitching, selected seam region unwrap, seam region preview, seam waypoints, shortest seam paths, UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
 
 
 
@@ -66,6 +66,7 @@ Shared SDF preview API last updated 2026-12-21 for styled pages.
 
 | | |
 |---|---|
+| **Relax selected UVs** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#relax-a-selected-region) Preview and relax a focused seam region or selected shells while holding borders and pins fixed. |
 | **Stitch chain** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#stitch-a-uv-chain) Preview a matching border or a selected run, check stretch and join two shells with pins held fixed. |
 | **Unwrap selected region** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-a-selected-seam-region) Unwrap the focused faces across old island boundaries or create a first layout from all previewed regions. |
 | **Preview seam regions** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#preview-seam-regions) Check connected faces and locate loose seam ends before unwrapping, with optional face group borders. |

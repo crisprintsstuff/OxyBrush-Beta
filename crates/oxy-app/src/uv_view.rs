@@ -146,6 +146,7 @@ struct LayoutJob {
     message: &'static str,
     transform: Option<IslandTransform>,
     commit: bool,
+    preserve_selection: bool,
     worker: JoinHandle<Result<LayoutDraft, String>>,
 }
 
@@ -183,6 +184,8 @@ enum LayoutRequest {
     Pack(Option<Vec<u32>>),
     Edge(EdgeEdit),
     Relax,
+    RelaxRegion,
+    RelaxShells(Vec<u32>),
     ReunwrapIsland(u32),
     UnwrapRegion,
     Transform { islands: Vec<u32>, transform: IslandTransform },
@@ -206,6 +209,7 @@ enum DraftOperation {
     Stitch,
     StitchChain { previous_stretch: usize, outside_base_tile: bool },
     Relax { previous_stretch: usize },
+    RelaxSelected { previous_stretch: usize, faces: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
     UnwrapRegion { previous_stretch: usize, outside_base_tile: bool, faces: usize },
     Transform { islands: Vec<u32>, outside_base_tile: bool, flipped_faces: usize },
@@ -567,7 +571,7 @@ impl UvView {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
                     }
-                    if !matches!(draft.operation, DraftOperation::Pack) {
+                    if !matches!(draft.operation, DraftOperation::Pack | DraftOperation::RelaxSelected { .. }) {
                         self.select_island(None, false);
                     }
                 }
@@ -651,6 +655,17 @@ impl UvView {
                 {
                     action = Some(LayoutAction::Edit(LayoutRequest::Relax));
                 }
+                if shells
+                    && !self.regions.enabled
+                    && ui
+                        .add_enabled(mapped, egui::Button::new("Relax selected shells…"))
+                        .on_hover_text(
+                            "Reduce stretch inside the selected shells. Keep borders, marked seams and pins fixed.",
+                        )
+                        .clicked()
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::RelaxShells(self.selected.clone())));
+                }
                 let island = self.selected.first().copied().filter(|_| {
                     self.selected.len() == 1
                         && matches!(self.seam_tool, SeamTool::Inspect | SeamTool::Pin)
@@ -683,6 +698,9 @@ impl UvView {
                 }
                 DraftOperation::ReunwrapIsland { outside_base_tile: true, .. } => {
                     ui.small("The rebuilt island is outside the base tile.");
+                }
+                DraftOperation::RelaxSelected { faces, .. } => {
+                    ui.small(format!("{faces} selected triangles · Borders and pins fixed"));
                 }
                 DraftOperation::UnwrapRegion { faces, outside_base_tile, .. } => {
                     ui.small(format!("Selected region · {faces} triangles · Other UVs fixed"));
@@ -926,6 +944,9 @@ impl UvView {
                     DraftOperation::Relax { previous_stretch }
                     | DraftOperation::StitchChain { previous_stretch, .. } => {
                         format!("Stretch ({previous_stretch} → {stretch})")
+                    }
+                    DraftOperation::RelaxSelected { previous_stretch, .. } => {
+                        format!("Selected stretch ({previous_stretch} → {stretch})")
                     }
                     DraftOperation::UnwrapRegion { previous_stretch, .. } => {
                         format!("Region stretch ({previous_stretch} → {stretch})")
@@ -1326,7 +1347,7 @@ impl Editor {
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
         let mut selected_faces = match &request {
-            LayoutRequest::UnwrapRegion => {
+            LayoutRequest::UnwrapRegion | LayoutRequest::RelaxRegion => {
                 let Some(data) = self.region_data() else { return };
                 let Some(id) = self.uv_view.regions.focus else { return };
                 if self.uv_view.seam_tool != SeamTool::Inspect || !self.scene.active().mesh.has_uvs() {
@@ -1338,7 +1359,7 @@ impl Editor {
                 let Some(layout) = self.uv_view.ready(target.layout) else { return };
                 layout.islands.iter().enumerate().filter_map(|(face, id)| (id == island).then_some(face)).collect()
             }
-            LayoutRequest::Transform { islands, .. } => {
+            LayoutRequest::Transform { islands, .. } | LayoutRequest::RelaxShells(islands) => {
                 let Some(layout) = self.uv_view.ready(target.layout) else { return };
                 let selected: HashSet<_> = islands.iter().copied().collect();
                 layout
@@ -1356,6 +1377,7 @@ impl Editor {
                 &request,
                 LayoutRequest::ReunwrapIsland(_)
                     | LayoutRequest::UnwrapRegion
+                    | LayoutRequest::RelaxRegion
                     | LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks | GroupCuts::Marks)
             );
         if uses_seams || grouped {
@@ -1382,7 +1404,11 @@ impl Editor {
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
         }
-        let seams = if uses_seams { mesh.uv_seams().to_vec() } else { Vec::new() };
+        let seams = if uses_seams || matches!(request, LayoutRequest::RelaxShells(_)) {
+            mesh.uv_seams().to_vec()
+        } else {
+            Vec::new()
+        };
         self.uv_view.next_draft += 1;
         let revision = self.uv_view.next_draft;
         self.uv_view.seam_path = None;
@@ -1396,6 +1422,7 @@ impl Editor {
             target: Some(target),
             transform,
             commit,
+            preserve_selection: transform.is_some() || matches!(request, LayoutRequest::RelaxShells(_)),
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
@@ -1405,6 +1432,7 @@ impl Editor {
                 LayoutRequest::Edge(EdgeEdit::StitchChain(_)) => "Fitting UV borders…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
                 LayoutRequest::Relax => "Relaxing UVs…",
+                LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => "Relaxing selected UVs…",
                 LayoutRequest::ReunwrapIsland(_) => "Re-unwrapping island…",
                 LayoutRequest::Transform { .. } | LayoutRequest::TransformCorners { .. } => "Updating UVs…",
             },
@@ -1465,6 +1493,17 @@ impl Editor {
                                     result.corners,
                                     result.edges,
                                 )
+                            })
+                            .map_err(|error| error.to_string())
+                    }
+                    LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => {
+                        uv_edit::relax_selected(&positions, &triangles, &uvs, &selected_faces, &pins, &seams)
+                            .map(|result| {
+                                let operation = DraftOperation::RelaxSelected {
+                                    previous_stretch: result.previous_stretch,
+                                    faces: selected_faces.len(),
+                                };
+                                (operation, result.corners, Vec::new())
                             })
                             .map_err(|error| error.to_string())
                     }
@@ -1538,8 +1577,12 @@ impl Editor {
                     } else {
                         oxy_topo::unwrap::review_layout(&positions, &triangles, &corners)
                     };
-                    if matches!(operation, DraftOperation::ReunwrapIsland { .. } | DraftOperation::UnwrapRegion { .. })
-                    {
+                    if matches!(
+                        operation,
+                        DraftOperation::ReunwrapIsland { .. }
+                            | DraftOperation::UnwrapRegion { .. }
+                            | DraftOperation::RelaxSelected { .. }
+                    ) {
                         review.stretched.retain(|face| selected_faces.binary_search(face).is_ok());
                     }
                     let layout = Layout::build(triangles, corners);
@@ -1574,8 +1617,8 @@ impl Editor {
 
     pub(crate) fn cancel_unwrap(&mut self) {
         let keeps_selection = self.uv_view.draft.take().map_or_else(
-            || self.uv_view.layout_job.as_ref().is_some_and(|job| job.transform.is_some()),
-            |draft| matches!(draft.operation, DraftOperation::Transform { .. }),
+            || self.uv_view.layout_job.as_ref().is_some_and(|job| job.preserve_selection),
+            |draft| matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::RelaxSelected { .. }),
         );
         if !keeps_selection {
             self.uv_view.select_island(None, false);
@@ -1615,7 +1658,10 @@ impl Editor {
             topology: piece.mesh.topology_version(),
             previous: std::mem::replace(&mut draft.layout.corners, piece.mesh.uvs().to_vec()),
         };
-        let keeps_selection = matches!(&draft.operation, DraftOperation::Transform { .. } | DraftOperation::Pack);
+        let keeps_selection = matches!(
+            &draft.operation,
+            DraftOperation::Transform { .. } | DraftOperation::Pack | DraftOperation::RelaxSelected { .. }
+        );
         let outside_tile = matches!(
             &draft.operation,
             DraftOperation::Unwrap { outside_base_tile: true }
@@ -1641,6 +1687,7 @@ impl Editor {
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
+            DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),
             DraftOperation::UnwrapRegion { .. } => ("Unwrap selected region", "Applied UVs to the selected region"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),
             DraftOperation::Transform { islands, flipped_faces: flipped, .. } => {
@@ -2433,6 +2480,66 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         ed.undo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), cut);
+    }
+
+    #[test]
+    fn uv_relax_selected_shells_retains_selection_and_ignores_stale_previews() {
+        let mut data = oxy_mesh::primitives::plane(4, 2.).to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|tri| {
+                let offset = if tri.iter().any(|&v| data.positions[v as usize].x > 0.) { 2. } else { 0. };
+                tri.map(|v| {
+                    let p = data.positions[v as usize];
+                    let dx = if p.x.abs() == 0.5 && p.z == 0. { 0.3 } else { 0. };
+                    Vec2::new(p.x + dx + offset, -p.z)
+                })
+            })
+            .collect();
+        let mut ed = paint_editor(Mesh::from_data(data));
+        let ctx = egui::Context::default();
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_pending_layout();
+        let layout = ed.uv_view.layout.as_ref().unwrap();
+        assert_eq!(layout.count, 2);
+        let ids = layout.islands.clone();
+        let first = ids[0];
+        let other = *ids.iter().find(|&&id| id != first).unwrap();
+        let before = ed.scene.active().mesh.to_data();
+        ed.uv_view.select_island(Some(first), false);
+        preview(&mut ed, &ctx, LayoutRequest::RelaxShells(vec![first]));
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert!(draft.review.stretched.is_empty());
+        assert_eq!(draft.layout.islands, ids);
+        for (i, &id) in ids.iter().enumerate() {
+            if id == other {
+                assert_eq!(draft.layout.corners[i], before.uv[i]);
+            }
+        }
+        ed.cancel_unwrap();
+        assert_eq!(ed.uv_view.selected, [first]);
+        ed.uv_view.select_island(Some(other), true);
+        preview(&mut ed, &ctx, LayoutRequest::RelaxShells(vec![first, other]));
+        assert!(ed.apply_unwrap());
+        assert_eq!(ed.uv_view.selected, [first, other]);
+        for id in [first, other] {
+            assert!(
+                ids.iter()
+                    .enumerate()
+                    .any(|(i, &label)| label == id && ed.scene.active().mesh.uvs()[i] != before.uv[i])
+            );
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_pending_layout();
+        preview(&mut ed, &ctx, LayoutRequest::RelaxShells(vec![first]));
+        assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut vec![0]));
+        assert!(!ed.apply_unwrap());
+        frame(&mut ed, &ctx);
+        assert!(!ed.uv_draft_active());
+        assert_eq!(ed.scene.active().mesh.uvs(), before.uv);
     }
 
     #[test]

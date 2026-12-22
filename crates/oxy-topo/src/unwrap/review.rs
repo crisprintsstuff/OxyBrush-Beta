@@ -25,7 +25,7 @@ pub fn stretch_count(positions: &[Vec3], triangles: &[[u32; 3]], corners: &[[Vec
     stretched_faces(positions, triangles, corners).count()
 }
 
-fn stretched_faces<'a>(
+pub(crate) fn stretched_faces<'a>(
     positions: &'a [Vec3],
     triangles: &'a [[u32; 3]],
     corners: &'a [[Vec2; 3]],

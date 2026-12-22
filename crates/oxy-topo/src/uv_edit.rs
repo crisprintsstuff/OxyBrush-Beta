@@ -14,7 +14,7 @@ mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use region_unwrap::unwrap_seam_region;
 pub use regions::{SeamRegionGraph, SeamRegions};
-pub use relax::{relax, relax_with_pins};
+pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
 pub use stitch_chain::{StitchedChain, stitch_chain};
 pub use transform::{IslandTransform, TransformedIslands, transform_corners, transform_islands};
