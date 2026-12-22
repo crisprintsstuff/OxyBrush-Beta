@@ -37,8 +37,9 @@ Cancel discards the draft. Switching tabs keeps each tab's own draft.
 
 ## Editable groups
 
-Select a standalone shape and use **Group through** to combine it with one
-or more of the following standalone shapes. The first row supplies the
+Select a shape or group and use **Group through** to combine it with one
+or more following siblings. The menu offers complete subtrees up to three
+levels deep. The first row supplies the
 new group’s operation and blend, then seeds its inner field. Select the
 group row to move,
 rotate, or uniformly scale its shapes together. Use the indented rows to
@@ -49,7 +50,8 @@ Each group evaluates its members as a separate field. It then contributes
 one Add, Subtract, or Intersect to the main stack at its row, with its own
 Blend in model units. Group scale also scales distances and blends inside
 the group. The sampled preview uses exact field samples for grouped
-recipes, including when adaptive contour detail is enabled. Groups have one level. Save and reopen the recipe to keep group
+recipes, including when adaptive contour detail is enabled. Save and
+reopen the recipe to keep group
 membership, poses, and Boolean settings editable.
 
 ## Convert a mesh to SDF
@@ -794,7 +796,7 @@ fits exactly. Reject the whole edit if one of those shapes needs four.
 `MAX_SHAPES` is now 64. Rebuild engine consumers together. Use
 `OperandStyles::default()` and `OperandMirrors::default()` or size the
 arrays using the shared constant. The Rust and WGSL blocks reserve 64
-shape and 64 group records. The complete 13,504-byte uniform stays
+shape and 64 group records. The complete 14,528-byte uniform stays
 within the 16 KiB minimum binding size. Spline samples stay in a texture.
 
 SDFM v28 uses v27 records for recipes requiring 17–64 slots, even when
@@ -926,3 +928,64 @@ Changing a Boolean can affect distant regions. Re-evaluate its field and
 reuse unchanged contour tiles when the lattice matches. Geometry edits
 still assemble and shade the complete contour before comparing pages.
 Swatch edits resample all cached vertices, including distant copies.
+
+## Nested groups
+
+Artists need to edit a cutter built from other Boolean groups without
+baking it into a mesh. Preserve the source primitives, styles and group
+records. List groups in preorder using their contiguous leaf ranges.
+The nearest preceding enclosing range is the parent. Equal ranges form
+a chain, so even a group containing just one subgroup is representable.
+Reject crossing ranges, backwards order and depth above three. Keep the
+existing 64 primitive and 64 group record limits after expansion and
+multiply symmetry costs through every enabled ancestor.
+
+Prepare descendants in world space. Compose pivots, rotations and scales
+from the root. Scale each operation and blend by its ancestors. Symmetry
+planes and radial axes stay in world space. Mirror widths and array steps
+stay in model units. Evaluate a child on an independent field before
+combining it into the parent. Apply volume brushes once at the root.
+
+Use SDFM v29 only for nested recipes. Append one parent byte per source
+group to the v28 layout, using zero for root and index plus one otherwise.
+Verify the table against the canonical ranges before accepting a recipe.
+Earlier versions still require disjoint groups.
+
+### Picking and integration
+
+```rust
+use glam::Vec3;
+use oxy_mesh::sdf::{Group, Operation, Primitive, Shape, Stack, MAX_GROUP_DEPTH};
+
+let ball = Primitive::new(Shape::Sphere { radius: 0.5 }, Vec3::ZERO, Operation::Add);
+let rows = [ball, ball, ball];
+let groups = [
+    Group::new(0, 3, Vec3::ZERO),
+    Group { operation: Operation::Subtract, ..Group::new(1, 2, Vec3::ZERO) },
+    Group { operation: Operation::Intersect, ..Group::new(2, 1, Vec3::ZERO) },
+];
+let stack = Stack { primitives: &rows, groups: &groups };
+assert_eq!(MAX_GROUP_DEPTH, 3);
+assert_eq!(stack.expanded_len(), Ok(3));
+assert_eq!(stack.group_parent(2), Some(1));
+let prepared = stack.prepare(Vec3::ZERO);
+assert_eq!(prepared.sources.shapes[2].index, 2);
+```
+
+Preflight the complete proposed stack with `expanded_len()` before
+committing. Use `group_transform(i)` for a group's world transform.
+For picking, call `prepare_with_styles` on the **source** stack. Index
+`prepared.sources.shapes` or `prepared.sources.groups` in prepared row
+order. Each `OperandSource.index` addresses the corresponding original
+primitive or group. Its `copies` array holds zero-based copy numbers for
+each ancestor followed by the row itself, padded with zeros to four
+entries. For example, a primitive under two groups uses slots 0 and 1 for
+the group copies and slot 2 for its own copy. Symmetry reuses the row.
+Use `expand_arrays_with_sources(mirrors, &styles)?` for the equivalent
+map **including** disabled and unseeded rows. Keep the original model for
+editing, serialization and undo.
+
+The [three-level fixture](../../crates/oxy-app/tests/data/nested-groups-v29.oxb)
+has four source primitives, three groups, and five expanded primitive
+slots. It contains a rotated blue plate, an array of two elliptical cuts,
+a gold paint mask and a disabled row. Expect parent bytes 0, 1, 2.

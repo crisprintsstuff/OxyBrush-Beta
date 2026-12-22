@@ -6,7 +6,9 @@ use glam::{EulerRot, Mat3, Quat, Vec3};
 
 mod appearance;
 mod array;
+mod hierarchy;
 pub use array::{ArraySpace, ExpandedStack, LinearArray};
+pub use hierarchy::{GroupTransform, MAX_GROUP_DEPTH, OperandSource, OperandSources};
 mod operand_symmetry;
 mod spline;
 pub use appearance::{OperandStyle, OperandStyles};
@@ -634,7 +636,7 @@ fn grow_stack_bounds(bounds: &mut Aabb, growth: &mut f32, operand: Aabb, operati
     }
 }
 
-/// A contiguous, non-nested span of shapes in an editable stack.
+/// A contiguous span of primitive leaves. List enclosing groups first.
 /// Child positions use the original recipe coordinates around `pivot`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Group {
@@ -699,6 +701,42 @@ impl Group {
     }
 
     pub fn transform_shape(self, p: Primitive) -> (Primitive, Quat) {
+        GroupTransform::IDENTITY.child(self).transform_shape(p)
+    }
+
+    pub fn bounds(self, members: &[Primitive]) -> Aabb {
+        if self.array.is_some() || members.iter().any(|p| p.array.is_some()) {
+            let groups = [Self { start: 0, count: members.len(), ..self }];
+            let stack = Stack { primitives: members, groups: &groups };
+            let Ok(expanded) = stack.expand_arrays(OperandMirrors::default(), &OperandStyles::default()) else {
+                return Aabb::EMPTY;
+            };
+            return expanded
+                .groups
+                .iter()
+                .fold(Aabb::EMPTY, |bounds, g| bounds.union(&g.bounds(&expanded.primitives[g.range()])));
+        }
+        let bounds = members.iter().fold(Aabb::EMPTY, |bounds, &p| {
+            let (p, rotation) = self.transform_shape(p);
+            bounds.union(&p.bounds_with_rotation(rotation))
+        });
+        self.symmetry.bounds(expand(bounds, self.operation.clearance()), Vec3::ZERO)
+    }
+
+    fn valid(self) -> bool {
+        [self.pivot, self.center].iter().all(|p| p.is_finite() && p.abs().max_element() <= MAX_POSITION)
+            && self.degrees.is_finite()
+            && self.degrees.abs().max_element() <= 180.0
+            && Self::SCALE_RANGE.contains(&self.scale)
+            && self.operation.valid()
+            && self.symmetry.valid()
+            && self.array.is_none_or(|a| a.allowed(self.operation))
+            && (0.0..=MAX_SIZE).contains(&self.blend)
+    }
+}
+
+impl GroupTransform {
+    pub fn transform_shape(self, p: Primitive) -> (Primitive, Quat) {
         let shape = match p.shape {
             Shape::Sphere { radius } => Shape::Sphere { radius: radius * self.scale },
             Shape::Box { size, degrees } => Shape::Box { size: size * self.scale, degrees },
@@ -737,51 +775,21 @@ impl Group {
             && p.array.is_none()
         {
             Quat::IDENTITY
-        } else if self.degrees == Vec3::ZERO {
+        } else if self.rotation == Quat::IDENTITY {
             p.shape.rotation()
         } else {
-            (self.rotation() * p.shape.rotation()).normalize()
+            (self.rotation * p.shape.rotation()).normalize()
         };
         (
             Primitive {
                 shape,
-                center: self.to_world(p.center),
+                center: self.point(p.center),
                 operation: p.operation.scaled(self.scale),
                 blend: p.blend * self.scale,
                 ..p
             },
             rotation,
         )
-    }
-
-    pub fn bounds(self, members: &[Primitive]) -> Aabb {
-        if self.array.is_some() || members.iter().any(|p| p.array.is_some()) {
-            let groups = [Self { start: 0, count: members.len(), ..self }];
-            let stack = Stack { primitives: members, groups: &groups };
-            let Ok(expanded) = stack.expand_arrays(OperandMirrors::default(), &OperandStyles::default()) else {
-                return Aabb::EMPTY;
-            };
-            return expanded
-                .groups
-                .iter()
-                .fold(Aabb::EMPTY, |bounds, g| bounds.union(&g.bounds(&expanded.primitives[g.range()])));
-        }
-        let bounds = members.iter().fold(Aabb::EMPTY, |bounds, &p| {
-            let (p, rotation) = self.transform_shape(p);
-            bounds.union(&p.bounds_with_rotation(rotation))
-        });
-        self.symmetry.bounds(expand(bounds, self.operation.clearance()), Vec3::ZERO)
-    }
-
-    fn valid(self) -> bool {
-        [self.pivot, self.center].iter().all(|p| p.is_finite() && p.abs().max_element() <= MAX_POSITION)
-            && self.degrees.is_finite()
-            && self.degrees.abs().max_element() <= 180.0
-            && Self::SCALE_RANGE.contains(&self.scale)
-            && self.operation.valid()
-            && self.symmetry.valid()
-            && self.array.is_none_or(|a| a.allowed(self.operation))
-            && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 }
 
@@ -828,39 +836,6 @@ impl<'a> Stack<'a> {
         self.valid_rows() && self.symmetry_evaluations(mirrors) <= MAX_SYMMETRY_EVALUATIONS
     }
 
-    fn valid_rows(self) -> bool {
-        let mut after = 0;
-        self.primitives.len() <= MAX_SHAPES
-            && self.primitives.iter().all(|p| p.valid())
-            && self.groups.len() <= self.primitives.len()
-            && self.groups.iter().all(|g| {
-                let range = g.range();
-                let valid =
-                    g.valid() && !range.is_empty() && range.start >= after && range.end <= self.primitives.len();
-                after = range.end;
-                valid
-            })
-    }
-
-    fn symmetry_evaluations(self, mirrors: &OperandMirrors) -> usize {
-        let copies = |range: std::ops::Range<usize>| {
-            range
-                .filter(|&i| self.primitives[i].enabled)
-                .map(|i| usize::from(self.primitives[i].symmetry.with_legacy(mirrors.shapes[i]).copies()))
-                .sum::<usize>()
-        };
-        let mut next = 0;
-        let mut total = 0;
-        for (i, group) in self.groups.iter().enumerate() {
-            total += copies(next..group.start);
-            if group.enabled {
-                total += copies(group.range()) * usize::from(group.symmetry.with_legacy(mirrors.groups[i]).copies());
-            }
-            next = group.range().end;
-        }
-        total + copies(next..self.primitives.len())
-    }
-
     /// Transform child shapes and their blends once for both evaluators.
     /// Each compiled group is a span in the enabled shape list.
     pub fn prepare(self, origin: Vec3) -> PreparedStack {
@@ -873,77 +848,21 @@ impl<'a> Stack<'a> {
 
     pub fn prepare_with_styles(self, origin: Vec3, mirrors: OperandMirrors, styles: &OperandStyles) -> PreparedStack {
         if self.has_arrays() {
-            return match self.expand_arrays(mirrors, styles) {
-                Ok(expanded) => expanded.stack().prepare_rows(origin, OperandMirrors::default(), &expanded.styles),
-                Err(_) => Stack::flat(&[]).prepare_rows(origin, mirrors, styles),
+            return match self.expand_arrays_with_sources(mirrors, styles) {
+                Ok((expanded, sources)) => {
+                    expanded.stack().prepare_rows(origin, OperandMirrors::default(), &expanded.styles, Some(&sources))
+                }
+                Err(_) => PreparedStack::empty(origin),
             };
         }
-        self.prepare_rows(origin, mirrors, styles)
-    }
-
-    fn prepare_rows(self, origin: Vec3, mirrors: OperandMirrors, styles: &OperandStyles) -> PreparedStack {
-        let mut prepared = PreparedStack {
-            shapes: Vec::with_capacity(self.primitives.len()),
-            groups: Vec::new(),
-            mirrors: [None; MAX_SHAPES],
-            styles: [OperandStyle::default(); MAX_SHAPES],
-            splines: std::array::from_fn(|_| None),
-            spline_radii: std::array::from_fn(|_| None),
-            local_scales: [PreparedLocalScale::default(); MAX_SHAPES],
-            origin,
-        };
-        let flat = |prepared: &mut PreparedStack, range| {
-            for index in range {
-                let mut p: Primitive = self.primitives[index];
-                if p.enabled {
-                    let inverse = (p.shape.degrees() != Vec3::ZERO).then(|| p.shape.rotation().conjugate());
-                    p.symmetry = p.symmetry.with_legacy(mirrors.shapes[index]);
-                    prepared.mirrors[prepared.shapes.len()] = p.symmetry.mirror_axis();
-                    prepared.styles[prepared.shapes.len()] = styles.shapes[index];
-                    prepared.push_shape(Primitive { center: p.center - origin, ..p }, inverse);
-                }
-            }
-        };
-        let mut next = 0;
-        for (group_index, &group) in self.groups.iter().enumerate() {
-            flat(&mut prepared, next..group.start);
-            next = group.range().end;
-            if !group.enabled {
-                continue;
-            }
-            let start = prepared.shapes.len();
-            let members = group
-                .range()
-                .filter(|&i| self.primitives[i].enabled)
-                .skip_while(|&i| !self.primitives[i].operation.seeds_surface() || styles.shapes[i].paint_only);
-            for index in members {
-                let (mut p, rotation) = group.transform_shape(self.primitives[index]);
-                p.symmetry = p.symmetry.with_legacy(mirrors.shapes[index]);
-                prepared.mirrors[prepared.shapes.len()] = p.symmetry.mirror_axis();
-                prepared.styles[prepared.shapes.len()] = styles.shapes[index];
-                prepared.push_shape(Primitive { center: p.center - origin, ..p }, Some(rotation.conjugate()));
-            }
-            let end = prepared.shapes.len();
-            if start != end {
-                let symmetry = group.symmetry.with_legacy(mirrors.groups[group_index]);
-                prepared.groups.push(PreparedGroup {
-                    start,
-                    end,
-                    operation: group.operation,
-                    blend: group.blend,
-                    blend_profile: group.blend_profile,
-                    mirror: symmetry.mirror_axis(),
-                    symmetry,
-                    style: styles.groups[group_index],
-                });
-            }
+        if !self.valid_with_mirrors(&mirrors) {
+            return PreparedStack::empty(origin);
         }
-        flat(&mut prepared, next..self.primitives.len());
-        prepared
+        self.prepare_rows(origin, mirrors, styles, None)
     }
 
     pub fn bounds(self, base: Aabb) -> Aabb {
-        if self.groups.is_empty() {
+        if self.groups.is_empty() && self.valid() {
             return primitive_bounds(self.primitives, base);
         }
         self.prepare(Vec3::ZERO).bounds(base)
@@ -954,6 +873,8 @@ pub struct PreparedStack {
     /// Model-space shapes translated by the sampling origin, with inverse rotations.
     pub shapes: Vec<(Primitive, Option<Quat>)>,
     pub groups: Vec<PreparedGroup>,
+    pub sources: OperandSources,
+    subtree_ends: Vec<usize>,
     pub mirrors: [Option<Axis>; MAX_SHAPES],
     pub styles: [OperandStyle; MAX_SHAPES],
     pub splines: [Option<Vec<Vec3>>; MAX_SHAPES],
@@ -994,8 +915,17 @@ impl PreparedStack {
         symmetry.sample(p, self.origin, copy)
     }
 
-    pub fn bounds(&self, mut bounds: Aabb) -> Aabb {
-        let mut next = 0;
+    pub fn bounds(&self, bounds: Aabb) -> Aabb {
+        self.range_bounds(bounds, 0..self.shapes.len(), 0..self.groups.len())
+    }
+
+    /// Group indices immediately following each compiled subtree, exclusive.
+    pub fn subtree_end(&self, index: usize) -> usize {
+        self.subtree_ends[index]
+    }
+
+    fn range_bounds(&self, mut bounds: Aabb, shapes: std::ops::Range<usize>, groups: std::ops::Range<usize>) -> Aabb {
+        let mut next = shapes.start;
         let mut growth = 0.0;
         let shape_bounds = |range: std::ops::Range<usize>, mut bounds: Aabb, growth: &mut f32| {
             for index in range.filter(|&i| !self.styles[i].paint_only && self.shapes[i].0.operation.grows_surface()) {
@@ -1006,13 +936,16 @@ impl PreparedStack {
             }
             bounds
         };
-        for group in &self.groups {
+        let mut i = groups.start;
+        while i < groups.end {
+            let group = &self.groups[i];
+            let children = i + 1..self.subtree_end(i);
+            i = children.end;
             bounds = shape_bounds(next..group.start, bounds, &mut growth);
             next = group.end;
             if !group.style.paint_only && group.operation.grows_surface() {
-                let mut local_growth = 0.0;
-                let local = shape_bounds(group.start..group.end, Aabb::EMPTY, &mut local_growth);
-                let operand = group.symmetry.bounds(expand(local, local_growth), self.origin);
+                let local = self.range_bounds(Aabb::EMPTY, group.start..group.end, children);
+                let operand = group.symmetry.bounds(local, self.origin);
                 grow_stack_bounds(
                     &mut bounds,
                     &mut growth,
@@ -1022,7 +955,7 @@ impl PreparedStack {
                 );
             }
         }
-        bounds = shape_bounds(next..self.shapes.len(), bounds, &mut growth);
+        bounds = shape_bounds(next..shapes.end, bounds, &mut growth);
         expand(bounds, growth)
     }
 }
@@ -1143,7 +1076,7 @@ mod group_tests {
     }
 
     #[test]
-    fn group_spans_are_disjoint_and_bounds_follow_the_transform() {
+    fn group_spans_must_be_ordered_and_bounds_follow_the_transform() {
         let p =
             Primitive::new(Shape::Box { size: Vec3::new(0.4, 0.8, 1.6), degrees: Vec3::ZERO }, Vec3::Y, Operation::Add);
         let shapes = [p, Primitive { enabled: false, ..p }];
@@ -1153,7 +1086,7 @@ mod group_tests {
         let bounds = stack.bounds(Aabb::EMPTY);
         assert!((bounds.center() - Vec3::NEG_X).length() < 1e-5);
         assert!((bounds.extent() - Vec3::new(1.6, 0.8, 3.2)).length() < 1e-5);
-        let groups = [group, Group::new(1, 1, Vec3::ZERO)];
+        let groups = [Group::new(1, 1, Vec3::ZERO), group];
         assert!(!(Stack { primitives: &shapes, groups: &groups }).valid());
     }
 }

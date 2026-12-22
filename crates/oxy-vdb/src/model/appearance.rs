@@ -140,7 +140,10 @@ pub(super) fn color_sampler(
                 .is_some_and(|hit| mesh.face_normal_unnormalized(hit.triangle).dot(direction) * hit.t * winding > 0.0);
             if inside { -distance } else { distance }
         });
-        sample(&prepared, &shapes, &groups, p, base).color.map(linear_to_srgb)
+        Palette { stack: &prepared, colors: &shapes, groups: &groups }
+            .level(p, Sample { distance: base, ..Sample::EMPTY }, 0..prepared.shapes.len(), 0..prepared.groups.len())
+            .color
+            .map(linear_to_srgb)
     })
 }
 
@@ -197,45 +200,55 @@ impl Sample {
     }
 }
 
-fn sample(
-    stack: &PreparedStack,
-    colors: &[Vec3; MAX_SHAPES],
-    groups: &[Option<Vec3>; MAX_SHAPES],
-    p: Vec3,
-    base_distance: f32,
-) -> Sample {
-    let fold = |p, base, range: std::ops::Range<usize>| {
-        range.fold(base, |field: Sample, i| {
-            let shape = stack.shapes[i].0;
-            let hit = Sample { distance: operand_distance(stack, i, p), color: colors[i] };
-            field.combine(hit, shape.operation, shape.blend, shape.blend_profile, stack.styles[i].paint_only)
-        })
-    };
-    let mut next = 0;
-    let mut field = Sample { distance: base_distance, ..Sample::EMPTY };
-    for (i, group) in stack.groups.iter().enumerate() {
-        field = fold(p, field, next..group.start);
-        let inner = |p| fold(p, Sample::EMPTY, group.start..group.end);
-        let original = inner(p);
-        let mut hit = match group.symmetry {
-            OperandSymmetry::None => original,
-            symmetry @ OperandSymmetry::Mirror { width, profile, .. } => {
-                let reflected = inner(stack.symmetry_sample(symmetry, p, 1));
-                if width == 0.0 {
-                    original.nearer(reflected)
-                } else {
-                    original.combine(reflected, Operation::Add, width, profile, false)
-                }
-            }
-            symmetry @ OperandSymmetry::Radial { repetitions, .. } => {
-                (1..repetitions).fold(original, |hit, copy| hit.nearer(inner(stack.symmetry_sample(symmetry, p, copy))))
-            }
+struct Palette<'a> {
+    stack: &'a PreparedStack,
+    colors: &'a [Vec3; MAX_SHAPES],
+    groups: &'a [Option<Vec3>; MAX_SHAPES],
+}
+
+impl Palette<'_> {
+    fn level(
+        &self,
+        p: Vec3,
+        mut field: Sample,
+        shapes: std::ops::Range<usize>,
+        groups: std::ops::Range<usize>,
+    ) -> Sample {
+        let stack = self.stack;
+        let fold = |p, base, range: std::ops::Range<usize>| {
+            range.fold(base, |field: Sample, i| {
+                let shape = stack.shapes[i].0;
+                let hit = Sample { distance: operand_distance(stack, i, p), color: self.colors[i] };
+                field.combine(hit, shape.operation, shape.blend, shape.blend_profile, stack.styles[i].paint_only)
+            })
         };
-        hit.color = groups[i].unwrap_or(hit.color);
-        field = field.combine(hit, group.operation, group.blend, group.blend_profile, group.style.paint_only);
-        next = group.end;
+        let mut next = shapes.start;
+        let mut i = groups.start;
+        while i < groups.end {
+            let group = &stack.groups[i];
+            field = fold(p, field, next..group.start);
+            let inner = |p| self.level(p, Sample::EMPTY, group.start..group.end, i + 1..stack.subtree_end(i));
+            let original = inner(p);
+            let mut hit = match group.symmetry {
+                OperandSymmetry::None => original,
+                symmetry @ OperandSymmetry::Mirror { width, profile, .. } => {
+                    let reflected = inner(stack.symmetry_sample(symmetry, p, 1));
+                    if width == 0.0 {
+                        original.nearer(reflected)
+                    } else {
+                        original.combine(reflected, Operation::Add, width, profile, false)
+                    }
+                }
+                symmetry @ OperandSymmetry::Radial { repetitions, .. } => (1..repetitions)
+                    .fold(original, |hit, copy| hit.nearer(inner(stack.symmetry_sample(symmetry, p, copy)))),
+            };
+            hit.color = self.groups[i].unwrap_or(hit.color);
+            i = stack.subtree_end(i);
+            field = field.combine(hit, group.operation, group.blend, group.blend_profile, group.style.paint_only);
+            next = group.end;
+        }
+        fold(p, field, next..shapes.end)
     }
-    fold(p, field, next..stack.shapes.len())
 }
 
 fn linear_to_srgb(c: f32) -> f32 {

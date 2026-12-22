@@ -4,6 +4,8 @@
 mod array_tests;
 mod brush;
 mod groups;
+#[cfg(test)]
+mod nested_tests;
 
 use crate::document::Document;
 use crate::editor::{Editor, JobResult, insert_piece_hiding_sources};
@@ -780,13 +782,14 @@ fn edit_shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     egui::ScrollArea::vertical().max_height(144.0).show(ui, |ui| {
         for index in 0..draft.shapes.len() {
             let shape = draft.shapes[index];
-            let owner = draft.group_for(index);
-            if let Some(i) = owner {
+            let mut depth = 0;
+            for i in 0..draft.groups.len() {
                 let g = draft.groups[i];
                 if index == g.start {
                     let disabled = if g.enabled { "" } else { " (disabled)" };
                     let label = format!(
-                        "{} group {}{disabled}",
+                        "{}{} group {}{disabled}",
+                        "    ".repeat(depth),
                         groups::row_operation(g.operation, draft.styles.groups[i]),
                         i + 1
                     );
@@ -794,6 +797,7 @@ fn edit_shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                         draft.select_group(i);
                     }
                 }
+                depth += usize::from(g.range().contains(&index));
             }
             let disabled = if shape.enabled { "" } else { " (disabled)" };
             let label = format!(
@@ -803,11 +807,7 @@ fn edit_shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 shape_name(shape.shape)
             );
             let selected = draft.selected_group.is_none() && draft.selected == index;
-            let clicked = if owner.is_some() {
-                ui.indent(("sdf member", index), |ui| ui.selectable_label(selected, label).clicked()).inner
-            } else {
-                ui.selectable_label(selected, label).clicked()
-            };
+            let clicked = ui.selectable_label(selected, format!("{}{label}", "    ".repeat(depth))).clicked();
             if clicked {
                 draft.select_shape(index);
             }
@@ -1107,11 +1107,11 @@ pub(crate) fn gizmo_layout(ed: &Editor) -> Option<(GizmoMode, pose::Layout)> {
     let draft = ed.sdf_draft.as_ref().filter(|draft| draft.brush_operation().is_none())?;
     let is_group = draft.selected_group.is_some();
     let (center, rotation, uniform) = if let Some(i) = draft.selected_group {
-        let g = draft.groups[i];
-        (g.center, g.rotation(), true)
+        let world = draft.world(Some(i));
+        (world.center, world.rotation, true)
     } else {
         let p = *draft.shapes.get(draft.selected)?;
-        let (world, rotation) = draft.member_group().map_or((p, p.shape.rotation()), |g| g.transform_shape(p));
+        let (world, rotation) = draft.world(draft.group_for(draft.selected)).transform_shape(p);
         (world.center, rotation, matches!(p.shape, Shape::Sphere { .. }))
     };
     let mode = draft.gizmo;
@@ -1174,7 +1174,7 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
     let axes = drag.input.axis_dirs;
     let (index, mut shape) = match drag.original {
         DragTarget::Group(index, original) => {
-            let group = groups::drag_group(original, mode, transform);
+            let group = groups::drag_group(original, draft.world(draft.stack().group_parent(index)), mode, transform);
             if group != draft.groups[index] {
                 let previous = std::mem::replace(&mut draft.groups[index], group);
                 if draft.stack().valid() {
@@ -1187,12 +1187,11 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
         }
         DragTarget::Shape(index, original) => (index, original),
     };
-    let member = draft.group_for(index).map(|i| draft.groups[i]);
+    let member = draft.world(draft.group_for(index));
     match mode {
         GizmoMode::Move => {
             let limit = Vec3::splat(sdf_model::MAX_POSITION);
-            let delta =
-                member.map_or(transform.translate, |g| g.rotation().conjugate() * transform.translate / g.scale);
+            let delta = member.inverse_delta(transform.translate);
             shape.center = (shape.center + delta).clamp(-limit, limit);
         }
         GizmoMode::Scale if transform.linear != Mat3::IDENTITY => {
@@ -1233,7 +1232,7 @@ pub(crate) fn move_drag(ed: &mut Editor, pixel: Vec2) -> bool {
         }
         GizmoMode::Rotate if transform.linear != Mat3::IDENTITY => {
             let delta = Quat::from_mat3(&transform.linear);
-            let local = member.map_or(delta, |g| g.rotation().conjugate() * delta * g.rotation());
+            let local = member.rotation.conjugate() * delta * member.rotation;
             let rotation = local * shape.shape.rotation();
             if let Some(degrees) = shape.shape.degrees_mut() {
                 *degrees = euler_degrees(rotation);

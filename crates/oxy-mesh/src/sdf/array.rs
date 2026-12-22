@@ -3,6 +3,7 @@ use super::{
     Group, MAX_POSITION, MAX_SHAPES, MAX_SYMMETRY_EVALUATIONS, OperandMirrors, OperandStyles, Operation, Primitive,
     Stack,
 };
+use super::{GroupTransform, MAX_GROUP_DEPTH, OperandSource, OperandSources, hierarchy::Row};
 use glam::{Quat, Vec3};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,62 +84,103 @@ impl Stack<'_> {
     /// inside its group. Keep disabled rows in the slot budget. No partial
     /// expansion is returned on invalid input or budget exhaustion.
     pub fn expand_arrays(self, mirrors: OperandMirrors, styles: &OperandStyles) -> Result<ExpandedStack, &'static str> {
+        self.expand_arrays_with_sources(mirrors, styles).map(|(rows, _)| rows)
+    }
+
+    /// Expand and retain a source index and linear copy path per output row.
+    pub fn expand_arrays_with_sources(
+        self,
+        mirrors: OperandMirrors,
+        styles: &OperandStyles,
+    ) -> Result<(ExpandedStack, OperandSources), &'static str> {
         if !self.valid_rows() {
             return Err("Invalid SDF array or operand");
         }
-        let mut result = ExpandedStack { primitives: Vec::new(), groups: Vec::new(), styles: OperandStyles::default() };
-        let append = |result: &mut ExpandedStack, index: usize, parent: Option<Group>| -> Result<(), &'static str> {
-            let mut p = self.primitives[index];
-            p.symmetry = p.symmetry.with_legacy(mirrors.shapes[index]);
-            let rotation = parent.map_or(Quat::IDENTITY, Group::rotation);
-            let world = rotation * p.shape.rotation();
-            for offset in LinearArray::offsets(p.array.take(), world) {
-                let slot = result.primitives.len();
-                if slot == MAX_SHAPES {
-                    return Err("SDF arrays exceed the primitive slot limit");
-                }
-                let delta = parent.map_or(offset, |g| rotation.conjugate() * offset / g.scale);
-                let copy = Primitive { center: p.center + delta, ..p };
-                if !in_range(copy.center) || parent.is_some_and(|g| !in_range(g.to_world(copy.center))) {
-                    return Err("SDF array member position is out of range");
-                }
-                result.styles.shapes[slot] = styles.shapes[index];
-                result.primitives.push(copy);
-            }
-            Ok(())
+        let mut expansion = Expansion {
+            stack: self,
+            mirrors,
+            styles,
+            rows: ExpandedStack { primitives: Vec::new(), groups: Vec::new(), styles: OperandStyles::default() },
+            sources: OperandSources::default(),
         };
-        let mut next = 0;
-        for (index, &source) in self.groups.iter().enumerate() {
-            for i in next..source.start {
-                append(&mut result, i, None)?;
-            }
-            next = source.range().end;
-            for offset in LinearArray::offsets(source.array, source.rotation()) {
-                let mut group = Group {
-                    center: source.center + offset,
-                    start: result.primitives.len(),
-                    array: None,
-                    symmetry: source.symmetry.with_legacy(mirrors.groups[index]),
-                    ..source
-                };
-                if !in_range(group.center) {
-                    return Err("SDF array group position is out of range");
-                }
-                for i in source.range() {
-                    append(&mut result, i, Some(group))?;
-                }
-                group.count = result.primitives.len() - group.start;
-                result.styles.groups[result.groups.len()] = styles.groups[index];
-                result.groups.push(group);
-            }
-        }
-        for i in next..self.primitives.len() {
-            append(&mut result, i, None)?;
-        }
-        if result.stack().symmetry_evaluations(&OperandMirrors::default()) > MAX_SYMMETRY_EVALUATIONS {
+        expansion.level(None, GroupTransform::IDENTITY, 0, [0; MAX_GROUP_DEPTH + 1])?;
+        if expansion.rows.stack().symmetry_evaluations(&OperandMirrors::default()) > MAX_SYMMETRY_EVALUATIONS {
             return Err("SDF arrays exceed the symmetry evaluation limit");
         }
-        Ok(result)
+        Ok((expansion.rows, expansion.sources))
+    }
+}
+
+struct Expansion<'a> {
+    stack: Stack<'a>,
+    mirrors: OperandMirrors,
+    styles: &'a OperandStyles,
+    rows: ExpandedStack,
+    sources: OperandSources,
+}
+
+impl Expansion<'_> {
+    fn level(
+        &mut self,
+        parent: Option<usize>,
+        world: GroupTransform,
+        depth: usize,
+        mut copies: [u8; MAX_GROUP_DEPTH + 1],
+    ) -> Result<(), &'static str> {
+        let stack = self.stack;
+        for row in stack.rows(parent) {
+            match row {
+                Row::Shape(index) => {
+                    let mut p = stack.primitives[index];
+                    p.symmetry = p.symmetry.with_legacy(self.mirrors.shapes[index]);
+                    for (n, offset) in
+                        LinearArray::offsets(p.array.take(), world.rotation * p.shape.rotation()).enumerate()
+                    {
+                        let slot = self.rows.primitives.len();
+                        if slot == MAX_SHAPES {
+                            return Err("SDF arrays exceed the primitive slot limit");
+                        }
+                        let copy = Primitive { center: p.center + world.inverse_delta(offset), ..p };
+                        if !in_range(copy.center) || !in_range(world.point(copy.center)) {
+                            return Err("SDF array member position is out of range");
+                        }
+                        self.rows.styles.shapes[slot] = self.styles.shapes[index];
+                        self.rows.primitives.push(copy);
+                        copies[depth] = n as u8;
+                        self.sources.shapes.push(OperandSource { index, copies });
+                    }
+                }
+                Row::Group(index) => {
+                    let source = stack.groups[index];
+                    for (n, offset) in
+                        LinearArray::offsets(source.array, world.rotation * source.rotation()).enumerate()
+                    {
+                        let slot = self.rows.groups.len();
+                        if slot == MAX_SHAPES {
+                            return Err("SDF arrays exceed the group slot limit");
+                        }
+                        let group = Group {
+                            center: source.center + world.inverse_delta(offset),
+                            start: self.rows.primitives.len(),
+                            array: None,
+                            symmetry: source.symmetry.with_legacy(self.mirrors.groups[index]),
+                            ..source
+                        };
+                        let child = world.child(group);
+                        if !in_range(group.center) || !in_range(child.center) {
+                            return Err("SDF array group position is out of range");
+                        }
+                        self.rows.styles.groups[slot] = self.styles.groups[index];
+                        self.rows.groups.push(group);
+                        copies[depth] = n as u8;
+                        self.sources.groups.push(OperandSource { index, copies });
+                        self.level(Some(index), child, depth + 1, copies)?;
+                        self.rows.groups[slot].count = self.rows.primitives.len() - group.start;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 

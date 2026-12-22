@@ -12,6 +12,7 @@ struct SdfShape {
 };
 
 struct SdfGroup {
+    subtree_end: vec4<u32>,
     codes: vec4<u32>,
     blend: vec4<f32>,
     color_override: vec4<f32>,
@@ -311,40 +312,7 @@ fn sdf_field(p: vec3<f32>) -> f32 {
         return sdf_fold(p, sdf_operand_distance(first, p), 1u, sdf.flags.x);
     }
 
-    // Larger than any supported distance. The first Add replaces it,
-    // and an empty stretch before that Add cannot seed the field.
-    let empty = 1e30;
-    var next = 0u;
-    var field = empty;
-    for (var i = 0u; i < sdf.group_count.x; i++) {
-        let g = sdf.groups[i];
-        field = sdf_fold(p, field, next, g.codes.x);
-        next = g.codes.y;
-        if (g.blend.z > 0.5) {
-            continue;
-        }
-        let count = sdf_copy_count(g.codes.w);
-        let blend = g.symmetry_blend;
-        var inner = empty;
-        var copy = 0u;
-        var turn = vec2<f32>(1.0, 0.0);
-        loop {
-            let sample = sdf_copy_sample(p, g.codes.w, copy, turn);
-            let candidate = sdf_fold(sample, empty, g.codes.x, g.codes.y);
-            if (copy == 0u) {
-                inner = candidate;
-            } else {
-                inner = sdf_blend_min(inner, candidate, blend.x, blend.y);
-            }
-            copy++;
-            if (copy == count) {
-                break;
-            }
-            turn = sdf_next_turn(turn, blend.zw);
-        }
-        field = sdf_combine(field, inner, g.codes.z, g.blend.x, g.blend.y, g.blend.w);
-    }
-    return sdf_fold(p, field, next, sdf.flags.x);
+    return sdf_tree(p, false).w;
 }
 
 // RGB and signed distance. The same blend weights are used at baked vertices.
@@ -391,37 +359,90 @@ fn sdf_color_fold(p: vec3<f32>, base: vec4<f32>, start: u32, end: u32) -> vec4<f
     return surface;
 }
 
-fn sdf_surface_color(p: vec3<f32>) -> vec3<f32> {
+// Preorder traversal without shader recursion. Each frame saves its
+// parent's sample and accumulator while a complete child is evaluated.
+// The host validates depth and the total number of symmetry samples.
+struct SdfFrame {
+    point: vec3<f32>,
+    parent: vec4<f32>,
+    accumulated: vec4<f32>,
+    index: u32,
+    copy: u32,
+    turn: vec2<f32>,
+};
+
+fn sdf_tree(point: vec3<f32>, colors: bool) -> vec4<f32> {
     let empty = vec4<f32>(1.0, 1.0, 1.0, 1e30);
+    var frames: array<SdfFrame, 3>;
+    var depth = 0u;
+    var p = point;
     var surface = empty;
-    var next = 0u;
-    for (var i = 0u; i < sdf.group_count.x; i++) {
-        let g = sdf.groups[i];
-        surface = sdf_color_fold(p, surface, next, g.codes.x);
-        let count = sdf_copy_count(g.codes.w);
-        let blend = g.symmetry_blend;
-        var inner = empty;
-        var copy = 0u;
-        var turn = vec2<f32>(1.0, 0.0);
-        loop {
-            let sample = sdf_copy_sample(p, g.codes.w, copy, turn);
-            let candidate = sdf_color_fold(sample, empty, g.codes.x, g.codes.y);
-            if (copy > 0u && blend.x > 0.0) {
-                inner = sdf_combine_color(inner, candidate, 0u, blend.x, blend.y, false, 0.0);
-            } else if (copy == 0u || candidate.w < inner.w) {
-                inner = candidate;
-            }
-            copy++;
-            if (copy == count) {
-                break;
-            }
-            turn = sdf_next_turn(turn, blend.zw);
+    var leaf = 0u;
+    var i = 0u;
+    loop {
+        var end = sdf.flags.x;
+        var after = sdf.group_count.x;
+        if (depth != 0u) {
+            let parent = sdf.groups[frames[depth - 1u].index];
+            end = parent.codes.y;
+            after = parent.subtree_end.x;
         }
+        if (i < after) {
+            end = sdf.groups[i].codes.x;
+        }
+        if (colors) {
+            surface = sdf_color_fold(p, surface, leaf, end);
+        } else {
+            surface.w = sdf_fold(p, surface.w, leaf, end);
+        }
+        if (i < after) {
+            let child = sdf.groups[i];
+            if (!colors && child.blend.z > 0.5) {
+                leaf = child.codes.y;
+                i = child.subtree_end.x;
+                continue;
+            }
+            frames[depth] = SdfFrame(p, surface, empty, i, 0u, vec2<f32>(1.0, 0.0));
+            depth++;
+            surface = empty;
+            leaf = end;
+            i++;
+            continue;
+        }
+        if (depth == 0u) {
+            break;
+        }
+
+        var frame = frames[depth - 1u];
+        let g = sdf.groups[frame.index];
+        let blend = g.symmetry_blend;
+        if (frame.copy > 0u && blend.x > 0.0) {
+            frame.accumulated = sdf_combine_color(frame.accumulated, surface, 0u, blend.x, blend.y, false, 0.0);
+        } else if (frame.copy == 0u || surface.w < frame.accumulated.w) {
+            frame.accumulated = surface;
+        }
+        frame.copy++;
+        if (frame.copy < sdf_copy_count(g.codes.w)) {
+            frame.turn = sdf_next_turn(frame.turn, blend.zw);
+            frames[depth - 1u] = frame;
+            p = sdf_copy_sample(frame.point, g.codes.w, frame.copy, frame.turn);
+            surface = empty;
+            i = frame.index + 1u;
+            leaf = g.codes.x;
+            continue;
+        }
+        depth--;
+        p = frame.point;
+        leaf = g.codes.y;
+        let inner = frame.accumulated;
         let operand = vec4<f32>(select(inner.rgb, g.color_override.rgb, g.color_override.w > 0.5), inner.w);
-        surface = sdf_combine_color(surface, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5, g.blend.w);
-        next = g.codes.y;
+        surface = sdf_combine_color(frame.parent, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5, g.blend.w);
     }
-    return sdf_color_fold(p, surface, next, sdf.flags.x).rgb;
+    return surface;
+}
+
+fn sdf_surface_color(p: vec3<f32>) -> vec3<f32> {
+    return sdf_tree(p, true).rgb;
 }
 
 fn sdf_interval(near: vec3<f32>, dir: vec3<f32>, limit: f32) -> vec2<f32> {

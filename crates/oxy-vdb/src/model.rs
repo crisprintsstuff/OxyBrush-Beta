@@ -19,6 +19,8 @@ mod array_tests;
 mod coarse;
 mod field;
 #[cfg(test)]
+mod nested_tests;
+#[cfg(test)]
 mod push_tests;
 #[cfg(test)]
 mod relief_tests;
@@ -120,20 +122,40 @@ fn chamfer_distance_3d(q: Vec3, width: f32) -> f32 {
     positive.min(Vec3::splat(excess)).length()
 }
 
-fn compose_stack(mut field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
-    let mut next = 0;
-    for group in &stack.groups {
+fn compose_stack(field: f32, stack: &PreparedStack, p: Vec3) -> f32 {
+    compose_level(field, stack, p, 0..stack.shapes.len(), 0..stack.groups.len())
+}
+
+fn compose_level(
+    mut field: f32,
+    stack: &PreparedStack,
+    p: Vec3,
+    shapes: std::ops::Range<usize>,
+    groups: std::ops::Range<usize>,
+) -> f32 {
+    let mut next = shapes.start;
+    let mut i = groups.start;
+    while i < groups.end {
+        let group = &stack.groups[i];
+        let children = i + 1..stack.subtree_end(i);
+        i = children.end;
         field = compose_primitives(field, stack, next..group.start, p);
-        let inner = |sample| compose_primitives(f32::INFINITY, stack, group.start..group.end, sample);
+        next = group.end;
+        if group.style.paint_only {
+            continue;
+        }
+        let inner = |sample| compose_level(f32::INFINITY, stack, sample, group.start..group.end, children.clone());
         let operand = symmetric_distance(stack, group.symmetry, p, inner);
         field = compose(field, operand, group.operation, group.blend, group.blend_profile);
-        next = group.end;
     }
-    compose_primitives(field, stack, next..stack.shapes.len(), p)
+    compose_primitives(field, stack, next..shapes.end, p)
 }
 
 fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<usize>, p: Vec3) -> f32 {
     range.fold(field, |field, index| {
+        if stack.styles[index].paint_only {
+            return field;
+        }
         let primitive = stack.shapes[index].0;
         compose(field, operand_distance(stack, index, p), primitive.operation, primitive.blend, primitive.blend_profile)
     })
