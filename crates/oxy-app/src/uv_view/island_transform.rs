@@ -1,5 +1,5 @@
-use egui::{DragValue, Event, PointerButton, Pos2, Response, Ui};
-use glam::Vec2;
+use egui::{Color32, CursorIcon, DragValue, Event, Painter, PointerButton, Pos2, Rect, Response, Stroke, Ui, vec2};
+use glam::{DAffine2, Vec2};
 use oxy_topo::uv_edit::IslandTransform;
 
 use super::edges::UvCanvas;
@@ -25,32 +25,144 @@ enum Tool {
     Scale,
 }
 
+const ARM: f32 = 52.;
+const RADIUS: f32 = 40.;
+const GRIP: f32 = 8.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handle {
+    Center,
+    U,
+    V,
+    Ring,
+}
+
+#[derive(Clone, Copy)]
+struct Gizmo {
+    center: Pos2,
+    // Turn handles inward near the canvas edges. Keep that choice during a drag.
+    u: egui::Vec2,
+    v: egui::Vec2,
+}
+
+impl Gizmo {
+    fn new(center: Pos2, rect: Rect) -> Self {
+        let u = if rect.right() - center.x < ARM + GRIP { -ARM } else { ARM };
+        let v = if center.y - rect.top() < ARM + GRIP { ARM } else { -ARM };
+        Self { center, u: vec2(u, 0.), v: vec2(0., v) }
+    }
+
+    fn hit(self, tool: Tool, pos: Pos2) -> Option<Handle> {
+        let d = pos - self.center;
+        if tool == Tool::Rotate {
+            return ((d.length() - RADIUS).abs() <= 6.).then_some(Handle::Ring);
+        }
+        if d.x.abs().max(d.y.abs()) <= GRIP {
+            return Some(Handle::Center);
+        }
+        for (axis, handle) in [(self.u, Handle::U), (self.v, Handle::V)] {
+            let distance = super::edges::edge_distance_sq([self.center, self.center + axis], pos);
+            if distance <= 25. || (d - axis).length_sq() <= GRIP * GRIP {
+                return Some(handle);
+            }
+        }
+        None
+    }
+
+    fn paint(self, painter: &Painter, tool: Tool, hot: Option<Handle>) {
+        let dark = Color32::from_black_alpha(220);
+        let color = |handle, normal| if hot == Some(handle) { Color32::WHITE } else { normal };
+        let accent = Color32::from_rgb(255, 187, 66);
+        let tip = |end: Pos2, direction: egui::Vec2, fill| {
+            let base = end - 11. * direction;
+            let side = 5.5 * direction.rot90();
+            painter.add(egui::Shape::convex_polygon(vec![end, base + side, base - side], fill, Stroke::new(1., dark)));
+        };
+        let square = |p, size, fill| {
+            painter.rect(
+                Rect::from_center_size(p, egui::Vec2::splat(size)),
+                1.5,
+                fill,
+                Stroke::new(1.5, dark),
+                egui::StrokeKind::Outside,
+            );
+        };
+        if tool == Tool::Rotate {
+            let ring = color(Handle::Ring, accent);
+            painter.circle_stroke(self.center, RADIUS, Stroke::new(4.5, dark));
+            painter.circle_stroke(self.center, RADIUS, Stroke::new(2.5, ring));
+            for sign in [-1., 1.] {
+                tip(self.center + sign * vec2(5., -RADIUS), vec2(sign, 0.), ring);
+            }
+            painter.circle(self.center, 2.5, ring, Stroke::new(1., dark));
+            return;
+        }
+        for (handle, axis, tint) in [
+            (Handle::U, self.u, Color32::from_rgb(255, 103, 92)),
+            (Handle::V, self.v, Color32::from_rgb(108, 222, 132)),
+        ] {
+            let end = self.center + axis;
+            let fill = color(handle, tint);
+            let line = [self.center, end];
+            painter.line_segment(line, Stroke::new(4.5, dark));
+            painter.line_segment(line, Stroke::new(2.5, fill));
+            if tool == Tool::Move {
+                tip(end + axis.normalized() * 4., axis.normalized(), fill);
+            } else {
+                square(end, 11., fill);
+            }
+        }
+        let fill = color(Handle::Center, accent);
+        if tool == Tool::Move {
+            painter.circle(self.center, 6., fill, Stroke::new(1.5, dark));
+        } else {
+            square(self.center, 12., fill);
+        }
+    }
+}
+
 struct Drag {
-    start: Vec2,
-    reference: Vec2,
-    preview: IslandTransform,
+    start: Pos2,
+    gizmo: Gizmo,
+    handle: Handle,
+    preview: DAffine2,
 }
 
 impl Drag {
-    fn new(start: Vec2, pivot: Vec2, view_scale: f32) -> Self {
-        let offset = start - pivot;
-        // A grip near the pivot still gives rotation and scale a lever.
-        let reference = if offset.length() >= 4.0 / view_scale { offset } else { Vec2::X * (32.0 / view_scale) };
-        Self { start, reference, preview: IslandTransform { pivot, ..Default::default() } }
-    }
-
-    fn update(&mut self, tool: Tool, point: Vec2) {
-        let delta = point - self.start;
-        let lever = self.reference + delta;
+    fn update(&mut self, tool: Tool, point: Pos2, pivot: Vec2, view_scale: f32) {
+        let d = point - self.start;
+        let mut transform = IslandTransform { pivot, ..Default::default() };
         match tool {
-            Tool::Move => self.preview.translation = delta,
-            Tool::Rotate => {
-                if lever.length_squared() > 0.0 {
-                    self.preview.angle = self.reference.perp_dot(lever).atan2(self.reference.dot(lever));
-                }
+            Tool::Move => {
+                let delta = Vec2::new(d.x, -d.y) / view_scale;
+                transform.translation = match self.handle {
+                    Handle::U => Vec2::X * delta.x,
+                    Handle::V => Vec2::Y * delta.y,
+                    _ => delta,
+                };
             }
-            Tool::Scale => self.preview.scale = (lever.length() / self.reference.length()).clamp(0.001, 1_000.0),
+            Tool::Rotate => {
+                let uv = |p: Pos2| Vec2::new(p.x - self.gizmo.center.x, self.gizmo.center.y - p.y);
+                let (a, b) = (uv(self.start), uv(point));
+                if b.length_squared() < 1. {
+                    return;
+                }
+                transform.angle = a.perp_dot(b).atan2(a.dot(b));
+            }
+            Tool::Scale => {
+                let factor = |ratio: f32| (1. + ratio).clamp(0.001, 1_000.);
+                let scale = match self.handle {
+                    Handle::U => Vec2::new(factor(d.x / self.gizmo.u.x), 1.),
+                    Handle::V => Vec2::new(1., factor(d.y / self.gizmo.v.y)),
+                    _ => Vec2::splat(factor((d.x - d.y) / ARM)),
+                };
+                let pivot = pivot.as_dvec2();
+                let scale = scale.as_dvec2();
+                self.preview = DAffine2::from_scale_angle_translation(scale, 0., pivot - scale * pivot);
+                return;
+            }
         }
+        self.preview = transform.affine();
     }
 }
 
@@ -62,9 +174,18 @@ pub(super) struct IslandEditor {
 }
 
 impl IslandEditor {
-    #[cfg(test)]
-    pub(super) fn enable_test_move(&mut self) {
-        self.tool = Some(Tool::Move);
+    pub(super) fn shortcut(&mut self, key: char) -> bool {
+        let tool = match key {
+            'w' => Tool::Move,
+            'e' => Tool::Scale,
+            'r' => Tool::Rotate,
+            _ => return false,
+        };
+        if self.drag.is_none() && self.tool != Some(tool) {
+            self.cancel();
+            self.tool = Some(tool);
+        }
+        true
     }
 
     pub(super) fn cancel(&mut self) {
@@ -76,13 +197,13 @@ impl IslandEditor {
         self.tool.is_some()
     }
 
-    pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Vec2) -> Option<IslandTransform> {
+    pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Option<Vec2>) -> Option<DAffine2> {
         ui.horizontal_wrapped(|ui| {
             ui.label("Transform");
             for (tool, icon, hint) in [
-                (Tool::Move, Icon::Pan, "Move UVs"),
-                (Tool::Rotate, Icon::Orbit, "Rotate UVs"),
-                (Tool::Scale, Icon::Frame, "Scale UVs"),
+                (Tool::Move, Icon::Pan, "Move UVs (W) · Drag an arrow or the center"),
+                (Tool::Scale, Icon::Frame, "Scale UVs (E) · Drag an axis box or the center for uniform scale"),
+                (Tool::Rotate, Icon::Orbit, "Rotate UVs (R) · Drag the ring"),
             ] {
                 if widgets::icon_button(ui, icon, self.tool == Some(tool), true, hint).clicked() {
                     self.tool = (self.tool != Some(tool)).then_some(tool);
@@ -92,6 +213,10 @@ impl IslandEditor {
         });
 
         let tool = self.tool?;
+        let Some(pivot) = pivot else {
+            self.cancel();
+            return None;
+        };
         let mut preview = false;
         ui.horizontal_wrapped(|ui| {
             match tool {
@@ -120,44 +245,72 @@ impl IslandEditor {
         preview.then(|| {
             let mut transform = std::mem::take(&mut self.values);
             transform.pivot = pivot;
-            transform
+            transform.affine()
         })
     }
 
+    // Capture on press, before the pointer can cross a handle. The caller
+    // must also suppress selection on the release frame of a captured drag.
     pub(super) fn gesture(
         &mut self,
         response: &Response,
         view: &UvCanvas,
         pivot: Vec2,
         release: Option<Pos2>,
-    ) -> Option<IslandTransform> {
-        let tool = self.tool?;
+    ) -> (bool, Option<DAffine2>) {
+        let Some(tool) = self.tool else { return (false, None) };
+        let gizmo = Gizmo::new(view.screen(pivot), response.rect);
         if response.ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.cancel();
-            return None;
+            return (true, None);
         }
-        if response.drag_started_by(PointerButton::Primary)
-            && let Some(start) = response.ctx.input(|i| i.pointer.press_origin())
+        if (response.is_pointer_button_down_on() || response.clicked_by(PointerButton::Primary))
+            && let Some((start, keys)) = response.ctx.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers } => {
+                        Some((*pos, *modifiers))
+                    }
+                    _ => None,
+                })
+            })
+            && !keys.shift
+            && !keys.ctrl
+            && !keys.command
+            && let Some(handle) = gizmo.hit(tool, start)
         {
-            self.drag = Some(Drag::new(view.uv(start), pivot, view.scale));
+            self.drag = Some(Drag { start, gizmo, handle, preview: DAffine2::IDENTITY });
         }
+        let Some(drag) = &mut self.drag else { return (false, None) };
         let stopped = response.drag_stopped_by(PointerButton::Primary);
-        if !response.dragged_by(PointerButton::Primary) && !stopped {
+        if (response.dragged_by(PointerButton::Primary) || stopped)
+            && let Some(pos) = release.filter(|_| stopped).or_else(|| response.interact_pointer_pos())
+        {
+            drag.update(tool, pos, pivot, view.scale);
+        }
+        if stopped || !response.is_pointer_button_down_on() || release.is_some() {
+            let preview = drag.preview;
             self.drag = None;
+            return (true, (stopped && preview != DAffine2::IDENTITY).then_some(preview));
         }
-        let drag = self.drag.as_mut()?;
-        let point = release.filter(|_| stopped).or_else(|| response.interact_pointer_pos());
-        if let Some(point) = point {
-            drag.update(tool, view.uv(point));
-        }
-        if stopped {
-            let result = self.drag.take().expect("active island gesture").preview;
-            return (!result.is_identity()).then_some(result);
-        }
-        None
+        (true, None)
     }
 
-    pub(super) fn live_transform(&self) -> Option<IslandTransform> {
+    pub(super) fn paint(&self, painter: &Painter, response: &Response, center: Pos2) {
+        let Some(tool) = self.tool else { return };
+        let mut gizmo = Gizmo::new(center, response.rect);
+        let hot = if let Some(drag) = &self.drag {
+            gizmo = Gizmo { center, ..drag.gizmo };
+            Some(drag.handle)
+        } else {
+            response.hover_pos().and_then(|pos| gizmo.hit(tool, pos))
+        };
+        if hot.is_some() {
+            response.ctx.set_cursor_icon(CursorIcon::Grab);
+        }
+        gizmo.paint(painter, tool, hot);
+    }
+
+    pub(super) fn live_transform(&self) -> Option<DAffine2> {
         self.drag.as_ref().map(|drag| drag.preview)
     }
 }
@@ -166,21 +319,51 @@ impl IslandEditor {
 mod tests {
     use super::*;
 
+    fn gizmo() -> Gizmo {
+        Gizmo::new(Pos2::new(100., 100.), Rect::from_min_max(Pos2::ZERO, Pos2::new(200., 200.)))
+    }
+
     #[test]
-    fn gestures_use_the_same_pivot_for_move_rotate_and_scale() {
+    fn only_visible_handles_capture_the_press() {
+        let g = gizmo();
+        for tool in [Tool::Move, Tool::Scale] {
+            assert_eq!(g.hit(tool, g.center), Some(Handle::Center));
+            assert_eq!(g.hit(tool, g.center + g.u), Some(Handle::U));
+            assert_eq!(g.hit(tool, g.center + g.v), Some(Handle::V));
+            assert_eq!(g.hit(tool, g.center + vec2(20., -20.)), None);
+            assert_eq!(g.hit(tool, g.center - g.u), None);
+        }
+        assert_eq!(g.hit(Tool::Rotate, g.center), None);
+        assert_eq!(g.hit(Tool::Rotate, g.center - vec2(RADIUS, 0.)), Some(Handle::Ring));
+        let corner = Gizmo::new(Pos2::new(190., 15.), Rect::from_min_max(Pos2::ZERO, Pos2::new(200., 200.)));
+        assert_eq!(corner.hit(Tool::Scale, corner.center + vec2(-ARM, 0.)), Some(Handle::U));
+        assert_eq!(corner.hit(Tool::Move, corner.center + vec2(0., ARM)), Some(Handle::V));
+    }
+
+    #[test]
+    fn axes_ignore_perpendicular_motion_and_center_grips_use_both_axes() {
+        let g = gizmo();
         let pivot = Vec2::splat(0.5);
-        let start = Vec2::new(0.7, 0.5);
-        let mut drag = Drag::new(start, pivot, 400.0);
-        drag.update(Tool::Move, Vec2::new(0.8, 0.45));
-        assert!(drag.preview.translation.abs_diff_eq(Vec2::new(0.1, -0.05), 1e-6));
-
-        let mut drag = Drag::new(start, pivot, 400.0);
-        drag.update(Tool::Rotate, Vec2::new(0.5, 0.7));
-        assert!((drag.preview.angle - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-
-        let mut drag = Drag::new(pivot, pivot, 320.0);
-        drag.update(Tool::Scale, pivot + Vec2::new(0.1, 0.0));
-        assert!((drag.preview.scale - 2.0).abs() < 1e-6);
-        assert_eq!(drag.preview.pivot, pivot);
+        let uv = pivot + Vec2::new(0.25, 0.125);
+        let apply = |tool, handle, delta| {
+            let start = g.center
+                + match handle {
+                    Handle::Center => egui::Vec2::ZERO,
+                    Handle::U => g.u,
+                    Handle::V => g.v,
+                    Handle::Ring => vec2(RADIUS, 0.),
+                };
+            let mut drag = Drag { start, gizmo: g, handle, preview: DAffine2::IDENTITY };
+            drag.update(tool, start + delta, pivot, 200.);
+            drag.preview.transform_point2(uv.as_dvec2()).as_vec2()
+        };
+        let delta = vec2(50., 25.);
+        assert_eq!(apply(Tool::Move, Handle::Center, delta), uv + Vec2::new(0.25, -0.125));
+        assert_eq!(apply(Tool::Move, Handle::U, delta), uv + Vec2::X * 0.25);
+        assert_eq!(apply(Tool::Move, Handle::V, delta), uv - Vec2::Y * 0.125);
+        assert_eq!(apply(Tool::Scale, Handle::Center, g.u), pivot + (uv - pivot) * 2.);
+        assert_eq!(apply(Tool::Scale, Handle::U, g.u + g.v), uv + Vec2::X * 0.25);
+        assert_eq!(apply(Tool::Scale, Handle::V, g.u + g.v), uv + Vec2::Y * 0.125);
+        assert_eq!(apply(Tool::Rotate, Handle::Ring, vec2(-RADIUS, -RADIUS)), pivot + Vec2::new(-0.125, 0.25));
     }
 }

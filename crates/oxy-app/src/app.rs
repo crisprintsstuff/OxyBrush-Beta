@@ -2952,7 +2952,7 @@ impl App {
         if self.native_menu.as_ref().is_some_and(|m| m.takes(chord)) {
             return None;
         }
-        if self.editor.uv_selection_shortcut(chord) {
+        if self.editor.uv_transform_shortcut(chord) || self.editor.uv_selection_shortcut(chord) {
             return None;
         }
         // A key given to a brush from the shelf wins over a command (#259).

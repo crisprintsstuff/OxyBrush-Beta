@@ -1,4 +1,4 @@
-//! Move, rotate, and uniformly scale selected UV corners.
+//! Move, rotate, and scale selected UV corners.
 
 use glam::{DAffine2, DMat2, DVec2, Vec2};
 
@@ -68,10 +68,6 @@ pub fn transform_corners(
     selection: impl IntoIterator<Item = (usize, [bool; 3])>,
     transform: IslandTransform,
 ) -> Result<TransformedIslands, UvEditError> {
-    let mut selection = selection.into_iter().peekable();
-    if selection.peek().is_none() {
-        return Err(UvEditError::TransformSelection);
-    }
     if !transform.pivot.is_finite()
         || !transform.translation.is_finite()
         || !transform.angle.is_finite()
@@ -80,11 +76,27 @@ pub fn transform_corners(
     {
         return Err(UvEditError::InvalidTransform);
     }
-    if transform.is_identity() {
+    transform_corners_affine(uvs, selection, transform.affine())
+}
+
+/// Apply the exact mapping shown during a UV drag, including independent
+/// U and V scaling. Reject singular or orientation-reversing mappings.
+pub fn transform_corners_affine(
+    uvs: &[[Vec2; 3]],
+    selection: impl IntoIterator<Item = (usize, [bool; 3])>,
+    affine: DAffine2,
+) -> Result<TransformedIslands, UvEditError> {
+    let mut selection = selection.into_iter().peekable();
+    if selection.peek().is_none() {
+        return Err(UvEditError::TransformSelection);
+    }
+    let det = affine.matrix2.determinant();
+    if !affine.is_finite() || !det.is_finite() || det <= 0.0 {
+        return Err(UvEditError::InvalidTransform);
+    }
+    if affine == DAffine2::IDENTITY {
         return Err(UvEditError::NoTransformation);
     }
-
-    let affine = transform.affine();
     let mut corners = uvs.to_vec();
     let mut outside_base_tile = false;
     let mut flipped_faces = 0;
@@ -115,6 +127,21 @@ pub fn transform_corners(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axis_scale_uses_the_preview_mapping_and_preserves_other_corners() {
+        let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y], [Vec2::X, Vec2::ONE, Vec2::Y]];
+        let selected = [(0, [true, false, true]), (1, [false, false, true])];
+        let scale = DAffine2::from_scale_angle_translation(DVec2::new(0.5, 1.), 0., DVec2::new(0.25, 0.));
+        let result = transform_corners_affine(&uv, selected, scale).unwrap();
+        assert_eq!(result.corners[0][0], Vec2::new(0.25, 0.));
+        assert_eq!(result.corners[0][2], Vec2::new(0.25, 1.));
+        assert_eq!(result.corners[1], [Vec2::X, Vec2::ONE, result.corners[0][2]]);
+        for u in [0., -1., f64::NAN, f64::INFINITY] {
+            let bad = DAffine2::from_scale(DVec2::new(u, 1.));
+            assert!(matches!(transform_corners_affine(&uv, selected, bad), Err(UvEditError::InvalidTransform)));
+        }
+    }
 
     #[test]
     fn transform_moves_several_selected_faces_and_keeps_the_rest_bit_identical() {
