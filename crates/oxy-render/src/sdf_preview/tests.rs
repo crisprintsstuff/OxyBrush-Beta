@@ -188,13 +188,13 @@ fn compare_preview(nested: bool) {
             let rows = [body, hole, paint];
             let groups = [
                 Group { scale: 2., center: Vec3::Y, ..Group::new(0, 3, Vec3::ZERO) },
-                Group { scale: 0.5, center: -Vec3::Y * 0.5, ..Group::new(0, 3, Vec3::ZERO) },
+                Group { scale: 0.5, center: -Vec3::Y * 0.5, ..Group::new(0, 3, Vec3::ZERO).with_parent(0) },
                 Group {
                     operation: Operation::Subtract,
                     symmetry: OperandSymmetry::Mirror { axis: Axis::X, width: 0.03, profile: BlendProfile::Smooth },
-                    ..Group::new(1, 1, Vec3::ZERO)
+                    ..Group::new(1, 1, Vec3::ZERO).with_parent(1)
                 },
-                Group::new(2, 1, Vec3::ZERO),
+                Group::new(2, 1, Vec3::ZERO).with_parent(1),
             ];
             let stack = Stack { primitives: &rows, groups: &groups };
             let mut colors = OperandStyles::default();
@@ -237,7 +237,8 @@ fn compare_preview(nested: bool) {
             }
             let mid = ray[62 * SIDE as usize + 64];
             assert!(mid[2] > mid[0]);
-            let reference = Stack { primitives: &rows, groups: &groups[2..] };
+            let roots = [groups[2], groups[3]].map(|g| Group { parent: None, ..g });
+            let reference = Stack { primitives: &rows, groups: &roots };
             colors.groups[1] = colors.groups[3];
             colors.groups[3] = OperandStyle::default();
             styles.set(colors);

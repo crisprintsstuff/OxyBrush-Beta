@@ -934,7 +934,9 @@ Swatch edits resample all cached vertices, including distant copies.
 Artists need to edit a cutter built from other Boolean groups without
 baking it into a mesh. Preserve the source primitives, styles and group
 records. List groups in preorder using their contiguous leaf ranges.
-The nearest preceding enclosing range is the parent. Equal ranges form
+Set `Group.parent` to the index of the nearest preceding enclosing group
+using `with_parent(index)`. Roots use `None`, the default for `Group::new`.
+Exhaustive Rust literals now need a `parent` field. Equal ranges form
 a chain, so even a group containing just one subgroup is representable.
 Reject crossing ranges, backwards order and depth above three. Keep the
 existing 64 primitive and 64 group record limits after expansion and
@@ -961,8 +963,8 @@ let ball = Primitive::new(Shape::Sphere { radius: 0.5 }, Vec3::ZERO, Operation::
 let rows = [ball, ball, ball];
 let groups = [
     Group::new(0, 3, Vec3::ZERO),
-    Group { operation: Operation::Subtract, ..Group::new(1, 2, Vec3::ZERO) },
-    Group { operation: Operation::Intersect, ..Group::new(2, 1, Vec3::ZERO) },
+    Group { operation: Operation::Subtract, ..Group::new(1, 2, Vec3::ZERO).with_parent(0) },
+    Group { operation: Operation::Intersect, ..Group::new(2, 1, Vec3::ZERO).with_parent(1) },
 ];
 let stack = Stack { primitives: &rows, groups: &groups };
 assert_eq!(MAX_GROUP_DEPTH, 3);
@@ -982,7 +984,8 @@ each ancestor followed by the row itself, padded with zeros to four
 entries. For example, a primitive under two groups uses slots 0 and 1 for
 the group copies and slot 2 for its own copy. Symmetry reuses the row.
 Use `expand_arrays_with_sources(mirrors, &styles)?` for the equivalent
-map **including** disabled and unseeded rows. Keep the original model for
+map **including** disabled and unseeded rows. Expanded parent indices refer
+to the expanded group slice. Keep the original model for
 editing, serialization and undo.
 
 The [three-level fixture](../../crates/oxy-app/tests/data/nested-groups-v29.oxb)

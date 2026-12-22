@@ -640,6 +640,8 @@ fn grow_stack_bounds(bounds: &mut Aabb, growth: &mut f32, operand: Aabb, operati
 /// Child positions use the original recipe coordinates around `pivot`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Group {
+    /// Direct parent in the same group slice. Roots use None.
+    pub parent: Option<usize>,
     pub start: usize,
     pub count: usize,
     pub pivot: Vec3,
@@ -659,6 +661,7 @@ impl Group {
 
     pub fn new(start: usize, count: usize, pivot: Vec3) -> Self {
         Self {
+            parent: None,
             start,
             count,
             pivot,
@@ -672,6 +675,12 @@ impl Group {
             array: None,
             enabled: true,
         }
+    }
+
+    /// The parent must precede this group and contain its complete leaf range.
+    pub fn with_parent(mut self, parent: usize) -> Self {
+        self.parent = Some(parent);
+        self
     }
 
     pub fn range(self) -> std::ops::Range<usize> {
@@ -706,7 +715,7 @@ impl Group {
 
     pub fn bounds(self, members: &[Primitive]) -> Aabb {
         if self.array.is_some() || members.iter().any(|p| p.array.is_some()) {
-            let groups = [Self { start: 0, count: members.len(), ..self }];
+            let groups = [Self { parent: None, start: 0, count: members.len(), ..self }];
             let stack = Stack { primitives: members, groups: &groups };
             let Ok(expanded) = stack.expand_arrays(OperandMirrors::default(), &OperandStyles::default()) else {
                 return Aabb::EMPTY;
@@ -1076,7 +1085,7 @@ mod group_tests {
     }
 
     #[test]
-    fn group_spans_must_be_ordered_and_bounds_follow_the_transform() {
+    fn group_spans_are_disjoint_and_bounds_follow_the_transform() {
         let p =
             Primitive::new(Shape::Box { size: Vec3::new(0.4, 0.8, 1.6), degrees: Vec3::ZERO }, Vec3::Y, Operation::Add);
         let shapes = [p, Primitive { enabled: false, ..p }];
@@ -1086,7 +1095,7 @@ mod group_tests {
         let bounds = stack.bounds(Aabb::EMPTY);
         assert!((bounds.center() - Vec3::NEG_X).length() < 1e-5);
         assert!((bounds.extent() - Vec3::new(1.6, 0.8, 3.2)).length() < 1e-5);
-        let groups = [Group::new(1, 1, Vec3::ZERO), group];
+        let groups = [group, Group::new(1, 1, Vec3::ZERO)];
         assert!(!(Stack { primitives: &shapes, groups: &groups }).valid());
     }
 }

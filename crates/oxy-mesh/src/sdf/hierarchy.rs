@@ -59,22 +59,22 @@ impl GroupTransform {
 }
 
 impl Stack<'_> {
-    /// Direct enclosing group of a valid source row. Parents always
-    /// precede children, making cycles unrepresentable.
+    /// Direct enclosing group in the current stack, before or after expansion.
     pub fn group_parent(self, index: usize) -> Option<usize> {
-        let group = self.groups.get(index)?;
-        self.groups[..index].iter().rposition(|g| g.range().contains(&group.start))
+        self.groups.get(index)?.parent
     }
 
     pub fn group_transform(self, index: usize) -> Option<GroupTransform> {
-        let group = *self.groups.get(index)?;
-        let mut transform = GroupTransform::IDENTITY;
-        for &g in &self.groups[..=index] {
-            if g.range().contains(&group.start) {
-                transform = transform.child(g);
+        let mut chain = [index; MAX_GROUP_DEPTH];
+        let mut depth = 1;
+        while let Some(parent) = self.groups.get(chain[depth - 1])?.parent {
+            if parent >= chain[depth - 1] || depth == MAX_GROUP_DEPTH {
+                return None;
             }
+            chain[depth] = parent;
+            depth += 1;
         }
-        Some(transform)
+        Some(chain[..depth].iter().rev().fold(GroupTransform::IDENTITY, |world, &i| world.child(self.groups[i])))
     }
 
     /// Selection bounds include disabled rows, masks and cutters. Scene bounds
@@ -114,7 +114,7 @@ impl Stack<'_> {
     }
 
     pub fn has_nested_groups(self) -> bool {
-        self.groups.windows(2).any(|pair| pair[1].start < pair[0].range().end)
+        self.groups.iter().any(|g| g.parent.is_some())
     }
 
     pub(super) fn valid_rows(self) -> bool {
@@ -125,9 +125,10 @@ impl Stack<'_> {
             return false;
         }
         let mut ends = [0; MAX_GROUP_DEPTH];
+        let mut ancestors = [None; MAX_GROUP_DEPTH + 1];
         let mut depth = 0;
         let mut previous = 0;
-        for &g in self.groups {
+        for (index, &g) in self.groups.iter().enumerate() {
             while depth > 0 && g.start >= ends[depth - 1] {
                 depth -= 1;
             }
@@ -137,6 +138,7 @@ impl Stack<'_> {
                 || g.count == 0
                 || end > self.primitives.len()
                 || depth == MAX_GROUP_DEPTH
+                || g.parent != ancestors[depth]
                 || (depth > 0 && end > ends[depth - 1])
             {
                 return false;
@@ -144,6 +146,7 @@ impl Stack<'_> {
             ends[depth] = end;
             previous = g.start;
             depth += 1;
+            ancestors[depth] = Some(index);
         }
         true
     }
@@ -305,7 +308,13 @@ mod tests {
         let p = ball();
         let g = Group::new(0, 1, Vec3::ZERO);
         for invalid in [
-            vec![g; 4],
+            vec![g, g.with_parent(0), g.with_parent(1), g.with_parent(2)],
+            vec![g.with_parent(0)],
+            vec![g.with_parent(1), g.with_parent(0)],
+            vec![g, g],
+            vec![g, g.with_parent(0), g.with_parent(0)],
+            vec![g, Group::new(1, 1, Vec3::ZERO).with_parent(0)],
+            vec![g, g.with_parent(usize::MAX)],
             vec![Group { count: 2, ..g }, Group { start: 1, count: 2, ..g }],
             vec![Group { start: 1, ..g }, g],
             vec![Group { count: 0, ..g }],
@@ -318,7 +327,11 @@ mod tests {
             assert!(stack.bounds(Aabb::EMPTY).is_empty());
         }
         let radial = |repetitions| OperandSymmetry::Radial { axis: Axis::Z, repetitions };
-        let mut groups = [g.with_symmetry(radial(2)), g.with_symmetry(radial(4)), g.with_symmetry(radial(3))];
+        let mut groups = [
+            g.with_symmetry(radial(2)),
+            g.with_symmetry(radial(4)).with_parent(0),
+            g.with_symmetry(radial(3)).with_parent(1),
+        ];
         let array = LinearArray { enabled: true, count: 4, spacing: Vec3::X, space: ArraySpace::World };
         let p = p.with_array(array).with_symmetry(radial(2));
         let check = |groups: &[Group]| Stack { primitives: &[p], groups }.expanded_len();
@@ -345,14 +358,39 @@ mod tests {
                 center: Vec3::Y,
                 ..Group::new(0, 2, Vec3::Z).with_array(array)
             },
-            Group { scale: 2., degrees: Vec3::Z * 48., center: Vec3::X, ..Group::new(1, 1, Vec3::Y).with_array(array) },
-            Group { scale: 0.5, degrees: Vec3::X * 20., ..Group::new(1, 1, Vec3::X).with_array(array) },
+            Group {
+                scale: 2.,
+                degrees: Vec3::Z * 48.,
+                center: Vec3::X,
+                ..Group::new(1, 1, Vec3::Y).with_parent(0).with_array(array)
+            },
+            Group { scale: 0.5, degrees: Vec3::X * 20., ..Group::new(1, 1, Vec3::X).with_parent(1).with_array(array) },
         ];
         let stack = Stack { primitives: &rows, groups: &groups };
         let (expanded, map) =
             stack.expand_arrays_with_sources(OperandMirrors::default(), &OperandStyles::default()).unwrap();
         let prepared = stack.prepare(Vec3::ZERO);
         assert_eq!(expanded.primitives.len(), 18);
+        assert!(expanded.stack().valid());
+        assert_eq!(
+            expanded.groups.iter().map(|g| g.parent).collect::<Vec<_>>(),
+            [
+                None,
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(0),
+                Some(4),
+                Some(4),
+                None,
+                Some(7),
+                Some(8),
+                Some(8),
+                Some(7),
+                Some(11),
+                Some(11)
+            ]
+        );
         assert_eq!(prepared.shapes.len(), 16);
         assert_eq!(prepared.sources.shapes, map.shapes.into_iter().filter(|s| s.index == 1).collect::<Vec<_>>());
         assert_eq!(prepared.sources.groups, map.groups);

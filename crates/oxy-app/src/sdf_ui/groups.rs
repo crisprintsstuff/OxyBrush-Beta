@@ -40,6 +40,15 @@ impl Draft {
         self.groups.iter().rposition(|g| g.range().contains(&member))
     }
 
+    // Only after editing validated sibling ranges. Imported parent indices
+    // must pass stack validation as stored, without repair.
+    fn reindex_group_parents(&mut self) {
+        for i in 0..self.groups.len() {
+            let start = self.groups[i].start;
+            self.groups[i].parent = self.groups[..i].iter().rposition(|g| g.range().contains(&start));
+        }
+    }
+
     fn parent(&self) -> Option<usize> {
         match self.selected_group {
             Some(i) => self.stack().group_parent(i),
@@ -124,6 +133,7 @@ impl Draft {
             group.blend_profile = std::mem::take(profile);
         }
         self.groups.insert(index, group);
+        self.reindex_group_parents();
         insert_style(&mut self.styles.groups, index);
         self.select_group(index);
         true
@@ -179,6 +189,7 @@ impl Draft {
                 self.selected_group = Some(i);
             }
         }
+        self.reindex_group_parents();
         self.selected = selected;
         true
     }
@@ -197,6 +208,7 @@ impl Draft {
                 g.count -= overlap;
             }
         }
+        self.reindex_group_parents();
         self.shapes.drain(range.clone());
         remove_styles(&mut self.styles.shapes, range.clone());
         self.select_shape(range.start.min(self.shapes.len().saturating_sub(1)));

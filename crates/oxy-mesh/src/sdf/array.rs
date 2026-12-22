@@ -103,7 +103,7 @@ impl Stack<'_> {
             rows: ExpandedStack { primitives: Vec::new(), groups: Vec::new(), styles: OperandStyles::default() },
             sources: OperandSources::default(),
         };
-        expansion.level(None, GroupTransform::IDENTITY, 0, [0; MAX_GROUP_DEPTH + 1])?;
+        expansion.level(None, None, GroupTransform::IDENTITY, 0, [0; MAX_GROUP_DEPTH + 1])?;
         if expansion.rows.stack().symmetry_evaluations(&OperandMirrors::default()) > MAX_SYMMETRY_EVALUATIONS {
             return Err("SDF arrays exceed the symmetry evaluation limit");
         }
@@ -123,6 +123,7 @@ impl Expansion<'_> {
     fn level(
         &mut self,
         parent: Option<usize>,
+        expanded_parent: Option<usize>,
         world: GroupTransform,
         depth: usize,
         mut copies: [u8; MAX_GROUP_DEPTH + 1],
@@ -160,6 +161,7 @@ impl Expansion<'_> {
                             return Err("SDF arrays exceed the group slot limit");
                         }
                         let group = Group {
+                            parent: expanded_parent,
                             center: source.center + world.inverse_delta(offset),
                             start: self.rows.primitives.len(),
                             array: None,
@@ -174,7 +176,7 @@ impl Expansion<'_> {
                         self.rows.groups.push(group);
                         copies[depth] = n as u8;
                         self.sources.groups.push(OperandSource { index, copies });
-                        self.level(Some(index), child, depth + 1, copies)?;
+                        self.level(Some(index), Some(slot), child, depth + 1, copies)?;
                         self.rows.groups[slot].count = self.rows.primitives.len() - group.start;
                     }
                 }

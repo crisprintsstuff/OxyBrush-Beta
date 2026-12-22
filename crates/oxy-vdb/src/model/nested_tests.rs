@@ -15,8 +15,8 @@ fn nested_group_fields_match_independent_boolean_reference() {
     ];
     let mut groups = [
         Group::new(0, 5, Vec3::ZERO),
-        Group { operation: Operation::Subtract, ..Group::new(1, 3, Vec3::ZERO) },
-        Group { operation: Operation::Subtract, ..Group::new(3, 1, Vec3::ZERO) },
+        Group { operation: Operation::Subtract, ..Group::new(1, 3, Vec3::ZERO).with_parent(0) },
+        Group { operation: Operation::Subtract, ..Group::new(3, 1, Vec3::ZERO).with_parent(1) },
     ];
     let origin = Vec3::new(1.2, -0.25, 1.3);
     for enabled in [false, true] {
@@ -50,8 +50,13 @@ fn nested_dimensions_and_symmetry_match_explicit_world_operands() {
     ] {
         let groups = [
             Group { scale: 2., ..Group::new(0, 2, Vec3::ZERO).with_symmetry(radial) },
-            Group { scale: 1.5, ..Group::new(0, 2, Vec3::ZERO) },
-            Group { operation, blend: 0.02, scale: 0.5, ..Group::new(1, 1, Vec3::ZERO).with_symmetry(mirror) },
+            Group { scale: 1.5, ..Group::new(0, 2, Vec3::ZERO).with_parent(0) },
+            Group {
+                operation,
+                blend: 0.02,
+                scale: 0.5,
+                ..Group::new(1, 1, Vec3::ZERO).with_parent(1).with_symmetry(mirror)
+            },
         ];
         let nested = Stack { primitives: &[body, stamp], groups: &groups }.prepare(Vec3::ZERO);
         let base = Primitive::new(Shape::Sphere { radius: 1.5 }, Vec3::ZERO, Operation::Add);
@@ -74,8 +79,11 @@ fn nested_dimensions_and_symmetry_match_explicit_world_operands() {
 fn nested_styled_preview_replays_strokes_once_after_arrays() {
     let shape = Primitive::new(Shape::Sphere { radius: 0.42 }, Vec3::NEG_X * 0.32, Operation::Add);
     let array = LinearArray { enabled: true, count: 2, spacing: Vec3::X * 0.64, space: ArraySpace::World };
-    let groups =
-        [Group::new(0, 1, Vec3::ZERO).with_array(array), Group::new(0, 1, Vec3::ZERO), Group::new(0, 1, Vec3::ZERO)];
+    let groups = [
+        Group::new(0, 1, Vec3::ZERO).with_array(array),
+        Group::new(0, 1, Vec3::ZERO).with_parent(0),
+        Group::new(0, 1, Vec3::ZERO).with_parent(1),
+    ];
     let stack = Stack { primitives: &[shape], groups: &groups };
     let mut styles = OperandStyles::default();
     styles.groups[2].color = Some([200, 120, 70]);

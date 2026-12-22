@@ -18,11 +18,11 @@ fn nested_draft() -> Draft {
     let mut d = Draft::new(Vec3::ZERO, vec![body, hole, mask, Primitive { enabled: false, ..body }], 2.);
     d.groups = vec![
         Group { degrees: Vec3::Z * 18., scale: 1.25, ..Group::new(0, 4, Vec3::ZERO) },
-        Group { degrees: Vec3::Z * (-8.), scale: 0.8, ..Group::new(0, 3, Vec3::ZERO) },
+        Group { degrees: Vec3::Z * (-8.), scale: 0.8, ..Group::new(0, 3, Vec3::ZERO).with_parent(0) },
         Group {
             center: Vec3::NEG_X * 0.52,
             operation: Operation::Subtract,
-            ..Group::new(1, 1, Vec3::ZERO).with_array(LinearArray {
+            ..Group::new(1, 1, Vec3::ZERO).with_parent(1).with_array(LinearArray {
                 enabled: true,
                 count: 2,
                 spacing: Vec3::X * 1.04,
@@ -162,4 +162,27 @@ fn sdf_group_through_wraps_siblings_without_splitting_or_losing_styles() {
     assert_eq!(d.stack().group_parent(0), None);
     assert!(!d.group_through(3));
     assert!(d.stack().valid());
+}
+
+#[test]
+fn sdf_nested_reordering_and_removing_roots_reindexes_descendants() {
+    let mut d = nested_draft();
+    let original = d.groups.clone();
+    d.shapes.push(d.shapes[0]);
+    d.groups.push(Group::new(4, 1, Vec3::ZERO));
+    d.select_group(0);
+    assert!(d.move_selection(false));
+    assert_eq!(d.groups.iter().map(|g| g.parent).collect::<Vec<_>>(), [None, None, Some(1), Some(2)]);
+    assert!(d.stack().valid());
+    d.select_group(0);
+    d.remove_selection();
+    assert_eq!(d.groups, original);
+    assert_eq!(
+        try_stack_edit(&mut d, |candidate| {
+            candidate.groups[2].parent = Some(0);
+            true
+        }),
+        None
+    );
+    assert_eq!(d.groups, original);
 }

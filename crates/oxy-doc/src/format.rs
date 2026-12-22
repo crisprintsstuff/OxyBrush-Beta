@@ -3616,7 +3616,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     }
     if version >= SDF_NESTED_VERSION {
         for i in 0..stack.groups.len() {
-            raw.push(stack.group_parent(i).map_or(0, |j| (j + 1) as u8));
+            raw.push(stack.group_parent(i).map_or(0, |j| u8::try_from(j.saturating_add(1)).unwrap_or(u8::MAX)));
         }
     }
     raw
@@ -3842,6 +3842,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             let blend = r.f32()?;
             let symmetry = decode_sdf_symmetry(&mut r, version)?;
             groups.push(Group {
+                parent: None,
                 start,
                 count,
                 pivot,
@@ -3893,15 +3894,13 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             *slot = Some(LinearArray { enabled, count, spacing, space });
         }
     }
-    let stack = Stack { primitives: &primitives, groups: &groups };
-    let slots = stack.expanded_len().map_err(|_| invalid())?;
     if version == SDF_NESTED_VERSION {
-        for i in 0..groups.len() {
-            if r.u8()? != stack.group_parent(i).map_or(0, |j| (j + 1) as u8) {
-                return Err(invalid());
-            }
+        for group in &mut groups {
+            group.parent = usize::from(r.u8()?).checked_sub(1);
         }
     }
+    let stack = Stack { primitives: &primitives, groups: &groups };
+    let slots = stack.expanded_len().map_err(|_| invalid())?;
     if (version == SDF_NESTED_VERSION) != stack.has_nested_groups()
         || (version < SDF_NESTED_VERSION && (version == SDF_LARGE_STACK_VERSION) != (slots > LEGACY_SDF_SLOTS))
         || (version == SDF_ARRAY_VERSION && !stack.has_arrays())
@@ -5627,7 +5626,7 @@ mod tests {
         let sphere = Primitive::new(Shape::Sphere { radius: 0.4 }, Vec3::ZERO, Operation::Add);
         let mut model = crate::sdf::SdfModel::new(vec![sphere], 64, &piece.mesh);
         let g = Group::new(0, 1, Vec3::ZERO);
-        model.groups = vec![g, g, Group { enabled: false, ..g }];
+        model.groups = vec![g, g.with_parent(0), Group { enabled: false, ..g.with_parent(1) }];
         model.styles.groups[2].color = Some([34, 126, 197]);
         let raw = encode_sdf_model(&model);
         assert_eq!(&raw[..4], &29_u32.to_le_bytes());
@@ -5645,7 +5644,7 @@ mod tests {
         assert_eq!(&old[..4], &14_u32.to_le_bytes());
         assert_eq!(encode_sdf_model(&decode_sdf_model(&old).unwrap()), old);
         model.primitives = vec![sphere; 20];
-        model.groups.push(g);
+        model.groups.push(g.with_parent(0));
         assert_eq!(encode_sdf_model(&decode_sdf_model(&encode_sdf_model(&model)).unwrap()), encode_sdf_model(&model));
         let mut downgraded = encode_sdf_model(&model);
         downgraded.truncate(downgraded.len() - 2);
