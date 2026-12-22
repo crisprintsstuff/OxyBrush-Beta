@@ -16,6 +16,7 @@ use crate::{
 pub(super) enum Component {
     Point,
     Edge,
+    Face,
     #[default]
     Shell,
 }
@@ -34,6 +35,7 @@ pub(super) struct Area {
 pub(super) struct Hits {
     pub points: Vec<u32>,
     pub edges: Vec<(UvEdge, bool)>,
+    pub faces: HashSet<usize>,
     pub shells: BTreeSet<u32>,
 }
 
@@ -61,6 +63,7 @@ impl Modify {
 pub(super) enum Basis {
     Points(HashSet<u32>),
     Edges(BTreeMap<UvEdge, bool>),
+    Faces(HashSet<usize>),
     Shells(Vec<u32>),
 }
 
@@ -139,6 +142,13 @@ impl Layout {
                     }
                 }
             }
+            Component::Face => {
+                for (i, &id) in self.islands.iter().enumerate() {
+                    if id != 0 && include(id) {
+                        hits.faces.insert(self.polygons[i]);
+                    }
+                }
+            }
             Component::Shell => hits.shells.extend(self.island_bounds.keys().copied().filter(|&id| include(id))),
         }
         hits
@@ -170,17 +180,20 @@ impl UvView {
         let basis = self.basis.take().unwrap_or_else(|| match self.component {
             Component::Point => Basis::Points(std::mem::take(&mut self.points)),
             Component::Edge => Basis::Edges(std::mem::take(&mut self.edge_editor.selection)),
+            Component::Face => Basis::Faces(std::mem::take(&mut self.faces)),
             Component::Shell => Basis::Shells(std::mem::take(&mut self.selected)),
         });
         self.component = mode;
         self.selection_revision = self.selection_revision.wrapping_add(1);
         self.points.clear();
+        self.faces.clear();
         self.edge_editor.clear();
         self.selected.clear();
         let Some(layout) = &self.layout else { return };
         match (mode, basis) {
             (Component::Point, Basis::Points(points)) => self.points = points,
             (Component::Edge, Basis::Edges(edges)) => self.edge_editor.selection = edges,
+            (Component::Face, Basis::Faces(faces)) => self.faces = faces,
             (Component::Shell, Basis::Shells(shells)) => self.selected = shells,
             (_, basis) => {
                 let mut hits = Hits::default();
@@ -199,6 +212,36 @@ impl UvView {
                             }
                         }
                     }
+                    Basis::Points(points) if mode == Component::Face => {
+                        for (i, fans) in layout.fans.as_chunks::<3>().0.iter().enumerate() {
+                            if fans.iter().any(|fan| points.contains(fan)) {
+                                hits.faces.insert(layout.polygons[i]);
+                            }
+                        }
+                    }
+                    Basis::Edges(edges) if mode == Component::Face => {
+                        let mut slots = vec![false; layout.edges.len()];
+                        for edge in &layout.edges {
+                            slots[edge.slot as usize] = edges.contains_key(&edge.key());
+                        }
+                        for (i, ids) in layout.face_edges.iter().enumerate() {
+                            if layout.islands[i] != 0 && ids.iter().any(|&id| slots[id as usize]) {
+                                hits.faces.insert(layout.polygons[i]);
+                            }
+                        }
+                    }
+                    Basis::Faces(faces) if mode == Component::Point => {
+                        hits.points.extend(layout.face_fans(layout.face_triangles(faces)))
+                    }
+                    Basis::Faces(faces) if mode == Component::Edge => {
+                        let slots = layout.face_slots(layout.face_triangles(faces));
+                        for edge in &layout.edges {
+                            if !edge.inner && slots[edge.slot as usize] {
+                                hits.edges.push((edge.key(), edge.shared));
+                            }
+                        }
+                    }
+                    Basis::Faces(faces) => hits.shells.extend(faces.iter().map(|&i| layout.islands[i])),
                     Basis::Points(points) => hits.shells.extend(points.iter().map(|&p| layout.islands[p as usize / 3])),
                     Basis::Edges(edges) => hits.shells.extend(edges.keys().map(|e| layout.islands[e.face])),
                     Basis::Shells(shells) => {
@@ -207,21 +250,27 @@ impl UvView {
                     }
                 }
                 self.points.extend(hits.points);
+                self.faces.extend(hits.faces);
                 self.edge_editor.selection.extend(hits.edges);
                 self.selected.extend(hits.shells);
                 self.basis = Some(basis);
             }
         }
+        self.refresh_faces();
     }
 
     pub(super) fn select_hits(&mut self, hits: Hits, change: Modify) {
         let before = self.selection_count();
         if change == Modify::Replace {
             self.points.clear();
+            self.faces.clear();
             self.edge_editor.clear();
             self.selected.clear();
         }
         if change == Modify::Remove {
+            for i in hits.faces {
+                self.faces.remove(&i);
+            }
             for p in hits.points {
                 self.points.remove(&p);
             }
@@ -233,6 +282,7 @@ impl UvView {
             }
         } else {
             self.points.extend(hits.points);
+            self.faces.extend(hits.faces);
             self.edge_editor.selection.extend(hits.edges);
             if !hits.shells.is_empty() {
                 let mut new = hits.shells;
@@ -244,6 +294,7 @@ impl UvView {
         }
         if change == Modify::Replace || before != self.selection_count() {
             self.basis = None;
+            self.refresh_faces();
             self.selection_revision = self.selection_revision.wrapping_add(1);
             self.island_editor.cancel();
         }
@@ -253,6 +304,7 @@ impl UvView {
         match self.component {
             Component::Point => self.points.len(),
             Component::Edge => self.edge_editor.selection.len(),
+            Component::Face => self.faces.len(),
             Component::Shell => self.selected.len(),
         }
     }
@@ -280,6 +332,7 @@ impl UvView {
         let ids: HashSet<_> = match self.component {
             Component::Point => self.points.iter().map(|&p| layout.islands[p as usize / 3]).collect(),
             Component::Edge => self.edge_editor.selection().map(|e| layout.islands[e.face]).collect(),
+            Component::Face => self.faces.iter().map(|&i| layout.islands[i]).collect(),
             Component::Shell => {
                 self.basis = None;
                 return;
@@ -395,6 +448,18 @@ fn hits_uv(layout: &Layout, outline: &[Vec2], component: Component) -> Hits {
                 }
             }
         }
+        Component::Face => {
+            for (i, &uv @ [a, b, c]) in layout.corners.iter().enumerate() {
+                if layout.islands[i] != 0
+                    && a.min(b).min(c).cmple(max).all()
+                    && a.max(b).max(c).cmpge(min).all()
+                    && (super::faces::contains(uv, outline[0])
+                        || [[a, b], [b, c], [c, a]].into_iter().any(hits_segment))
+                {
+                    hits.faces.insert(layout.polygons[i]);
+                }
+            }
+        }
         Component::Shell => {
             for edge in &layout.edges {
                 let id = layout.islands[edge.face];
@@ -443,6 +508,13 @@ mod tests {
         mesh.set_hidden(vec![true, false]);
         assert_eq!(layout.edge_hits(&mesh, vertices).edges, continuous);
 
+        let mut view = UvView { layout: Some(layout), component: Component::Face, ..Default::default() };
+        for (i, count) in [(0, 0), (1, 3)] {
+            let hit = view.layout.as_ref().unwrap().face_hit(Some(i));
+            view.select_hits(hit, Modify::Replace);
+            assert_eq!(view.face_overlay.visible_edges(view.layout.as_ref().unwrap(), &mesh).count(), count);
+        }
+
         // Keep one endpoint coincident while the other side splits.
         let c = mesh.triangles[1].iter().position(|&v| v == vertices[1]).unwrap();
         uv[1][c] += Vec2::splat(0.1);
@@ -465,6 +537,91 @@ mod tests {
             vec![card, [Vec2::Y, Vec2::X, Vec2::ONE], card.map(|p| p + 2.0 * Vec2::X), card, [Vec2::ZERO; 3]],
         );
         UvView { layout: Some(layout), ..Default::default() }
+    }
+
+    #[test]
+    fn face_switches_always_start_from_the_exact_original_components() {
+        let mut view = seam_view();
+        view.set_component(Component::Face);
+        let hit = view.layout.as_ref().unwrap().face_hit(Some(1));
+        view.select_hits(hit, Modify::Replace);
+        view.set_component(Component::Shell);
+        assert_eq!(view.selected, [1]);
+        view.set_component(Component::Point);
+        assert_eq!(view.points, HashSet::from([1, 2, 5]));
+        view.set_component(Component::Edge);
+        assert_eq!(view.selection_count(), 3);
+        let shared = UvEdge { face: 0, vertices: [1, 2] };
+        assert!(view.edge_editor.selected(shared), "the other face owns the shared edge");
+        view.set_component(Component::Face);
+        assert_eq!(view.faces, HashSet::from([1]));
+
+        view.set_component(Component::Edge);
+        view.select_hits(Hits { edges: vec![(shared, true)], ..Default::default() }, Modify::Replace);
+        view.set_component(Component::Face);
+        assert_eq!(view.faces, HashSet::from([0, 1]));
+        view.set_component(Component::Shell);
+        view.set_component(Component::Edge);
+        assert_eq!(view.edge_editor.selection().collect::<Vec<_>>(), [shared]);
+        view.set_component(Component::Point);
+        view.select_hits(point(1), Modify::Replace);
+        view.set_component(Component::Face);
+        assert_eq!(view.faces, HashSet::from([0, 1]));
+        view.set_component(Component::Edge);
+        view.set_component(Component::Shell);
+        view.set_component(Component::Point);
+        assert_eq!(view.points, HashSet::from([1]));
+    }
+
+    #[test]
+    fn face_areas_and_linked_selection_respect_uv_sides_and_overlapping_shells() {
+        let mut view = seam_view();
+        view.set_component(Component::Face);
+        let layout = view.layout.as_ref().unwrap();
+        let outline = [Vec2::splat(0.1), Vec2::new(0.2, 0.1), Vec2::splat(0.2)];
+        let hits = hits_uv(layout, &outline, Component::Face);
+        assert_eq!(hits.faces, HashSet::from([0, 3]));
+        let face = layout.faces_at(outline[0]).next();
+        view.select_hits(layout.face_hit(face), Modify::Replace);
+        assert_eq!(view.faces, HashSet::from([0]));
+        view.select_linked();
+        assert_eq!(view.faces, HashSet::from([0, 1]));
+        view.select_all();
+        assert_eq!(view.faces, HashSet::from([0, 1, 2, 3]));
+        view.select_hits(hits, Modify::Remove);
+        assert_eq!(view.faces, HashSet::from([1, 2]));
+        view.set_component(Component::Shell);
+        assert_eq!(view.selected, [1, 3]);
+        view.select_island(Some(1), Modify::Replace);
+        view.set_component(Component::Face);
+        assert_eq!(view.faces, HashSet::from([0, 1]));
+        view.set_component(Component::Shell);
+        assert_eq!(view.selected, [1]);
+    }
+
+    #[test]
+    fn continuous_polygon_diagonals_join_faces_but_split_diagonals_do_not() {
+        let tris = vec![[0, 1, 2], [2, 1, 3], [2, 3, 4]];
+        let mut uv =
+            vec![[Vec2::ZERO, Vec2::X, Vec2::Y], [Vec2::Y, Vec2::X, Vec2::ONE], [Vec2::Y, Vec2::ONE, Vec2::Y * 2.]];
+        let diagonals = HashSet::from([[1, 2], [2, 3]]);
+        for (expected, corners) in [(3, 5), (2, 4)] {
+            let layout = Layout::build_polygons(tris.clone(), uv.clone(), &diagonals);
+            let hit = layout.face_hit(Some(1));
+            let mut view = UvView { layout: Some(layout), component: Component::Face, ..Default::default() };
+            view.select_hits(hit, Modify::Replace);
+            assert_eq!(view.selection_count(), 1);
+            let layout = view.layout.as_ref().unwrap();
+            assert_eq!(view.transform_fans(&tris, layout).len(), corners);
+            let preview = view.face_overlay.inspection(layout, true);
+            assert_eq!(preview.islands.iter().filter(|&&id| Some(id) == preview.selected).count(), expected);
+            assert_eq!(layout.edges.iter().filter(|e| view.face_overlay.outlines(e)).count(), corners);
+            view.set_component(Component::Edge);
+            assert_eq!(view.selection_count(), corners);
+            view.set_component(Component::Point);
+            assert_eq!(view.selection_count(), corners);
+            uv[2] = uv[2].map(|p| p + Vec2::X * 3.);
+        }
     }
 
     fn point(p: u32) -> Hits {

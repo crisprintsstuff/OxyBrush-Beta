@@ -16,6 +16,7 @@ use oxy_topo::uv_edit::{self, UvEdge};
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 mod edges;
+mod faces;
 mod island_transform;
 mod line;
 mod merge;
@@ -79,6 +80,8 @@ pub(crate) struct UvView {
     selection_gesture: SelectionGesture,
     last_pick: Option<line::Click>,
     points: HashSet<u32>,
+    faces: HashSet<usize>,
+    face_overlay: faces::Overlay,
     selection_revision: u64,
     basis: Option<Basis>,
     selected: Vec<u32>,
@@ -198,6 +201,7 @@ enum LayoutRequest {
     RelaxShells(Vec<u32>),
     ReunwrapIsland(u32),
     UnwrapRegion,
+    UnwrapFaces,
     Transform { islands: Vec<u32>, transform: DAffine2 },
     TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: DAffine2 },
 }
@@ -222,6 +226,7 @@ enum DraftOperation {
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
+    UnwrapFaces { previous_stretch: usize, outside_base_tile: bool, triangles: Vec<usize> },
     UnwrapRegion { previous_stretch: usize, outside_base_tile: bool, faces: usize },
     Transform { islands: Vec<u32>, outside_base_tile: bool, flipped_faces: usize },
 }
@@ -231,6 +236,8 @@ struct Layout {
     corners: Vec<[Vec2; 3]>,
     fans: Vec<u32>,
     edges: Vec<Edge>,
+    polygons: Vec<usize>,
+    face_edges: Vec<[u32; 3]>,
     bounds: [Vec2; 2],
     island_bounds: HashMap<u32, [Vec2; 2]>,
     count: usize,
@@ -242,10 +249,19 @@ struct Edge {
     corners: [u8; 2],
     face: usize,
     shared: bool,
+    inner: bool,
+    slot: u32,
 }
 
 impl Layout {
+    #[cfg(test)]
     fn build(triangles: Vec<[u32; 3]>, corners: Vec<[Vec2; 3]>) -> Self {
+        Self::build_polygons(triangles, corners, &HashSet::new())
+    }
+
+    fn build_polygons(triangles: Vec<[u32; 3]>, corners: Vec<[Vec2; 3]>, diagonals: &oxy_mesh::EdgeSet) -> Self {
+        let mut polygons: Vec<_> = (0..triangles.len()).collect();
+        let mut face_edges = vec![[0; 3]; triangles.len()];
         let mut parents: Vec<_> = (0..triangles.len()).collect();
         let mut uv_parents: Vec<_> = (0..corners.len() * 3).collect();
         let mut edges = Vec::<Edge>::new();
@@ -259,13 +275,22 @@ impl Layout {
                 lo = lo.min(p.floor());
                 hi = hi.max(p.ceil());
             }
-            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            for (slot, (a, b)) in [(0, 1), (1, 2), (2, 0)].into_iter().enumerate() {
                 let (a, b) = if indices[a] <= indices[b] { (a, b) } else { (b, a) };
                 let bits = |p: Vec2| p.to_array().map(|v| if v == 0.0 { 0 } else { v.to_bits() });
                 // UVs must match at both ends of the same geometric edge.
                 let key = ([indices[a], indices[b]], bits(uv[a]), bits(uv[b]));
                 let index: usize = *lookup.entry(key).or_insert(edges.len());
+                // Stable slot before sorting. Every incident triangle refers
+                // to the same UV edge, including the side that doesn't own it.
+                face_edges[face][slot] = index as u32;
                 if let Some(edge) = edges.get_mut(index) {
+                    if diagonals.contains(&edge.vertices) {
+                        let a = root(&mut polygons, face);
+                        let b = root(&mut polygons, edge.face);
+                        polygons[a.max(b)] = a.min(b);
+                        edge.inner = true;
+                    }
                     let (first, second) = (root(&mut parents, face), root(&mut parents, edge.face));
                     parents[first.max(second)] = first.min(second);
                     for (here, there) in [a, b].into_iter().zip(edge.corners) {
@@ -281,6 +306,8 @@ impl Layout {
                         corners: [a as u8, b as u8],
                         face,
                         shared: false,
+                        inner: false,
+                        slot: index as u32,
                     });
                 }
             }
@@ -308,7 +335,10 @@ impl Layout {
         // Stable partition keeps each run in face order for model picking.
         edges.sort_by_key(|edge| edge.shared);
         let fans = (0..uv_parents.len()).map(|i| root(&mut uv_parents, i) as u32).collect();
-        Self { islands, corners, fans, edges, bounds: [lo, hi], island_bounds, count }
+        for i in 0..polygons.len() {
+            polygons[i] = root(&mut polygons, i);
+        }
+        Self { islands, corners, fans, edges, polygons, face_edges, bounds: [lo, hi], island_bounds, count }
     }
 
     fn selection_pivot(&self, selected: &[u32]) -> Option<Vec2> {
@@ -351,24 +381,23 @@ impl Layout {
         best.map(|(_, _, fan)| fan)
     }
 
+    fn faces_at(&self, point: Vec2) -> impl Iterator<Item = usize> + '_ {
+        self.corners
+            .iter()
+            .enumerate()
+            .filter_map(move |(face, &uv)| (self.islands[face] != 0 && faces::contains(uv, point)).then_some(face))
+    }
+
     fn pick(&self, point: Vec2, selected: Option<u32>) -> Option<u32> {
-        let mut first = None;
-        for (&id, &[a, b, c]) in self.islands.iter().zip(&self.corners) {
-            if id == 0 {
-                continue;
-            }
-            let (ab, ac, p) = (b - a, c - a, point - a);
-            let det = ab.perp_dot(ac);
-            let v = p.perp_dot(ac) / det;
-            let w = ab.perp_dot(p) / det;
-            if v.min(w).min(1.0 - v - w) >= -1e-5 {
-                if Some(id) == selected || selected.is_none() {
-                    return Some(id);
-                }
-                first.get_or_insert(id);
-            }
+        let mut ids = self.faces_at(point).map(|face| self.islands[face]);
+        let first = ids.next()?;
+        if let Some(id) = selected
+            && first != id
+            && ids.any(|candidate| candidate == id)
+        {
+            return Some(id);
         }
-        first
+        Some(first)
     }
 }
 
@@ -391,6 +420,7 @@ impl UvView {
         match self.component {
             Component::Shell => HashSet::new(),
             Component::Point => self.points.clone(),
+            Component::Face => layout.face_fans(self.face_overlay.triangles()).collect(),
             Component::Edge => self
                 .edge_editor
                 .selection()
@@ -407,7 +437,7 @@ impl UvView {
     fn transform_request(&self, layout: &Layout, fans: &HashSet<u32>, transform: DAffine2) -> LayoutRequest {
         match self.component {
             Component::Shell => LayoutRequest::Transform { islands: self.selected.clone(), transform },
-            Component::Point | Component::Edge => {
+            Component::Point | Component::Edge | Component::Face => {
                 let corners = layout
                     .fans
                     .as_chunks::<3>()
@@ -483,6 +513,8 @@ impl UvView {
             }
             self.edge_editor.clear();
             self.points.clear();
+            self.faces.clear();
+            self.face_overlay = Default::default();
             self.selection_gesture.cancel();
             self.clear_islands();
             self.last_pick = None;
@@ -497,12 +529,13 @@ impl UvView {
             && self.layout.is_none()
         {
             let triangles = mesh.triangles.clone();
+            let diagonals = faces::diagonals(mesh);
             let uvs = mesh.uvs().to_vec();
             let ctx = ctx.clone();
             self.pending = Some((
                 key,
                 std::thread::spawn(move || {
-                    let layout = Layout::build(triangles, uvs);
+                    let layout = Layout::build_polygons(triangles, uvs, &diagonals);
                     ctx.request_repaint();
                     layout
                 }),
@@ -535,6 +568,9 @@ impl UvView {
             });
         }
         let layout = self.ready(target)?;
+        if !self.faces.is_empty() {
+            return Some(self.face_overlay.inspection(layout, self.checker));
+        }
         (self.checker || !self.selected.is_empty()).then_some(UvInspection {
             islands: &layout.islands,
             checker: self.checker,
@@ -569,7 +605,12 @@ impl UvView {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
                     }
-                    if !matches!(draft.operation, DraftOperation::Pack | DraftOperation::RelaxSelected { .. }) {
+                    if !matches!(
+                        draft.operation,
+                        DraftOperation::Pack
+                            | DraftOperation::RelaxSelected { .. }
+                            | DraftOperation::UnwrapFaces { .. }
+                    ) {
                         self.clear_islands();
                     }
                 }
@@ -583,6 +624,21 @@ impl UvView {
 
     fn layout_controls(&mut self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
+        // Keep the long label on its own row. In a narrow pane it would
+        // leave the following menu with only a few pixels for its text.
+        if self.draft.is_none()
+            && self.layout_job.is_none()
+            && self.component == Component::Face
+            && self.seam_tool == SeamTool::Inspect
+            && !self.regions.enabled
+            && ui
+                .add_enabled(enabled && !self.faces.is_empty(), egui::Button::new("Auto Unwrap Selected Faces…"))
+                .on_hover_text("Rebuild just the selected faces. Keep pins and all other UVs fixed.")
+                .on_disabled_hover_text("Select faces in the UV pane or on the model")
+                .clicked()
+        {
+            action = Some(LayoutAction::Preview(LayoutRequest::UnwrapFaces));
+        }
         ui.horizontal_wrapped(|ui| {
             if self.draft.is_some() {
                 if ui.add_enabled(enabled, egui::Button::new("Apply UV layout")).clicked() {
@@ -710,6 +766,12 @@ impl UvView {
                 }
                 DraftOperation::RelaxSelected { faces, .. } => {
                     ui.small(format!("{faces} selected triangles · Borders and pins fixed"));
+                }
+                DraftOperation::UnwrapFaces { ref triangles, outside_base_tile, .. } => {
+                    ui.small(format!("Selected faces · {} triangles · Other UVs fixed", triangles.len()));
+                    if outside_base_tile {
+                        ui.small("Some pinned UVs extend outside the base tile.");
+                    }
                 }
                 DraftOperation::UnwrapRegion { faces, outside_base_tile, .. } => {
                     ui.small(format!("Selected region · {faces} triangles · Other UVs fixed"));
@@ -847,12 +909,14 @@ impl UvView {
                     for (mode, label) in [
                         (Component::Point, "UV points"),
                         (Component::Edge, "UV edges"),
+                        (Component::Face, "UV faces"),
                         (Component::Shell, "UV shells"),
                     ] {
                         let button = ui.selectable_label(self.component == mode, label);
                         let button = match mode {
                             Component::Point => button.on_hover_text("Double-click a border or aim just off a point along a row. Shift adds, Ctrl/Cmd removes."),
                             Component::Edge => button.on_hover_text("Double-click a loop or matching border run. Shift adds, Ctrl/Cmd removes."),
+                            Component::Face => button.on_hover_text("Select a face here or on the model. Shift adds, Ctrl/Cmd removes."),
                             Component::Shell => button,
                         };
                         if button.clicked() {
@@ -875,7 +939,7 @@ impl UvView {
                             egui::Button::new("Select linked"),
                         )
                         .on_hover_text("Expand to every component in the selected UV shells (L)")
-                        .on_disabled_hover_text("Select a point or edge, or hover a shell and press L")
+                        .on_disabled_hover_text("Select a point, edge or face, or hover a shell and press L")
                         .clicked()
                     {
                         self.select_linked();
@@ -894,6 +958,7 @@ impl UvView {
         };
         action = region_action.or(action);
         let editing_edges = self.component == Component::Edge && showing_components;
+        let editing_faces = self.component == Component::Face && showing_components;
         let editing_points = self.component == Component::Point && showing_components;
         if editing_edges
             && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
@@ -983,6 +1048,7 @@ impl UvView {
                     DraftOperation::Unwrap { .. }
                         | DraftOperation::UnwrapGroups { .. }
                         | DraftOperation::ReunwrapIsland { .. }
+                        | DraftOperation::UnwrapFaces { .. }
                         | DraftOperation::UnwrapRegion { .. }
                 ) {
                     let label = match draft.operation {
@@ -1011,7 +1077,8 @@ impl UvView {
                     | DraftOperation::StitchChain { previous_stretch, .. } => {
                         format!("Stretch ({previous_stretch} → {stretch})")
                     }
-                    DraftOperation::RelaxSelected { previous_stretch, .. } => {
+                    DraftOperation::RelaxSelected { previous_stretch, .. }
+                    | DraftOperation::UnwrapFaces { previous_stretch, .. } => {
                         format!("Selected stretch ({previous_stretch} → {stretch})")
                     }
                     DraftOperation::UnwrapRegion { previous_stretch, .. } => {
@@ -1055,7 +1122,9 @@ impl UvView {
         let [lo, hi] = layout.bounds;
         let span = hi - lo;
         let transforming = transform_pivot.is_some() && self.island_editor.active();
-        let selecting_area = self.seam_tool == SeamTool::Inspect && self.layout_job.is_none();
+        let selecting_area = self.seam_tool == SeamTool::Inspect
+            && self.layout_job.is_none()
+            && (self.draft.is_none() || self.component == Component::Shell);
         let navigate = !(transforming || selecting_area)
             || !(response.dragged_by(PointerButton::Primary) || response.drag_stopped_by(PointerButton::Primary));
         let Some(view) = self.edge_editor.view(&response, layout.bounds, navigate) else { return action };
@@ -1130,6 +1199,9 @@ impl UvView {
             })
             .map_or(point, |affine| affine.transform_point2(point.as_dvec2()).as_vec2())
         };
+        if editing_faces && !self.faces.is_empty() {
+            self.face_overlay.paint(&painter, layout, &view, [visible_lo, visible_hi], transformed_point);
+        }
         let point_click =
             if editing_points { click.map(|pos| layout.pick_pin(view.uv(pos), 7.0 / view.scale, None)) } else { None };
         let proposed = self.draft.as_ref().filter(|draft| draft.show_proposed).map(|draft| &draft.proposed);
@@ -1155,7 +1227,9 @@ impl UvView {
                     nearest = Some((distance, key, edge.shared));
                 }
             }
-            if editing_edges && self.edge_editor.selected(key) {
+            if editing_faces && self.face_overlay.outlines(edge) {
+                accents.line(segment, Stroke::new(2.0, SEAM_COLOR));
+            } else if editing_edges && self.edge_editor.selected(key) {
                 accents.line(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
             } else if joining && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
                 accents.line(segment, Stroke::new(2.0, PROPOSED_COLOR));
@@ -1215,6 +1289,8 @@ impl UvView {
         self.selection_gesture.paint(&painter, Stroke::new(1.5, SEAM_COLOR));
         let hits = if let Some(area) = area {
             Some(area.hits(layout, &view, self.component))
+        } else if editing_faces {
+            click.map(|pos| layout.face_hit(layout.faces_at(view.uv(pos)).next()))
         } else if editing_edges && click.is_some() {
             Some(Hits {
                 edges: nearest.map(|(_, edge, shared)| (edge, shared)).into_iter().collect(),
@@ -1476,7 +1552,22 @@ impl Editor {
             return;
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
+        let unwrap_faces = matches!(request, LayoutRequest::UnwrapFaces);
         let mut selected_faces = match &request {
+            LayoutRequest::UnwrapFaces => {
+                let view = &self.uv_view;
+                if view.component != Component::Face
+                    || view.seam_tool != SeamTool::Inspect
+                    || view.regions.enabled
+                    || view.ready(target.layout).is_none()
+                    || view.faces.is_empty()
+                {
+                    return;
+                }
+                // Snapshot complete polygons in source triangle order before
+                // the worker starts. Never expand the pick to whole shells.
+                view.face_overlay.triangles().collect()
+            }
             LayoutRequest::UnwrapRegion | LayoutRequest::RelaxRegion => {
                 let Some(data) = self.region_data() else { return };
                 let Some(id) = self.uv_view.regions.focus else { return };
@@ -1530,6 +1621,7 @@ impl Editor {
             mesh.positions.clone()
         };
         let triangles = mesh.triangles.clone();
+        let diagonals = faces::diagonals(mesh);
         let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
         let groups = match &request {
             LayoutRequest::UnwrapGroups(GroupCuts::Marks) => vec![0; triangles.len()],
@@ -1540,7 +1632,7 @@ impl Editor {
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
         }
-        let seams = if uses_seams || matches!(request, LayoutRequest::RelaxShells(_)) {
+        let seams = if uses_seams || unwrap_faces || matches!(request, LayoutRequest::RelaxShells(_)) {
             mesh.uv_seams().to_vec()
         } else {
             Vec::new()
@@ -1559,10 +1651,12 @@ impl Editor {
             transform,
             commit,
             preserve_selection: transform.is_some()
+                || unwrap_faces
                 || matches!(request, LayoutRequest::RelaxShells(_) | LayoutRequest::Merge { .. }),
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
+                LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
@@ -1714,6 +1808,23 @@ impl Editor {
                             })
                             .map_err(|error| error.to_string())
                     }
+                    LayoutRequest::UnwrapFaces => uv_edit::auto_unwrap_selected_faces(
+                        &positions,
+                        &triangles,
+                        &uvs,
+                        &seams,
+                        &selected_faces,
+                        &pins,
+                    )
+                    .map(|result| {
+                        let operation = DraftOperation::UnwrapFaces {
+                            triangles: std::mem::take(&mut selected_faces),
+                            previous_stretch: result.previous_stretch,
+                            outside_base_tile: result.outside_base_tile,
+                        };
+                        (operation, result.corners, result.proposed_seams)
+                    })
+                    .map_err(|error| error.to_string()),
                     LayoutRequest::UnwrapRegion => uv_edit::unwrap_seam_region_with_cuts(
                         &positions,
                         &triangles,
@@ -1754,7 +1865,9 @@ impl Editor {
                     } else {
                         oxy_topo::unwrap::review_layout(&positions, &triangles, &corners)
                     };
-                    if matches!(
+                    if let DraftOperation::UnwrapFaces { triangles, .. } = &operation {
+                        review.stretched.retain(|face| triangles.binary_search(face).is_ok());
+                    } else if matches!(
                         operation,
                         DraftOperation::ReunwrapIsland { .. }
                             | DraftOperation::UnwrapRegion { .. }
@@ -1762,7 +1875,7 @@ impl Editor {
                     ) {
                         review.stretched.retain(|face| selected_faces.binary_search(face).is_ok());
                     }
-                    let layout = Layout::build(triangles, corners);
+                    let layout = Layout::build_polygons(triangles, corners, &diagonals);
                     if let DraftOperation::Transform { islands, .. } = &mut operation {
                         let mut seen = HashSet::new();
                         islands.retain_mut(|id| {
@@ -1795,7 +1908,14 @@ impl Editor {
     pub(crate) fn cancel_unwrap(&mut self) {
         let keeps_selection = self.uv_view.draft.take().map_or_else(
             || self.uv_view.layout_job.as_ref().is_some_and(|job| job.preserve_selection),
-            |draft| matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::RelaxSelected { .. }),
+            |draft| {
+                matches!(
+                    draft.operation,
+                    DraftOperation::Transform { .. }
+                        | DraftOperation::RelaxSelected { .. }
+                        | DraftOperation::UnwrapFaces { .. }
+                )
+            },
         );
         if !keeps_selection {
             self.uv_view.clear_islands();
@@ -1841,6 +1961,7 @@ impl Editor {
                 | DraftOperation::Merge { .. }
                 | DraftOperation::Pack
                 | DraftOperation::RelaxSelected { .. }
+                | DraftOperation::UnwrapFaces { .. }
         );
         let outside_tile = matches!(
             &draft.operation,
@@ -1850,6 +1971,7 @@ impl Editor {
                 | DraftOperation::Cut { outside_base_tile: true }
                 | DraftOperation::StitchChain { outside_base_tile: true, .. }
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
+                | DraftOperation::UnwrapFaces { outside_base_tile: true, .. }
                 | DraftOperation::UnwrapRegion { outside_base_tile: true, .. }
                 | DraftOperation::Transform { outside_base_tile: true, .. }
         );
@@ -1870,6 +1992,11 @@ impl Editor {
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),
+            DraftOperation::UnwrapFaces { triangles, .. } => {
+                // Automatic cuts can split an old polygon or reunite its UV sides.
+                self.uv_view.faces = triangles.into_iter().map(|i| draft.layout.polygons[i]).collect();
+                ("Auto unwrap selected faces", "Applied UVs to the selected faces")
+            }
             DraftOperation::UnwrapRegion { .. } => ("Unwrap selected region", "Applied UVs to the selected region"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),
             DraftOperation::Transform { islands, flipped_faces: flipped, .. } => {
@@ -1886,8 +2013,10 @@ impl Editor {
         } else {
             self.uv_view.edge_editor.clear();
             self.uv_view.points.clear();
+            self.uv_view.faces.clear();
         }
         self.uv_view.layout = Some(draft.layout);
+        self.uv_view.refresh_faces();
         self.history.record(label, step);
         self.uv_view.checker = true;
         self.status = status.into();
@@ -1929,6 +2058,7 @@ impl Editor {
             return Some(match self.uv_view.component {
                 Component::Point => "Pick a vertex for all matching UVs · Shift adds · Ctrl/Cmd removes",
                 Component::Edge => "Pick an edge for both sides of a seam · Shift adds · Ctrl/Cmd removes",
+                Component::Face => "Pick a UV face · Shift adds · Ctrl/Cmd removes",
                 Component::Shell => "Pick a face for its UV shell · Shift adds · Ctrl/Cmd removes",
             });
         }
@@ -2112,6 +2242,7 @@ impl Editor {
             self.active_uv_layout().filter(|_| !self.previewing_regions()).filter(|_| match self.uv_view.component {
                 Component::Point => !self.uv_view.points.is_empty(),
                 Component::Edge => self.uv_view.edge_editor.selection().next().is_some(),
+                Component::Face => preview.is_none() && !self.uv_view.faces.is_empty(),
                 Component::Shell => !self.uv_view.displayed_selection().is_empty(),
             });
         let waypoints = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
@@ -2200,6 +2331,12 @@ impl Editor {
                                 .map(|edge| line(edge.vertices, ModelingEdgeStyle::UvSeam)),
                         );
                     }
+                    Component::Face => lines.extend(
+                        self.uv_view
+                            .face_overlay
+                            .visible_edges(layout, mesh)
+                            .map(|edge| line(edge.vertices, ModelingEdgeStyle::UvSeam)),
+                    ),
                     Component::Edge => lines.extend(
                         self.uv_view
                             .edge_editor
@@ -2289,6 +2426,7 @@ impl Editor {
             Component::Point => {
                 self.closest_uv_vertex(position, tri).map(|v| layout.vertex_hits(mesh, v)).unwrap_or_default()
             }
+            Component::Face => layout.face_hit(Some(face)),
             Component::Edge => self
                 .closest_uv_edge(position, tri, |_| true)
                 .map(|edge| layout.edge_hits(mesh, edge))

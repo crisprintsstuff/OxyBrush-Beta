@@ -15925,6 +15925,82 @@ mod tests {
         assert!(!ed.can_undo());
     }
 
+    fn set_uv_card_diagonals(mesh: &Mesh) {
+        let diagonals = mesh
+            .triangles
+            .iter()
+            .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
+            .filter(|&[a, b]| {
+                let delta = mesh.positions[a as usize] - mesh.positions[b as usize];
+                delta.x != 0. && delta.y != 0.
+            })
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        mesh.set_quad_diagonals(diagonals);
+    }
+
+    #[test]
+    fn uv_auto_unwrap_selected_faces_previews_only_the_picked_quad_and_undoes_once() {
+        let mut ed = editor_with_uv_card();
+        let mut data = ed.scene.active().mesh.to_data();
+        // One continuous shell with a shared edge down the middle.
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|t| {
+                t.map(|v| {
+                    let p = data.positions[v as usize];
+                    Vec2::new((p.x + 1.) * 0.4, (p.y + 0.8) * 0.5)
+                })
+            })
+            .collect();
+        let mesh = Mesh::from_data(data);
+        set_uv_card_diagonals(&mesh);
+        ed.scene = Scene::new(Piece::new("Welded card", mesh));
+        ed.canvas = [31., 55., 540., 440.];
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV faces");
+        let pos = ed.retopo_project(Vec3::new(-0.5, 0.2, 0.)).unwrap();
+        assert!(ed.pick_uv_component(pos));
+        let bits = |tri: [Vec2; 3]| tri.map(|p| p.to_array().map(f32::to_bits));
+        for apply in [false, true] {
+            assert_eq!(ed.uv_view.selection_count(), 1);
+            click_uv_button(&mut ed, &ctx, "Auto Unwrap Selected Faces…");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ed.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                uv_frame(&mut ed, &ctx, vec![]);
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec();
+            for (i, t) in original.triangles.iter().enumerate() {
+                let picked = t.iter().any(|&v| original.positions[v as usize].x < 0.);
+                assert_eq!(bits(preview[i]) != bits(original.uv[i]), picked);
+            }
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            assert_eq!(ed.scene.active().mesh.uvs(), if apply { &preview } else { &original.uv });
+        }
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        let after = ed.scene.active().mesh.to_data();
+        let saved = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), after.uv);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
     #[test]
     fn uv_seam_region_buttons_create_then_rebuild_only_the_focused_faces() {
         let mut ed = editor_with_uv_card();
@@ -16506,6 +16582,67 @@ mod tests {
             ed.redo_scene();
             assert_eq!(ed.scene.active().mesh.to_data(), after);
         }
+    }
+
+    #[test]
+    fn uv_face_picks_link_polygon_fills_in_both_views_without_painting() {
+        let mut ed = editor_with_uv_card();
+        ed.canvas = [31., 55., 540., 440.];
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let mesh = &ed.scene.active().mesh;
+        let original = mesh.to_data();
+        set_uv_card_diagonals(mesh);
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV faces");
+        let pick = |ed: &mut Editor, x, shift| {
+            ed.modifiers = Modifiers { shift, ctrl: false, alt: false };
+            ed.pointer = ed.retopo_project(Vec3::new(x, 0.2, 0.));
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::None));
+            ed.pointer_released();
+            ed.modifiers = Modifiers::default();
+        };
+        let check = |ed: &Editor, left: bool, right: bool| {
+            let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap();
+            for (&id, uv) in preview.islands.iter().zip(ed.scene.active().mesh.uvs()) {
+                assert_eq!(Some(id) == preview.selected, if uv[0].x < 0.5 { left } else { right });
+            }
+            preview.draft.unwrap().revision
+        };
+        pick(&mut ed, -0.5, false);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        let first = check(&ed, true, false);
+        let fill = uv_frame(&mut ed, &ctx, vec![])
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() == 6 && m.indices.len() == 6 => Some(m),
+                _ => None,
+            })
+            .expect("both triangles highlighted in the UV pane");
+        let pos = (fill.vertices[..3].iter().fold(egui::Vec2::ZERO, |a, v| a + v.pos.to_vec2()) / 3.).to_pos2();
+        pick(&mut ed, 0.5, true);
+        assert_ne!(check(&ed, true, true), first);
+        let click = |ed: &mut Editor, modifiers| {
+            let button =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+            uv_frame(ed, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            uv_frame(ed, &ctx, vec![button(true)]);
+            uv_frame(ed, &ctx, vec![button(false)]);
+        };
+        click(&mut ed, egui::Modifiers::COMMAND);
+        check(&ed, false, true);
+        click(&mut ed, egui::Modifiers::NONE);
+        check(&ed, true, false);
+        for (mode, count) in [("UV shells", 1), ("UV points", 4), ("UV edges", 4), ("UV faces", 1)] {
+            click_uv_button(&mut ed, &ctx, mode);
+            assert_eq!(ed.uv_view.selection_count(), count, "{mode}");
+        }
+        check(&ed, true, false);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
     }
 
     #[test]

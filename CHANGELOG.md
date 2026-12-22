@@ -10,11 +10,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Merge UV points.** Merge selected points at their center, at a UV cursor placed by right-click, or by distance. A pin anchors its group. Each merge takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#merge-uv-points)
 - **Double-click UV selection.** Follow point and edge rows, loops and matching border runs in the UV pane or on the model. Shift adds and Ctrl/Cmd removes. [RFC 0067](docs/rfcs/0067-texture-paint.md#double-click-uv-rows-and-borders)
+- **Auto Unwrap Selected Faces.** Rebuild part of a shell or several separate patches. Preview stretch and overlap while the remaining UVs and pins stay fixed. Apply in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#auto-unwrap-selected-faces)
+- **UV face selection.** Choose **UV faces** in Inspect and select faces in either view. Both views highlight the selection. Switch between points, edges, faces and shells without losing the original selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#select-uv-faces)
 - **UV transform handles.** In Inspect, press **W** to move, **E** to scale or **R** to rotate. Move or scale along U or V independently, or use the center for both axes. Drag away from handles to select. Shift adds and Ctrl/Cmd deselects even over a handle. [RFC 0067](docs/rfcs/0067-texture-paint.md#transform-uv-components)
 - **UV picking on the model.** In Inspect, select vertices, edges or whole shells from the 3D view. Picking a seam highlights matching UVs on both sides. Orange dots replace point crosses. Turn on **Paint on model** to use the brush with the pane open. [RFC 0067](docs/rfcs/0067-texture-paint.md#pick-uvs-on-the-model)
 - **Suggest UV seams.** Preview short openings for all highlighted regions or just the focused region. Review the green edges and mark them in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#suggest-additional-seams)
 - **Find groups that need seams.** Preview seam regions with face group borders to see which regions cannot flatten. Step through them with **Next problem**. Highlights update as you mark and clear seams. [RFC 0067](docs/rfcs/0067-texture-paint.md#find-groups-that-need-seams)
-- **UV selection.** Shift adds and Ctrl/Cmd removes UVs with clicks and area tools. Use **Select all** or **Select linked** in the UV pane. Switching between points, edges and shells keeps the selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
+- **UV selection.** Shift adds and Ctrl/Cmd removes UVs with clicks and area tools. Use **Select all** or **Select linked** in the UV pane. Switching between points, edges, faces and shells keeps the selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#linked-uv-inspection)
 
 ### Fixed
 

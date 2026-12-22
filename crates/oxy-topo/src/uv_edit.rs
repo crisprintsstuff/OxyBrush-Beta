@@ -14,7 +14,7 @@ mod stitch_chain;
 mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use merge::{MergeMode, merge_points};
-pub use region_unwrap::unwrap_seam_region;
+pub use region_unwrap::{auto_unwrap_selected_faces, unwrap_seam_region};
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};

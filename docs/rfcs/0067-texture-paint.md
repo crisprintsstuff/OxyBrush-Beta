@@ -26,21 +26,36 @@ stays available for PNG export if an edit drops the piece’s UVs.
 ## Linked UV inspection
 
 Open **Paint > UV view** to see the active piece’s charts beside the model.
-Choose **UV points**, **UV edges**, or **UV shells**. Click to select, or drag
+Choose **UV points**, **UV edges**, **UV faces** or **UV shells**. Click to select, or drag
 with Rectangle, Lasso, Ellipse, or Circle. A plain gesture replaces the
 selection. Shift adds, even on an already selected item. Ctrl or Cmd removes
 and takes precedence over Shift. The same modifiers work on the model.
 In the UV pane, **Select all** (Ctrl/Cmd+A) covers the entire layout, including
-offscreen tiles. **Select linked** (L) expands each selected point or edge
+offscreen tiles. **Select linked** (L) expands each selected point, edge or face
 to all components of that kind in its UV shell. Shells are already connected
 units. With an empty selection or in shell mode, L adds the shell under
 the pointer in the current mode. Only matching UVs across a shared mesh
 edge connect faces.
 
-Switching modes projects the selection onto incident edges, endpoints or
-containing shells. A shell projects to all its points or edges. Until the
-selection changes, each switch uses the original selection, so returning
-to the original mode restores even a single point or a partial border.
+Switching modes shows the corresponding components. A shell includes
+all its points, edges and faces. Until the selection changes, each switch
+uses the original selection, so returning to the original mode restores
+even a single point or a partial border.
+
+### Select UV faces
+
+Choose **UV faces** in Inspect. Click a polygon on the model or in the
+UV pane to highlight it in both views. In the pane, drag a selection
+shape to include every face it touches. Shift adds and Ctrl/Cmd removes.
+Quads and n-gons follow the model wire, stopping where a UV split
+separates their triangles. A click on overlapping UVs picks the first
+hit. Pick on the model to disambiguate.
+
+Switch to points for the corners of selected faces or to edges for their
+polygon edges, including edges shared by neighboring faces. From points
+or edges, switch to faces to see all incident faces on the selected UV
+side. Transforming faces moves their UV points, including points shared
+with adjacent faces. Cut first to move a patch independently.
 
 ### Double-click UV rows and borders
 
@@ -293,6 +308,27 @@ relative surface areas. Existing texture pixels stay in the project,
 and applying the new coordinates changes where the pixels appear.
 Undo restores the earlier coordinates. The first unwrap expects manifold,
 nondegenerate triangles.
+
+### Auto Unwrap Selected Faces
+
+On a mapped piece, turn off **Preview seam regions** and choose **Inspect**
+then **UV faces**. Select a patch or several disconnected patches in the
+UV pane or on the model. Choose **Auto Unwrap Selected Faces…** to rebuild
+only those polygons. Use **Auto Unwrap…** for a piece with no UVs yet.
+
+The selection perimeter becomes a UV boundary. Marked seams inside the
+selection stay cut. Auto Unwrap can add cuts independently of the manual
+**Allow extra cuts** setting. For a curved patch, the solver tries to free
+the border to reduce stretch before adding extra cuts. The worker uses
+the selected UVs as chart hints and starts near their previous total
+area. It fits the new shells into free space in the base tile. Every
+unselected corner retains its exact coordinates, including the stationary
+side of a shared edge. Pins stay fixed. If a pin prevents a cut or there is
+no safe fit, the layout stays unchanged.
+
+Review the proposed cuts, selected stretch before and after, and overlap
+across the whole layout. **Cancel** returns to the selection. **Apply UV
+layout** keeps the rebuilt faces selected and records one Undo step.
 
 ### Unwrap by face groups
 
