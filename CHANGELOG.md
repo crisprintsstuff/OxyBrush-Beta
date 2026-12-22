@@ -10,6 +10,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Merge UV points.** Merge selected points at their center, at a UV cursor placed by right-click, or by distance. A pin anchors its group. Each merge takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#merge-uv-points)
 - **Double-click UV selection.** Follow point and edge rows, loops and matching border runs in the UV pane or on the model. Shift adds and Ctrl/Cmd removes. [RFC 0067](docs/rfcs/0067-texture-paint.md#double-click-uv-rows-and-borders)
+- **Split Selected Faces.** Detach UV patches at their existing size and orientation. Preview the new borders and apply in one Undo step. Unselected UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#split-selected-faces)
 - **UV selection feedback.** Select all the points or perimeter edges of a face to see a light orange fill in the UV pane and on the model. [RFC 0067](docs/rfcs/0067-texture-paint.md#select-uv-faces)
 - **Auto Unwrap Selected Faces.** Rebuild part of a shell or several separate patches. Preview stretch and overlap while the remaining UVs and pins stay fixed. Apply in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#auto-unwrap-selected-faces)
 - **UV face selection.** Choose **UV faces** in Inspect and select faces in either view. Both views highlight the selection. Switch between points, edges, faces and shells without losing the original selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#select-uv-faces)

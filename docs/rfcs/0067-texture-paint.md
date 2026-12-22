@@ -487,6 +487,21 @@ regions touch 25 and 29 shells, including 19 and 23 shells of 24 triangles
 or fewer. Use those counts to measure detached hand patches while keeping
 the main head chart and checking the full atlas for overlap.
 
+### Split selected faces
+
+In **Inspect > UV faces**, select part of a shell and choose **Split
+Selected Faces…**. The preview cuts only welded UV edges between selected
+and unselected faces. Each connected patch keeps its shape, size and
+orientation. Existing splits and marked seams are preserved. Unselected
+corners and shells already separate from their neighbors stay exactly
+where they are, even when the selection covers most of a shell.
+
+Check the new borders in both views. Patches move into free space in the
+base tile when possible, otherwise to the right of the layout. A pin on
+a moving patch blocks the whole edit. Cancel retains the selection.
+Apply keeps the faces selected and records one Undo step. Texture pixels
+stay in place, so the moved faces may show a different part of the texture.
+
 ### Cut and stitch a UV layout
 
 Apply a layout, then choose **UV edges** in the UV pane. Click an edge to
