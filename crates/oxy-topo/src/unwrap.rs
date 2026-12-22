@@ -220,6 +220,8 @@ fn automatic_seams(
 
 #[derive(Default)]
 struct Chart {
+    first_face: usize,
+    closed_slit: bool,
     vertices: Vec<usize>,
     faces: Vec<[usize; 3]>,
 }
@@ -234,13 +236,43 @@ fn flatten_and_pack(
     positions: &[Vec3],
     cut: &UvCutTopology,
     marked_count: usize,
-    mut solve_budget: usize,
+    solve_budget: usize,
 ) -> Result<Unwrapped, UnwrapError> {
     // A single-edge slit can keep both endpoints joined through their fans.
     // Complete the cuts in that case so it really becomes a UV border.
     if cut.seams.iter().any(|&[a, b]| a == b) {
         return Err(UnwrapError::FlatteningFailed);
     }
+    let flat = flatten_charts(positions, cut, solve_budget)
+        .map(|(_, chart)| chart)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(UnwrapError::FlatteningFailed)?;
+    pack_cut(flat, cut, marked_count)
+}
+
+/// Return a representative source face for each chart that fails the
+/// direct solve. Do not try automatic cuts, pins or packing during preview.
+pub(crate) fn failed_charts(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+) -> Result<Vec<usize>, UnwrapError> {
+    if triangles.iter().flatten().any(|&i| positions.get(i as usize).is_none_or(|p| !p.is_finite())) {
+        return Err(UnwrapError::InvalidSurface);
+    }
+    let cut = UvCutTopology::from_seams(triangles, seams).ok_or(UnwrapError::InvalidSurface)?;
+    Ok(flatten_charts(positions, &cut, 48_000_000)
+        .filter_map(|(face, chart)| chart.is_none().then_some(face))
+        .collect())
+}
+
+// Normal unwrap stops at the first failure. The seam preview visits every
+// chart with the same shared solve budget, dropping each result immediately.
+fn flatten_charts(
+    positions: &[Vec3],
+    cut: &UvCutTopology,
+    mut solve_budget: usize,
+) -> impl Iterator<Item = (usize, Option<FlatChart>)> {
     let count = cut.source_vertices.len();
     let mut neighbors = vec![Vec::new(); count];
     for &[a, b, c] in &cut.triangles {
@@ -258,7 +290,7 @@ fn flatten_and_pack(
             continue;
         }
         let id = charts.len();
-        let mut chart = Chart { vertices: vec![start], faces: Vec::new() };
+        let mut chart = Chart { vertices: vec![start], ..Default::default() };
         chart_of[start] = id;
         let mut at = 0;
         while at < chart.vertices.len() {
@@ -274,32 +306,38 @@ fn flatten_and_pack(
         }
         charts.push(chart);
     }
-    for &face in &cut.triangles {
-        charts[chart_of[face[0]]].faces.push(face.map(|v| local[v]));
+    for (i, &face) in cut.triangles.iter().enumerate() {
+        let chart = &mut charts[chart_of[face[0]]];
+        if chart.faces.is_empty() {
+            chart.first_face = i;
+        }
+        chart.faces.push(face.map(|v| local[v]));
+    }
+    for &[a, b] in &cut.seams {
+        if a == b {
+            charts[chart_of[a[0]]].closed_slit = true;
+        }
     }
 
-    let Some(flat) = charts
-        .into_iter()
-        .map(|chart| {
-            let vertices: Vec<_> =
-                chart.vertices.iter().map(|&v| positions[cut.source_vertices[v] as usize].as_dvec3()).collect();
-            let rows: Vec<_> = chart
-                .vertices
-                .iter()
-                .map(|&v| {
-                    let mut row: Vec<_> = neighbors[v].iter().map(|&i| local[i]).collect();
-                    row.sort_unstable();
-                    row.dedup();
-                    row
-                })
-                .collect();
-            flatten_chart(chart, &vertices, &rows, &mut solve_budget)
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Err(UnwrapError::FlatteningFailed);
-    };
-    pack_cut(flat, cut, marked_count)
+    charts.into_iter().map(move |chart| {
+        let face = chart.first_face;
+        if chart.closed_slit {
+            return (face, None);
+        }
+        let vertices: Vec<_> =
+            chart.vertices.iter().map(|&v| positions[cut.source_vertices[v] as usize].as_dvec3()).collect();
+        let rows: Vec<_> = chart
+            .vertices
+            .iter()
+            .map(|&v| {
+                let mut row: Vec<_> = neighbors[v].iter().map(|&i| local[i]).collect();
+                row.sort_unstable();
+                row.dedup();
+                row
+            })
+            .collect();
+        (face, flatten_chart(chart, &vertices, &rows, &mut solve_budget))
+    })
 }
 
 fn pack_cut(mut flat: Vec<FlatChart>, cut: &UvCutTopology, marked_count: usize) -> Result<Unwrapped, UnwrapError> {

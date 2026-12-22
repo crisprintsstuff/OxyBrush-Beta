@@ -78,7 +78,7 @@ Shared SDF preview API last updated 2026-12-21 for styled pages.
 | **Relax selected UVs** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#relax-a-selected-region) Preview and relax a focused seam region or selected shells while holding borders and pins fixed. |
 | **Stitch chain** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#stitch-a-uv-chain) Preview a matching border or a selected run. Open free ends and find room for a blocked pair without moving pins or unrelated shells. |
 | **Unwrap selected region** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-a-selected-seam-region) Unwrap the focused faces across old island boundaries or create a first layout from all previewed regions. |
-| **Preview seam regions** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#preview-seam-regions) Check connected faces and locate loose seam ends before unwrapping, with optional face group borders. |
+| **Preview seam regions** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#preview-seam-regions) Check connected faces and loose ends. Highlight face groups that need seams and step through failing regions as cuts change. Updated 2026-12-22. |
 | **UV seam waypoints** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-waypoints) Steer a seam through several points, revise the path or close a loop, then mark it in one Undo step. |
 | **Shortest seam paths** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#shortest-seam-paths) Shift+click two vertices to bridge a gap across irregular junctions or clear a marked path. |
 | **UV seam loops** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#seam-marking) Hold Ctrl/Cmd to preview an edge loop, then click to mark or clear it in one Undo step. |

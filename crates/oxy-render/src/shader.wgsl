@@ -537,10 +537,17 @@ fn fs_uv(
     if (uv_display.y == 2u) {
         // Spread consecutive region IDs around the hue wheel. Preserve
         // surface lighting while suppressing the material's original tint.
-        let phase = fract(f32(i.uv_island) * 0.618034) * 6.2831853;
-        let tint = vec3<f32>(0.44) + 0.38 * cos(vec3<f32>(phase) + vec3<f32>(0.0, 2.0944, 4.1888));
+        // SeamRegionPreview::checked_label reserves the two high bits.
+        let region = i.uv_island & 0x3fffffffu;
+        let phase = fract(f32(region) * 0.618034) * 6.2831853;
+        var tint = vec3<f32>(0.44) + 0.38 * cos(vec3<f32>(phase) + vec3<f32>(0.0, 2.0944, 4.1888));
+        if ((i.uv_island & 0x80000000u) != 0u) {
+            tint = vec3<f32>(0.98, 0.078, 0.17);
+        } else if ((i.uv_island & 0x40000000u) != 0u) {
+            tint = vec3<f32>(0.13, 0.29, 0.38);
+        }
         let light = dot(shaded.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let dim = uv_display.z != 0u && uv_display.z != i.uv_island;
+        let dim = uv_display.z != 0u && uv_display.z != region;
         shaded.color = vec4<f32>(select(tint, vec3<f32>(0.085), dim) * (0.38 + 1.35 * light), shaded.color.a);
     } else if (i.uv_island != 0u && i.uv_island == uv_display.z) {
         shaded.color = vec4<f32>(mix(shaded.color.rgb, vec3<f32>(0.08, 0.53, 0.95), 0.45), shaded.color.a);

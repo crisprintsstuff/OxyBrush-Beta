@@ -16,27 +16,85 @@ struct Surface {
 pub(crate) struct Key {
     surface: Surface,
     marks: u64,
+    check_geometry: Option<u64>,
     groups: Option<u64>,
     waypoints: Vec<u32>,
     mirror: Option<super::seam_mirror::Plane>,
 }
 
 impl Key {
-    fn new(target: LayoutTarget, groups: bool, path: Option<&seam_path::Pick>) -> Self {
+    fn new(target: LayoutTarget, regions: &Regions, path: Option<&seam_path::Pick>) -> Self {
         let t = target.layout;
         Self {
             surface: Surface { document: t.document, piece: t.piece, topology: t.topology },
             marks: target.seams,
-            groups: groups.then_some(target.faces),
+            groups: regions.groups.then_some(target.faces),
+            check_geometry: (regions.groups && regions.tint == Tint::NeedsSeams).then_some(target.geometry),
             mirror: path.and_then(|p| p.plane),
             waypoints: path.into_iter().flat_map(|p| p.vertices()).collect(),
         }
     }
 }
 
+#[derive(Default, PartialEq)]
+enum Tint {
+    Regions,
+    #[default]
+    NeedsSeams,
+}
+
+struct Check {
+    labels: Vec<u32>,
+    groups: Vec<u32>,
+    failed: Vec<u32>,
+    affected: usize,
+}
+
+impl Check {
+    fn new(data: &SeamRegions, groups: &[u32], failed: Vec<u32>) -> Self {
+        let mut group_for = vec![0; data.count as usize + 1];
+        let mut needs = vec![false; group_for.len()];
+        for &id in &failed {
+            needs[id as usize] = true;
+        }
+        let labels = data
+            .ids
+            .iter()
+            .zip(groups)
+            .map(|(&id, &group)| {
+                group_for[id as usize] = group;
+                oxy_render::SeamRegionPreview::checked_label(id, needs[id as usize])
+            })
+            .collect();
+        let affected = failed.iter().map(|&id| group_for[id as usize]).collect::<std::collections::HashSet<_>>().len();
+        Self { labels, groups: group_for, failed, affected }
+    }
+
+    fn controls(&self, ui: &mut egui::Ui, focus: &mut Option<u32>, inspect: bool) {
+        ui.horizontal_wrapped(|ui| {
+            if self.affected == 0 {
+                ui.small("All regions flatten with these seams");
+                return;
+            }
+            let label = if self.affected == 1 { "1 group needs seams".to_owned() } else { format!("{} groups need seams", self.affected) };
+            ui.colored_label(egui::Color32::from_rgb(255, 114, 134), label)
+                .on_hover_text("Pink regions failed to flatten with the current cuts. Try opening them with a seam. Pins and packing are checked during unwrap.");
+            if inspect && ui.button("Next problem").clicked() {
+                let next = self.failed.iter().find(|&&id| id > focus.unwrap_or(0)).unwrap_or(&self.failed[0]);
+                *focus = Some(*next);
+            }
+        });
+    }
+}
+
+struct Preview {
+    data: SeamRegions,
+    check: Option<Check>,
+}
+
 struct Worker {
     key: Key,
-    job: JoinHandle<Result<(SeamRegionGraph, SeamRegions), UvEditError>>,
+    job: JoinHandle<Result<(SeamRegionGraph, Preview), UvEditError>>,
 }
 
 #[derive(Default)]
@@ -46,7 +104,8 @@ pub(super) struct Regions {
     pub(super) allow_extra_cuts: bool,
     graph: Option<(Surface, SeamRegionGraph)>,
     worker: Option<Worker>,
-    ready: Option<(Key, Result<SeamRegions, String>)>,
+    ready: Option<(Key, Result<Preview, String>)>,
+    tint: Tint,
     pub(super) revision: u64,
     pub(super) focus: Option<u32>,
 }
@@ -90,10 +149,19 @@ impl Regions {
         if tool != SeamTool::Inspect {
             self.focus = None;
         }
-        let key = Key::new(target, self.groups, path);
+        if self.groups {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Highlight");
+                ui.selectable_value(&mut self.tint, Tint::NeedsSeams, "Needs seams")
+                    .on_hover_text("Check where group borders and current marks leave regions that cannot flatten.");
+                ui.selectable_value(&mut self.tint, Tint::Regions, "All regions")
+                    .on_hover_text("Color each region separately without checking the unwrap.");
+            });
+        }
+        let key = Key::new(target, self, path);
         self.sync(ui.ctx(), key, mesh, path);
         match &self.ready {
-            Some((_, Ok(data))) => {
+            Some((_, Ok(Preview { data, check }))) => {
                 ui.horizontal_wrapped(|ui| {
                     let count = data.count;
                     ui.strong(if count == 1 { "1 region".to_owned() } else { format!("{count} regions") });
@@ -113,10 +181,17 @@ impl Regions {
                         ui.small("Draft included");
                     }
                 });
+                if let Some(check) = check {
+                    check.controls(ui, &mut self.focus, tool == SeamTool::Inspect);
+                }
                 if tool == SeamTool::Inspect {
                     if let Some(id) = self.focus {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("Region {id}"));
+                            if let Some(check) = check {
+                                ui.label(format!("Group {} · Region {id}", check.groups[id as usize]));
+                            } else {
+                                ui.label(format!("Region {id}"));
+                            }
                             if ui.button("Show all").clicked() {
                                 self.focus = None;
                             }
@@ -159,7 +234,11 @@ impl Regions {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             None => {
-                ui.small("Finding seam regions…");
+                if self.groups && self.tint == Tint::NeedsSeams {
+                    ui.small("Checking face groups…");
+                } else {
+                    ui.small("Finding seam regions…");
+                }
             }
         }
         action
@@ -193,7 +272,8 @@ impl Regions {
             }
         }
         let graph = self.graph.take().filter(|(surface, _)| *surface == key.surface);
-        let triangles = graph.is_none().then(|| mesh.triangles.clone());
+        let positions = key.check_geometry.map(|_| mesh.positions.clone());
+        let triangles = (graph.is_none() || positions.is_some()).then(|| mesh.triangles.clone());
         let groups = self.groups.then(|| mesh.groups().to_vec());
         let mut marks = mesh.uv_seams().to_vec();
         if let Some(path) = path {
@@ -204,10 +284,16 @@ impl Regions {
             job: std::thread::spawn(move || {
                 let graph = match graph {
                     Some((_, graph)) => graph,
-                    None => SeamRegionGraph::new(&triangles.unwrap())?,
+                    None => SeamRegionGraph::new(triangles.as_deref().unwrap())?,
                 };
-                let result = graph.preview(&marks, groups.as_deref())?;
-                Ok((graph, result))
+                let data = graph.preview(&marks, groups.as_deref())?;
+                let check = if let (Some(positions), Some(triangles), Some(groups)) = (positions, triangles, groups) {
+                    let failed = data.needs_seams(&positions, &triangles, &marks)?;
+                    Some(Check::new(&data, &groups, failed))
+                } else {
+                    None
+                };
+                Ok((graph, Preview { data, check }))
             }),
         });
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -229,16 +315,16 @@ impl Editor {
             return None;
         }
         let path = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
-        Some(Key::new(self.layout_target()?, self.uv_view.regions.groups, path))
+        Some(Key::new(self.layout_target()?, &self.uv_view.regions, path))
     }
 
     pub(super) fn region_data(&self) -> Option<&SeamRegions> {
-        self.uv_view.regions.data(self.seam_region_key()?)
+        Some(&self.uv_view.regions.data(self.seam_region_key()?)?.data)
     }
 }
 
 impl Regions {
-    fn data(&self, key: Key) -> Option<&SeamRegions> {
+    fn data(&self, key: Key) -> Option<&Preview> {
         let (ready, result) = self.ready.as_ref()?;
         if *ready != key {
             return None;
@@ -250,7 +336,8 @@ impl Regions {
 impl super::UvView {
     pub(crate) fn seam_region_preview(&self, key: Option<Key>) -> Option<oxy_render::SeamRegionPreview<'_>> {
         let regions = &self.regions;
-        let data = regions.data(key?)?;
-        Some(oxy_render::SeamRegionPreview { ids: &data.ids, selected: regions.focus, revision: regions.revision })
+        let Preview { data, check } = regions.data(key?)?;
+        let ids = check.as_ref().map_or(data.ids.as_slice(), |check| check.labels.as_slice());
+        Some(oxy_render::SeamRegionPreview { ids, selected: regions.focus, revision: regions.revision })
     }
 }

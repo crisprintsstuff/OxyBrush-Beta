@@ -196,6 +196,25 @@ choose **Show all** to restore the colors. Mark, clear, undo, redo and
 waypoint edits refresh the preview. A staged path contributes until it is
 canceled or committed. The preview changes no stored mesh or UV data.
 
+#### Find groups that need seams
+
+With **Face group borders** on, **Needs seams** colors each connected
+region pink if the manual solver cannot flatten it with the current
+cuts. Blue-gray regions passed. A tube can have no loose ends and still
+need a seam from one rim to the other. Opening it can clear a warning
+without changing the number of connected regions.
+
+Count each affected face group once, even when several of its regions
+fail. In **Inspect**, choose **Next problem** to focus each failing
+region in turn. The panel shows its group and region IDs. **Show all**
+clears focus. Choose **All regions** to return to distinct colors and
+skip the check.
+
+Run the direct chart solve in the preview worker. Use group borders,
+marked seams and staged paths, including mirrored copies. Discard stale
+results after edits. This checks flattening before automatic cuts, pin
+fitting and packing. It does not place seams or change the UVs.
+
 ### Unwrap a selected seam region
 
 In **Preview seam regions**, use **Inspect** to focus a connected region.
