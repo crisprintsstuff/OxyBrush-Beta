@@ -16248,6 +16248,101 @@ mod tests {
     }
 
     #[test]
+    fn uv_merge_from_model_picks_preserves_other_corners_and_round_trips() {
+        use egui::Event;
+        for label in ["At center", "At cursor", "By distance"] {
+            let mut ed = editor_with_uv_card();
+            ed.canvas = [31., 55., 540., 440.];
+            ed.show_panels = true;
+            ed.uv_view.open = true;
+            let ctx = egui::Context::default();
+            let mesh = &mut ed.scene.active_mut().mesh;
+            if label == "By distance" {
+                let mut uv = mesh.uvs().to_vec();
+                for p in uv.iter_mut().flatten() {
+                    if p.x == 0.4 {
+                        p.x = 0.49975;
+                    } else if p.x == 0.6 {
+                        p.x = 0.50025;
+                    }
+                }
+                assert!(mesh.swap_uvs(&mut uv));
+            }
+            let before = mesh.to_data();
+            uv_frame(&mut ed, &ctx, vec![]);
+            ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+            click_uv_button(&mut ed, &ctx, "UV points");
+            let pick = |ed: &mut Editor, y, shift| {
+                ed.modifiers.shift = shift;
+                ed.pointer = ed.retopo_project(Vec3::new(-0.01, y, 0.));
+                ed.pointer_down(PointerButton::Primary);
+                ed.pointer_released();
+                ed.modifiers.shift = false;
+            };
+            pick(&mut ed, 0.79, false);
+            assert_eq!(ed.uv_view.selection_count(), 2);
+            if label == "By distance" {
+                pick(&mut ed, -0.79, true);
+                assert_eq!(ed.uv_view.selection_count(), 4);
+            }
+            if label == "At cursor" {
+                let dot = uv_frame(&mut ed, &ctx, vec![])
+                    .into_iter()
+                    .find_map(|s| match s.shape {
+                        egui::Shape::Circle(c) if c.radius == 3.2 => Some(c.center),
+                        _ => None,
+                    })
+                    .unwrap();
+                let pos = dot + egui::vec2(0., 12.);
+                let click = |pressed| Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Secondary,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                uv_frame(&mut ed, &ctx, vec![Event::PointerMoved(pos)]);
+                uv_frame(&mut ed, &ctx, vec![click(true)]);
+                uv_frame(&mut ed, &ctx, vec![click(false)]);
+                assert_eq!(ed.uv_view.selection_count(), 2);
+                assert!(!ed.can_undo());
+            }
+            click_uv_button(&mut ed, &ctx, label);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ed.can_undo() {
+                assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
+                uv_frame(&mut ed, &ctx, vec![]);
+                std::thread::yield_now();
+            }
+            assert_eq!(ed.uv_view.selection_count(), 2, "{label}");
+            let after = ed.scene.active().mesh.to_data();
+            let mut top = None;
+            for (p, q) in before.uv.iter().flatten().zip(after.uv.iter().flatten()) {
+                if p.x == 0. || p.x == 1. || (p.y < 0.5 && label != "By distance") {
+                    assert_eq!(p, q);
+                } else {
+                    if label == "At cursor" {
+                        assert!(q.y < p.y && q.y > 0.6);
+                    } else {
+                        assert_eq!(*q, Vec2::new(0.5, p.y));
+                    }
+                    if p.y > 0.5 {
+                        assert_eq!(*top.get_or_insert(*q), *q);
+                    }
+                }
+            }
+            assert_ne!(after.uv, before.uv);
+            let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+            let reopened = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+            assert_eq!(reopened.active().mesh.uvs(), after.uv);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), before);
+            assert!(!ed.can_undo());
+            ed.redo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), after);
+        }
+    }
+
+    #[test]
     fn uv_viewport_selects_seam_copies_in_both_panes_without_stroking() {
         let mut ed = editor_with_uv_card();
         ed.canvas = [31.0, 55.0, 540.0, 440.0];

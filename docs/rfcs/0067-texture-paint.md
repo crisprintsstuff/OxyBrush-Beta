@@ -499,6 +499,29 @@ Use conservative padded rectangles and a bounded search for free space.
 If no safe placement fits, leave the layout unchanged. Packing separates
 shells but cannot unfold self-overlap or separate two fixed shells.
 
+### Merge UV points
+
+In **Inspect > UV points**, select two or more points. Picking a seam
+vertex on the model selects its corresponding UV copies. Switch from
+**UV edges** to **UV points** to work with the selected endpoints.
+
+- **At center** uses the mean of the selected points. Each connected UV
+  point counts once, independent of how many faces share it.
+- **At cursor** uses the crosshair. Right-click in the UV canvas to place
+  it without changing the selection, or enter U and V directly.
+- **By distance** groups only selected points within the UV distance of
+  a seed. Visit points in corner order and choose the nearest existing
+  seed within range. This keeps a chain of close neighbors from bridging
+  a wider gap. Each group uses its own mean. Singletons stay put.
+
+A pin anchors its group. Conflicting pins, a conflicting cursor target,
+or any collapsed or flipped triangle cancel the entire edit. Unselected
+coordinates, marked seams and the mesh stay unchanged. Merge updates
+per-corner UVs in one Undo step. Both ends of a shared mesh edge must
+match to join shells. Unrelated vertices can share a UV position without
+becoming connected. A merge can increase stretch or introduce overlap.
+Check texture placement after moving UVs.
+
 ### Transform UV components
 
 In Inspect, use **W** to move, **E** to scale and **R** to rotate UVs.
