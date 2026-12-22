@@ -15740,8 +15740,12 @@ mod tests {
     }
 
     fn editor_with_uv_card() -> Editor {
+        uv_card_with_obstacle(false)
+    }
+
+    fn uv_card_with_obstacle(blocked: bool) -> Editor {
         let mut ed = editor();
-        let positions = vec![
+        let mut positions = vec![
             Vec3::new(-1.0, -0.8, 0.0),
             Vec3::new(0.0, -0.8, 0.0),
             Vec3::new(1.0, -0.8, 0.0),
@@ -15749,8 +15753,13 @@ mod tests {
             Vec3::new(0.0, 0.8, 0.0),
             Vec3::new(1.0, 0.8, 0.0),
         ];
-        let triangles = vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]];
-        let mut data = Mesh::with_mask(positions, triangles, vec![0.0; 6]).to_data();
+        let mut triangles = vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]];
+        if blocked {
+            // This separate triangle occupies the gap right beside the selected border.
+            positions.extend([Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y]);
+            triangles.push([6, 7, 8]);
+        }
+        let mut data = Mesh::new(positions, triangles).to_data();
         data.uv = data
             .triangles
             .iter()
@@ -15758,6 +15767,9 @@ mod tests {
                 let right = tri.iter().any(|&v| data.positions[v as usize].x > 0.0);
                 tri.map(|index| {
                     let p = data.positions[index as usize];
+                    if p.z > 0. {
+                        return Vec2::new(0.41, 0.45) + p.truncate() * 0.1;
+                    }
                     Vec2::new(if right { 0.6 + p.x * 0.4 } else { (1.0 + p.x) * 0.4 }, 0.5 + 0.5 * p.y)
                 })
             })
@@ -15943,13 +15955,27 @@ mod tests {
 
     #[test]
     fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
-        let mut ed = editor_with_uv_card();
+        check_stitch_preview(false);
+    }
+
+    #[test]
+    fn uv_stitch_chain_warns_before_relocating_a_blocked_pair() {
+        check_stitch_preview(true);
+    }
+
+    fn check_stitch_preview(blocked: bool) {
+        let mut ed = uv_card_with_obstacle(blocked);
         let mesh = &mut ed.scene.active_mut().mesh;
-        let seam: Vec<_> =
-            mesh.positions.iter().enumerate().filter_map(|(i, p)| (p.x == 0.).then_some(i as u32)).collect();
+        let seam: Vec<_> = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.x == 0. && p.z == 0.).then_some(i as u32))
+            .collect();
         let edge = seam.try_into().unwrap();
         assert!(mesh.set_uv_seam(edge, true));
-        let pin = mesh.uvs().iter().flatten().position(|p| p.x < 0.5).unwrap();
+        let pin =
+            mesh.uvs().iter().flatten().position(|p| if blocked { p.x > 0.4 && p.x < 0.6 } else { p.x < 0.4 }).unwrap();
         assert!(mesh.swap_uv_pins(&mut vec![pin as u32]));
         let original = mesh.to_data();
         ed.uv_view.open = true;
@@ -15967,6 +15993,10 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 uv_frame(&mut ed, &ctx, vec![]);
             }
+            let warned = uv_frame(&mut ed, &ctx, vec![]).iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("Both shells will move"))
+            });
+            assert_eq!(warned, blocked);
             assert_eq!(ed.scene.active().mesh.to_data(), original);
             assert!(!ed.can_undo());
             click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
@@ -15974,6 +16004,9 @@ mod tests {
         }
         let joined = ed.scene.active().mesh.to_data();
         assert_ne!(joined.uv, original.uv);
+        assert_eq!(joined.uv[pin / 3], original.uv[pin / 3]);
+        let review = oxy_topo::unwrap::review_layout(&joined.positions, &joined.triangles, &joined.uv);
+        assert!(review.overlap_complete && review.overlapping.is_empty());
         assert_eq!(joined.uv_pins, original.uv_pins);
         assert_eq!(joined.uv_seams, original.uv_seams);
         let bytes = oxy_doc::format::encode(&ed.scene.to_data());
