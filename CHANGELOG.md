@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Mirror seams.** Mark or clear UV seams across the active piece’s X, Y or Z symmetry plane. Preview both sides of edges, loops, shortest paths and waypoint drafts before committing them together. [RFC 0067](docs/rfcs/0067-texture-paint.md#mirrored-seam-editing)
+
 - **Relax selected UVs.** Reduce stretch inside a focused seam region or selected UV shells. Review the change while keeping borders, pins and surrounding UVs fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#relax-a-selected-region)
 
 - **Stitch chain.** Preview a join across a shared UV border or a selected run of edges. Keep pins and surrounding shells fixed, review stretch, and apply in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#stitch-a-uv-chain)

@@ -18,6 +18,7 @@ pub(crate) struct Key {
     marks: u64,
     groups: Option<u64>,
     waypoints: Vec<u32>,
+    mirror: Option<super::seam_mirror::Plane>,
 }
 
 impl Key {
@@ -27,6 +28,7 @@ impl Key {
             surface: Surface { document: t.document, piece: t.piece, topology: t.topology },
             marks: target.seams,
             groups: groups.then_some(target.faces),
+            mirror: path.and_then(|p| p.plane),
             waypoints: path.into_iter().flat_map(|p| p.vertices()).collect(),
         }
     }
@@ -187,7 +189,7 @@ impl Regions {
         let groups = self.groups.then(|| mesh.groups().to_vec());
         let mut marks = mesh.uv_seams().to_vec();
         if let Some(path) = path {
-            marks.extend_from_slice(&path.edges);
+            marks.extend(path.draft_edges());
         }
         self.worker = Some(Worker {
             key,

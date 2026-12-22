@@ -16138,6 +16138,69 @@ mod tests {
     }
 
     #[test]
+    fn uv_seam_mirror_axis_buttons_pair_paths_and_preserve_paint_symmetry() {
+        use crate::uv_view::SeamTool;
+        let mut ed = editor_with_uv_card();
+        let mut data = primitives::plane(4, 2.).to_data();
+        for p in &mut data.positions {
+            *p = Vec3::new(p.x, -p.z, 0.);
+        }
+        ed.scene.active_mut().mesh = Mesh::from_data(data);
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        ed.uv_view.seam_tool = SeamTool::Mark;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        let original = ed.scene.active().mesh.to_data();
+        let symmetry = ed.scene.active().symmetry;
+        assert_eq!(ed.uv_view.seam_mirror_axis, None);
+        click_uv_button(&mut ed, &ctx, "X");
+        assert_eq!(ed.uv_view.seam_mirror_axis, Some(0));
+        ed.modifiers.shift = true;
+        for tool in [SeamTool::Mark, SeamTool::Clear] {
+            ed.uv_view.seam_tool = tool;
+            let revision = ed.history.revision();
+            for y in [-0.998, 0.998] {
+                ed.pointer = ed.camera.project(Vec3::new(0.501, y, 0.), ed.canvas_size());
+                ed.pointer_down(PointerButton::Primary);
+                ed.pointer_released();
+            }
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while ed.history.revision() == revision {
+                assert!(Instant::now() < deadline, "{}", ed.status);
+                uv_frame(&mut ed, &ctx, vec![]);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let mesh = &ed.scene.active().mesh;
+            if tool == SeamTool::Mark {
+                assert_eq!(mesh.uv_seams().len(), 8);
+                for x in [-0.5, 0.5] {
+                    assert_eq!(
+                        mesh.uv_seams().iter().filter(|e| e.iter().all(|&v| mesh.positions[v as usize].x == x)).count(),
+                        4
+                    );
+                }
+                let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+                let reopened = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+                assert_eq!(reopened.active().mesh.uv_seams(), mesh.uv_seams());
+            } else {
+                assert_eq!(mesh.to_data(), original);
+            }
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams().len(), 8);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_seams().len(), 8);
+        ed.modifiers.shift = false;
+        click_uv_button(&mut ed, &ctx, "Off");
+        assert_eq!(ed.uv_view.seam_mirror_axis, None);
+        assert_eq!(ed.scene.active().symmetry, symmetry);
+    }
+
+    #[test]
     fn uv_seam_shift_click_marks_and_clears_one_undoable_path() {
         use crate::uv_view::SeamTool;
         let mut ed = editor_with_uv_card();
