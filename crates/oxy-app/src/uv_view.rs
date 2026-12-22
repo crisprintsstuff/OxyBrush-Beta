@@ -202,6 +202,7 @@ enum LayoutRequest {
     ReunwrapIsland(u32),
     UnwrapRegion,
     UnwrapFaces,
+    SplitFaces,
     Transform { islands: Vec<u32>, transform: DAffine2 },
     TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: DAffine2 },
 }
@@ -220,6 +221,7 @@ enum DraftOperation {
     Unwrap { outside_base_tile: bool },
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
+    SplitFaces { patches: usize, outside_base_tile: bool },
     Stitch,
     Merge { outside_base_tile: bool },
     StitchChain { previous_stretch: usize, outside_base_tile: bool, relocated: bool },
@@ -610,6 +612,7 @@ impl UvView {
                         DraftOperation::Pack
                             | DraftOperation::RelaxSelected { .. }
                             | DraftOperation::UnwrapFaces { .. }
+                            | DraftOperation::SplitFaces { .. }
                     ) {
                         self.clear_islands();
                     }
@@ -624,20 +627,32 @@ impl UvView {
 
     fn layout_controls(&mut self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
-        // Keep the long label on its own row. In a narrow pane it would
-        // leave the following menu with only a few pixels for its text.
+        // Keep face actions separate so the following menu has room to open.
         if self.draft.is_none()
             && self.layout_job.is_none()
             && self.component == Component::Face
             && self.seam_tool == SeamTool::Inspect
             && !self.regions.enabled
-            && ui
-                .add_enabled(enabled && !self.faces.is_empty(), egui::Button::new("Auto Unwrap Selected Faces…"))
-                .on_hover_text("Rebuild just the selected faces. Keep pins and all other UVs fixed.")
-                .on_disabled_hover_text("Select faces in the UV pane or on the model")
-                .clicked()
         {
-            action = Some(LayoutAction::Preview(LayoutRequest::UnwrapFaces));
+            let ready = enabled && !self.faces.is_empty();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(ready, egui::Button::new("Auto Unwrap Selected Faces…"))
+                    .on_hover_text("Rebuild just the selected faces. Keep pins and all other UVs fixed.")
+                    .on_disabled_hover_text("Select faces in the UV pane or on the model")
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::UnwrapFaces));
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Split Selected Faces…"))
+                    .on_hover_text("Detach selected patches at their current size. Other UVs stay fixed.")
+                    .on_disabled_hover_text("Select part of a shell in the UV pane or on the model")
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::SplitFaces));
+                }
+            });
         }
         ui.horizontal_wrapped(|ui| {
             if self.draft.is_some() {
@@ -756,6 +771,13 @@ impl UvView {
                     }
                     if outside_base_tile {
                         ui.small("The join extends outside the tile. Use Pack all after applying to fit it.");
+                    }
+                }
+                DraftOperation::SplitFaces { patches, outside_base_tile } => {
+                    let noun = if patches == 1 { "patch" } else { "patches" };
+                    ui.small(format!("{patches} detached {noun} · Other UVs fixed"));
+                    if outside_base_tile {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Detached UVs extend outside the base tile.");
                     }
                 }
                 DraftOperation::Cut { outside_base_tile: true } => {
@@ -1049,11 +1071,13 @@ impl UvView {
                         | DraftOperation::UnwrapGroups { .. }
                         | DraftOperation::ReunwrapIsland { .. }
                         | DraftOperation::UnwrapFaces { .. }
+                        | DraftOperation::SplitFaces { .. }
                         | DraftOperation::UnwrapRegion { .. }
                 ) {
                     let label = match draft.operation {
                         DraftOperation::UnwrapGroups { extra: 0, .. } => "Show group borders",
                         DraftOperation::UnwrapGroups { .. } | DraftOperation::UnwrapRegion { .. } => "Show cuts",
+                        DraftOperation::SplitFaces { .. } => "Split borders",
                         _ => "Proposed seams",
                     };
                     if !draft.proposed.is_empty() {
@@ -1087,6 +1111,7 @@ impl UvView {
                     DraftOperation::ReunwrapIsland { previous_stretch, .. } => {
                         format!("Island stretch ({previous_stretch} → {stretch})")
                     }
+                    DraftOperation::SplitFaces { .. } => format!("Selected stretch ({stretch})"),
                     _ => format!("Stretch ({stretch})"),
                 };
                 ui.checkbox(&mut draft.show_stretch, egui::RichText::new(stretch_label).color(STRETCH_COLOR))
@@ -1554,7 +1579,7 @@ impl Editor {
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
         let unwrap_faces = matches!(request, LayoutRequest::UnwrapFaces);
         let mut selected_faces = match &request {
-            LayoutRequest::UnwrapFaces => {
+            LayoutRequest::UnwrapFaces | LayoutRequest::SplitFaces => {
                 let view = &self.uv_view;
                 if view.component != Component::Face
                     || view.seam_tool != SeamTool::Inspect
@@ -1652,11 +1677,15 @@ impl Editor {
             commit,
             preserve_selection: transform.is_some()
                 || unwrap_faces
-                || matches!(request, LayoutRequest::RelaxShells(_) | LayoutRequest::Merge { .. }),
+                || matches!(
+                    request,
+                    LayoutRequest::RelaxShells(_) | LayoutRequest::Merge { .. } | LayoutRequest::SplitFaces
+                ),
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
                 LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
+                LayoutRequest::SplitFaces => "Splitting selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
@@ -1713,6 +1742,17 @@ impl Editor {
                     LayoutRequest::Pack(selected) => {
                         oxy_topo::unwrap::pack_islands(&uvs, &pack_ids, selected.as_deref())
                             .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
+                            .map_err(|error| error.to_string())
+                    }
+                    LayoutRequest::SplitFaces => {
+                        uv_edit::split_selected_faces(&triangles, &uvs, &selected_faces, &pins)
+                            .map(|result| {
+                                let operation = DraftOperation::SplitFaces {
+                                    patches: result.patches,
+                                    outside_base_tile: result.outside_base_tile,
+                                };
+                                (operation, result.corners, result.borders)
+                            })
                             .map_err(|error| error.to_string())
                     }
                     LayoutRequest::Edge(EdgeEdit::Cut(selection)) => uv_edit::cut(&triangles, &uvs, &selection)
@@ -1870,6 +1910,7 @@ impl Editor {
                     } else if matches!(
                         operation,
                         DraftOperation::ReunwrapIsland { .. }
+                            | DraftOperation::SplitFaces { .. }
                             | DraftOperation::UnwrapRegion { .. }
                             | DraftOperation::RelaxSelected { .. }
                     ) {
@@ -1914,6 +1955,7 @@ impl Editor {
                     DraftOperation::Transform { .. }
                         | DraftOperation::RelaxSelected { .. }
                         | DraftOperation::UnwrapFaces { .. }
+                        | DraftOperation::SplitFaces { .. }
                 )
             },
         );
@@ -1962,12 +2004,14 @@ impl Editor {
                 | DraftOperation::Pack
                 | DraftOperation::RelaxSelected { .. }
                 | DraftOperation::UnwrapFaces { .. }
+                | DraftOperation::SplitFaces { .. }
         );
         let outside_tile = matches!(
             &draft.operation,
             DraftOperation::Unwrap { outside_base_tile: true }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
                 | DraftOperation::Merge { outside_base_tile: true }
+                | DraftOperation::SplitFaces { outside_base_tile: true, .. }
                 | DraftOperation::Cut { outside_base_tile: true }
                 | DraftOperation::StitchChain { outside_base_tile: true, .. }
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
@@ -1987,6 +2031,7 @@ impl Editor {
                 }
             },
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
+            DraftOperation::SplitFaces { .. } => ("Split selected UV faces", "Split selected UV faces"),
             DraftOperation::Merge { .. } => ("Merge UV points", "Merged UV points"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),

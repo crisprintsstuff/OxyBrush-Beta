@@ -15941,6 +15941,15 @@ mod tests {
 
     #[test]
     fn uv_auto_unwrap_selected_faces_previews_only_the_picked_quad_and_undoes_once() {
+        check_uv_face_edit("Auto Unwrap Selected Faces…");
+    }
+
+    #[test]
+    fn uv_split_selected_faces_previews_only_the_picked_quad_and_undoes_once() {
+        check_uv_face_edit("Split Selected Faces…");
+    }
+
+    fn check_uv_face_edit(action: &str) {
         let mut ed = editor_with_uv_card();
         let mut data = ed.scene.active().mesh.to_data();
         // One continuous shell with a shared edge down the middle.
@@ -15970,7 +15979,7 @@ mod tests {
         let bits = |tri: [Vec2; 3]| tri.map(|p| p.to_array().map(f32::to_bits));
         for apply in [false, true] {
             assert_eq!(ed.uv_view.selection_count(), 1);
-            click_uv_button(&mut ed, &ctx, "Auto Unwrap Selected Faces…");
+            click_uv_button(&mut ed, &ctx, action);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !ed.uv_draft_active() {
                 assert!(std::time::Instant::now() < deadline, "{}", ed.status);
