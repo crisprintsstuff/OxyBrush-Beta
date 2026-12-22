@@ -568,7 +568,7 @@ impl UvView {
             });
         }
         let layout = self.ready(target)?;
-        if !self.faces.is_empty() {
+        if !self.face_overlay.is_empty() {
             return Some(self.face_overlay.inspection(layout, self.checker));
         }
         (self.checker || !self.selected.is_empty()).then_some(UvInspection {
@@ -1199,7 +1199,7 @@ impl UvView {
             })
             .map_or(point, |affine| affine.transform_point2(point.as_dvec2()).as_vec2())
         };
-        if editing_faces && !self.faces.is_empty() {
+        if showing_components && !self.face_overlay.is_empty() {
             self.face_overlay.paint(&painter, layout, &view, [visible_lo, visible_hi], transformed_point);
         }
         let point_click =
@@ -2016,6 +2016,7 @@ impl Editor {
             self.uv_view.faces.clear();
         }
         self.uv_view.layout = Some(draft.layout);
+        self.uv_view.face_overlay = Default::default();
         self.uv_view.refresh_faces();
         self.history.record(label, step);
         self.uv_view.checker = true;

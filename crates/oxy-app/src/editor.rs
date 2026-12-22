@@ -16639,6 +16639,20 @@ mod tests {
         for (mode, count) in [("UV shells", 1), ("UV points", 4), ("UV edges", 4), ("UV faces", 1)] {
             click_uv_button(&mut ed, &ctx, mode);
             assert_eq!(ed.uv_view.selection_count(), count, "{mode}");
+            if matches!(mode, "UV points" | "UV edges") {
+                check(&ed, true, false);
+                let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap();
+                assert_eq!(preview.selected, Some(oxy_render::UvInspection::COMPLETE_FACE));
+                let light = uv_frame(&mut ed, &ctx, vec![])
+                    .into_iter()
+                    .find_map(|s| match s.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 6 && m.indices.len() == 6 => Some(m),
+                        _ => None,
+                    })
+                    .expect("fully selected quad should also be filled in the UV pane");
+                let alpha = light.vertices[0].color.a();
+                assert!(alpha > 0 && alpha < fill.vertices[0].color.a());
+            }
         }
         check(&ed, true, false);
         assert_eq!(ed.scene.active().mesh.to_data(), original);

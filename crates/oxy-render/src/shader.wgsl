@@ -550,7 +550,10 @@ fn fs_uv(
         let dim = uv_display.z != 0u && uv_display.z != region;
         shaded.color = vec4<f32>(select(tint, vec3<f32>(0.085), dim) * (0.38 + 1.35 * light), shaded.color.a);
     } else if (i.uv_island != 0u && i.uv_island == uv_display.z) {
-        shaded.color = vec4<f32>(mix(shaded.color.rgb, vec3<f32>(0.08, 0.53, 0.95), 0.45), shaded.color.a);
+        // Keep the surface legible behind selected points or edges.
+        let component_fill = (uv_display.w & 4u) != 0u;
+        let tint = select(vec3<f32>(0.08, 0.53, 0.95), vec3<f32>(1.0, 0.30, 0.014), component_fill);
+        shaded.color = vec4<f32>(mix(shaded.color.rgb, tint, select(0.45, 0.16, component_fill)), shaded.color.a);
     }
     return shaded;
 }

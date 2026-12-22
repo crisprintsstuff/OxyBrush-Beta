@@ -109,7 +109,23 @@ fn xray_and_glass_respect_opaque_depth() {
     let rear = DrawItem { id: 2, active: false, ..item };
     let settings = ViewSettings { ambient_occlusion: 0.0, cavity: 0.0, ..Default::default() };
     let regions = std::cell::Cell::new(None);
+    let fill = std::cell::Cell::new(None);
     let mut render = |settings: &ViewSettings, items: &[DrawItem], plane: Option<ReferencePlane>| -> Vec<u8> {
+        if let Some((labels, revision)) = fill.get() {
+            viewport.sync_base_color(
+                &device,
+                &queue,
+                7,
+                &reversed,
+                oxy_render::TexturePreviews::default(),
+                Some(oxy_render::UvInspection {
+                    islands: labels,
+                    checker: true,
+                    selected: Some(oxy_render::UvInspection::COMPLETE_FACE),
+                    draft: Some(oxy_render::UvDraft { corners: reversed.uvs(), revision }),
+                }),
+            );
+        }
         if let Some(preview) = regions.get() {
             viewport.sync_seam_regions(&device, &queue, 4, &open, preview);
         }
@@ -503,6 +519,25 @@ fn xray_and_glass_respect_opaque_depth() {
         assert!(divider_pixels().any(|pixel| pixel[0] > 0));
         assert!(divider_pixels().all(|pixel| pixel[0] == pixel[1] && pixel[2] > pixel[0]));
     }
+
+    // Completing a triangle changes only its own pixels. Replacing the
+    // selection must also clear the old fill without touching mesh UVs.
+    const COMPLETE: u32 = oxy_render::UvInspection::COMPLETE_FACE;
+    let mapped = DrawItem { id: 7, ..item };
+    let card = render(&settings, &[mapped], None);
+    fill.set(Some((&[COMPLETE, 1][..], 1)));
+    let a = render(&settings, &[mapped], None);
+    fill.set(Some((&[1, COMPLETE][..], 2)));
+    let b = render(&settings, &[mapped], None);
+    for (x, y) in [(24, 24), (40, 40)] {
+        let original = sample(&card, x, y);
+        let first = sample(&a, x, y);
+        let second = sample(&b, x, y);
+        assert_ne!(first == original, second == original);
+        let tint = if first == original { second } else { first };
+        assert!(tint[0] > tint[2], "warm selection tint: {tint:?}");
+    }
+    fill.set(None);
 
     // The same unmapped card can split, focus and rejoin without changing its UV version.
     assert!(!open.has_uvs());
