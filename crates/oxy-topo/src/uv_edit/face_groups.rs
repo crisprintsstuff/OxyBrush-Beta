@@ -2,7 +2,7 @@
 
 use super::{Topology, UvEditError, pins::fit_pinned_charts};
 use crate::{
-    unwrap::{UnwrapError, check_overlaps, unwrap_group_charts},
+    unwrap::{ExtraCuts, UnwrapError, check_overlaps, unwrap_group_charts},
     uv_cut::UvCutTopology,
 };
 use glam::{Vec2, Vec3};
@@ -20,6 +20,7 @@ pub struct GroupUnwrap {
 /// Rebuild the whole layout from interior edges between different groups.
 /// Pass no marks for groups alone, or the mesh's marked seams to require
 /// both. Old UV connectivity is ignored. Only pins use existing coordinates.
+/// Allows automatic cuts for compatibility. Use [unwrap_face_groups_with_cuts] to limit cuts.
 pub fn unwrap_face_groups(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -27,6 +28,19 @@ pub fn unwrap_face_groups(
     marked: &[[u32; 2]],
     existing: &[[Vec2; 3]],
     pins: &[u32],
+) -> Result<GroupUnwrap, UvEditError> {
+    unwrap_face_groups_with_cuts(positions, triangles, groups, marked, existing, pins, ExtraCuts::Allow)
+}
+
+/// As [unwrap_face_groups], with explicit control over automatic cuts.
+pub fn unwrap_face_groups_with_cuts(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    groups: &[u32],
+    marked: &[[u32; 2]],
+    existing: &[[Vec2; 3]],
+    pins: &[u32],
+    extra: ExtraCuts,
 ) -> Result<GroupUnwrap, UvEditError> {
     if triangles.len() != groups.len() {
         return Err(UvEditError::IslandUnwrap(UnwrapError::InvalidSurface));
@@ -58,7 +72,7 @@ pub fn unwrap_face_groups(
     if marks.iter().any(|edge| cuts.binary_search(edge).is_err()) {
         return Err(UvEditError::IslandUnwrap(UnwrapError::InvalidSurface));
     }
-    let mut result = unwrap_group_charts(positions, triangles, &cuts).map_err(UvEditError::IslandUnwrap)?;
+    let mut result = unwrap_group_charts(positions, triangles, &cuts, extra).map_err(UvEditError::IslandUnwrap)?;
     if !pins.is_empty() {
         let cut = UvCutTopology::from_seams(triangles, &result.cut_edges).ok_or(UvEditError::PinConflict)?;
         result.corners = fit_pinned_charts(&cut, &result.corners, existing, &pins).ok_or(UvEditError::PinConflict)?;
@@ -135,7 +149,11 @@ mod tests {
             triangles.extend([[i, j, i + n], [i + n, j, j + n], [j, i, 2 * n], [i + n, j + n, 2 * n + 1]]);
             groups.extend([0, 0, 1, 2]);
         }
-        let result = unwrap_face_groups(&positions, &triangles, &groups, &[[0, n]], &[], &[]).unwrap();
+        let strict = |marks: &[[u32; 2]]| {
+            unwrap_face_groups_with_cuts(&positions, &triangles, &groups, marks, &[], &[], ExtraCuts::Forbid)
+        };
+        assert!(matches!(strict(&[]), Err(UvEditError::IslandUnwrap(UnwrapError::FlatteningFailed))));
+        let result = strict(&[[0, n]]).unwrap();
         assert_eq!(result.group_borders, 2 * n as usize);
         assert_eq!(result.automatic_cuts, 0);
         let review = review_layout(&positions, &triangles, &result.corners);
@@ -170,6 +188,10 @@ mod tests {
         triangles.extend(cube.triangles.iter().map(|t| t.map(|v| v + 8)));
         let mut groups = GROUPS.to_vec();
         groups.resize(triangles.len(), 17);
+        assert!(matches!(
+            unwrap_face_groups_with_cuts(&positions, &triangles, &groups, &[[2, 5]], &[], &[], ExtraCuts::Forbid),
+            Err(UvEditError::IslandUnwrap(UnwrapError::FlatteningFailed))
+        ));
         let result = unwrap_face_groups(&positions, &triangles, &groups, &[[2, 5]], &[], &[]).unwrap();
         assert!(result.automatic_cuts > 0);
         assert_eq!(result.group_borders, 2);

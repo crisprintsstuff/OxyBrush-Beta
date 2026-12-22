@@ -43,6 +43,7 @@ struct Worker {
 pub(super) struct Regions {
     pub(super) enabled: bool,
     pub(super) groups: bool,
+    pub(super) allow_extra_cuts: bool,
     graph: Option<(Surface, SeamRegionGraph)>,
     worker: Option<Worker>,
     ready: Option<(Key, Result<SeamRegions, String>)>,
@@ -58,6 +59,12 @@ impl Regions {
         self.worker = None;
     }
 
+    pub(super) fn cut_option(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.allow_extra_cuts, "Allow extra cuts").on_hover_text(
+            "Let OxyBrush split regions beyond group borders and marked seams. Auto Unwrap always allows extra cuts.",
+        );
+    }
+
     pub(super) fn controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -69,10 +76,11 @@ impl Regions {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.enabled, "Preview seam regions")
-                .on_hover_text("Color connected faces before unwrapping. The unwrap may add more cuts.");
+                .on_hover_text("Color connected faces before unwrapping.");
             if self.enabled {
                 ui.checkbox(&mut self.groups, "Face group borders")
                     .on_hover_text("Use face group borders as cuts alongside marked seams.");
+                self.cut_option(ui);
             }
         });
         if !self.enabled {

@@ -1,7 +1,7 @@
 //! Rebuild one connected surface region, independently of old UV islands.
 use super::{ReunwrappedIsland, Topology, UvEditError, pins::fit_pinned_charts};
 use crate::{
-    unwrap::{check_overlaps, clear_of_unselected_uvs, pack_islands, stretch_count, unwrap_region_charts},
+    unwrap::{ExtraCuts, check_overlaps, clear_of_unselected_uvs, pack_islands, stretch_count, unwrap_region_charts},
     uv_cut::UvCutTopology,
 };
 use glam::{Vec2, Vec3};
@@ -10,6 +10,7 @@ use std::collections::HashSet;
 /// `faces` are source triangle indices from a single seam preview region.
 /// Its perimeter is already a boundary in the extracted mesh. Only marks
 /// with two selected sides are passed to the local chart solver.
+/// Allows automatic cuts for compatibility. Use [unwrap_seam_region_with_cuts] to limit cuts.
 pub fn unwrap_seam_region(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -17,6 +18,19 @@ pub fn unwrap_seam_region(
     marks: &[[u32; 2]],
     faces: &[usize],
     pins: &[u32],
+) -> Result<ReunwrappedIsland, UvEditError> {
+    unwrap_seam_region_with_cuts(positions, triangles, uvs, marks, faces, pins, ExtraCuts::Allow)
+}
+
+/// As [unwrap_seam_region], with explicit control over automatic cuts.
+pub fn unwrap_seam_region_with_cuts(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    marks: &[[u32; 2]],
+    faces: &[usize],
+    pins: &[u32],
+    extra: ExtraCuts,
 ) -> Result<ReunwrappedIsland, UvEditError> {
     if faces.is_empty() || triangles.len() != uvs.len() || uvs.iter().flatten().any(|p| !p.is_finite()) {
         return Err(UvEditError::InvalidLayout);
@@ -54,7 +68,7 @@ pub fn unwrap_seam_region(
         }
     }
     interior.sort_unstable();
-    let rebuilt = unwrap_region_charts(positions, &local, &interior).map_err(UvEditError::IslandUnwrap)?;
+    let rebuilt = unwrap_region_charts(positions, &local, &interior, extra).map_err(UvEditError::IslandUnwrap)?;
 
     // Pack only the new shells. ID 1 reserves all untouched triangles as
     // obstacles, including the stationary portion of a split old island.
