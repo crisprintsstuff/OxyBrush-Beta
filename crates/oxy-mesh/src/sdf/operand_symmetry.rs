@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 /// Maximum copies of one radial operand, including the original.
 pub const MAX_RADIAL_REPETITIONS: u8 = 12;
-/// Maximum primitive evaluations per sample after applying both levels of symmetry.
+/// Maximum primitive evaluations per sample after applying all levels of symmetry.
 pub const MAX_SYMMETRY_EVALUATIONS: usize = 192;
 
 /// Procedural symmetry of a single SDF operand after its model transform.
@@ -137,7 +137,8 @@ mod tests {
         assert!(Stack { primitives: &[p, p], groups: &[Group { count: 2, enabled: false, ..group }] }.valid());
         let mut mirrors = OperandMirrors::default();
         mirrors.shapes[0] = Some(Axis::Z);
-        let prepared = stack.prepare_with_mirrors(Vec3::ZERO, mirrors);
+        assert!(stack.prepare_with_mirrors(Vec3::ZERO, mirrors).shapes.is_empty());
+        let prepared = Stack { primitives: &[p], groups: &[group] }.prepare_with_mirrors(Vec3::ZERO, mirrors);
         assert_eq!(prepared.shapes[0].0.symmetry, radial);
     }
 

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Nested SDF groups.** Combine shapes and groups up to three levels deep. Edit and reorder whole subgroups, preview their Booleans and reopen the editable stack with its colors and arrays. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#nested-groups)
+
 - **Merge UV points.** Merge selected points at their center, at a UV cursor placed by right-click, or by distance. A pin anchors its group. Each merge takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#merge-uv-points)
 - **UV transform handles.** In Inspect, press **W** to move, **E** to scale or **R** to rotate. Move or scale along U or V independently, or use the center for both axes. Drag away from handles to select. Shift adds and Ctrl/Cmd deselects even over a handle. [RFC 0067](docs/rfcs/0067-texture-paint.md#transform-uv-components)
 - **UV picking on the model.** In Inspect, select vertices, edges or whole shells from the 3D view. Picking a seam highlights matching UVs on both sides. Orange dots replace point crosses. Turn on **Paint on model** to use the brush with the pane open. [RFC 0067](docs/rfcs/0067-texture-paint.md#pick-uvs-on-the-model)

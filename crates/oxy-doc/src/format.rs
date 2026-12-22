@@ -244,6 +244,8 @@
 //!   0 = absent, 1 = disabled, 2 = enabled. Each nonzero tag is followed
 //!   by count:u8, space:u8 (0 world, 1 local), spacing:f32*3 in XYZ order.
 //!   Version 28 uses the same records when expansion needs 17–64 slots.
+//!   Version 29 appends a parent byte per group in preorder. Zero means
+//!   root, otherwise the value is one plus the enclosing group index.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3242,6 +3244,7 @@ const SDF_OPERAND_STYLES_VERSION: u32 = 26;
 const SDF_ARRAY_VERSION: u32 = 27;
 // Same records as v27, but older readers only support 16 expanded slots.
 const SDF_LARGE_STACK_VERSION: u32 = 28;
+const SDF_NESTED_VERSION: u32 = 29;
 const LEGACY_SDF_SLOTS: usize = 16;
 const SDF_SYMMETRY_BYTES: usize = 7;
 const SDF_STYLE_BYTES: usize = 4;
@@ -3260,7 +3263,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 4 * oxy_mesh::sdf::MAX_SPLINE_CONTROLS * oxy_mesh::sdf::MAX_SHAPES // SDFM v24 control radii
     + 2 * SDF_SYMMETRY_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v25 operand symmetry
     + 2 * SDF_STYLE_BYTES * oxy_mesh::sdf::MAX_SHAPES + 33 // SDFM v26 styles and color digest
-    + 2 * (3 + SDF_POINT_BYTES) * oxy_mesh::sdf::MAX_SHAPES; // SDFM v27 arrays
+    + 2 * (3 + SDF_POINT_BYTES) * oxy_mesh::sdf::MAX_SHAPES // SDFM v27 arrays
+    + oxy_mesh::sdf::MAX_SHAPES; // SDFM v29 parents
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3366,7 +3370,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         .chain(model.styles.groups.iter().take(model.groups.len()));
     let arrays = model.primitives.iter().map(|p| p.array).chain(model.groups.iter().map(|g| g.array));
     let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
-    let version = if stack.expanded_len().is_ok_and(|n| n > LEGACY_SDF_SLOTS) {
+    let version = if stack.has_nested_groups() {
+        SDF_NESTED_VERSION
+    } else if stack.expanded_len().is_ok_and(|n| n > LEGACY_SDF_SLOTS) {
         SDF_LARGE_STACK_VERSION
     } else if arrays.clone().any(|a| a.is_some()) {
         SDF_ARRAY_VERSION
@@ -3442,7 +3448,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_LARGE_STACK_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_NESTED_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3608,6 +3614,11 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             }
         }
     }
+    if version >= SDF_NESTED_VERSION {
+        for i in 0..stack.groups.len() {
+            raw.push(stack.group_parent(i).map_or(0, |j| u8::try_from(j.saturating_add(1)).unwrap_or(u8::MAX)));
+        }
+    }
     raw
 }
 
@@ -3629,7 +3640,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_LARGE_STACK_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_NESTED_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3803,7 +3814,10 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let mut groups = Vec::new();
     if version >= 14 {
         let count = r.u32()? as usize;
-        if (version == 14 && count == 0) || count > primitives.len() {
+        if (version == 14 && count == 0)
+            || count > MAX_SHAPES
+            || (version < SDF_NESTED_VERSION && count > primitives.len())
+        {
             return Err(invalid());
         }
         let extra = SDF_OPERATION_AMOUNT_BYTES * usize::from(version >= 19)
@@ -3828,6 +3842,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             let blend = r.f32()?;
             let symmetry = decode_sdf_symmetry(&mut r, version)?;
             groups.push(Group {
+                parent: None,
                 start,
                 count,
                 pivot,
@@ -3879,9 +3894,15 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             *slot = Some(LinearArray { enabled, count, spacing, space });
         }
     }
+    if version == SDF_NESTED_VERSION {
+        for group in &mut groups {
+            group.parent = usize::from(r.u8()?).checked_sub(1);
+        }
+    }
     let stack = Stack { primitives: &primitives, groups: &groups };
     let slots = stack.expanded_len().map_err(|_| invalid())?;
-    if (version == SDF_LARGE_STACK_VERSION) != (slots > LEGACY_SDF_SLOTS)
+    if (version == SDF_NESTED_VERSION) != stack.has_nested_groups()
+        || (version < SDF_NESTED_VERSION && (version == SDF_LARGE_STACK_VERSION) != (slots > LEGACY_SDF_SLOTS))
         || (version == SDF_ARRAY_VERSION && !stack.has_arrays())
     {
         return Err(invalid());
@@ -5596,6 +5617,39 @@ mod tests {
             raw[rotation..rotation + 4].copy_from_slice(&invalid.to_le_bytes());
             assert!(decode_sdf_model(&raw).is_err());
         }
+    }
+
+    #[test]
+    fn sdf_nested_v29_checks_parent_bytes_and_preserves_earlier_layouts() {
+        use oxy_mesh::sdf::{Group, Operation, Primitive, Shape};
+        let piece = crate::Piece::new("Nested", oxy_mesh::primitives::icosphere(1, 1.0));
+        let sphere = Primitive::new(Shape::Sphere { radius: 0.4 }, Vec3::ZERO, Operation::Add);
+        let mut model = crate::sdf::SdfModel::new(vec![sphere], 64, &piece.mesh);
+        let g = Group::new(0, 1, Vec3::ZERO);
+        model.groups = vec![g, g.with_parent(0), Group { enabled: false, ..g.with_parent(1) }];
+        model.styles.groups[2].color = Some([34, 126, 197]);
+        let raw = encode_sdf_model(&model);
+        assert_eq!(&raw[..4], &29_u32.to_le_bytes());
+        let end = raw.len();
+        assert_eq!(&raw[end - 3..], &[0, 1, 2]);
+        assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+        for parents in [[1, 1, 2], [0, 3, 2], [0, 0, 2], [0, 1, 1], [0, 1, 255]] {
+            let mut invalid = raw.clone();
+            invalid[end - 3..].copy_from_slice(&parents);
+            assert!(decode_sdf_model(&invalid).is_err());
+        }
+        assert!(decode_sdf_model(&raw[..end - 1]).is_err());
+        model.groups.truncate(1);
+        let old = encode_sdf_model(&model);
+        assert_eq!(&old[..4], &14_u32.to_le_bytes());
+        assert_eq!(encode_sdf_model(&decode_sdf_model(&old).unwrap()), old);
+        model.primitives = vec![sphere; 20];
+        model.groups.push(g.with_parent(0));
+        assert_eq!(encode_sdf_model(&decode_sdf_model(&encode_sdf_model(&model)).unwrap()), encode_sdf_model(&model));
+        let mut downgraded = encode_sdf_model(&model);
+        downgraded.truncate(downgraded.len() - 2);
+        downgraded[..4].copy_from_slice(&28_u32.to_le_bytes());
+        assert!(decode_sdf_model(&downgraded).is_err());
     }
 
     #[test]

@@ -1,27 +1,59 @@
-//! Selection and ordered edits for single-level SDF groups.
+//! Selection and ordered edits for nested SDF groups.
 
 use super::{Draft, Group, OperandStyle, Primitive, dimension, sdf_model, xyz};
 use crate::pose::{self, GizmoMode};
 use egui::{Button, Ui};
 use glam::{Mat3, Vec3};
-use oxy_mesh::Aabb;
+use oxy_mesh::{
+    Aabb,
+    sdf::{GroupTransform, MAX_GROUP_DEPTH},
+};
 use std::ops::Range;
 
 impl Draft {
     pub(super) fn selection_box(&self) -> Option<(Vec3, Vec3, glam::Quat, bool)> {
         if let Some(i) = self.selected_group {
             let group = self.groups[i];
-            let bounds = group.bounds(&self.shapes[group.range()]);
-            return Some((bounds.center(), bounds.extent() * 0.5, glam::Quat::IDENTITY, group.enabled));
+            let bounds = self.stack().group_operand_bounds(i)?;
+            return Some((
+                bounds.center(),
+                bounds.extent() * 0.5,
+                glam::Quat::IDENTITY,
+                self.active_chain(group.start, Some(i)),
+            ));
         }
         let p = *self.shapes.get(self.selected)?;
-        let owner = self.member_group();
-        let (world, rotation) = owner.map_or((p, p.shape.rotation()), |g| g.transform_shape(p));
-        Some((world.center, world.local_half_size(), rotation, p.enabled && owner.is_none_or(|g| g.enabled)))
+        let owner = self.group_for(self.selected);
+        let (world, rotation) = self.world(owner).transform_shape(p);
+        Some((world.center, world.local_half_size(), rotation, p.enabled && self.active_chain(self.selected, owner)))
+    }
+
+    fn active_chain(&self, leaf: usize, owner: Option<usize>) -> bool {
+        self.groups.iter().take(owner.map_or(0, |i| i + 1)).all(|g| !g.range().contains(&leaf) || g.enabled)
+    }
+
+    pub(super) fn world(&self, group: Option<usize>) -> GroupTransform {
+        group.and_then(|i| self.stack().group_transform(i)).unwrap_or(GroupTransform::IDENTITY)
     }
 
     pub(super) fn group_for(&self, member: usize) -> Option<usize> {
-        self.groups.iter().position(|g| g.range().contains(&member))
+        self.groups.iter().rposition(|g| g.range().contains(&member))
+    }
+
+    // Only after editing validated sibling ranges. Imported parent indices
+    // must pass stack validation as stored, without repair.
+    fn reindex_group_parents(&mut self) {
+        for i in 0..self.groups.len() {
+            let start = self.groups[i].start;
+            self.groups[i].parent = self.groups[..i].iter().rposition(|g| g.range().contains(&start));
+        }
+    }
+
+    fn parent(&self) -> Option<usize> {
+        match self.selected_group {
+            Some(i) => self.stack().group_parent(i),
+            None => self.group_for(self.selected),
+        }
     }
 
     pub(super) fn select_group(&mut self, index: usize) {
@@ -41,43 +73,67 @@ impl Draft {
     pub(super) fn insert_shape(&mut self, shape: Primitive) {
         let group = self.selected_group.or_else(|| self.group_for(self.selected));
         let index = group.map_or(self.shapes.len(), |i| self.groups[i].range().end);
-        for g in &mut self.groups {
+        for (i, g) in self.groups.iter_mut().enumerate() {
             if g.start >= index {
                 g.start += 1;
+            } else if group.is_some_and(|owner| i <= owner && g.range().contains(&self.selected)) {
+                g.count += 1;
             }
-        }
-        if let Some(i) = group {
-            self.groups[i].count += 1;
         }
         self.shapes.insert(index, shape);
         insert_style(&mut self.styles.shapes, index);
         self.select_shape(index);
     }
 
-    fn group_end_limit(&self) -> usize {
-        self.groups.iter().find(|g| g.start > self.selected).map_or(self.shapes.len(), |g| g.start)
+    // A new group can wrap whole siblings, never part of a subgroup.
+    fn group_ends(&self) -> Vec<usize> {
+        if self.groups.len() == sdf_model::MAX_SHAPES {
+            return Vec::new();
+        }
+        let parent = self.parent();
+        let end = parent.map_or(self.shapes.len(), |i| self.groups[i].range().end);
+        let start = self.selection_range().end;
+        let mut ends = Vec::new();
+        for leaf in self.selected..end {
+            if self.groups.iter().filter(|g| g.range().contains(&leaf)).count() >= MAX_GROUP_DEPTH {
+                break;
+            }
+            if leaf >= start
+                && !self
+                    .groups
+                    .iter()
+                    .skip(parent.map_or(0, |i| i + 1))
+                    .any(|g| g.range().contains(&leaf) && g.range().end > leaf + 1)
+            {
+                ends.push(leaf);
+            }
+        }
+        ends
     }
 
     pub(super) fn group_through(&mut self, last: usize) -> bool {
-        if self.selected_group.is_some()
-            || self.group_for(self.selected).is_some()
-            || last <= self.selected
-            || last >= self.group_end_limit()
-        {
+        if !self.group_ends().contains(&last) {
             return false;
         }
         let range = self.selected..last + 1;
         let bounds = self.shapes[range.clone()].iter().fold(Aabb::EMPTY, |bbox, &p| bbox.union(&p.bounds()));
         let pivot = bounds.center().clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
-        let index = self.groups.partition_point(|g| g.start < range.start);
-        let seed = &mut self.shapes[range.start];
+        let index = self.selected_group.unwrap_or_else(|| self.groups.partition_point(|g| g.start <= range.start));
         let mut group = Group::new(range.start, range.len(), pivot);
-        if !self.styles.shapes[range.start].paint_only {
-            group.operation = std::mem::replace(&mut seed.operation, sdf_model::Operation::Add);
-            group.blend = std::mem::take(&mut seed.blend);
-            group.blend_profile = std::mem::take(&mut seed.blend_profile);
+        let (operation, blend, profile, style) = if let Some(i) = self.selected_group {
+            let g = &mut self.groups[i];
+            (&mut g.operation, &mut g.blend, &mut g.blend_profile, self.styles.groups[i])
+        } else {
+            let seed = &mut self.shapes[range.start];
+            (&mut seed.operation, &mut seed.blend, &mut seed.blend_profile, self.styles.shapes[range.start])
+        };
+        if !style.paint_only {
+            group.operation = std::mem::replace(operation, sdf_model::Operation::Add);
+            group.blend = std::mem::take(blend);
+            group.blend_profile = std::mem::take(profile);
         }
         self.groups.insert(index, group);
+        self.reindex_group_parents();
         insert_style(&mut self.styles.groups, index);
         self.select_group(index);
         true
@@ -90,67 +146,69 @@ impl Draft {
     fn neighbor(&self, earlier: bool) -> Option<Range<usize>> {
         let range = self.selection_range();
         let edge = if earlier { range.start.checked_sub(1)? } else { range.end };
-        if edge >= self.shapes.len() {
+        let parent = self.parent();
+        let siblings = parent.map_or(0..self.shapes.len(), |i| self.groups[i].range());
+        if !siblings.contains(&edge) {
             return None;
         }
-        let neighbor = self.group_for(edge);
-        if self.selected_group.is_none()
-            && let Some(member_group) = self.group_for(self.selected)
-        {
-            return (neighbor == Some(member_group)).then_some(edge..edge + 1);
-        }
-        Some(neighbor.map_or(edge..edge + 1, |i| self.groups[i].range()))
+        let neighbor = self.groups.iter().skip(parent.map_or(0, |i| i + 1)).find(|g| g.range().contains(&edge));
+        Some(neighbor.map_or(edge..edge + 1, |g| g.range()))
     }
 
     pub(super) fn move_selection(&mut self, earlier: bool) -> bool {
         let Some(neighbor) = self.neighbor(earlier) else { return false };
-        if self.selected_group.is_none() && self.group_for(self.selected).is_some() {
-            self.move_selected_shape(neighbor.start);
-            return true;
-        }
-        let grouped = self.selected_group.is_some();
         let range = self.selection_range();
         let (left, right) = if earlier { (neighbor, range) } else { (range, neighbor) };
-        let group_order = (self.group_for(left.start), self.group_for(right.start));
+        let selected = if earlier { left.start } else { left.start + right.len() };
+        if left.len() == 1
+            && right.len() == 1
+            && self.selected_group.is_none()
+            && self.parent() == self.group_for(selected)
+        {
+            self.move_selected_shape(selected);
+            return true;
+        }
         self.shapes[left.start..right.end].rotate_left(left.len());
         self.styles.shapes[left.start..right.end].rotate_left(left.len());
-        for g in &mut self.groups {
-            if g.start == left.start {
+        // Ancestors cover both siblings. Move the two complete subtrees
+        // and keep equal-start group rows in their original preorder.
+        let mut rows = Vec::new();
+        for (i, mut g) in self.groups.iter().copied().enumerate() {
+            if left.contains(&g.start) && g.range().end <= left.end {
                 g.start += right.len();
-            } else if g.start == right.start {
-                g.start = left.start;
+            } else if right.contains(&g.start) && g.range().end <= right.end {
+                g.start -= left.len();
+            }
+            rows.push((g, self.styles.groups[i], self.selected_group == Some(i)));
+        }
+        rows.sort_by_key(|(g, _, _)| g.start);
+        for (i, (g, style, active)) in rows.into_iter().enumerate() {
+            self.groups[i] = g;
+            self.styles.groups[i] = style;
+            if active {
+                self.selected_group = Some(i);
             }
         }
-        if let (Some(a), Some(b)) = group_order {
-            self.groups.swap(a, b);
-            self.styles.groups.swap(a, b);
-        }
-        let selected = if earlier { left.start } else { left.start + right.len() };
-        if grouped {
-            self.select_group(self.group_for(selected).expect("moved group"));
-        } else {
-            self.select_shape(selected);
-        }
+        self.reindex_group_parents();
+        self.selected = selected;
         true
     }
 
     pub(super) fn remove_selection(&mut self) {
         let range = self.selection_range();
-        if let Some(i) = self.selected_group {
-            self.groups.remove(i);
-            remove_styles(&mut self.styles.groups, i..i + 1);
-        } else if let Some(i) = self.group_for(self.selected) {
-            self.groups[i].count -= 1;
-            if self.groups[i].count == 0 {
+        for i in (0..self.groups.len()).rev() {
+            let g = &mut self.groups[i];
+            let overlap = g.range().end.min(range.end).saturating_sub(g.start.max(range.start));
+            if overlap == g.count {
                 self.groups.remove(i);
                 remove_styles(&mut self.styles.groups, i..i + 1);
-            }
-        }
-        for g in &mut self.groups {
-            if g.start >= range.end {
+            } else if g.start >= range.end {
                 g.start -= range.len();
+            } else {
+                g.count -= overlap;
             }
         }
+        self.reindex_group_parents();
         self.shapes.drain(range.clone());
         remove_styles(&mut self.styles.shapes, range.clone());
         self.select_shape(range.start.min(self.shapes.len().saturating_sub(1)));
@@ -198,12 +256,10 @@ pub(super) fn stack_actions(ui: &mut Ui, draft: &mut Draft) -> bool {
             changed = true;
         }
     });
-    if draft.selected_group.is_none()
-        && draft.group_for(draft.selected).is_none()
-        && draft.selected + 1 < draft.group_end_limit()
-    {
+    let ends = draft.group_ends();
+    if !ends.is_empty() {
         ui.menu_button("Group through", |ui| {
-            for i in draft.selected + 1..draft.group_end_limit() {
+            for i in ends {
                 if ui.button(format!("{}. {}", i + 1, super::shape_name(draft.shapes[i].shape))).clicked() {
                     changed |= draft.group_through(i);
                     ui.close();
@@ -288,19 +344,21 @@ pub(super) fn operation_name(operation: sdf_model::Operation) -> &'static str {
     }
 }
 
-pub(super) fn drag_group(group: Group, mode: GizmoMode, transform: pose::Transform) -> Group {
+pub(super) fn drag_group(group: Group, parent: GroupTransform, mode: GizmoMode, transform: pose::Transform) -> Group {
     let mut g = group;
     match mode {
         GizmoMode::Move => {
             let limit = Vec3::splat(sdf_model::MAX_POSITION);
-            g.center = (g.center + transform.translate).clamp(-limit, limit);
+            g.center = (g.center + parent.inverse_delta(transform.translate)).clamp(-limit, limit);
         }
         GizmoMode::Scale if transform.linear != Mat3::IDENTITY => {
             let range = Group::SCALE_RANGE;
             g.scale = (g.scale * transform.linear.x_axis.length()).clamp(*range.start(), *range.end());
         }
         GizmoMode::Rotate if transform.linear != Mat3::IDENTITY => {
-            g.degrees = super::euler_degrees(glam::Quat::from_mat3(&transform.linear) * g.rotation());
+            g.degrees = super::euler_degrees(
+                parent.rotation.conjugate() * glam::Quat::from_mat3(&transform.linear) * parent.rotation * g.rotation(),
+            );
         }
         _ => {}
     }

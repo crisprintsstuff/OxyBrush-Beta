@@ -49,6 +49,7 @@ struct ShapeUniform {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GroupUniform {
+    subtree_end: [u32; 4],
     codes: [u32; 4],
     blend: [f32; 4],
     color_override: [f32; 4],
@@ -192,9 +193,10 @@ impl Scene {
             count += 1;
         }
         let mut groups = [GroupUniform::zeroed(); MAX_SHAPES];
-        for (g, packed) in prepared_groups.iter().zip(&mut groups) {
+        for (i, g) in prepared_groups.iter().enumerate() {
             let (symmetry, symmetry_blend) = pack_symmetry(g.symmetry);
-            *packed = GroupUniform {
+            groups[i] = GroupUniform {
+                subtree_end: [prepared.as_ref()?.subtree_end(i) as u32, 0, 0, 0],
                 codes: [g.start as u32, g.end as u32, operation_code(g.operation), symmetry],
                 blend: [
                     g.blend,

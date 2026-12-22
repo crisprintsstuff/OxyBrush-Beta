@@ -11,6 +11,16 @@ use std::cell::Cell;
 #[test]
 #[ignore = "requires a wgpu adapter"]
 fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
+    compare_preview(false);
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn nested_sdf_preview_matches_reference_and_bake() {
+    compare_preview(true);
+}
+
+fn compare_preview(nested: bool) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -160,6 +170,88 @@ fn sdf_preview_matches_the_contour_and_shares_mesh_depth() {
         let union = a.iter().zip(b).filter(|(a, b)| visible(a) || visible(b)).count();
         (common, union)
     };
+    // Two transformed ancestors cancel. Only the inner group cuts the
+    // body. This also checks sibling masks after returning from a cutter.
+    if nested {
+        let size = Vec3::new(1.8, 1.4, 0.6);
+        for (resolution, shape) in [
+            (56, Shape::Box { size, degrees: Vec3::ZERO }),
+            (96, Shape::RoundedBox { size, rounding: 0.1, degrees: Vec3::ZERO }),
+        ] {
+            let body = Primitive::new(shape, Vec3::ZERO, Operation::Add);
+            let hole = Primitive::new(
+                Shape::Cylinder { radius: 0.16, height: 1.6, degrees: Vec3::X * 90.0 },
+                Vec3::X * 0.42,
+                Operation::Add,
+            );
+            let paint = Primitive::new(Shape::Sphere { radius: 0.24 }, Vec3::Z * 0.3, Operation::Add);
+            let rows = [body, hole, paint];
+            let groups = [
+                Group { scale: 2., center: Vec3::Y, ..Group::new(0, 3, Vec3::ZERO) },
+                Group { scale: 0.5, center: -Vec3::Y * 0.5, ..Group::new(0, 3, Vec3::ZERO).with_parent(0) },
+                Group {
+                    operation: Operation::Subtract,
+                    symmetry: OperandSymmetry::Mirror { axis: Axis::X, width: 0.03, profile: BlendProfile::Smooth },
+                    ..Group::new(1, 1, Vec3::ZERO).with_parent(1)
+                },
+                Group::new(2, 1, Vec3::ZERO).with_parent(1),
+            ];
+            let stack = Stack { primitives: &rows, groups: &groups };
+            let mut colors = OperandStyles::default();
+            colors.shapes[0].color = Some([225, 40, 20]);
+            colors.groups[3] = OperandStyle { paint_only: true, color: Some([10, 20, 240]) };
+            styles.set(colors);
+            let mut baked =
+                oxy_vdb::model::bake_stack_with_styles(None, stack, &colors, &[], resolution, false).unwrap().unwrap();
+            renderer.sync(&device, &queue, u64::from(resolution), &mut baked, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+            let raster = render_stack(
+                &mut renderer,
+                &camera,
+                &settings,
+                &[DrawItem { id: u64::from(resolution), ..mesh }],
+                None,
+            );
+            let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((stack, false)));
+            let (common, union) = similarity(&raster, &ray);
+            eprintln!("nested {resolution} coverage {common}/{union}");
+            assert!(union > 1000);
+            if resolution == 96 {
+                assert!(common * 100 > union * 97);
+            } else {
+                // At 56 cells a single voxel spans about two pixels on
+                // the front face. Check the whole silhouette both ways.
+                let side = SIDE as usize;
+                let viewport = Vec2::new(target.viewport[2], target.viewport[3]);
+                let project = |x| camera.project(Vec3::new(x, 0., size.z / 2.), viewport).unwrap().x;
+                let radius = ((project(size.x / 2.) - project(-size.x / 2.)) / resolution as f32).ceil() as usize;
+                for (a, b) in [(&ray, &raster), (&raster, &ray)] {
+                    for (i, _) in a.iter().enumerate().filter(|(_, pixel)| visible(pixel)) {
+                        let (x, y) = (i % side, i / side);
+                        assert!((y.saturating_sub(radius)..=(y + radius).min(side - 1)).any(|row| {
+                            b[row * side + x.saturating_sub(radius)..=row * side + (x + radius).min(side - 1)]
+                                .iter()
+                                .any(visible)
+                        }));
+                    }
+                }
+            }
+            let mid = ray[62 * SIDE as usize + 64];
+            assert!(mid[2] > mid[0]);
+            let roots = [groups[2], groups[3]].map(|g| Group { parent: None, ..g });
+            let reference = Stack { primitives: &rows, groups: &roots };
+            colors.groups[1] = colors.groups[3];
+            colors.groups[3] = OperandStyle::default();
+            styles.set(colors);
+            assert!(ray == render_stack(&mut renderer, &camera, &settings, &[], Some((reference, false))));
+            let expected = oxy_vdb::model::bake_stack_with_styles(None, reference, &colors, &[], resolution, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(baked.positions, expected.positions);
+            assert_eq!(baked.triangles, expected.triangles);
+            assert_eq!(baked.color, expected.color);
+        }
+        return;
+    }
     for view in [camera, Camera { yaw: 0.21, pitch: -0.16, orthographic: true, ..camera }] {
         let raster = render_stack(&mut renderer, &view, &settings, &[mesh], None);
         let ray = render_stack(&mut renderer, &view, &settings, &[], Some((Stack::flat(&shapes), false)));
