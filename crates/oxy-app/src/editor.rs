@@ -1672,6 +1672,7 @@ pub struct Editor {
     pub request_export_layout: bool,
     /// Show the welcome window at every start (remembered setting).
     pub welcome_at_startup: bool,
+    pub bridge_listen: bool,
     pub discord_presence: bool,
     /// On-screen Smooth / Mask / Invert toggles (touch layout); combined
     /// with the keyboard modifiers.
@@ -2112,6 +2113,7 @@ impl Default for Editor {
             request_import_layout: false,
             request_export_layout: false,
             welcome_at_startup: false,
+            bridge_listen: true,
             discord_presence: false,
             touch_modifiers: Modifiers::default(),
             level_job_triangles: LEVEL_JOB_TRIANGLES,
@@ -2608,6 +2610,7 @@ impl Editor {
             ui_scale: self.ui_scale,
             high_contrast: self.high_contrast,
             welcome_at_startup: self.welcome_at_startup,
+            bridge_listen: self.bridge_listen,
             discord_presence: self.discord_presence,
             autosave_minutes: if self.autosaver.enabled { self.autosaver.interval.as_secs_f32() / 60.0 } else { 0.0 },
             matcap: appearance.matcap,
@@ -2948,6 +2951,7 @@ impl Editor {
         self.ui_scale = s.ui_scale;
         self.high_contrast = s.high_contrast;
         self.welcome_at_startup = s.welcome_at_startup;
+        self.bridge_listen = s.bridge_listen;
         self.discord_presence = s.discord_presence;
         self.autosaver.enabled = s.autosave_minutes > 0.0;
         if s.autosave_minutes > 0.0 {
@@ -25426,6 +25430,7 @@ mod tests {
             ui_scale: 1.25,
             high_contrast: true,
             welcome_at_startup: true,
+            bridge_listen: false,
             discord_presence: true,
             autosave_minutes: 7.0,
             matcap: MatcapPreset::Bronze,

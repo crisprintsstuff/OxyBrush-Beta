@@ -389,13 +389,13 @@ pub(crate) fn cancel(ed: &mut Editor) -> bool {
     true
 }
 
-pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
-    let Some(session) = &ed.projection_paint else { return };
+pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) -> Option<Duration> {
+    let session = ed.projection_paint.as_ref()?;
     if !session.matches(ed) {
         cancel(ed);
         ed.status = "Painting target changed. Projection paint discarded.".into();
         ctx.request_repaint();
-        return;
+        return None;
     }
     let view = View::capture(ed);
     if session.projection.view != view {
@@ -412,9 +412,9 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
             let wait = VIEW_SETTLE.saturating_sub(changed_at.elapsed());
             if wait.is_zero() {
                 session.projection = Projection::prepare(view, Arc::clone(&session.geometry), &session.draft);
-                ctx.request_repaint_after(WORKER_POLL);
+                return Some(WORKER_POLL);
             } else {
-                ctx.request_repaint_after(wait);
+                return Some(wait);
             }
         }
         State::Preparing(pending) => match pending.result.try_recv() {
@@ -427,7 +427,7 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
                 ed.status = "Paint on the model, then apply or cancel".into();
                 ctx.request_repaint();
             }
-            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(WORKER_POLL),
+            Err(mpsc::TryRecvError::Empty) => return Some(WORKER_POLL),
             Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
                 session.projection.state = State::Unavailable;
                 ed.status = "No visible, unmasked texels for projection paint in this view".into();
@@ -436,6 +436,7 @@ pub(crate) fn tick(ed: &mut Editor, ctx: &egui::Context) {
         },
         _ => {}
     }
+    None
 }
 
 pub(crate) fn press(ed: &mut Editor, position: Vec2) -> bool {

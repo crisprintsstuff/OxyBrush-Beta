@@ -113,9 +113,10 @@ impl Updater {
         self.kind == InstallKind::Flatpak
     }
 
-    /// Call once per frame: collect worker results and start the daily
-    /// check when updates are on.
-    pub fn tick(&mut self, now: u64) {
+    /// Collect worker results and start the daily check when enabled.
+    /// An empty poll leaves the viewport asleep.
+    pub fn tick(&mut self, now: u64) -> bool {
+        let mut changed = false;
         if let Some(rx) = self.rx.take() {
             let mut keep = true;
             loop {
@@ -123,6 +124,7 @@ impl Updater {
                     Ok(msg) => {
                         let done = !matches!(msg, Msg::Progress(..));
                         self.apply(msg);
+                        changed = true;
                         if done {
                             keep = false;
                             break;
@@ -131,6 +133,7 @@ impl Updater {
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         keep = false;
+                        changed = true;
                         self.phase = Phase::Failed("the update check stopped unexpectedly".into());
                         break;
                     }
@@ -142,6 +145,7 @@ impl Updater {
         }
         if self.due(now) {
             self.check(now);
+            changed = true;
         }
         // Download automatically when asked to (installing still waits).
         if self.mode == UpdateMode::Download
@@ -150,7 +154,9 @@ impl Updater {
             && u.downloadable()
         {
             self.download();
+            changed = true;
         }
+        changed
     }
 
     /// Whether an automatic check should start now.
@@ -342,6 +348,17 @@ mod tests {
             checksums: downloadable.then(|| asset("SHA256SUMS.txt")),
             signature: None,
         }
+    }
+
+    #[test]
+    fn idle_update_poll_requests_a_frame_only_on_change() {
+        let (tx, rx) = mpsc::channel();
+        let mut updater = Updater { mode: UpdateMode::Off, phase: Phase::Checking, rx: Some(rx), ..Default::default() };
+        assert!(!updater.tick(0));
+        tx.send(Msg::Checked(Ok(CheckResult::NoReleases))).unwrap();
+        assert!(updater.tick(0));
+        assert_eq!(updater.phase, Phase::NoReleases);
+        assert!(!updater.tick(0));
     }
 
     #[test]
