@@ -17,6 +17,7 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 mod edges;
 mod island_transform;
+mod merge;
 mod regions;
 mod seam_loop;
 mod seam_mirror;
@@ -64,6 +65,7 @@ pub(crate) struct UvView {
     pane_rect: Option<Rect>,
     pane_fraction: Option<f32>,
     hovered_uv: Option<Vec2>,
+    merge: merge::MergeTools,
     checker: bool,
     paint_on_model: bool,
     edge_editor: EdgeEditor,
@@ -187,6 +189,7 @@ enum LayoutRequest {
     UnwrapGroups(GroupCuts),
     Pack(Option<Vec<u32>>),
     Edge(EdgeEdit),
+    Merge { mode: uv_edit::MergeMode, selection: Vec<u32>, fans: Vec<u32> },
     Relax,
     RelaxRegion,
     RelaxShells(Vec<u32>),
@@ -211,6 +214,7 @@ enum DraftOperation {
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
     Stitch,
+    Merge { outside_base_tile: bool },
     StitchChain { previous_stretch: usize, outside_base_tile: bool, relocated: bool },
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
@@ -557,7 +561,7 @@ impl UvView {
         job.target?;
         match result {
             Ok(Ok(draft)) => {
-                if !matches!(draft.operation, DraftOperation::Transform { .. }) {
+                if !matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::Merge { .. }) {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
                     }
@@ -907,6 +911,17 @@ impl UvView {
             && showing_components
             && let Some(layout) = &self.layout
         {
+            if editing_points
+                && !show_regions
+                && let Some(mode) =
+                    ui.add_enabled_ui(pending.is_none(), |ui| self.merge.controls(ui, self.points.len())).inner
+            {
+                action = Some(LayoutAction::Edit(LayoutRequest::Merge {
+                    mode,
+                    selection: self.points.iter().copied().collect(),
+                    fans: layout.fans.clone(),
+                }));
+            }
             transform_fans = self.transform_fans(triangles, layout);
             transform_pivot = if self.component == Component::Shell {
                 layout.selection_pivot(&self.selected)
@@ -1165,6 +1180,9 @@ impl UvView {
             if response.rect.contains(pos) {
                 painter.circle(pos, 4.0, PIN_COLOR, Stroke::new(1.0, Color32::BLACK));
             }
+        }
+        if editing_points && can_mark && self.seam_tool == SeamTool::Inspect && !show_regions && pending.is_none() {
+            self.merge.canvas(&response, &painter, &view);
         }
         if transforming && let Some(pivot) = transform_pivot {
             let pivot = live.map_or(pivot, |affine| affine.transform_point2(pivot.as_dvec2()).as_vec2());
@@ -1453,8 +1471,13 @@ impl Editor {
         } else {
             Vec::new()
         };
-        let positions =
-            if commit && (transform.is_some() || !pack_ids.is_empty()) { Vec::new() } else { mesh.positions.clone() };
+        let positions = if commit
+            && (transform.is_some() || !pack_ids.is_empty() || matches!(request, LayoutRequest::Merge { .. }))
+        {
+            Vec::new()
+        } else {
+            mesh.positions.clone()
+        };
         let triangles = mesh.triangles.clone();
         let pins = if mesh.has_uvs() { mesh.uv_pins().to_vec() } else { Vec::new() };
         let groups = match &request {
@@ -1484,7 +1507,8 @@ impl Editor {
             target: Some(target),
             transform,
             commit,
-            preserve_selection: transform.is_some() || matches!(request, LayoutRequest::RelaxShells(_)),
+            preserve_selection: transform.is_some()
+                || matches!(request, LayoutRequest::RelaxShells(_) | LayoutRequest::Merge { .. }),
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
@@ -1493,6 +1517,7 @@ impl Editor {
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::StitchChain(_)) => "Fitting UV borders…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
+                LayoutRequest::Merge { .. } => "Merging UV points…",
                 LayoutRequest::Relax => "Relaxing UVs…",
                 LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => "Relaxing selected UVs…",
                 LayoutRequest::ReunwrapIsland(_) => "Re-unwrapping island…",
@@ -1560,6 +1585,17 @@ impl Editor {
                                     result.corners,
                                     result.edges,
                                 )
+                            })
+                            .map_err(|error| error.to_string())
+                    }
+                    LayoutRequest::Merge { mode, selection, fans } => {
+                        uv_edit::merge_points(&uvs, &fans, &selection, &pins, mode)
+                            .map(|corners| {
+                                let outside_base_tile =
+                                    corners.iter().flatten().zip(uvs.iter().flatten()).any(|(p, old)| {
+                                        p != old && (!p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all())
+                                    });
+                                (DraftOperation::Merge { outside_base_tile }, corners, Vec::new())
                             })
                             .map_err(|error| error.to_string())
                     }
@@ -1729,12 +1765,16 @@ impl Editor {
         };
         let keeps_selection = matches!(
             &draft.operation,
-            DraftOperation::Transform { .. } | DraftOperation::Pack | DraftOperation::RelaxSelected { .. }
+            DraftOperation::Transform { .. }
+                | DraftOperation::Merge { .. }
+                | DraftOperation::Pack
+                | DraftOperation::RelaxSelected { .. }
         );
         let outside_tile = matches!(
             &draft.operation,
             DraftOperation::Unwrap { outside_base_tile: true }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
+                | DraftOperation::Merge { outside_base_tile: true }
                 | DraftOperation::Cut { outside_base_tile: true }
                 | DraftOperation::StitchChain { outside_base_tile: true, .. }
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
@@ -1753,6 +1793,7 @@ impl Editor {
                 }
             },
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
+            DraftOperation::Merge { .. } => ("Merge UV points", "Merged UV points"),
             DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),

@@ -4,6 +4,7 @@ use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 mod face_groups;
+mod merge;
 mod pins;
 mod region_unwrap;
 mod regions;
@@ -12,6 +13,7 @@ mod reunwrap;
 mod stitch_chain;
 mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
+pub use merge::{MergeMode, merge_points};
 pub use region_unwrap::unwrap_seam_region;
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
@@ -51,6 +53,11 @@ pub enum UvEditError {
     InvalidTransform,
     CollapsedTransform,
     NoTransformation,
+    MergeSelection,
+    MergeTarget,
+    MergePins,
+    MergeFold,
+    NoMerge,
 }
 
 impl std::fmt::Display for UvEditError {
@@ -75,6 +82,11 @@ impl std::fmt::Display for UvEditError {
             Self::TransformSelection => "Select at least one UV island to transform.",
             Self::InvalidTransform => "Use finite values and a positive UV scale.",
             Self::CollapsedTransform => "The transform would collapse a UV triangle.",
+            Self::MergeSelection => "Select at least two UV points to merge.",
+            Self::MergeTarget => "Use finite cursor coordinates and a positive UV distance.",
+            Self::MergePins => "The merge would move a pinned UV. Change the target or unpin it first.",
+            Self::MergeFold => "The merge would collapse or flip a UV triangle. Select fewer points or reduce the distance.",
+            Self::NoMerge => "No UV points to merge. Check the selection and distance.",
             Self::NoTransformation => "The transform leaves the UVs unchanged.",
         })
     }
