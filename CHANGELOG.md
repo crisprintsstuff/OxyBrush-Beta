@@ -4,6 +4,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.0.0-beta.15] - 2026-12-22
+
 ### Added
 
 - **Mirror seams.** Mark or clear UV seams across the active piece’s X, Y or Z symmetry plane. Preview both sides of edges, loops, shortest paths and waypoint drafts before committing them together. [RFC 0067](docs/rfcs/0067-texture-paint.md#mirrored-seam-editing)
