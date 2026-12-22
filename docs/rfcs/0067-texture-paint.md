@@ -486,10 +486,18 @@ shells but cannot unfold self-overlap or separate two fixed shells.
 
 ### Transform UV components
 
-Select points, edges, or shells in Inspect. Choose the **Move**, **Rotate**,
-or **Scale** icon, then drag in the UV pane or enter precise values and choose
-**Transform**. Rotation and uniform scaling use the center of the selection
-bounds as the pivot.
+In Inspect, use **W** to move, **E** to scale and **R** to rotate UVs.
+These follow the single-key tools preset and work after picking on the
+model or in the UV pane. Keep keyboard focus in numeric fields while typing.
+The selection bounds determine the pivot.
+
+Drag an arrow to move along U or V, or its center grip to move freely.
+Drag an end box to scale along one axis, or the center box to scale evenly.
+Drag the rotation ring to turn around the pivot. Enter precise values and
+choose **Transform** for numeric edits. Only a press on a handle starts a
+transform. Clicking or dragging elsewhere still selects UVs. Shift adds and
+Ctrl/Cmd removes, even on a handle. Crossing a handle mid-drag never
+changes a selection gesture into a transform.
 
 The transform carries the selection's UV pins with it. Surrounding UV
 coordinates stay fixed. Release the drag to record one Undo step. The UV pane

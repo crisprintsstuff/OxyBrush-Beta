@@ -16116,6 +16116,105 @@ mod tests {
     }
 
     #[test]
+    fn uv_transform_keys_and_handle_drags_leave_selection_gestures_available() {
+        use crate::keymap::Chord;
+        use egui::{Event, Modifiers as Keys, Pos2, vec2};
+        let mut ed = editor_with_uv_card();
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        let before = ed.scene.active().mesh.uvs().to_vec();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let shortcut = |ed: &mut Editor, key| ed.uv_transform_shortcut(Chord::parse(key).unwrap());
+        ed.pointer = ed.retopo_project(Vec3::new(-0.5, 0., 0.));
+        assert!(shortcut(&mut ed, "w"), "arm a tool before the model pick");
+        assert!(!shortcut(&mut ed, "ctrl+e"));
+        ed.pointer_down(PointerButton::Primary);
+        ed.pointer_released();
+        let bounds = |ed: &mut Editor| {
+            let mut rect = egui::Rect::NOTHING;
+            for shape in uv_frame(ed, &ctx, vec![]) {
+                if let egui::Shape::LineSegment { points, stroke } = shape.shape
+                    && stroke.color == egui::Color32::from_rgb(80, 194, 252)
+                {
+                    for p in points {
+                        rect.extend_with(p);
+                    }
+                }
+            }
+            assert!(rect.is_positive());
+            rect
+        };
+        let drag = |ed: &mut Editor, start: Pos2, end, modifiers, escape| {
+            let button =
+                |pos, pressed| Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers };
+            uv_frame(ed, &ctx, vec![Event::PointerMoved(start)]);
+            uv_frame(ed, &ctx, vec![button(start, true)]);
+            uv_frame(ed, &ctx, vec![Event::PointerMoved(end)]);
+            if escape {
+                uv_frame(
+                    ed,
+                    &ctx,
+                    vec![Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Keys::NONE,
+                    }],
+                );
+            }
+            uv_frame(ed, &ctx, vec![button(end, false)]);
+        };
+        let left = bounds(&mut ed);
+        let right = left.center() + vec2(1.5 * left.width(), 0.);
+        // Drag across the center from off the handle. This is a box selection.
+        drag(&mut ed, left.center() - vec2(14., 14.), right + vec2(5., 5.), Keys::NONE, false);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        assert!(!ed.can_undo());
+        let center = bounds(&mut ed).center();
+        drag(&mut ed, center, right + vec2(3., 4.), Keys::COMMAND, false);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        assert!(bounds(&mut ed).center().distance(left.center()) < 0.01);
+        drag(&mut ed, right - vec2(6., 6.), right + vec2(6., 6.), Keys::SHIFT, false);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        // A canceled move must neither commit nor turn into a selection.
+        drag(&mut ed, center, center + vec2(19., 20.), Keys::NONE, true);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        assert_eq!(ed.scene.active().mesh.uvs(), before);
+        assert!(!ed.can_undo());
+        assert!(shortcut(&mut ed, "r"));
+        let ring = bounds(&mut ed).center();
+        drag(&mut ed, ring - vec2(7., 7.), ring + vec2(7., 7.), Keys::NONE, false);
+        assert_eq!(ed.uv_view.selection_count(), 0, "inside the ring selects empty space");
+        ed.pointer = Some(Vec2::new(700., 450.));
+        assert!(ed.uv_selection_shortcut(Chord::parse("ctrl+a").unwrap()));
+        assert!(shortcut(&mut ed, "e"));
+        let center = bounds(&mut ed).center();
+        let u = center + vec2(52., 0.);
+        drag(&mut ed, u, u + vec2(26., 15.), Keys::NONE, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ed.can_undo() {
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            uv_frame(&mut ed, &ctx, vec![]);
+            std::thread::yield_now();
+        }
+        let after = ed.scene.active().mesh.uvs().to_vec();
+        for (a, b) in before.iter().flatten().zip(after.iter().flatten()) {
+            assert_eq!(a.y, b.y);
+            assert!((b.x - (0.5 + (a.x - 0.5) * 1.5)).abs() < 1e-5);
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uvs(), before);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.uvs(), after);
+        ed.uv_view.open = false;
+        assert!(!shortcut(&mut ed, "w"));
+    }
+
+    #[test]
     fn uv_viewport_selects_seam_copies_in_both_panes_without_stroking() {
         let mut ed = editor_with_uv_card();
         ed.canvas = [31.0, 55.0, 540.0, 440.0];

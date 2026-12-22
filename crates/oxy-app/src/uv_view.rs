@@ -7,11 +7,11 @@ use std::{
 };
 
 use egui::{Color32, PointerButton, Pos2, Rect, Stroke, Ui};
-use glam::Vec2;
+use glam::{DAffine2, Vec2};
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
 use oxy_topo::unwrap::UnwrapReview;
-use oxy_topo::uv_edit::{self, IslandTransform, UvEdge};
+use oxy_topo::uv_edit::{self, UvEdge};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
@@ -148,7 +148,7 @@ impl LayoutDraft {
 struct LayoutJob {
     target: Option<LayoutTarget>,
     message: &'static str,
-    transform: Option<IslandTransform>,
+    transform: Option<DAffine2>,
     commit: bool,
     preserve_selection: bool,
     worker: JoinHandle<Result<LayoutDraft, String>>,
@@ -192,12 +192,12 @@ enum LayoutRequest {
     RelaxShells(Vec<u32>),
     ReunwrapIsland(u32),
     UnwrapRegion,
-    Transform { islands: Vec<u32>, transform: IslandTransform },
-    TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: IslandTransform },
+    Transform { islands: Vec<u32>, transform: DAffine2 },
+    TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: DAffine2 },
 }
 
 impl LayoutRequest {
-    fn transform(&self) -> Option<IslandTransform> {
+    fn transform(&self) -> Option<DAffine2> {
         match self {
             Self::Transform { transform, .. } | Self::TransformCorners { transform, .. } => Some(*transform),
             _ => None,
@@ -397,7 +397,7 @@ impl UvView {
         }
     }
 
-    fn transform_request(&self, layout: &Layout, fans: &HashSet<u32>, transform: IslandTransform) -> LayoutRequest {
+    fn transform_request(&self, layout: &Layout, fans: &HashSet<u32>, transform: DAffine2) -> LayoutRequest {
         match self.component {
             Component::Shell => LayoutRequest::Transform { islands: self.selected.clone(), transform },
             Component::Point | Component::Edge => {
@@ -535,7 +535,7 @@ impl UvView {
         })
     }
 
-    fn pending_transform(&self) -> Option<IslandTransform> {
+    fn pending_transform(&self) -> Option<DAffine2> {
         self.layout_job.as_ref().filter(|job| job.commit && job.target.is_some())?.transform
     }
 
@@ -894,25 +894,21 @@ impl UvView {
             ui.small(if count == 1 { "1 marked seam".to_owned() } else { format!("{count} marked seams") });
         }
         let mut transform_fans = HashSet::new();
-        let transform_pivot = if (can_mark || pending.is_some())
+        let mut transform_pivot = None;
+        if (can_mark || pending.is_some())
             && self.seam_tool == SeamTool::Inspect
             && showing_components
             && let Some(layout) = &self.layout
         {
             transform_fans = self.transform_fans(triangles, layout);
-            if self.component == Component::Shell {
+            transform_pivot = if self.component == Component::Shell {
                 layout.selection_pivot(&self.selected)
             } else {
                 layout.point_pivot(&transform_fans)
-            }
-        } else {
-            None
-        };
-        if let Some(pivot) = transform_pivot {
-            let transform = ui.add_enabled_ui(pending.is_none(), |ui| self.island_editor.controls(ui, pivot)).inner;
-            if let Some(transform) = transform
-                && let Some(layout) = &self.layout
-            {
+            };
+            let transform =
+                ui.add_enabled_ui(pending.is_none(), |ui| self.island_editor.controls(ui, transform_pivot)).inner;
+            if let Some(transform) = transform {
                 action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
             }
         } else {
@@ -1016,20 +1012,20 @@ impl UvView {
         let [lo, hi] = layout.bounds;
         let span = hi - lo;
         let transforming = transform_pivot.is_some() && self.island_editor.active();
-        let selecting_area = !transforming && self.seam_tool == SeamTool::Inspect && self.layout_job.is_none();
+        let selecting_area = self.seam_tool == SeamTool::Inspect && self.layout_job.is_none();
         let navigate = !(transforming || selecting_area)
             || !(response.dragged_by(PointerButton::Primary) || response.drag_stopped_by(PointerButton::Primary));
         let Some(view) = self.edge_editor.view(&response, layout.bounds, navigate) else { return action };
         self.hovered_uv = response.hover_pos().map(|pos| view.uv(pos));
         let release = primary_release(&response);
-        let finished = transform_pivot
-            .filter(|_| pending.is_none())
-            .and_then(|pivot| self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos)));
+        let (captured, finished) = transform_pivot.filter(|_| pending.is_none()).map_or((false, None), |pivot| {
+            self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos))
+        });
         if let Some(transform) = finished {
             action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
         }
-        let live = pending.or(finished).or_else(|| self.island_editor.live_transform()).map(IslandTransform::affine);
-        let area = if selecting_area {
+        let live = pending.or(finished).or_else(|| self.island_editor.live_transform());
+        let area = if selecting_area && !captured {
             self.selection_gesture.update(&response, release.map(|(pos, _)| pos))
         } else {
             self.selection_gesture.cancel();
@@ -1058,7 +1054,7 @@ impl UvView {
                 painter.add(egui::Shape::mesh(highlights));
             }
         }
-        let click = (pending.is_none() && response.clicked_by(PointerButton::Primary))
+        let click = (!captured && pending.is_none() && response.clicked_by(PointerButton::Primary))
             .then(|| release.map(|(pos, _)| pos).or_else(|| response.interact_pointer_pos()))
             .flatten();
         let primary = self.selected.last().copied();
@@ -1165,7 +1161,7 @@ impl UvView {
         }
         if transforming && let Some(pivot) = transform_pivot {
             let pivot = live.map_or(pivot, |affine| affine.transform_point2(pivot.as_dvec2()).as_vec2());
-            painter.circle_stroke(screen(pivot), 5.0, Stroke::new(1.5, ACTIVE_ISLAND_COLOR));
+            self.island_editor.paint(&painter, &response, screen(pivot));
         }
         self.selection_gesture.paint(&painter, Stroke::new(1.5, SEAM_COLOR));
         let hits = if let Some(area) = area {
@@ -1270,6 +1266,28 @@ impl Editor {
             None => {}
         }
         canvas
+    }
+
+    pub(crate) fn uv_transform_shortcut(&mut self, chord: crate::keymap::Chord) -> bool {
+        let crate::keymap::KeyId::Char(key @ ('w' | 'e' | 'r')) = chord.key else { return false };
+        if chord.ctrl
+            || chord.alt
+            || chord.shift
+            || self.uv_view.seam_tool != SeamTool::Inspect
+            || self.uv_view.draft.is_some()
+            || self.previewing_regions()
+            || self.layout_target().is_none()
+            || self.active_uv_layout().is_none()
+            || (self.uv_view.paint_on_model && !self.pointer_in_uv_pane())
+        {
+            return false;
+        }
+        // Keep the 3D tools out of an in-progress UV edit.
+        if self.uv_view.layout_job.is_none() && !self.job_blocks_active() {
+            self.uv_view.paint_on_model = false;
+            self.uv_view.island_editor.shortcut(key);
+        }
+        true
     }
 
     pub(crate) fn uv_selection_shortcut(&mut self, chord: crate::keymap::Chord) -> bool {
@@ -1550,23 +1568,25 @@ impl Editor {
                             (DraftOperation::Relax { previous_stretch }, corners, Vec::new())
                         })
                         .map_err(|error| error.to_string()),
-                    LayoutRequest::Transform { islands, transform } => {
-                        uv_edit::transform_islands(&uvs, &selected_faces, transform)
-                            .map(|result| {
-                                (
-                                    DraftOperation::Transform {
-                                        islands,
-                                        outside_base_tile: result.outside_base_tile,
-                                        flipped_faces: result.flipped_faces,
-                                    },
-                                    result.corners,
-                                    Vec::new(),
-                                )
-                            })
-                            .map_err(|error| error.to_string())
-                    }
+                    LayoutRequest::Transform { islands, transform } => uv_edit::transform_corners_affine(
+                        &uvs,
+                        selected_faces.iter().map(|&face| (face, [true; 3])),
+                        transform,
+                    )
+                    .map(|result| {
+                        (
+                            DraftOperation::Transform {
+                                islands,
+                                outside_base_tile: result.outside_base_tile,
+                                flipped_faces: result.flipped_faces,
+                            },
+                            result.corners,
+                            Vec::new(),
+                        )
+                    })
+                    .map_err(|error| error.to_string()),
                     LayoutRequest::TransformCorners { corners, transform } => {
-                        uv_edit::transform_corners(&uvs, corners, transform)
+                        uv_edit::transform_corners_affine(&uvs, corners, transform)
                             .map(|result| {
                                 (
                                     DraftOperation::Transform {
@@ -2154,6 +2174,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxy_topo::uv_edit::IslandTransform;
 
     fn paint_editor(mesh: Mesh) -> Editor {
         let mut editor = Editor::default();
@@ -2895,7 +2916,7 @@ mod tests {
         editor.uv_view.select_island(Some(first), Modify::Replace);
         editor.uv_view.select_island(Some(second), Modify::Add);
         assert_eq!(editor.uv_view.selected, vec![first, second]);
-        let transform = IslandTransform { pivot, translation: Vec2::Y * 0.2, angle: 0.7, scale: 1.25 };
+        let transform = IslandTransform { pivot, translation: Vec2::Y * 0.2, angle: 0.7, scale: 1.25 }.affine();
         let request = || LayoutRequest::Transform { islands: vec![first, second], transform };
         let original = editor.scene.active().mesh.to_data();
         preview(&mut editor, &ctx, request());
@@ -2983,7 +3004,7 @@ mod tests {
         frame(&mut editor, &ctx);
         editor.uv_view.finish_pending_layout();
         editor.uv_view.select_island(Some(1), Modify::Replace);
-        editor.uv_view.island_editor.enable_test_move();
+        assert!(editor.uv_view.island_editor.shortcut('w'));
 
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let draw = |editor: &mut Editor, events| {
@@ -3006,7 +3027,8 @@ mod tests {
             points
         };
         let initial = draw(&mut editor, vec![]);
-        let start = Pos2::ZERO + initial.iter().fold(egui::Vec2::ZERO, |sum, point| sum + point.to_vec2()) / 6.0;
+        let start =
+            initial.iter().copied().fold(Rect::NOTHING, |rect, p| rect.union(Rect::from_min_max(p, p))).center();
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -3093,8 +3115,11 @@ mod tests {
         editor.uv_view.points.insert(fan);
         let opposite_edge = (before[0][1] + before[0][2]) * 0.5;
         let translation = (opposite_edge - before[0][0]) * 1.2;
-        let request =
-            editor.uv_view.transform_request(layout, &fans, IslandTransform { translation, ..Default::default() });
+        let request = editor.uv_view.transform_request(
+            layout,
+            &fans,
+            IslandTransform { translation, ..Default::default() }.affine(),
+        );
         editor.begin_layout_job(&ctx, request, true);
         while editor.uv_view.layout_job.is_some() {
             frame(&mut editor, &ctx);
