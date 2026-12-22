@@ -309,6 +309,27 @@ and applying the new coordinates changes where the pixels appear.
 Undo restores the earlier coordinates. The first unwrap expects manifold,
 nondegenerate triangles.
 
+### Auto Unwrap Selected Faces
+
+On a mapped piece, turn off **Preview seam regions** and choose **Inspect**
+then **UV faces**. Select a patch or several disconnected patches in the
+UV pane or on the model. Choose **Auto Unwrap Selected Faces…** to rebuild
+only those polygons. Use **Auto Unwrap…** for a piece with no UVs yet.
+
+The selection perimeter becomes a UV boundary. Marked seams inside the
+selection stay cut. Auto Unwrap can add cuts independently of the manual
+**Allow extra cuts** setting. For a curved patch, the solver tries to free
+the border to reduce stretch before adding extra cuts. The worker uses
+the selected UVs as chart hints and starts near their previous total
+area. It fits the new shells into free space in the base tile. Every
+unselected corner retains its exact coordinates, including the stationary
+side of a shared edge. Pins stay fixed. If a pin prevents a cut or there is
+no safe fit, the layout stays unchanged.
+
+Review the proposed cuts, selected stretch before and after, and overlap
+across the whole layout. **Cancel** returns to the selection. **Apply UV
+layout** keeps the rebuilt faces selected and records one Undo step.
+
 ### Unwrap by face groups
 
 In **Paint > UV view > Unwrap by…**, choose **Face groups** or

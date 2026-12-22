@@ -80,9 +80,10 @@ pub(crate) fn unwrap_region_charts(
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
     extra: ExtraCuts,
+    existing: &[[Vec2; 3]],
 ) -> Result<Unwrapped, UnwrapError> {
     let mode = if extra == ExtraCuts::Allow { ChartMode::Region } else { ChartMode::RequiredOnly };
-    unwrap_layout(positions, triangles, seams, &[], mode)
+    unwrap_layout(positions, triangles, seams, existing, mode)
 }
 
 /// Decide whether manual unwrapping may split regions beyond the supplied cuts.
@@ -603,8 +604,8 @@ mod tests {
         let mesh = oxy_mesh::primitives::lathe(&profile, 8, false, true);
         let (p, t) = (&mesh.positions, &mesh.triangles);
         let single = unwrap_group_charts(p, t, &[], ExtraCuts::Forbid).unwrap();
-        let region = unwrap_region_charts(p, t, &[], ExtraCuts::Allow).unwrap();
-        let strict = unwrap_region_charts(p, t, &[], ExtraCuts::Forbid).unwrap();
+        let region = unwrap_region_charts(p, t, &[], ExtraCuts::Allow, &[]).unwrap();
+        let strict = unwrap_region_charts(p, t, &[], ExtraCuts::Forbid, &[]).unwrap();
         assert_eq!(strict.corners, single.corners);
         assert_eq!(strict.automatic_cuts, 0);
         assert_eq!(single.automatic_cuts, 0);
@@ -614,7 +615,9 @@ mod tests {
 
         let plane = oxy_mesh::primitives::plane(4, 2.);
         assert_eq!(
-            unwrap_region_charts(&plane.positions, &plane.triangles, &[], ExtraCuts::Allow).unwrap().automatic_cuts,
+            unwrap_region_charts(&plane.positions, &plane.triangles, &[], ExtraCuts::Allow, &[])
+                .unwrap()
+                .automatic_cuts,
             0
         );
     }

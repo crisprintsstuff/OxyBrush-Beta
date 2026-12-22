@@ -1,7 +1,10 @@
-//! Rebuild one connected surface region, independently of old UV islands.
+//! Rebuild selected source faces without moving the rest of the UV layout.
 use super::{ReunwrappedIsland, Topology, UvEditError, pins::fit_pinned_charts};
 use crate::{
-    unwrap::{ExtraCuts, check_overlaps, clear_of_unselected_uvs, pack_islands, stretch_count, unwrap_region_charts},
+    unwrap::{
+        ExtraCuts, check_overlaps, clear_of_unselected_uvs, pack_islands, stretch_count,
+        unwrap_and_pack_with_seam_hints, unwrap_region_charts,
+    },
     uv_cut::UvCutTopology,
 };
 use glam::{Vec2, Vec3};
@@ -31,6 +34,37 @@ pub fn unwrap_seam_region_with_cuts(
     faces: &[usize],
     pins: &[u32],
     extra: ExtraCuts,
+) -> Result<ReunwrappedIsland, UvEditError> {
+    unwrap_selection(positions, triangles, uvs, marks, faces, pins, Method::Region(extra))
+}
+
+/// Run Auto Unwrap on arbitrary source triangle indices, including disconnected
+/// patches and parts of a shell. Existing UVs give seam hints only within the
+/// selection. Pins remain fixed and all unselected corners are copied verbatim.
+pub fn auto_unwrap_selected_faces(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    marks: &[[u32; 2]],
+    faces: &[usize],
+    pins: &[u32],
+) -> Result<ReunwrappedIsland, UvEditError> {
+    unwrap_selection(positions, triangles, uvs, marks, faces, pins, Method::Auto)
+}
+
+enum Method {
+    Region(ExtraCuts),
+    Auto,
+}
+
+fn unwrap_selection(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    marks: &[[u32; 2]],
+    faces: &[usize],
+    pins: &[u32],
+    method: Method,
 ) -> Result<ReunwrappedIsland, UvEditError> {
     if faces.is_empty() || triangles.len() != uvs.len() || uvs.iter().flatten().any(|p| !p.is_finite()) {
         return Err(UvEditError::InvalidLayout);
@@ -68,23 +102,37 @@ pub fn unwrap_seam_region_with_cuts(
         }
     }
     interior.sort_unstable();
-    let rebuilt = unwrap_region_charts(positions, &local, &interior, extra).map_err(UvEditError::IslandUnwrap)?;
+    let rebuilt = match method {
+        Method::Region(extra) => unwrap_region_charts(positions, &local, &interior, extra, &[]),
+        // A partial selection often forms a curved disk. Free its boundary
+        // before trying extra cuts so a limb patch isn't forced into a circle.
+        Method::Auto if faces.len() < triangles.len() => {
+            unwrap_region_charts(positions, &local, &interior, ExtraCuts::Allow, &before)
+        }
+        Method::Auto => unwrap_and_pack_with_seam_hints(positions, &local, &interior, &before),
+    }
+    .map_err(UvEditError::IslandUnwrap)?;
 
     // Pack only the new shells. ID 1 reserves all untouched triangles as
     // obstacles, including the stationary portion of a split old island.
     let labels = Topology::new(&local, &rebuilt.corners)?.islands(&rebuilt.corners, &HashSet::new());
     let anchored: HashSet<_> = local_pins.iter().map(|p| labels[p / 3]).collect();
     let mut initial = rebuilt.corners;
-    if !anchored.is_empty() {
-        // A single anchor fixes translation only. Start close to the
-        // original texel density before fitting the remaining constraints.
+    let auto = matches!(method, Method::Auto);
+    if !anchored.is_empty() || (auto && faces.len() < triangles.len()) {
+        // Auto Unwrap normalizes even one selected quad to a whole tile.
+        // Restore the selection's total UV area before packing around its
+        // neighbors. A single pin also needs a starting scale.
         let area = |uv: &[[Vec2; 3]]| uv.iter().map(|&t| super::signed_area(t).abs()).sum::<f64>();
         let scale = (area(&before) / area(&initial)).sqrt() as f32;
         if scale.is_finite() && scale > 0.0 {
+            let scale = if anchored.is_empty() { scale } else { scale * 0.98 };
             for point in initial.iter_mut().flatten() {
-                *point *= scale * 0.98;
+                *point *= scale;
             }
         }
+    }
+    if !anchored.is_empty() {
         let cut = UvCutTopology::from_seams(&local, &rebuilt.cut_edges).ok_or(UvEditError::PinConflict)?;
         initial = fit_pinned_charts(&cut, &initial, &before, &local_pins).ok_or(UvEditError::PinConflict)?;
     }
@@ -100,7 +148,9 @@ pub fn unwrap_seam_region_with_cuts(
         }
         corners[face] = initial[i];
     }
-    if !moving.is_empty() {
+    // A full unpinned Auto Unwrap already has its final packed layout.
+    let already_packed = auto && faces.len() == triangles.len() && anchored.is_empty();
+    if !moving.is_empty() && !already_packed {
         corners = pack_islands(&corners, &ids, Some(&moving))?;
     }
     let placed: Vec<_> = faces.iter().map(|&f| corners[f]).collect();
@@ -131,6 +181,70 @@ mod tests {
         [Vec3::ZERO, Vec3::X, Vec3::new(2., 0., 0.), Vec3::Y, Vec3::new(1., 1., 0.), Vec3::new(2., 1., 0.)];
     fn layout() -> [[Vec2; 3]; 4] {
         FACES.map(|f| f.map(|v| POS[v as usize].truncate() * 0.4))
+    }
+
+    #[test]
+    fn selected_faces_split_one_welded_shell_without_touching_other_corners() {
+        let mut old = layout();
+        old[0][0].x = -0.0;
+        let bits = |tri: [Vec2; 3]| tri.map(|p| p.to_array().map(f32::to_bits));
+        // Two disconnected picks in reverse order, sharing original UVs
+        // with both stationary triangles. Include an unselected pin.
+        let result = auto_unwrap_selected_faces(&POS, &FACES, &old, &[], &[2, 1], &[0]).unwrap();
+        for i in [0, 3] {
+            assert_eq!(bits(result.corners[i]), bits(old[i]));
+        }
+        for i in [1, 2] {
+            assert_ne!(result.corners[i], old[i]);
+        }
+        assert_eq!(result.proposed_seams, [[0, 4], [1, 5]]);
+        assert_eq!(check_overlaps(&result.corners), (vec![], true));
+        for invalid in [&[][..], &[0, 0], &[4]] {
+            assert!(auto_unwrap_selected_faces(&POS, &FACES, &old, &[], invalid, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn auto_unwrap_frees_the_border_of_a_curved_strip_inside_a_shell() {
+        let mut positions = Vec::new();
+        let mut faces = Vec::new();
+        let mut uv = Vec::new();
+        for y in 0..=5 {
+            for x in 0..=12 {
+                let angle = x as f32 * 0.12;
+                positions.push(Vec3::new(angle.sin(), y as f32 * 0.12, angle.cos()));
+                if x < 12 && y < 5 {
+                    let a = y * 13 + x;
+                    for tri in [[a, a + 1, a + 14], [a, a + 14, a + 13]] {
+                        faces.push(tri);
+                        uv.push(tri.map(|i| Vec2::new((i % 13) as f32, (i / 13) as f32) * 0.04));
+                    }
+                }
+            }
+        }
+        let pick: Vec<_> = (24..96).collect();
+        let result = auto_unwrap_selected_faces(&positions, &faces, &uv, &[], &pick, &[]).unwrap();
+        assert_eq!(stretch_count(&positions, &faces, &result.corners), 0);
+        assert_eq!(&result.corners[..24], &uv[..24]);
+        assert_eq!(&result.corners[96..], &uv[96..]);
+        assert_eq!(check_overlaps(&result.corners), (vec![], true));
+    }
+
+    #[test]
+    fn selected_faces_respect_internal_marks_and_pins_and_match_full_auto_when_all_selected() {
+        let old = layout();
+        let pinned = auto_unwrap_selected_faces(&POS, &FACES, &old, &[], &[0, 1], &[0, 6]).unwrap();
+        assert_eq!(pinned.corners[0][0], old[0][0]);
+        assert_eq!(pinned.corners[2..], old[2..]);
+        let marks = [[1, 4]];
+        let full = unwrap_and_pack_with_seam_hints(&POS, &FACES, &marks, &old).unwrap();
+        let all = auto_unwrap_selected_faces(&POS, &FACES, &old, &marks, &[0, 1, 2, 3], &[]).unwrap();
+        assert_eq!(all.corners, full.corners);
+        assert_ne!([all.corners[0][1], all.corners[0][2]], [all.corners[3][0], all.corners[3][2]]);
+        assert!(matches!(
+            auto_unwrap_selected_faces(&POS, &FACES, &old, &marks, &[0, 1, 2, 3], &[1, 2, 9, 11]),
+            Err(UvEditError::PinConflict)
+        ));
     }
 
     #[test]

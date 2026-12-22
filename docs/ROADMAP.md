@@ -58,13 +58,13 @@
 >
 > 4.0.0-beta.24.5 adds Paint Color Jitter, puts lit surface controls in Materials, and reports rejected OxySpheres quad builds inline. 4.0.0-beta.24.4 updates Accumulate defaults, separates edge Delete and Dissolve, mirrors Knife cuts, and smooths captured alpha silhouettes. 4.0.0-beta.24.3 adds per-brush Accumulate, an experimental OxySpheres quad base mesh, and reliable OxySpheres regeneration after duplicating pieces. 4.0.0-beta.24.2 draws inactive pieces at their lowest level only while you edit another (Lighter inactive pieces) and keeps a polygon rim around Knife loops inside a face. 4.0.0-beta.24 kept OxySpheres as a piece of their own that makes new meshes any time, let the Knife cut a face out of a face and follow cuts over edges, drew curve selections like a pen path, painted the Poly Edit pick with Ctrl/Cmd+drag, and smoothed jagged group borders with Paint Groups.
 >
-> **Last updated:** 2026-12-22 (UV face selection, UV row and border selection, UV point merging, UV transform handles, UV picking on the model, UV component selection, v6.0.0-beta.15, idle viewport and Blender listener preference, mirrored seam editing, selected UV relaxation, UV chain stitching, selected seam region unwrap, seam region preview, seam waypoints, shortest seam paths, UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
+> **Last updated:** 2026-12-22 (Auto Unwrap Selected Faces, UV face selection, UV row and border selection, UV point merging, UV transform handles, UV picking on the model, UV component selection, v6.0.0-beta.15, idle viewport and Blender listener preference, mirrored seam editing, selected UV relaxation, UV chain stitching, selected seam region unwrap, seam region preview, seam waypoints, shortest seam paths, UV seam loops, face group unwrapping, UV transforms, shell packing and dense UV display, RFC 0067, and editable SDF linear arrays, RFC 0082)
 
 
 
 ## Status at a glance
 
-UV editing last updated 2026-12-22 for linked face selection in the UV pane and viewport.
+UV editing last updated 2026-12-22 for automatic unwrapping of selected faces.
 
 Shared SDF API last updated 2026-12-22 for [nested groups](rfcs/0082-sdf-modeling.md#nested-groups), source row mapping and SDFM v29.
 
@@ -73,6 +73,7 @@ Shared SDF API last updated 2026-12-22 for [nested groups](rfcs/0082-sdf-modelin
 | **Merge UV points** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#merge-uv-points) Merge at the center, at a UV cursor, or by distance. Preserve pins and undo the edit in one step. |
 | **UV transform handles** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#transform-uv-components) Move, scale and rotate in Inspect with W/E/R. Drag a handle to transform or drag elsewhere to select. |
 | **UV picking on the model** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#pick-uvs-on-the-model) Select points, edges, faces and shells in the viewport. Match UV copies across seams and draw selected vertices as orange dots. |
+| **Auto Unwrap Selected Faces** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#auto-unwrap-selected-faces) Rebuild selected faces while keeping unselected UVs fixed, even across a shared edge. |
 | **UV faces** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#select-uv-faces) Pick and highlight polygons in both views. Keep the original selection when switching modes. |
 | **Double-click UV rows** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#double-click-uv-rows-and-borders) Follow a point or edge row or a matching border run in either view. |
 | **UV selection** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#linked-uv-inspection) Add, subtract, select all or expand to connected UVs. Keep the selection across component modes. |

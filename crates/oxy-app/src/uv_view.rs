@@ -201,6 +201,7 @@ enum LayoutRequest {
     RelaxShells(Vec<u32>),
     ReunwrapIsland(u32),
     UnwrapRegion,
+    UnwrapFaces,
     Transform { islands: Vec<u32>, transform: DAffine2 },
     TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: DAffine2 },
 }
@@ -225,6 +226,7 @@ enum DraftOperation {
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
+    UnwrapFaces { previous_stretch: usize, outside_base_tile: bool, triangles: Vec<usize> },
     UnwrapRegion { previous_stretch: usize, outside_base_tile: bool, faces: usize },
     Transform { islands: Vec<u32>, outside_base_tile: bool, flipped_faces: usize },
 }
@@ -603,7 +605,12 @@ impl UvView {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
                     }
-                    if !matches!(draft.operation, DraftOperation::Pack | DraftOperation::RelaxSelected { .. }) {
+                    if !matches!(
+                        draft.operation,
+                        DraftOperation::Pack
+                            | DraftOperation::RelaxSelected { .. }
+                            | DraftOperation::UnwrapFaces { .. }
+                    ) {
                         self.clear_islands();
                     }
                 }
@@ -617,6 +624,21 @@ impl UvView {
 
     fn layout_controls(&mut self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
+        // Keep the long label on its own row. In a narrow pane it would
+        // leave the following menu with only a few pixels for its text.
+        if self.draft.is_none()
+            && self.layout_job.is_none()
+            && self.component == Component::Face
+            && self.seam_tool == SeamTool::Inspect
+            && !self.regions.enabled
+            && ui
+                .add_enabled(enabled && !self.faces.is_empty(), egui::Button::new("Auto Unwrap Selected Faces…"))
+                .on_hover_text("Rebuild just the selected faces. Keep pins and all other UVs fixed.")
+                .on_disabled_hover_text("Select faces in the UV pane or on the model")
+                .clicked()
+        {
+            action = Some(LayoutAction::Preview(LayoutRequest::UnwrapFaces));
+        }
         ui.horizontal_wrapped(|ui| {
             if self.draft.is_some() {
                 if ui.add_enabled(enabled, egui::Button::new("Apply UV layout")).clicked() {
@@ -744,6 +766,12 @@ impl UvView {
                 }
                 DraftOperation::RelaxSelected { faces, .. } => {
                     ui.small(format!("{faces} selected triangles · Borders and pins fixed"));
+                }
+                DraftOperation::UnwrapFaces { ref triangles, outside_base_tile, .. } => {
+                    ui.small(format!("Selected faces · {} triangles · Other UVs fixed", triangles.len()));
+                    if outside_base_tile {
+                        ui.small("Some pinned UVs extend outside the base tile.");
+                    }
                 }
                 DraftOperation::UnwrapRegion { faces, outside_base_tile, .. } => {
                     ui.small(format!("Selected region · {faces} triangles · Other UVs fixed"));
@@ -1020,6 +1048,7 @@ impl UvView {
                     DraftOperation::Unwrap { .. }
                         | DraftOperation::UnwrapGroups { .. }
                         | DraftOperation::ReunwrapIsland { .. }
+                        | DraftOperation::UnwrapFaces { .. }
                         | DraftOperation::UnwrapRegion { .. }
                 ) {
                     let label = match draft.operation {
@@ -1048,7 +1077,8 @@ impl UvView {
                     | DraftOperation::StitchChain { previous_stretch, .. } => {
                         format!("Stretch ({previous_stretch} → {stretch})")
                     }
-                    DraftOperation::RelaxSelected { previous_stretch, .. } => {
+                    DraftOperation::RelaxSelected { previous_stretch, .. }
+                    | DraftOperation::UnwrapFaces { previous_stretch, .. } => {
                         format!("Selected stretch ({previous_stretch} → {stretch})")
                     }
                     DraftOperation::UnwrapRegion { previous_stretch, .. } => {
@@ -1092,7 +1122,9 @@ impl UvView {
         let [lo, hi] = layout.bounds;
         let span = hi - lo;
         let transforming = transform_pivot.is_some() && self.island_editor.active();
-        let selecting_area = self.seam_tool == SeamTool::Inspect && self.layout_job.is_none();
+        let selecting_area = self.seam_tool == SeamTool::Inspect
+            && self.layout_job.is_none()
+            && (self.draft.is_none() || self.component == Component::Shell);
         let navigate = !(transforming || selecting_area)
             || !(response.dragged_by(PointerButton::Primary) || response.drag_stopped_by(PointerButton::Primary));
         let Some(view) = self.edge_editor.view(&response, layout.bounds, navigate) else { return action };
@@ -1520,7 +1552,22 @@ impl Editor {
             return;
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
+        let unwrap_faces = matches!(request, LayoutRequest::UnwrapFaces);
         let mut selected_faces = match &request {
+            LayoutRequest::UnwrapFaces => {
+                let view = &self.uv_view;
+                if view.component != Component::Face
+                    || view.seam_tool != SeamTool::Inspect
+                    || view.regions.enabled
+                    || view.ready(target.layout).is_none()
+                    || view.faces.is_empty()
+                {
+                    return;
+                }
+                // Snapshot complete polygons in source triangle order before
+                // the worker starts. Never expand the pick to whole shells.
+                view.face_overlay.triangles().collect()
+            }
             LayoutRequest::UnwrapRegion | LayoutRequest::RelaxRegion => {
                 let Some(data) = self.region_data() else { return };
                 let Some(id) = self.uv_view.regions.focus else { return };
@@ -1585,7 +1632,7 @@ impl Editor {
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
         }
-        let seams = if uses_seams || matches!(request, LayoutRequest::RelaxShells(_)) {
+        let seams = if uses_seams || unwrap_faces || matches!(request, LayoutRequest::RelaxShells(_)) {
             mesh.uv_seams().to_vec()
         } else {
             Vec::new()
@@ -1604,10 +1651,12 @@ impl Editor {
             transform,
             commit,
             preserve_selection: transform.is_some()
+                || unwrap_faces
                 || matches!(request, LayoutRequest::RelaxShells(_) | LayoutRequest::Merge { .. }),
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
+                LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
@@ -1759,6 +1808,23 @@ impl Editor {
                             })
                             .map_err(|error| error.to_string())
                     }
+                    LayoutRequest::UnwrapFaces => uv_edit::auto_unwrap_selected_faces(
+                        &positions,
+                        &triangles,
+                        &uvs,
+                        &seams,
+                        &selected_faces,
+                        &pins,
+                    )
+                    .map(|result| {
+                        let operation = DraftOperation::UnwrapFaces {
+                            triangles: std::mem::take(&mut selected_faces),
+                            previous_stretch: result.previous_stretch,
+                            outside_base_tile: result.outside_base_tile,
+                        };
+                        (operation, result.corners, result.proposed_seams)
+                    })
+                    .map_err(|error| error.to_string()),
                     LayoutRequest::UnwrapRegion => uv_edit::unwrap_seam_region_with_cuts(
                         &positions,
                         &triangles,
@@ -1799,7 +1865,9 @@ impl Editor {
                     } else {
                         oxy_topo::unwrap::review_layout(&positions, &triangles, &corners)
                     };
-                    if matches!(
+                    if let DraftOperation::UnwrapFaces { triangles, .. } = &operation {
+                        review.stretched.retain(|face| triangles.binary_search(face).is_ok());
+                    } else if matches!(
                         operation,
                         DraftOperation::ReunwrapIsland { .. }
                             | DraftOperation::UnwrapRegion { .. }
@@ -1840,7 +1908,14 @@ impl Editor {
     pub(crate) fn cancel_unwrap(&mut self) {
         let keeps_selection = self.uv_view.draft.take().map_or_else(
             || self.uv_view.layout_job.as_ref().is_some_and(|job| job.preserve_selection),
-            |draft| matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::RelaxSelected { .. }),
+            |draft| {
+                matches!(
+                    draft.operation,
+                    DraftOperation::Transform { .. }
+                        | DraftOperation::RelaxSelected { .. }
+                        | DraftOperation::UnwrapFaces { .. }
+                )
+            },
         );
         if !keeps_selection {
             self.uv_view.clear_islands();
@@ -1886,6 +1961,7 @@ impl Editor {
                 | DraftOperation::Merge { .. }
                 | DraftOperation::Pack
                 | DraftOperation::RelaxSelected { .. }
+                | DraftOperation::UnwrapFaces { .. }
         );
         let outside_tile = matches!(
             &draft.operation,
@@ -1895,6 +1971,7 @@ impl Editor {
                 | DraftOperation::Cut { outside_base_tile: true }
                 | DraftOperation::StitchChain { outside_base_tile: true, .. }
                 | DraftOperation::ReunwrapIsland { outside_base_tile: true, .. }
+                | DraftOperation::UnwrapFaces { outside_base_tile: true, .. }
                 | DraftOperation::UnwrapRegion { outside_base_tile: true, .. }
                 | DraftOperation::Transform { outside_base_tile: true, .. }
         );
@@ -1915,6 +1992,11 @@ impl Editor {
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),
+            DraftOperation::UnwrapFaces { triangles, .. } => {
+                // Automatic cuts can split an old polygon or reunite its UV sides.
+                self.uv_view.faces = triangles.into_iter().map(|i| draft.layout.polygons[i]).collect();
+                ("Auto unwrap selected faces", "Applied UVs to the selected faces")
+            }
             DraftOperation::UnwrapRegion { .. } => ("Unwrap selected region", "Applied UVs to the selected region"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),
             DraftOperation::Transform { islands, flipped_faces: flipped, .. } => {
