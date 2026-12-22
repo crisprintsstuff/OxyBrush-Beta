@@ -16509,6 +16509,77 @@ mod tests {
     }
 
     #[test]
+    fn uv_face_picks_link_polygon_fills_in_both_views_without_painting() {
+        let mut ed = editor_with_uv_card();
+        ed.canvas = [31., 55., 540., 440.];
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let mesh = &ed.scene.active().mesh;
+        let original = mesh.to_data();
+        let diagonals = mesh
+            .triangles
+            .iter()
+            .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
+            .filter(|&[a, b]| {
+                let delta = mesh.positions[a as usize] - mesh.positions[b as usize];
+                delta.x != 0. && delta.y != 0.
+            })
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        mesh.set_quad_diagonals(diagonals);
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV faces");
+        let pick = |ed: &mut Editor, x, shift| {
+            ed.modifiers = Modifiers { shift, ctrl: false, alt: false };
+            ed.pointer = ed.retopo_project(Vec3::new(x, 0.2, 0.));
+            ed.pointer_down(PointerButton::Primary);
+            assert!(matches!(ed.drag, Drag::None));
+            ed.pointer_released();
+            ed.modifiers = Modifiers::default();
+        };
+        let check = |ed: &Editor, left: bool, right: bool| {
+            let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap();
+            for (&id, uv) in preview.islands.iter().zip(ed.scene.active().mesh.uvs()) {
+                assert_eq!(Some(id) == preview.selected, if uv[0].x < 0.5 { left } else { right });
+            }
+            preview.draft.unwrap().revision
+        };
+        pick(&mut ed, -0.5, false);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        let first = check(&ed, true, false);
+        let fill = uv_frame(&mut ed, &ctx, vec![])
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() == 6 && m.indices.len() == 6 => Some(m),
+                _ => None,
+            })
+            .expect("both triangles highlighted in the UV pane");
+        let pos = (fill.vertices[..3].iter().fold(egui::Vec2::ZERO, |a, v| a + v.pos.to_vec2()) / 3.).to_pos2();
+        pick(&mut ed, 0.5, true);
+        assert_ne!(check(&ed, true, true), first);
+        let click = |ed: &mut Editor, modifiers| {
+            let button =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+            uv_frame(ed, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            uv_frame(ed, &ctx, vec![button(true)]);
+            uv_frame(ed, &ctx, vec![button(false)]);
+        };
+        click(&mut ed, egui::Modifiers::COMMAND);
+        check(&ed, false, true);
+        click(&mut ed, egui::Modifiers::NONE);
+        check(&ed, true, false);
+        for (mode, count) in [("UV shells", 1), ("UV points", 4), ("UV edges", 4), ("UV faces", 1)] {
+            click_uv_button(&mut ed, &ctx, mode);
+            assert_eq!(ed.uv_view.selection_count(), count, "{mode}");
+        }
+        check(&ed, true, false);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_viewport_selects_seam_copies_in_both_panes_without_stroking() {
         let mut ed = editor_with_uv_card();
         ed.canvas = [31.0, 55.0, 540.0, 440.0];
