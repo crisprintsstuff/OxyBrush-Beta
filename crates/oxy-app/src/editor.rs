@@ -16708,6 +16708,80 @@ mod tests {
     }
 
     #[test]
+    fn uv_alignment_and_straightening_keep_selection_pins_and_one_undo_step() {
+        for (component, label) in [("UV points", "Horizontal"), ("UV edges", "Vertical"), ("UV edges", "Straighten")] {
+            let mut ed = editor_with_uv_card();
+            let positions = (0..9).map(|v| Vec3::new((v % 3) as f32 - 1., (v / 3) as f32 - 1., 0.)).collect();
+            let mut data = Mesh::new(
+                positions,
+                vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [3, 4, 7], [3, 7, 6], [4, 5, 8], [4, 8, 7]],
+            )
+            .to_data();
+            let vertical = label == "Vertical";
+            let axis = usize::from(!vertical);
+            data.uv = data
+                .triangles
+                .iter()
+                .map(|tri| {
+                    tri.map(|v| {
+                        let pos = data.positions[v as usize];
+                        let mut p = 0.4 * pos.truncate() + Vec2::splat(0.5);
+                        if pos == Vec3::ZERO {
+                            p[axis] += 0.08;
+                        }
+                        p
+                    })
+                })
+                .collect();
+            ed.scene = Scene::new(Piece::new("Bent grid", Mesh::from_data(data)));
+            let mesh = &mut ed.scene.active_mut().mesh;
+            let pin = mesh.uvs().iter().flatten().position(|p| p[axis] == 0.5 && p[1 - axis] < 0.2).unwrap();
+            assert!(mesh.swap_uv_pins(&mut vec![pin as u32]));
+            let original = mesh.to_data();
+            ed.canvas = [31., 55., 540., 440.];
+            let bounds = ed.scene.bounds();
+            ed.camera.frame(bounds);
+            ed.show_panels = true;
+            ed.uv_view.open = true;
+            let ctx = egui::Context::default();
+            uv_frame(&mut ed, &ctx, vec![]);
+            ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+            click_uv_button(&mut ed, &ctx, component);
+            let picks: &[f32] = if component == "UV points" { &[-0.99, 0., 0.99] } else { &[-0.5, 0.5] };
+            for (i, &value) in picks.iter().enumerate() {
+                let mut p = Vec3::ZERO;
+                p[1 - axis] = value;
+                ed.modifiers.shift = i > 0;
+                let pos = ed.retopo_project(p).unwrap();
+                assert!(ed.pick_uv_component(pos));
+            }
+            ed.modifiers.shift = false;
+            assert_eq!(ed.uv_view.selection_count(), picks.len());
+            click_uv_button(&mut ed, &ctx, label);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ed.can_undo() {
+                assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
+                uv_frame(&mut ed, &ctx, vec![]);
+            }
+            assert_eq!(ed.uv_view.selection_count(), picks.len());
+            assert!(!ed.uv_draft_active());
+            let mut expected = original.clone();
+            for p in expected.uv.iter_mut().flatten() {
+                if p[axis] == 0.58 {
+                    p[axis] = 0.5;
+                }
+            }
+            assert_ne!(expected.uv, original.uv);
+            assert_eq!(ed.scene.active().mesh.to_data(), expected);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            ed.redo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), expected);
+        }
+    }
+
+    #[test]
     fn uv_merge_from_model_picks_preserves_other_corners_and_round_trips() {
         use egui::Event;
         for label in ["At center", "At cursor", "By distance"] {

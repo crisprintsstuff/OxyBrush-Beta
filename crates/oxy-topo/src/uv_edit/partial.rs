@@ -26,7 +26,7 @@ fn indices(side: Side) -> [usize; 2] {
 
 // Connectivity is local to a point. Walking around a slit tip can still
 // join both sides, even if its edge is excluded from the union.
-fn fans(topology: &Topology, uv: &[[Vec2; 3]], cuts: &Cuts) -> Vec<usize> {
+pub(super) fn fans(topology: &Topology, uv: &[[Vec2; 3]], cuts: &Cuts) -> Vec<usize> {
     let mut parent: Vec<_> = (0..uv.len() * 3).collect();
     for (&edge, &(a, other)) in &topology.edges {
         let Some(b) = other else { continue };
@@ -189,18 +189,27 @@ pub fn split_components(
         let origin = uv[id / 3][id % 3].as_dvec2();
         corners[id / 3][id % 3] = (origin + dir.normalize_or_zero() * heights[id] * 0.04).as_vec2();
     }
-    let mut moving = vec![false; uv.len()];
-    let mut placed = Vec::new();
     for (i, &id) in after.iter().enumerate() {
         if corners[id / 3][id % 3] != uv[i / 3][i % 3] {
             corners[i / 3][i % 3] = corners[id / 3][id % 3];
-            moving[i / 3] = true;
         }
     }
-    for (f, &changed) in moving.iter().enumerate() {
-        if changed {
+    if !safe_edit(&topology, uv, &corners, &cuts) {
+        return Err(UvEditError::SplitGap);
+    }
+    Ok(ComponentSplit { corners, borders: cuts.into_iter().collect(), extension })
+}
+
+/// Only requested cuts may change connectivity. Overlaps between two
+/// untouched triangles do not block a local edit elsewhere.
+pub(super) fn safe_edit(topology: &Topology, uv: &[[Vec2; 3]], corners: &[[Vec2; 3]], cuts: &Cuts) -> bool {
+    let mut moving = vec![false; uv.len()];
+    let mut placed = Vec::new();
+    for (f, changed) in moving.iter_mut().enumerate() {
+        *changed = corners[f] != uv[f];
+        if *changed {
             if !valid_edit(uv[f], corners[f]) {
-                return Err(UvEditError::SplitGap);
+                return false;
             }
             placed.push(corners[f]);
         }
@@ -208,16 +217,13 @@ pub fn split_components(
     for (&edge, &(a, other)) in &topology.edges {
         if let Some(b) = other {
             let welded = a.endpoints(uv) == b.endpoints(uv) && !cuts.contains(&edge);
-            if welded != (a.endpoints(&corners) == b.endpoints(&corners)) {
-                return Err(UvEditError::SplitGap);
+            if welded != (a.endpoints(corners) == b.endpoints(corners)) {
+                return false;
             }
         }
     }
     let (overlap, complete) = check_overlaps(&placed);
-    if !complete || !overlap.is_empty() || !clear_of_unselected_uvs(uv, &moving, &placed) {
-        return Err(UvEditError::SplitGap);
-    }
-    Ok(ComponentSplit { corners, borders: cuts.into_iter().collect(), extension })
+    complete && overlap.is_empty() && clear_of_unselected_uvs(uv, &moving, &placed)
 }
 
 #[cfg(test)]
