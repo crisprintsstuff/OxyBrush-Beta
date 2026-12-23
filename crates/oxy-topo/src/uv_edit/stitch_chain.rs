@@ -1,5 +1,5 @@
 //! Join one continuous pair of shell borders in the existing UV layout.
-use super::{Bounds, GUTTER, Side, Tile, Topology, UvEdge, UvEditError, pins::fit_charts, root, valid_edit};
+use super::{Bounds, GUTTER, Side, Tile, Topology, UvEdge, UvEditError, pins::stitch_seed, root, valid_edit};
 use crate::{
     unwrap::{check_overlaps, clear_of_unselected_uvs},
     uv_cut::UvCutTopology,
@@ -243,12 +243,34 @@ fn fit_border(
         before.push(uvs[i]);
         desired.push(uv);
     }
-    let fitted = fit_charts(&cut, &before, &desired, &anchors, false).ok_or(if has_pins {
+    let fitted = stitch_seed(&cut, &before, &desired, &anchors).ok_or(if has_pins {
         UvEditError::StitchPins
     } else {
         UvEditError::StitchFold
     })?;
-    let relaxed = super::relax::relax_stitch(positions, &cut, &fitted, &anchors).ok();
+    let valid = |uv: &[[Vec2; 3]]| before.iter().zip(uv).all(|(&old, &new)| valid_edit(old, new));
+    let mut fits = Vec::new();
+    if valid(&fitted) {
+        if let Ok(relaxed) = super::relax::relax_stitch(positions, &cut, &fitted, &anchors) {
+            fits.push(relaxed);
+        }
+        fits.push(fitted.clone());
+    }
+    // A single edge determines a similarity. For curved joins, retry if
+    // the harmonic displacement folds the chart or introduces stretch.
+    if edges.len() > 1 {
+        let source: Vec<_> = cut.triangles.iter().map(|t| t.map(|i| cut.source_vertices[i])).collect();
+        let score = |uv: &[[Vec2; 3]]| crate::unwrap::stretch_count(positions, &source, uv);
+        if (fits.is_empty() || score(&fitted) > score(&before))
+            && let Some(repaired) = repair_border(positions, &cut, &fitted, &anchors, &before)
+        {
+            fits.push(repaired);
+            fits.sort_by_cached_key(|uv| score(uv));
+        }
+    }
+    if fits.is_empty() {
+        return Err(if has_pins { UvEditError::StitchPins } else { UvEditError::StitchFold });
+    }
     let mut corners = uvs.to_vec();
     let mut error = UvEditError::StitchOverlap;
     let can_move =
@@ -256,6 +278,9 @@ fn fit_border(
     let pair: Vec<_> = islands.iter().map(|&id| id == fixed || id == moving).collect();
     let mut blocked = None;
     let mut try_fit = |candidate: &[[Vec2; 3]], blocked: &mut Option<Vec<[Vec2; 3]>>| {
+        if !valid(candidate) {
+            return false;
+        }
         for (dst, src) in corners.iter_mut().zip(&selected).filter_map(|(face, &m)| m.then_some(face)).zip(candidate) {
             *dst = *src;
         }
@@ -290,23 +315,92 @@ fn fit_border(
         }
         StitchPreview { joined: StitchedChain { corners, edges: edges.to_vec() }, borders, relocated }
     };
-    // Exhaust both anchored fits before considering a change in placement.
-    if relaxed.iter().chain([&fitted]).any(|fit| try_fit(fit, &mut blocked)) {
+    // Exhaust anchored fits before considering a change in placement.
+    if fits.iter().any(|fit| try_fit(fit, &mut blocked)) {
         return Ok(finish(corners, false));
     }
-    if mode != Fit::Fixed && !has_pins && explicit && blocked.is_none() {
+    if mode != Fit::Fixed && !has_pins && explicit && blocked.is_none() && valid(&fitted) {
         let sides = edges.iter().map(|e| pairs[e].0);
         let found = open_ends(sides, uvs, &fitted).any(|opened| blocked.is_none() && try_fit(&opened, &mut blocked));
         if found {
             return Ok(finish(corners, false));
         }
     }
-    let mut corners = blocked.ok_or(error)?;
-    place_pair(&mut corners, &pair)?;
-    if !exact_join(topology, edges, uvs, &corners, &pair) {
-        return Err(UvEditError::StitchFold);
-    }
+    let blocked = blocked.ok_or(error)?;
+    let corners = place_pair(&blocked, &pair, |trial| exact_join(topology, edges, uvs, trial, &pair))?;
     Ok(finish(corners, true))
+}
+
+// Rebalance a local band using the same surface metric as chart flattening.
+// A free outline can improve curved borders considerably, but can also close
+// gaps between fingers. If that happens, constrain the more distant rim.
+fn repair_border(
+    positions: &[Vec3],
+    cut: &UvCutTopology,
+    seed: &[[Vec2; 3]],
+    anchors: &[usize],
+    before: &[[Vec2; 3]],
+) -> Option<Vec<[Vec2; 3]>> {
+    let points: Vec<_> = cut.source_vertices.iter().map(|&v| positions[v as usize].as_dvec3()).collect();
+    let mut fixed = vec![false; points.len()];
+    for &i in anchors {
+        fixed[cut.triangles[i / 3][i % 3]] = true;
+    }
+    // The metric solver assumes positive winding. Reflect a clockwise
+    // chart for the solve and undo that reflection before validation.
+    let sign = super::signed_area(before[0]).signum();
+    let reflect = |p: DVec2| DVec2::new(p.x, p.y * sign);
+    let mut initial = vec![DVec2::ZERO; points.len()];
+    let mut rim = HashSet::new();
+    for (&face, uv) in cut.triangles.iter().zip(seed) {
+        for i in 0..3 {
+            let (a, b) = (face[i], face[(i + 1) % 3]);
+            initial[a] = reflect(uv[i].as_dvec2());
+            if !rim.remove(&(b, a)) {
+                rim.insert((a, b));
+            }
+        }
+    }
+    let mut distance: Vec<_> = fixed.iter().map(|&pin| if pin { 0 } else { usize::MAX }).collect();
+    // Freeze the rest of large charts. Advance a whole ring at a time
+    // so the solve is independent of triangle order.
+    for ring in 1..=24 {
+        for face in &cut.triangles {
+            if face.iter().any(|&v| distance[v] < ring) {
+                for &v in face {
+                    distance[v] = distance[v].min(ring);
+                }
+            }
+        }
+    }
+    for (radius, constrain) in [(24, false), (12, true)] {
+        for (v, &d) in distance.iter().enumerate() {
+            fixed[v] = d == 0 || d > radius;
+        }
+        if constrain {
+            for &(a, b) in &rim {
+                fixed[a] |= distance[a] > 3;
+                fixed[b] |= distance[b] > 3;
+            }
+        }
+        // Bound each attempt separately so a large chart cannot consume
+        // the second solve’s budget before its rim is constrained.
+        let mut budget = 800_000;
+        let solved = crate::unwrap::balance_density(&points, &cut.triangles, initial.clone(), &fixed, &mut budget)?;
+        let corners: Vec<_> = cut.triangles.iter().map(|face| face.map(|i| reflect(solved[i]).as_vec2())).collect();
+        if !before.iter().zip(&corners).all(|(&old, &new)| valid_edit(old, new)) || !clear_inside(&corners) {
+            continue;
+        }
+        let locked: Vec<_> =
+            cut.triangles.iter().flatten().enumerate().filter_map(|(corner, &v)| fixed[v].then_some(corner)).collect();
+        if let Ok(relaxed) = super::relax::relax_stitch(positions, cut, &corners, &locked)
+            && clear_inside(&relaxed)
+        {
+            return Some(relaxed);
+        }
+        return Some(corners);
+    }
+    None
 }
 
 // A short selection can leave the next border edges sitting on top of
@@ -380,7 +474,11 @@ fn clear_inside(corners: &[[Vec2; 3]]) -> bool {
 // Translate the entire pair by a single offset, with no rescaling. Reserve
 // stationary triangles in the same tile grid as Cut. When the tile is
 // crowded, try a separate staging area to the right of all occupied UVs.
-fn place_pair(corners: &mut [[Vec2; 3]], pair: &[bool]) -> Result<(), UvEditError> {
+fn place_pair(
+    corners: &[[Vec2; 3]],
+    pair: &[bool],
+    preserves_welds: impl Fn(&[[Vec2; 3]]) -> bool,
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     let mut bounds = Bounds::EMPTY;
     let mut tile = Tile::default();
     let mut right = 1.0_f64;
@@ -398,8 +496,25 @@ fn place_pair(corners: &mut [[Vec2; 3]], pair: &[bool]) -> Result<(), UvEditErro
             tile.mark(obstacle);
         }
     }
-    let origin = tile.place(bounds.hi - bounds.lo).unwrap_or_else(|| DVec2::new(right.ceil() + GUTTER, GUTTER));
-    let offset = origin - bounds.lo;
+    let in_tile = tile.place(bounds.hi - bounds.lo);
+    // Adding a large positive U offset can round a thin triangle through
+    // zero area. Retry near zero on the opposite side, always translating
+    // from the untouched pair and checking every stationary triangle.
+    let right = DVec2::new(right.ceil() + GUTTER, GUTTER);
+    let left = DVec2::new(bounds.lo.x - bounds.hi.x - GUTTER, GUTTER);
+    let mut error = UvEditError::StitchOverlap;
+    for origin in in_tile.into_iter().chain([right, left]) {
+        let mut trial = corners.to_vec();
+        match translate_pair(&mut trial, pair, origin - bounds.lo) {
+            Ok(()) if preserves_welds(&trial) => return Ok(trial),
+            Ok(()) => error = UvEditError::StitchFold,
+            Err(reason) => error = reason,
+        }
+    }
+    Err(error)
+}
+
+fn translate_pair(corners: &mut [[Vec2; 3]], pair: &[bool], offset: DVec2) -> Result<(), UvEditError> {
     let mut moved = Vec::new();
     for (face, &joined) in corners.iter_mut().zip(pair) {
         if joined {
@@ -513,6 +628,77 @@ mod tests {
             }
         }
         Strip { positions, triangles, uv, border }
+    }
+
+    #[test]
+    fn curved_uv_stitch_repairs_a_folded_seed_in_both_windings() {
+        for sign in [1., -1.] {
+            let Strip { mut positions, mut triangles, mut uv, border } = strip();
+            for (f, t) in triangles.iter().enumerate() {
+                for (p, &v) in uv[f].iter_mut().zip(t) {
+                    *p = positions[v as usize].truncate();
+                    p.y *= sign;
+                    if f >= 6 {
+                        p.x += 4.;
+                    } else if v == 4 {
+                        p.x += 2.5;
+                    }
+                }
+            }
+            // The moving strip is one cell wide. Harmonic displacement
+            // alone pulls the seam through its far edge at the sharp bend.
+            let cut = UvCutTopology::from_seams(&triangles[6..], &[]).unwrap();
+            let mut targets = uv[6..].to_vec();
+            let mut anchors = Vec::new();
+            for (f, t) in triangles[6..].iter().enumerate() {
+                for (i, &v) in t.iter().enumerate() {
+                    if v % 3 == 1 {
+                        anchors.push(f * 3 + i);
+                        targets[f][i].x = if v == 4 { 3.5 } else { 1.0 };
+                    }
+                }
+            }
+            let seed = stitch_seed(&cut, &uv[6..], &targets, &anchors).unwrap();
+            assert!(seed.iter().zip(&uv[6..]).any(|(&new, &old)| !valid_edit(old, new)));
+            positions.extend([Vec3::ZERO, Vec3::X, Vec3::Y]);
+            triangles.push([12, 13, 14]);
+            uv.push([Vec2::new(-0., -8.), Vec2::new(-1., -8.), Vec2::new(-1., -7.)]);
+            let preview = preview_stitch_fixed(&positions, &triangles, &uv, &border, &[0, 36]).unwrap();
+            let joined = &preview.joined.corners;
+            assert!(!preview.relocated);
+            assert_eq!(preview.joined.edges, [[1, 4], [4, 7], [7, 10]]);
+            assert_eq!(&joined[..6], &uv[..6]);
+            assert_eq!(
+                joined[12].map(|p| p.to_array().map(f32::to_bits)),
+                uv[12].map(|p| p.to_array().map(f32::to_bits))
+            );
+            assert!(joined.iter().zip(&uv).all(|(&new, &old)| valid_edit(old, new)));
+            assert!(clear_inside(joined));
+            for i in anchors {
+                assert_eq!(joined[6 + i / 3][i % 3], targets[i / 3][i % 3]);
+            }
+            assert!(matches!(
+                preview_stitch_fixed(&positions, &triangles, &uv, &border, &[18]),
+                Err(UvEditError::StitchPins)
+            ));
+        }
+    }
+
+    #[test]
+    fn uv_stitch_retries_translation_when_rounding_collapses_a_thin_tip() {
+        // A unit-tall pair cannot fit inside the base tile. The tip is
+        // narrower than an f32 step above one, but representable near zero.
+        let tip = [Vec2::ZERO, Vec2::new(1e-8, 0.), Vec2::new(0., 1.)];
+        let other = [Vec2::X, Vec2::ONE, Vec2::new(0.5, 0.5)];
+        let mut faces = [tip, other];
+        assert_eq!(
+            translate_pair(&mut faces, &[true, false], DVec2::new(1. + GUTTER, GUTTER)),
+            Err(UvEditError::StitchFold)
+        );
+        let faces = place_pair(&[tip, other], &[true, false], |_| true).unwrap();
+        assert!(valid_edit(tip, faces[0]));
+        assert!(faces[0].iter().all(|p| p.x < 0.));
+        assert_eq!(faces[1], other);
     }
 
     #[test]
