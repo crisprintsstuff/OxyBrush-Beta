@@ -502,6 +502,25 @@ a moving patch blocks the whole edit. Cancel retains the selection.
 Apply keeps the faces selected and records one Undo step. Texture pixels
 stay in place, so the moved faces may show a different part of the texture.
 
+### Split UV points and partial seams
+
+In **Inspect**, use **Split points…** on shared UV points to give each
+incident polygon its own copy. Keep the triangles inside each polygon
+together. **Split edges…** opens a narrow gap along selected welded edges
+without translating a whole patch. A run can end inside the shell. A tip
+surrounded by connected faces stays together.
+
+A lone edge with two closed tips cannot open by itself in per-corner UVs.
+Preview one additional adjoining edge in that case and warn before Apply.
+Select a second edge yourself to choose the direction. Prefer a straight
+continuation and keep hidden diagonals intact. Never extend a longer run.
+
+Move only split copies, using a small fraction of the local triangle height.
+Keep pins, other UVs, the source geometry and saved seam marks untouched.
+Check the actual rounded UVs for the exact new borders, winding and overlap.
+Cancel keeps the selection. Apply records one Undo step. Use **Cut** for
+full separation with rigid placement instead.
+
 ### Cut and stitch a UV layout
 
 Apply a layout, then choose **UV edges** in the UV pane. Click an edge to

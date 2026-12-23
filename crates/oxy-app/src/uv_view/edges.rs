@@ -6,6 +6,7 @@ use oxy_topo::uv_edit::UvEdge;
 
 pub(super) enum EdgeEdit {
     Cut(Vec<UvEdge>),
+    Split(Vec<UvEdge>),
     Preview(StitchRequest),
 }
 
@@ -35,6 +36,14 @@ impl EdgeEditor {
                 .clicked()
             {
                 action = Some(EdgeEdit::Cut(self.selection.keys().copied().collect()));
+            }
+            if ui
+                .add_enabled(enabled && can_cut, egui::Button::new("Split edges…"))
+                .on_hover_text("Preview a narrow opening along the selected edges. A lone interior edge may need one adjoining edge.")
+                .on_disabled_hover_text("Select welded edges inside a UV shell")
+                .clicked()
+            {
+                action = Some(EdgeEdit::Split(self.selection.keys().copied().collect()));
             }
             let mut borders = self.selection.iter();
             let stitch = match (borders.next(), borders.next(), borders.next()) {

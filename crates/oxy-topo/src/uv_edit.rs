@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 mod face_groups;
 mod merge;
+mod partial;
 mod pins;
 mod region_unwrap;
 mod regions;
@@ -15,6 +16,7 @@ mod stitch_chain;
 mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use merge::{MergeMode, merge_points};
+pub use partial::{ComponentSplit, SplitSelection, split_components};
 pub use region_unwrap::{auto_unwrap_selected_faces, unwrap_seam_region};
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
@@ -44,6 +46,8 @@ pub enum UvEditError {
     CutSelection,
     IncompleteCut,
     SplitSelection,
+    SplitPoints,
+    SplitGap,
     SplitPins,
     SplitPlacement,
     StitchSelection,
@@ -77,6 +81,8 @@ impl std::fmt::Display for UvEditError {
             Self::CutSelection => "Select interior edges of a UV island to cut.",
             Self::IncompleteCut => "Extend the cut between island borders or close it into a loop.",
             Self::SplitSelection => "Select part of a UV shell. Whole shells are already separate.",
+            Self::SplitPoints => "Select a UV point shared by several polygons.",
+            Self::SplitGap => "Cannot open this seam safely. Extend the selection or try a different edge.",
             Self::SplitPins => "The split would move a pinned UV. Unpin it or change the selection.",
             Self::SplitPlacement => "Cannot safely separate these faces. Check for overlapping UVs or try a smaller patch.",
             Self::StitchSelection => "Select a continuous seam between two shells. Pick one side or both matching sides along the entire run.",

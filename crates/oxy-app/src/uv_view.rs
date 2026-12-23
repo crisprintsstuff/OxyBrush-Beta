@@ -203,6 +203,7 @@ enum LayoutRequest {
     UnwrapRegion,
     UnwrapFaces,
     SplitFaces,
+    SplitPoints(Vec<u32>),
     Transform { islands: Vec<u32>, transform: DAffine2 },
     TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: DAffine2 },
 }
@@ -221,6 +222,7 @@ enum DraftOperation {
     Unwrap { outside_base_tile: bool },
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
+    SplitComponents { extension: Option<[u32; 2]> },
     SplitFaces { patches: usize, outside_base_tile: bool },
     Merge { outside_base_tile: bool },
     StitchChain { previous_stretch: usize, outside_base_tile: bool, sides: Box<edges::StitchSides> },
@@ -620,6 +622,7 @@ impl UvView {
                             | DraftOperation::RelaxSelected { .. }
                             | DraftOperation::UnwrapFaces { .. }
                             | DraftOperation::SplitFaces { .. }
+                            | DraftOperation::SplitComponents { .. }
                     ) {
                         self.clear_islands();
                     }
@@ -794,6 +797,13 @@ impl UvView {
                     }
                     if outside_base_tile {
                         ui.small("The join extends outside the tile. Use Pack all after applying to fit it.");
+                    }
+                }
+                DraftOperation::SplitComponents { extension } => {
+                    if let Some([a, b]) = extension {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("Includes one extra edge ({a}–{b}) to open the tip. Select two edges to choose the direction."));
+                    } else {
+                        ui.small("Local split · Other UVs fixed");
                     }
                 }
                 DraftOperation::SplitFaces { patches, outside_base_tile } => {
@@ -1008,7 +1018,7 @@ impl UvView {
         if editing_edges
             && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
         {
-            action = Some(if matches!(edit, EdgeEdit::Preview(_)) {
+            action = Some(if matches!(edit, EdgeEdit::Preview(_) | EdgeEdit::Split(_)) {
                 LayoutAction::Preview(LayoutRequest::Edge(edit))
             } else {
                 LayoutAction::Edit(LayoutRequest::Edge(edit))
@@ -1035,6 +1045,16 @@ impl UvView {
             && showing_components
             && let Some(layout) = &self.layout
         {
+            if editing_points
+                && !show_regions
+                && ui
+                    .add_enabled(pending.is_none() && !self.points.is_empty(), egui::Button::new("Split points…"))
+                    .on_hover_text("Preview separate UV copies for each polygon at the selected points")
+                    .on_disabled_hover_text("Select shared UV points")
+                    .clicked()
+            {
+                action = Some(LayoutAction::Preview(LayoutRequest::SplitPoints(self.points.iter().copied().collect())));
+            }
             if editing_points
                 && !show_regions
                 && let Some(mode) =
@@ -1095,12 +1115,13 @@ impl UvView {
                         | DraftOperation::ReunwrapIsland { .. }
                         | DraftOperation::UnwrapFaces { .. }
                         | DraftOperation::SplitFaces { .. }
+                        | DraftOperation::SplitComponents { .. }
                         | DraftOperation::UnwrapRegion { .. }
                 ) {
                     let label = match draft.operation {
                         DraftOperation::UnwrapGroups { extra: 0, .. } => "Show group borders",
                         DraftOperation::UnwrapGroups { .. } | DraftOperation::UnwrapRegion { .. } => "Show cuts",
-                        DraftOperation::SplitFaces { .. } => "Split borders",
+                        DraftOperation::SplitFaces { .. } | DraftOperation::SplitComponents { .. } => "Split borders",
                         _ => "Proposed seams",
                     };
                     if !draft.proposed.is_empty() {
@@ -1713,12 +1734,18 @@ impl Editor {
                 || unwrap_faces
                 || matches!(
                     request,
-                    LayoutRequest::RelaxShells(_) | LayoutRequest::Merge { .. } | LayoutRequest::SplitFaces
+                    LayoutRequest::RelaxShells(_)
+                        | LayoutRequest::Merge { .. }
+                        | LayoutRequest::SplitFaces
+                        | LayoutRequest::SplitPoints(_)
+                        | LayoutRequest::Edge(EdgeEdit::Split(_))
                 ),
             message: match &request {
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
                 LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
+                LayoutRequest::SplitPoints(_) => "Splitting UV points…",
+                LayoutRequest::Edge(EdgeEdit::Split(_)) => "Splitting UV edges…",
                 LayoutRequest::SplitFaces => "Splitting selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
@@ -1731,6 +1758,17 @@ impl Editor {
                 LayoutRequest::Transform { .. } | LayoutRequest::TransformCorners { .. } => "Updating UVs…",
             },
             worker: std::thread::spawn(move || {
+                let split = |selection| {
+                    uv_edit::split_components(&triangles, &uvs, selection, &diagonals, &pins)
+                        .map(|result| {
+                            (
+                                DraftOperation::SplitComponents { extension: result.extension },
+                                result.corners,
+                                result.borders,
+                            )
+                        })
+                        .map_err(|error| error.to_string())
+                };
                 let manual_error = |error: uv_edit::UvEditError| {
                     if extra == ExtraCuts::Forbid
                         && matches!(
@@ -1777,6 +1815,8 @@ impl Editor {
                             .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
                             .map_err(|error| error.to_string())
                     }
+                    LayoutRequest::SplitPoints(ref points) => split(uv_edit::SplitSelection::Points(points)),
+                    LayoutRequest::Edge(EdgeEdit::Split(ref edges)) => split(uv_edit::SplitSelection::Edges(edges)),
                     LayoutRequest::SplitFaces => {
                         uv_edit::split_selected_faces(&triangles, &uvs, &selected_faces, &pins)
                             .map(|result| {
@@ -2004,6 +2044,7 @@ impl Editor {
                         | DraftOperation::RelaxSelected { .. }
                         | DraftOperation::UnwrapFaces { .. }
                         | DraftOperation::SplitFaces { .. }
+                        | DraftOperation::SplitComponents { .. }
                 )
             },
         );
@@ -2056,6 +2097,7 @@ impl Editor {
                 | DraftOperation::RelaxSelected { .. }
                 | DraftOperation::UnwrapFaces { .. }
                 | DraftOperation::SplitFaces { .. }
+                | DraftOperation::SplitComponents { .. }
         );
         let outside_tile = matches!(
             &draft.operation,
@@ -2082,6 +2124,31 @@ impl Editor {
                 }
             },
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
+            DraftOperation::SplitComponents { .. } => {
+                // Carry both copies into the new layout. The old fan and edge
+                // representatives now identify only one side of each split.
+                let view = &mut self.uv_view;
+                if view.component == Component::Point {
+                    if let Some(old) = &view.layout {
+                        view.points = old
+                            .fans
+                            .iter()
+                            .zip(&draft.layout.fans)
+                            .filter_map(|(old, &new)| view.points.contains(old).then_some(new))
+                            .collect();
+                    }
+                    ("Split UV points", "Split UV points")
+                } else {
+                    view.edge_editor.selection = draft
+                        .layout
+                        .edges
+                        .iter()
+                        .filter(|edge| draft.proposed.binary_search(&edge.vertices).is_ok())
+                        .map(|edge| (edge.key(), edge.shared))
+                        .collect();
+                    ("Split UV edges", "Split UV edges")
+                }
+            }
             DraftOperation::SplitFaces { .. } => ("Split selected UV faces", "Split selected UV faces"),
             DraftOperation::Merge { .. } => ("Merge UV points", "Merged UV points"),
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
