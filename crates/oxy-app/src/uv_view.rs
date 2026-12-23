@@ -82,6 +82,7 @@ pub(crate) struct UvView {
     last_pick: Option<line::Click>,
     points: HashSet<u32>,
     faces: HashSet<usize>,
+    active_face: Option<usize>,
     face_overlay: faces::Overlay,
     selection_revision: u64,
     basis: Option<Basis>,
@@ -197,6 +198,7 @@ enum AlignSelection {
 }
 
 enum LayoutRequest {
+    FollowQuads(usize),
     Align(AlignMode, AlignSelection),
     Unwrap,
     UnwrapGroups(GroupCuts),
@@ -225,6 +227,7 @@ impl LayoutRequest {
 }
 
 enum DraftOperation {
+    FollowQuads { quads: usize, previous_stretch: usize, outside_base_tile: bool },
     Align(AlignMode),
     Pack,
     Unwrap { outside_base_tile: bool },
@@ -556,6 +559,7 @@ impl UvView {
             self.edge_editor.clear();
             self.points.clear();
             self.faces.clear();
+            self.active_face = None;
             self.face_overlay = Default::default();
             self.selection_gesture.cancel();
             self.clear_islands();
@@ -663,6 +667,7 @@ impl UvView {
                         DraftOperation::Pack
                             | DraftOperation::RelaxSelected { .. }
                             | DraftOperation::UnwrapFaces { .. }
+                            | DraftOperation::FollowQuads { .. }
                             | DraftOperation::SplitFaces { .. }
                             | DraftOperation::SplitComponents { .. }
                     ) {
@@ -709,6 +714,14 @@ impl UvView {
                     .clicked()
                 {
                     action = Some(LayoutAction::Preview(LayoutRequest::SplitFaces));
+                }
+                let active = self.active_face.filter(|id| self.faces.contains(id));
+                if ui.add_enabled(ready && self.faces.len() >= 2 && active.is_some(), egui::Button::new("Follow Active Quads…"))
+                    .on_hover_text("Extend the bright quad's grid across connected selected quads. Shift-click to change the reference.")
+                    .on_disabled_hover_text("Select connected faces, then Shift-click a reference quad")
+                    .clicked() && let Some(id) = active
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::FollowQuads(id)));
                 }
             });
         }
@@ -850,6 +863,12 @@ impl UvView {
                         ui.colored_label(ui.visuals().warn_fg_color, format!("Includes one extra edge ({a}–{b}) to open the tip. Select two edges to choose the direction."));
                     } else {
                         ui.small("Local split · Other UVs fixed");
+                    }
+                }
+                DraftOperation::FollowQuads { quads, outside_base_tile, .. } => {
+                    ui.small(format!("Reached {quads} of {} faces · Reference and pins fixed", self.faces.len()));
+                    if outside_base_tile {
+                        ui.small("The grid extends outside the base tile.");
                     }
                 }
                 DraftOperation::SplitFaces { patches, outside_base_tile } => {
@@ -1202,7 +1221,8 @@ impl UvView {
                     | DraftOperation::StitchChain { previous_stretch, .. } => {
                         format!("Stretch ({previous_stretch} → {stretch})")
                     }
-                    DraftOperation::RelaxSelected { previous_stretch, .. }
+                    DraftOperation::FollowQuads { previous_stretch, .. }
+                    | DraftOperation::RelaxSelected { previous_stretch, .. }
                     | DraftOperation::UnwrapFaces { previous_stretch, .. } => {
                         format!("Selected stretch ({previous_stretch} → {stretch})")
                     }
@@ -1326,7 +1346,14 @@ impl UvView {
             .map_or(point, |affine| affine.transform_point2(point.as_dvec2()).as_vec2())
         };
         if showing_components && !self.face_overlay.is_empty() {
-            self.face_overlay.paint(&painter, layout, &view, [visible_lo, visible_hi], transformed_point);
+            self.face_overlay.paint(
+                &painter,
+                layout,
+                &view,
+                [visible_lo, visible_hi],
+                self.active_face,
+                transformed_point,
+            );
         }
         let point_click =
             if editing_points { click.map(|pos| layout.pick_pin(view.uv(pos), 7.0 / view.scale, None)) } else { None };
@@ -1695,7 +1722,7 @@ impl Editor {
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
         let unwrap_faces = matches!(request, LayoutRequest::UnwrapFaces);
         let mut selected_faces = match &request {
-            LayoutRequest::UnwrapFaces | LayoutRequest::SplitFaces => {
+            LayoutRequest::UnwrapFaces | LayoutRequest::SplitFaces | LayoutRequest::FollowQuads(_) => {
                 let view = &self.uv_view;
                 if view.component != Component::Face
                     || view.seam_tool != SeamTool::Inspect
@@ -1775,7 +1802,10 @@ impl Editor {
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
         }
-        let seams = if uses_seams || unwrap_faces || matches!(request, LayoutRequest::RelaxShells(_)) {
+        let seams = if uses_seams
+            || unwrap_faces
+            || matches!(request, LayoutRequest::RelaxShells(_) | LayoutRequest::FollowQuads(_))
+        {
             mesh.uv_seams().to_vec()
         } else {
             Vec::new()
@@ -1800,6 +1830,7 @@ impl Editor {
                     LayoutRequest::RelaxShells(_)
                         | LayoutRequest::Align(..)
                         | LayoutRequest::Merge { .. }
+                        | LayoutRequest::FollowQuads(_)
                         | LayoutRequest::SplitFaces
                         | LayoutRequest::SplitPoints(_)
                         | LayoutRequest::Edge(EdgeEdit::Split(_))
@@ -1812,6 +1843,7 @@ impl Editor {
                 LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
                 LayoutRequest::SplitPoints(_) => "Splitting UV points…",
                 LayoutRequest::Edge(EdgeEdit::Split(_)) => "Splitting UV edges…",
+                LayoutRequest::FollowQuads(_) => "Following active quad…",
                 LayoutRequest::SplitFaces => "Splitting selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
@@ -1892,6 +1924,24 @@ impl Editor {
                     }
                     LayoutRequest::SplitPoints(ref points) => split(uv_edit::SplitSelection::Points(points)),
                     LayoutRequest::Edge(EdgeEdit::Split(ref edges)) => split(uv_edit::SplitSelection::Edges(edges)),
+                    LayoutRequest::FollowQuads(active) => uv_edit::follow_active_quads(
+                        &positions,
+                        &triangles,
+                        &uvs,
+                        &diagonals,
+                        &seams,
+                        &pins,
+                        uv_edit::QuadSelection { faces: &selected_faces, active },
+                    )
+                    .map(|result| {
+                        let operation = DraftOperation::FollowQuads {
+                            quads: result.quads,
+                            previous_stretch: result.previous_stretch,
+                            outside_base_tile: result.outside_base_tile,
+                        };
+                        (operation, result.corners, Vec::new())
+                    })
+                    .map_err(|error| error.to_string()),
                     LayoutRequest::SplitFaces => {
                         uv_edit::split_selected_faces(&triangles, &uvs, &selected_faces, &pins)
                             .map(|result| {
@@ -2091,6 +2141,7 @@ impl Editor {
                     } else if matches!(
                         operation,
                         DraftOperation::ReunwrapIsland { .. }
+                            | DraftOperation::FollowQuads { .. }
                             | DraftOperation::SplitFaces { .. }
                             | DraftOperation::UnwrapRegion { .. }
                             | DraftOperation::RelaxSelected { .. }
@@ -2136,6 +2187,7 @@ impl Editor {
                     DraftOperation::Transform { .. }
                         | DraftOperation::RelaxSelected { .. }
                         | DraftOperation::UnwrapFaces { .. }
+                        | DraftOperation::FollowQuads { .. }
                         | DraftOperation::SplitFaces { .. }
                         | DraftOperation::SplitComponents { .. }
                 )
@@ -2190,6 +2242,7 @@ impl Editor {
                 | DraftOperation::Pack
                 | DraftOperation::RelaxSelected { .. }
                 | DraftOperation::UnwrapFaces { .. }
+                | DraftOperation::FollowQuads { .. }
                 | DraftOperation::SplitFaces { .. }
                 | DraftOperation::SplitComponents { .. }
         );
@@ -2198,6 +2251,7 @@ impl Editor {
             DraftOperation::Unwrap { outside_base_tile: true }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
                 | DraftOperation::Merge { outside_base_tile: true }
+                | DraftOperation::FollowQuads { outside_base_tile: true, .. }
                 | DraftOperation::SplitFaces { outside_base_tile: true, .. }
                 | DraftOperation::Cut { outside_base_tile: true }
                 | DraftOperation::StitchChain { outside_base_tile: true, .. }
@@ -2246,6 +2300,7 @@ impl Editor {
                     ("Split UV edges", "Split UV edges")
                 }
             }
+            DraftOperation::FollowQuads { .. } => ("Follow Active Quads", "Applied the reference UV grid"),
             DraftOperation::SplitFaces { .. } => ("Split selected UV faces", "Split selected UV faces"),
             DraftOperation::Merge { .. } => ("Merge UV points", "Merged UV points"),
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
@@ -2273,6 +2328,7 @@ impl Editor {
             self.uv_view.edge_editor.clear();
             self.uv_view.points.clear();
             self.uv_view.faces.clear();
+            self.uv_view.active_face = None;
         }
         self.uv_view.layout = Some(draft.layout);
         self.uv_view.face_overlay = Default::default();

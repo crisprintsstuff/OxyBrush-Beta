@@ -171,6 +171,7 @@ impl Overlay {
         layout: &Layout,
         view: &UvCanvas,
         [lo, hi]: [Vec2; 2],
+        active: Option<usize>,
         transform: impl Fn(Vec2, usize, usize) -> Vec2,
     ) {
         let mut fill = egui::Mesh::default();
@@ -178,6 +179,11 @@ impl Overlay {
         for i in self.triangles() {
             let points @ [a, b, c] = std::array::from_fn(|j| transform(layout.corners[i][j], i, j));
             if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all() {
+                let tint = if self.selected == SELECTED && active == Some(layout.polygons[i]) {
+                    SEAM_COLOR.gamma_multiply(0.65)
+                } else {
+                    tint
+                };
                 let start = fill.vertices.len() as u32;
                 for p in points {
                     fill.colored_vertex(view.screen(p), tint);

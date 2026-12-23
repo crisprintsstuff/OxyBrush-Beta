@@ -261,7 +261,9 @@ impl UvView {
 
     pub(super) fn select_hits(&mut self, hits: Hits, change: Modify) {
         let before = self.selection_count();
+        let previous = self.active_face;
         if change == Modify::Replace {
+            self.active_face = None;
             self.points.clear();
             self.faces.clear();
             self.edge_editor.clear();
@@ -270,6 +272,9 @@ impl UvView {
         if change == Modify::Remove {
             for i in hits.faces {
                 self.faces.remove(&i);
+                if self.active_face == Some(i) {
+                    self.active_face = None;
+                }
             }
             for p in hits.points {
                 self.points.remove(&p);
@@ -281,6 +286,9 @@ impl UvView {
                 self.selected.retain(|id| !hits.shells.contains(id));
             }
         } else {
+            if hits.faces.len() == 1 {
+                self.active_face = hits.faces.iter().next().copied();
+            }
             self.points.extend(hits.points);
             self.faces.extend(hits.faces);
             self.edge_editor.selection.extend(hits.edges);
@@ -292,7 +300,7 @@ impl UvView {
                 self.selected.extend(new);
             }
         }
-        if change == Modify::Replace || before != self.selection_count() {
+        if change == Modify::Replace || before != self.selection_count() || previous != self.active_face {
             self.basis = None;
             self.refresh_faces();
             self.selection_revision = self.selection_revision.wrapping_add(1);

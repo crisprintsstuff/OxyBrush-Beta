@@ -15973,6 +15973,62 @@ mod tests {
     }
 
     #[test]
+    fn uv_follow_active_quads_uses_last_pick_and_applies_only_after_preview() {
+        let mut ed = welded_uv_card();
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let mut bent = mesh.uvs().to_vec();
+        for p in bent.iter_mut().flatten() {
+            if p.x > 0.7 && p.y > 0.7 {
+                p.x -= 0.08;
+            }
+        }
+        assert!(mesh.swap_uvs(&mut bent));
+        let original = mesh.to_data();
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV faces");
+        for (i, x) in [-0.5, 0.5, -0.5].into_iter().enumerate() {
+            ed.modifiers.shift = i > 0;
+            let pos = ed.retopo_project(Vec3::new(x, 0.2, 0.)).unwrap();
+            assert!(ed.pick_uv_component(pos));
+        }
+        ed.modifiers.shift = false;
+        for apply in [false, true] {
+            assert_eq!(ed.uv_view.selection_count(), 2);
+            click_uv_button(&mut ed, &ctx, "Follow Active Quads…");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ed.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                uv_frame(&mut ed, &ctx, vec![]);
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec();
+            assert_ne!(preview, original.uv);
+            for ((tri, uv), before) in original.triangles.iter().zip(&preview).zip(&original.uv) {
+                for i in 0..3 {
+                    if original.positions[tri[i] as usize].x > 0. {
+                        assert!((uv[i].x - 0.8).abs() < 1e-5);
+                    } else {
+                        assert_eq!(uv[i], before[i]);
+                    }
+                }
+            }
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            assert_eq!(ed.scene.active().mesh.uvs(), if apply { &preview } else { &original.uv });
+        }
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        let applied = ed.scene.active().mesh.to_data();
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), applied);
+    }
+
+    #[test]
     fn uv_partial_splits_preview_cancel_and_keep_both_sides_after_apply() {
         for (mode, action, y) in [("UV points", "Split points…", 0.79), ("UV edges", "Split edges…", 0.1)] {
             let mut ed = welded_uv_card();
