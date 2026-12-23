@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use egui::{PointerButton, Pos2, Rect, Response, Ui};
 use glam::Vec2;
-use oxy_topo::uv_edit::UvEdge;
+use oxy_topo::uv_edit::{StitchPreview, UvEdge};
 
 pub(super) enum EdgeEdit {
     Cut(Vec<UvEdge>),
@@ -14,6 +14,7 @@ pub(super) enum StitchRequest {
     Pair([UvEdge; 2]),
     Chain(Vec<UvEdge>),
     Hold { border: Vec<UvEdge>, side: usize },
+    Relax { fit: Arc<StitchPreview>, settings: JoinSettings },
 }
 
 #[derive(Default)]
@@ -158,9 +159,20 @@ pub(super) fn edge_distance_sq([a, b]: [Pos2; 2], pointer: Pos2) -> f32 {
     (pointer - (a + ab * t)).length_sq()
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct JoinSettings {
+    // Which original label corresponds to the first border of the fit?
+    pub reference: usize,
+    pub passes: u8,
+    pub both: bool,
+}
+
 /// Labels follow the original shells even when the fit direction changes.
 pub(super) struct StitchSides {
-    pub borders: [Vec<UvEdge>; 2],
+    // All strengths, including Off, start from this immutable fit.
+    pub fit: Arc<StitchPreview>,
+    settings: JoinSettings,
+    fitted_stretch: Option<usize>,
     pub held: Option<usize>,
     markers: [Vec2; 2],
     pub last_stretch: Option<usize>,
@@ -168,13 +180,20 @@ pub(super) struct StitchSides {
 }
 
 impl StitchSides {
-    pub fn new(mut borders: [Vec<UvEdge>; 2], held: Option<usize>, islands: &[u32], corners: &[[Vec2; 3]]) -> Self {
-        if held == Some(1) {
+    pub fn new(
+        fit: Arc<StitchPreview>,
+        settings: JoinSettings,
+        islands: &[u32],
+        corners: &[[Vec2; 3]],
+        fitted_stretch: Option<usize>,
+    ) -> Self {
+        let mut borders = fit.borders.each_ref();
+        if settings.reference == 1 {
             borders.swap(0, 1);
         }
         // Place each badge inside a real triangle near its shell's center.
         // A bounding-box center alone can land in a hole or on another shell.
-        let markers = borders.each_ref().map(|border| {
+        let markers = borders.map(|border| {
             let id = islands[border[0].face];
             let centers = islands
                 .iter()
@@ -184,10 +203,11 @@ impl StitchSides {
             let center = centers.clone().sum::<Vec2>() / centers.clone().count() as f32;
             centers.min_by(|a, b| a.distance_squared(center).total_cmp(&b.distance_squared(center))).unwrap()
         });
-        Self { borders, held, markers, last_stretch: None, error: None }
+        let held = (!fit.relocated && !settings.both).then_some(settings.reference);
+        Self { fit, settings, fitted_stretch, held, markers, last_stretch: None, error: None }
     }
 
-    pub fn controls(&self, ui: &mut Ui, enabled: bool) -> Option<EdgeEdit> {
+    pub fn controls(&self, ui: &mut Ui, enabled: bool, stretch: usize) -> Option<EdgeEdit> {
         let mut request = None;
         ui.horizontal_wrapped(|ui| {
             for (side, label) in ["Hold A", "Hold B"].into_iter().enumerate() {
@@ -198,11 +218,45 @@ impl StitchSides {
                     .clicked()
                     && !active
                 {
-                    request = Some(EdgeEdit::Preview(StitchRequest::Hold { border: self.borders[side].clone(), side }));
+                    let index = usize::from(side != self.settings.reference);
+                    let border = self.fit.borders[index].clone();
+                    request = Some(EdgeEdit::Preview(StitchRequest::Hold { border, side }));
                 }
             }
-            if let Some(count) = self.last_stretch {
+            if !self.fit.relocated
+                && ui
+                    .add_enabled(enabled, egui::Button::selectable(self.settings.both, "Both sides"))
+                    .on_hover_text(
+                        "Release the held side and relax across the weld. Starts at Medium if relaxation is off.",
+                    )
+                    .clicked()
+                && !self.settings.both
+            {
+                let passes = if self.settings.passes == 0 { 16 } else { self.settings.passes };
+                request = Some(EdgeEdit::Preview(StitchRequest::Relax {
+                    fit: self.fit.clone(),
+                    settings: JoinSettings { both: true, passes, ..self.settings },
+                }));
+            }
+            if let Some(count) = self.fitted_stretch {
+                ui.small(format!("Join stretch {count} → {stretch}"))
+                    .on_hover_text("Stretch warnings across the layout before and after relaxing this join.");
+            } else if let Some(count) = self.last_stretch {
                 ui.small(format!("Previous stretch {count}"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Relax join").on_hover_text(
+                "Reduce stretch near the weld. Pins and held shells stay fixed. Changing the held side starts a new fit.",
+            );
+            for (label, passes) in [("Off", 0), ("Light", 4), ("Medium", 16), ("Strong", 64)] {
+                let active = self.settings.passes == passes;
+                if ui.add_enabled(enabled, egui::Button::selectable(active, label)).clicked() && !active {
+                    request = Some(EdgeEdit::Preview(StitchRequest::Relax {
+                        fit: self.fit.clone(),
+                        settings: JoinSettings { passes, both: passes != 0 && self.settings.both, ..self.settings },
+                    }));
+                }
             }
         });
         if let Some(error) = &self.error {

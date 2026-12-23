@@ -16202,6 +16202,91 @@ mod tests {
     }
 
     #[test]
+    fn uv_relax_join_previews_from_the_fit_and_undoes_with_the_stitch() {
+        let mut ed = editor_with_uv_card();
+        let positions = (0..9).map(|v| Vec3::new((v % 3) as f32, (v / 3) as f32, 0.)).collect();
+        let mut data = Mesh::new(
+            positions,
+            vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [3, 4, 7], [3, 7, 6], [4, 5, 8], [4, 8, 7]],
+        )
+        .to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|tri| {
+                let right = tri.iter().any(|&i| data.positions[i as usize].x == 2.);
+                tri.map(|v| {
+                    let p = data.positions[v as usize].truncate();
+                    let offset = if right { 0.3 } else { 0. };
+                    p * 0.3 + Vec2::new(offset + if p == Vec2::ONE { 0.12 } else { 0. }, 0.1)
+                })
+            })
+            .collect();
+        ed.scene = Scene::new(Piece::new("Bent seam", Mesh::from_data(data)));
+        let mesh = &ed.scene.active().mesh;
+        let mut edge: Vec<_> = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.x == 1. && p.y < 2.).then_some(i as u32))
+            .collect();
+        edge.sort_unstable();
+        let edge = edge.try_into().unwrap();
+        let original = mesh.to_data();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        let wait = |ed: &mut Editor, label: &str| {
+            click_uv_button(ed, &ctx, label);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let shapes = uv_frame(ed, &ctx, vec![]);
+                if shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Apply UV layout"))
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+        };
+        let preview =
+            |ed: &Editor| ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec();
+        for apply in [false, true] {
+            ed.uv_view.select_test_border(edge);
+            wait(&mut ed, "Stitch chain…");
+            let base = preview(&ed);
+            wait(&mut ed, "Both sides");
+            let medium = preview(&ed);
+            assert_ne!(base, medium);
+            wait(&mut ed, "Strong");
+            wait(&mut ed, "Off");
+            assert_eq!(preview(&ed), base);
+            wait(&mut ed, "Both sides");
+            assert_eq!(preview(&ed), medium);
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            if apply {
+                assert_eq!(ed.scene.active().mesh.uvs(), medium);
+            } else {
+                assert_eq!(ed.scene.active().mesh.to_data(), original);
+                assert!(!ed.can_undo());
+            }
+        }
+        let joined = ed.scene.active().mesh.to_data();
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), joined);
+    }
+
+    #[test]
     fn uv_stitch_direction_refits_from_original_then_applies_only_the_chosen_side() {
         let mut ed = editor_with_uv_card();
         ed.uv_view.open = true;

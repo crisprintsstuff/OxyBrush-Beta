@@ -10,6 +10,7 @@ mod pins;
 mod region_unwrap;
 mod regions;
 mod relax;
+mod relax_join;
 mod reunwrap;
 mod split;
 mod stitch_chain;

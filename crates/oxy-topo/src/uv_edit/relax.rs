@@ -170,7 +170,7 @@ pub fn relax_with_pins(
     uv: &[[Vec2; 3]],
     pins: &[u32],
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
-    relax_faces(positions, triangles, uv, pins, None, &HashSet::new())
+    relax_faces(positions, triangles, uv, pins, None, &HashSet::new(), PASSES)
 }
 
 pub struct RelaxedSelection {
@@ -201,18 +201,19 @@ pub fn relax_selected(
         }
     }
     let marks = marks.iter().map(|&[a, b]| [a.min(b), a.max(b)]).collect();
-    let corners = relax_faces(positions, triangles, uv, pins, Some(&selected), &marks)?;
+    let corners = relax_faces(positions, triangles, uv, pins, Some(&selected), &marks, PASSES)?;
     let previous_stretch = crate::unwrap::stretched_faces(positions, triangles, uv).filter(|&i| selected[i]).count();
     Ok(RelaxedSelection { corners, previous_stretch })
 }
 
-fn relax_faces(
+pub(super) fn relax_faces(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     uv: &[[Vec2; 3]],
     pins: &[u32],
     selected: Option<&[bool]>,
     marks: &HashSet<[u32; 2]>,
+    passes: usize,
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     if triangles.len() != uv.len()
         || uv.iter().flatten().any(|p| !p.is_finite())
@@ -238,7 +239,7 @@ fn relax_faces(
         let vertex = *corners.get(pin as usize).ok_or(UvEditError::InvalidLayout)?;
         pinned[vertex] = true;
     }
-    optimize(&faces, uv, corners.as_chunks::<3>().0, &pinned)
+    optimize(&faces, uv, corners.as_chunks::<3>().0, &pinned, passes)
 }
 
 /// A stitched chart already has explicit fan IDs and constraints. Its free
@@ -262,7 +263,7 @@ pub(super) fn relax_stitch(
     for &i in anchors {
         pinned[cut.triangles[i / 3][i % 3]] = true;
     }
-    optimize(&faces, uv, &cut.triangles, &pinned)
+    optimize(&faces, uv, &cut.triangles, &pinned, PASSES)
 }
 
 fn optimize(
@@ -270,6 +271,7 @@ fn optimize(
     uv: &[[Vec2; 3]],
     indices: &[[usize; 3]],
     pinned: &[bool],
+    passes: usize,
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     let mut points = vec![DVec2::ZERO; pinned.len()];
     for (ids, face) in indices.iter().zip(uv) {
@@ -293,7 +295,7 @@ fn optimize(
         .collect();
     let mut candidate_distortion = Vec::new();
     let mut changed = false;
-    for _ in 0..PASSES {
+    for _ in 0..passes {
         let mut moved = false;
         // Move one welded fan at a time. Its outer edges stay fixed during the
         // line search, so a move can be checked against just its incident faces.

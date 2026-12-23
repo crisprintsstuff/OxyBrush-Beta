@@ -609,6 +609,29 @@ run or the other side. **Apply UV layout** records one Undo step. Other
 shells, stored seam marks, pin indices and texture pixels stay unchanged.
 A later unwrap that uses the marks can split the border again.
 
+### Relax after Stitch
+
+**Relax join** starts **Off**. In a Stitch or Stitch chain preview, choose
+**Light**, **Medium** or **Strong** to relax near the weld. A held shell
+stays fixed. Choose **Both sides** to release the hold and let the welded
+points move as a unit. This starts at Medium if relaxation was off. If
+the fit already moves both shells together, choose a strength directly.
+**Off** restores the exact unrelaxed fit. Choosing a new held side starts
+a fresh fit with relaxation off.
+
+The worker starts each adjustment from the same fit. Walk up to 12
+triangle edges from the joined faces along UV connectivity. Keep pins,
+the perimeter of that band and all other UVs fixed. Run at most 4, 16 or
+64 passes of the island relax solver. Check the rounded UVs for flips,
+unintended seam changes and overlaps with both moving and stationary
+faces. Keep the previous preview if checks are incomplete, the number of
+stretch warnings rises or no points can move safely.
+
+**Join stretch** compares warning counts across the whole layout before
+and after relaxation. **Stretch** still compares the committed project to
+the current preview. Check **Overlap** before applying the stitch and
+relaxation together in one Undo step.
+
 ### Relax island interiors
 
 **Relax UVs** in UV view reduces directional stretch in an applied layout.
