@@ -6,13 +6,13 @@ use oxy_topo::uv_edit::UvEdge;
 
 pub(super) enum EdgeEdit {
     Cut(Vec<UvEdge>),
-    Stitch(UvEdge),
     Preview(StitchRequest),
 }
 
 pub(super) enum StitchRequest {
     Pair([UvEdge; 2]),
     Chain(Vec<UvEdge>),
+    Hold { border: Vec<UvEdge>, side: usize },
 }
 
 #[derive(Default)]
@@ -38,24 +38,22 @@ impl EdgeEditor {
             }
             let mut borders = self.selection.iter();
             let stitch = match (borders.next(), borders.next(), borders.next()) {
-                (Some((&edge, false)), None, None) => Some(EdgeEdit::Stitch(edge)),
+                (Some((&edge, false)), None, None) => Some((edge, None)),
                 (Some((&a, false)), Some((&b, false)), None) if a.vertices == b.vertices => {
-                    Some(EdgeEdit::Preview(StitchRequest::Pair([a, b])))
+                    Some((a, Some(b)))
                 }
                 _ => None,
             };
-            let paired = matches!(stitch, Some(EdgeEdit::Preview(_)));
             if ui
-                .add_enabled(enabled && stitch.is_some(), egui::Button::new(if paired { "Stitch…" } else { "Stitch" }))
-                .on_hover_text(if paired {
-                    "Preview joining just this edge. Prefer keeping the pinned or larger shell fixed."
-                } else {
-                    "Bring the matching island to the selected border"
-                })
+                .add_enabled(enabled && stitch.is_some(), egui::Button::new("Stitch…"))
+                .on_hover_text("Preview just this edge. Choose which shell stays fixed before applying.")
                 .on_disabled_hover_text("Select one seam edge on the model or one UV border edge")
                 .clicked()
             {
-                action = stitch;
+                action = stitch.map(|(edge, other)| EdgeEdit::Preview(match other {
+                    Some(other) => StitchRequest::Pair([edge, other]),
+                    None => StitchRequest::Hold {border: vec![edge], side: 0},
+                }));
             }
             let can_join = !self.selection.is_empty() && self.selection.values().all(|&shared| !shared);
             if ui
@@ -149,4 +147,75 @@ pub(super) fn edge_distance_sq([a, b]: [Pos2; 2], pointer: Pos2) -> f32 {
     let ab = b - a;
     let t = ((pointer - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
     (pointer - (a + ab * t)).length_sq()
+}
+
+/// Labels follow the original shells even when the fit direction changes.
+pub(super) struct StitchSides {
+    pub borders: [Vec<UvEdge>; 2],
+    pub held: Option<usize>,
+    markers: [Vec2; 2],
+    pub last_stretch: Option<usize>,
+    pub error: Option<String>,
+}
+
+impl StitchSides {
+    pub fn new(mut borders: [Vec<UvEdge>; 2], held: Option<usize>, islands: &[u32], corners: &[[Vec2; 3]]) -> Self {
+        if held == Some(1) {
+            borders.swap(0, 1);
+        }
+        // Place each badge inside a real triangle near its shell's center.
+        // A bounding-box center alone can land in a hole or on another shell.
+        let markers = borders.each_ref().map(|border| {
+            let id = islands[border[0].face];
+            let centers = islands
+                .iter()
+                .zip(corners)
+                .filter(|(island, _)| **island == id)
+                .map(|(_, &[a, b, c])| (a + b + c) / 3.);
+            let center = centers.clone().sum::<Vec2>() / centers.clone().count() as f32;
+            centers.min_by(|a, b| a.distance_squared(center).total_cmp(&b.distance_squared(center))).unwrap()
+        });
+        Self { borders, held, markers, last_stretch: None, error: None }
+    }
+
+    pub fn controls(&self, ui: &mut Ui, enabled: bool) -> Option<EdgeEdit> {
+        let mut request = None;
+        ui.horizontal_wrapped(|ui| {
+            for (side, label) in ["Hold A", "Hold B"].into_iter().enumerate() {
+                let active = self.held == Some(side);
+                if ui
+                    .add_enabled(enabled, egui::Button::selectable(active, label))
+                    .on_hover_text("Keep this shell at its original UVs. Fit only the other shell.")
+                    .clicked()
+                    && !active
+                {
+                    request = Some(EdgeEdit::Preview(StitchRequest::Hold { border: self.borders[side].clone(), side }));
+                }
+            }
+            if let Some(count) = self.last_stretch {
+                ui.small(format!("Previous stretch {count}"));
+            }
+        });
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
+        request
+    }
+
+    pub fn paint(&self, painter: &egui::Painter, view: &UvCanvas) {
+        let mut points = self.markers.map(|p| view.screen(p));
+        if points[0].distance(points[1]) < 24. {
+            let middle = points[0].lerp(points[1], 0.5);
+            let axis = if points[0] == points[1] { egui::Vec2::X } else { (points[1] - points[0]).normalized() };
+            points = [middle - axis * 13., middle + axis * 13.];
+            for (p, anchor) in points.into_iter().zip(self.markers) {
+                painter.line_segment([p, view.screen(anchor)], egui::Stroke::new(1., super::PROPOSED_COLOR));
+            }
+        }
+        for (side, point) in points.into_iter().enumerate() {
+            let color = if self.held == Some(side) { super::SEAM_COLOR } else { super::PROPOSED_COLOR };
+            painter.circle(point, 10., egui::Color32::BLACK, egui::Stroke::new(1.5, color));
+            painter.text(point, egui::Align2::CENTER_CENTER, ["A", "B"][side], egui::FontId::proportional(12.), color);
+        }
+    }
 }
