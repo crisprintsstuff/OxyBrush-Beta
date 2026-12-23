@@ -15949,7 +15949,7 @@ mod tests {
         check_uv_face_edit("Split Selected Faces…");
     }
 
-    fn check_uv_face_edit(action: &str) {
+    fn welded_uv_card() -> Editor {
         let mut ed = editor_with_uv_card();
         let mut data = ed.scene.active().mesh.to_data();
         // One continuous shell with a shared edge down the middle.
@@ -15969,6 +15969,56 @@ mod tests {
         ed.canvas = [31., 55., 540., 440.];
         ed.uv_view.open = true;
         ed.show_panels = true;
+        ed
+    }
+
+    #[test]
+    fn uv_partial_splits_preview_cancel_and_keep_both_sides_after_apply() {
+        for (mode, action, y) in [("UV points", "Split points…", 0.79), ("UV edges", "Split edges…", 0.1)] {
+            let mut ed = welded_uv_card();
+            let ctx = egui::Context::default();
+            let original = ed.scene.active().mesh.to_data();
+            uv_frame(&mut ed, &ctx, vec![]);
+            ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+            click_uv_button(&mut ed, &ctx, mode);
+            let pos = ed.retopo_project(Vec3::new(-0.01, y, 0.)).unwrap();
+            assert!(ed.pick_uv_component(pos));
+            for apply in [false, true] {
+                assert_eq!(ed.uv_view.selection_count(), 1);
+                click_uv_button(&mut ed, &ctx, action);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ed.uv_draft_active() {
+                    assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    uv_frame(&mut ed, &ctx, vec![]);
+                }
+                assert_eq!(ed.scene.active().mesh.to_data(), original);
+                assert!(!ed.can_undo());
+                let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec();
+                for (t, (before, after)) in original.triangles.iter().zip(original.uv.iter().zip(&preview)) {
+                    for i in 0..3 {
+                        let p = original.positions[t[i] as usize];
+                        assert_eq!(before[i] != after[i], p.x == 0. && (mode == "UV edges" || p.y > 0.));
+                    }
+                }
+                click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+                assert_eq!(ed.scene.active().mesh.uvs(), if apply { &preview } else { &original.uv });
+            }
+            assert_eq!(ed.uv_view.selection_count(), 2);
+            let after = ed.scene.active().mesh.to_data();
+            let saved = oxy_doc::format::encode(&ed.scene.to_data());
+            let reopened = Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+            assert_eq!(reopened.active().mesh.uvs(), after.uv);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            ed.redo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), after);
+        }
+    }
+
+    fn check_uv_face_edit(action: &str) {
+        let mut ed = welded_uv_card();
         let ctx = egui::Context::default();
         let original = ed.scene.active().mesh.to_data();
         uv_frame(&mut ed, &ctx, vec![]);
