@@ -519,8 +519,21 @@ different parts of the model after an edit.
 
 ### Stitch a UV chain
 
-In **UV edges**, select one border edge on the preferred fixed side and
-choose **Stitch chain…**. Follow the matching border in both directions.
+In **UV edges**, click a seam between two shells on the model. Both UV
+copies highlight. **Stitch…** previews just that edge. **Stitch chain…**
+follows the matching border in both directions. Shift-click a continuous
+run or double-click a border to limit the join to the picked edges.
+Count each source edge once. Require both matching sides for the entire
+run when picking pairs. Reject gaps, duplicate sides and mixed shell pairs.
+
+When both sides are selected, prefer to hold the pinned shell fixed, then
+the shell with more triangles. Break ties by lowest source face index.
+Try the other direction before offering to move both shells. Preview the
+joined edges, stretch and overlap before applying. Unrelated UV coordinates
+must remain bit-for-bit identical.
+
+To choose the preferred fixed side, select one border edge in the UV
+pane and choose **Stitch chain…**. Follow the matching border in both directions.
 Stop when either UV fan ends or the neighboring shell changes. To limit
 the join, Shift-click a connected run on the same side before previewing.
 The two sides must share source edges. A split at a common mesh vertex

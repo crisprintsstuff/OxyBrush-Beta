@@ -20,7 +20,7 @@ pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
 pub use split::{SplitFaces, split_selected_faces};
-pub use stitch_chain::{StitchPreview, preview_stitch_chain};
+pub use stitch_chain::{StitchPreview, preview_stitch_chain, preview_stitch_pair};
 pub use stitch_chain::{StitchedChain, stitch_chain};
 pub use transform::{
     IslandTransform, TransformedIslands, transform_corners, transform_corners_affine, transform_islands,
@@ -79,7 +79,7 @@ impl std::fmt::Display for UvEditError {
             Self::SplitSelection => "Select part of a UV shell. Whole shells are already separate.",
             Self::SplitPins => "The split would move a pinned UV. Unpin it or change the selection.",
             Self::SplitPlacement => "Cannot safely separate these faces. Check for overlapping UVs or try a smaller patch.",
-            Self::StitchSelection => "Select a border with a matching edge on another UV island. For a chain, select connected edges on one side.",
+            Self::StitchSelection => "Select a continuous seam between two shells. Pick one side or both matching sides along the entire run.",
             Self::StitchFold => "Stitching would fold the faces over the selected edge.",
             Self::StitchSelfOverlap => "Cannot verify a clean join inside the stitched shell. Try a shorter run or the opposite border.",
             Self::StitchOverlap => "No clear space for this stitch. Move nearby UVs or try the opposite border.",

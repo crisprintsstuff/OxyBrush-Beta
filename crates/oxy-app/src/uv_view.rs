@@ -767,7 +767,7 @@ impl UvView {
                                 .color(ui.visuals().warn_fg_color),
                         );
                     } else {
-                        ui.small("2 shells → 1 · Selected side and pins fixed");
+                        ui.small("2 shells → 1 · One shell and pins fixed");
                     }
                     if outside_base_tile {
                         ui.small("The join extends outside the tile. Use Pack all after applying to fit it.");
@@ -985,7 +985,7 @@ impl UvView {
         if editing_edges
             && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
         {
-            action = Some(if matches!(edit, EdgeEdit::StitchChain(_)) {
+            action = Some(if matches!(edit, EdgeEdit::Preview(_)) {
                 LayoutAction::Preview(LayoutRequest::Edge(edit))
             } else {
                 LayoutAction::Edit(LayoutRequest::Edge(edit))
@@ -1689,7 +1689,7 @@ impl Editor {
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
-                LayoutRequest::Edge(EdgeEdit::StitchChain(_)) => "Fitting UV borders…",
+                LayoutRequest::Edge(EdgeEdit::Preview(_)) => "Fitting UV borders…",
                 LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
                 LayoutRequest::Merge { .. } => "Merging UV points…",
                 LayoutRequest::Relax => "Relaxing UVs…",
@@ -1767,8 +1767,16 @@ impl Editor {
                     LayoutRequest::Edge(EdgeEdit::Stitch(edge)) => uv_edit::stitch(&triangles, &uvs, edge)
                         .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
                         .map_err(|error| error.to_string()),
-                    LayoutRequest::Edge(EdgeEdit::StitchChain(selection)) => {
-                        uv_edit::preview_stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
+                    LayoutRequest::Edge(EdgeEdit::Preview(request)) => {
+                        let preview = match request {
+                            edges::StitchRequest::Chain(selection) => {
+                                uv_edit::preview_stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
+                            }
+                            edges::StitchRequest::Pair(pair) => {
+                                uv_edit::preview_stitch_pair(&positions, &triangles, &uvs, pair, &pins)
+                            }
+                        };
+                        preview
                             .map(|preview| {
                                 let result = preview.joined;
                                 let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);

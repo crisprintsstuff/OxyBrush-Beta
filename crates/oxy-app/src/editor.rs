@@ -16153,15 +16153,21 @@ mod tests {
 
     #[test]
     fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
-        check_stitch_preview(false);
+        check_stitch_preview(false, None);
     }
 
     #[test]
     fn uv_stitch_chain_warns_before_relocating_a_blocked_pair() {
-        check_stitch_preview(true);
+        check_stitch_preview(true, None);
     }
 
-    fn check_stitch_preview(blocked: bool) {
+    #[test]
+    fn uv_stitch_from_model_picks_previews_the_pair_and_undoes_once() {
+        check_stitch_preview(false, Some("Stitch…"));
+        check_stitch_preview(true, Some("Stitch chain…"));
+    }
+
+    fn check_stitch_preview(blocked: bool, model_button: Option<&str>) {
         let mut ed = uv_card_with_obstacle(blocked);
         let mesh = &mut ed.scene.active_mut().mesh;
         let seam: Vec<_> = mesh
@@ -16183,8 +16189,14 @@ mod tests {
         ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
         click_uv_button(&mut ed, &ctx, "UV edges");
         for apply in [false, true] {
-            ed.uv_view.select_test_border(edge);
-            click_uv_button(&mut ed, &ctx, "Stitch chain…");
+            if model_button.is_some() {
+                let point = ed.camera.project(Vec3::new(0., -0.4, 0.), ed.canvas_size()).unwrap();
+                assert!(ed.pick_uv_component(point));
+                assert_eq!(ed.uv_view.selection_count(), 2);
+            } else {
+                ed.uv_view.select_test_border(edge);
+            }
+            click_uv_button(&mut ed, &ctx, model_button.unwrap_or("Stitch chain…"));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !ed.uv_draft_active() {
                 assert!(std::time::Instant::now() < deadline, "{}", ed.status);
