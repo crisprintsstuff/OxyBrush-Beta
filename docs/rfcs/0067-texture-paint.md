@@ -699,6 +699,26 @@ Use conservative padded rectangles and a bounded search for free space.
 If no safe placement fits, leave the layout unchanged. Packing separates
 shells but cannot unfold self-overlap or separate two fixed shells.
 
+### Align and straighten UVs
+
+In **Inspect**, select **UV points** or **UV edges**. **Horizontal**
+sets V to the mean of the selected UV points. **Vertical** does the same
+for U. Count each welded UV point once. A selected pin sets the target
+coordinate. If selected pins disagree along that axis, leave the layout
+unchanged.
+
+**Straighten** follows an open row of three or more UV points. Select the
+edges explicitly or select their points to infer the row from polygon
+edges. Internal triangulation diagonals do not connect a point selection.
+Keep endpoints and pins fixed. Between consecutive anchors, place points
+on the straight segment in proportion to the original UV edge lengths.
+Separate open rows can be straightened together. Reject ambiguous
+branches, isolated points and closed loops.
+
+Each command keeps the selection, moves only the selected UV copies and
+records one Undo step. Reject the entire edit on a flip, collapse, seam
+change, overlap involving a moved triangle or incomplete collision check.
+
 ### Merge UV points
 
 In **Inspect > UV points**, select two or more points. Picking a seam

@@ -3,6 +3,7 @@
 use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+mod align;
 mod face_groups;
 mod merge;
 mod partial;
@@ -15,9 +16,10 @@ mod reunwrap;
 mod split;
 mod stitch_chain;
 mod transform;
+pub use align::{AlignMode, align_components};
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use merge::{MergeMode, merge_points};
-pub use partial::{ComponentSplit, SplitSelection, split_components};
+pub use partial::{ComponentSplit, SplitSelection, SplitSelection as ComponentSelection, split_components};
 pub use region_unwrap::{auto_unwrap_selected_faces, unwrap_seam_region};
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
@@ -67,6 +69,10 @@ pub enum UvEditError {
     InvalidTransform,
     CollapsedTransform,
     NoTransformation,
+    AlignSelection,
+    AlignPins,
+    AlignUnsafe,
+    StraightenRow,
     MergeSelection,
     MergeTarget,
     MergePins,
@@ -101,6 +107,10 @@ impl std::fmt::Display for UvEditError {
             Self::TransformSelection => "Select at least one UV island to transform.",
             Self::InvalidTransform => "Use finite values and a positive UV scale.",
             Self::CollapsedTransform => "The transform would collapse a UV triangle.",
+            Self::AlignSelection => "Select at least two UV points or one UV edge.",
+            Self::AlignPins => "Selected pins disagree on this axis. Change the selection or unpin a point.",
+            Self::AlignUnsafe => "Cannot align these UVs without a fold, seam change or possible overlap. Try a shorter row.",
+            Self::StraightenRow => "Select open UV rows with at least three points each. Avoid branches and loops.",
             Self::MergeSelection => "Select at least two UV points to merge.",
             Self::MergeTarget => "Use finite cursor coordinates and a positive UV distance.",
             Self::MergePins => "The merge would move a pinned UV. Change the target or unpin it first.",

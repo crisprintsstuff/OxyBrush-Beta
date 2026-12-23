@@ -12,7 +12,7 @@ use glam::{DAffine2, Vec2};
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
 use oxy_topo::unwrap::{ExtraCuts, UnwrapError, UnwrapReview};
-use oxy_topo::uv_edit::{self, UvEdge};
+use oxy_topo::uv_edit::{self, AlignMode, UvEdge};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
@@ -191,7 +191,13 @@ enum LayoutAction {
     ClearPins,
 }
 
+enum AlignSelection {
+    Points(Vec<u32>),
+    Edges(Vec<UvEdge>),
+}
+
 enum LayoutRequest {
+    Align(AlignMode, AlignSelection),
     Unwrap,
     UnwrapGroups(GroupCuts),
     Pack(Option<Vec<u32>>),
@@ -219,6 +225,7 @@ impl LayoutRequest {
 }
 
 enum DraftOperation {
+    Align(AlignMode),
     Pack,
     Unwrap { outside_base_tile: bool },
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
@@ -411,6 +418,37 @@ fn root(parents: &mut [usize], mut face: usize) -> usize {
         face = parents[face];
     }
     face
+}
+
+fn align_controls(ui: &mut Ui, enabled: bool, count: usize) -> Option<AlignMode> {
+    let mut request = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Align");
+        for (mode, label, hint) in [
+            (AlignMode::Horizontal, "Horizontal", "Set V to the average or a selected pin's V. Keep U unchanged."),
+            (AlignMode::Vertical, "Vertical", "Set U to the average or a selected pin's U. Keep V unchanged."),
+            (
+                AlignMode::Straighten,
+                "Straighten",
+                "Straighten open rows between endpoints and pins. Keep relative spacing.",
+            ),
+        ] {
+            let row = mode == AlignMode::Straighten;
+            if ui
+                .add_enabled(enabled && count >= if row { 3 } else { 2 }, egui::Button::new(label))
+                .on_hover_text(hint)
+                .on_disabled_hover_text(if row {
+                    "Select an open row of at least three UV points"
+                } else {
+                    "Select two UV points or an edge"
+                })
+                .clicked()
+            {
+                request = Some(mode);
+            }
+        }
+    });
+    request
 }
 
 fn drawable(uv: [Vec2; 3]) -> bool {
@@ -613,7 +651,10 @@ impl UvView {
                     draft.show_stretch = old.show_stretch;
                     draft.show_overlap = old.show_overlap;
                 }
-                if !matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::Merge { .. }) {
+                if !matches!(
+                    draft.operation,
+                    DraftOperation::Align(_) | DraftOperation::Transform { .. } | DraftOperation::Merge { .. }
+                ) {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
                     }
@@ -1072,6 +1113,17 @@ impl UvView {
                 }));
             }
             transform_fans = self.transform_fans(triangles, layout);
+            if (editing_points || editing_edges)
+                && !show_regions
+                && let Some(mode) = align_controls(ui, pending.is_none(), transform_fans.len())
+            {
+                let selected = if editing_points {
+                    AlignSelection::Points(self.points.iter().copied().collect())
+                } else {
+                    AlignSelection::Edges(self.edge_editor.selection().collect())
+                };
+                action = Some(LayoutAction::Edit(LayoutRequest::Align(mode, selected)));
+            }
             transform_pivot = if self.component == Component::Shell {
                 layout.selection_pivot(&self.selected)
             } else {
@@ -1703,7 +1755,9 @@ impl Editor {
             Vec::new()
         };
         let positions = if commit
-            && (transform.is_some() || !source_islands.is_empty() || matches!(request, LayoutRequest::Merge { .. }))
+            && (transform.is_some()
+                || !source_islands.is_empty()
+                || matches!(request, LayoutRequest::Align(..) | LayoutRequest::Merge { .. }))
         {
             Vec::new()
         } else {
@@ -1744,12 +1798,15 @@ impl Editor {
                 || matches!(
                     request,
                     LayoutRequest::RelaxShells(_)
+                        | LayoutRequest::Align(..)
                         | LayoutRequest::Merge { .. }
                         | LayoutRequest::SplitFaces
                         | LayoutRequest::SplitPoints(_)
                         | LayoutRequest::Edge(EdgeEdit::Split(_))
                 ),
             message: match &request {
+                LayoutRequest::Align(AlignMode::Straighten, _) => "Straightening UVs…",
+                LayoutRequest::Align(..) => "Aligning UVs…",
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
                 LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
@@ -1822,6 +1879,15 @@ impl Editor {
                     LayoutRequest::Pack(selected) => {
                         oxy_topo::unwrap::pack_islands(&uvs, &source_islands, selected.as_deref())
                             .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
+                            .map_err(|error| error.to_string())
+                    }
+                    LayoutRequest::Align(mode, selected) => {
+                        let selection = match &selected {
+                            AlignSelection::Points(points) => uv_edit::ComponentSelection::Points(points),
+                            AlignSelection::Edges(edges) => uv_edit::ComponentSelection::Edges(edges),
+                        };
+                        uv_edit::align_components(&triangles, &uvs, selection, &diagonals, &pins, mode)
+                            .map(|corners| (DraftOperation::Align(mode), corners, Vec::new()))
                             .map_err(|error| error.to_string())
                     }
                     LayoutRequest::SplitPoints(ref points) => split(uv_edit::SplitSelection::Points(points)),
@@ -2119,6 +2185,7 @@ impl Editor {
         let keeps_selection = matches!(
             &draft.operation,
             DraftOperation::Transform { .. }
+                | DraftOperation::Align(_)
                 | DraftOperation::Merge { .. }
                 | DraftOperation::Pack
                 | DraftOperation::RelaxSelected { .. }
@@ -2141,6 +2208,9 @@ impl Editor {
         );
         let mut flipped_faces = 0;
         let (label, status) = match draft.operation {
+            DraftOperation::Align(AlignMode::Straighten) => ("Straighten UVs", "Straightened UV rows"),
+            DraftOperation::Align(AlignMode::Horizontal) => ("Align UVs horizontally", "Aligned UVs horizontally"),
+            DraftOperation::Align(AlignMode::Vertical) => ("Align UVs vertically", "Aligned UVs vertically"),
             DraftOperation::Pack => ("Pack UV shells", "Packed UV shells"),
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::UnwrapGroups { mode, .. } => match mode {
