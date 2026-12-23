@@ -449,7 +449,7 @@ fn open_ends(
     })
 }
 
-fn exact_join(
+pub(super) fn exact_join(
     topology: &Topology,
     edges: &[[u32; 2]],
     uvs: &[[Vec2; 3]],

@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
     thread::JoinHandle,
 };
 
@@ -780,14 +781,18 @@ impl UvView {
         if let Some(draft) = &self.draft {
             match draft.operation {
                 DraftOperation::StitchChain { outside_base_tile, ref sides, .. } => {
-                    if let Some(edit) = sides.controls(ui, enabled && self.layout_job.is_none()) {
+                    if let Some(edit) =
+                        sides.controls(ui, enabled && self.layout_job.is_none(), draft.review.stretched.len())
+                    {
                         action = Some(LayoutAction::Preview(LayoutRequest::Edge(edit)));
                     }
-                    if sides.held.is_none() {
+                    if sides.fit.relocated {
                         ui.label(
                             egui::RichText::new("Both shells will move together to avoid nearby UVs.")
                                 .color(ui.visuals().warn_fg_color),
                         );
+                    } else if sides.held.is_none() {
+                        ui.small("Relaxing both sides of the join · Pins fixed");
                     } else {
                         ui.small(if sides.held == Some(0) {
                             "B moves to A · A and pins fixed"
@@ -1624,10 +1629,14 @@ impl Editor {
         let Some(target) = self.layout_target() else { return };
         // A direction change is always solved against the committed mesh.
         // Keep the last valid preview visible until the replacement succeeds.
-        let refitting = matches!(request, LayoutRequest::Edge(EdgeEdit::Preview(edges::StitchRequest::Hold { .. })))
-            && self.uv_view.draft.as_ref().is_some_and(|draft| {
-                draft.target == target && matches!(draft.operation, DraftOperation::StitchChain { .. })
-            });
+        let refitting = matches!(
+            request,
+            LayoutRequest::Edge(EdgeEdit::Preview(
+                edges::StitchRequest::Hold { .. } | edges::StitchRequest::Relax { .. }
+            ))
+        ) && self.uv_view.draft.as_ref().is_some_and(|draft| {
+            draft.target == target && matches!(draft.operation, DraftOperation::StitchChain { .. })
+        });
         if self.uv_view.layout_job.is_some() || (self.uv_draft_active() && !refitting) || self.job_blocks_active() {
             return;
         }
@@ -1838,41 +1847,59 @@ impl Editor {
                         })
                         .map_err(|error| error.to_string()),
                     LayoutRequest::Edge(EdgeEdit::Preview(request)) => {
-                        let mut held = 0;
+                        let mut settings = edges::JoinSettings::default();
                         let preview = match request {
+                            edges::StitchRequest::Relax { fit, settings: next } => {
+                                settings = next;
+                                Ok(fit)
+                            }
                             edges::StitchRequest::Hold { border, side } => {
-                                held = side;
+                                settings.reference = side;
                                 uv_edit::preview_stitch_fixed(&positions, &triangles, &uvs, &border, &pins)
+                                    .map(Arc::new)
                             }
                             edges::StitchRequest::Chain(selection) => {
                                 uv_edit::preview_stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
+                                    .map(Arc::new)
                             }
                             edges::StitchRequest::Pair(pair) => {
-                                uv_edit::preview_stitch_pair(&positions, &triangles, &uvs, pair, &pins)
+                                uv_edit::preview_stitch_pair(&positions, &triangles, &uvs, pair, &pins).map(Arc::new)
                             }
                         };
                         preview
-                            .map(|preview| {
-                                let result = preview.joined;
+                            .and_then(|preview| {
+                                let corners = preview.relax_join(
+                                    &positions,
+                                    &triangles,
+                                    &pins,
+                                    settings.passes,
+                                    settings.both,
+                                )?;
                                 let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
-                                let outside_base_tile = result.corners.iter().zip(&uvs).any(|(after, before)| {
+                                let fitted_stretch = (settings.passes > 0).then(|| {
+                                    oxy_topo::unwrap::stretch_count(&positions, &triangles, &preview.joined.corners)
+                                });
+                                let outside_base_tile = corners.iter().zip(&uvs).any(|(after, before)| {
                                     after != before
                                         && after.iter().any(|p| !p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all())
                                 });
-                                (
+                                let edges = preview.joined.edges.clone();
+                                let sides = edges::StitchSides::new(
+                                    preview,
+                                    settings,
+                                    &source_islands,
+                                    &corners,
+                                    fitted_stretch,
+                                );
+                                Ok((
                                     DraftOperation::StitchChain {
                                         previous_stretch,
                                         outside_base_tile,
-                                        sides: Box::new(edges::StitchSides::new(
-                                            preview.borders,
-                                            (!preview.relocated).then_some(held),
-                                            &source_islands,
-                                            &result.corners,
-                                        )),
+                                        sides: Box::new(sides),
                                     },
-                                    result.corners,
-                                    result.edges,
-                                )
+                                    corners,
+                                    edges,
+                                ))
                             })
                             .map_err(|error| error.to_string())
                     }
