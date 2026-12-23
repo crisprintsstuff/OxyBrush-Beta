@@ -600,6 +600,61 @@ mod tests {
     }
 
     #[test]
+    fn complete_components_only_tint_their_own_uv_side_and_clear_on_deselect() {
+        for mode in [Component::Point, Component::Edge] {
+            let mut view = seam_view();
+            view.set_component(Component::Face);
+            view.select_hits(view.layout.as_ref().unwrap().face_hit(Some(1)), Modify::Replace);
+            view.set_component(mode);
+            let layout = view.layout.as_ref().unwrap();
+            assert!(view.faces.is_empty());
+            assert_eq!(view.face_overlay.triangles().collect::<Vec<_>>(), [1]);
+            let inspection = view.face_overlay.inspection(layout, false);
+            assert_eq!(inspection.islands, [1, oxy_render::UvInspection::COMPLETE_FACE, 1, 1, 0]);
+            assert!(!inspection.checker);
+            let revision = inspection.draft.unwrap().revision;
+            view.select_hits(layout.components(mode, |id| id == 1), Modify::Add);
+            assert_eq!(view.face_overlay.triangles().collect::<Vec<_>>(), [0, 1]);
+            let shared = || match mode {
+                Component::Point => point(1),
+                _ => Hits { edges: vec![(UvEdge { face: 0, vertices: [1, 2] }, true)], ..Default::default() },
+            };
+            view.select_hits(shared(), Modify::Remove);
+            assert!(view.face_overlay.is_empty());
+            view.select_hits(shared(), Modify::Add);
+            let layout = view.layout.as_ref().unwrap();
+            assert_ne!(view.face_overlay.inspection(layout, false).draft.unwrap().revision, revision);
+            assert_eq!(view.face_overlay.triangles().collect::<Vec<_>>(), [0, 1]);
+            view.select_all();
+            assert_eq!(view.face_overlay.triangles().collect::<Vec<_>>(), [0, 1, 2, 3]);
+            view.set_component(Component::Shell);
+            assert!(view.face_overlay.is_empty());
+        }
+    }
+
+    #[test]
+    fn component_fill_requires_the_whole_polygon_and_ignores_internal_diagonals() {
+        let tris = vec![[0, 1, 2], [2, 1, 3], [2, 3, 4]];
+        let uv =
+            vec![[Vec2::ZERO, Vec2::X, Vec2::Y], [Vec2::Y, Vec2::X, Vec2::ONE], [Vec2::Y, Vec2::ONE, Vec2::Y * 2.]];
+        for mode in [Component::Point, Component::Edge] {
+            let layout = Layout::build_polygons(tris.clone(), uv.clone(), &HashSet::from([[1, 2], [2, 3]]));
+            let mut view = UvView { layout: Some(layout), component: Component::Face, ..Default::default() };
+            view.select_hits(view.layout.as_ref().unwrap().face_hit(Some(0)), Modify::Replace);
+            view.set_component(mode);
+            assert_eq!(view.selection_count(), 5);
+            assert_eq!(view.face_overlay.triangles().collect::<Vec<_>>(), [0, 1, 2]);
+            let last = match mode {
+                Component::Point => point(8),
+                _ => Hits { edges: vec![(UvEdge { face: 2, vertices: [3, 4] }, false)], ..Default::default() },
+            };
+            view.select_hits(last, Modify::Remove);
+            assert_eq!(view.selection_count(), 4);
+            assert!(view.face_overlay.is_empty());
+        }
+    }
+
+    #[test]
     fn continuous_polygon_diagonals_join_faces_but_split_diagonals_do_not() {
         let tris = vec![[0, 1, 2], [2, 1, 3], [2, 3, 4]];
         let mut uv =

@@ -24,7 +24,7 @@ pub fn stitch_chain(
     selection: &[UvEdge],
     pins: &[u32],
 ) -> Result<StitchedChain, UvEditError> {
-    fit_chain(positions, triangles, uvs, selection, pins, false).map(|preview| preview.joined)
+    fit_chain(positions, triangles, uvs, selection, pins, Fit::Fixed).map(|preview| preview.joined)
 }
 
 pub struct StitchPreview {
@@ -35,7 +35,9 @@ pub struct StitchPreview {
 
 /// Prefer the same anchored result as [`stitch_chain`]. If another shell
 /// obstructs the join, offer a translated pair for review before applying.
-/// A pin on either side always rules out translation.
+/// A pin on either side always rules out translation. A model pick supplies
+/// both UV sides of every selected mesh edge. One such pair grows just like
+/// one border edge, while multiple pairs limit the join to the selected run.
 pub fn preview_stitch_chain(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -43,7 +45,26 @@ pub fn preview_stitch_chain(
     selection: &[UvEdge],
     pins: &[u32],
 ) -> Result<StitchPreview, UvEditError> {
-    fit_chain(positions, triangles, uvs, selection, pins, true)
+    fit_chain(positions, triangles, uvs, selection, pins, Fit::Chain)
+}
+
+/// Preview exactly one seam edge picked on the model, without following
+/// the rest of the border. Both UV copies must belong to that same edge.
+pub fn preview_stitch_pair(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    pair: [UvEdge; 2],
+    pins: &[u32],
+) -> Result<StitchPreview, UvEditError> {
+    fit_chain(positions, triangles, uvs, &pair, pins, Fit::Pair)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    Fixed,
+    Chain,
+    Pair,
 }
 
 fn fit_chain(
@@ -52,38 +73,115 @@ fn fit_chain(
     uvs: &[[Vec2; 3]],
     selection: &[UvEdge],
     pins: &[u32],
-    allow_relocation: bool,
+    mode: Fit,
 ) -> Result<StitchPreview, UvEditError> {
     if triangles.iter().flatten().any(|&v| v as usize >= positions.len()) {
         return Err(UvEditError::InvalidLayout);
     }
     let topology = Topology::new(triangles, uvs)?;
     let &seed = selection.first().ok_or(UvEditError::StitchSelection)?;
-    let (fixed, moving) = topology.pair(seed).ok_or(UvEditError::StitchSelection)?;
+    let (fixed, opposite) = topology.pair(seed).ok_or(UvEditError::StitchSelection)?;
     let islands = topology.islands(uvs, &HashSet::new());
-    let (fixed, moving) = (islands[fixed.face], islands[moving.face]);
+    let (fixed, moving) = (islands[fixed.face], islands[opposite.face]);
     if fixed == moving {
         return Err(UvEditError::StitchSelection);
     }
-    let (fans, mut pairs) = border_pairs(&topology, uvs, &islands, fixed, moving);
-    if selection.len() > 1 {
-        let mut requested = HashMap::new();
-        for edge in selection {
-            let pair = pairs.remove(&edge.vertices).ok_or(UvEditError::StitchSelection)?;
-            if pair.0.face != edge.face {
-                return Err(UvEditError::StitchSelection);
-            }
-            requested.insert(edge.vertices, pair);
-        }
-        pairs = requested;
-    }
-    let edges = connected_edges(&pairs, &fans, seed.vertices);
-    if selection.len() > 1 && edges.len() != selection.len() {
+    let paired = mode != Fit::Fixed && selection.contains(&UvEdge { face: opposite.face, ..seed });
+    if mode == Fit::Pair && !paired {
         return Err(UvEditError::StitchSelection);
     }
+    let (fans, mut pairs) = border_pairs(&topology, uvs, &islands, fixed, moving);
+    // Count each source edge once, but require exactly the requested sides.
+    // Dropping duplicate vertex keys alone would accept partial or mixed picks.
+    let mut sides = HashMap::new();
+    for edge in selection {
+        let &(a, b) = pairs.get(&edge.vertices).ok_or(UvEditError::StitchSelection)?;
+        let bit = if edge.face == a.face {
+            1
+        } else if paired && edge.face == b.face {
+            2
+        } else {
+            return Err(UvEditError::StitchSelection);
+        };
+        let mask = sides.entry(edge.vertices).or_insert(0);
+        if *mask & bit != 0 {
+            return Err(UvEditError::StitchSelection);
+        }
+        *mask |= bit;
+    }
+    if paired && sides.values().any(|&mask| mask != 3) {
+        return Err(UvEditError::StitchSelection);
+    }
+    let explicit = mode == Fit::Pair || sides.len() > 1;
+    if explicit {
+        pairs.retain(|edge, _| sides.contains_key(edge));
+    }
+    let edges = connected_edges(&pairs, &fans, seed.vertices);
+    if explicit && edges.len() != sides.len() {
+        return Err(UvEditError::StitchSelection);
+    }
+
+    let input = Join { positions, triangles, uvs, pins, topology: &topology, islands: &islands, fans: &fans };
+    let fit = |fixed, moving, pairs: &BorderPairs| {
+        fit_border(&input, [fixed, moving], pairs, &edges, mode != Fit::Fixed, explicit)
+    };
+    if !paired {
+        return fit(fixed, moving, &pairs);
+    }
+
+    // A viewport pick has no preferred side. Anchor the pinned shell,
+    // otherwise the larger shell, breaking ties by its first source face.
+    let priority = |id| {
+        (
+            pins.iter().any(|&p| islands.get(p as usize / 3) == Some(&id)),
+            islands.iter().filter(|&&i| i == id).count(),
+            std::cmp::Reverse(id),
+        )
+    };
+    let reverse = |pairs: &mut BorderPairs| {
+        for (a, b) in pairs.values_mut() {
+            std::mem::swap(a, b);
+        }
+    };
+    let (fixed, moving) = if priority(moving) > priority(fixed) {
+        reverse(&mut pairs);
+        (moving, fixed)
+    } else {
+        (fixed, moving)
+    };
+    let first = fit(fixed, moving, &pairs);
+    if first.as_ref().is_ok_and(|p| !p.relocated) {
+        return first;
+    }
+    // Try the other anchor before offering to relocate both shells.
+    reverse(&mut pairs);
+    match fit(moving, fixed, &pairs) {
+        Ok(other) if !other.relocated || first.is_err() => Ok(other),
+        _ => first,
+    }
+}
+
+struct Join<'a> {
+    positions: &'a [Vec3],
+    triangles: &'a [[u32; 3]],
+    uvs: &'a [[Vec2; 3]],
+    pins: &'a [u32],
+    topology: &'a Topology,
+    islands: &'a [usize],
+    fans: &'a [usize],
+}
+
+fn fit_border(
+    &Join { positions, triangles, uvs, pins, topology, islands, fans }: &Join<'_>,
+    [fixed, moving]: [usize; 2],
+    pairs: &BorderPairs,
+    edges: &[[u32; 2]],
+    allow_relocation: bool,
+    explicit: bool,
+) -> Result<StitchPreview, UvEditError> {
     let selected: Vec<_> = islands.iter().map(|&i| i == moving).collect();
     let mut targets = HashMap::new();
-    for edge in &edges {
+    for edge in edges {
         let (a, b) = pairs[edge];
         for (c, target) in b.corners.into_iter().zip(a.endpoints(uvs)) {
             if targets.insert(fans[3 * b.face + c], target).is_some_and(|old| old != target) {
@@ -151,7 +249,7 @@ fn fit_chain(
             corners[i / 3][i % 3] = uvs[i / 3][i % 3];
         }
         // A coincident edge elsewhere could close a slit or join a third shell.
-        if !exact_join(&topology, &edges, uvs, &corners, &selected) {
+        if !exact_join(topology, edges, uvs, &corners, &selected) {
             error = UvEditError::StitchFold;
             return false;
         }
@@ -170,21 +268,21 @@ fn fit_chain(
     };
     // Exhaust both anchored fits before considering a change in placement.
     if relaxed.iter().chain([&fitted]).any(|fit| try_fit(fit, &mut blocked)) {
-        return Ok(StitchPreview { joined: StitchedChain { corners, edges }, relocated: false });
+        return Ok(StitchPreview { joined: StitchedChain { corners, edges: edges.to_vec() }, relocated: false });
     }
-    if allow_relocation && !has_pins && selection.len() > 1 && blocked.is_none() {
+    if allow_relocation && !has_pins && explicit && blocked.is_none() {
         let sides = edges.iter().map(|e| pairs[e].0);
         let found = open_ends(sides, uvs, &fitted).any(|opened| blocked.is_none() && try_fit(&opened, &mut blocked));
         if found {
-            return Ok(StitchPreview { joined: StitchedChain { corners, edges }, relocated: false });
+            return Ok(StitchPreview { joined: StitchedChain { corners, edges: edges.to_vec() }, relocated: false });
         }
     }
     let mut corners = blocked.ok_or(error)?;
     place_pair(&mut corners, &pair)?;
-    if !exact_join(&topology, &edges, uvs, &corners, &pair) {
+    if !exact_join(topology, edges, uvs, &corners, &pair) {
         return Err(UvEditError::StitchFold);
     }
-    Ok(StitchPreview { joined: StitchedChain { corners, edges }, relocated: true })
+    Ok(StitchPreview { joined: StitchedChain { corners, edges: edges.to_vec() }, relocated: true })
 }
 
 // A short selection can leave the next border edges sitting on top of
@@ -391,6 +489,38 @@ mod tests {
             }
         }
         Strip { positions, triangles, uv, border }
+    }
+
+    #[test]
+    fn viewport_pair_distinguishes_one_edge_from_following_the_border() {
+        let Strip { positions, triangles, uv, border } = strip();
+        let topology = Topology::new(&triangles, &uv).unwrap();
+        let pair =
+            border.iter().map(|&e| [e, UvEdge { face: topology.pair(e).unwrap().1.face, ..e }]).collect::<Vec<_>>();
+        let preview = |edges: &[UvEdge]| preview_stitch_chain(&positions, &triangles, &uv, edges, &[]);
+        let single = preview_stitch_pair(&positions, &triangles, &uv, pair[0], &[]).unwrap();
+        assert_eq!(single.joined.edges, [border[0].vertices]);
+        assert_eq!(preview(&pair[0]).unwrap().joined.edges, border.iter().map(|e| e.vertices).collect::<Vec<_>>());
+        let mut run = [pair[0][0], pair[1][1], pair[0][1], pair[1][0]];
+        let joined = preview(&run).unwrap().joined;
+        assert_eq!(joined.edges, [[1, 4], [4, 7]]);
+        run.reverse();
+        assert_eq!(preview(&run).unwrap().joined.corners, joined.corners);
+        let pinned = preview_stitch_chain(&positions, &triangles, &uv, &pair[0], &[21]).unwrap();
+        assert_eq!(pinned.joined.corners[6..], uv[6..]);
+        assert_ne!(pinned.joined.corners[..6], uv[..6]);
+        for invalid in [
+            vec![pair[0][0], pair[0][1], pair[1][0]],
+            vec![pair[0][0], pair[0][1], pair[0][1]],
+            vec![pair[0][0], pair[1][1]],
+            vec![pair[0][0], pair[0][1], pair[2][0], pair[2][1]],
+        ] {
+            assert!(matches!(preview(&invalid), Err(UvEditError::StitchSelection)));
+        }
+        assert!(matches!(
+            preview_stitch_pair(&positions, &triangles, &uv, [border[0], border[1]], &[]),
+            Err(UvEditError::StitchSelection)
+        ));
     }
 
     #[test]

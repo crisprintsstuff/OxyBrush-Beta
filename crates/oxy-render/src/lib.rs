@@ -148,6 +148,13 @@ pub struct UvInspection<'a> {
     pub draft: Option<UvDraft<'a>>,
 }
 
+impl UvInspection<'_> {
+    /// Reserved label outside the Paint triangle budget. Select this ID
+    /// for a light fill over the committed UVs. The draft revision tracks
+    /// changes to the labels alone, so painted textures remain visible.
+    pub const COMPLETE_FACE: u32 = 0x8000_0000;
+}
+
 #[derive(Clone, Copy)]
 pub struct UvDraft<'a> {
     pub corners: &'a [[glam::Vec2; 3]],
@@ -2250,9 +2257,11 @@ impl ViewportRenderer {
             self.uv_preview.mesh = None;
             return;
         }
+        let selected = inspection.and_then(|state| state.selected).unwrap_or(0);
+        let component_fill = regions.is_none() && selected == UvInspection::COMPLETE_FACE;
         let textures = [previews.base_color, previews.material].map(|preview| {
             preview
-                .filter(|_| draft.is_none())
+                .filter(|_| draft.is_none() || component_fill)
                 .map(|preview| match preview {
                     BaseColorPreview::Stored { texture, baked_vertex_color } => {
                         (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()), baked_vertex_color)
@@ -2270,9 +2279,10 @@ impl ViewportRenderer {
         let display = [
             u32::from(textures[0].is_some()),
             if regions.is_some() { 2 } else { u32::from(inspection.is_some_and(|state| state.checker)) },
-            inspection.and_then(|state| state.selected).unwrap_or(0),
+            selected,
             u32::from(textures[0].as_ref().is_some_and(|(_, _, _, baked)| *baked))
-                | (u32::from(textures[1].is_some()) << 1),
+                | (u32::from(textures[1].is_some()) << 1)
+                | (u32::from(component_fill) << 2),
         ];
         let geometry = (
             mesh.topology_version(),

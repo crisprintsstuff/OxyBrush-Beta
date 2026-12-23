@@ -51,6 +51,12 @@ Quads and n-gons follow the model wire, stopping where a UV split
 separates their triangles. A click on overlapping UVs picks the first
 hit. Pick on the model to disambiguate.
 
+In **UV points** or **UV edges**, a light orange fill appears in both
+views when all the polygon’s points or all its perimeter edges are selected.
+Internal triangulation edges are optional. UV splits separate the two sides.
+Deselect any required point or edge to clear the fill. This cue leaves the
+active mode, selection and undo history unchanged.
+
 Switch to points for the corners of selected faces or to edges for their
 polygon edges, including edges shared by neighboring faces. From points
 or edges, switch to faces to see all incident faces on the selected UV
@@ -481,6 +487,21 @@ regions touch 25 and 29 shells, including 19 and 23 shells of 24 triangles
 or fewer. Use those counts to measure detached hand patches while keeping
 the main head chart and checking the full atlas for overlap.
 
+### Split selected faces
+
+In **Inspect > UV faces**, select part of a shell and choose **Split
+Selected Faces…**. The preview cuts only welded UV edges between selected
+and unselected faces. Each connected patch keeps its shape, size and
+orientation. Existing splits and marked seams are preserved. Unselected
+corners and shells already separate from their neighbors stay exactly
+where they are, even when the selection covers most of a shell.
+
+Check the new borders in both views. Patches move into free space in the
+base tile when possible, otherwise to the right of the layout. A pin on
+a moving patch blocks the whole edit. Cancel retains the selection.
+Apply keeps the faces selected and records one Undo step. Texture pixels
+stay in place, so the moved faces may show a different part of the texture.
+
 ### Cut and stitch a UV layout
 
 Apply a layout, then choose **UV edges** in the UV pane. Click an edge to
@@ -498,8 +519,21 @@ different parts of the model after an edit.
 
 ### Stitch a UV chain
 
-In **UV edges**, select one border edge on the preferred fixed side and
-choose **Stitch chain…**. Follow the matching border in both directions.
+In **UV edges**, click a seam between two shells on the model. Both UV
+copies highlight. **Stitch…** previews just that edge. **Stitch chain…**
+follows the matching border in both directions. Shift-click a continuous
+run or double-click a border to limit the join to the picked edges.
+Count each source edge once. Require both matching sides for the entire
+run when picking pairs. Reject gaps, duplicate sides and mixed shell pairs.
+
+When both sides are selected, prefer to hold the pinned shell fixed, then
+the shell with more triangles. Break ties by lowest source face index.
+Try the other direction before offering to move both shells. Preview the
+joined edges, stretch and overlap before applying. Unrelated UV coordinates
+must remain bit-for-bit identical.
+
+To choose the preferred fixed side, select one border edge in the UV
+pane and choose **Stitch chain…**. Follow the matching border in both directions.
 Stop when either UV fan ends or the neighboring shell changes. To limit
 the join, Shift-click a connected run on the same side before previewing.
 The two sides must share source edges. A split at a common mesh vertex

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use glam::Vec2;
 use oxy_mesh::{EdgeSet, Mesh};
 
-use super::{Edge, Hits, Layout, SEAM_COLOR, UvDraft, UvInspection, UvView, edges::UvCanvas};
+use super::{Component, Edge, Hits, Layout, SEAM_COLOR, UvDraft, UvInspection, UvView, edges::UvCanvas};
 
 pub(super) fn diagonals(mesh: &Mesh) -> EdgeSet {
     let mut diagonals = mesh.quad_diagonals();
@@ -58,36 +58,89 @@ const SELECTED: u32 = 2;
 #[derive(Default)]
 pub(super) struct Overlay {
     labels: Vec<u32>,
+    selected: u32,
     triangles: Vec<usize>,
     slots: Vec<bool>,
     revision: u64,
 }
 
 impl UvView {
+    // Reduce over the entire polygon before emitting any triangles. A
+    // complete triangle in a partially selected quad must stay unfilled.
+    fn complete_triangles(&self, layout: &Layout) -> Vec<usize> {
+        let mut complete = vec![true; layout.polygons.len()];
+        match self.component {
+            Component::Point => {
+                let mut picked = vec![false; layout.fans.len()];
+                for &fan in &self.points {
+                    picked[fan as usize] = true;
+                }
+                for (&polygon, fans) in layout.polygons.iter().zip(layout.fans.as_chunks::<3>().0) {
+                    complete[polygon] &= fans.iter().all(|&fan| picked[fan as usize]);
+                }
+            }
+            Component::Edge => {
+                // A shared edge has a single owner. Use its stable slot to
+                // count it for both faces, never across a split UV border.
+                let mut covered = vec![false; layout.edges.len()];
+                for edge in &layout.edges {
+                    covered[edge.slot as usize] = edge.inner || self.edge_editor.selected(edge.key());
+                }
+                for (&polygon, slots) in layout.polygons.iter().zip(&layout.face_edges) {
+                    complete[polygon] &= slots.iter().all(|&slot| covered[slot as usize]);
+                }
+            }
+            _ => return Vec::new(),
+        }
+        layout
+            .polygons
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &polygon)| (layout.islands[i] != 0 && complete[polygon]).then_some(i))
+            .collect()
+    }
+
     pub(super) fn refresh_faces(&mut self) {
-        if self.faces.is_empty() {
+        let Some(layout) = &self.layout else {
+            self.face_overlay = Overlay::default();
+            return;
+        };
+        let (selected, triangles) = match self.component {
+            Component::Face if !self.faces.is_empty() => (SELECTED, layout.face_triangles(&self.faces).collect()),
+            Component::Point | Component::Edge if self.selection_count() >= 3 => {
+                (UvInspection::COMPLETE_FACE, self.complete_triangles(layout))
+            }
+            _ => (0, Vec::new()),
+        };
+        if triangles.is_empty() {
             self.face_overlay = Overlay::default();
             return;
         }
-        let Some(layout) = &self.layout else { return };
-        // Share the draft revision sequence: the renderer caches its
-        // per-corner buffer by revision, including these transient labels.
+        // Avoid re-uploading the mesh when a gesture changes only loose
+        // points or edges. The same triangle list drives both views.
+        if self.face_overlay.selected == selected && self.face_overlay.triangles == triangles {
+            return;
+        }
         self.next_draft += 1;
-        let triangles: Vec<_> = layout.face_triangles(&self.faces).collect();
         let mut labels: Vec<_> = layout.islands.iter().map(|&id| u32::from(id != 0)).collect();
         for &i in &triangles {
-            labels[i] = SELECTED;
+            labels[i] = selected;
         }
         self.face_overlay = Overlay {
             revision: self.next_draft,
-            slots: layout.face_slots(triangles.iter().copied()),
+            slots: if selected == SELECTED { layout.face_slots(triangles.iter().copied()) } else { Vec::new() },
             labels,
+            selected,
             triangles,
         };
     }
 }
 
 impl Overlay {
+    pub(super) fn is_empty(&self) -> bool {
+        self.triangles.is_empty()
+    }
+
     pub(super) fn triangles(&self) -> impl Iterator<Item = usize> {
         self.triangles.iter().copied()
     }
@@ -103,7 +156,7 @@ impl Overlay {
         UvInspection {
             islands: &self.labels,
             checker,
-            selected: Some(SELECTED),
+            selected: Some(self.selected),
             draft: Some(UvDraft { corners: &layout.corners, revision: self.revision }),
         }
     }
@@ -121,7 +174,7 @@ impl Overlay {
         transform: impl Fn(Vec2, usize, usize) -> Vec2,
     ) {
         let mut fill = egui::Mesh::default();
-        let tint = SEAM_COLOR.gamma_multiply(0.38);
+        let tint = SEAM_COLOR.gamma_multiply(if self.selected == SELECTED { 0.38 } else { 0.18 });
         for i in self.triangles() {
             let points @ [a, b, c] = std::array::from_fn(|j| transform(layout.corners[i][j], i, j));
             if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all() {

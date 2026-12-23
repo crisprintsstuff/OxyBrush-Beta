@@ -15941,6 +15941,15 @@ mod tests {
 
     #[test]
     fn uv_auto_unwrap_selected_faces_previews_only_the_picked_quad_and_undoes_once() {
+        check_uv_face_edit("Auto Unwrap Selected Faces…");
+    }
+
+    #[test]
+    fn uv_split_selected_faces_previews_only_the_picked_quad_and_undoes_once() {
+        check_uv_face_edit("Split Selected Faces…");
+    }
+
+    fn check_uv_face_edit(action: &str) {
         let mut ed = editor_with_uv_card();
         let mut data = ed.scene.active().mesh.to_data();
         // One continuous shell with a shared edge down the middle.
@@ -15970,7 +15979,7 @@ mod tests {
         let bits = |tri: [Vec2; 3]| tri.map(|p| p.to_array().map(f32::to_bits));
         for apply in [false, true] {
             assert_eq!(ed.uv_view.selection_count(), 1);
-            click_uv_button(&mut ed, &ctx, "Auto Unwrap Selected Faces…");
+            click_uv_button(&mut ed, &ctx, action);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !ed.uv_draft_active() {
                 assert!(std::time::Instant::now() < deadline, "{}", ed.status);
@@ -16144,15 +16153,21 @@ mod tests {
 
     #[test]
     fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
-        check_stitch_preview(false);
+        check_stitch_preview(false, None);
     }
 
     #[test]
     fn uv_stitch_chain_warns_before_relocating_a_blocked_pair() {
-        check_stitch_preview(true);
+        check_stitch_preview(true, None);
     }
 
-    fn check_stitch_preview(blocked: bool) {
+    #[test]
+    fn uv_stitch_from_model_picks_previews_the_pair_and_undoes_once() {
+        check_stitch_preview(false, Some("Stitch…"));
+        check_stitch_preview(true, Some("Stitch chain…"));
+    }
+
+    fn check_stitch_preview(blocked: bool, model_button: Option<&str>) {
         let mut ed = uv_card_with_obstacle(blocked);
         let mesh = &mut ed.scene.active_mut().mesh;
         let seam: Vec<_> = mesh
@@ -16174,8 +16189,14 @@ mod tests {
         ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
         click_uv_button(&mut ed, &ctx, "UV edges");
         for apply in [false, true] {
-            ed.uv_view.select_test_border(edge);
-            click_uv_button(&mut ed, &ctx, "Stitch chain…");
+            if model_button.is_some() {
+                let point = ed.camera.project(Vec3::new(0., -0.4, 0.), ed.canvas_size()).unwrap();
+                assert!(ed.pick_uv_component(point));
+                assert_eq!(ed.uv_view.selection_count(), 2);
+            } else {
+                ed.uv_view.select_test_border(edge);
+            }
+            click_uv_button(&mut ed, &ctx, model_button.unwrap_or("Stitch chain…"));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !ed.uv_draft_active() {
                 assert!(std::time::Instant::now() < deadline, "{}", ed.status);
@@ -16639,6 +16660,20 @@ mod tests {
         for (mode, count) in [("UV shells", 1), ("UV points", 4), ("UV edges", 4), ("UV faces", 1)] {
             click_uv_button(&mut ed, &ctx, mode);
             assert_eq!(ed.uv_view.selection_count(), count, "{mode}");
+            if matches!(mode, "UV points" | "UV edges") {
+                check(&ed, true, false);
+                let preview = ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap();
+                assert_eq!(preview.selected, Some(oxy_render::UvInspection::COMPLETE_FACE));
+                let light = uv_frame(&mut ed, &ctx, vec![])
+                    .into_iter()
+                    .find_map(|s| match s.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 6 && m.indices.len() == 6 => Some(m),
+                        _ => None,
+                    })
+                    .expect("fully selected quad should also be filled in the UV pane");
+                let alpha = light.vertices[0].color.a();
+                assert!(alpha > 0 && alpha < fill.vertices[0].color.a());
+            }
         }
         check(&ed, true, false);
         assert_eq!(ed.scene.active().mesh.to_data(), original);

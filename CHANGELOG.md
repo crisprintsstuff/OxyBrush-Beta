@@ -6,10 +6,14 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Stitch from the model.** Pick a seam in UV edges to preview joining just that edge or the matching border. Shift-click to limit the join to a connected run. Other shells stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#stitch-a-uv-chain)
+
 - **Nested SDF groups.** Combine shapes and groups up to three levels deep. Edit and reorder whole subgroups, preview their Booleans and reopen the editable stack with its colors and arrays. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#nested-groups)
 
 - **Merge UV points.** Merge selected points at their center, at a UV cursor placed by right-click, or by distance. A pin anchors its group. Each merge takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#merge-uv-points)
 - **Double-click UV selection.** Follow point and edge rows, loops and matching border runs in the UV pane or on the model. Shift adds and Ctrl/Cmd removes. [RFC 0067](docs/rfcs/0067-texture-paint.md#double-click-uv-rows-and-borders)
+- **Split Selected Faces.** Detach UV patches at their existing size and orientation. Preview the new borders and apply in one Undo step. Unselected UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#split-selected-faces)
+- **UV selection feedback.** Select all the points or perimeter edges of a face to see a light orange fill in the UV pane and on the model. [RFC 0067](docs/rfcs/0067-texture-paint.md#select-uv-faces)
 - **Auto Unwrap Selected Faces.** Rebuild part of a shell or several separate patches. Preview stretch and overlap while the remaining UVs and pins stay fixed. Apply in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#auto-unwrap-selected-faces)
 - **UV face selection.** Choose **UV faces** in Inspect and select faces in either view. Both views highlight the selection. Switch between points, edges, faces and shells without losing the original selection. [RFC 0067](docs/rfcs/0067-texture-paint.md#select-uv-faces)
 - **UV transform handles.** In Inspect, press **W** to move, **E** to scale or **R** to rotate. Move or scale along U or V independently, or use the center for both axes. Drag away from handles to select. Shift adds and Ctrl/Cmd deselects even over a handle. [RFC 0067](docs/rfcs/0067-texture-paint.md#transform-uv-components)

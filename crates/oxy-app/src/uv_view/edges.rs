@@ -7,7 +7,12 @@ use oxy_topo::uv_edit::UvEdge;
 pub(super) enum EdgeEdit {
     Cut(Vec<UvEdge>),
     Stitch(UvEdge),
-    StitchChain(Vec<UvEdge>),
+    Preview(StitchRequest),
+}
+
+pub(super) enum StitchRequest {
+    Pair([UvEdge; 2]),
+    Chain(Vec<UvEdge>),
 }
 
 #[derive(Default)]
@@ -31,27 +36,35 @@ impl EdgeEditor {
             {
                 action = Some(EdgeEdit::Cut(self.selection.keys().copied().collect()));
             }
-            let selected_border = self
-                .selection
-                .first_key_value()
-                .and_then(|(&edge, &shared)| (self.selection.len() == 1 && !shared).then_some(edge));
+            let mut borders = self.selection.iter();
+            let stitch = match (borders.next(), borders.next(), borders.next()) {
+                (Some((&edge, false)), None, None) => Some(EdgeEdit::Stitch(edge)),
+                (Some((&a, false)), Some((&b, false)), None) if a.vertices == b.vertices => {
+                    Some(EdgeEdit::Preview(StitchRequest::Pair([a, b])))
+                }
+                _ => None,
+            };
+            let paired = matches!(stitch, Some(EdgeEdit::Preview(_)));
             if ui
-                .add_enabled(enabled && selected_border.is_some(), egui::Button::new("Stitch"))
-                .on_hover_text("Bring the matching island to the selected border")
-                .on_disabled_hover_text("Select one UV border edge to hold in place")
+                .add_enabled(enabled && stitch.is_some(), egui::Button::new(if paired { "Stitch…" } else { "Stitch" }))
+                .on_hover_text(if paired {
+                    "Preview joining just this edge. Prefer keeping the pinned or larger shell fixed."
+                } else {
+                    "Bring the matching island to the selected border"
+                })
+                .on_disabled_hover_text("Select one seam edge on the model or one UV border edge")
                 .clicked()
-                && let Some(edge) = selected_border
             {
-                action = Some(EdgeEdit::Stitch(edge));
+                action = stitch;
             }
             let can_join = !self.selection.is_empty() && self.selection.values().all(|&shared| !shared);
             if ui
                 .add_enabled(enabled && can_join, egui::Button::new("Stitch chain…"))
-                .on_hover_text("One edge follows the matching border. Select several to limit the join. If blocked, the preview may move both shells together. Pins stay fixed.")
-                .on_disabled_hover_text("Select one border edge or a continuous run on one shell")
+                .on_hover_text("Pick a seam on the model or one side in UVs. One edge follows the border. Select several to limit the join. Pins stay fixed.")
+                .on_disabled_hover_text("Select a seam on the model or a continuous border in UVs")
                 .clicked()
             {
-                action = Some(EdgeEdit::StitchChain(self.selection.keys().copied().collect()));
+                action = Some(EdgeEdit::Preview(StitchRequest::Chain(self.selection.keys().copied().collect())));
             }
             ui.small(format!("{} selected", self.selection.len()));
         });

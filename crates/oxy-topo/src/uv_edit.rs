@@ -10,6 +10,7 @@ mod region_unwrap;
 mod regions;
 mod relax;
 mod reunwrap;
+mod split;
 mod stitch_chain;
 mod transform;
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
@@ -18,7 +19,8 @@ pub use region_unwrap::{auto_unwrap_selected_faces, unwrap_seam_region};
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
-pub use stitch_chain::{StitchPreview, preview_stitch_chain};
+pub use split::{SplitFaces, split_selected_faces};
+pub use stitch_chain::{StitchPreview, preview_stitch_chain, preview_stitch_pair};
 pub use stitch_chain::{StitchedChain, stitch_chain};
 pub use transform::{
     IslandTransform, TransformedIslands, transform_corners, transform_corners_affine, transform_islands,
@@ -41,6 +43,9 @@ pub enum UvEditError {
     NonManifold,
     CutSelection,
     IncompleteCut,
+    SplitSelection,
+    SplitPins,
+    SplitPlacement,
     StitchSelection,
     StitchFold,
     StitchOverlap,
@@ -71,7 +76,10 @@ impl std::fmt::Display for UvEditError {
             Self::NonManifold => "UV editing needs manifold mesh edges.",
             Self::CutSelection => "Select interior edges of a UV island to cut.",
             Self::IncompleteCut => "Extend the cut between island borders or close it into a loop.",
-            Self::StitchSelection => "Select a border with a matching edge on another UV island. For a chain, select connected edges on one side.",
+            Self::SplitSelection => "Select part of a UV shell. Whole shells are already separate.",
+            Self::SplitPins => "The split would move a pinned UV. Unpin it or change the selection.",
+            Self::SplitPlacement => "Cannot safely separate these faces. Check for overlapping UVs or try a smaller patch.",
+            Self::StitchSelection => "Select a continuous seam between two shells. Pick one side or both matching sides along the entire run.",
             Self::StitchFold => "Stitching would fold the faces over the selected edge.",
             Self::StitchSelfOverlap => "Cannot verify a clean join inside the stitched shell. Try a shorter run or the opposite border.",
             Self::StitchOverlap => "No clear space for this stitch. Move nearby UVs or try the opposite border.",
@@ -257,26 +265,37 @@ pub fn cut(triangles: &[[u32; 3]], uvs: &[[Vec2; 3]], selection: &[UvEdge]) -> R
             detached.push((part, count));
         }
     }
-    // Give the larger detached islands the first choice of available space.
-    detached.sort_unstable_by_key(|&(part, count)| (std::cmp::Reverse(count), part));
-    let mut offsets = vec![DVec2::ZERO; uvs.len()];
     let mut outside_base_tile = false;
     let mut next_u = full_bounds.hi.x.ceil().max(1.0);
-    for (part, _) in detached {
-        let extent = bounds[part].hi - bounds[part].lo;
+    let corners = place_detached(uvs, &edited, detached, &bounds, |extent| {
         let open = in_base_tile.then(|| occupied.place(extent)).flatten();
-        let origin = open.unwrap_or_else(|| {
+        open.unwrap_or_else(|| {
             outside_base_tile = true;
             let p = DVec2::new(next_u + GUTTER, full_bounds.lo.y.floor().min(0.0) + GUTTER);
             next_u = (p.x + extent.x + GUTTER).ceil();
             p
-        });
-        offsets[part] = origin - bounds[part].lo;
+        })
+    })?;
+    Ok(CutResult { corners, outside_base_tile })
+}
+
+fn place_detached(
+    uvs: &[[Vec2; 3]],
+    edited: &[usize],
+    mut detached: Vec<(usize, usize)>,
+    bounds: &[Bounds],
+    mut place: impl FnMut(DVec2) -> DVec2,
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    // Give the larger detached islands the first choice of available space.
+    detached.sort_unstable_by_key(|&(part, count)| (std::cmp::Reverse(count), part));
+    let mut offsets = vec![DVec2::ZERO; uvs.len()];
+    for (part, _) in detached {
+        let extent = bounds[part].hi - bounds[part].lo;
+        offsets[part] = place(extent) - bounds[part].lo;
     }
-    let corners = uvs
-        .iter()
+    uvs.iter()
         .zip(edited)
-        .map(|(&uv, part)| {
+        .map(|(&uv, &part)| {
             let offset = offsets[part];
             if offset == DVec2::ZERO {
                 return Ok(uv);
@@ -284,8 +303,7 @@ pub fn cut(triangles: &[[u32; 3]], uvs: &[[Vec2; 3]], selection: &[UvEdge]) -> R
             let moved = uv.map(|p| (p.as_dvec2() + offset).as_vec2());
             valid_edit(uv, moved).then_some(moved).ok_or(UvEditError::Collapsed)
         })
-        .collect::<Result<_, _>>()?;
-    Ok(CutResult { corners, outside_base_tile })
+        .collect()
 }
 
 /// Align a second island to the selected border while leaving the selected
