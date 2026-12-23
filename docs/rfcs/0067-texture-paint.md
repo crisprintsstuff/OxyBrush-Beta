@@ -63,6 +63,23 @@ or edges, switch to faces to see all incident faces on the selected UV
 side. Transforming faces moves their UV points, including points shared
 with adjacent faces. Cut first to move a patch independently.
 
+### Follow Active Quads
+
+In **Inspect > UV faces**, select a patch, then Shift-click the reference
+quad on the model or in the UV pane. The last single face picked is the
+reference and has a brighter fill in the pane. Choose **Follow Active
+Quads…** to preview a grid based on the average directions and lengths
+of its opposite UV edges. Review the number of reached quads, stretch
+and overlap. Apply in one Undo step or cancel to keep the selection.
+
+Follow continuous selected quads across shared edges. Stop at marked
+seams, UV splits and other polygons. Reject conflicting paths around a
+pole or a closed band. Keep the reference, pins, marked edges and points
+shared with untouched faces fixed. Ease the grid toward those constraints
+and reduce the adjustment if needed to avoid folds, overlaps, changes in
+connectivity or additional stretch flags. If no points are free, select a
+wider patch or split the strip first.
+
 ### Double-click UV rows and borders
 
 In **Inspect**, double-click a **UV edge** to follow its row in both

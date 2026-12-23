@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Follow Active Quads.** Extend a reference UV grid across selected quads. Check stretch and overlap before applying. Pins and surrounding UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#follow-active-quads)
+
 - **Align and Straighten.** Align UV points or edges horizontally or vertically. Straighten open rows while keeping endpoints, pins and relative spacing. Each edit takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#align-and-straighten-uvs)
 
 - **Relax after Stitch.** Reduce stretch near a UV join on the moving side or both sides. Preview the change with pins and unrelated UVs fixed, then apply it with the stitch in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#relax-after-stitch)
