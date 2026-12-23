@@ -63,6 +63,39 @@ or edges, switch to faces to see all incident faces on the selected UV
 side. Transforming faces moves their UV points, including points shared
 with adjacent faces. Cut first to move a patch independently.
 
+### Cylinder Projection
+
+In **Paint > UV view > Inspect**, choose **UV faces** and select a tubular
+patch. Open **Unwrap by… > Cylinder Projection**, choose Auto or the mesh X, Y or Z
+axis, and turn the seam around the axis in degrees. Preview the selected
+faces or explicitly project the whole piece, including an unmapped mesh.
+Use angular distance around the axis and height along it for the wall.
+Map end caps separately. A complete marked opening takes priority over
+the angle. Reject a fold, an unresolved cut or unsafe placement.
+
+Keep all pins and unselected corners at their exact coordinates. Inspect
+the proposed cuts, directional stretch and overlap before applying in one
+Undo step. Cancel leaves the mesh unchanged.
+
+**Auto** estimates an axis for each connected patch from area-weighted
+face normals. Zero degrees starts toward mesh +X projected onto the
+cross-section, or +Y near the X axis. Positive angles follow the right-hand
+rule. The cut follows existing mesh edges, so small changes in angle can
+produce the same opening. On an open patch the tool keeps the strip
+continuous across the angle wrap. A partial mark that cannot open the
+strip safely blocks the operation.
+
+The wall uses a least-squares circle fit. On irregular bands with stretch
+above 2:1 the preview tries a bounded fit to improve local angles and
+density. It retains the projection if the fit adds overlap or folds or
+fails to reduce the flag count. A strip with a single fixed point may
+rotate or shrink around that point to fit beside stationary UVs. The
+selected-face preview shows the percentage of original UV area and
+warns when the selection retains less than half its area. Review
+the checker scale, especially near the tile edge. Multiple incompatible
+anchors can prevent a fit. Select a shorter tube or split off branches
+such as fingers before projecting a forearm.
+
 ### Follow Active Quads
 
 In **Inspect > UV faces**, select a patch, then Shift-click the reference
