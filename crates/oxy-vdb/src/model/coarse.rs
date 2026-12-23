@@ -1,7 +1,7 @@
 //! Bounded half-resolution sampling for smooth parts of the
 //! signed field. The contour uses the same fine lattice at every seam.
 
-use super::{Operation, Primitive, Shape, box_distance, compose, field::FieldTile, shape_distance};
+use super::{Operation, Primitive, Shape, box_distance, compose_edge, field::FieldTile, shape_distance};
 use crate::{BitMask512, LEAF_DIM, LEAF_VOXELS, LeafNode};
 use glam::{IVec3, Mat3, Quat, Vec3};
 use oxy_mesh::Aabb;
@@ -133,7 +133,14 @@ fn single_source(local: &[(Primitive, Option<Quat>)], bounds: Aabb, spacing: f32
             | Operation::RetainedPush { .. } => return None,
         };
         if !clear {
-            center = compose(center, shape, primitive.operation, primitive.blend, primitive.blend_profile);
+            center = compose_edge(
+                center,
+                shape,
+                primitive.operation,
+                primitive.blend,
+                primitive.blend_profile,
+                primitive.relief_edge,
+            );
             winner = None;
         } else if wins {
             center = next;

@@ -665,7 +665,7 @@ fn compare_preview(nested: bool) {
         Primitive::new(Shape::Box { size: Vec3::new(2.0, 1.4, 0.9), degrees: Vec3::ZERO }, Vec3::ZERO, Operation::Add);
     let emboss_at = Vec3::new(-0.46, 0.0, 0.45);
     let engrave_at = Vec3::new(0.48, 0.12, 0.45);
-    let relief_shapes = [
+    let mut relief_shapes = [
         relief_body,
         Primitive::new(
             Shape::Box { size: Vec3::new(0.68, 0.74, 0.9), degrees: Vec3::ZERO },
@@ -678,7 +678,10 @@ fn compare_preview(nested: bool) {
             Operation::Add,
         ),
     ];
+    relief_shapes[1].blend = 0.035;
+    relief_shapes[1].relief_edge = Some(oxy_mesh::sdf::ReliefEdge { width: 0.18, profile: BlendProfile::Chamfer });
     let engrave = [Group {
+        relief_edge: Some(oxy_mesh::sdf::ReliefEdge { width: 0.22, profile: BlendProfile::Smooth }),
         center: engrave_at,
         degrees: Vec3::Z * 24.0,
         scale: 0.9,
@@ -699,7 +702,12 @@ fn compare_preview(nested: bool) {
         let pixel = view.project(point, Vec2::new(111.0, 112.0)).unwrap() + Vec2::new(9.0, 6.0);
         pixel.y as usize * SIDE as usize + pixel.x as usize
     };
-    for (point, surface) in [(emboss_at, 0.67), (engrave_at, 0.22)] {
+    // Probe inside the two secondary blends too. At 0.08 inside
+    // the top bevel, height is 0.22 - (0.18 - 0.08). At 0.04 inside
+    // the floor fillet the offset is (sqrt(0.22) - sqrt(0.04))².
+    let floor = engrave_at + glam::Quat::from_rotation_z(24f32.to_radians()) * Vec3::X * 0.302;
+    for (point, surface) in [(emboss_at, 0.67), (engrave_at, 0.22), (emboss_at + Vec3::X * 0.26, 0.57), (floor, 0.2924)]
+    {
         for delta in [-0.035, 0.035] {
             let mut probe = plate(surface + delta);
             renderer.sync(&device, &queue, 5, &mut probe, crate::DEFAULT_SPLIT_ANGLE_DEG, false);

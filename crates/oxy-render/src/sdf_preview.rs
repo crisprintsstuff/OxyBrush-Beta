@@ -176,7 +176,8 @@ impl Scene {
                 half + Vec3::splat(p.blend + margin)
             } else {
                 // Operations with a distance parameter reuse the unused bound slot.
-                Vec3::X * p.operation.distance_parameter()
+                let edge = p.relief_edge.unwrap_or_default();
+                Vec3::new(p.operation.distance_parameter(), edge.width, blend_code(edge.profile))
             };
             has_colors |= style != OperandStyle::default();
             shapes[i] = ShapeUniform {
@@ -195,8 +196,15 @@ impl Scene {
         let mut groups = [GroupUniform::zeroed(); MAX_SHAPES];
         for (i, g) in prepared_groups.iter().enumerate() {
             let (symmetry, symmetry_blend) = pack_symmetry(g.symmetry);
+            // Reuse the spare lanes so the 64-slot uniform footprint stays fixed.
+            let edge = g.relief_edge.unwrap_or_default();
             groups[i] = GroupUniform {
-                subtree_end: [prepared.as_ref()?.subtree_end(i) as u32, 0, 0, 0],
+                subtree_end: [
+                    prepared.as_ref()?.subtree_end(i) as u32,
+                    edge.width.to_bits(),
+                    blend_code(edge.profile).to_bits(),
+                    0,
+                ],
                 codes: [g.start as u32, g.end as u32, operation_code(g.operation), symmetry],
                 blend: [
                     g.blend,

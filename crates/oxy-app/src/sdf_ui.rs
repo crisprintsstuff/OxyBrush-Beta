@@ -6,6 +6,8 @@ mod brush;
 mod groups;
 #[cfg(test)]
 mod nested_tests;
+#[cfg(test)]
+mod relief_tests;
 
 use crate::document::Document;
 use crate::editor::{Editor, JobResult, insert_piece_hiding_sources};
@@ -823,6 +825,8 @@ fn edit_shape_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
                 ui,
                 &mut p.operation,
                 &mut p.blend,
+                &mut p.blend_profile,
+                &mut p.relief_edge,
                 &mut p.enabled,
                 &mut draft.styles.shapes[draft.selected],
             );
@@ -916,6 +920,8 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         .default_pos(ctx.content_rect().min + vec2(16.0, 116.0))
         .open(&mut open_window)
         .default_width(330.0)
+        .default_height(640.0)
+        .vscroll(true)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 crate::widgets::preview_tint_checkbox(ui, &mut preview_tint);

@@ -616,12 +616,56 @@ join colors on its modified surface. Color-only operands still preserve
 the geometry field. Mesh-based bakes extend signed source sampling when
 relief reaches beyond the usual narrow band.
 
-Recipes with either operation use `SDFM` version 19. Each primitive and
+Recipes with either operation require at least `SDFM` v19. Each primitive and
 group record stores a little-endian f32 relief distance alongside its
 operation code, with zero for the existing Boolean operations. Older
 recipes retain their previous encoding. A reader without version 19
 support can still open the baked `PIEC` geometry. The editable recipe
-requires a version 19 reader.
+requires support for its stored SDFM version.
+
+### Independent relief edges
+
+In **Tools > SDF modeling**, select a shape or group. **Emboss** uses
+**Height** and a **Base** blend. Enable **Top edge** for a second width
+and profile. **Engrave** uses **Depth**, **Rim** and **Floor edge**.
+Each junction supports **Smooth** or **Chamfer**. Paint only continues
+to use the primary width for feathering.
+
+Keep `Operation::Emboss { height }` and `Operation::Engrave { depth }`.
+The existing `blend` and `blend_profile` control the original surface
+junction. The new `Primitive::relief_edge` and `Group::relief_edge` take
+`Option<ReliefEdge>`. Constructors use `None`. Exhaustive Rust literals
+must specify the field.
+
+```rust
+use oxy_mesh::sdf::{BlendProfile, Operation, Primitive, ReliefEdge, Shape};
+
+let mut stamp = Primitive::new(Shape::Sphere { radius: 0.5 },
+    glam::Vec3::X, Operation::Emboss { height: 0.2 });
+stamp.blend = 0.04;
+stamp.blend_profile = BlendProfile::Smooth;
+stamp.relief_edge = Some(ReliefEdge { width: 0.08, profile: BlendProfile::Chamfer });
+```
+
+For Emboss, round the maximum of the primary join and the offset field
+`f - height` using the negative blended minimum of their negatives.
+For Engrave, negate the input field and result and use depth. Limit the
+effective secondary width to the offset so this operation can only
+remove material from the raised feature or restore it inside the recess.
+The existing conservative bounds still apply. Zero displacement is inert.
+A missing or zero-width edge uses the sharp cap. Keep the requested
+width in the recipe even if the effective width is smaller. A group's
+own scale affects its members' widths and displacements. Its own edge
+uses the same parent scale as its Boolean blend and displacement.
+
+SDFM v30 extends v29 with one tag per source primitive followed by each
+source group, including disabled rows. Tag 0 means absent. Tags 1 and 2
+select Smooth and Chamfer and carry one little-endian f32 width in
+`0..=MAX_SIZE`. Reject unknown tags, nonfinite or out-of-range widths,
+truncated data and empty v30 extensions. An explicit zero preserves the
+selected profile. Recipes with all edges absent retain their previous
+minimum version. The [editable test plate](../../crates/oxy-app/tests/data/relief-edges-v30.oxb)
+contains a red raised feature and a blue recessed group.
 
 ## Analytic Push for OxyShape
 

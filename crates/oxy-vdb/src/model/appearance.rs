@@ -1,13 +1,15 @@
 use glam::Vec3;
 use oxy_mesh::sdf::{
     BlendProfile, BrushStroke, MAX_SHAPES, MeshSource, OperandMirrors, OperandStyle, OperandStyles, OperandSymmetry,
-    Operation, PreparedStack, Stack,
+    Operation, PreparedStack, ReliefEdge, Stack,
 };
 use oxy_mesh::{Mesh, raycast::RaycastIndex};
 use rayon::prelude::*;
 use std::sync::Arc;
 
-use super::{StrokePreviewCache, bake_mirrored_stack, bake_stack, compose, operand_distance, retained_push_socket};
+use super::{
+    StrokePreviewCache, bake_mirrored_stack, bake_stack, compose_edge, operand_distance, retained_push_socket,
+};
 
 /// Sample the colors of an analytic stack at the contour's vertices.
 /// Paint operands preserve the geometry bake's field, lattice, and topology.
@@ -160,7 +162,15 @@ impl Sample {
         if other.distance < self.distance { other } else { self }
     }
 
-    fn combine(self, other: Self, operation: Operation, width: f32, profile: BlendProfile, paint: bool) -> Self {
+    fn combine(
+        self,
+        other: Self,
+        operation: Operation,
+        width: f32,
+        profile: BlendProfile,
+        edge: Option<ReliefEdge>,
+        paint: bool,
+    ) -> Self {
         if paint {
             let weight = if width > 0.0 {
                 let t = (0.5 - other.distance / width).clamp(0.0, 1.0);
@@ -183,7 +193,10 @@ impl Sample {
                 return if other.distance <= socket { other } else { Self { distance: socket, ..self } };
             }
             Operation::Shell { .. } => {
-                return Self { distance: compose(self.distance, other.distance, operation, width, profile), ..self };
+                return Self {
+                    distance: compose_edge(self.distance, other.distance, operation, width, profile, edge),
+                    ..self
+                };
             }
         };
         let hard = f32::from(b <= a);
@@ -194,7 +207,7 @@ impl Sample {
             BlendProfile::Chamfer => hard,
         };
         Self {
-            distance: compose(self.distance, other.distance, operation, width, profile),
+            distance: compose_edge(self.distance, other.distance, operation, width, profile, edge),
             color: self.color.lerp(other.color, weight),
         }
     }
@@ -219,7 +232,14 @@ impl Palette<'_> {
             range.fold(base, |field: Sample, i| {
                 let shape = stack.shapes[i].0;
                 let hit = Sample { distance: operand_distance(stack, i, p), color: self.colors[i] };
-                field.combine(hit, shape.operation, shape.blend, shape.blend_profile, stack.styles[i].paint_only)
+                field.combine(
+                    hit,
+                    shape.operation,
+                    shape.blend,
+                    shape.blend_profile,
+                    shape.relief_edge,
+                    stack.styles[i].paint_only,
+                )
             })
         };
         let mut next = shapes.start;
@@ -236,7 +256,7 @@ impl Palette<'_> {
                     if width == 0.0 {
                         original.nearer(reflected)
                     } else {
-                        original.combine(reflected, Operation::Add, width, profile, false)
+                        original.combine(reflected, Operation::Add, width, profile, None, false)
                     }
                 }
                 symmetry @ OperandSymmetry::Radial { repetitions, .. } => (1..repetitions)
@@ -244,7 +264,14 @@ impl Palette<'_> {
             };
             hit.color = self.groups[i].unwrap_or(hit.color);
             i = stack.subtree_end(i);
-            field = field.combine(hit, group.operation, group.blend, group.blend_profile, group.style.paint_only);
+            field = field.combine(
+                hit,
+                group.operation,
+                group.blend,
+                group.blend_profile,
+                group.relief_edge,
+                group.style.paint_only,
+            );
             next = group.end;
         }
         fold(p, field, next..shapes.end)

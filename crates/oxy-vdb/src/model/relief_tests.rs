@@ -85,6 +85,7 @@ fn transformed_mirrored_relief_group_has_the_same_depth_in_the_color_bake() {
         operation: Operation::Engrave { depth: 0.28 },
         blend: 0.06,
         blend_profile: BlendProfile::Chamfer,
+        relief_edge: Some(ReliefEdge { width: 0.13, profile: BlendProfile::Smooth }),
         ..Group::new(1, 1, Vec3::ZERO)
     }];
     let stack = Stack { primitives: &shapes, groups: &groups };
@@ -123,5 +124,98 @@ fn relief_bakes_beyond_a_converted_mesh_six_cell_band() {
         let baked = bake_stack(Some(&source), Stack::flat(&[shape]), &[], 80, false).unwrap().unwrap();
         assert!((hit_x(&baked, 0.0) - (face + shift)).abs() < 0.035);
         assert!((hit_x(&baked, 0.7) - face).abs() < 0.035);
+    }
+}
+
+#[test]
+fn relief_independent_edges_preserve_the_field_limits() {
+    for profile in [BlendProfile::Smooth, BlendProfile::Chamfer] {
+        let edge = |width| Some(ReliefEdge { width, profile });
+        for base in [BlendProfile::Smooth, BlendProfile::Chamfer] {
+            let emboss = Operation::Emboss { height: 0.25 };
+            let engrave = Operation::Engrave { depth: 0.25 };
+            for width in [0., 0.1] {
+                let eval = |f, s, e| compose_edge(f, s, emboss, width, base, e);
+                assert_eq!(eval(0., 0., edge(0.1)), eval(0., 0., None));
+                assert_eq!(eval(0.25, 0., None), 0.);
+                assert_eq!(eval(0.25, 0., edge(0.1)), if profile == BlendProfile::Smooth { 0.025 } else { 0.05 });
+                for i in -16..=16 {
+                    let f = i as f32 / 16.;
+                    for s in [-1., -0.1, 0., 0.1, 1.] {
+                        assert_eq!(eval(f, s, None).to_bits(), eval(f, s, edge(0.)).to_bits());
+                        assert_eq!(compose_edge(f, s, Operation::Emboss { height: 0. }, width, base, edge(0.2)), f);
+                        assert_eq!(compose_edge(f, s, Operation::Engrave { depth: 0. }, width, base, edge(0.2)), f);
+                        let capped = eval(f, s, edge(1000.));
+                        assert_eq!(capped, eval(f, s, edge(0.25)));
+                        assert!((f - 0.25..=f).contains(&capped));
+                        assert_eq!(capped, -compose_edge(-f, s, engrave, width, base, edge(1000.)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn relief_on_a_curved_surface_matches_the_baked_profile() {
+    for operation in [Operation::Emboss { height: 0.25 }, Operation::Engrave { depth: 0.25 }] {
+        let shapes = [
+            Primitive::new(Shape::Sphere { radius: 1. }, Vec3::ZERO, Operation::Add),
+            Primitive {
+                blend: 0.035,
+                relief_edge: Some(ReliefEdge { width: 0.16, profile: BlendProfile::Chamfer }),
+                ..footprint(Vec3::X, operation)
+            },
+        ];
+        let stack = Stack::flat(&shapes);
+        let prepared = stack.prepare(Vec3::ZERO);
+        let mesh = bake_stack(None, stack, &[], 96, false).unwrap().unwrap();
+        for y in [0., 0.33, 0.39, 0.6] {
+            let x = hit_x(&mesh, y);
+            assert!(sample(&prepared, x, y).abs() < 0.025);
+            if y == 0.39 {
+                let mut sharp = shapes;
+                sharp[1].relief_edge = None;
+                assert!(sample(&Stack::flat(&sharp).prepare(Vec3::ZERO), x, y).abs() > 0.035);
+            }
+        }
+    }
+}
+
+#[test]
+fn relief_member_arrays_keep_scaled_edges_and_invalidate_styled_previews() {
+    let mut shapes = [
+        body(),
+        Primitive {
+            array: Some(LinearArray { enabled: true, count: 2, spacing: Vec3::Y * 1.3, space: ArraySpace::World }),
+            symmetry: OperandSymmetry::Radial { axis: oxy_mesh::symmetry::Axis::Y, repetitions: 2 },
+            ..footprint(Vec3::new(1., -0.42, 0.), Operation::Emboss { height: 0.24 })
+        },
+        Primitive { enabled: false, ..body() },
+        body(),
+    ];
+    let groups = [Group { scale: 1.5, degrees: Vec3::X * 15., ..Group::new(0, 3, Vec3::ZERO) }];
+    let mut styles = OperandStyles::default();
+    styles.shapes[1].color = Some([255, 0, 0]);
+    styles.shapes[3] = OperandStyle { color: Some([0, 255, 0]), paint_only: true };
+    let mut cache = StrokePreviewCache::default();
+    let mut results = Vec::new();
+    for width in [0., 0.21] {
+        shapes[1].relief_edge = Some(ReliefEdge { width, profile: BlendProfile::Chamfer });
+        let stack = Stack { primitives: &shapes, groups: &groups };
+        let prepared = stack.prepare(Vec3::ZERO);
+        for i in [1, 2] {
+            assert_eq!(prepared.shapes[i].0.relief_edge.unwrap().width, width * 1.5);
+        }
+        let preview = cache.mesh_with_styles(None, stack, &styles, &[], None, 40, false).unwrap().unwrap();
+        let bake = bake_stack_with_styles(None, stack, &styles, &[], 40, false).unwrap().unwrap();
+        assert!(preview.to_data() == bake.to_data());
+        results.push(preview.positions);
+    }
+    assert!(!results[0].is_empty());
+    assert!(results[0] != results[1]);
+    for width in [f32::NAN, -1., f32::INFINITY] {
+        shapes[2].relief_edge = Some(ReliefEdge { width, profile: BlendProfile::Smooth });
+        assert!(!Stack { primitives: &shapes, groups: &groups }.valid());
     }
 }

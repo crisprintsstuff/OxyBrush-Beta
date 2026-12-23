@@ -272,6 +272,7 @@ impl Compiler<'_> {
                         operation: g.operation.scaled(world.scale),
                         blend: g.blend * world.scale,
                         blend_profile: g.blend_profile,
+                        relief_edge: g.relief_edge.map(|e| e.scaled(world.scale)),
                         mirror: symmetry.mirror_axis(),
                         symmetry,
                         style,
