@@ -14,16 +14,36 @@ pub(super) fn fit_pinned_charts(
     original: &[[Vec2; 3]],
     pins: &[usize],
 ) -> Option<Vec<[Vec2; 3]>> {
-    fit_charts(cut, placed, original, pins, true)
+    let (corners, mirrored) = align_charts(cut, placed, original, pins, true)?;
+    placed
+        .iter()
+        .zip(&corners)
+        .zip(&cut.triangles)
+        .all(|((&before, &after), face)| {
+            let [a, b, c] = after;
+            valid_edit(before, if mirrored[face[0]] { [a, c, b] } else { after })
+        })
+        .then_some(corners)
 }
 
-pub(super) fn fit_charts(
+/// An intermediate fit only. A curved stitch can repair folds in the
+/// harmonic seed, but callers must validate winding before using it.
+pub(super) fn stitch_seed(
+    cut: &UvCutTopology,
+    placed: &[[Vec2; 3]],
+    targets: &[[Vec2; 3]],
+    anchors: &[usize],
+) -> Option<Vec<[Vec2; 3]>> {
+    align_charts(cut, placed, targets, anchors, false).map(|(corners, _)| corners)
+}
+
+fn align_charts(
     cut: &UvCutTopology,
     placed: &[[Vec2; 3]],
     original: &[[Vec2; 3]],
     pins: &[usize],
     allow_reflection: bool,
-) -> Option<Vec<[Vec2; 3]>> {
+) -> Option<(Vec<[Vec2; 3]>, Vec<bool>)> {
     let count = cut.source_vertices.len();
     let mut points = vec![DVec2::ZERO; count];
     let mut neighbors = vec![Vec::new(); count];
@@ -124,13 +144,5 @@ pub(super) fn fit_charts(
         // The original float bits are authoritative, including signed zero.
         corners[pin / 3][pin % 3] = original[pin / 3][pin % 3];
     }
-    placed
-        .iter()
-        .zip(&corners)
-        .zip(&cut.triangles)
-        .all(|((&before, &after), face)| {
-            let [a, b, c] = after;
-            valid_edit(before, if mirrored[face[0]] { [a, c, b] } else { after })
-        })
-        .then_some(corners)
+    Some((corners, mirrored))
 }

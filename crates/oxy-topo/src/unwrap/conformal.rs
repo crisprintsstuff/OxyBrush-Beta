@@ -6,7 +6,7 @@ use glam::{DVec2, DVec3};
 mod metric;
 mod preconditioner;
 
-pub(super) use metric::balance_density;
+pub(crate) use metric::balance_density;
 use preconditioner::Cholesky;
 
 pub(super) fn flatten(

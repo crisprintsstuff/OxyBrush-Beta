@@ -7,6 +7,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use crate::uv_cut::UvCutTopology;
 
 mod conformal;
+pub(crate) use conformal::balance_density;
 mod pack;
 mod projected;
 mod review;

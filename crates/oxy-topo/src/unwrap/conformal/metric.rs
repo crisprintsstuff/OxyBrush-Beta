@@ -43,7 +43,7 @@ impl Triangle {
     }
 }
 
-pub(in crate::unwrap) fn balance_density(
+pub(crate) fn balance_density(
     points: &[DVec3],
     faces: &[[usize; 3]],
     mut uv: Vec<DVec2>,

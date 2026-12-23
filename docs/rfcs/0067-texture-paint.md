@@ -568,11 +568,19 @@ also ease apart the free ends of the opposite shell to avoid a crossing or
 an unintended extra weld. This adjustment leaves the entire selected span
 unchanged and skips a moving shell with pins.
 
+For difficult curved borders, retry the moving shell using surface triangles
+to balance local angles and texel density. Keep every joined point and pin
+fixed. A folded initial fit can seed this solve but must never reach the
+preview. Validate the rounded result against the original winding, exact
+welds and the entire stationary layout before accepting it.
+
 If only other UVs block a clean fit, **Stitch chain…** can preview a
 translation of both shells together. A warning above the layout identifies
 this move. The pair keeps its fitted size and orientation. Try free space
-in the base tile first, then space to the right of the occupied UVs. Pin
-either shell to prevent relocation. The fixed-side API remains available
+in the base tile first, then space to the right of the occupied UVs.
+If rounding collapses a thin triangle or changes a weld, also try just
+left of the base tile. Compute each translation from the original fit.
+Pin either shell to prevent relocation. The fixed-side API remains available
 as `stitch_chain`. The editor uses `preview_stitch_chain` and reports
 whether the proposed join requires relocation.
 
