@@ -12,7 +12,7 @@ use glam::{DAffine2, Vec2};
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
 use oxy_topo::unwrap::{ExtraCuts, UnwrapError, UnwrapReview};
-use oxy_topo::uv_edit::{self, AlignMode, UvEdge};
+use oxy_topo::uv_edit::{self, AlignMode, CylinderAxis, CylinderProjection, UvEdge};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
@@ -69,6 +69,7 @@ pub(crate) struct UvView {
     pane_fraction: Option<f32>,
     hovered_uv: Option<Vec2>,
     merge: merge::MergeTools,
+    cylinder: CylinderProjection,
     checker: bool,
     paint_on_model: bool,
     edge_editor: EdgeEditor,
@@ -198,6 +199,7 @@ enum AlignSelection {
 }
 
 enum LayoutRequest {
+    Cylinder { options: CylinderProjection, whole: bool },
     FollowQuads(usize),
     Align(AlignMode, AlignSelection),
     Unwrap,
@@ -226,6 +228,29 @@ impl LayoutRequest {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FaceMapping {
+    Auto,
+    Cylinder { area_percent: Option<f64> },
+}
+
+fn projected_area_percent(before: &[[Vec2; 3]], after: &[[Vec2; 3]], faces: &[usize]) -> Option<f64> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let area = |layout: &[[Vec2; 3]]| {
+        faces
+            .iter()
+            .map(|&i| {
+                let [a, b, c] = layout[i].map(|p| p.as_dvec2());
+                (b - a).perp_dot(c - a).abs()
+            })
+            .sum::<f64>()
+    };
+    let original = area(before);
+    (original > 0.).then(|| 100. * area(after) / original)
+}
+
 enum DraftOperation {
     FollowQuads { quads: usize, previous_stretch: usize, outside_base_tile: bool },
     Align(AlignMode),
@@ -240,7 +265,8 @@ enum DraftOperation {
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
-    UnwrapFaces { previous_stretch: usize, outside_base_tile: bool, triangles: Vec<usize> },
+    UnwrapFaces { previous_stretch: usize, outside_base_tile: bool, triangles: Vec<usize>, mapping: FaceMapping },
+    CylinderPiece { previous_stretch: usize, outside_base_tile: bool },
     UnwrapRegion { previous_stretch: usize, outside_base_tile: bool, faces: usize },
     Transform { islands: Vec<u32>, outside_base_tile: bool, flipped_faces: usize },
 }
@@ -688,6 +714,44 @@ impl UvView {
         }
     }
 
+    fn cylinder_controls(&mut self, ui: &mut Ui) -> Option<LayoutAction> {
+        let mut action = None;
+        ui.strong("Cylinder Projection");
+        ui.add_enabled_ui(self.seam_tool == SeamTool::Inspect && !self.regions.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Axis");
+                for (axis, label) in [
+                    (CylinderAxis::Auto, "Auto"),
+                    (CylinderAxis::X, "X"),
+                    (CylinderAxis::Y, "Y"),
+                    (CylinderAxis::Z, "Z"),
+                ] {
+                    ui.selectable_value(&mut self.cylinder.axis, axis, label);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Seam angle");
+                ui.add(egui::DragValue::new(&mut self.cylinder.seam_degrees).range(-180.0..=180.0).suffix("°"))
+                    .on_hover_text("Rotate the opening around the axis. A complete marked seam takes priority.");
+            });
+            ui.separator();
+            let selected = self.component == Component::Face && !self.faces.is_empty();
+            for (whole, label) in [(false, "Preview selected faces"), (true, "Preview whole piece")] {
+                if ui
+                    .add_enabled(whole || selected, egui::Button::new(label))
+                    .on_disabled_hover_text("Select a band in UV faces first")
+                    .clicked()
+                {
+                    action = Some(LayoutAction::Preview(LayoutRequest::Cylinder { options: self.cylinder, whole }));
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_disabled_hover_text("Use Inspect with Preview seam regions off");
+        action
+    }
+
     fn layout_controls(&mut self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
         // Keep face actions separate so the following menu has room to open.
@@ -773,6 +837,10 @@ impl UvView {
                                 action = Some(LayoutAction::Preview(LayoutRequest::UnwrapGroups(mode)));
                                 ui.close();
                             }
+                        }
+                        ui.separator();
+                        if let Some(preview) = self.cylinder_controls(ui) {
+                            action = Some(preview);
                         }
                     });
                 });
@@ -887,8 +955,29 @@ impl UvView {
                 DraftOperation::RelaxSelected { faces, .. } => {
                     ui.small(format!("{faces} selected triangles · Borders and pins fixed"));
                 }
-                DraftOperation::UnwrapFaces { ref triangles, outside_base_tile, .. } => {
-                    ui.small(format!("Selected faces · {} triangles · Other UVs fixed", triangles.len()));
+                DraftOperation::CylinderPiece { outside_base_tile, .. } => {
+                    ui.small("Cylinder Projection · Whole piece");
+                    if outside_base_tile {
+                        ui.small("Some pinned UVs extend outside the base tile.");
+                    }
+                }
+                DraftOperation::UnwrapFaces { ref triangles, outside_base_tile, mapping, .. } => {
+                    let name = match mapping {
+                        FaceMapping::Cylinder { .. } => "Cylinder Projection",
+                        FaceMapping::Auto => "Selected faces",
+                    };
+                    ui.small(format!("{name} · {} triangles · Other UVs fixed", triangles.len()));
+                    if let FaceMapping::Cylinder { area_percent: Some(percent) } = mapping {
+                        let label = format!("UV area {percent:.1}% of original");
+                        if percent < 50. {
+                            ui.colored_label(ui.visuals().warn_fg_color, format!("{label} · Less texture detail"))
+                                .on_hover_text(
+                                    "Try a different seam angle or free space around the pin before applying.",
+                                );
+                        } else {
+                            ui.small(label);
+                        }
+                    }
                     if outside_base_tile {
                         ui.small("Some pinned UVs extend outside the base tile.");
                     }
@@ -1187,6 +1276,7 @@ impl UvView {
                 if matches!(
                     draft.operation,
                     DraftOperation::Unwrap { .. }
+                        | DraftOperation::CylinderPiece { .. }
                         | DraftOperation::UnwrapGroups { .. }
                         | DraftOperation::ReunwrapIsland { .. }
                         | DraftOperation::UnwrapFaces { .. }
@@ -1218,6 +1308,7 @@ impl UvView {
                 let stretch = draft.review.stretched.len();
                 let stretch_label = match draft.operation {
                     DraftOperation::Relax { previous_stretch }
+                    | DraftOperation::CylinderPiece { previous_stretch, .. }
                     | DraftOperation::StitchChain { previous_stretch, .. } => {
                         format!("Stretch ({previous_stretch} → {stretch})")
                     }
@@ -1720,9 +1811,13 @@ impl Editor {
             return;
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
-        let unwrap_faces = matches!(request, LayoutRequest::UnwrapFaces);
+        let unwrap_faces = matches!(request, LayoutRequest::UnwrapFaces | LayoutRequest::Cylinder { whole: false, .. });
         let mut selected_faces = match &request {
-            LayoutRequest::UnwrapFaces | LayoutRequest::SplitFaces | LayoutRequest::FollowQuads(_) => {
+            LayoutRequest::Cylinder { whole: true, .. } => (0..self.scene.active().mesh.triangles.len()).collect(),
+            LayoutRequest::Cylinder { whole: false, .. }
+            | LayoutRequest::UnwrapFaces
+            | LayoutRequest::SplitFaces
+            | LayoutRequest::FollowQuads(_) => {
                 let view = &self.uv_view;
                 if view.component != Component::Face
                     || view.seam_tool != SeamTool::Inspect
@@ -1766,6 +1861,7 @@ impl Editor {
             || matches!(
                 &request,
                 LayoutRequest::ReunwrapIsland(_)
+                    | LayoutRequest::Cylinder { whole: true, .. }
                     | LayoutRequest::UnwrapRegion
                     | LayoutRequest::RelaxRegion
                     | LayoutRequest::UnwrapGroups(GroupCuts::BordersAndMarks | GroupCuts::Marks)
@@ -1840,6 +1936,7 @@ impl Editor {
                 LayoutRequest::Align(..) => "Aligning UVs…",
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
+                LayoutRequest::Cylinder { .. } => "Projecting cylinder…",
                 LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
                 LayoutRequest::SplitPoints(_) => "Splitting UV points…",
                 LayoutRequest::Edge(EdgeEdit::Split(_)) => "Splitting UV edges…",
@@ -2079,6 +2176,32 @@ impl Editor {
                             })
                             .map_err(|error| error.to_string())
                     }
+                    LayoutRequest::Cylinder { options, whole } => {
+                        uv_edit::project_cylinder(&positions, &triangles, &uvs, &seams, &selected_faces, &pins, options)
+                            .map(|result| {
+                                let operation = if whole {
+                                    DraftOperation::CylinderPiece {
+                                        previous_stretch: result.previous_stretch,
+                                        outside_base_tile: result.outside_base_tile,
+                                    }
+                                } else {
+                                    DraftOperation::UnwrapFaces {
+                                        mapping: FaceMapping::Cylinder {
+                                            area_percent: projected_area_percent(
+                                                &uvs,
+                                                &result.corners,
+                                                &selected_faces,
+                                            ),
+                                        },
+                                        triangles: std::mem::take(&mut selected_faces),
+                                        previous_stretch: result.previous_stretch,
+                                        outside_base_tile: result.outside_base_tile,
+                                    }
+                                };
+                                (operation, result.corners, result.proposed_seams)
+                            })
+                            .map_err(|error| error.to_string())
+                    }
                     LayoutRequest::UnwrapFaces => uv_edit::auto_unwrap_selected_faces(
                         &positions,
                         &triangles,
@@ -2089,6 +2212,7 @@ impl Editor {
                     )
                     .map(|result| {
                         let operation = DraftOperation::UnwrapFaces {
+                            mapping: FaceMapping::Auto,
                             triangles: std::mem::take(&mut selected_faces),
                             previous_stretch: result.previous_stretch,
                             outside_base_tile: result.outside_base_tile,
@@ -2249,6 +2373,7 @@ impl Editor {
         let outside_tile = matches!(
             &draft.operation,
             DraftOperation::Unwrap { outside_base_tile: true }
+                | DraftOperation::CylinderPiece { outside_base_tile: true, .. }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
                 | DraftOperation::Merge { outside_base_tile: true }
                 | DraftOperation::FollowQuads { outside_base_tile: true, .. }
@@ -2306,10 +2431,15 @@ impl Editor {
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),
-            DraftOperation::UnwrapFaces { triangles, .. } => {
+            DraftOperation::CylinderPiece { .. } => ("Cylinder Projection", "Applied cylinder projection"),
+            DraftOperation::UnwrapFaces { triangles, mapping, .. } => {
                 // Automatic cuts can split an old polygon or reunite its UV sides.
                 self.uv_view.faces = triangles.into_iter().map(|i| draft.layout.polygons[i]).collect();
-                ("Auto unwrap selected faces", "Applied UVs to the selected faces")
+                if matches!(mapping, FaceMapping::Cylinder { .. }) {
+                    ("Cylinder Projection", "Projected selected faces")
+                } else {
+                    ("Auto unwrap selected faces", "Applied UVs to the selected faces")
+                }
             }
             DraftOperation::UnwrapRegion { .. } => ("Unwrap selected region", "Applied UVs to the selected region"),
             DraftOperation::ReunwrapIsland { .. } => ("Re-unwrap UV island", "Applied the rebuilt UV island"),
@@ -2837,6 +2967,30 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(3));
             frame(editor, ctx);
         }
+    }
+
+    #[test]
+    fn uv_cylinder_area_compares_only_selected_faces() {
+        let tri = [Vec2::ZERO, Vec2::X, Vec2::Y];
+        let half = tri.map(|p| p * 0.5);
+        assert_eq!(projected_area_percent(&[tri, tri], &[tri, half], &[1]), Some(25.));
+        assert_eq!(projected_area_percent(&[], &[tri], &[0]), None);
+    }
+
+    #[test]
+    fn uv_cylinder_whole_piece_creates_a_first_layout() {
+        let mut ed = paint_editor(oxy_mesh::primitives::cylinder(24, 1., 2.));
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        preview(&mut ed, &ctx, LayoutRequest::Cylinder { options: Default::default(), whole: true });
+        assert!(!ed.scene.active().mesh.has_uvs());
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.layout.count, 3);
+        assert!(draft.review.overlap_complete && draft.review.overlapping.is_empty());
+        assert!(ed.apply_unwrap());
+        assert!(ed.scene.active().mesh.has_uvs());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
     }
 
     fn seam_grid(ctx: &egui::Context) -> Editor {

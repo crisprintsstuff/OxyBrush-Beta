@@ -82,6 +82,15 @@ pub(super) fn recover_clear_faces(
 /// Check a proposed placement against stationary triangles. Existing overlap
 /// between stationary faces does not count against the new placement.
 pub(crate) fn clear_of_unselected_uvs(original: &[[Vec2; 3]], selected: &[bool], proposed: &[[Vec2; 3]]) -> bool {
+    first_clear_placement(original, selected, [proposed]).is_some()
+}
+
+/// Test alternative placements against a single stationary UV tree.
+pub(crate) fn first_clear_placement<T: AsRef<[[Vec2; 3]]>>(
+    original: &[[Vec2; 3]],
+    selected: &[bool],
+    candidates: impl IntoIterator<Item = T>,
+) -> Option<T> {
     let mut obstacles: Vec<_> = original
         .iter()
         .zip(selected)
@@ -89,14 +98,17 @@ pub(crate) fn clear_of_unselected_uvs(original: &[[Vec2; 3]], selected: &[bool],
         .filter_map(|(i, (&uv, &selected))| if selected { None } else { Face::new(i, uv) })
         .collect();
     let tree = Node::build(&mut obstacles);
-    let mut budget = proposed.len().saturating_mul(64).max(1_000_000);
-    proposed.iter().enumerate().all(|(i, &uv)| {
-        Face::new(i, uv).is_some_and(|query| {
-            let triangle = uv.map(|p| p.as_dvec2());
-            tree.visit(query.bounds, &mut budget, &mut |face| {
-                overlaps_area(triangle, original[face.index].map(|p| p.as_dvec2()))
+    candidates.into_iter().find(|candidate| {
+        let proposed = candidate.as_ref();
+        let mut budget = proposed.len().saturating_mul(64).max(1_000_000);
+        proposed.iter().enumerate().all(|(i, &uv)| {
+            Face::new(i, uv).is_some_and(|query| {
+                let triangle = uv.map(|p| p.as_dvec2());
+                tree.visit(query.bounds, &mut budget, &mut |face| {
+                    overlaps_area(triangle, original[face.index].map(|p| p.as_dvec2()))
+                })
+                .is_continue()
             })
-            .is_continue()
         })
     })
 }

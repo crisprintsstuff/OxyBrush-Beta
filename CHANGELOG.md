@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Cylinder Projection.** Wrap selected UV faces or an entire piece around an automatic or chosen axis. Rotate the opening or guide it with a marked seam, then preview stretch and overlap with pins and other UVs fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#cylinder-projection)
+
 - **Follow Active Quads.** Extend a reference UV grid across selected quads. Check stretch and overlap before applying. Pins and surrounding UVs stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#follow-active-quads)
 
 - **Align and Straighten.** Align UV points or edges horizontally or vertically. Straighten open rows while keeping endpoints, pins and relative spacing. Each edit takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#align-and-straighten-uvs)

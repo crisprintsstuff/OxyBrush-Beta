@@ -15940,6 +15940,11 @@ mod tests {
     }
 
     #[test]
+    fn uv_cylinder_projects_only_picked_faces_and_undoes_once() {
+        check_uv_face_edit("Preview selected faces");
+    }
+
+    #[test]
     fn uv_auto_unwrap_selected_faces_previews_only_the_picked_quad_and_undoes_once() {
         check_uv_face_edit("Auto Unwrap Selected Faces…");
     }
@@ -16085,6 +16090,10 @@ mod tests {
         let bits = |tri: [Vec2; 3]| tri.map(|p| p.to_array().map(f32::to_bits));
         for apply in [false, true] {
             assert_eq!(ed.uv_view.selection_count(), 1);
+            if action == "Preview selected faces" {
+                click_uv_button(&mut ed, &ctx, "Unwrap by…");
+                uv_frame(&mut ed, &ctx, vec![]);
+            }
             click_uv_button(&mut ed, &ctx, action);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !ed.uv_draft_active() {
