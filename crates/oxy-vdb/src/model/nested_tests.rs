@@ -53,6 +53,9 @@ fn nested_dimensions_and_symmetry_match_explicit_world_operands() {
             Group { scale: 1.5, ..Group::new(0, 2, Vec3::ZERO).with_parent(0) },
             Group {
                 operation,
+                relief_edge: operation
+                    .is_relief()
+                    .then_some(ReliefEdge { width: 0.015, profile: BlendProfile::Chamfer }),
                 blend: 0.02,
                 scale: 0.5,
                 ..Group::new(1, 1, Vec3::ZERO).with_parent(1).with_symmetry(mirror)
@@ -62,6 +65,7 @@ fn nested_dimensions_and_symmetry_match_explicit_world_operands() {
         let base = Primitive::new(Shape::Sphere { radius: 1.5 }, Vec3::ZERO, Operation::Add);
         let mut tool = Primitive::new(Shape::Sphere { radius: 0.18 }, Vec3::X * 0.675, scaled).with_symmetry(mirror);
         tool.blend = 0.06;
+        tool.relief_edge = operation.is_relief().then_some(ReliefEdge { width: 0.045, profile: BlendProfile::Chamfer });
         let explicit =
             Stack { primitives: &[base, tool], groups: &[Group::new(0, 2, Vec3::ZERO).with_symmetry(radial)] }
                 .prepare(Vec3::ZERO);

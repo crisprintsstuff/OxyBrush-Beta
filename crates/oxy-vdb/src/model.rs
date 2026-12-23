@@ -40,7 +40,8 @@ pub use oxy_mesh::sdf::{
     ArraySpace, BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, LinearArray, MAX_ARRAY_COUNT,
     MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION, MAX_POSITION, MAX_RADIAL_REPETITIONS,
     MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS, MAX_SYMMETRY_EVALUATIONS,
-    MIN_RESOLUTION, MIN_SIZE, MeshSource, OperandMirrors, OperandSymmetry, Operation, Primitive, Shape, Stack,
+    MIN_RESOLUTION, MIN_SIZE, MeshSource, OperandMirrors, OperandSymmetry, Operation, Primitive, ReliefEdge, Shape,
+    Stack,
 };
 
 fn box_distance(p: Vec3, half: Vec3) -> f32 {
@@ -146,7 +147,7 @@ fn compose_level(
         }
         let inner = |sample| compose_level(f32::INFINITY, stack, sample, group.start..group.end, children.clone());
         let operand = symmetric_distance(stack, group.symmetry, p, inner);
-        field = compose(field, operand, group.operation, group.blend, group.blend_profile);
+        field = compose_edge(field, operand, group.operation, group.blend, group.blend_profile, group.relief_edge);
     }
     compose_primitives(field, stack, next..shapes.end, p)
 }
@@ -157,7 +158,14 @@ fn compose_primitives(field: f32, stack: &PreparedStack, range: std::ops::Range<
             return field;
         }
         let primitive = stack.shapes[index].0;
-        compose(field, operand_distance(stack, index, p), primitive.operation, primitive.blend, primitive.blend_profile)
+        compose_edge(
+            field,
+            operand_distance(stack, index, p),
+            primitive.operation,
+            primitive.blend,
+            primitive.blend_profile,
+            primitive.relief_edge,
+        )
     })
 }
 
@@ -206,16 +214,42 @@ fn symmetric_distance(
     }
 }
 
+#[cfg(test)]
 fn compose(field: f32, shape: f32, operation: Operation, blend: f32, profile: BlendProfile) -> f32 {
+    compose_edge(field, shape, operation, blend, profile, None)
+}
+
+fn compose_edge(
+    field: f32,
+    shape: f32,
+    operation: Operation,
+    blend: f32,
+    profile: BlendProfile,
+    edge: Option<ReliefEdge>,
+) -> f32 {
     let join = |a, b| blend_min(a, b, blend, profile);
+    // Round the intersection with the offset field, inverting both
+    // fields for Engrave. Limiting width to the offset prevents a bevel
+    // from displacing the original surface outside the stamp.
+    let relief = |base: f32, amount: f32| {
+        if amount == 0.0 {
+            return base;
+        }
+        let side = join(base, shape);
+        let cap = base - amount;
+        match edge {
+            Some(e) if e.width > 0.0 => (-blend_min(-side, -cap, e.width.min(amount), e.profile)).min(base),
+            _ => side.max(cap),
+        }
+    };
     match operation {
         Operation::Add => join(field, shape),
         Operation::Subtract => -join(-field, shape),
         Operation::Push { clearance } => -join(-field, shape - clearance),
         Operation::RetainedPush { gap } => retained_push_socket(field, shape, gap, blend, profile).min(shape),
         Operation::Intersect => -join(-field, -shape),
-        Operation::Emboss { height } => join(field, shape).max(field - height),
-        Operation::Engrave { depth } => (-join(-field, shape)).min(field + depth),
+        Operation::Emboss { height } => relief(field, height),
+        Operation::Engrave { depth } => -relief(-field, depth),
         Operation::Shell { thickness } => {
             if thickness > 0.0 {
                 field.max(-field - thickness)

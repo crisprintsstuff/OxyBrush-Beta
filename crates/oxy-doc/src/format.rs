@@ -246,6 +246,9 @@
 //!   Version 28 uses the same records when expansion needs 17–64 slots.
 //!   Version 29 appends a parent byte per group in preorder. Zero means
 //!   root, otherwise the value is one plus the enclosing group index.
+//!   Version 30 appends one relief edge tag per primitive, then per
+//!   group. 0 = absent, 1 = smooth, 2 = chamfer. A nonzero tag is
+//!   followed by the requested secondary width as a little-endian f32.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3245,6 +3248,7 @@ const SDF_ARRAY_VERSION: u32 = 27;
 // Same records as v27, but older readers only support 16 expanded slots.
 const SDF_LARGE_STACK_VERSION: u32 = 28;
 const SDF_NESTED_VERSION: u32 = 29;
+const SDF_RELIEF_EDGE_VERSION: u32 = 30;
 const LEGACY_SDF_SLOTS: usize = 16;
 const SDF_SYMMETRY_BYTES: usize = 7;
 const SDF_STYLE_BYTES: usize = 4;
@@ -3264,7 +3268,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 2 * SDF_SYMMETRY_BYTES * oxy_mesh::sdf::MAX_SHAPES // SDFM v25 operand symmetry
     + 2 * SDF_STYLE_BYTES * oxy_mesh::sdf::MAX_SHAPES + 33 // SDFM v26 styles and color digest
     + 2 * (3 + SDF_POINT_BYTES) * oxy_mesh::sdf::MAX_SHAPES // SDFM v27 arrays
-    + oxy_mesh::sdf::MAX_SHAPES; // SDFM v29 parents
+    + oxy_mesh::sdf::MAX_SHAPES // SDFM v29 parents
+    + 2 * 5 * oxy_mesh::sdf::MAX_SHAPES; // SDFM v30 secondary edges
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3370,7 +3375,10 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         .chain(model.styles.groups.iter().take(model.groups.len()));
     let arrays = model.primitives.iter().map(|p| p.array).chain(model.groups.iter().map(|g| g.array));
     let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
-    let version = if stack.has_nested_groups() {
+    let edges = model.primitives.iter().map(|p| p.relief_edge).chain(model.groups.iter().map(|g| g.relief_edge));
+    let version = if edges.clone().any(|edge| edge.is_some()) {
+        SDF_RELIEF_EDGE_VERSION
+    } else if stack.has_nested_groups() {
         SDF_NESTED_VERSION
     } else if stack.expanded_len().is_ok_and(|n| n > LEGACY_SDF_SLOTS) {
         SDF_LARGE_STACK_VERSION
@@ -3448,7 +3456,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_NESTED_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_RELIEF_EDGE_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3619,6 +3627,19 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             raw.push(stack.group_parent(i).map_or(0, |j| u8::try_from(j.saturating_add(1)).unwrap_or(u8::MAX)));
         }
     }
+    if version >= SDF_RELIEF_EDGE_VERSION {
+        for edge in edges {
+            if let Some(edge) = edge {
+                raw.push(match edge.profile {
+                    BlendProfile::Smooth => 1,
+                    BlendProfile::Chamfer => 2,
+                });
+                raw.extend_from_slice(&edge.width.to_le_bytes());
+            } else {
+                raw.push(0);
+            }
+        }
+    }
     raw
 }
 
@@ -3640,7 +3661,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_NESTED_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_RELIEF_EDGE_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3730,8 +3751,18 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             }
             _ => return Err(invalid()),
         };
-        let primitive =
-            Primitive { shape, center, local_scale, operation, blend, blend_profile, symmetry, array: None, enabled };
+        let primitive = Primitive {
+            shape,
+            center,
+            local_scale,
+            operation,
+            blend,
+            blend_profile,
+            relief_edge: None,
+            symmetry,
+            array: None,
+            enabled,
+        };
         if !primitive.valid() {
             return Err(invalid());
         }
@@ -3852,6 +3883,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
                 operation,
                 blend,
                 blend_profile,
+                relief_edge: None,
                 symmetry,
                 array: None,
                 enabled,
@@ -3894,14 +3926,37 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             *slot = Some(LinearArray { enabled, count, spacing, space });
         }
     }
-    if version == SDF_NESTED_VERSION {
+    if version >= SDF_NESTED_VERSION {
         for group in &mut groups {
             group.parent = usize::from(r.u8()?).checked_sub(1);
         }
     }
+    if version >= SDF_RELIEF_EDGE_VERSION {
+        use oxy_mesh::sdf::{BlendProfile, ReliefEdge};
+        let mut found = false;
+        for slot in
+            primitives.iter_mut().map(|p| &mut p.relief_edge).chain(groups.iter_mut().map(|g| &mut g.relief_edge))
+        {
+            let profile = match r.u8()? {
+                0 => continue,
+                1 => BlendProfile::Smooth,
+                2 => BlendProfile::Chamfer,
+                _ => return Err(invalid()),
+            };
+            let edge = ReliefEdge { width: r.f32()?, profile };
+            if !edge.valid() {
+                return Err(invalid());
+            }
+            *slot = Some(edge);
+            found = true;
+        }
+        if !found {
+            return Err(invalid());
+        }
+    }
     let stack = Stack { primitives: &primitives, groups: &groups };
     let slots = stack.expanded_len().map_err(|_| invalid())?;
-    if (version == SDF_NESTED_VERSION) != stack.has_nested_groups()
+    if version == SDF_NESTED_VERSION && !stack.has_nested_groups()
         || (version < SDF_NESTED_VERSION && (version == SDF_LARGE_STACK_VERSION) != (slots > LEGACY_SDF_SLOTS))
         || (version == SDF_ARRAY_VERSION && !stack.has_arrays())
     {
@@ -5213,6 +5268,26 @@ mod tests {
         let raw = encode_sdf_model(&model);
         assert_eq!(&raw[..4], &19_u32.to_le_bytes());
         assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+
+        let mut rounded = model.clone();
+        rounded.primitives[1].relief_edge =
+            Some(oxy_mesh::sdf::ReliefEdge { width: 0.1, profile: BlendProfile::Smooth });
+        rounded.groups[0].relief_edge = Some(oxy_mesh::sdf::ReliefEdge { width: 0., profile: BlendProfile::Chamfer });
+        let bytes = encode_sdf_model(&rounded);
+        assert_eq!(&bytes[..4], &30u32.to_le_bytes());
+        let restored = decode_sdf_model(&bytes).unwrap();
+        assert_eq!(restored, rounded);
+        assert_eq!(encode_sdf_model(&restored), bytes);
+        let n = bytes.len();
+        assert!(decode_sdf_model(&bytes[..n - 1]).is_err());
+        for width in [f32::NAN, f32::INFINITY, -0.1, oxy_mesh::sdf::MAX_SIZE + 1.] {
+            let mut bad = bytes.clone();
+            bad[n - 4..].copy_from_slice(&width.to_le_bytes());
+            assert!(decode_sdf_model(&bad).is_err());
+        }
+        let mut bad = bytes;
+        bad[n - 5] = 3;
+        assert!(decode_sdf_model(&bad).is_err());
 
         let mut invalid_amount = raw;
         let offset = SDF_HEADER_BYTES + SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + 2;

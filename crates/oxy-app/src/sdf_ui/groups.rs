@@ -6,7 +6,7 @@ use egui::{Button, Ui};
 use glam::{Mat3, Vec3};
 use oxy_mesh::{
     Aabb,
-    sdf::{GroupTransform, MAX_GROUP_DEPTH},
+    sdf::{BlendProfile, GroupTransform, MAX_GROUP_DEPTH, Operation, ReliefEdge},
 };
 use std::ops::Range;
 
@@ -120,17 +120,24 @@ impl Draft {
         let pivot = bounds.center().clamp(Vec3::splat(-sdf_model::MAX_POSITION), Vec3::splat(sdf_model::MAX_POSITION));
         let index = self.selected_group.unwrap_or_else(|| self.groups.partition_point(|g| g.start <= range.start));
         let mut group = Group::new(range.start, range.len(), pivot);
-        let (operation, blend, profile, style) = if let Some(i) = self.selected_group {
+        let (operation, blend, profile, relief, style) = if let Some(i) = self.selected_group {
             let g = &mut self.groups[i];
-            (&mut g.operation, &mut g.blend, &mut g.blend_profile, self.styles.groups[i])
+            (&mut g.operation, &mut g.blend, &mut g.blend_profile, &mut g.relief_edge, self.styles.groups[i])
         } else {
             let seed = &mut self.shapes[range.start];
-            (&mut seed.operation, &mut seed.blend, &mut seed.blend_profile, self.styles.shapes[range.start])
+            (
+                &mut seed.operation,
+                &mut seed.blend,
+                &mut seed.blend_profile,
+                &mut seed.relief_edge,
+                self.styles.shapes[range.start],
+            )
         };
         if !style.paint_only {
             group.operation = std::mem::replace(operation, sdf_model::Operation::Add);
             group.blend = std::mem::take(blend);
             group.blend_profile = std::mem::take(profile);
+            group.relief_edge = relief.take();
         }
         self.groups.insert(index, group);
         self.reindex_group_parents();
@@ -230,8 +237,15 @@ pub(super) fn group_controls(ui: &mut Ui, draft: &mut Draft) -> bool {
     let Some(i) = draft.selected_group else { return false };
     viewport_controls(ui, &mut draft.gizmo, true);
     let group = &mut draft.groups[i];
-    let mut changed =
-        boolean_controls(ui, &mut group.operation, &mut group.blend, &mut group.enabled, &mut draft.styles.groups[i]);
+    let mut changed = boolean_controls(
+        ui,
+        &mut group.operation,
+        &mut group.blend,
+        &mut group.blend_profile,
+        &mut group.relief_edge,
+        &mut group.enabled,
+        &mut draft.styles.groups[i],
+    );
     let limit = sdf_model::MAX_POSITION;
     changed |= xyz(ui, "Position", &mut group.center, 0.01, -limit..=limit);
     changed |= xyz(ui, "Rotation (°)", &mut group.degrees, 0.5, -180.0..=180.0);
@@ -291,6 +305,8 @@ pub(super) fn boolean_controls(
     ui: &mut Ui,
     operation: &mut sdf_model::Operation,
     blend: &mut f32,
+    profile: &mut BlendProfile,
+    relief_edge: &mut Option<ReliefEdge>,
     enabled: &mut bool,
     style: &mut OperandStyle,
 ) -> bool {
@@ -311,20 +327,87 @@ pub(super) fn boolean_controls(
     });
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(!style.paint_only, |ui| {
-            for value in [sdf_model::Operation::Add, sdf_model::Operation::Subtract, sdf_model::Operation::Intersect] {
-                changed |= ui.selectable_value(operation, value, operation_name(value)).changed();
+            for value in [
+                Operation::Add,
+                Operation::Subtract,
+                Operation::Intersect,
+                Operation::Emboss { height: 0.1 },
+                Operation::Engrave { depth: 0.1 },
+            ] {
+                let selected = std::mem::discriminant(operation) == std::mem::discriminant(&value);
+                if ui.selectable_label(selected, operation_name(value)).clicked() && !selected {
+                    *operation = match (*operation, value) {
+                        (Operation::Emboss { height }, Operation::Engrave { .. }) => {
+                            Operation::Engrave { depth: height }
+                        }
+                        (Operation::Engrave { depth }, Operation::Emboss { .. }) => Operation::Emboss { height: depth },
+                        (_, other) => other,
+                    };
+                    if !operation.is_relief() {
+                        *relief_edge = None;
+                    }
+                    changed = true;
+                }
             }
         });
     });
+    let relief = operation.is_relief() && !style.paint_only;
+    if relief {
+        let (label, value) = match operation {
+            Operation::Emboss { height } => ("Height", height),
+            Operation::Engrave { depth } => ("Depth", depth),
+            _ => unreachable!(),
+        };
+        changed |= dimension(ui, label, value, 0.0..=sdf_model::MAX_SIZE);
+    }
+    let emboss = matches!(operation, Operation::Emboss { .. });
     ui.horizontal_wrapped(|ui| {
         changed |= ui.checkbox(enabled, "Enabled").on_hover_text("Include this row in the result.").changed();
-        ui.label(if style.paint_only { "Feather" } else { "Blend" });
+        ui.label(if style.paint_only {
+            "Feather"
+        } else if !relief {
+            "Blend"
+        } else if emboss {
+            "Base"
+        } else {
+            "Rim"
+        });
         changed |= ui
             .add(egui::DragValue::new(blend).speed(0.01).range(0.0..=sdf_model::MAX_SIZE))
             .on_hover_text("Width in model units. Zero gives a sharp edge.")
             .changed();
     });
+    if relief {
+        changed |= profile_controls(ui, profile);
+        let mut on = relief_edge.is_some();
+        let label = if emboss { "Top edge" } else { "Floor edge" };
+        if ui
+            .checkbox(&mut on, label)
+            .on_hover_text("Off keeps this edge sharp. The width is limited by height or depth.")
+            .changed()
+        {
+            *relief_edge =
+                on.then(|| ReliefEdge { width: operation.relief_amount() * 0.25, profile: BlendProfile::Smooth });
+            changed = true;
+        }
+        if let Some(edge) = relief_edge {
+            changed |= dimension(ui, "Width", &mut edge.width, 0.0..=sdf_model::MAX_SIZE);
+            changed |= profile_controls(ui, &mut edge.profile);
+            if edge.width > operation.relief_amount() {
+                ui.small(format!("Effective width {:.3}", operation.relief_amount()));
+            }
+        }
+    }
     changed
+}
+
+fn profile_controls(ui: &mut Ui, profile: &mut BlendProfile) -> bool {
+    ui.horizontal(|ui| {
+        let smooth = ui.selectable_value(profile, BlendProfile::Smooth, "Smooth");
+        let chamfer = ui.selectable_value(profile, BlendProfile::Chamfer, "Chamfer");
+        smooth.changed() || chamfer.changed()
+    })
+    .inner
 }
 
 pub(super) fn row_operation(operation: sdf_model::Operation, style: OperandStyle) -> &'static str {

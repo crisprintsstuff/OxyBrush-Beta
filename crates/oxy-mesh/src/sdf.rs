@@ -472,6 +472,24 @@ impl BlendProfile {
     }
 }
 
+/// Secondary relief junction (Emboss top or Engrave floor). The stored
+/// width is in the same space as the height/depth, before parent scaling.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReliefEdge {
+    pub width: f32,
+    pub profile: BlendProfile,
+}
+
+impl ReliefEdge {
+    pub fn valid(self) -> bool {
+        (0.0..=MAX_SIZE).contains(&self.width)
+    }
+
+    pub(super) fn scaled(self, scale: f32) -> Self {
+        Self { width: self.width * scale, ..self }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Primitive {
     pub shape: Shape,
@@ -482,6 +500,7 @@ pub struct Primitive {
     /// Smoothing width in model units. Zero gives a hard Boolean.
     pub blend: f32,
     pub blend_profile: BlendProfile,
+    pub relief_edge: Option<ReliefEdge>,
     pub symmetry: OperandSymmetry,
     pub array: Option<LinearArray>,
     pub enabled: bool,
@@ -498,6 +517,7 @@ impl Primitive {
             operation,
             blend: 0.0,
             blend_profile: BlendProfile::Smooth,
+            relief_edge: None,
             symmetry: OperandSymmetry::None,
             array: None,
             enabled: true,
@@ -528,6 +548,7 @@ impl Primitive {
             && self.local_scale.to_array().into_iter().all(|factor| Self::LOCAL_SCALE_RANGE.contains(&factor))
             && self.symmetry.valid()
             && self.array.is_none_or(|a| a.allowed(self.operation))
+            && self.relief_edge.is_none_or(ReliefEdge::valid)
             && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 
@@ -651,6 +672,7 @@ pub struct Group {
     pub operation: Operation,
     pub blend: f32,
     pub blend_profile: BlendProfile,
+    pub relief_edge: Option<ReliefEdge>,
     pub symmetry: OperandSymmetry,
     pub array: Option<LinearArray>,
     pub enabled: bool,
@@ -671,6 +693,7 @@ impl Group {
             operation: Operation::Add,
             blend: 0.0,
             blend_profile: BlendProfile::Smooth,
+            relief_edge: None,
             symmetry: OperandSymmetry::None,
             array: None,
             enabled: true,
@@ -740,6 +763,7 @@ impl Group {
             && self.operation.valid()
             && self.symmetry.valid()
             && self.array.is_none_or(|a| a.allowed(self.operation))
+            && self.relief_edge.is_none_or(ReliefEdge::valid)
             && (0.0..=MAX_SIZE).contains(&self.blend)
     }
 }
@@ -795,6 +819,7 @@ impl GroupTransform {
                 center: self.point(p.center),
                 operation: p.operation.scaled(self.scale),
                 blend: p.blend * self.scale,
+                relief_edge: p.relief_edge.map(|e| e.scaled(self.scale)),
                 ..p
             },
             rotation,
@@ -899,6 +924,7 @@ pub struct PreparedGroup {
     pub operation: Operation,
     pub blend: f32,
     pub blend_profile: BlendProfile,
+    pub relief_edge: Option<ReliefEdge>,
     pub mirror: Option<Axis>,
     pub symmetry: OperandSymmetry,
     pub style: OperandStyle,

@@ -205,12 +205,21 @@ fn sdf_push_socket(field: f32, d: f32, gap: f32, width: f32, chamfer: f32) -> f3
     return -sdf_blend_min(-field, d - gap, width, chamfer);
 }
 
-fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32, amount: f32) -> f32 {
+fn sdf_combine(field: f32, d: f32, operation: u32, width: f32, chamfer: f32, amount: f32, edge: vec2<f32>) -> f32 {
     switch operation {
         case 1u: { return -sdf_blend_min(-field, d, width, chamfer); }
         case 2u: { return -sdf_blend_min(-field, -d, width, chamfer); }
-        case 3u: { return max(sdf_blend_min(field, d, width, chamfer), field - amount); }
-        case 4u: { return min(-sdf_blend_min(-field, d, width, chamfer), field + amount); }
+        case 3u, 4u: {
+            if (amount == 0.0) { return field; }
+            let base = select(field, -field, operation == 4u);
+            let side = sdf_blend_min(base, d, width, chamfer);
+            let cap = base - amount;
+            var relief = max(side, cap);
+            if (edge.x > 0.0) {
+                relief = min(base, -sdf_blend_min(-side, -cap, min(edge.x, amount), edge.y));
+            }
+            return select(relief, -relief, operation == 4u);
+        }
         case 5u: { return -sdf_blend_min(-field, d - amount, width, chamfer); }
         case 6u: { return select(field, max(field, -field - amount), amount > 0.0); }
         case 7u: { return min(sdf_push_socket(field, d, amount, width, chamfer), d); }
@@ -301,7 +310,7 @@ fn sdf_fold(p: vec3<f32>, base: f32, start: u32, end: u32) -> f32 {
             }
         }
         let d = sdf_operand_distance(shape, p);
-        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.bound_half.x);
+        field = sdf_combine(field, d, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.bound_half.x, shape.bound_half.yz);
     }
     return field;
 }
@@ -316,7 +325,7 @@ fn sdf_field(p: vec3<f32>) -> f32 {
 }
 
 // RGB and signed distance. The same blend weights are used at baked vertices.
-fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, chamfer: f32, paint: bool, amount: f32) -> vec4<f32> {
+fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, chamfer: f32, paint: bool, amount: f32, edge: vec2<f32>) -> vec4<f32> {
     if (paint) {
         var w = select(0.0, 1.0, operand.w <= 0.0);
         if (width > 0.0) {
@@ -328,7 +337,7 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
         return base;
     }
     if (op == 6u) {
-        return vec4<f32>(base.rgb, sdf_combine(base.w, operand.w, op, width, chamfer, amount));
+        return vec4<f32>(base.rgb, sdf_combine(base.w, operand.w, op, width, chamfer, amount, edge));
     }
     if (op == 7u) {
         let socket = sdf_push_socket(base.w, operand.w, amount, width, chamfer);
@@ -346,7 +355,7 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
             w = clamp(0.5 + 0.5 * (a - b) / width, 0.0, 1.0);
         }
     }
-    return vec4<f32>(mix(base.rgb, operand.rgb, w), sdf_combine(base.w, operand.w, op, width, chamfer, amount));
+    return vec4<f32>(mix(base.rgb, operand.rgb, w), sdf_combine(base.w, operand.w, op, width, chamfer, amount, edge));
 }
 
 fn sdf_color_fold(p: vec3<f32>, base: vec4<f32>, start: u32, end: u32) -> vec4<f32> {
@@ -354,7 +363,7 @@ fn sdf_color_fold(p: vec3<f32>, base: vec4<f32>, start: u32, end: u32) -> vec4<f
     for (var i = start; i < end; i++) {
         let shape = sdf.shapes[i];
         let operand = vec4<f32>(shape.color_paint.rgb, sdf_operand_distance(shape, p));
-        surface = sdf_combine_color(surface, operand, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.color_paint.w > 0.5, shape.bound_half.x);
+        surface = sdf_combine_color(surface, operand, shape.codes.y, shape.center_blend.w, shape.bound_half.w, shape.color_paint.w > 0.5, shape.bound_half.x, shape.bound_half.yz);
     }
     return surface;
 }
@@ -417,7 +426,7 @@ fn sdf_tree(point: vec3<f32>, colors: bool) -> vec4<f32> {
         let g = sdf.groups[frame.index];
         let blend = g.symmetry_blend;
         if (frame.copy > 0u && blend.x > 0.0) {
-            frame.accumulated = sdf_combine_color(frame.accumulated, surface, 0u, blend.x, blend.y, false, 0.0);
+            frame.accumulated = sdf_combine_color(frame.accumulated, surface, 0u, blend.x, blend.y, false, 0.0, vec2<f32>(0.0));
         } else if (frame.copy == 0u || surface.w < frame.accumulated.w) {
             frame.accumulated = surface;
         }
@@ -436,7 +445,7 @@ fn sdf_tree(point: vec3<f32>, colors: bool) -> vec4<f32> {
         leaf = g.codes.y;
         let inner = frame.accumulated;
         let operand = vec4<f32>(select(inner.rgb, g.color_override.rgb, g.color_override.w > 0.5), inner.w);
-        surface = sdf_combine_color(frame.parent, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5, g.blend.w);
+        surface = sdf_combine_color(frame.parent, operand, g.codes.z, g.blend.x, g.blend.y, g.blend.z > 0.5, g.blend.w, bitcast<vec2<f32>>(g.subtree_end.yz));
     }
     return surface;
 }

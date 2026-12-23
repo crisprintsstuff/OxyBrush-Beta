@@ -18,6 +18,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Stitch from the model.** Pick a seam in UV edges to preview joining just that edge or the matching border. Shift-click to limit the join to a connected run. Other shells stay fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#stitch-a-uv-chain)
 
+- **Independent relief edges.** Set a smooth or chamfered base and top for Emboss, or a rim and floor for Engrave. Save both edge settings in editable projects. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#independent-relief-edges)
+
 - **Nested SDF groups.** Combine shapes and groups up to three levels deep. Edit and reorder whole subgroups, preview their Booleans and reopen the editable stack with its colors and arrays. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#nested-groups)
 
 - **Merge UV points.** Merge selected points at their center, at a UV cursor placed by right-click, or by distance. A pin anchors its group. Each merge takes one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#merge-uv-points)
