@@ -222,9 +222,8 @@ enum DraftOperation {
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
     SplitFaces { patches: usize, outside_base_tile: bool },
-    Stitch,
     Merge { outside_base_tile: bool },
-    StitchChain { previous_stretch: usize, outside_base_tile: bool, relocated: bool },
+    StitchChain { previous_stretch: usize, outside_base_tile: bool, sides: Box<edges::StitchSides> },
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
     ReunwrapIsland { previous_stretch: usize, outside_base_tile: bool },
@@ -602,7 +601,15 @@ impl UvView {
         let result = job.worker.join();
         job.target?;
         match result {
-            Ok(Ok(draft)) => {
+            Ok(Ok(mut draft)) => {
+                if let DraftOperation::StitchChain { sides, .. } = &mut draft.operation
+                    && let Some(old) = &self.draft
+                {
+                    sides.last_stretch = Some(old.review.stretched.len());
+                    draft.show_proposed = old.show_proposed;
+                    draft.show_stretch = old.show_stretch;
+                    draft.show_overlap = old.show_overlap;
+                }
                 if !matches!(draft.operation, DraftOperation::Transform { .. } | DraftOperation::Merge { .. }) {
                     if self.layout.as_ref().is_some_and(|layout| layout.bounds != draft.layout.bounds) {
                         self.edge_editor.fit();
@@ -620,7 +627,13 @@ impl UvView {
                 self.draft = Some(draft);
                 None
             }
-            Ok(Err(error)) => Some(error),
+            Ok(Err(error)) => {
+                if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, .. }) = &mut self.draft
+                {
+                    sides.error = Some(format!("Kept previous preview. {error}"));
+                }
+                Some(error)
+            }
             Err(_) => Some("Couldn't prepare the UV preview.".into()),
         }
     }
@@ -656,7 +669,10 @@ impl UvView {
         }
         ui.horizontal_wrapped(|ui| {
             if self.draft.is_some() {
-                if ui.add_enabled(enabled, egui::Button::new("Apply UV layout")).clicked() {
+                if self.layout_job.is_some() {
+                    ui.spinner();
+                    ui.label("Refitting stitch…");
+                } else if ui.add_enabled(enabled, egui::Button::new("Apply UV layout")).clicked() {
                     action = Some(LayoutAction::Apply);
                 }
                 if ui.button("Cancel").clicked() {
@@ -760,14 +776,21 @@ impl UvView {
         }
         if let Some(draft) = &self.draft {
             match draft.operation {
-                DraftOperation::StitchChain { outside_base_tile, relocated, .. } => {
-                    if relocated {
+                DraftOperation::StitchChain { outside_base_tile, ref sides, .. } => {
+                    if let Some(edit) = sides.controls(ui, enabled && self.layout_job.is_none()) {
+                        action = Some(LayoutAction::Preview(LayoutRequest::Edge(edit)));
+                    }
+                    if sides.held.is_none() {
                         ui.label(
                             egui::RichText::new("Both shells will move together to avoid nearby UVs.")
                                 .color(ui.visuals().warn_fg_color),
                         );
                     } else {
-                        ui.small("2 shells → 1 · One shell and pins fixed");
+                        ui.small(if sides.held == Some(0) {
+                            "B moves to A · A and pins fixed"
+                        } else {
+                            "A moves to B · B and pins fixed"
+                        });
                     }
                     if outside_base_tile {
                         ui.small("The join extends outside the tile. Use Pack all after applying to fit it.");
@@ -1292,6 +1315,11 @@ impl UvView {
             wire.append(selected_dots);
         }
         wire.paint(&painter, layout.edges.len());
+        if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, show_proposed: true, .. }) =
+            &self.draft
+        {
+            sides.paint(&painter, &view);
+        }
         let mut drawn_pins = HashSet::new();
         for &pin in pins {
             let Some(&point) = layout.fans.get(pin as usize) else { continue };
@@ -1573,7 +1601,13 @@ impl Editor {
 
     fn begin_layout_job(&mut self, ctx: &egui::Context, request: LayoutRequest, commit: bool) {
         let Some(target) = self.layout_target() else { return };
-        if self.uv_view.layout_job.is_some() || self.uv_draft_active() || self.job_blocks_active() {
+        // A direction change is always solved against the committed mesh.
+        // Keep the last valid preview visible until the replacement succeeds.
+        let refitting = matches!(request, LayoutRequest::Edge(EdgeEdit::Preview(edges::StitchRequest::Hold { .. })))
+            && self.uv_view.draft.as_ref().is_some_and(|draft| {
+                draft.target == target && matches!(draft.operation, DraftOperation::StitchChain { .. })
+            });
+        if self.uv_view.layout_job.is_some() || (self.uv_draft_active() && !refitting) || self.job_blocks_active() {
             return;
         }
         let unwrap = matches!(&request, LayoutRequest::Unwrap);
@@ -1632,14 +1666,14 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let transform = request.transform();
-        let pack_ids = if matches!(&request, LayoutRequest::Pack(_)) {
+        let source_islands = if matches!(&request, LayoutRequest::Pack(_) | LayoutRequest::Edge(EdgeEdit::Preview(_))) {
             let Some(layout) = self.uv_view.ready(target.layout) else { return };
             layout.islands.clone()
         } else {
             Vec::new()
         };
         let positions = if commit
-            && (transform.is_some() || !pack_ids.is_empty() || matches!(request, LayoutRequest::Merge { .. }))
+            && (transform.is_some() || !source_islands.is_empty() || matches!(request, LayoutRequest::Merge { .. }))
         {
             Vec::new()
         } else {
@@ -1690,7 +1724,6 @@ impl Editor {
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::Preview(_)) => "Fitting UV borders…",
-                LayoutRequest::Edge(EdgeEdit::Stitch(_)) => "Stitching UV islands…",
                 LayoutRequest::Merge { .. } => "Merging UV points…",
                 LayoutRequest::Relax => "Relaxing UVs…",
                 LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => "Relaxing selected UVs…",
@@ -1740,7 +1773,7 @@ impl Editor {
                             .map_err(|error| error.to_string())
                     }
                     LayoutRequest::Pack(selected) => {
-                        oxy_topo::unwrap::pack_islands(&uvs, &pack_ids, selected.as_deref())
+                        oxy_topo::unwrap::pack_islands(&uvs, &source_islands, selected.as_deref())
                             .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
                             .map_err(|error| error.to_string())
                     }
@@ -1764,11 +1797,13 @@ impl Editor {
                             )
                         })
                         .map_err(|error| error.to_string()),
-                    LayoutRequest::Edge(EdgeEdit::Stitch(edge)) => uv_edit::stitch(&triangles, &uvs, edge)
-                        .map(|corners| (DraftOperation::Stitch, corners, Vec::new()))
-                        .map_err(|error| error.to_string()),
                     LayoutRequest::Edge(EdgeEdit::Preview(request)) => {
+                        let mut held = 0;
                         let preview = match request {
+                            edges::StitchRequest::Hold { border, side } => {
+                                held = side;
+                                uv_edit::preview_stitch_fixed(&positions, &triangles, &uvs, &border, &pins)
+                            }
                             edges::StitchRequest::Chain(selection) => {
                                 uv_edit::preview_stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
                             }
@@ -1788,7 +1823,12 @@ impl Editor {
                                     DraftOperation::StitchChain {
                                         previous_stretch,
                                         outside_base_tile,
-                                        relocated: preview.relocated,
+                                        sides: Box::new(edges::StitchSides::new(
+                                            preview.borders,
+                                            (!preview.relocated).then_some(held),
+                                            &source_islands,
+                                            &result.corners,
+                                        )),
                                     },
                                     result.corners,
                                     result.edges,
@@ -1980,7 +2020,10 @@ impl Editor {
     }
 
     fn apply_layout(&mut self, target: Option<LayoutTarget>) -> bool {
-        if self.uv_view.draft.as_ref().is_none_or(|draft| Some(draft.target) != target) || self.job_blocks_active() {
+        if self.uv_view.layout_job.is_some()
+            || self.uv_view.draft.as_ref().is_none_or(|draft| Some(draft.target) != target)
+            || self.job_blocks_active()
+        {
             return false;
         }
         let mut draft = self.uv_view.draft.take().expect("current UV draft");
@@ -2041,7 +2084,6 @@ impl Editor {
             DraftOperation::Cut { .. } => ("Cut UVs", "Applied UV cut"),
             DraftOperation::SplitFaces { .. } => ("Split selected UV faces", "Split selected UV faces"),
             DraftOperation::Merge { .. } => ("Merge UV points", "Merged UV points"),
-            DraftOperation::Stitch => ("Stitch UVs", "Applied UV stitch"),
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),
@@ -2991,8 +3033,16 @@ mod tests {
         ed.undo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         ed.redo_scene();
+        // Redo invalidates the inspector. Wait for the source shell IDs as
+        // the edge picker does before enabling the stitch controls.
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
 
-        preview(&mut ed, &ctx, LayoutRequest::Edge(EdgeEdit::Stitch(edge)));
+        preview(
+            &mut ed,
+            &ctx,
+            LayoutRequest::Edge(EdgeEdit::Preview(edges::StitchRequest::Hold { border: vec![edge], side: 0 })),
+        );
         assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 1);
         assert_eq!(ed.scene.active().mesh.to_data(), cut);
         assert!(ed.apply_unwrap());

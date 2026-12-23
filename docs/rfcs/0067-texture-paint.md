@@ -511,9 +511,9 @@ parts. The part with the most faces stays in place. Detached parts keep their
 size and move to free space in the base tile when available, or beside the
 layout. The status bar reports placement outside the tile.
 
-For **Stitch**, select the border that should stay in place. The matching
-border on the same mesh edge defines which island to move. Rotate, scale, and
-translate that island to align both endpoints. Cut and Stitch each record
+For **Stitch…**, select one UV border edge to hold its side fixed in the
+initial preview. Fit the matching island to the two endpoints. Check the
+join before applying. Cut and Stitch each record
 one Undo step. Existing texture pixels stay in place and may appear on
 different parts of the model after an edit.
 
@@ -562,8 +562,21 @@ the exact requested welds. Reject unsafe results and incomplete collision
 checks. If the pair is outside the tile, **Pack all** can arrange the
 layout after applying the stitch.
 
-Review the joined edges in cyan on both views. The stretch comparison
-covers the entire layout. Joining a tight bend or closing a hole can increase
+Review the joined edges in cyan on both views. The UV pane labels the
+original shells A and B. The orange badge marks the fixed shell. If both
+shells move in the initial preview, neither badge is orange.
+
+Choose **Hold A** or **Hold B** to fit the other shell to its original
+border. Each change starts from the committed coordinates and uses the
+exact same mesh edges. Pass the chosen run from `StitchPreview::borders`
+to `preview_stitch_fixed`. A hold never swaps sides, grows the run, moves
+a pin or translates the pair. If it fails, explain why and keep the last
+valid preview. Disable Apply while fitting. Cancel discards the entire
+preview, including any direction changes.
+
+The stretch comparison covers the entire layout. Previous stretch shows
+the count above 2:1 in the last successful preview. The stretch checkbox
+compares the committed layout to the current preview. Joining a tight bend or closing a hole can increase
 stretch, especially if every point is constrained. Cancel to try a shorter
 run or the other side. **Apply UV layout** records one Undo step. Other
 shells, stored seam marks, pin indices and texture pixels stay unchanged.

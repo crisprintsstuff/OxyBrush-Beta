@@ -16152,6 +16152,55 @@ mod tests {
     }
 
     #[test]
+    fn uv_stitch_direction_refits_from_original_then_applies_only_the_chosen_side() {
+        let mut ed = editor_with_uv_card();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let original = ed.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        let point = ed.camera.project(Vec3::ZERO, ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_component(point));
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        let preview = |ed: &mut Editor, label: &str, direction: &str| {
+            click_uv_button(ed, &ctx, label);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let shapes = uv_frame(ed, &ctx, vec![]);
+                if shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.contains(direction)))
+                    && !shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.contains("Refitting")))
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+        };
+        preview(&mut ed, "Stitch…", "B moves to A");
+        preview(&mut ed, "Hold B", "A moves to B");
+        preview(&mut ed, "Hold A", "B moves to A");
+        preview(&mut ed, "Hold B", "A moves to B");
+        click_uv_button(&mut ed, &ctx, "Apply UV layout");
+        let after = ed.scene.active().mesh.to_data();
+        for (old, new) in original.uv.iter().zip(&after.uv) {
+            assert_eq!(old == new, old[0].x > 0.5);
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
+    #[test]
     fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
         check_stitch_preview(false, None);
     }
@@ -16207,6 +16256,19 @@ mod tests {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("Both shells will move"))
             });
             assert_eq!(warned, blocked);
+            if blocked && model_button.is_some() {
+                // The obstacle blocks an anchored fit. The safe relocated
+                // preview must still be available for either Cancel or Apply.
+                click_uv_button(&mut ed, &ctx, "Hold A");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !uv_frame(&mut ed, &ctx, vec![]).iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.contains("Kept previous preview")),
+                ) {
+                    assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                assert!(ed.uv_draft_active());
+            }
             assert_eq!(ed.scene.active().mesh.to_data(), original);
             assert!(!ed.can_undo());
             click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
