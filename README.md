@@ -348,12 +348,14 @@ Testers are the most useful contribution right now, especially with **pen tablet
 | Alt+LMB on empty space / RMB | Pan |
 | Wheel | Zoom |
 | Shift / Ctrl / Alt (hold) | Smooth / Mask / Invert |
-| Ctrl+drag on empty space | Mask a rectangle, mirrored when symmetry is on (Ctrl+Alt: unmask; a box around nothing clears the mask; Ctrl+click: invert the mask) |
+| Ctrl/Cmd+click empty space | Invert the visible mask with any selection shape. With no mask, mask all visible points. |
+| Ctrl/Cmd+drag on empty space | Draw the selected shape. A selection containing none of the model clears the mask. With Curve, the selected side of the line must be empty. Enable **Mask key on empty space** in the keymap to clear on any drag starting in empty space. |
 | Ctrl+drag with Lasso selected | Draw a mask from anywhere in the view (Ctrl+Alt: unmask) |
 | Ctrl+Shift+drag | Show only the selection (Ctrl+Shift+Alt: hide it; a box around none of the model inverts visibility) |
 | Space (hold, while drawing a box or lasso) | Move the box or lasso |
 | `L` | Cycle the active tool’s selection shape: freehand (Paint Groups), rectangle, lasso, circle (drag from the centre), ellipse (corner to corner) or curve (drag and release, or click points and press Enter; tap Alt while drawing for a curve point, twice for a corner; it takes the side on your right, Alt held the other) |
-| Ctrl+click on the model with Rectangle selected | Blur the mask (Ctrl+Alt+click: sharpen it). Drag to paint the mask. |
+| Ctrl/Cmd+click the model | Blur an existing mask with any selection shape. Add Alt/Option to sharpen. With no mask, Rectangle paints a dab and Curve starts a path. |
+| Start a point-by-point mask Curve | Hold Ctrl/Cmd and press the first point. Tap Alt/Option before releasing it to keep the point instead of blurring or inverting. Click more points and press Enter. |
 | Ctrl+M | Mask the face group under the cursor |
 | Ctrl+Shift+W | Group from mask: the masked faces become a new face group (with nothing masked, the visible faces do) |
 | `1`–`9`, `0` | Select the first ten brushes in the shelf (drag brushes to rearrange) |

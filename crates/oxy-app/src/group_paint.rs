@@ -31,7 +31,7 @@ impl Editor {
         if shape == SelectShape::Curve {
             self.start_select_curve(CurveSelectionTarget::Selection(action), point);
         } else {
-            self.drag = Drag::Select { action, points: vec![point], shape, click_group: None, pan_from: None };
+            self.drag = Drag::Select { action, points: vec![point], shape, click: None, pan_from: None };
         }
     }
 

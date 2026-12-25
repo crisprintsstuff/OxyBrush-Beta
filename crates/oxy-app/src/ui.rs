@@ -5932,8 +5932,10 @@ pub fn context_hint(ed: &Editor) -> String {
     match (m.ctrl, m.shift, m.alt) {
         (true, true, true) => "Click a face group to hide it · drag on empty space: hide the selection".into(),
         (true, true, false) => "Click a face group to isolate it · drag on empty space: show only the selection".into(),
-        (true, false, invert) if !clear && ed.selection_shape == crate::editor::SelectShape::Lasso => {
-            if invert { "Draw a lasso to unmask" } else { "Draw a lasso to mask" }.into()
+        (true, false, invert) if !clear && ed.selection_shape != crate::editor::SelectShape::Rectangle => {
+            let shape = ed.selection_shape.label();
+            let (drag, click) = if invert { ("unmask", "sharpen") } else { ("mask", "blur") };
+            format!("{shape}: drag to {drag} · click model: {click} mask · click empty space: invert")
         }
         (true, false, true) => {
             if clear {
@@ -5946,7 +5948,7 @@ pub fn context_hint(ed: &Editor) -> String {
             if clear {
                 "Paint to mask · click empty space: invert the mask · drag empty space: clear the mask".into()
             } else {
-                "Paint to mask · drag on empty space: mask a selection · click empty space: blur".into()
+                "Click model: blur mask · click empty space: invert · drag to mask".into()
             }
         }
         (false, true, _) => {

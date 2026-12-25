@@ -14,7 +14,7 @@
 //! Alt tap while drawing adds a smooth point where the pointer is, and a
 //! second quick tap turns it into a sharp corner.
 
-use crate::editor::{CurveSelectionTarget, Editor, SelectCurve, SelectShape};
+use crate::editor::{CurveSelectionTarget, Editor, SelectAction, SelectCurve, SelectShape};
 use glam::Vec2;
 use std::time::{Duration, Instant};
 
@@ -209,10 +209,15 @@ pub(crate) fn nearest_on_outline(outline: &[Vec2], p: Vec2) -> Vec2 {
 }
 
 impl Editor {
-    pub(crate) fn start_select_curve(&mut self, target: CurveSelectionTarget, p: Vec2) {
-        self.select_curve =
-            Some(SelectCurve { target, points: vec![p], smooth: vec![false], held: true, ..Default::default() });
+    pub(crate) fn start_select_curve(&mut self, target: CurveSelectionTarget, p: Vec2) -> &mut SelectCurve {
         self.status = "Curve: drag or click points. Tap Alt for a curve point, twice for a corner. Release or Enter to apply. Hold Alt for the other side.".into();
+        self.select_curve.insert(SelectCurve {
+            target,
+            points: vec![p],
+            smooth: vec![false],
+            held: true,
+            ..Default::default()
+        })
     }
 
     /// A click while a curve selection is being clicked out: one more
@@ -252,9 +257,10 @@ impl Editor {
 
     /// The press that started the curve is let go: after a drag, the curve
     /// ends at the pointer and applies (Alt held: the other side); after a
-    /// click, points are clicked out from here. RETURNS: whether a curve
-    /// took the release.
+    /// click, run the pending mask shortcut or keep the first point for
+    /// a multi-point curve. Returns whether a curve took the release.
     pub(crate) fn select_curve_release(&mut self) -> bool {
+        let mask_reach = self.mask_drag_threshold();
         let reach = DRAG_PT * self.pixels_per_point.max(0.5);
         let at = self.pointer;
         let other = self.modifiers.alt;
@@ -263,13 +269,22 @@ impl Editor {
             return false;
         }
         curve.held = false;
-        let dragged = at.is_some_and(|p| curve.points.iter().any(|q| q.distance(p) > reach));
+        let threshold = if curve.mask_click.is_some() { mask_reach } else { reach };
+        let dragged = at.is_some_and(|p| curve.points.iter().any(|q| q.distance(p) >= threshold));
         if let (true, Some(p)) = (dragged, at) {
             if curve.points.last().is_none_or(|l| l.distance(p) > 1.0) {
                 curve.points.push(p);
                 curve.smooth.push(false);
             }
             self.select_curve_apply(other);
+        } else if curve.points.len() == 1
+            && let Some(click) = curve.mask_click.take()
+            && self.selection_click_applies(click)
+        {
+            // With no mask a surface click remains the first control point.
+            // Detach before editing, since mask history finishes input too.
+            self.select_curve = None;
+            self.apply_select_click(click);
         }
         true
     }
@@ -288,6 +303,11 @@ impl Editor {
         let Some(start) = curve.alt_down.take() else { return };
         if now.duration_since(start) > ALT_TAP {
             return;
+        }
+        // An explicit point gesture wins over the pending shortcut. This
+        // also lets a clicked path start off the model or over an existing mask.
+        if curve.held && curve.points.len() == 1 && curve.mask_click.take().is_some() {
+            self.status = "Curve: first point set. Click points and press Enter to apply.".into();
         }
         let double =
             curve.last_tap.is_some_and(|(t, i)| now.duration_since(t) <= DOUBLE_TAP && i + 1 == curve.points.len());
@@ -321,7 +341,12 @@ impl Editor {
         }
         match curve.target {
             CurveSelectionTarget::Selection(action) => {
-                self.select_region(action, |s| curve_side(&points, s) != other_side, false, false);
+                self.select_region(
+                    action,
+                    |s| curve_side(&points, s) != other_side,
+                    false,
+                    action == SelectAction::Mask,
+                );
             }
             CurveSelectionTarget::Cutter { kind, piece } => {
                 if self.scene.try_active().is_some_and(|active| active.id == piece) {
@@ -478,15 +503,43 @@ mod tests {
         let masked = masked_on_screen(&e);
         assert!(!masked.is_empty() && masked.iter().all(|p| p.y < 295.0), "above the line");
 
-        // Backspace takes points back; Esc drops the curve.
+        // With a mask already present, tap Alt at the first point to
+        // begin a clicked curve instead of blurring the existing mask.
+        let before = e.scene.active().mesh.mask.clone();
         e.modifiers.ctrl = true;
-        click(&mut e, Vec2::new(300.0, 290.0));
+        e.pointer = Some(Vec2::new(300.0, 290.0));
+        e.pointer_down(PointerButton::Primary);
+        e.select_curve_alt(true);
+        e.select_curve_alt(false);
+        e.pointer_up();
+        assert_eq!(e.scene.active().mesh.mask, before);
+        // Backspace takes points back; Esc drops the curve.
         e.modifiers.ctrl = false;
         click(&mut e, Vec2::new(350.0, 300.0));
         e.select_curve_back();
         assert_eq!(e.select_curve.as_ref().unwrap().points.len(), 1);
         e.cancel_drag();
         assert!(e.select_curve.is_none());
+    }
+
+    #[test]
+    fn mask_curve_can_start_with_an_explicit_point_on_empty_space() {
+        let mut e = editor();
+        e.selection_shape = SelectShape::Curve;
+        e.modifiers.ctrl = true;
+        e.pointer = Some(Vec2::new(5.0, 300.0));
+        e.pointer_down(PointerButton::Primary);
+        e.select_curve_alt(true);
+        e.select_curve_alt(false);
+        e.pointer_up();
+        e.modifiers.ctrl = false;
+        click(&mut e, Vec2::new(795.0, 300.0));
+        assert!(!e.history.can_undo());
+        e.select_curve_apply(false);
+        let masked = masked_on_screen(&e);
+        assert!(!masked.is_empty() && masked.iter().all(|p| p.y > 300.0));
+        e.undo();
+        assert!(masked_on_screen(&e).is_empty());
     }
 
     #[test]
