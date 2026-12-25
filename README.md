@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="docs/images/beta-banner.jpg" alt="OxyBrush — Open-Source 3D Digital Sculpting App" width="100%">
+  <img src="docs/images/renaissance-banner.png" width="100%" alt="OxyBrush Renaissance — a stylus tracing a glowing orange loop beside a wireframe dragon">
 </p>
-<h1 align="center">OxyBrush Beta</h1>
+<h1 align="center">OxyBrush 6.5 Beta · Renaissance</h1>
 
 
 <p align="center">
