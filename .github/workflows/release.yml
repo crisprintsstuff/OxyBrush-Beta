@@ -290,7 +290,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          name: OxyBrush ${{ needs.version.outputs.version }}
+          name: ${{ needs.version.outputs.version == '6.5.0-beta.1' && 'OxyBrush 6.5.0-beta.1 Renaissance' || format('OxyBrush {0}', needs.version.outputs.version) }}
           body_path: docs/releases/${{ github.ref_name }}.md
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: dist/*

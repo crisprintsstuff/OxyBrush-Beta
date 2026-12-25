@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.5.0-beta.1] - 2026-12-25
+
+**[Renaissance](docs/releases/v6.5.0-beta.1.md)** · Pick UVs directly on the model, stitch and relax borders, and project cylindrical parts. Nest SDF groups and shape both edges of raised and engraved details.
+
 ### Added
 
 - **Cylinder Projection.** Wrap selected UV faces or an entire piece around an automatic or chosen axis. Rotate the opening or guide it with a marked seam, then preview stretch and overlap with pins and other UVs fixed. [RFC 0067](docs/rfcs/0067-texture-paint.md#cylinder-projection)
@@ -2050,7 +2054,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.6...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.1...HEAD
+[6.5.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.15...v6.5.0-beta.1
 [6.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.9...v6.0.0-beta.6
 [6.0.0-beta.4.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.1...v6.0.0-beta.4.2
 [6.0.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.1...v6.0.0-beta.2

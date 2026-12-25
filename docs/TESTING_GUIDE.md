@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush Beta 6.0.0-beta.15](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.15).
+Download [OxyBrush 6.5.0-beta.1 Renaissance](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.1).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush Beta 6.0.0-beta.15](https://github.com/crisprintsstuff/OxyBru
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.0.0-beta.15-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.5.0-beta.1-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -40,6 +40,14 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 8. **Save** with **Ctrl+S** (a `.oxb` project), and **Export** with **Ctrl+E** (glTF/GLB, OBJ, STL or PLY). Try a `.glb` in another 3D tool or game engine: each piece should arrive as its own object. In the **Pieces** menu, try **Make LOD chain** and **Split into loose parts** (on a model made of separate parts, e.g. an imported OBJ).
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
+
+## 6.5.0-beta.1 Renaissance workflow
+
+1. In **Paint > UV view > Inspect**, pick a seam on the model. Check both sides in the UV pane. Double-click a row, Shift-add, then Ctrl/Cmd-remove. Switch between points, edges, faces and shells and back. Check the original selection returns.
+2. Try **Face groups + marked seams** on a closed region with **Allow extra cuts** off. Use **Next problem**, review a suggested opening and mark it. Undo and confirm the problem returns.
+3. Pin a UV outside a forearm patch. Select just the forearm faces and try **Cylinder Projection**. Rotate the opening and compare stretch, overlap and checker size. Apply, undo and redo. Check the pin and all surrounding UVs stay fixed.
+4. Try **Follow Active Quads** on a strip with a reference quad picked last. Check the grid stops at a seam. Stitch a border and compare **Hold A** and **Hold B**. Enable **Relax join** and check one Undo reverses the whole join.
+5. Open the [nested groups](../crates/oxy-app/tests/data/nested-groups-v29.oxb) and [relief edges](../crates/oxy-app/tests/data/relief-edges-v30.oxb) projects. Move a parent in the first. In the second, change the Emboss top and Engrave floor independently. Update each model, save a copy and reopen. Check the hierarchy, colors and edge profiles.
 
 ## 6.0.0-beta.15 workflow
 
