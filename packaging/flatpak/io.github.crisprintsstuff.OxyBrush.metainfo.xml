@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.5.0~beta.1" date="2026-12-25" type="development">
+      <description>
+        <p>Pick UVs directly on the model, stitch and relax borders, and project cylindrical parts. Nest SDF groups and shape both edges of raised and engraved details.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.1</url>
+    </release>
     <release version="6.0.0~beta.15" date="2026-12-22" type="development">
       <description>
         <p>Edit UV seams and pack existing shells, work with larger SDF stacks, and reduce idle viewport redraws.</p>

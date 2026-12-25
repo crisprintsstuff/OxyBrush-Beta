@@ -16,7 +16,7 @@
 
 
 <p align="center">
-  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.15"><b>Download</b></a> ·
+  <a href="https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.1"><b>Download</b></a> ·
   <a href="https://crisprintsstuff.github.io/OxyBrush-Beta/"><b>Try in browser</b></a> ·
   <a href="https://github.com/crisprintsstuff/OxyBrush/wiki"><b>Wiki & Docs</b></a> ·
   <a href="https://discord.gg/Vfm7Km7xvG"><b>Discord</b></a> ·
@@ -44,13 +44,13 @@
 
 OxyBrush is a free, open-source sculpting app for concept artists, character artists, miniature and 3D-print makers, and students. You shape 3D models like digital clay. The model fills the screen, tools show up when you call for them, and brushes respond immediately, even on dense meshes.
 
-> **OxyBrush Beta 6.0.0-beta.15** · Guide UV cuts with seams and face groups, edit selected regions and pack existing shells. Expand editable SDF stacks and reduce idle viewport redraws. [Release notes](docs/releases/v6.0.0-beta.15.md)
+> **OxyBrush 6.5.0-beta.1 Renaissance** · Pick UVs directly on the model, stitch and relax borders, and project cylindrical parts. Nest SDF groups and shape both edges of raised and engraved details. [Release notes](docs/releases/v6.5.0-beta.1.md)
 >
 > **View > Shading…** opens a movable panel. The browser build includes masking, OBJ exchange, and local project recovery.
 
 ## What's in Beta
 
-Try these workflows in desktop Beta. Stable 5.6.0 also includes Live Boolean and its own custom menus, shortcuts, and toolbar. [Stable releases](https://github.com/crisprintsstuff/OxyBrush/releases)
+Try these workflows in desktop Beta. [Stable releases](https://github.com/crisprintsstuff/OxyBrush/releases)
 
 | Feature | What to try in Beta |
 | --- | --- |
@@ -100,7 +100,7 @@ preview edits ordinary mesh pieces in projects up to 250,000 triangles.
 
 ## Download and install
 
-Get **[OxyBrush Beta v6.0.0-beta.15](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.0.0-beta.15)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
+Get **[OxyBrush v6.5.0-beta.1 Renaissance](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.1)** or browse [Beta releases](https://github.com/crisprintsstuff/OxyBrush-Beta/releases). This edition defaults to Beta in **Preferences > Updates**. Use **Check now** to check on demand.
 
 | Platform | File | How |
 |---|---|---|
@@ -394,7 +394,7 @@ Full plan and status: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 | 0 | Foundations: workspace, CI, renderer, mesh core | ✅ |
 | 1 | Sculpt core: brushes, symmetry, undo, pressure | ✅ (tablet pressure still being verified) |
 | 2 | Pieces, voxel remesh, decimation, face groups, `.oxb` projects, autosave | ✅ first pass |
-| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v6.0.0-beta.15 |
+| — | Release packaging: Windows installer, Flatpak, macOS universal app | ✅ v0.0.1-alpha – v6.5.0-beta.1 |
 | 3 | **Sculpting depth and iPad:** stabilizer & stroke types ✅, masking/selection ✅, alphas ✅, more brushes & Kelvinlets ✅, subdivision levels ✅, rebuild lower level ✅, touch layout ✅, performance first pass ✅ · 10M-triangle performance, iPad app with Apple Pencil ⏳ | 🚧 |
 | 4 | Workflow: dynamic topology (first version ✅), vertex color ✅, symmetrize ✅, retopology ✅, posing ✅, deform window ✅, wireframe & lights ✅, themes ✅, command palette ✅, keymap editor ✅, plugins ✅, local AI agent (MCP) ✅, sculpt and paint layers ✅ | 🚧 |
 | 5 | Hardening → **1.0** | ⏳ |
