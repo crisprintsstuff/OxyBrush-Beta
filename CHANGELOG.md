@@ -12,6 +12,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Smart UV Project.** Group adjacent faces into projections with an adjustable angle limit and island margin. [RFC 0067](docs/rfcs/0067-texture-paint.md#smart-uv-project)
 
+- **Seam unwrap methods.** Choose Conformal, Angle Based or Minimum Stretch for selected faces or a whole piece. Marked seams stay open and extra cuts require permission. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-unwrap-methods)
+
 - **Quick menu on empty space.** In Preferences > Keymap, you can turn off the quick menu when right-clicking the background. Right-clicking a model, holding the menu shortcut and right-dragging to navigate still work. [#361](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/361)
 
 ### Fixed

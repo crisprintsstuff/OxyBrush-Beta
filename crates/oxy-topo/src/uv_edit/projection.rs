@@ -1,7 +1,7 @@
 //! Projection charts for selected faces. Work in turns until the cut is
 //! resolved so the two sides of a welded edge get identical floats.
 use super::{Topology, UvEditError, root, signed_area};
-use crate::unwrap::{Unwrapped, check_overlaps, pack_islands, stretch_count, stretched_faces};
+use crate::unwrap::{UnwrapSolver, Unwrapped, check_overlaps, pack_islands, stretch_count, stretched_faces};
 use crate::uv_cut::UvCutTopology;
 use glam::{DMat3, DVec2, DVec3, Vec2, Vec3};
 use std::{collections::HashSet, f64::consts::TAU};
@@ -40,6 +40,11 @@ pub enum Projection {
         angle_degrees: f32,
         margin: f32,
     },
+    /// Parameterize charts along marked seams and the selection perimeter.
+    Unwrap {
+        solver: UnwrapSolver,
+        allow_extra_cuts: bool,
+    },
     Cylinder(CylinderProjection),
     Sphere(SphereProjection),
     /// Local XYZ rotations of the projection frame in degrees.
@@ -59,7 +64,7 @@ impl Projection {
         match self {
             Self::Cylinder(_) => UvEditError::CylinderFit,
             Self::Sphere(_) => UvEditError::SphereFit,
-            Self::Cube { .. } | Self::Smart { .. } => UvEditError::InvalidLayout,
+            Self::Cube { .. } | Self::Smart { .. } | Self::Unwrap { .. } => UvEditError::InvalidLayout,
         }
     }
 }
@@ -304,6 +309,34 @@ fn sphere_patch(
     Ok(())
 }
 
+fn solve(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    marks: &[[u32; 2]],
+    solver: UnwrapSolver,
+    allow_extra: bool,
+) -> Result<Unwrapped, UvEditError> {
+    use crate::unwrap::{UnwrapError, solve_charts};
+    let failed = || UvEditError::IslandUnwrap(UnwrapError::FlatteningFailed);
+    let attempt = |cuts: &[[u32; 2]], seed: Option<&[[Vec2; 3]]>| {
+        let mut layout = solve_charts(positions, triangles, cuts, solver, seed).map_err(UvEditError::IslandUnwrap)?;
+        let (overlap, complete) = check_overlaps(&layout.corners);
+        if !complete || !overlap.is_empty() {
+            return Err(failed());
+        }
+        layout.automatic_cuts = layout.cut_edges.len().saturating_sub(marks.len());
+        Ok(layout)
+    };
+    let result = attempt(marks, None);
+    if result.is_ok() || !allow_extra {
+        return result;
+    }
+    // Use projection to seed new charts. All final coordinates
+    // must still come from the requested solver.
+    let split = crate::unwrap::project_planes(positions, triangles, marks, None, true, 0.65).ok_or_else(failed)?;
+    attempt(&split.cut_edges, Some(&split.corners))
+}
+
 pub(super) fn project(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -314,6 +347,7 @@ pub(super) fn project(
         Projection::Smart { angle_degrees, margin } => {
             (1.0..=85.0).contains(&angle_degrees) && (0.0..=0.1).contains(&margin)
         }
+        Projection::Unwrap { .. } => true,
         Projection::Cube { rotation_degrees } => rotation_degrees.is_finite(),
         Projection::Cylinder(c) => c.seam_degrees.is_finite(),
         Projection::Sphere(s) => s.seam_degrees.is_finite() && s.tilt_degrees.is_finite(),
@@ -321,8 +355,11 @@ pub(super) fn project(
     if !valid || triangles.iter().flatten().any(|&id| id as usize >= positions.len()) {
         return Err(UvEditError::InvalidLayout);
     }
+    if let Projection::Unwrap { solver, allow_extra_cuts } = options {
+        return solve(positions, triangles, marks, solver, allow_extra_cuts);
+    }
     if let Projection::Cube { rotation_degrees } = options {
-        return crate::unwrap::project_planes(positions, triangles, marks, Some(rotation_degrees), 0.52)
+        return crate::unwrap::project_planes(positions, triangles, marks, Some(rotation_degrees), false, 0.52)
             .ok_or(UvEditError::PackFailed);
     }
     if let Projection::Smart { angle_degrees, .. } = options {
@@ -331,6 +368,7 @@ pub(super) fn project(
             triangles,
             marks,
             None,
+            false,
             f64::from(angle_degrees).to_radians().cos(),
         )
         .ok_or(UvEditError::PackFailed);
@@ -351,7 +389,9 @@ pub(super) fn project(
     let mut faces = vec![Face::default(); triangles.len()];
     for patch in patches.iter().filter(|p| !p.is_empty()) {
         match options {
-            Projection::Cube { .. } | Projection::Smart { .. } => unreachable!("handled before angular charts"),
+            Projection::Cube { .. } | Projection::Smart { .. } | Projection::Unwrap { .. } => {
+                unreachable!("handled before angular charts")
+            }
             Projection::Cylinder(c) => cylinder_patch(&points, patch, c, &mut faces)?,
             Projection::Sphere(s) => sphere_patch(&points, patch, s, &mut faces)?,
         }
@@ -597,6 +637,37 @@ mod tests {
     };
     use glam::Quat;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn solvers_open_curved_patches_without_adding_seams_and_require_permission_on_closed_meshes() {
+        let points = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1., 1., 0.5), Vec3::new(0.42, 0.55, 0.35)];
+        let tris = [[0, 1, 4], [1, 3, 4], [3, 2, 4], [2, 0, 4]];
+        let m = primitives::cube(2, 2.);
+        for solver in [UnwrapSolver::Conformal, UnwrapSolver::AngleBased, UnwrapSolver::MinimumStretch] {
+            let method = Projection::Unwrap { solver, allow_extra_cuts: false };
+            let uv = project_faces(&points, &tris, &[], &[], &[0, 1, 2, 3], &[], method).unwrap();
+            assert!(uv.proposed_seams.is_empty());
+            assert!(uv.corners.iter().all(|&t| signed_area(t) > 0.));
+            let all: Vec<_> = (0..m.triangles.len()).collect();
+            assert!(project_faces(&m.positions, &m.triangles, &[], &[], &all, &[], method).is_err());
+        }
+    }
+
+    #[test]
+    fn optional_cuts_keep_a_curved_ring_open_at_the_mark() {
+        let mesh = primitives::torus(32, 16, 0.75, 0.3);
+        let all: Vec<_> = (0..mesh.triangles.len()).collect();
+        let [a, b, _] = mesh.triangles[0];
+        let marks = [[a.min(b), a.max(b)]];
+        for solver in [UnwrapSolver::Conformal, UnwrapSolver::AngleBased, UnwrapSolver::MinimumStretch] {
+            let method = Projection::Unwrap { solver, allow_extra_cuts: true };
+            let result = project_faces(&mesh.positions, &mesh.triangles, &[], &marks, &all, &[], method).unwrap();
+            assert!(result.corners.iter().all(|&t| signed_area(t) > 0.));
+            assert!(!result.proposed_seams.contains(&marks[0]));
+            let review = review_layout(&mesh.positions, &mesh.triangles, &result.corners);
+            assert!(review.overlap_complete && review.overlapping.is_empty());
+        }
+    }
 
     #[test]
     fn smart_angle_controls_chart_growth_and_packing_keeps_margin() {

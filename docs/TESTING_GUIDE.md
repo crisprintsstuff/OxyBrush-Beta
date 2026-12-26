@@ -53,6 +53,10 @@ Project a cube and check for six separate sides, no overlap and a readable check
 
 Project a bent strip at 10° and 70°. Check for more cuts at 10°. Mark the fold and check that it stays split at 70°. Change the margin, preview, apply and undo. Check pins and unselected corners.
 
+## Seam unwrap methods
+
+Try Conformal, Angle Based and Minimum Stretch on a curved patch. Confirm Preview keeps the border connected and pins fixed. On a closed box without marks, confirm a warning with Allow extra cuts off, then turn it on, preview six shells, apply and undo.
+
 ## Viewport quick menu
 
 1. Right-click the background and check that the quick menu opens. In **Preferences > Keymap**, turn off **Right-click empty space for the quick menu**.

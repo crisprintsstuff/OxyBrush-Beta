@@ -11,6 +11,7 @@ use egui::{Color32, PointerButton, Pos2, Rect, Stroke, Ui};
 use glam::{DAffine2, Vec2};
 use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
+use oxy_topo::unwrap::UnwrapSolver;
 use oxy_topo::unwrap::{ExtraCuts, UnwrapError, UnwrapReview};
 use oxy_topo::uv_edit::{self, AlignMode, CylinderProjection, Projection, ProjectionAxis, SphereProjection, UvEdge};
 
@@ -730,6 +731,19 @@ impl UvView {
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Unwrap");
+            for (solver, label) in [
+                (UnwrapSolver::Conformal, "Conformal"),
+                (UnwrapSolver::AngleBased, "Angle Based"),
+                (UnwrapSolver::MinimumStretch, "Minimum Stretch"),
+            ] {
+                let current = matches!(self.projection, Projection::Unwrap { solver: s, .. } if s == solver);
+                if ui.selectable_label(current, label).clicked() {
+                    self.projection = Projection::Unwrap { solver, allow_extra_cuts: self.regions.allow_extra_cuts };
+                }
+            }
+        });
         ui.add_enabled_ui(self.seam_tool == SeamTool::Inspect && !self.regions.enabled, |ui| {
             let mut angular = |axis_choice: &mut ProjectionAxis, seam: &mut f32| {
                 ui.horizontal(|ui| {
@@ -750,6 +764,15 @@ impl UvView {
                 });
             };
             match &mut self.projection {
+                Projection::Unwrap { solver, allow_extra_cuts } => {
+                    *allow_extra_cuts = self.regions.allow_extra_cuts;
+                    ui.small(match solver {
+                        UnwrapSolver::Conformal => "Fit angles with a free boundary.",
+                        UnwrapSolver::AngleBased => "Reduce the difference between surface and UV angles.",
+                        UnwrapSolver::MinimumStretch => "Relax directional stretch across the chart and its border.",
+                    });
+                    ui.small("Use marked seams to open closed surfaces or allow extra cuts.");
+                }
                 Projection::Smart { angle_degrees, margin } => {
                     ui.horizontal(|ui| {
                         ui.label("Angle limit");
@@ -1994,6 +2017,7 @@ impl Editor {
                 LayoutRequest::Align(..) => "Aligning UVs…",
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
+                LayoutRequest::Project { options: Projection::Unwrap { .. }, .. } => "Unwrapping UVs…",
                 LayoutRequest::Project { .. } => "Projecting UVs…",
                 LayoutRequest::UnwrapFaces => "Unwrapping selected faces…",
                 LayoutRequest::SplitPoints(_) => "Splitting UV points…",
@@ -2240,6 +2264,11 @@ impl Editor {
                             Projection::Sphere(_) => "Sphere Projection",
                             Projection::Cube { .. } => "Cube Projection",
                             Projection::Smart { .. } => "Smart UV Project",
+                            Projection::Unwrap { solver, .. } => match solver {
+                                UnwrapSolver::Conformal => "Conformal",
+                                UnwrapSolver::AngleBased => "Angle Based",
+                                UnwrapSolver::MinimumStretch => "Minimum Stretch",
+                            },
                         };
                         uv_edit::project_faces(&positions, &triangles, &uvs, &seams, &selected_faces, &pins, options)
                             .map(|result| {
@@ -3060,6 +3089,24 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.uvs(), expected);
         ed.undo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
+    fn uv_seam_solvers_apply_and_undo_whole_piece() {
+        for solver in [UnwrapSolver::Conformal, UnwrapSolver::AngleBased, UnwrapSolver::MinimumStretch] {
+            let mut ed = paint_editor(oxy_mesh::primitives::cube(2, 2.));
+            let ctx = egui::Context::default();
+            let original = ed.scene.active().mesh.to_data();
+            let options = Projection::Unwrap { solver, allow_extra_cuts: true };
+            preview(&mut ed, &ctx, LayoutRequest::Project { options, whole: true });
+            let draft = ed.uv_view.draft.as_ref().unwrap();
+            assert_eq!(draft.layout.count, 6);
+            let expected = draft.layout.corners.clone();
+            assert!(ed.apply_unwrap());
+            assert_eq!(ed.scene.active().mesh.uvs(), expected);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+        }
     }
 
     #[test]

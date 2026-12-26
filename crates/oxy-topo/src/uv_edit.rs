@@ -28,6 +28,7 @@ pub use projection::{
 };
 pub use region_unwrap::{auto_unwrap_selected_faces, project_cylinder, project_faces, unwrap_seam_region};
 pub use regions::{SeamRegionGraph, SeamRegions};
+pub(crate) use relax::minimize_chart;
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
 pub use split::{SplitFaces, split_selected_faces};
