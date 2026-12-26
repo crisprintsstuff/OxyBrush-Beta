@@ -1,4 +1,4 @@
-//! Angular charts for selected faces. Work in turns until the cut is
+//! Projection charts for selected faces. Work in turns until the cut is
 //! resolved so the two sides of a welded edge get identical floats.
 use super::{Topology, UvEditError, root, signed_area};
 use crate::unwrap::{Unwrapped, check_overlaps, pack_islands, stretch_count, stretched_faces};
@@ -36,6 +36,10 @@ pub struct SphereProjection {
 pub enum Projection {
     Cylinder(CylinderProjection),
     Sphere(SphereProjection),
+    /// Local XYZ rotations of the projection frame in degrees.
+    Cube {
+        rotation_degrees: Vec3,
+    },
 }
 
 impl Default for Projection {
@@ -49,6 +53,7 @@ impl Projection {
         match self {
             Self::Cylinder(_) => UvEditError::CylinderFit,
             Self::Sphere(_) => UvEditError::SphereFit,
+            Self::Cube { .. } => UvEditError::InvalidLayout,
         }
     }
 }
@@ -300,11 +305,15 @@ pub(super) fn project(
     options: Projection,
 ) -> Result<Unwrapped, UvEditError> {
     let valid = match options {
+        Projection::Cube { rotation_degrees } => rotation_degrees.is_finite(),
         Projection::Cylinder(c) => c.seam_degrees.is_finite(),
         Projection::Sphere(s) => s.seam_degrees.is_finite() && s.tilt_degrees.is_finite(),
     };
     if !valid || triangles.iter().flatten().any(|&id| id as usize >= positions.len()) {
         return Err(UvEditError::InvalidLayout);
+    }
+    if let Projection::Cube { rotation_degrees } = options {
+        return crate::unwrap::cube(positions, triangles, marks, rotation_degrees).ok_or(UvEditError::PackFailed);
     }
     let edges = Topology::edges(triangles)?;
     let mut parent: Vec<_> = (0..triangles.len()).collect();
@@ -322,6 +331,7 @@ pub(super) fn project(
     let mut faces = vec![Face::default(); triangles.len()];
     for patch in patches.iter().filter(|p| !p.is_empty()) {
         match options {
+            Projection::Cube { .. } => unreachable!("handled before angular charts"),
             Projection::Cylinder(c) => cylinder_patch(&points, patch, c, &mut faces)?,
             Projection::Sphere(s) => sphere_patch(&points, patch, s, &mut faces)?,
         }
@@ -567,6 +577,34 @@ mod tests {
     };
     use glam::Quat;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn cube_projection_separates_six_sides_in_a_rotated_frame() {
+        let m = primitives::cube(4, 2.);
+        let all: Vec<_> = (0..m.triangles.len()).collect();
+        let rot = Quat::from_rotation_y(0.6);
+        let pos: Vec<_> = m.positions.iter().map(|p| rot * (*p * Vec3::new(2., 1., 3.)) + Vec3::splat(2.)).collect();
+        let project = |angle| {
+            project_faces(
+                &pos,
+                &m.triangles,
+                &[],
+                &[],
+                &all,
+                &[],
+                Projection::Cube { rotation_degrees: Vec3::Y * angle },
+            )
+        };
+        let r = project(0.6f32.to_degrees()).unwrap();
+        let uv = &r.corners;
+        let ids = Topology::new(&m.triangles, uv).unwrap().islands(uv, &HashSet::new());
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 6);
+        assert_eq!(r.proposed_seams.len(), 48);
+        let review = review_layout(&pos, &m.triangles, uv);
+        assert!(review.overlap_complete && review.overlapping.is_empty() && review.stretched.is_empty());
+        assert!(uv.iter().all(|&t| signed_area(t) > 0.));
+        assert!(project(f32::NAN).is_err());
+    }
 
     #[test]
     fn sphere_caps_have_no_pole_collapse_and_meridians_respect_marks() {

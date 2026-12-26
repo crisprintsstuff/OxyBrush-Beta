@@ -46,16 +46,49 @@ impl Projection {
     }
 }
 
-pub(super) fn unwrap(
+// Project onto the closest outward side of the rotated box. Use the same
+// collision grid as automatic projection to separate occluding layers.
+pub(crate) fn cube(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+    rotation: Vec3,
+) -> Option<Unwrapped> {
+    let [x, y, z] = rotation.as_dvec3().to_array().map(f64::to_radians);
+    let frame = glam::DQuat::from_euler(glam::EulerRot::XYZ, x, y, z);
+    let normals: Vec<_> = triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| positions[v as usize].as_dvec3());
+            (b - a).cross(c - a)
+        })
+        .collect();
+    let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
+    if areas.iter().any(|a| !a.is_finite() || *a == 0.) {
+        return None;
+    }
+    let planes: Vec<_> = normals
+        .iter()
+        .map(|&n| {
+            let d = frame.conjugate() * n;
+            let axis = d.abs().max_position();
+            frame * DVec3::AXES[axis] * d[axis].signum()
+        })
+        .collect();
+    let neighbors = adjacency(triangles, seams);
+    let charts = grow(positions, triangles, &normals, &neighbors, &areas, Some(&planes), MIN_NORMAL_DOT)?;
+    pack_candidate(triangles, &neighbors, &areas, &charts.labels, &charts.corners, seams.len())
+}
+
+fn grow(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     normals: &[DVec3],
-    seams: &[[u32; 2]],
-    marked_count: usize,
-    existing: &[[Vec2; 3]],
-) -> Option<Unwrapped> {
-    let neighbors = adjacency(triangles, seams);
-    let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
+    neighbors: &[Neighbors],
+    areas: &[f64],
+    planes: Option<&[DVec3]>,
+    min_dot: f64,
+) -> Option<ChartLayout> {
     let mut seeds: Vec<_> = (0..triangles.len()).collect();
     seeds.sort_unstable_by(|&a, &b| areas[b].total_cmp(&areas[a]).then_with(|| a.cmp(&b)));
     let mut projections = Vec::new();
@@ -74,7 +107,8 @@ pub(super) fn unwrap(
             sum + n * (n.dot(seed_normal) / areas[link.face]).max(0.0)
         });
         let normal = average.normalize();
-        let normal = if normal.dot(seed_normal) >= MIN_NORMAL_DOT { normal } else { seed_normal };
+        let normal = if normal.dot(seed_normal) >= min_dot { normal } else { seed_normal };
+        let normal = planes.map_or(normal, |p| p[seed]);
         let projection = Projection::new(triangles[seed].map(|v| positions[v as usize].as_dvec3()), normal);
         let mut grid = ProjectionGrid::new(2.0 / areas[seed].sqrt());
         frontier.clear();
@@ -87,7 +121,8 @@ pub(super) fn unwrap(
             }
             seen[face] = id;
             let projected_area = normals[face].dot(projection.normal);
-            if projected_area < areas[face] * MIN_NORMAL_DOT
+            if planes.is_some_and(|p| p[seed] != p[face])
+                || projected_area < areas[face] * min_dot
                 || neighbors[face].iter().flatten().any(|link| link.marked && labels[link.face] == id)
             {
                 continue;
@@ -110,6 +145,22 @@ pub(super) fn unwrap(
         .zip(&labels)
         .map(|(face, &id)| face.map(|v| projections[id].point(positions[v as usize])))
         .collect();
+
+    Some(ChartLayout { labels, corners: projected })
+}
+
+pub(super) fn unwrap(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    normals: &[DVec3],
+    seams: &[[u32; 2]],
+    marked_count: usize,
+    existing: &[[Vec2; 3]],
+) -> Option<Unwrapped> {
+    let neighbors = adjacency(triangles, seams);
+    let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
+    let ChartLayout { labels, corners: projected } =
+        grow(positions, triangles, normals, &neighbors, &areas, None, MIN_NORMAL_DOT)?;
     let mut merged_labels = labels.clone();
     let mut merged_uv = projected.clone();
     let merged = curved::merge(positions, triangles, &areas, &neighbors, &mut merged_labels, &mut merged_uv, &[]);

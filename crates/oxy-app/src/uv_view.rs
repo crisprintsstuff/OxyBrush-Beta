@@ -717,44 +717,64 @@ impl UvView {
     fn projection_controls(&mut self, ui: &mut Ui) -> Option<LayoutAction> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(matches!(self.projection, Projection::Cylinder(_)), "Cylinder Projection").clicked()
-            {
-                self.projection = Projection::Cylinder(CylinderProjection::default());
-            }
-            if ui.selectable_label(matches!(self.projection, Projection::Sphere(_)), "Sphere Projection").clicked() {
-                self.projection = Projection::Sphere(SphereProjection::default());
+            ui.label("Projection");
+            for (option, label) in [
+                (Projection::Cylinder(CylinderProjection::default()), "Cylinder"),
+                (Projection::Sphere(SphereProjection::default()), "Sphere"),
+                (Projection::Cube { rotation_degrees: glam::Vec3::ZERO }, "Cube"),
+            ] {
+                let selected = std::mem::discriminant(&self.projection) == std::mem::discriminant(&option);
+                if ui.selectable_label(selected, label).clicked() && !selected {
+                    self.projection = option;
+                }
             }
         });
         ui.add_enabled_ui(self.seam_tool == SeamTool::Inspect && !self.regions.enabled, |ui| {
-            let (axis_choice, seam) = match &mut self.projection {
-                Projection::Cylinder(c) => (&mut c.axis, &mut c.seam_degrees),
-                Projection::Sphere(s) => (&mut s.axis, &mut s.seam_degrees),
-            };
-            ui.horizontal(|ui| {
-                ui.label("Axis");
-                for (axis, label) in [
-                    (ProjectionAxis::Auto, "Auto"),
-                    (ProjectionAxis::X, "X"),
-                    (ProjectionAxis::Y, "Y"),
-                    (ProjectionAxis::Z, "Z"),
-                ] {
-                    ui.selectable_value(axis_choice, axis, label);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Seam angle");
-                ui.add(egui::DragValue::new(seam).range(-180.0..=180.0).suffix("°"))
-                    .on_hover_text("Rotate the opening around the axis. A complete marked seam takes priority.");
-            });
-            if let Projection::Sphere(s) = &mut self.projection {
-                s.allow_extra_cuts = self.regions.allow_extra_cuts;
+            let mut angular = |axis_choice: &mut ProjectionAxis, seam: &mut f32| {
                 ui.horizontal(|ui| {
-                    ui.label("Pole tilt");
-                    ui.add(egui::DragValue::new(&mut s.tilt_degrees).range(-90.0..=90.0).suffix("°")).on_hover_text(
-                        "Tilt the pole toward +X, or +Y for the X axis. The seam turns around the tilted axis.",
-                    );
+                    ui.label("Axis");
+                    for (axis, label) in [
+                        (ProjectionAxis::Auto, "Auto"),
+                        (ProjectionAxis::X, "X"),
+                        (ProjectionAxis::Y, "Y"),
+                        (ProjectionAxis::Z, "Z"),
+                    ] {
+                        ui.selectable_value(axis_choice, axis, label);
+                    }
                 });
-                ui.small("The poles form separate caps. Allow extra cuts to open concave details.");
+                ui.horizontal(|ui| {
+                    ui.label("Seam angle");
+                    ui.add(egui::DragValue::new(seam).range(-180.0..=180.0).suffix("°"))
+                        .on_hover_text("Rotate the opening around the axis. A complete marked seam takes priority.");
+                });
+            };
+            match &mut self.projection {
+                Projection::Cube { rotation_degrees } => {
+                    ui.label("Box rotation");
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, label) in ["X ", "Y ", "Z "].into_iter().enumerate() {
+                            ui.add(
+                                egui::DragValue::new(&mut rotation_degrees[i])
+                                    .prefix(label)
+                                    .range(-180.0..=180.0)
+                                    .suffix("°"),
+                            );
+                        }
+                    });
+                }
+                Projection::Cylinder(c) => angular(&mut c.axis, &mut c.seam_degrees),
+                Projection::Sphere(s) => {
+                    angular(&mut s.axis, &mut s.seam_degrees);
+                    s.allow_extra_cuts = self.regions.allow_extra_cuts;
+                    ui.horizontal(|ui| {
+                        ui.label("Pole tilt");
+                        ui.add(egui::DragValue::new(&mut s.tilt_degrees).range(-90.0..=90.0).suffix("°"))
+                            .on_hover_text(
+                                "Tilt the pole toward +X, or +Y for the X axis. The seam turns around the tilted axis.",
+                            );
+                    });
+                    ui.small("The poles form separate caps. Allow extra cuts to open concave details.");
+                }
             }
             ui.separator();
             let selected = self.component == Component::Face && !self.faces.is_empty();
@@ -2202,6 +2222,7 @@ impl Editor {
                         let name = match options {
                             Projection::Cylinder(_) => "Cylinder Projection",
                             Projection::Sphere(_) => "Sphere Projection",
+                            Projection::Cube { .. } => "Cube Projection",
                         };
                         uv_edit::project_faces(&positions, &triangles, &uvs, &seams, &selected_faces, &pins, options)
                             .map(|result| {
@@ -3003,6 +3024,25 @@ mod tests {
         let half = tri.map(|p| p * 0.5);
         assert_eq!(projected_area_percent(&[tri, tri], &[tri, half], &[1]), Some(25.));
         assert_eq!(projected_area_percent(&[], &[tri], &[0]), None);
+    }
+
+    #[test]
+    fn uv_cube_whole_piece_preview_matches_applied_uvs() {
+        let mut ed = paint_editor(oxy_mesh::primitives::cube(3, 2.));
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        preview(
+            &mut ed,
+            &ctx,
+            LayoutRequest::Project { options: Projection::Cube { rotation_degrees: glam::Vec3::ZERO }, whole: true },
+        );
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.layout.count, 6);
+        let expected = draft.layout.corners.clone();
+        assert!(ed.apply_unwrap());
+        assert_eq!(ed.scene.active().mesh.uvs(), expected);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
     }
 
     #[test]

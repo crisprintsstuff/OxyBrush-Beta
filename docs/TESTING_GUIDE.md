@@ -45,6 +45,10 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 
 Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and tilt the pole. Cancel, then preview again and apply. Undo and redo. Repeat on selected head faces with a pin and check unchanged coordinates outside the patch. Try Allow extra cuts around the ears.
 
+## Cube Projection
+
+Project a cube and check for six separate sides, no overlap and a readable checker on the back and bottom. Rotate the box, cancel, and try a single selected side. Verify pins and surrounding corners before and after undo.
+
 ## Viewport quick menu
 
 1. Right-click the background and check that the quick menu opens. In **Preferences > Keymap**, turn off **Right-click empty space for the quick menu**.
