@@ -34,6 +34,12 @@ pub struct SphereProjection {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Projection {
+    /// Maximum face tilt from its chart normal in degrees (1–85).
+    /// Margin is per side in UV tile units (0–0.1).
+    Smart {
+        angle_degrees: f32,
+        margin: f32,
+    },
     Cylinder(CylinderProjection),
     Sphere(SphereProjection),
     /// Local XYZ rotations of the projection frame in degrees.
@@ -53,7 +59,7 @@ impl Projection {
         match self {
             Self::Cylinder(_) => UvEditError::CylinderFit,
             Self::Sphere(_) => UvEditError::SphereFit,
-            Self::Cube { .. } => UvEditError::InvalidLayout,
+            Self::Cube { .. } | Self::Smart { .. } => UvEditError::InvalidLayout,
         }
     }
 }
@@ -305,6 +311,9 @@ pub(super) fn project(
     options: Projection,
 ) -> Result<Unwrapped, UvEditError> {
     let valid = match options {
+        Projection::Smart { angle_degrees, margin } => {
+            (1.0..=85.0).contains(&angle_degrees) && (0.0..=0.1).contains(&margin)
+        }
         Projection::Cube { rotation_degrees } => rotation_degrees.is_finite(),
         Projection::Cylinder(c) => c.seam_degrees.is_finite(),
         Projection::Sphere(s) => s.seam_degrees.is_finite() && s.tilt_degrees.is_finite(),
@@ -313,7 +322,18 @@ pub(super) fn project(
         return Err(UvEditError::InvalidLayout);
     }
     if let Projection::Cube { rotation_degrees } = options {
-        return crate::unwrap::cube(positions, triangles, marks, rotation_degrees).ok_or(UvEditError::PackFailed);
+        return crate::unwrap::project_planes(positions, triangles, marks, Some(rotation_degrees), 0.52)
+            .ok_or(UvEditError::PackFailed);
+    }
+    if let Projection::Smart { angle_degrees, .. } = options {
+        return crate::unwrap::project_planes(
+            positions,
+            triangles,
+            marks,
+            None,
+            f64::from(angle_degrees).to_radians().cos(),
+        )
+        .ok_or(UvEditError::PackFailed);
     }
     let edges = Topology::edges(triangles)?;
     let mut parent: Vec<_> = (0..triangles.len()).collect();
@@ -331,7 +351,7 @@ pub(super) fn project(
     let mut faces = vec![Face::default(); triangles.len()];
     for patch in patches.iter().filter(|p| !p.is_empty()) {
         match options {
-            Projection::Cube { .. } => unreachable!("handled before angular charts"),
+            Projection::Cube { .. } | Projection::Smart { .. } => unreachable!("handled before angular charts"),
             Projection::Cylinder(c) => cylinder_patch(&points, patch, c, &mut faces)?,
             Projection::Sphere(s) => sphere_patch(&points, patch, s, &mut faces)?,
         }
@@ -577,6 +597,23 @@ mod tests {
     };
     use glam::Quat;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn smart_angle_controls_chart_growth_and_packing_keeps_margin() {
+        let p = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0., -0.5, 0.866)];
+        let tris = [[0, 1, 2], [1, 0, 3]];
+        let run = |angle_degrees, margin, marks: &[[u32; 2]]| {
+            project_faces(&p, &tris, &[], marks, &[0, 1], &[], Projection::Smart { angle_degrees, margin })
+        };
+        let tight = run(10., 0.04, &[]).unwrap();
+        assert_eq!(tight.proposed_seams, [[0, 1]]);
+        assert!(tight.corners.iter().flatten().all(|p| p.min_element() >= 0.04 && p.max_element() <= 0.96));
+        assert!(run(70., 0., &[]).unwrap().proposed_seams.is_empty());
+        let marked = run(70., 0., &[[0, 1]]).unwrap();
+        assert_ne!(marked.corners[0][0], marked.corners[1][1]);
+        assert!(run(90., 0., &[]).is_err());
+        assert!(run(45., f32::NAN, &[]).is_err());
+    }
 
     #[test]
     fn cube_projection_separates_six_sides_in_a_rotated_frame() {

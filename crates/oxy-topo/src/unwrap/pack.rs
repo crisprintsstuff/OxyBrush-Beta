@@ -2,6 +2,7 @@
 
 mod existing;
 pub use existing::pack_islands;
+pub(crate) use existing::pack_with_margin;
 
 use super::FlatChart;
 use glam::{DVec2, Vec2};
@@ -110,8 +111,16 @@ fn padding(count: usize) -> f64 {
 }
 
 fn arrange(charts: &mut [FlatChart], regions: &[Rect], max_scale: f64) -> Option<(f64, Vec<Placement>)> {
+    arrange_padded(charts, regions, max_scale, padding(charts.len()))
+}
+
+fn arrange_padded(
+    charts: &mut [FlatChart],
+    regions: &[Rect],
+    max_scale: f64,
+    pad: f64,
+) -> Option<(f64, Vec<Placement>)> {
     let largest_region = *regions.first()?;
-    let pad = padding(charts.len());
     charts.sort_by(|a, b| b.size.y.total_cmp(&a.size.y));
     let largest = charts.iter().map(|chart| chart.size.max_element()).fold(0.0, f64::max);
     let limit = ((1.0 - 2.0 * pad) / largest).min(max_scale);

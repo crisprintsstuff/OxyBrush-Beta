@@ -722,6 +722,7 @@ impl UvView {
                 (Projection::Cylinder(CylinderProjection::default()), "Cylinder"),
                 (Projection::Sphere(SphereProjection::default()), "Sphere"),
                 (Projection::Cube { rotation_degrees: glam::Vec3::ZERO }, "Cube"),
+                (Projection::Smart { angle_degrees: 55., margin: 0.002 }, "Smart UV Project"),
             ] {
                 let selected = std::mem::discriminant(&self.projection) == std::mem::discriminant(&option);
                 if ui.selectable_label(selected, label).clicked() && !selected {
@@ -749,6 +750,21 @@ impl UvView {
                 });
             };
             match &mut self.projection {
+                Projection::Smart { angle_degrees, margin } => {
+                    ui.horizontal(|ui| {
+                        ui.label("Angle limit");
+                        ui.add(egui::DragValue::new(angle_degrees).range(1.0..=85.0).suffix("°")).on_hover_text(
+                            "Maximum tilt from the projection plane. Lower angles make more cuts to reduce stretch.",
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Island margin");
+                        ui.add(egui::DragValue::new(margin).speed(0.0001).range(0.0..=0.1).fixed_decimals(4))
+                            .on_hover_text(
+                                "Padding on each side of moving shells in tile units. Pinned shells stay fixed.",
+                            );
+                    });
+                }
                 Projection::Cube { rotation_degrees } => {
                     ui.label("Box rotation");
                     ui.horizontal_wrapped(|ui| {
@@ -2223,6 +2239,7 @@ impl Editor {
                             Projection::Cylinder(_) => "Cylinder Projection",
                             Projection::Sphere(_) => "Sphere Projection",
                             Projection::Cube { .. } => "Cube Projection",
+                            Projection::Smart { .. } => "Smart UV Project",
                         };
                         uv_edit::project_faces(&positions, &triangles, &uvs, &seams, &selected_faces, &pins, options)
                             .map(|result| {
@@ -3035,6 +3052,25 @@ mod tests {
             &mut ed,
             &ctx,
             LayoutRequest::Project { options: Projection::Cube { rotation_degrees: glam::Vec3::ZERO }, whole: true },
+        );
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.layout.count, 6);
+        let expected = draft.layout.corners.clone();
+        assert!(ed.apply_unwrap());
+        assert_eq!(ed.scene.active().mesh.uvs(), expected);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
+    fn uv_smart_whole_piece_preview_matches_applied_uvs() {
+        let mut ed = paint_editor(oxy_mesh::primitives::cube(3, 2.));
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        preview(
+            &mut ed,
+            &ctx,
+            LayoutRequest::Project { options: Projection::Smart { angle_degrees: 45., margin: 0.01 }, whole: true },
         );
         let draft = ed.uv_view.draft.as_ref().unwrap();
         assert_eq!(draft.layout.count, 6);

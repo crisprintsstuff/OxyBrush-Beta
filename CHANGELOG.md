@@ -10,6 +10,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Cube Projection.** Map selected faces or a whole piece onto six box sides. Rotate the projection frame without rotating the model. [RFC 0067](docs/rfcs/0067-texture-paint.md#cube-projection)
 
+- **Smart UV Project.** Group adjacent faces into projections with an adjustable angle limit and island margin. [RFC 0067](docs/rfcs/0067-texture-paint.md#smart-uv-project)
+
 - **Quick menu on empty space.** In Preferences > Keymap, you can turn off the quick menu when right-clicking the background. Right-clicking a model, holding the menu shortcut and right-dragging to navigate still work. [#361](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/361)
 
 ### Fixed
