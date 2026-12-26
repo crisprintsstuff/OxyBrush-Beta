@@ -207,7 +207,7 @@ commands! {
     SymY => "Toggle Y symmetry", "", "Mirror strokes up and down.";
     SymZ => "Toggle Z symmetry", "", "Mirror strokes front and back.";
     RaiseCarve => "Raise / carve", "", "Switch between adding clay and carving it away.";
-    Frame => "Frame scene", "F, Ctrl+0", "Fit the whole scene in the view.";
+    Frame => "Frame", "F, Ctrl+0", "Frame the current view. In UV Inspect, frame the selection in both views.";
     ZoomIn => "Zoom in", "Ctrl+=", "Zoom the view in, towards the middle (also Ctrl+plus, or the mouse wheel).";
     ZoomOut => "Zoom out", "Ctrl+-", "Zoom the view out from the middle (or the mouse wheel).";
     Front => "Front view", "Numpad 1", "Look at the front of the model.";

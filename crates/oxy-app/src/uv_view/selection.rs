@@ -351,6 +351,10 @@ impl UvView {
 }
 
 impl SelectionGesture {
+    pub fn active(&self) -> bool {
+        !self.path.is_empty()
+    }
+
     pub fn controls(&mut self, ui: &mut Ui) {
         for shape in [SelectShape::Rectangle, SelectShape::Lasso, SelectShape::Ellipse, SelectShape::Circle] {
             if widgets::icon_button(ui, Icon::Selection(shape), self.shape == shape, true, shape.label()).clicked() {

@@ -24,6 +24,7 @@ pub(super) struct EdgeEditor {
     pan: Vec2,
     zoom: f32,
     fitted_bounds: Option<[Vec2; 2]>,
+    pending_frame: Option<[Vec2; 2]>,
 }
 
 impl EdgeEditor {
@@ -95,6 +96,12 @@ impl EdgeEditor {
         self.pan = Vec2::ZERO;
         self.zoom = 0.0;
         self.fitted_bounds = None;
+        self.pending_frame = None;
+    }
+
+    pub(super) fn frame(&mut self, selection: [Vec2; 2]) {
+        self.fit();
+        self.pending_frame = Some(selection);
     }
 
     pub(super) fn view(&mut self, response: &Response, bounds: [Vec2; 2], navigate: bool) -> Option<UvCanvas> {
@@ -105,6 +112,14 @@ impl EdgeEditor {
         let base_scale = (fitted.width() / span.x).min(fitted.height() / span.y);
         if !base_scale.is_finite() || base_scale <= 0.0 {
             return None;
+        }
+        // Resolve once against the actual drawing area, after toolbar layout.
+        // Keep the whole layout as the base so scrolling can zoom back out.
+        if let Some([a, b]) = self.pending_frame.take() {
+            let extent = b - a;
+            let scale = (fitted.width() / extent.x).min(fitted.height() / extent.y);
+            self.zoom = if extent == Vec2::ZERO { 5.0 } else { (scale / (base_scale * 1.15)).log2().clamp(0., 7.) };
+            self.pan = (a + extent * 0.5) - (lo + span * 0.5);
         }
         let mut view = UvCanvas {
             origin: fitted.center(),

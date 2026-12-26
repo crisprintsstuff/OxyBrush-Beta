@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Frame selected UVs.** Press F in UV Inspect to frame the selected points, edges, faces or shells in the UV pane and on the model. Pan and zoom either view independently afterward. [RFC 0067](docs/rfcs/0067-texture-paint.md#frame-selected-uvs)
+
 - **UV checks.** Inspect an imported or edited layout for overlap, directional stretch and uneven texel density. Select flagged faces in both views without changing UVs or pins. [RFC 0067](docs/rfcs/0067-texture-paint.md#check-a-committed-uv-layout)
 
 - **SDF color blending.** New models blend colors continuously across smooth and chamfered joins. Existing recipes keep their original colors unless you opt in. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#boolean-color-blending)

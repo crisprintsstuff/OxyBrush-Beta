@@ -610,7 +610,12 @@ const COMMANDS: &[CommandMeta] = &[
     CommandMeta { id: CommandId::GizmoRotate, name: "Transform: rotate", group: "Brushes", defaults: &[] },
     CommandMeta { id: CommandId::GizmoScale, name: "Transform: scale", group: "Brushes", defaults: &[] },
     CommandMeta { id: CommandId::DrawMode, name: "Draw / sculpt mode", group: "Brushes", defaults: &[] },
-    CommandMeta { id: CommandId::Frame, name: "Frame the active piece", group: "View", defaults: &["f", "ctrl+0"] },
+    CommandMeta {
+        id: CommandId::Frame,
+        name: "Frame active piece or UV selection",
+        group: "View",
+        defaults: &["f", "ctrl+0"],
+    },
     CommandMeta { id: CommandId::FrameAll, name: "Frame all pieces", group: "View", defaults: &["alt+f"] },
     // Ctrl+= is Ctrl+plus without Shift on most keyboards; both work.
     CommandMeta { id: CommandId::ZoomIn, name: "Zoom in", group: "View", defaults: &["ctrl+=", "ctrl+shift+="] },
