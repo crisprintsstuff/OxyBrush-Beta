@@ -4,6 +4,7 @@ use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 mod align;
+mod average;
 mod face_groups;
 mod follow;
 mod merge;
@@ -19,6 +20,7 @@ mod split;
 mod stitch_chain;
 mod transform;
 pub use align::{AlignMode, align_components};
+pub use average::{AveragedIslands, IslandScaleStats, average_island_scale};
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use follow::{FollowedQuads, QuadSelection, follow_active_quads};
 pub use merge::{MergeMode, merge_points};
@@ -68,6 +70,8 @@ pub enum UvEditError {
     Collapsed,
     NoRelaxation,
     IslandSelection,
+    ScaleSelection,
+    EqualDensity,
     IslandUnwrap(crate::unwrap::UnwrapError),
     IslandPlacement,
     PackFailed,
@@ -113,6 +117,8 @@ impl std::fmt::Display for UvEditError {
             Self::Collapsed => "The edited island would have collapsed or flipped UV triangles.",
             Self::NoRelaxation => "No interior UVs could be relaxed with the current fixed points.",
             Self::IslandSelection => "Select an existing UV island to re-unwrap.",
+            Self::ScaleSelection => "Average Island Scale needs at least two unpinned UV shells with surface area.",
+            Self::EqualDensity => "These shells already have matching texel density.",
             Self::IslandUnwrap(error) => return error.fmt(f),
             Self::IslandPlacement => "The selected island could not be fitted without collapsing or overlapping UVs.",
             Self::PackFailed => "No safe fit in the base tile. Try packing all shells or freeing more space.",
