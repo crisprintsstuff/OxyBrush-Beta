@@ -28,6 +28,7 @@ mod island_transform;
 mod line;
 mod merge;
 mod packing;
+mod pins;
 mod regions;
 mod seam_loop;
 mod seam_mirror;
@@ -80,6 +81,7 @@ pub(crate) struct UvView {
     projection: Projection,
     pack_options: oxy_topo::unwrap::PackOptions,
     checker: bool,
+    hide_pin_markers: bool,
     checks: checks::Checks,
     paint_on_model: bool,
     edge_editor: EdgeEditor,
@@ -206,8 +208,7 @@ enum LayoutAction {
     Edit(LayoutRequest),
     Apply,
     Cancel,
-    TogglePin(u32),
-    ClearPins,
+    Pins(pins::Action),
 }
 
 enum AlignSelection {
@@ -1311,6 +1312,7 @@ impl UvView {
         } else {
             false
         };
+        let mut pin_action = None;
         if showing_components && self.seam_tool == SeamTool::Inspect && self.layout.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(pending.is_none(), |ui| {
@@ -1352,6 +1354,10 @@ impl UvView {
                     {
                         self.select_linked();
                     }
+                    if can_mark && !show_regions {
+                        pin_action =
+                            pins::menu(ui, self.selection_count() > 0, !pins.is_empty(), &mut self.hide_pin_markers);
+                    }
                 });
             });
         }
@@ -1364,7 +1370,7 @@ impl UvView {
         } else {
             self.layout_controls(ui, can_mark && pending.is_none() && !editing_path, has_textures)
         };
-        action = region_action.or(action);
+        action = pin_action.map(LayoutAction::Pins).or(region_action).or(action);
         let editing_edges = self.component == Component::Edge && showing_components;
         let editing_faces = self.component == Component::Face && showing_components;
         let editing_points = self.component == Component::Point && showing_components;
@@ -1474,7 +1480,7 @@ impl UvView {
                         )
                         .clicked()
                 {
-                    action = Some(LayoutAction::ClearPins);
+                    action = Some(LayoutAction::Pins(pins::Action::Clear));
                 }
             });
         });
@@ -1666,7 +1672,7 @@ impl UvView {
                     && self.layout_job.is_none()
                     && let Some(pin) = layout.pick_pin(view.uv(pos), 7.0 / view.scale, primary)
                 {
-                    action = Some(LayoutAction::TogglePin(pin));
+                    action = Some(LayoutAction::Pins(pins::Action::Toggle(pin)));
                 }
             } else if !self.draft.as_ref().is_some_and(LayoutDraft::locks_selection) {
                 island_click = Some(layout.pick(view.uv(pos), primary));
@@ -1765,16 +1771,25 @@ impl UvView {
         {
             sides.paint(&painter, &view);
         }
-        let mut drawn_pins = HashSet::new();
-        for &pin in pins {
-            let Some(&point) = layout.fans.get(pin as usize) else { continue };
-            let point = point as usize;
-            if layout.islands[point / 3] == 0 || !drawn_pins.insert(point) {
-                continue;
-            }
-            let pos = screen(transformed_point(layout.corners[point / 3][point % 3], point / 3, point % 3));
-            if response.rect.contains(pos) {
-                painter.circle(pos, 4.0, PIN_COLOR, Stroke::new(1.0, Color32::BLACK));
+        // Always show markers while toggling individual pins. Use corner
+        // flags instead of hashing every pin on densely pinned shells.
+        if !pins.is_empty() && (!self.hide_pin_markers || self.seam_tool == SeamTool::Pin) {
+            let mut drawn = vec![false; layout.fans.len()];
+            for &pin in pins {
+                let Some(&point) = layout.fans.get(pin as usize) else { continue };
+                let point = point as usize;
+                if layout.islands[point / 3] == 0 || drawn[point] {
+                    continue;
+                }
+                drawn[point] = true;
+                let pos = screen(transformed_point(layout.corners[point / 3][point % 3], point / 3, point % 3));
+                if response.rect.contains(pos) {
+                    if editing_points && self.points.contains(&(point as u32)) {
+                        painter.circle_stroke(pos, 4.5, Stroke::new(1.5, PIN_COLOR));
+                    } else {
+                        painter.circle(pos, 4.0, PIN_COLOR, Stroke::new(1.0, Color32::BLACK));
+                    }
+                }
             }
         }
         if (editing_points || self.island_editor.show_cursor())
@@ -1920,8 +1935,7 @@ impl Editor {
                 self.apply_unwrap();
             }
             Some(LayoutAction::Cancel) => self.cancel_unwrap(),
-            Some(LayoutAction::TogglePin(pin)) => self.edit_uv_pins(Some(pin)),
-            Some(LayoutAction::ClearPins) => self.edit_uv_pins(None),
+            Some(LayoutAction::Pins(action)) => self.edit_uv_pins(action),
             None => {}
         }
         canvas
@@ -1951,14 +1965,19 @@ impl Editor {
 
     pub(crate) fn uv_selection_shortcut(&mut self, chord: crate::keymap::Chord) -> bool {
         use crate::keymap::KeyId;
-        if chord.alt
-            || chord.shift
-            || !self.pointer_in_uv_pane()
+        if !self.pointer_in_uv_pane()
             || self.uv_view.seam_tool != SeamTool::Inspect
             || self.uv_view.layout_job.is_some()
             || self.uv_view.draft.is_some()
             || self.active_uv_layout().is_none()
         {
+            return false;
+        }
+        if let Some(action) = pins::Action::shortcut(chord) {
+            self.edit_uv_pins(action);
+            return true;
+        }
+        if chord.shift || chord.alt {
             return false;
         }
         match (chord.ctrl, chord.key) {
@@ -2021,37 +2040,6 @@ impl Editor {
 
     pub(crate) fn begin_unwrap(&mut self, ctx: &egui::Context) {
         self.begin_layout_job(ctx, LayoutRequest::Unwrap, false);
-    }
-
-    fn edit_uv_pins(&mut self, fan: Option<u32>) {
-        let Some(target) = self.layout_target() else { return };
-        if self.uv_view.layout_job.is_some() || self.uv_draft_active() {
-            return;
-        }
-        let Some(layout) = self.uv_view.ready(target.layout) else { return };
-        let mesh = &self.scene.active().mesh;
-        let (mut pins, label) = if let Some(fan) = fan {
-            let on_fan = |pin: u32| layout.fans.get(pin as usize) == Some(&fan);
-            if mesh.uv_pins().iter().copied().any(on_fan) {
-                (mesh.uv_pins().iter().copied().filter(|&pin| !on_fan(pin)).collect(), "Unpin UV point")
-            } else {
-                let mut pins = mesh.uv_pins().to_vec();
-                pins.extend(layout.fans.iter().enumerate().filter_map(|(i, &id)| (id == fan).then_some(i as u32)));
-                pins.sort_unstable();
-                (pins, "Pin UV point")
-            }
-        } else {
-            (Vec::new(), "Clear UV pins")
-        };
-        if pins == mesh.uv_pins() {
-            return;
-        }
-        let piece = self.scene.active_mut();
-        if piece.mesh.swap_uv_pins(&mut pins) {
-            let step =
-                oxy_history::Step::UvPins { piece: piece.id, topology: piece.mesh.topology_version(), previous: pins };
-            self.history.record(label, step);
-        }
     }
 
     fn begin_layout_job(&mut self, ctx: &egui::Context, request: LayoutRequest, commit: bool) {
@@ -4104,7 +4092,7 @@ mod tests {
         editor.uv_view.select_island(Some(island), Modify::Replace);
         editor.uv_view.set_component(Component::Shell);
         assert_eq!(editor.uv_view.selected, [island]);
-        editor.edit_uv_pins(Some(pin));
+        editor.edit_uv_pins(pins::Action::Toggle(pin));
         let original = editor.scene.active().mesh.to_data();
         assert_eq!(original.uv_pins.len(), 4);
 
@@ -4135,7 +4123,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(3));
             assert!(std::time::Instant::now() < deadline);
         }
-        editor.edit_uv_pins(None);
+        editor.edit_uv_pins(pins::Action::Clear);
         assert!(editor.scene.active().mesh.uv_pins().is_empty());
         editor.undo_scene();
         assert_eq!(editor.scene.active().mesh.to_data(), original);

@@ -229,6 +229,13 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 2. Preview Relax or Re-unwrap island and check that the marker stays on the same UV coordinates. Apply and undo the edit. Pinning incompatible points should report a conflict while keeping the saved layout.
 3. Save and reopen the project. Confirm the markers remain, then choose **Clear pins** and check that Undo restores them.
 
+## Advanced UV pinning
+
+1. In **Paint > UV view > Inspect**, select the edge on just one side of a seam. With the pointer in the UV pane, press **P** twice. Check that only the selected endpoints have green markers. One Undo should remove both pins. Redo should restore both.
+2. Choose a shell with interior points. Use **Pins… > Pin borders**. Check that only the outline is pinned. **Invert pins** should release those border points and pin the interior. Verify any pins outside the shell remain unchanged.
+3. Choose **Hide pin markers**, then turn it off. Check that no pins were lost. Press **Shift+P** over the UV pane. The pinned points should be selected on the layout and model, with a green ring around the selected point in the UV pane.
+4. Repeat with a face picked on the model. Save and reopen the project, check the same points are pinned, then select the face again and press **Alt+P** over the UV pane. Verify that unrelated pins and all UV coordinates are unchanged.
+
 ## UV island transforms smoke test
 
 1. In **Paint > UV view**, select an island and Shift-click a second. Drag using **Move**, then **Cancel** and check that the original layout and selection return.

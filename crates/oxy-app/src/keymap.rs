@@ -1298,6 +1298,8 @@ impl Keymap {
         rows.push(("Right-click in UV points".into(), "Place the UV cursor for Merge".into()));
         rows.push(("W / E / R in UV Inspect".into(), "Move / Scale / Rotate UVs".into()));
         rows.push(("Ctrl/Cmd+A in the UV pane".into(), "Select all UV components in the current mode".into()));
+        rows.push(("P / Alt+P in the UV pane".into(), "Pin / unpin selected UVs".into()));
+        rows.push(("Shift+P in the UV pane".into(), "Select pinned UV points".into()));
         rows.push(("L in the UV pane".into(), "Select linked UVs in the current mode".into()));
         rows.push((
             "Ctrl/Cmd+click an edge in UV view".into(),
