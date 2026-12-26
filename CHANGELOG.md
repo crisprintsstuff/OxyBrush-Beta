@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Sphere Projection.** Project selected faces or a whole piece with a movable seam, adjustable poles and fixed pins. [RFC 0067](docs/rfcs/0067-texture-paint.md#sphere-projection)
+
 - **Quick menu on empty space.** In Preferences > Keymap, you can turn off the quick menu when right-clicking the background. Right-clicking a model, holding the menu shortcut and right-dragging to navigate still work. [#361](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/361)
 
 ### Fixed

@@ -41,6 +41,10 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
 
+## Sphere Projection
+
+Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and tilt the pole. Cancel, then preview again and apply. Undo and redo. Repeat on selected head faces with a pin and check unchanged coordinates outside the patch. Try Allow extra cuts around the ears.
+
 ## Viewport quick menu
 
 1. Right-click the background and check that the quick menu opens. In **Preferences > Keymap**, turn off **Right-click empty space for the quick menu**.

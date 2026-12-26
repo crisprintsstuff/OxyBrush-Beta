@@ -63,6 +63,20 @@ pub fn project_cylinder(
     pins: &[u32],
     projection: super::CylinderProjection,
 ) -> Result<ReunwrappedIsland, UvEditError> {
+    project_faces(positions, triangles, uvs, marks, faces, pins, super::Projection::Cylinder(projection))
+}
+
+/// Project complete source triangles, keeping pins and all other UVs fixed.
+/// A whole piece without a previous layout may pass an empty UV slice.
+pub fn project_faces(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    marks: &[[u32; 2]],
+    faces: &[usize],
+    pins: &[u32],
+    projection: super::Projection,
+) -> Result<ReunwrappedIsland, UvEditError> {
     let blank;
     let layout = if uvs.is_empty() && pins.is_empty() && faces.len() == triangles.len() {
         blank = vec![[Vec2::ZERO; 3]; triangles.len()];
@@ -70,11 +84,11 @@ pub fn project_cylinder(
     } else {
         uvs
     };
-    unwrap_selection(positions, triangles, layout, marks, faces, pins, Method::Cylinder(projection))
+    unwrap_selection(positions, triangles, layout, marks, faces, pins, Method::Projection(projection))
 }
 
 enum Method {
-    Cylinder(super::CylinderProjection),
+    Projection(super::Projection),
     Region(ExtraCuts),
     Auto,
 }
@@ -124,8 +138,8 @@ fn unwrap_selection(
         }
     }
     interior.sort_unstable();
-    let rebuilt = if let Method::Cylinder(options) = method {
-        super::cylinder::project(positions, &local, &interior, options)?
+    let rebuilt = if let Method::Projection(options) = method {
+        super::projection::project(positions, &local, &interior, options)?
     } else {
         match method {
             Method::Region(extra) => unwrap_region_charts(positions, &local, &interior, extra, &[]),
@@ -144,7 +158,7 @@ fn unwrap_selection(
     let labels = Topology::new(&local, &rebuilt.corners)?.islands(&rebuilt.corners, &HashSet::new());
     let anchored: HashSet<_> = local_pins.iter().map(|p| labels[p / 3]).collect();
     let mut initial = rebuilt.corners;
-    let auto = matches!(method, Method::Auto | Method::Cylinder(_));
+    let auto = matches!(method, Method::Auto | Method::Projection(_));
     if !anchored.is_empty() || (auto && faces.len() < triangles.len()) {
         // Auto Unwrap normalizes even one selected quad to a whole tile.
         // Restore the selection's total UV area before packing around its
@@ -161,11 +175,11 @@ fn unwrap_selection(
     if !anchored.is_empty() {
         let cut = UvCutTopology::from_seams(&local, &rebuilt.cut_edges).ok_or(UvEditError::PinConflict)?;
         initial = fit_pinned_charts(&cut, &initial, &before, &local_pins).ok_or(UvEditError::PinConflict)?;
-        if matches!(method, Method::Cylinder(_)) && anchored.len() == 1 && faces.len() < triangles.len() {
+        if matches!(method, Method::Projection(_)) && anchored.len() == 1 && faces.len() < triangles.len() {
             let pin = local_pins[0];
             let pivot = before[pin / 3][pin % 3];
             if local_pins.iter().all(|&i| before[i / 3][i % 3] == pivot) {
-                super::cylinder::place_pinned(uvs, &selected, &mut initial, &labels, labels[pin / 3], pivot);
+                super::projection::place_pinned(uvs, &selected, &mut initial, &labels, labels[pin / 3], pivot);
             }
         }
     }
