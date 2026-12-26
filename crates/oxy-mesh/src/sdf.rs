@@ -27,6 +27,21 @@ pub const MIN_SIZE: f32 = 0.01;
 pub const MAX_SIZE: f32 = 1_000.0;
 pub const MAX_POSITION: f32 = 10_000.0;
 
+/// Post-processing of the generated Dual Contouring mesh only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BakeOptions {
+    /// Zero preserves the original contour exactly.
+    pub smooth_passes: u8,
+}
+
+impl BakeOptions {
+    pub const MAX_SMOOTH_PASSES: u8 = 4;
+
+    pub fn valid(self) -> bool {
+        self.smooth_passes <= Self::MAX_SMOOTH_PASSES
+    }
+}
+
 /// Limit the geometry embedded in an editable mesh-based recipe.
 pub const MAX_SOURCE_ELEMENTS: usize = 250_000;
 

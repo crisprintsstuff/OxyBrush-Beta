@@ -8,6 +8,8 @@ mod groups;
 mod nested_tests;
 #[cfg(test)]
 mod relief_tests;
+#[cfg(test)]
+mod smoothing_tests;
 
 use crate::document::Document;
 use crate::editor::{Editor, JobResult, insert_piece_hiding_sources};
@@ -18,7 +20,7 @@ use oxy_doc::sdf::SdfModel;
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
-use oxy_mesh::sdf::{OperandStyle, OperandStyles};
+use oxy_mesh::sdf::{BakeOptions, OperandStyle, OperandStyles};
 use oxy_topo::sdf_model::{
     self, BrushOperation, Group, MeshSource, Operation, PreviewPages, Primitive, Shape, Stack, StrokePreviewCache,
 };
@@ -53,6 +55,7 @@ pub(crate) struct Draft {
     resolution: u32,
     bake_resolution: Option<u32>,
     adaptive_detail: bool,
+    bake_options: BakeOptions,
     ray_preview: bool,
     revision: u64,
     requested: Option<u64>,
@@ -122,6 +125,7 @@ impl Draft {
             resolution: 64,
             bake_resolution: None,
             adaptive_detail: false,
+            bake_options: BakeOptions::default(),
             ray_preview: false,
             revision: 0,
             requested: None,
@@ -203,6 +207,7 @@ impl Draft {
                 || model.brush_strokes != self.brushes.strokes
                 || model.resolution != self.resolution
                 || model.adaptive_detail != self.adaptive_detail
+                || model.bake_options != self.bake_options
         })
     }
 
@@ -275,6 +280,7 @@ pub(crate) fn open(ed: &mut Editor) {
     draft.source = model.source.clone();
     draft.resolution = model.resolution;
     draft.adaptive_detail = model.adaptive_detail;
+    draft.bake_options = model.bake_options;
     draft.brushes.strokes.clone_from(&model.brush_strokes);
     if can_update(ed, piece) {
         draft.target = Some((piece.id, piece.mesh.topology_version()));
@@ -446,6 +452,7 @@ fn schedule(ed: &mut Editor) {
     let interactive = draft.previewing();
     let dragging = draft.interacting();
     let adaptive_detail = draft.adaptive_detail && !dragging;
+    let bake_options = if dragging { BakeOptions::default() } else { draft.bake_options };
     let resolution = if dragging { draft.resolution.min(DRAG_RESOLUTION) } else { draft.resolution };
     // Preserve the full-resolution checkpoint while dragging at a lower resolution.
     let cache_slot = usize::from(resolution != draft.resolution);
@@ -464,7 +471,7 @@ fn schedule(ed: &mut Editor) {
                 .map(DraftPreview::Pages)
         } else {
             cache
-                .mesh_with_styles(
+                .mesh_with_styles_and_options(
                     source.as_ref(),
                     Stack { primitives: &shapes, groups: &groups },
                     &styles,
@@ -472,6 +479,7 @@ fn schedule(ed: &mut Editor) {
                     pending.as_ref(),
                     resolution,
                     adaptive_detail,
+                    bake_options,
                 )
                 .map(|mesh| {
                     DraftPreview::Mesh(mesh.map(|mut mesh| {
@@ -592,14 +600,16 @@ fn bake_mesh(ed: &mut Editor, guides: bool) {
         let groups = draft.groups.clone();
         let styles = draft.styles;
         let adaptive_detail = draft.adaptive_detail;
+        let bake_options = draft.bake_options;
         ed.start_draft_job(BAKE_JOB.into(), move || {
-            let mesh = sdf_model::bake_stack_with_styles(
+            let mesh = sdf_model::bake_stack_with_styles_and_options(
                 source.as_ref(),
                 Stack { primitives: &shapes, groups: &groups },
                 &styles,
                 &strokes,
                 resolution,
                 adaptive_detail,
+                bake_options,
             )?
             .ok_or("The SDF model has no surface at this bake resolution")?;
             Ok(JobResult::SdfBake(Box::new(Bake { draft: id, revision, history, resolution, guides, mesh })))
@@ -684,6 +694,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     model.source = draft.source;
     model.brush_strokes = draft.brushes.strokes;
     model.adaptive_detail = draft.adaptive_detail;
+    model.bake_options = draft.bake_options;
     let model = Box::new(model);
     if let Some((id, _)) = target {
         let piece = ed.scene.get_mut(id).expect("target checked above");
@@ -966,6 +977,14 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                             "Keep fine triangles around volume strokes and use larger triangles on smooth areas.",
                         )
                         .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Mesh smoothing passes");
+                        changed |= ui
+                            .add(DragValue::new(&mut draft.bake_options.smooth_passes)
+                                .range(0..=BakeOptions::MAX_SMOOTH_PASSES))
+                            .on_hover_text("Relax the generated mesh while keeping sharp edges. Zero leaves the contour unchanged.")
+                            .changed();
+                    });
                     changed
                 })
                 .inner;

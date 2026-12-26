@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **SDF mesh smoothing.** Choose up to four passes on the generated mesh. Zero keeps the original Dual Contouring result. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#mesh-smoothing)
+
 - **Sphere Projection.** Project selected faces or a whole piece with a movable seam, adjustable poles and fixed pins. [RFC 0067](docs/rfcs/0067-texture-paint.md#sphere-projection)
 
 - **Cube Projection.** Map selected faces or a whole piece onto six box sides. Rotate the projection frame without rotating the model. [RFC 0067](docs/rfcs/0067-texture-paint.md#cube-projection)

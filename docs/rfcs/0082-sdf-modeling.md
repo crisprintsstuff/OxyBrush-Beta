@@ -1036,3 +1036,23 @@ The [three-level fixture](../../crates/oxy-app/tests/data/nested-groups-v29.oxb)
 has four source primitives, three groups, and five expanded primitive
 slots. It contains a rotated blue plate, an array of two elliptical cuts,
 a gold paint mask and a disabled row. Expect parent bytes 0, 1, 2.
+
+## Mesh smoothing
+
+**Mesh smoothing** runs after Dual Contouring and adaptive detail, before
+sampling colors. It affects the settled mesh and bake. The ray marcher,
+interactive field, volume strokes and editable operands stay unchanged.
+A pass averages one-ring displacements with a curvature correction. Creases
+and boundaries stay fixed. Total displacement is limited to one fifth of the
+shortest incident edge. A pass that risks folding or collapsing a triangle is
+discarded. Use sufficient resolution for thin walls and gaps. Smoothing cannot
+recover a feature missing from the contour.
+
+Pass `oxy_mesh::sdf::BakeOptions { smooth_passes: 2 }` as the last argument
+to `oxy_vdb::model::bake_colored_stack_with_options`,
+`bake_stack_with_styles_and_options` or the matching `StrokePreviewCache::mesh_with_styles_and_options` and
+`pages_with_styles_and_options` methods.
+Use the same value for `SdfModel.bake_options`. Existing calls and older recipes
+use zero passes. Only nonzero counts require SDFM v31, which appends one byte
+(1–4) to the v30 layout. Earlier readers can open the embedded mesh without
+editing the new recipe. See `crates/oxy-app/tests/data/smoothing-v31.oxb`.

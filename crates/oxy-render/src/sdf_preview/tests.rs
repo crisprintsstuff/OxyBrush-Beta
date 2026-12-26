@@ -267,6 +267,26 @@ fn compare_preview(nested: bool) {
         );
     }
 
+    // Post-processing the Dual Contouring mesh must preserve the ray
+    // silhouette and the small through-hole at both marching budgets.
+    let mut smoothed = oxy_vdb::model::bake_colored_stack_with_options(
+        Stack::flat(&shapes),
+        OperandMirrors::default(),
+        &OperandStyles::default(),
+        112,
+        false,
+        oxy_mesh::sdf::BakeOptions { smooth_passes: 4 },
+    )
+    .unwrap()
+    .unwrap();
+    renderer.sync(&device, &queue, 81, &mut smoothed, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+    let smooth_pixels = render_stack(&mut renderer, &camera, &settings, &[DrawItem { id: 81, ..mesh }], None);
+    for interactive in [true, false] {
+        let preview = render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&shapes), interactive)));
+        let (common, union) = similarity(&smooth_pixels, &preview);
+        eprintln!("smoothed contour interactive={interactive} silhouette {common}/{union}");
+        assert!(union > 1000 && common * 100 > union * 97);
+    }
     let raster = render_stack(&mut renderer, &camera, &settings, &[mesh], None);
     let ray = render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&shapes), false)));
     let see_front = render_stack(&mut renderer, &camera, &settings, &[front], Some((Stack::flat(&shapes), false)));
@@ -284,7 +304,7 @@ fn compare_preview(nested: bool) {
     assert_eq!(see_front[solid], only_front[solid]);
     assert_eq!(see_rear[solid], ray[solid]);
     let hole = index(Vec3::X * 0.28);
-    assert!(!visible(&raster[hole]) && !visible(&ray[hole]));
+    assert!(!visible(&raster[hole]) && !visible(&ray[hole]) && !visible(&smooth_pixels[hole]));
     assert_eq!(see_rear[hole], only_rear[hole]);
 
     let moving = render_stack(&mut renderer, &camera, &settings, &[], Some((Stack::flat(&shapes), true)));

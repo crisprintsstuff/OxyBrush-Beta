@@ -68,7 +68,7 @@
 
 UV editing last updated 2026-12-25 for fewer small shells after seam unwrap, Lightmap Pack, seam unwrap methods, Smart UV Project, Cube Projection, Sphere Projection, Cylinder Projection, Follow Active Quads, [Align and Straighten](rfcs/0067-texture-paint.md#align-and-straighten-uvs) and optional relaxation in the stitch preview.
 
-Shared SDF API last updated 2026-12-23 for [independent relief edges](rfcs/0082-sdf-modeling.md#independent-relief-edges) and SDFM v30.
+Shared SDF API last updated 2026-12-25 for [mesh smoothing](rfcs/0082-sdf-modeling.md#mesh-smoothing) and SDFM v31.
 
 | | |
 |---|---|
@@ -246,6 +246,7 @@ duplication, and the first stroke. **Help > Copy performance report** collects s
 | **Voxel sculpting from an existing mesh** | Convert a closed mesh into an independent SDF draft with volume brushes, masks, and editable project saves. Follow-up work includes handling open shells and larger sources. [RFC 0082](rfcs/0082-sdf-modeling.md) | Closed-mesh conversion in Beta v6.0.0-beta.5.8 |
 | **Styled SDF preview pages** | ✅ [RFC 0082](rfcs/0082-sdf-modeling.md#incremental-styled-preview-pages) Incremental geometry and color uploads with reset and removal support. |
 | **SDF modeling** | Editable spheres, boxes, cylinders, capsules, and rounded boxes with viewport transforms, ordered Add, Subtract, and Intersect operations, per-shape blend and enable settings, up to three levels of editable groups with uniform scale and group Booleans, opt-in GPU ray marching with adaptive viewport quality and conservative shape skipping for primitive-only drafts, Add and Carve Volume with blend, height-controlled Add Volume, depth-controlled Carve Volume with Flat and V-groove profiles, editable Add and Carve curves, paintable volume masks, local Smooth and Grab Volume, adaptive mesh detail, compact signed field tiles with bounded coarse sampling in smooth edited and unedited regions, checkpoints, and local preview meshing, editable stacks and strokes in `.oxb`, and a one-step mesh bake at up to 512 cells. Brush commits reuse unaffected field and contour tiles when the grid stays the same. Bake a separate piece directly into OxyRemesh flow guides for quad review. [RFC 0082](rfcs/0082-sdf-modeling.md) | Bake handoff in v6.0.0-beta.5.7. Height limit and Grab Volume in v6.0.0-beta.5.8. The shared engine also supports capped Emboss and Engrave, model-unit Push clearance, inward Shell thickness, independent local XYZ scaling and linear arrays for OxyShape. ✅ [Array round trips](rfcs/0082-sdf-modeling.md#linear-arrays) preserve the source rows and modifiers. |
+| **SDF mesh smoothing** | ✅ Bounded post-processing for Dual Contouring, including editable mesh sources, adaptive detail and volume strokes. |
 | **Independent relief edges** | ✅ [RFC 0082](rfcs/0082-sdf-modeling.md#independent-relief-edges) Smooth or chamfer each junction on shapes and groups. SDFM v30 stores the optional secondary edge. |
 | **Nested SDF groups** | ✅ [RFC 0082](rfcs/0082-sdf-modeling.md#nested-groups) Edit three group levels and retain their transforms, Booleans, arrays and colors through preview, bake and reopen. |
 | **SDF stack capacity** | ✅ [64 expanded slots](rfcs/0082-sdf-modeling.md#expanded-stack-capacity). Updated 2026-12-21. |
