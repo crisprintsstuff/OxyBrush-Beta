@@ -63,6 +63,26 @@ or edges, switch to faces to see all incident faces on the selected UV
 side. Transforming faces moves their UV points, including points shared
 with adjacent faces. Cut first to move a patch independently.
 
+### Sphere Projection
+
+Select a round patch with **UV faces**, or use a whole piece even without
+a first layout. Choose **Inspect > Unwrap by… > Sphere Projection**.
+Preview the result with the checker, stretch, overlap and seam overlays.
+Apply in one Undo step or cancel. Unselected corners and pins stay fixed.
+
+Each connected patch fits its own sphere by surface area. **Auto** picks
+the longest bounding-box axis, favoring Y on a round sphere. Choose X, Y
+or Z to override it. **Pole tilt** turns the axis toward +X (+Y for X).
+**Seam angle** turns the opening around the tilted axis. A complete marked
+opening takes priority. The middle band uses longitude and latitude.
+Separate polar caps use distance along the sphere from the pole to avoid
+a pinched row. Flat fragments use a tangent plane.
+
+For concave surfaces that fold, try a chart fit along the projected cuts.
+Enable **Allow extra cuts** to let the unwrapper subdivide these charts
+around difficult features. Check proposed seams and retained area before
+applying. A conflicting pin or unsafe placement blocks the edit.
+
 ### Cylinder Projection
 
 In **Paint > UV view > Inspect**, choose **UV faces** and select a tubular

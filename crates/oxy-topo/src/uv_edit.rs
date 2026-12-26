@@ -4,12 +4,12 @@ use glam::{DVec2, Vec2};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 mod align;
-mod cylinder;
 mod face_groups;
 mod follow;
 mod merge;
 mod partial;
 mod pins;
+mod projection;
 mod region_unwrap;
 mod regions;
 mod relax;
@@ -19,12 +19,14 @@ mod split;
 mod stitch_chain;
 mod transform;
 pub use align::{AlignMode, align_components};
-pub use cylinder::{CylinderAxis, CylinderProjection};
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use follow::{FollowedQuads, QuadSelection, follow_active_quads};
 pub use merge::{MergeMode, merge_points};
 pub use partial::{ComponentSplit, SplitSelection, SplitSelection as ComponentSelection, split_components};
-pub use region_unwrap::{auto_unwrap_selected_faces, project_cylinder, unwrap_seam_region};
+pub use projection::{
+    CylinderProjection, Projection, ProjectionAxis as CylinderAxis, ProjectionAxis, SphereProjection,
+};
+pub use region_unwrap::{auto_unwrap_selected_faces, project_cylinder, project_faces, unwrap_seam_region};
 pub use regions::{SeamRegionGraph, SeamRegions};
 pub use relax::{RelaxedSelection, relax, relax_selected, relax_with_pins};
 pub use reunwrap::{ReunwrappedIsland, reunwrap_island, reunwrap_island_with_pins};
@@ -74,6 +76,7 @@ pub enum UvEditError {
     CollapsedTransform,
     NoTransformation,
     CylinderFit,
+    SphereFit,
     QuadSelection,
     QuadConflict,
     QuadLocked,
@@ -116,6 +119,7 @@ impl std::fmt::Display for UvEditError {
             Self::TransformSelection => "Select at least one UV island to transform.",
             Self::InvalidTransform => "Use finite values and a positive UV scale.",
             Self::CollapsedTransform => "The transform would collapse a UV triangle.",
+            Self::SphereFit => "Cannot open this sphere without folds. Try another pole axis, mark seams or select a rounder patch.",
             Self::CylinderFit => "Cannot open this cylinder without folds. Check the axis, mark a complete seam or select a shorter band.",
             Self::QuadSelection => "Shift-click a reference quad connected to another selected quad across an unmarked UV edge.",
             Self::QuadConflict => "The selection wraps around a pole or loop. Select a smaller patch or split the border.",

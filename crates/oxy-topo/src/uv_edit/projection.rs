@@ -1,4 +1,4 @@
-//! Cylindrical charts for selected faces. Work in turns until the cut is
+//! Angular charts for selected faces. Work in turns until the cut is
 //! resolved so the two sides of a welded edge get identical floats.
 use super::{Topology, UvEditError, root, signed_area};
 use crate::unwrap::{Unwrapped, check_overlaps, pack_islands, stretch_count, stretched_faces};
@@ -7,7 +7,7 @@ use glam::{DMat3, DVec2, DVec3, Vec2, Vec3};
 use std::{collections::HashSet, f64::consts::TAU};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CylinderAxis {
+pub enum ProjectionAxis {
     #[default]
     Auto,
     X,
@@ -17,9 +17,40 @@ pub enum CylinderAxis {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CylinderProjection {
-    pub axis: CylinderAxis,
+    pub axis: ProjectionAxis,
     /// Positive rotation follows the right-hand rule around the axis.
     pub seam_degrees: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SphereProjection {
+    pub axis: ProjectionAxis,
+    pub seam_degrees: f32,
+    /// Tilt the pole toward the reference meridian before turning the seam.
+    pub tilt_degrees: f32,
+    /// Allow extra seams if a concavity cannot be flattened with the projected cuts.
+    pub allow_extra_cuts: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    Cylinder(CylinderProjection),
+    Sphere(SphereProjection),
+}
+
+impl Default for Projection {
+    fn default() -> Self {
+        Self::Cylinder(CylinderProjection::default())
+    }
+}
+
+impl Projection {
+    fn fit_error(self) -> UvEditError {
+        match self {
+            Self::Cylinder(_) => UvEditError::CylinderFit,
+            Self::Sphere(_) => UvEditError::SphereFit,
+        }
+    }
 }
 
 // A side normal is orthogonal to the axis even on a short, wide tube.
@@ -60,7 +91,7 @@ struct Face {
     circumference: f64,
 }
 
-fn project_patch(
+fn cylinder_patch(
     points: &[[DVec3; 3]],
     patch: &[usize],
     options: CylinderProjection,
@@ -77,10 +108,10 @@ fn project_patch(
         return Err(UvEditError::InvalidLayout);
     }
     let axis = match options.axis {
-        CylinderAxis::X => DVec3::X,
-        CylinderAxis::Y => DVec3::Y,
-        CylinderAxis::Z => DVec3::Z,
-        CylinderAxis::Auto => detect_axis(&normals),
+        ProjectionAxis::X => DVec3::X,
+        ProjectionAxis::Y => DVec3::Y,
+        ProjectionAxis::Z => DVec3::Z,
+        ProjectionAxis::Auto => detect_axis(&normals),
     };
     let reference = if axis.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
     let v = axis.cross(reference).normalize();
@@ -141,15 +172,122 @@ fn project_patch(
             let q = radial(p - center);
             DVec2::new((q.y.atan2(q.x) / TAU - start).rem_euclid(1.), (p - center).dot(axis))
         });
-        let angles = face.uv.map(|p| p.x);
-        let min = angles.into_iter().reduce(f64::min).unwrap();
-        let max = angles.into_iter().reduce(f64::max).unwrap();
-        if max - min > 0.5 {
-            // Keep both halves of a regular quad on the same turn.
-            let near = angles.into_iter().filter(|&a| a < 0.5).reduce(f64::max).unwrap();
-            let far = angles.into_iter().filter(|&a| a >= 0.5).reduce(f64::min).unwrap();
-            let turn = i32::from(near + far < 1.);
-            face.turns = angles.map(|a| turn - i32::from(a >= 0.5));
+        unwrap_turns(face);
+    }
+    Ok(())
+}
+
+fn unwrap_turns(face: &mut Face) {
+    let angles = face.uv.map(|p| p.x);
+    let min = angles.into_iter().reduce(f64::min).unwrap();
+    let max = angles.into_iter().reduce(f64::max).unwrap();
+    if max - min > 0.5 {
+        // Keep both halves of a regular quad on the same turn.
+        let near = angles.into_iter().filter(|&a| a < 0.5).reduce(f64::max).unwrap();
+        let far = angles.into_iter().filter(|&a| a >= 0.5).reduce(f64::min).unwrap();
+        let turn = i32::from(near + far < 1.);
+        face.turns = angles.map(|a| turn - i32::from(a >= 0.5));
+    }
+}
+
+// Fit a sphere to each connected selection in a centered coordinate system.
+// Weight by face area so dense eyelids do not dominate the fit.
+fn sphere_patch(
+    points: &[[DVec3; 3]],
+    patch: &[usize],
+    options: SphereProjection,
+    output: &mut [Face],
+) -> Result<(), UvEditError> {
+    let mut center = DVec3::ZERO;
+    let mut area = 0.;
+    let mut lo = DVec3::splat(f64::INFINITY);
+    let mut hi = -lo;
+    let weight = |[a, b, c]: [DVec3; 3]| (b - a).cross(c - a).length() / 3.;
+    for &i in patch {
+        let w = weight(points[i]);
+        if !w.is_finite() || w == 0. {
+            return Err(UvEditError::InvalidLayout);
+        }
+        for p in points[i] {
+            lo = lo.min(p);
+            hi = hi.max(p);
+            center += w * p;
+            area += w;
+        }
+    }
+    center /= area;
+    let mut cov = DMat3::ZERO;
+    let mut rhs = DVec3::ZERO;
+    let mut moment = 0.;
+    for &i in patch {
+        let w = weight(points[i]);
+        for p in points[i] {
+            let q = p - center;
+            cov += DMat3::from_cols(q * q.x, q * q.y, q * q.z) * w;
+            rhs += q * (0.5 * w * q.length_squared());
+            moment += w * q.length_squared();
+        }
+    }
+    if cov.determinant() <= 1e-12 * moment.powi(3) {
+        // A disconnected planar fragment has no unique sphere. Use its
+        // tangent plane, the limit of a sphere of increasing radius.
+        let [a, b, c] = points[patch[0]];
+        let normal = (b - a).cross(c - a).normalize();
+        let x = (b - a).normalize();
+        let y = normal.cross(x);
+        for &i in patch {
+            output[i].cap = 1;
+            output[i].uv = points[i].map(|p| DVec2::new((p - a).dot(x), (p - a).dot(y)));
+        }
+        return Ok(());
+    }
+    let shift = cov.inverse() * rhs;
+    center += shift;
+    let radius = (moment / area + shift.length_squared()).sqrt();
+    let axis = match options.axis {
+        ProjectionAxis::Auto => {
+            let size = hi - lo;
+            if size.y >= size.max_element() * 0.999 {
+                DVec3::Y
+            } else if size.x >= size.z {
+                DVec3::X
+            } else {
+                DVec3::Z
+            }
+        }
+        ProjectionAxis::X => DVec3::X,
+        ProjectionAxis::Y => DVec3::Y,
+        ProjectionAxis::Z => DVec3::Z,
+    };
+    let reference = if axis == DVec3::X { DVec3::Y } else { DVec3::X };
+    let v = axis.cross(reference);
+    let (sin, cos) = f64::from(options.tilt_degrees).to_radians().sin_cos();
+    let axis = axis * cos + reference * sin;
+    let u = v.cross(axis);
+    let start = f64::from(options.seam_degrees).rem_euclid(360.) / 360.;
+    for &i in patch {
+        let face = &mut output[i];
+        let directions = points[i].map(|p| (p - center).normalize_or_zero());
+        if directions.contains(&DVec3::ZERO) {
+            return Err(UvEditError::SphereFit);
+        }
+        let pole = directions.into_iter().sum::<DVec3>().normalize_or_zero().dot(axis);
+        if pole.abs() >= 0.75 {
+            // Azimuthal equidistant polar disks avoid collapsing the poles
+            // or stretching their neighborhoods into a whole longitude row.
+            face.cap = if pole > 0. { 1 } else { -1 };
+            face.uv = directions.map(|d| {
+                let xy = DVec2::new(d.dot(u), d.dot(v) * pole.signum());
+                xy.normalize_or_zero() * (radius * xy.length().atan2(d.dot(axis) * pole.signum()))
+            });
+        } else {
+            face.circumference = TAU * radius;
+            face.uv = directions.map(|d| {
+                let longitude = d.dot(v).atan2(d.dot(u)) / TAU;
+                let latitude = d.dot(axis).clamp(-1., 1.).asin();
+                DVec2::new((longitude - start).rem_euclid(1.), radius * latitude)
+            });
+            unwrap_turns(face);
         }
     }
     Ok(())
@@ -159,9 +297,13 @@ pub(super) fn project(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     marks: &[[u32; 2]],
-    options: CylinderProjection,
+    options: Projection,
 ) -> Result<Unwrapped, UvEditError> {
-    if !options.seam_degrees.is_finite() || triangles.iter().flatten().any(|&id| id as usize >= positions.len()) {
+    let valid = match options {
+        Projection::Cylinder(c) => c.seam_degrees.is_finite(),
+        Projection::Sphere(s) => s.seam_degrees.is_finite() && s.tilt_degrees.is_finite(),
+    };
+    if !valid || triangles.iter().flatten().any(|&id| id as usize >= positions.len()) {
         return Err(UvEditError::InvalidLayout);
     }
     let edges = Topology::edges(triangles)?;
@@ -179,7 +321,10 @@ pub(super) fn project(
     let points: Vec<_> = triangles.iter().map(|t| t.map(|v| positions[v as usize].as_dvec3())).collect();
     let mut faces = vec![Face::default(); triangles.len()];
     for patch in patches.iter().filter(|p| !p.is_empty()) {
-        project_patch(&points, patch, options, &mut faces)?;
+        match options {
+            Projection::Cylinder(c) => cylinder_patch(&points, patch, c, &mut faces)?,
+            Projection::Sphere(s) => sphere_patch(&points, patch, s, &mut faces)?,
+        }
     }
 
     // A marked opening or a partial selection can already break the ring.
@@ -198,7 +343,7 @@ pub(super) fn project(
         }
         let [s, t] = [0, 1].map(|j| left.turns[a.corners[j]] - right.turns[b.corners[j]]);
         if s != t {
-            return Err(UvEditError::CylinderFit);
+            return Err(options.fit_error());
         }
         links[a.face].push((b.face, s));
         links[b.face].push((a.face, -s));
@@ -240,8 +385,8 @@ pub(super) fn project(
             }
             p.as_vec2()
         });
-        if signed_area(uv) <= 0. {
-            return Err(UvEditError::CylinderFit);
+        if uv.iter().any(|p| !p.is_finite()) {
+            return Err(options.fit_error());
         }
         corners.push(uv);
     }
@@ -257,6 +402,30 @@ pub(super) fn project(
 
     let mut cut_edges: Vec<_> = cuts.into_iter().collect();
     cut_edges.sort_unstable();
+    // Concave details can fold back onto the spherical chart. Refit the
+    // same chart boundaries before allowing optional extra cuts.
+    if corners.iter().any(|&t| signed_area(t) <= 0.) {
+        if let Projection::Sphere(s) = options {
+            let mut fit = crate::unwrap::unwrap_region_charts(
+                positions,
+                triangles,
+                &cut_edges,
+                if s.allow_extra_cuts { crate::unwrap::ExtraCuts::Allow } else { crate::unwrap::ExtraCuts::Forbid },
+                &corners,
+            )
+            .map_err(|_| UvEditError::SphereFit)?;
+            fit.automatic_cuts = fit.cut_edges.len().saturating_sub(marks.len());
+            if let Some(cut) = UvCutTopology::from_seams(triangles, &fit.cut_edges)
+                && let Some(relaxed) = relax_flags(positions, triangles, &cut, &fit.corners)
+                && relaxed.iter().flatten().all(|p| p.min_element() >= 0. && p.max_element() <= 1.)
+                && stretch_count(positions, triangles, &relaxed) < stretch_count(positions, triangles, &fit.corners)
+            {
+                fit.corners = relaxed;
+            }
+            return Ok(fit);
+        }
+        return Err(options.fit_error());
+    }
     let flags = stretch_count(positions, triangles, &corners);
     corners = if flags > 0
         && let Some(fit) = refine(positions, triangles, &corners, &ids, &cut_edges)
@@ -316,29 +485,38 @@ fn refine(
         }
         bad.extend(packed.iter().enumerate().filter_map(|(i, &t)| (signed_area(t) <= 0.).then_some(i)));
         if bad.is_empty() {
-            // Release the immediate neighborhood of remaining stretch
-            // flags, including free borders. Recheck both sides of a slit.
-            let mut hold = vec![true; points.len()];
-            for i in stretched_faces(positions, triangles, &packed) {
-                for v in cut.triangles[i] {
-                    hold[v] = false;
-                }
-            }
-            if hold.contains(&false) {
-                let anchors: Vec<_> =
-                    cut.triangles.iter().flatten().enumerate().filter_map(|(i, &v)| hold[v].then_some(i)).collect();
-                if let Ok(relaxed) = super::relax::relax_stitch(positions, &cut, &packed, &anchors)
-                    && matches!(check_overlaps(&relaxed), (hits, true) if hits.is_empty())
-                {
-                    return Some(relaxed);
-                }
-            }
-            return Some(packed);
+            return Some(relax_flags(positions, triangles, &cut, &packed).unwrap_or(packed));
         }
         for i in bad {
             for v in cut.triangles[i] {
                 fixed[v] = true;
             }
+        }
+    }
+    None
+}
+
+fn relax_flags(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    cut: &UvCutTopology,
+    packed: &[[Vec2; 3]],
+) -> Option<Vec<[Vec2; 3]>> {
+    // Release the immediate neighborhood of remaining stretch
+    // flags, including free borders. Recheck both sides of a slit.
+    let mut hold = vec![true; cut.source_vertices.len()];
+    for i in stretched_faces(positions, triangles, packed) {
+        for v in cut.triangles[i] {
+            hold[v] = false;
+        }
+    }
+    if hold.contains(&false) {
+        let anchors: Vec<_> =
+            cut.triangles.iter().flatten().enumerate().filter_map(|(i, &v)| hold[v].then_some(i)).collect();
+        if let Ok(relaxed) = super::relax::relax_stitch(positions, cut, packed, &anchors)
+            && matches!(check_overlaps(&relaxed), (hits, true) if hits.is_empty())
+        {
+            return Some(relaxed);
         }
     }
     None
@@ -383,9 +561,64 @@ pub(super) fn place_pinned(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{unwrap::review_layout, uv_edit::project_cylinder};
+    use crate::{
+        unwrap::review_layout,
+        uv_edit::{project_cylinder, project_faces},
+    };
     use glam::Quat;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn sphere_caps_have_no_pole_collapse_and_meridians_respect_marks() {
+        let m = primitives::uv_sphere(32, 16, 1.);
+        let all: Vec<_> = (0..m.triangles.len()).collect();
+        let run = |seam_degrees, marks: &[[u32; 2]]| {
+            let opt = SphereProjection { axis: ProjectionAxis::Y, seam_degrees, ..Default::default() };
+            let result =
+                project_faces(&m.positions, &m.triangles, &[], marks, &all, &[], Projection::Sphere(opt)).unwrap();
+            let uv = &result.corners;
+            let review = review_layout(&m.positions, &m.triangles, uv);
+            assert!(review.overlap_complete && review.overlapping.is_empty());
+            assert!(review.stretched.is_empty(), "{:?}", review.stretched);
+            assert!(uv.iter().all(|&t| signed_area(t) > 0.));
+            let ids = Topology::new(&m.triangles, uv).unwrap().islands(uv, &HashSet::new());
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3);
+            result.proposed_seams
+        };
+        let cuts = run(0., &[]);
+        let rotated = run(90., &[]);
+        assert_ne!(cuts, rotated);
+        assert_eq!(rotated, run(-270., &[]));
+        let marks: Vec<_> = cuts.iter().filter(|e| !rotated.contains(e)).copied().collect();
+        let other = run(90., &marks);
+        assert_eq!(other, cuts.into_iter().filter(|e| !marks.contains(e)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sphere_tilt_and_selected_patch_preserve_pin_and_outside_bits() {
+        let m = primitives::icosphere(2, 1.);
+        let pos: Vec<_> = m.positions.iter().map(|p| *p * 2. + Vec3::new(3., 4., -1.)).collect();
+        let mut t = m.triangles.clone();
+        let all: Vec<_> = (0..t.len()).collect();
+        let options = |tilt_degrees| Projection::Sphere(SphereProjection { tilt_degrees, ..Default::default() });
+        let base = project_faces(&pos, &t, &[], &[], &all, &[], options(0.)).unwrap();
+        let mut old: Vec<_> = base.corners.iter().map(|t| t.map(|p| p * 0.45 + Vec2::splat(0.25))).collect();
+        let mut pos = pos;
+        let n = pos.len() as u32;
+        pos.extend([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        t.push([n, n + 1, n + 2]);
+        old.push([Vec2::new(-0., 0.), Vec2::X * 0.1, Vec2::Y * 0.1]);
+        let project = |tilt| project_faces(&pos, &t, &old, &[], &all, &[3, 3 * all.len() as u32], options(tilt));
+        let result = project(25.).unwrap();
+        assert_ne!(result.proposed_seams, base.proposed_seams);
+        let bits = |p: Vec2| p.to_array().map(f32::to_bits);
+        assert_eq!(bits(result.corners[1][0]), bits(old[1][0]));
+        assert_eq!(result.corners[all.len()].map(bits), old[all.len()].map(bits));
+        assert!(matches!(project(f32::NAN), Err(UvEditError::InvalidLayout)));
+        assert!(result.corners.iter().all(|&t| signed_area(t) > 0.));
+        let review = review_layout(&pos, &t, &result.corners);
+        assert!(review.overlap_complete && review.overlapping.is_empty());
+    }
 
     #[test]
     fn cylinder_caps_strip_and_seam_rotation() {
@@ -399,7 +632,7 @@ mod tests {
                 marks,
                 &faces,
                 &[],
-                CylinderProjection { axis: CylinderAxis::Y, seam_degrees: angle },
+                CylinderProjection { axis: ProjectionAxis::Y, seam_degrees: angle },
             )
             .unwrap();
             let uv = &result.corners;
