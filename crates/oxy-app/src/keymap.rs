@@ -1303,6 +1303,11 @@ impl Keymap {
             "Click vertices in UV view > Waypoints".into(),
             "Guide a seam on the model. Esc cancels the path".into(),
         ));
+        rows.push((format!("{}+click on the model", self.mask.label()), "Blur an existing mask".into()));
+        rows.push((
+            format!("{}+{}+click on the model", self.mask.label(), self.invert.label()),
+            "Sharpen an existing mask".into(),
+        ));
         match self.mask_empty {
             MaskEmpty::Box => {
                 rows.push((
@@ -1929,8 +1934,8 @@ fn gesture_section(ui: &mut egui::Ui, ed: &mut Editor) {
     });
     let mut clear = ed.keymap.mask_empty == MaskEmpty::Clear;
     ui.checkbox(&mut clear, "Mask key on empty space: click inverts the mask, drag clears it").on_hover_text(
-        "Off: the mask key drags a box (or lasso) on empty space, and a click blurs the mask. \
-             On: a click on empty space inverts the mask and a drag clears it.",
+        "Click empty space to invert the mask. With this off, drag to select and leave the model outside the selection to clear. \
+             With this on, any drag starting on empty space clears the mask.",
     );
     if clear != (ed.keymap.mask_empty == MaskEmpty::Clear) {
         ed.keymap.mask_empty = if clear { MaskEmpty::Clear } else { MaskEmpty::Box };

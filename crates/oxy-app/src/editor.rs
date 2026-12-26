@@ -831,10 +831,34 @@ pub struct SelectCurve {
     pub smooth: Vec<bool>,
     /// The press that started it is still held (drawing by dragging).
     pub held: bool,
+    /// A mask shortcut is pending only for the first press, never for later points.
+    pub mask_click: Option<SelectClick>,
     /// When Alt went down while drawing, to tell a tap from a hold.
     pub alt_down: Option<std::time::Instant>,
     /// The last Alt tap and the point it added, for a double tap.
     pub last_tap: Option<(std::time::Instant, usize)>,
+}
+
+/// Use the hit and modifier roles at press time, even if the pen drifts
+/// off the surface or the modifier is released before the button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectClick {
+    IsolateGroup(u32),
+    HideGroup(u32),
+    ShowAll,
+    Invert,
+    Blur,
+    Sharpen,
+}
+
+impl SelectClick {
+    fn mask(on_model: bool, sharpen: bool) -> Self {
+        match (on_model, sharpen) {
+            (false, _) => Self::Invert,
+            (true, false) => Self::Blur,
+            (true, true) => Self::Sharpen,
+        }
+    }
 }
 
 /// What a box/lasso selection does on release.
@@ -1000,7 +1024,7 @@ pub enum Drag {
         action: SelectAction,
         points: Vec<Vec2>,
         shape: SelectShape,
-        click_group: Option<u32>,
+        click: Option<SelectClick>,
         /// Where the pointer was while Space is held: the box or lasso
         /// moves with the pointer instead of growing (#329).
         pan_from: Option<Vec2>,
@@ -1026,7 +1050,7 @@ pub enum Drag {
         start: Vec2,
         hit: oxy_mesh::RayHit,
         ray_dir: Vec3,
-        sharpen: bool,
+        click: SelectClick,
     },
     /// Click with Alt on mesh while Gizmo is active snaps pivot;
     /// dragging beyond threshold falls through to carve brush stroke.
@@ -3577,7 +3601,13 @@ impl Editor {
             return;
         }
 
-        // A curve selection starts with a click (see `select_curve_click`).
+        // The empty-space clear preference takes precedence over starting a shape,
+        // including Curve. Visibility and cutters have their own gestures.
+        if m.ctrl && !m.shift && active_hit.is_none() && self.keymap.mask_empty == keymap::MaskEmpty::Clear {
+            self.drag = Drag::MaskGesture { start: p };
+            return;
+        }
+        let mask_click = SelectClick::mask(active_hit.is_some(), m.alt);
         if m.ctrl && self.selection_shape == SelectShape::Curve {
             if comparison {
                 self.status = "Choose a different selection shape or turn off OxyMorph comparison".into();
@@ -3589,24 +3619,8 @@ impl Editor {
                 (false, false) => SelectAction::Mask,
                 (false, true) => SelectAction::Unmask,
             };
-            self.start_select_curve(CurveSelectionTarget::Selection(action), p);
-            return;
-        }
-        // These shapes can start on the surface. Rectangle retains the
-        // freehand mask brush on the model and draws a box from empty space.
-        if m.ctrl
-            && !m.shift
-            && matches!(self.selection_shape, SelectShape::Lasso | SelectShape::Circle | SelectShape::Ellipse)
-            && self.keymap.mask_empty != keymap::MaskEmpty::Clear
-        {
-            let action = if m.alt { SelectAction::Unmask } else { SelectAction::Mask };
-            self.drag = Drag::Select {
-                action,
-                points: vec![p],
-                shape: self.selection_shape,
-                click_group: None,
-                pan_from: None,
-            };
+            let curve = self.start_select_curve(CurveSelectionTarget::Selection(action), p);
+            curve.mask_click = (!m.shift).then_some(mask_click);
             return;
         }
         // Mask+Smooth drag: box/lasso visibility (Invert hides the selection).
@@ -3620,8 +3634,32 @@ impl Editor {
             };
             let click_group = hit.map(|hit| self.scene.active().mesh.groups()[hit.triangle as usize]);
             let action = if m.alt { SelectAction::Hide } else { SelectAction::ShowOnly };
-            self.drag =
-                Drag::Select { action, points: vec![p], shape: self.selection_shape, click_group, pan_from: None };
+            self.drag = Drag::Select {
+                action,
+                points: vec![p],
+                shape: self.selection_shape,
+                click: Some(match click_group {
+                    Some(g) if m.alt => SelectClick::HideGroup(g),
+                    Some(g) => SelectClick::IsolateGroup(g),
+                    None => SelectClick::ShowAll,
+                }),
+                pan_from: None,
+            };
+            return;
+        }
+        // Rectangle paints on the model. Other shapes can also start a
+        // selection there. Defer the mask shortcut until we know it's a click.
+        if m.ctrl
+            && (active_hit.is_none()
+                || (self.selection_shape != SelectShape::Rectangle && self.keymap.mask_empty == keymap::MaskEmpty::Box))
+        {
+            self.drag = Drag::Select {
+                action: if m.alt { SelectAction::Unmask } else { SelectAction::Mask },
+                points: vec![p],
+                shape: self.selection_shape,
+                click: Some(mask_click),
+                pan_from: None,
+            };
             return;
         }
         // Mask key on the model, with something masked: a click blurs the
@@ -3630,26 +3668,9 @@ impl Editor {
         if m.ctrl
             && let Some(hit) = active_hit
             && !self.job_blocks_active()
-            && self.scene.active().mesh.mask.iter().any(|&v| v > 0.0)
+            && self.selection_click_applies(mask_click)
         {
-            self.drag = Drag::MaskBlurOrPaint { start: p, hit, ray_dir: d, sharpen: m.alt };
-            return;
-        }
-        // Mask key on empty space. The box gesture blurs on a click; the clear
-        // gesture inverts on a click and clears on a drag.
-        if m.ctrl && active_hit.is_none() {
-            if self.keymap.mask_empty == keymap::MaskEmpty::Clear {
-                self.drag = Drag::MaskGesture { start: p };
-            } else {
-                let action = if m.alt { SelectAction::Unmask } else { SelectAction::Mask };
-                self.drag = Drag::Select {
-                    action,
-                    points: vec![p],
-                    shape: self.selection_shape,
-                    click_group: None,
-                    pan_from: None,
-                };
-            }
+            self.drag = Drag::MaskBlurOrPaint { start: p, hit, ray_dir: d, click: mask_click };
             return;
         }
 
@@ -5437,13 +5458,7 @@ impl Editor {
             Drag::GizmoSnapOrMask { hit, .. } => {
                 self.snap_gizmo_to_surface(hit.point, hit.normal);
             }
-            Drag::MaskBlurOrPaint { sharpen, .. } => {
-                if sharpen {
-                    self.edit_mesh_mask("Sharpen mask", Mesh::sharpen_mask);
-                } else {
-                    self.edit_mesh_mask("Blur mask", |m| m.blur_mask(1));
-                }
-            }
+            Drag::MaskBlurOrPaint { click, .. } => self.apply_select_click(click),
             Drag::GizmoSnapOrCarve { hit, .. } => {
                 self.custom_gizmo_pivot = Some(hit.point);
                 self.kept_pivot_of = None;
@@ -5489,14 +5504,14 @@ impl Editor {
                     self.living_resculpt_path(id, &samples, false);
                 }
             }
-            Drag::Select { action, points, shape, click_group, .. } => {
+            Drag::Select { action, points, shape, click, .. } => {
                 // Alt pressed after a mask box (not held from the start,
                 // which means unmask) masks everything but the box.
                 let outside = action == SelectAction::Mask && self.modifiers.alt;
-                self.finish_select(action, points, shape, click_group, outside)
+                self.finish_select(action, points, shape, click, outside)
             }
             Drag::MaskGesture { start } => {
-                let moved = self.pointer.is_some_and(|p| p.distance(start) >= 4.0 * self.pixels_per_point.max(0.1));
+                let moved = self.pointer.is_some_and(|p| p.distance(start) >= self.mask_drag_threshold());
                 if moved {
                     self.clear_mask();
                 } else {
@@ -6166,26 +6181,43 @@ impl Editor {
         }
     }
 
+    pub(crate) fn mask_drag_threshold(&self) -> f32 {
+        4.0 * self.pixels_per_point.max(0.1)
+    }
+
+    // Check only on a click for shape tools. An ordinary shape drag
+    // shouldn't scan the whole mask or record an empty blur in history.
+    pub(crate) fn selection_click_applies(&self, click: SelectClick) -> bool {
+        !matches!(click, SelectClick::Blur | SelectClick::Sharpen)
+            || self.scene.try_active().is_some_and(|p| p.mesh.mask.iter().any(|&v| v > 0.0))
+    }
+
+    pub(crate) fn apply_select_click(&mut self, click: SelectClick) {
+        match click {
+            SelectClick::IsolateGroup(g) => self.edit_faces("Isolate group", |mesh| mesh.isolate_group(g)),
+            SelectClick::HideGroup(g) => self.edit_faces("Hide group", |mesh| mesh.hide_group(g)),
+            SelectClick::ShowAll => self.edit_faces("Show all", Mesh::show_all),
+            SelectClick::Invert => self.invert_mask(),
+            SelectClick::Blur => self.edit_mesh_mask("Blur mask", |m| m.blur_mask(1)),
+            SelectClick::Sharpen => self.edit_mesh_mask("Sharpen mask", Mesh::sharpen_mask),
+        }
+    }
+
     fn finish_select(
         &mut self,
         action: SelectAction,
         points: Vec<Vec2>,
         shape: SelectShape,
-        click_group: Option<u32>,
+        click: Option<SelectClick>,
         outside: bool,
     ) {
-        let is_click = points.len() < 2 || points.iter().all(|p| p.distance(points[0]) < 4.0);
-        if is_click {
-            match (action, click_group) {
-                (SelectAction::ShowOnly, Some(g)) => self.edit_faces("Isolate group", |mesh| mesh.isolate_group(g)),
-                // With the invert key too (Ctrl+Shift+Alt+click), the
-                // opposite: hide that group (#435).
-                (SelectAction::Hide, Some(g)) => self.edit_faces("Hide group", |mesh| mesh.hide_group(g)),
-                (SelectAction::ShowOnly | SelectAction::Hide, None) => self.edit_faces("Show all", Mesh::show_all),
-                // A click on empty space inverts the mask (with no mask,
-                // that masks everything).
-                (SelectAction::Mask | SelectAction::Unmask, _) => self.invert_mask(),
-                (SelectAction::PaintGroup { .. }, _) => {}
+        let threshold =
+            if matches!(action, SelectAction::Mask | SelectAction::Unmask) { self.mask_drag_threshold() } else { 4.0 };
+        if points.iter().all(|p| p.distance(points[0]) < threshold) {
+            if let Some(click) = click
+                && self.selection_click_applies(click)
+            {
+                self.apply_select_click(click);
             }
             return;
         }
@@ -27164,6 +27196,122 @@ mod tests {
         assert!(after.distance(placed) > 1e-3, "the pivot moved with the geometry: {placed} -> {after}");
         let shown = e.gizmo_layout().unwrap().pivot;
         assert!(shown.distance(after) < 1e-5, "and the gizmo is drawn there, not at the old spot");
+    }
+
+    #[test]
+    fn mask_clicks_follow_the_press_for_every_selection_shape() {
+        let surface = Vec2::new(400.0, 250.0);
+        let empty = Vec2::splat(5.0);
+        for shape in SelectShape::ALL {
+            for mode in [keymap::MaskEmpty::Box, keymap::MaskEmpty::Clear] {
+                let mut e = editor();
+                e.selection_shape = shape;
+                e.keymap.mask_empty = mode;
+                e.pixels_per_point = 2.0;
+                mask_above(&mut e, 0.0);
+                let original = e.scene.active().mesh.mask.clone();
+                let click = |e: &mut Editor, pos, alt, label| {
+                    e.modifiers = Modifiers { ctrl: true, alt, shift: false };
+                    e.pointer = Some(pos);
+                    e.pointer_down(PointerButton::Primary);
+                    // Pen jitter at 2x scale and releasing the key before the pen.
+                    e.pointer_moved(pos + Vec2::new(5.0, 0.0));
+                    e.modifiers = Modifiers::default();
+                    e.pointer_released();
+                    assert!(e.select_curve.is_none(), "{shape:?} left a pending curve");
+                    assert_eq!(e.history.undo_labels().last(), Some(label), "{shape:?} {mode:?}");
+                };
+                click(&mut e, surface, false, "Blur mask");
+                let blurred = e.scene.active().mesh.mask.clone();
+                assert!(blurred.iter().any(|&v| v > 0.0 && v < 1.0));
+                click(&mut e, surface, true, "Sharpen mask");
+                assert_ne!(e.scene.active().mesh.mask, blurred);
+                e.undo();
+                assert_eq!(e.scene.active().mesh.mask, blurred);
+                e.undo();
+                assert_eq!(e.scene.active().mesh.mask, original);
+                click(&mut e, empty, false, "Invert mask");
+                assert!(e.scene.active().mesh.mask.iter().zip(&original).all(|(&a, &b)| a == 1.0 - b));
+                e.undo();
+                assert_eq!(e.scene.active().mesh.mask, original);
+                e.redo();
+                assert!(e.scene.active().mesh.mask.iter().zip(&original).all(|(&a, &b)| a == 1.0 - b));
+                assert_eq!(e.history.undo_labels().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_mask_drags_clear_for_every_shape_and_respect_the_keymap() {
+        for shape in SelectShape::ALL {
+            let mut e = editor();
+            e.selection_shape = shape;
+            *e.symmetry_mut_for_test() = Symmetry::default();
+            mask_above(&mut e, 0.0);
+            let original = e.scene.active().mesh.mask.clone();
+            e.modifiers.ctrl = true;
+            // Right to left above the sphere selects the empty side of a Curve.
+            drag(&mut e, Vec2::new(70.0, 5.0), Vec2::new(10.0, 5.0));
+            assert_eq!(e.history.undo_labels().last(), Some("Clear mask"), "{shape:?}");
+            assert_eq!(masked(&e), 0);
+            assert!(e.select_curve.is_none());
+            e.undo();
+            assert_eq!(e.scene.active().mesh.mask, original);
+
+            // With the alternate preset, even dragging onto the mesh clears.
+            e.keymap.use_ctrl_carve();
+            e.modifiers = Modifiers { alt: true, ..Default::default() };
+            drag(&mut e, Vec2::splat(5.0), Vec2::new(400.0, 300.0));
+            assert_eq!(masked(&e), 0, "{shape:?}");
+            assert!(e.select_curve.is_none());
+            e.undo();
+            assert_eq!(e.scene.active().mesh.mask, original);
+        }
+    }
+
+    #[test]
+    fn mask_shape_clicks_on_an_unmasked_surface_never_invert_or_record_an_empty_blur() {
+        for shape in [SelectShape::Lasso, SelectShape::Circle, SelectShape::Ellipse, SelectShape::Curve] {
+            let mut e = editor();
+            e.selection_shape = shape;
+            e.modifiers.ctrl = true;
+            e.pointer = Some(Vec2::new(400.0, 300.0));
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_up();
+            assert_eq!(e.select_curve.is_some(), shape == SelectShape::Curve);
+            assert_eq!(masked(&e), 0);
+            assert!(!e.history.can_undo());
+            e.cancel_drag();
+            // With no existing mask, clicking the background masks everything.
+            e.pointer = Some(Vec2::splat(5.0));
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_up();
+            assert_eq!(masked(&e), e.scene.active().mesh.vertex_count());
+            assert!(e.select_curve.is_none());
+        }
+    }
+
+    #[test]
+    fn dragging_a_shape_with_an_existing_mask_still_selects() {
+        for shape in [SelectShape::Lasso, SelectShape::Circle, SelectShape::Ellipse, SelectShape::Curve] {
+            let mut e = editor();
+            e.selection_shape = shape;
+            *e.symmetry_mut_for_test() = Symmetry::default();
+            mask_above(&mut e, 0.6);
+            let before = masked(&e);
+            e.modifiers.ctrl = true;
+            e.pointer = Some(Vec2::new(360.0, 290.0));
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_moved(Vec2::new(460.0, 290.0));
+            if shape != SelectShape::Curve {
+                e.pointer_moved(Vec2::new(460.0, 360.0));
+            }
+            e.pointer_up();
+            assert_eq!(e.history.undo_labels().last(), Some("Mask selection"), "{shape:?}");
+            assert!(masked(&e) > before && masked(&e) < e.scene.active().mesh.vertex_count());
+            e.undo();
+            assert_eq!(masked(&e), before);
+        }
     }
 
     #[test]

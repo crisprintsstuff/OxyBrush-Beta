@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mask clicks across selection shapes.** Ctrl/Cmd-click the model to blur an existing mask or add Alt/Option to sharpen it. Click empty space with Ctrl/Cmd to invert. A selection that misses the model clears the mask, including an empty side of a Curve. [#426](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/426) · [#427](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/427)
+
 ## [6.5.0-beta.1] - 2026-12-25
 
 **[Renaissance](docs/releases/v6.5.0-beta.1.md)** · Pick UVs directly on the model, stitch and relax borders, and project cylindrical parts. Nest SDF groups and shape both edges of raised and engraved details.

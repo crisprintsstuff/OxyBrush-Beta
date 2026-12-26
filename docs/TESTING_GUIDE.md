@@ -41,6 +41,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
 
+## Mask gestures
+
+1. Mask half a sphere. Try Rectangle, Lasso, Circle, Ellipse and Curve. For each shape, Ctrl/Cmd-click the model to blur, then add Alt/Option and click to sharpen. Undo each edit separately.
+2. Ctrl/Cmd-click empty space to invert. Undo and drag a selection entirely off the model with Ctrl/Cmd held. For Curve, drag right to left above the sphere so the selected side is empty. The mask should clear. Undo and redo.
+3. With Curve and a mask present, hold Ctrl/Cmd and press the first point. Tap Alt/Option before releasing the pointer, then click the next point. Check that the mask stays unchanged until Enter. Repeat with Esc to cancel.
+4. Enable **Mask key on empty space** in the keymap. Verify that a Ctrl/Cmd-drag from empty space onto the model clears the mask and a click still inverts it. Restore the original setting.
+
 ## 6.5.0-beta.1 Renaissance workflow
 
 1. In **Paint > UV view > Inspect**, pick a seam on the model. Check both sides in the UV pane. Double-click a row, Shift-add, then Ctrl/Cmd-remove. Switch between points, edges, faces and shells and back. Check the original selection returns.
