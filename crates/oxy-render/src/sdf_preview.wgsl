@@ -347,7 +347,10 @@ fn sdf_combine_color(base: vec4<f32>, operand: vec4<f32>, op: u32, width: f32, c
     let b = select(select(operand.w, -operand.w, op == 2u), operand.w - amount, op == 5u);
     var w = select(0.0, 1.0, b <= a);
     if (width > 0.0) {
-        if (chamfer > 0.5) {
+        if (sdf.group_count.z != 0u) {
+            // Same normalized distance difference and cubic as Sample::combine.
+            w = smoothstep(0.0, 1.0, 0.5 + 0.5 * (a - b) / width);
+        } else if (chamfer > 0.5) {
             if ((a + b - width) * 0.5 < min(a, b)) {
                 w = 0.5;
             }

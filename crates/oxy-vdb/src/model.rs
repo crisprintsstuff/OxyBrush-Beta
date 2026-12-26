@@ -36,12 +36,13 @@ mod styled_pages;
 mod symmetry_tests;
 
 pub use appearance::{
-    bake_colored_stack, bake_colored_stack_with_options, bake_stack_with_styles, bake_stack_with_styles_and_options,
+    bake_colored_stack, bake_colored_stack_with_appearance, bake_colored_stack_with_options,
+    bake_stack_with_appearance, bake_stack_with_styles, bake_stack_with_styles_and_options,
 };
 
 pub use oxy_mesh::sdf::{
-    ArraySpace, BakeOptions, BlendProfile, BrushOperation, BrushStroke, ChiselProfile, Group, LinearArray,
-    MAX_ARRAY_COUNT, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION, MAX_POSITION,
+    Appearance, ArraySpace, BakeOptions, BlendProfile, BrushOperation, BrushStroke, ChiselProfile, ColorBlendMode,
+    Group, LinearArray, MAX_ARRAY_COUNT, MAX_BRUSH_POINTS, MAX_BRUSH_STROKES, MAX_GRAB_RADIUS_FRACTION, MAX_POSITION,
     MAX_RADIAL_REPETITIONS, MAX_RESOLUTION, MAX_SHAPES, MAX_SIZE, MAX_SOURCE_ELEMENTS, MAX_STROKE_POINTS,
     MAX_SYMMETRY_EVALUATIONS, MIN_RESOLUTION, MIN_SIZE, MeshSource, OperandMirrors, OperandSymmetry, Operation,
     Primitive, ReliefEdge, Shape, Stack,

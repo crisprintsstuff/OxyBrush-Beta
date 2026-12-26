@@ -2,6 +2,23 @@ use glam::Vec3;
 
 use super::MAX_SHAPES;
 
+/// Boolean join color policy. Independent of the distance field and mesh smoothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorBlendMode {
+    /// All older recipes and the compatibility APIs.
+    #[default]
+    Legacy,
+    /// Smooth transitions through the full width of either blend profile.
+    Continuous,
+}
+
+/// Borrow the stack's original style indices together with a recipe-wide color mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Appearance<'a> {
+    pub styles: &'a OperandStyles,
+    pub mode: ColorBlendMode,
+}
+
 /// A saved sRGB swatch and whether this operand paints the preceding solid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OperandStyle {
@@ -34,6 +51,10 @@ impl Default for OperandStyles {
 }
 
 impl OperandStyles {
+    pub fn appearance(&self, mode: ColorBlendMode) -> Appearance<'_> {
+        Appearance { styles: self, mode }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.shapes.iter().chain(&self.groups).all(|s| s.color.is_none() && !s.paint_only)
     }

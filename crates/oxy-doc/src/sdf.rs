@@ -12,6 +12,7 @@ pub struct SdfModel {
     pub primitives: Vec<Primitive>,
     pub groups: Vec<Group>,
     pub styles: OperandStyles,
+    pub color_blend_mode: oxy_mesh::sdf::ColorBlendMode,
     pub brush_strokes: Vec<BrushStroke>,
     pub resolution: u32,
     pub adaptive_detail: bool,
@@ -31,6 +32,8 @@ impl SdfModel {
             primitives,
             groups: Vec::new(),
             styles: OperandStyles::default(),
+            // Legacy for callers using the original bake functions.
+            color_blend_mode: oxy_mesh::sdf::ColorBlendMode::Legacy,
             brush_strokes: Vec::new(),
             resolution,
             adaptive_detail: false,
@@ -40,6 +43,12 @@ impl SdfModel {
             surface: surface(&mesh.positions, &mesh.triangles),
             baked_colors: None,
         }
+    }
+
+    /// Pair a recipe with its color mode. Use Continuous for new projects.
+    pub fn with_color_blend_mode(mut self, mode: oxy_mesh::sdf::ColorBlendMode) -> Self {
+        self.color_blend_mode = mode;
+        self
     }
 
     /// Store styles and remember the contour's vertex colors for in-place editing.

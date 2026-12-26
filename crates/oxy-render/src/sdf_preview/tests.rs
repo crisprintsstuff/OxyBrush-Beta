@@ -117,12 +117,14 @@ fn compare_preview(nested: bool) {
     let force_full_evaluation = Cell::new(false);
     let mirrors = Cell::new(OperandMirrors::default());
     let styles = Cell::new(OperandStyles::default());
+    use oxy_mesh::sdf::ColorBlendMode;
+    let mode = Cell::new(ColorBlendMode::Legacy);
     let render_stack = |renderer: &mut ViewportRenderer,
                         camera: &Camera,
                         settings: &ViewSettings,
                         items: &[DrawItem],
                         stack: Option<(Stack<'_>, bool)>| {
-        renderer.set_sdf_preview_with_styles(
+        renderer.set_sdf_preview_with_appearance(
             &device,
             stack.map(|(stack, interactive)| SdfPreview {
                 stack,
@@ -132,7 +134,7 @@ fn compare_preview(nested: bool) {
                 interactive,
             }),
             mirrors.get(),
-            &styles.get(),
+            styles.get().appearance(mode.get()),
         );
         if force_full_evaluation.get()
             && let Some(scene) = renderer.sdf_preview.as_mut().and_then(|pass| pass.scene.as_mut())
@@ -1098,6 +1100,73 @@ fn compare_preview(nested: bool) {
             assert!(difference < 0.12, "color at {point:?}, moving {moving}: {actual:?} vs {expected:?}");
         }
     }
+    // Probe the front of an asymmetric blend at several points inside
+    // the transition. Compare linear chromaticity to cancel viewport light.
+    let mut swatches = OperandStyles::default();
+    swatches.shapes[0].color = Some([236, 32, 45]);
+    swatches.shapes[1].color = Some([25, 55, 236]);
+    styles.set(swatches);
+    for profile in [BlendProfile::Smooth, BlendProfile::Chamfer] {
+        let pair = [
+            Primitive::new(Shape::Sphere { radius: 0.74 }, Vec3::NEG_X * 0.34, Operation::Add),
+            Primitive {
+                blend: 0.48,
+                blend_profile: profile,
+                ..Primitive::new(Shape::Sphere { radius: 0.64 }, Vec3::X * 0.34, Operation::Add)
+            },
+        ];
+        let stack = Stack::flat(&pair);
+        let mut original = None;
+        for policy in [ColorBlendMode::Legacy, ColorBlendMode::Continuous] {
+            mode.set(policy);
+            let mut baked = oxy_vdb::model::bake_colored_stack_with_appearance(
+                stack,
+                OperandMirrors::default(),
+                swatches.appearance(policy),
+                80,
+                false,
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap();
+            renderer.sync(&device, &queue, 91, &mut baked, crate::DEFAULT_SPLIT_ANGLE_DEG, false);
+            let pixels = render_stack(&mut renderer, &view, &settings, &[DrawItem { id: 91, ..mesh }], None);
+            for moving in [false, true] {
+                let now = std::time::Instant::now();
+                let ray = render_stack(&mut renderer, &view, &settings, &[], Some((stack, moving)));
+                let elapsed = now.elapsed();
+                let (common, union) = similarity(&pixels, &ray);
+                assert!(union > 1000 && common * 100 > union * 97);
+                if !moving && policy == ColorBlendMode::Legacy {
+                    original = Some(ray.clone());
+                }
+                if !moving && policy == ColorBlendMode::Continuous {
+                    assert_ne!(original.as_ref().unwrap(), &ray);
+                }
+                let mut worst = 0f32;
+                for x in [-0.17, -0.08, 0., 0.08, 0.16, 0.25, 0.32] {
+                    let hit = baked.raycast(Vec3::new(x, 0., 2.), Vec3::NEG_Z).unwrap();
+                    let point = hit.point;
+                    let screen = view.project(point, Vec2::new(111., 112.)).unwrap() + Vec2::new(9., 6.);
+                    let pixel = ray[screen.y as usize * SIDE as usize + screen.x as usize];
+                    let actual = to_linear(Vec3::new(pixel[0].into(), pixel[1].into(), pixel[2].into()) / 255.);
+                    let i = baked
+                        .positions
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| a.distance_squared(point).total_cmp(&b.distance_squared(point)))
+                        .unwrap()
+                        .0;
+                    worst = worst.max(actual.normalize_or_zero().distance(to_linear(baked.color[i]).normalize()));
+                }
+                eprintln!(
+                    "{profile:?} {policy:?} interactive={moving} worst color {worst:.5}, silhouette {common}/{union}, draw+readback {elapsed:?}"
+                );
+                assert!(worst < 0.12);
+            }
+        }
+    }
+    mode.set(ColorBlendMode::Legacy);
     // Exercise the final primitive, group and spline texture row. The
     // blue paint on the front of the block disappears if any is truncated.
     for count in [16, 32, 64] {

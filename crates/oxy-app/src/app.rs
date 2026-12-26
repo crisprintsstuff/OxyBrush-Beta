@@ -1729,7 +1729,7 @@ impl App {
             && self.auto.screenshot.is_none();
         g.viewport.set_matcap_colors(scene_color, draw_colors);
         let default_styles = oxy_mesh::sdf::OperandStyles::default();
-        g.viewport.set_sdf_preview_with_styles(
+        g.viewport.set_sdf_preview_with_appearance(
             &g.device,
             ray_shapes.map(|stack| oxy_render::SdfPreview {
                 stack,
@@ -1739,7 +1739,10 @@ impl App {
                 interactive: interactive_sdf,
             }),
             oxy_mesh::sdf::OperandMirrors::default(),
-            ed.sdf_draft.as_ref().map_or(&default_styles, |draft| &draft.styles),
+            ed.sdf_draft.as_ref().map_or_else(
+                || default_styles.appearance(oxy_mesh::sdf::ColorBlendMode::Legacy),
+                |draft| draft.styles.appearance(draft.color_blend_mode),
+            ),
         );
         for (i, rect) in pane_rects.iter().enumerate() {
             if i > 0 {

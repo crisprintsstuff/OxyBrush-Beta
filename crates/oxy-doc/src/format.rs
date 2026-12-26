@@ -250,6 +250,8 @@
 //!   group. 0 = absent, 1 = smooth, 2 = chamfer. A nonzero tag is
 //!   followed by the requested secondary width as a little-endian f32.
 //!   Version 31 appends the mesh smoothing pass count (u8, 1–4).
+//!   Version 32 permits zero smoothing passes and appends the continuous
+//!   color mode tag (u8, 1). Earlier versions always use legacy weights.
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3251,6 +3253,7 @@ const SDF_LARGE_STACK_VERSION: u32 = 28;
 const SDF_NESTED_VERSION: u32 = 29;
 const SDF_RELIEF_EDGE_VERSION: u32 = 30;
 const SDF_SMOOTHING_VERSION: u32 = 31;
+const SDF_COLOR_MODE_VERSION: u32 = 32;
 const LEGACY_SDF_SLOTS: usize = 16;
 const SDF_SYMMETRY_BYTES: usize = 7;
 const SDF_STYLE_BYTES: usize = 4;
@@ -3272,7 +3275,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 2 * (3 + SDF_POINT_BYTES) * oxy_mesh::sdf::MAX_SHAPES // SDFM v27 arrays
     + oxy_mesh::sdf::MAX_SHAPES // SDFM v29 parents
     + 2 * 5 * oxy_mesh::sdf::MAX_SHAPES // SDFM v30 secondary edges
-    + 1; // SDFM v31 mesh smoothing
+    + 1 // SDFM v31 mesh smoothing
+    + 1; // SDFM v32 continuous colors
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3379,7 +3383,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     let arrays = model.primitives.iter().map(|p| p.array).chain(model.groups.iter().map(|g| g.array));
     let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
     let edges = model.primitives.iter().map(|p| p.relief_edge).chain(model.groups.iter().map(|g| g.relief_edge));
-    let version = if model.bake_options.smooth_passes != 0 {
+    let version = if model.color_blend_mode == oxy_mesh::sdf::ColorBlendMode::Continuous {
+        SDF_COLOR_MODE_VERSION
+    } else if model.bake_options.smooth_passes != 0 {
         SDF_SMOOTHING_VERSION
     } else if edges.clone().any(|edge| edge.is_some()) {
         SDF_RELIEF_EDGE_VERSION
@@ -3461,7 +3467,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_SMOOTHING_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_COLOR_MODE_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3648,6 +3654,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     if version >= SDF_SMOOTHING_VERSION {
         raw.push(model.bake_options.smooth_passes);
     }
+    if version >= SDF_COLOR_MODE_VERSION {
+        raw.push(1);
+    }
     raw
 }
 
@@ -3669,7 +3678,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_SMOOTHING_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_COLOR_MODE_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3965,11 +3974,19 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
     let mut bake_options = oxy_mesh::sdf::BakeOptions::default();
     if version >= SDF_SMOOTHING_VERSION {
         bake_options.smooth_passes = r.u8()?;
-        if !bake_options.valid() || bake_options.smooth_passes == 0 {
+        if !bake_options.valid() || (version == SDF_SMOOTHING_VERSION && bake_options.smooth_passes == 0) {
             return Err(invalid());
         }
     }
     let stack = Stack { primitives: &primitives, groups: &groups };
+    let color_blend_mode = if version >= SDF_COLOR_MODE_VERSION {
+        if r.u8()? != 1 {
+            return Err(invalid());
+        }
+        oxy_mesh::sdf::ColorBlendMode::Continuous
+    } else {
+        oxy_mesh::sdf::ColorBlendMode::Legacy
+    };
     let slots = stack.expanded_len().map_err(|_| invalid())?;
     if version == SDF_NESTED_VERSION && !stack.has_nested_groups()
         || (version < SDF_NESTED_VERSION && (version == SDF_LARGE_STACK_VERSION) != (slots > LEGACY_SDF_SLOTS))
@@ -3994,6 +4011,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         resolution,
         adaptive_detail,
         bake_options,
+        color_blend_mode,
         vertices,
         triangles,
         surface,
@@ -6150,6 +6168,34 @@ mod tests {
         let normal = raw.len() - 4;
         raw[normal..].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn sdf_color_mode_is_independent_of_smoothing_and_reversible() {
+        use oxy_mesh::sdf::{ColorBlendMode, Operation, Primitive, Shape};
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.);
+        let shape = Primitive::new(Shape::Sphere { radius: 1. }, Vec3::ZERO, Operation::Add);
+        let mut model = crate::sdf::SdfModel::new(vec![shape], 32, &mesh);
+        model.styles.shapes[0].color = Some([230, 60, 90]);
+        for (passes, version) in [(0, 26u32), (2, 31)] {
+            model.bake_options.smooth_passes = passes;
+            let old = encode_sdf_model(&model);
+            assert_eq!(&old[..4], &version.to_le_bytes());
+            let mut decoded = decode_sdf_model(&old).unwrap();
+            assert_eq!(decoded.color_blend_mode, ColorBlendMode::Legacy);
+            decoded.color_blend_mode = ColorBlendMode::Continuous;
+            let mut raw = encode_sdf_model(&decoded);
+            assert_eq!(&raw[..4], &32u32.to_le_bytes());
+            assert_eq!(decode_sdf_model(&raw).unwrap(), decoded);
+            for invalid in [0, 2, 255] {
+                *raw.last_mut().unwrap() = invalid;
+                assert!(decode_sdf_model(&raw).is_err());
+            }
+            raw.pop();
+            assert!(decode_sdf_model(&raw).is_err());
+            decoded.color_blend_mode = ColorBlendMode::Legacy;
+            assert_eq!(encode_sdf_model(&decoded), old);
+        }
     }
 
     #[test]
