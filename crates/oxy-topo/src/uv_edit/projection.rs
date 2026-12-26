@@ -672,6 +672,10 @@ mod tests {
         }
     }
 
+    fn shell_count(tris: &[[u32; 3]], uv: &[[Vec2; 3]]) -> usize {
+        Topology::new(tris, uv).unwrap().islands(uv, &HashSet::new()).into_iter().collect::<HashSet<_>>().len()
+    }
+
     #[test]
     fn optional_cuts_keep_a_curved_ring_open_at_the_mark() {
         let mesh = primitives::torus(32, 16, 0.75, 0.3);
@@ -680,12 +684,63 @@ mod tests {
         let marks = [[a.min(b), a.max(b)]];
         for solver in [UnwrapSolver::Conformal, UnwrapSolver::AngleBased, UnwrapSolver::MinimumStretch] {
             let method = Projection::Unwrap { solver, allow_extra_cuts: true };
+            let split = project(&mesh.positions, &mesh.triangles, &marks, method).unwrap();
             let result = project_faces(&mesh.positions, &mesh.triangles, &[], &marks, &all, &[], method).unwrap();
+            assert!(shell_count(&mesh.triangles, &result.corners) < shell_count(&mesh.triangles, &split.corners));
+            assert!(
+                stretch_count(&mesh.positions, &mesh.triangles, &result.corners)
+                    <= stretch_count(&mesh.positions, &mesh.triangles, &split.corners)
+            );
+            let mut cuts: Vec<_> = Topology::edges(&mesh.triangles)
+                .unwrap()
+                .into_iter()
+                .filter_map(|(edge, (a, b))| {
+                    (a.endpoints(&result.corners) != b?.endpoints(&result.corners)).then_some(edge)
+                })
+                .collect();
+            assert!(cuts.contains(&marks[0]));
+            cuts.retain(|e| !marks.contains(e));
+            cuts.sort_unstable();
+            assert_eq!(result.proposed_seams, cuts);
             assert!(result.corners.iter().all(|&t| signed_area(t) > 0.));
             assert!(!result.proposed_seams.contains(&marks[0]));
             let review = review_layout(&mesh.positions, &mesh.triangles, &result.corners);
             assert!(review.overlap_complete && review.overlapping.is_empty());
         }
+    }
+
+    #[test]
+    fn rejoining_preserves_pins_and_every_unselected_bit() {
+        let mesh = primitives::torus(32, 16, 0.75, 0.3);
+        let mut tris = mesh.triangles.clone();
+        let mut positions = mesh.positions.clone();
+        let n = tris.len();
+        let v = positions.len() as u32;
+        let method = Projection::Unwrap { solver: UnwrapSolver::Conformal, allow_extra_cuts: true };
+        let split = project(&positions, &tris, &[], method).unwrap();
+        let mut old: Vec<_> = split.corners.iter().map(|t| t.map(|p| p * 0.4 + Vec2::splat(0.4))).collect();
+        let count = shell_count(&tris, &old);
+        let selected: Vec<_> = (0..n).collect();
+        positions.extend([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        tris.push([v, v + 1, v + 2]);
+        old.push([Vec2::new(-0.0, 0.), Vec2::X * 0.1, Vec2::Y * 0.1]);
+        let pins = [0, (n * 3 + 1) as u32];
+        let uv = project_faces(&positions, &tris, &old, &[], &selected, &pins, method).unwrap().corners;
+        assert!(shell_count(&tris[..n], &uv[..n]) < count);
+        let bits = |p: Vec2| p.to_array().map(f32::to_bits);
+        assert_eq!(bits(uv[0][0]), bits(old[0][0]));
+        assert_eq!(uv[n].map(bits), old[n].map(bits));
+        let (overlap, complete) = check_overlaps(&uv);
+        assert!(complete && overlap.is_empty());
+    }
+
+    #[test]
+    fn extra_cuts_keep_right_angle_box_sides_separate() {
+        let mesh = primitives::cube(2, 2.);
+        let method = Projection::Unwrap { solver: UnwrapSolver::Conformal, allow_extra_cuts: true };
+        let faces: Vec<_> = (0..mesh.triangles.len()).collect();
+        let result = project_faces(&mesh.positions, &mesh.triangles, &[], &[], &faces, &[], method).unwrap();
+        assert_eq!(shell_count(&mesh.triangles, &result.corners), 6);
     }
 
     #[test]

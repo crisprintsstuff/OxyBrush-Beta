@@ -23,6 +23,11 @@ struct Boundary {
     marked: bool,
 }
 
+pub(super) enum Merge<'a> {
+    Automatic(&'a [bool]),
+    Solved(&'a [bool]),
+}
+
 pub(super) fn merge(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -30,8 +35,12 @@ pub(super) fn merge(
     neighbors: &[Neighbors],
     labels: &mut [usize],
     corners: &mut [[DVec2; 3]],
-    retained: &[bool],
+    mode: Merge<'_>,
 ) -> bool {
+    let (retained, keep_base) = match mode {
+        Merge::Automatic(mask) => (mask, false),
+        Merge::Solved(mask) => (mask, true),
+    };
     let count = labels.iter().max().copied().map_or(0, |i| i + 1);
     if count < 2 {
         return false;
@@ -86,11 +95,18 @@ pub(super) fn merge(
             if left.faces.is_empty() || right.faces.is_empty() || count > MAX_CHART_FACES {
                 continue;
             }
+            // Only absorb small fallback fragments. Joining two broad
+            // solved regions can cost texture density around pinned shells.
+            if keep_base && left.faces.len().min(right.faces.len()) > 64 {
+                continue;
+            }
             let Some(remaining) = chart_budget.checked_sub(count) else { return changed || merged };
             chart_budget = remaining;
             let (base, incoming) = if left.faces.len() >= right.faces.len() { (left, right) } else { (right, left) };
             let faces: Vec<_> = base.faces.iter().chain(&incoming.faces).copied().collect();
-            let Some(uv) = flatten(positions, triangles, &faces, corners, base.faces.len(), &mut solve_budget) else {
+            let Some(uv) =
+                flatten(positions, triangles, &faces, corners, base.faces.len(), &mut solve_budget, keep_base)
+            else {
                 failed.insert(pair);
                 continue;
             };
@@ -120,6 +136,7 @@ fn flatten(
     corners: &[[DVec2; 3]],
     base_len: usize,
     solve_budget: &mut usize,
+    keep_base: bool,
 ) -> Option<Vec<[DVec2; 3]>> {
     // A curved region can touch itself at a boundary vertex. Split its
     // disconnected corner fans just as the final packed atlas does.
@@ -138,30 +155,36 @@ fn flatten(
             placed[v][side] = Some(uv);
         }
     }
+    // The requested solver already shaped both charts. Keep the larger
+    // one rigid, and limit the smaller one's directional stretch to 1.2:1.
+    let valid = |uv: &[DVec2]| valid_fit(&points, &local, uv, if keep_base { base_len } else { local.len() });
     let initial = fit_border(&placed)?;
-    if valid_chart(&points, &local, &initial) {
+    if valid(&initial) {
         return Some(local.iter().map(|face| face.map(|v| initial[v])).collect());
     }
     if *solve_budget == 0 {
         return None;
     }
-    if base_len > (faces.len() - base_len) * 2 {
+    if keep_base || base_len > (faces.len() - base_len) * 2 {
         // Keep the large chart in place while opening the smaller one
         // along the join. This stops a small edit from folding distant UVs.
         let fixed: Vec<_> = placed.iter().map(|p| p[0].is_some()).collect();
         if let Some(uv) = conformal::solve(&points, &local, initial.clone(), &fixed, solve_budget)
-            && valid_chart(&points, &local, &uv)
+            && valid(&uv)
         {
             return Some(local.iter().map(|face| face.map(|v| uv[v])).collect());
         }
     }
+    if keep_base {
+        return None;
+    }
     let (initial, solved) = conformal::flatten(&points, &local, &border, &initial, solve_budget)?;
-    if valid_chart(&points, &local, &solved) {
+    if valid(&solved) {
         return Some(local.iter().map(|face| face.map(|v| solved[v])).collect());
     }
     for blend in [0.5, 0.25] {
         let uv: Vec<_> = initial.iter().zip(&solved).map(|(&a, &b)| a.lerp(b, blend)).collect();
-        if valid_chart(&points, &local, &uv) {
+        if valid(&uv) {
             return Some(local.iter().map(|face| face.map(|v| uv[v])).collect());
         }
     }
@@ -191,14 +214,22 @@ pub(super) fn fit_border(placed: &[[Option<DVec2>; 2]]) -> Option<Vec<DVec2>> {
 }
 
 pub(in crate::unwrap) fn valid_chart(points: &[DVec3], local: &[[usize; 3]], uv: &[DVec2]) -> bool {
+    valid_fit(points, local, uv, local.len())
+}
+
+fn valid_fit(points: &[DVec3], local: &[[usize; 3]], uv: &[DVec2], constrained_from: usize) -> bool {
     let mut stretched = 0;
-    for face in local {
+    for (i, face) in local.iter().enumerate() {
         let Some((energy, det)) = review::distortion(face.map(|v| points[v]), face.map(|v| uv[v])) else {
             return false;
         };
         // A few faces may cross the preview's 2:1 threshold. Reject a join
         // if any triangle exceeds about 4.5:1 or more than 5% exceed 2:1.
         if !det.is_finite() || det <= 0.0 || energy > 4.75 * det {
+            return false;
+        }
+        // energy / det = r + 1/r for positive singular value ratio r.
+        if i >= constrained_from && energy > (1.2 + 1. / 1.2) * det {
             return false;
         }
         stretched += usize::from(energy > review::STRETCH_FLAG * det);

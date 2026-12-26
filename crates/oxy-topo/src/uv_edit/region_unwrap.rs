@@ -2,8 +2,8 @@
 use super::{ReunwrappedIsland, Topology, UvEditError, pins::fit_pinned_charts};
 use crate::{
     unwrap::{
-        ExtraCuts, check_overlaps, clear_of_unselected_uvs, pack_with_margin, stretch_count,
-        unwrap_and_pack_with_seam_hints, unwrap_region_charts,
+        ExtraCuts, check_overlaps, clear_of_unselected_uvs, join_solved, pack_islands, pack_with_margin, stretch_count,
+        stretched_faces, unwrap_and_pack_with_seam_hints, unwrap_region_charts,
     },
     uv_cut::UvCutTopology,
 };
@@ -155,7 +155,11 @@ fn unwrap_selection(
 
     // Pack only the new shells. ID 1 reserves all untouched triangles as
     // obstacles, including the stationary portion of a split old island.
-    let labels = Topology::new(&local, &rebuilt.corners)?.islands(&rebuilt.corners, &HashSet::new());
+    let topology = Topology::new(&local, &rebuilt.corners)?;
+    let labels = topology.islands(&rebuilt.corners, &HashSet::new());
+    let rejoin = matches!(method, Method::Projection(super::Projection::Unwrap { allow_extra_cuts: true, .. }))
+        && rebuilt.automatic_cuts > 0;
+    let join_topology = rejoin.then_some(topology);
     let anchored: HashSet<_> = local_pins.iter().map(|p| labels[p / 3]).collect();
     let mut initial = rebuilt.corners;
     let auto = matches!(method, Method::Auto | Method::Projection(_));
@@ -216,14 +220,81 @@ fn unwrap_selection(
     {
         return Err(if local_pins.is_empty() { UvEditError::PackFailed } else { UvEditError::PinConflict });
     }
-    proposed_seams.extend(rebuilt.cut_edges.into_iter().filter(|edge| !marks.contains(edge)));
+    let mut layout = SelectionLayout { packed: corners, selected: placed };
+    let mut cuts = rebuilt.cut_edges;
+    // Keep the successful layout as a fallback. Only the seam solvers'
+    // optional projection retry can introduce fragments we may remove.
+    if let Some(topology) = join_topology
+        && let Some(joined) = rejoin_fragments(positions, &local, &interior, &labels, anchored, faces, &layout)
+        && required.iter().all(|(a, b)| a.endpoints(&joined.packed) != b.endpoints(&joined.packed))
+    {
+        layout = joined;
+        cuts.retain(|edge| match topology.edges.get(edge) {
+            Some((a, Some(b))) => a.endpoints(&layout.selected) != b.endpoints(&layout.selected),
+            _ => true,
+        });
+    }
+    proposed_seams.extend(cuts.into_iter().filter(|edge| !marks.contains(edge)));
     proposed_seams.sort_unstable();
     Ok(ReunwrappedIsland {
-        corners,
+        corners: layout.packed,
         proposed_seams,
-        outside_base_tile: placed.iter().flatten().any(|p| p.min_element() < 0. || p.max_element() > 1.),
+        outside_base_tile: layout.selected.iter().flatten().any(|p| p.min_element() < 0. || p.max_element() > 1.),
         previous_stretch: stretch_count(positions, &local, &before),
     })
+}
+
+struct SelectionLayout {
+    packed: Vec<[Vec2; 3]>,
+    selected: Vec<[Vec2; 3]>,
+}
+
+// Work in selection-local triangle order until packing. All unselected
+// faces share obstacle ID 1, including the unselected half of a split shell.
+fn rejoin_fragments(
+    positions: &[Vec3],
+    local: &[[u32; 3]],
+    marks: &[[u32; 2]],
+    labels: &[usize],
+    mut fixed: HashSet<usize>,
+    faces: &[usize],
+    layout: &SelectionLayout,
+) -> Option<SelectionLayout> {
+    let SelectionLayout { packed: corners, selected: before } = layout;
+    fixed.extend(stretched_faces(positions, local, before).map(|i| labels[i]));
+    let joined = join_solved(positions, local, marks, before, labels, &mut fixed)?;
+    let mut trial = corners.to_vec();
+    let mut ids = vec![1; corners.len()];
+    let mut moving = Vec::new();
+    for (i, &f) in faces.iter().enumerate() {
+        if !fixed.contains(&labels[i]) {
+            ids[f] = joined.labels[i] as u32 + 2;
+            moving.push(ids[f]);
+            trial[f] = joined.corners[i];
+        }
+    }
+    moving.sort_unstable();
+    moving.dedup();
+    let packed = pack_islands(&trial, &ids, Some(&moving)).ok()?;
+    let after = faces.iter().map(|&f| packed[f]).collect::<Vec<_>>();
+    // Larger shells may no longer fit between obstacles at the original
+    // scale. Avoid trading away more than a quarter of the movable UV area.
+    let area = |layout: &[[Vec2; 3]]| {
+        layout
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| ids[faces[*i]] != 1)
+            .map(|(_, &t)| super::signed_area(t).abs())
+            .sum::<f64>()
+    };
+    if area(&after) < 0.75 * area(before)
+        || !before.iter().zip(&after).all(|(&a, &b)| super::valid_edit(a, b))
+        || stretched_faces(positions, local, &after).any(|i| ids[faces[i]] != 1)
+    {
+        return None;
+    }
+    let (overlap, complete) = check_overlaps(&after);
+    (complete && overlap.is_empty()).then_some(SelectionLayout { packed, selected: after })
 }
 
 #[cfg(test)]

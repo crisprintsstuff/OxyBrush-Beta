@@ -12,7 +12,7 @@ pub(crate) use conformal::balance_density;
 mod pack;
 mod projected;
 pub(crate) use pack::pack_with_margin;
-pub(crate) use projected::project_planes;
+pub(crate) use projected::{join_solved, project_planes};
 mod review;
 mod suggest;
 pub use pack::pack_islands;
