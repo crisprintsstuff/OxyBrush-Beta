@@ -138,6 +138,11 @@ enum Change {
         topology: u64,
         pins: Vec<u32>,
     },
+    UvSeams {
+        piece: u64,
+        topology: u64,
+        seams: Vec<[u32; 2]>,
+    },
     UvSeam {
         piece: u64,
         topology: u64,
@@ -279,6 +284,11 @@ pub enum Step {
         topology: u64,
         previous: Vec<u32>,
     },
+    UvSeams {
+        piece: u64,
+        topology: u64,
+        previous: Vec<[u32; 2]>,
+    },
     UvSeam {
         piece: u64,
         topology: u64,
@@ -338,6 +348,7 @@ impl From<Step> for Change {
             Step::RenderTextures { piece, previous } => Change::RenderTextures { piece, textures: Box::new(previous) },
             Step::UvLayout { piece, topology, previous } => Change::UvLayout { piece, topology, corners: previous },
             Step::UvPins { piece, topology, previous } => Change::UvPins { piece, topology, pins: previous },
+            Step::UvSeams { piece, topology, previous } => Change::UvSeams { piece, topology, seams: previous },
             Step::UvSeam { piece, topology, edge, previous } => {
                 Change::UvSeam { piece, topology, edge, marked: previous }
             }
@@ -421,6 +432,7 @@ impl Change {
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
+            | Change::UvSeams { piece, .. }
             | Change::UvSeam { piece, .. }
             | Change::UvLayout { piece, .. }
             | Change::UvPins { piece, .. }
@@ -464,6 +476,7 @@ impl Change {
             | Change::Material { piece, .. }
             | Change::RenderMaterial { piece, .. }
             | Change::RenderTextures { piece, .. }
+            | Change::UvSeams { piece, .. }
             | Change::UvSeam { piece, .. }
             | Change::UvLayout { piece, .. }
             | Change::UvPins { piece, .. }
@@ -537,6 +550,7 @@ impl Change {
                     + textures.base_color_layers.as_ref().map_or(0, |layers| layers.bytes())
                     + 64
             }
+            Change::UvSeams { seams, .. } => std::mem::size_of_val(seams.as_slice()) + 32,
             Change::UvSeam { .. } => 32,
             Change::UvLayout { corners, .. } => std::mem::size_of_val(corners.as_slice()) + 32,
             Change::UvPins { pins, .. } => std::mem::size_of_val(pins.as_slice()) + 32,
@@ -707,6 +721,10 @@ impl Change {
             Change::UvPins { piece, topology, pins } => {
                 let mesh = &mut scene.get_mut(*piece)?.mesh;
                 (mesh.topology_version() == *topology && mesh.swap_uv_pins(pins)).then_some(*piece)
+            }
+            Change::UvSeams { piece, topology, seams } => {
+                let mesh = &mut scene.get_mut(*piece)?.mesh;
+                (mesh.topology_version() == *topology && mesh.swap_uv_seams(seams)).then_some(*piece)
             }
             Change::UvSeam { piece, topology, edge, marked } => {
                 let mesh = &mut scene.get_mut(*piece)?.mesh;
@@ -1571,6 +1589,24 @@ mod tests {
         assert_eq!(s.active().mesh.positions, original);
         assert_eq!(h.redo(&mut s).as_deref(), Some("Draw"));
         assert_eq!(s.active().mesh.positions, edited);
+    }
+
+    #[test]
+    fn uv_seams_swap_the_whole_set_without_changing_the_uv_revision() {
+        let mut s = Scene::new(Piece::new("Sphere", primitives::icosphere(0, 1.0)));
+        let mut h = History::default();
+        let piece = s.active_mut();
+        let mesh = &mut piece.mesh;
+        let uv = mesh.uv_version();
+        assert!(mesh.set_uv_seam([0, 1], true));
+        let mut previous = vec![[0, 2], [1, 2]];
+        assert!(mesh.swap_uv_seams(&mut previous));
+        h.record("Seams", Step::UvSeams { piece: piece.id, topology: mesh.topology_version(), previous });
+        h.undo(&mut s);
+        assert_eq!(s.active().mesh.uv_seams(), [[0, 1]]);
+        h.redo(&mut s);
+        assert_eq!(s.active().mesh.uv_seams(), [[0, 2], [1, 2]]);
+        assert_eq!(s.active().mesh.uv_version(), uv);
     }
 
     #[test]

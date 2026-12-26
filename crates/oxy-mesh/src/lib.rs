@@ -673,6 +673,18 @@ impl Mesh {
             && self.vertex_triangles(a).iter().filter(|&t| self.triangles[t as usize].contains(&b)).take(3).count() == 2
     }
 
+    /// Swap a complete set of sorted, unique interior edges in one edit.
+    /// Validate before swapping so invalid or stale sets never partly apply.
+    pub fn swap_uv_seams(&mut self, seams: &mut Vec<[u32; 2]>) -> bool {
+        if !seams.windows(2).all(|w| w[0] < w[1]) || seams.iter().any(|&[a, b]| a >= b || !self.is_uv_seam_edge([a, b]))
+        {
+            return false;
+        }
+        std::mem::swap(&mut self.uv_seams, seams);
+        self.uv_seam_version += 1;
+        true
+    }
+
     /// Set a seam mark. Return true only when the mark changed.
     pub fn set_uv_seam(&mut self, [a, b]: [u32; 2], mark: bool) -> bool {
         let edge = [a.min(b), a.max(b)];
@@ -3097,6 +3109,16 @@ mod tests {
         assert!(mesh.uv_seams().is_empty());
         assert!(mesh.set_uv_seam(edge, true));
         assert_eq!(mesh.uv_seam_version(), 2);
+        for mut invalid in [vec![edge, edge], vec![[edge[1], edge[0]]], vec![edge, [50, 51]]] {
+            assert!(!mesh.swap_uv_seams(&mut invalid));
+            assert_eq!(mesh.uv_seam_version(), 2);
+            assert_eq!(mesh.uv_seams(), [edge]);
+        }
+        let mut saved = Vec::new();
+        assert!(mesh.swap_uv_seams(&mut saved));
+        assert!(mesh.uv_seams().is_empty());
+        assert!(mesh.swap_uv_seams(&mut saved));
+        assert_eq!(mesh.uv_seams(), [edge]);
         assert!(Mesh::from_data(mesh.extract(|face| face == 0)).uv_seams().is_empty());
         assert_eq!(Mesh::from_data(MeshData::join(&[mesh.to_data(), mesh.to_data()])).uv_seams().len(), 2);
     }

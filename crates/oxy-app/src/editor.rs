@@ -16530,6 +16530,35 @@ mod tests {
     }
 
     #[test]
+    fn uv_seams_from_islands_buttons_mark_the_shared_border_in_one_step() {
+        let mut ed = editor_with_uv_card();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let before = ed.scene.active().mesh.to_data();
+        click_uv_button(&mut ed, &ctx, "Seams from Islands…");
+        uv_frame(&mut ed, &ctx, vec![]);
+        click_uv_button(&mut ed, &ctx, "All islands");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ed.previewing_island_seams() {
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            uv_frame(&mut ed, &ctx, vec![]);
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(!ed.can_undo());
+        click_uv_button(&mut ed, &ctx, "Apply seams");
+        let mesh = &ed.scene.active().mesh;
+        let &[edge] = mesh.uv_seams() else { panic!("expected one interior seam") };
+        assert!(edge.iter().all(|&v| mesh.positions[v as usize].x == 0.0));
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+    }
+
+    #[test]
     fn uv_pack_buttons_commit_once_and_keep_the_other_shell_fixed() {
         let mut ed = editor_with_uv_card();
         let mesh = &mut ed.scene.active_mut().mesh;
