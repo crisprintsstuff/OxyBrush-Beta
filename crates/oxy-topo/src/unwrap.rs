@@ -15,7 +15,7 @@ pub(crate) use pack::pack_with_margin;
 pub(crate) use projected::{join_solved, project_planes};
 mod review;
 mod suggest;
-pub use pack::pack_islands;
+pub use pack::{PackOptions, PackedIslands, pack_islands, pack_islands_with_options};
 pub use review::{UnwrapReview, review_layout, stretch_count};
 pub(crate) use review::{check_overlaps, clear_of_unselected_uvs, first_clear_placement, stretched_faces};
 pub use suggest::{SeamSuggestions, suggest_group_seams};

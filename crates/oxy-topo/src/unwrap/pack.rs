@@ -1,8 +1,8 @@
 //! Place UV shells in disjoint padded rectangles.
 
 mod existing;
-pub use existing::pack_islands;
 pub(crate) use existing::pack_with_margin;
+pub use existing::{PackOptions, PackedIslands, pack_islands, pack_islands_with_options};
 
 use super::FlatChart;
 use glam::{DVec2, Vec2};
@@ -111,7 +111,7 @@ fn padding(count: usize) -> f64 {
 }
 
 fn arrange(charts: &mut [FlatChart], regions: &[Rect], max_scale: f64) -> Option<(f64, Vec<Placement>)> {
-    arrange_padded(charts, regions, max_scale, padding(charts.len()))
+    arrange_padded(charts, regions, max_scale, padding(charts.len()), None)
 }
 
 fn arrange_padded(
@@ -119,7 +119,10 @@ fn arrange_padded(
     regions: &[Rect],
     max_scale: f64,
     pad: f64,
+    advanced: Option<PackOptions>,
 ) -> Option<(f64, Vec<Placement>)> {
+    let keep_scale = advanced.is_some_and(|p| p.keep_scale);
+    let lock_orientation = advanced.is_some_and(|p| p.lock_orientation);
     // Dense selections skip compact placement. Use all disjoint free
     // rectangles so a fixed island cannot strand the remaining gutters.
     let shelf_regions = if charts.len() > MAX_COMPACT_CHARTS { regions } else { regions.get(..1)? };
@@ -131,8 +134,18 @@ fn arrange_padded(
     // Shelves are linear in the chart count and provide a fallback for
     // surfaces with many thousands of islands.
     let mut fit_shelves = |scale| shelves(charts, scale, pad, shelf_regions, &mut placements);
-    let mut scale =
-        if limit == max_scale && fit_shelves(limit) { limit } else { search_scale(0.0, limit, &mut fit_shelves) };
+    // At fixed density try exactly one scale for each strategy. Never
+    // spend the search budget fitting a smaller layout we have to reject.
+    if keep_scale && fit_shelves(1.) {
+        return Some((1., placements));
+    }
+    let mut scale = if keep_scale {
+        0.
+    } else if limit == max_scale && fit_shelves(limit) {
+        limit
+    } else {
+        search_scale(0.0, limit, &mut fit_shelves)
+    };
     if scale > 0.0 && !fit_shelves(scale) {
         return None;
     }
@@ -147,8 +160,11 @@ fn arrange_padded(
         let mut fit = |scale| {
             free.clear();
             free.extend_from_slice(regions);
-            compact(charts, &order, scale, pad, &mut free, &mut candidate)
+            compact(charts, &order, scale, pad, lock_orientation, &mut free, &mut candidate)
         };
+        if keep_scale {
+            return fit(1.).then_some((1., candidate));
+        }
         let compact_scale = if limit == max_scale && fit(limit) { limit } else { search_scale(scale, limit, &mut fit) };
         if compact_scale > scale && fit(compact_scale) {
             scale = compact_scale;
@@ -216,6 +232,7 @@ fn compact(
     order: &[usize],
     scale: f64,
     pad: f64,
+    lock_orientation: bool,
     free: &mut Vec<Rect>,
     placements: &mut [Placement],
 ) -> bool {
@@ -224,6 +241,9 @@ fn compact(
         let mut best = None;
         for (index, rect) in free.iter().enumerate() {
             for (quarter_turn, extent) in [(false, size), (true, DVec2::new(size.y, size.x))] {
+                if lock_orientation && quarter_turn {
+                    continue;
+                }
                 let gap = rect.size - extent;
                 if gap.min_element() >= 0.0 {
                     let score = (gap.min_element(), gap.max_element());
@@ -264,10 +284,10 @@ mod tests {
         let mut charts: Vec<_> =
             (0..4100).map(|_| FlatChart { vertices: vec![], coordinates: vec![], size: DVec2::splat(0.001) }).collect();
         let regions = [0., 0.55].map(|x| Rect { origin: DVec2::new(x, 0.), size: DVec2::new(0.45, 1.) });
-        let (_, placements) = arrange_padded(&mut charts, &regions, 1., 0.006).unwrap();
+        let (_, placements) = arrange_padded(&mut charts, &regions, 1., 0.006, None).unwrap();
         assert!(placements.iter().any(|p| p.origin.x > 0.55));
         assert!(placements.iter().all(|p| p.origin.x < 0.45 || p.origin.x > 0.55));
-        assert!(arrange_padded(&mut charts, &regions[..1], 1., 0.006).is_none());
+        assert!(arrange_padded(&mut charts, &regions[..1], 1., 0.006, None).is_none());
     }
 
     #[test]
@@ -323,7 +343,7 @@ mod tests {
         let pad = 0.01;
         let mut free = vec![Rect::TILE];
         let mut placements = [Placement::default(); 2];
-        assert!(compact(&charts, &[0, 1], 1.0, pad, &mut free, &mut placements));
+        assert!(compact(&charts, &[0, 1], 1.0, pad, false, &mut free, &mut placements));
         assert_ne!(placements[0].quarter_turn, placements[1].quarter_turn);
     }
 }

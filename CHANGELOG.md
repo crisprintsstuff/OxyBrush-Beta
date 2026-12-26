@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Advanced UV packing.** Preview a pack at a chosen texture size and pixel spacing. Keep pinned shells in place, lock orientation or scale independently, and check stretch and overlap before applying.
+
 - **Frame selected UVs.** Press F in UV Inspect to frame the selected points, edges, faces or shells in the UV pane and on the model. Pan and zoom either view independently afterward. [RFC 0067](docs/rfcs/0067-texture-paint.md#frame-selected-uvs)
 
 - **UV checks.** Inspect an imported or edited layout for overlap, directional stretch and uneven texel density. Select flagged faces in both views without changing UVs or pins. [RFC 0067](docs/rfcs/0067-texture-paint.md#check-a-committed-uv-layout)

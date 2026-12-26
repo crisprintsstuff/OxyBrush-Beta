@@ -27,6 +27,7 @@ mod island_seams;
 mod island_transform;
 mod line;
 mod merge;
+mod packing;
 mod regions;
 mod seam_loop;
 mod seam_mirror;
@@ -76,6 +77,7 @@ pub(crate) struct UvView {
     hovered_uv: Option<Vec2>,
     merge: merge::MergeTools,
     projection: Projection,
+    pack_options: oxy_topo::unwrap::PackOptions,
     checker: bool,
     checks: checks::Checks,
     paint_on_model: bool,
@@ -138,7 +140,10 @@ impl LayoutDraft {
     }
 
     fn locks_selection(&self) -> bool {
-        matches!(self.operation, DraftOperation::Transform { .. } | DraftOperation::IslandSeams(_))
+        matches!(
+            self.operation,
+            DraftOperation::Transform { .. } | DraftOperation::IslandSeams(_) | DraftOperation::Pack(Some(_))
+        )
     }
 
     fn visible_marks<'a>(&'a self, marks: &'a [[u32; 2]]) -> &'a [[u32; 2]] {
@@ -215,7 +220,7 @@ enum LayoutRequest {
     Align(AlignMode, AlignSelection),
     Unwrap,
     UnwrapGroups(GroupCuts),
-    Pack(Option<Vec<u32>>),
+    Pack(Option<Vec<u32>>, Option<oxy_topo::unwrap::PackOptions>),
     IslandSeams(Option<Vec<u32>>),
     AverageScale { selected: Option<Vec<u32>>, pack: bool },
     Edge(EdgeEdit),
@@ -268,7 +273,7 @@ enum DraftOperation {
     IslandSeams(island_seams::Plan),
     FollowQuads { quads: usize, previous_stretch: usize, outside_base_tile: bool },
     Align(AlignMode),
-    Pack,
+    Pack(Option<packing::Summary>),
     AverageScale { stats: IslandScaleStats, previous_stretch: usize, previous_overlap: Option<usize> },
     Unwrap { outside_base_tile: bool },
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
@@ -717,7 +722,7 @@ impl UvView {
                     }
                     if !matches!(
                         draft.operation,
-                        DraftOperation::Pack
+                        DraftOperation::Pack(_)
                             | DraftOperation::IslandSeams(_)
                             | DraftOperation::AverageScale { .. }
                             | DraftOperation::RelaxSelected { .. }
@@ -977,7 +982,7 @@ impl UvView {
                     )
                     .clicked()
                 {
-                    action = Some(LayoutAction::Edit(LayoutRequest::Pack(None)));
+                    action = Some(LayoutAction::Edit(LayoutRequest::Pack(None, None)));
                 }
                 let shells = self.component == Component::Shell && !self.selected.is_empty();
                 if ui
@@ -986,9 +991,12 @@ impl UvView {
                     .on_disabled_hover_text("Select one or more UV shells to pack")
                     .clicked()
                 {
-                    action = Some(LayoutAction::Edit(LayoutRequest::Pack(Some(self.selected.clone()))));
+                    action = Some(LayoutAction::Edit(LayoutRequest::Pack(Some(self.selected.clone()), None)));
                 }
                 if self.component == Component::Shell && self.seam_tool == SeamTool::Inspect && !self.regions.enabled {
+                    if let Some(preview) = self.pack_controls(ui, mapped, shells) {
+                        action = Some(preview);
+                    }
                     let seams = ui.add_enabled(
                         mapped,
                         egui::Button::new("Seams from Islands…").wrap_mode(egui::TextWrapMode::Extend),
@@ -1133,6 +1141,7 @@ impl UvView {
                 DraftOperation::ReunwrapIsland { outside_base_tile: true, .. } => {
                     ui.small("The rebuilt island is outside the base tile.");
                 }
+                DraftOperation::Pack(Some(summary)) => summary.show(ui),
                 DraftOperation::AverageScale { stats, .. } => {
                     let placement = if stats.packed { "Packed" } else { "In place" };
                     ui.small(format!("{placement} · {} shells · {} pinned shells skipped", stats.shells, stats.pinned));
@@ -1607,6 +1616,15 @@ impl UvView {
         }
         let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
         if let Some(draft) = &self.draft {
+            if let DraftOperation::Pack(Some(summary)) = draft.operation {
+                let gap = Vec2::splat(summary.options.spacing_px as f32 / summary.options.resolution as f32);
+                painter.rect_stroke(
+                    Rect::from_two_pos(screen(gap), screen(Vec2::ONE - gap)),
+                    0.,
+                    Stroke::new(1., PROPOSED_COLOR),
+                    egui::StrokeKind::Inside,
+                );
+            }
             let highlights = draft.highlights(&view, [visible_lo, visible_hi]);
             if !highlights.indices.is_empty() {
                 painter.add(egui::Shape::mesh(highlights));
@@ -2089,7 +2107,7 @@ impl Editor {
         let transform = request.transform();
         let source_islands = if matches!(
             &request,
-            LayoutRequest::Pack(_)
+            LayoutRequest::Pack(..)
                 | LayoutRequest::IslandSeams(_)
                 | LayoutRequest::AverageScale { .. }
                 | LayoutRequest::Edge(EdgeEdit::Preview(_))
@@ -2148,7 +2166,8 @@ impl Editor {
                 || unwrap_faces
                 || matches!(
                     request,
-                    LayoutRequest::AverageScale { .. }
+                    LayoutRequest::Pack(..)
+                        | LayoutRequest::AverageScale { .. }
                         | LayoutRequest::IslandSeams(_)
                         | LayoutRequest::RelaxShells(_)
                         | LayoutRequest::Align(..)
@@ -2172,7 +2191,7 @@ impl Editor {
                 LayoutRequest::SplitFaces => "Splitting selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::IslandSeams(_) => "Finding UV borders…",
-                LayoutRequest::Pack(_) => "Packing UV shells…",
+                LayoutRequest::Pack(..) => "Packing UV shells…",
                 LayoutRequest::AverageScale { .. } => "Averaging UV island scale…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::Preview(_)) => "Fitting UV borders…",
@@ -2258,9 +2277,13 @@ impl Editor {
                         (operation, result.corners, Vec::new())
                     })
                     .map_err(|error| error.to_string()),
-                    LayoutRequest::Pack(selected) => {
+                    LayoutRequest::Pack(selected, Some(options)) => {
+                        packing::preview(&uvs, &source_islands, selected.as_deref(), &pins, options)
+                            .map(|(summary, corners)| (DraftOperation::Pack(Some(summary)), corners, Vec::new()))
+                    }
+                    LayoutRequest::Pack(selected, None) => {
                         oxy_topo::unwrap::pack_islands(&uvs, &source_islands, selected.as_deref())
-                            .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
+                            .map(|corners| (DraftOperation::Pack(None), corners, Vec::new()))
                             .map_err(|error| error.to_string())
                     }
                     LayoutRequest::Align(mode, selected) => {
@@ -2577,6 +2600,7 @@ impl Editor {
                     draft.operation,
                     DraftOperation::Transform { .. }
                         | DraftOperation::IslandSeams(_)
+                        | DraftOperation::Pack(_)
                         | DraftOperation::AverageScale { .. }
                         | DraftOperation::RelaxSelected { .. }
                         | DraftOperation::UnwrapFaces { .. }
@@ -2610,7 +2634,7 @@ impl Editor {
             return self.apply_island_seams(plan, draft.proposed);
         }
         // Rounding a tiny gap to f32 must never weld a slit in a shell.
-        if matches!(draft.operation, DraftOperation::Pack | DraftOperation::AverageScale { .. })
+        if matches!(draft.operation, DraftOperation::Pack(_) | DraftOperation::AverageScale { .. })
             && self
                 .uv_view
                 .layout
@@ -2635,7 +2659,7 @@ impl Editor {
             DraftOperation::Transform { .. }
                 | DraftOperation::Align(_)
                 | DraftOperation::Merge { .. }
-                | DraftOperation::Pack
+                | DraftOperation::Pack(_)
                 | DraftOperation::AverageScale { .. }
                 | DraftOperation::RelaxSelected { .. }
                 | DraftOperation::UnwrapFaces { .. }
@@ -2665,7 +2689,7 @@ impl Editor {
             DraftOperation::Align(AlignMode::Horizontal) => ("Align UVs horizontally", "Aligned UVs horizontally"),
             DraftOperation::Align(AlignMode::Vertical) => ("Align UVs vertically", "Aligned UVs vertically"),
             DraftOperation::IslandSeams(_) => unreachable!("seam edits never replace UVs"),
-            DraftOperation::Pack => ("Pack UV shells", "Packed UV shells"),
+            DraftOperation::Pack(_) => ("Pack UV shells", "Packed UV shells"),
             DraftOperation::AverageScale { .. } => ("Average island scale", "Matched UV shell texel density"),
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::UnwrapGroups { mode, .. } => match mode {
