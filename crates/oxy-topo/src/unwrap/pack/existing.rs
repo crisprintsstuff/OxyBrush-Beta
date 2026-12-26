@@ -21,10 +21,73 @@ pub(crate) fn pack_with_margin(
     selected: Option<&[u32]>,
     margin: Option<f32>,
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    let mode = margin.map_or(Mode::Quick, Mode::Margin);
+    pack_existing(uvs, islands, selected, &[], mode).map(|result| result.corners)
+}
+
+/// Packing in a square texture. Spacing is the minimum gap between moved
+/// shells and from each moved shell to fixed UVs and the tile boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackOptions {
+    pub resolution: u32,
+    pub spacing_px: u32,
+    pub lock_orientation: bool,
+    pub keep_scale: bool,
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self { resolution: 2048, spacing_px: 8, lock_orientation: false, keep_scale: false }
+    }
+}
+
+pub struct PackedIslands {
+    pub corners: Vec<[Vec2; 3]>,
+    pub scale: f64,
+    pub rotated: usize,
+    pub packed: usize,
+    pub pinned: usize,
+}
+
+enum Mode {
+    Quick,
+    Margin(f32),
+    Advanced(PackOptions),
+}
+
+/// Like pack_islands, but a pin (flat corner index) fixes its entire shell.
+/// Keeping scale requires a fit at exactly 1:1. No constraint is relaxed on failure.
+pub fn pack_islands_with_options(
+    uvs: &[[Vec2; 3]],
+    islands: &[u32],
+    selected: Option<&[u32]>,
+    pins: &[u32],
+    options: PackOptions,
+) -> Result<PackedIslands, UvEditError> {
+    if !(64..=16384).contains(&options.resolution) || options.spacing_px > (options.resolution - 1) / 2 {
+        return Err(UvEditError::InvalidLayout);
+    }
+    pack_existing(uvs, islands, selected, pins, Mode::Advanced(options))
+}
+
+fn pack_existing(
+    uvs: &[[Vec2; 3]],
+    islands: &[u32],
+    selected: Option<&[u32]>,
+    pins: &[u32],
+    mode: Mode,
+) -> Result<PackedIslands, UvEditError> {
     if islands.len() != uvs.len() || uvs.iter().flatten().any(|p| !p.is_finite()) {
         return Err(UvEditError::InvalidLayout);
     }
     let selected = selected.map(|ids| ids.iter().copied().collect::<HashSet<_>>());
+    let mut locked = HashSet::new();
+    for &pin in pins {
+        let &id = islands.get(pin as usize / 3).ok_or(UvEditError::InvalidLayout)?;
+        if id != 0 && selected.as_ref().is_none_or(|ids| ids.contains(&id)) {
+            locked.insert(id);
+        }
+    }
     let mut indices = HashMap::new();
     let mut charts = Vec::new();
     let mut occupied = [0u128; GRID];
@@ -33,7 +96,7 @@ pub(crate) fn pack_with_margin(
         if id == 0 {
             continue;
         }
-        if selected.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+        if locked.contains(&id) || selected.as_ref().is_some_and(|ids| !ids.contains(&id)) {
             fixed = true;
             mark_triangle(&mut occupied, triangle);
             continue;
@@ -46,7 +109,13 @@ pub(crate) fn pack_with_margin(
         chart.vertices.extend(face * 3..face * 3 + 3);
         chart.coordinates.extend(triangle.map(|p| p.as_dvec2()));
     }
-    if charts.is_empty() || selected.is_some_and(|ids| ids.len() != charts.len()) {
+    if selected.is_some_and(|ids| ids.len() != charts.len() + locked.len()) {
+        return Err(UvEditError::InvalidLayout);
+    }
+    if charts.is_empty() && !locked.is_empty() {
+        return Err(UvEditError::PinConflict);
+    }
+    if charts.is_empty() {
         return Err(UvEditError::InvalidLayout);
     }
     for chart in &mut charts {
@@ -56,16 +125,39 @@ pub(crate) fn pack_with_margin(
             chart.size = chart.size.max(*point);
         }
     }
-    let regions = if fixed { free_regions(occupied) } else { vec![Rect::TILE] };
+    let mut regions = if fixed { free_regions(occupied) } else { vec![Rect::TILE] };
     let mut output = uvs.to_vec();
     let max_scale = if fixed { 1.0 } else { f64::INFINITY };
-    let (scale, placements) = match margin {
-        // Leave room for f32 rounding retries even at zero visible margin.
-        Some(m) => super::arrange_padded(&mut charts, &regions, max_scale, f64::from(m) + 8. * f64::from(f32::EPSILON)),
-        None => arrange(&mut charts, &regions, max_scale),
+    // Leave room for f32 rounding retries even at zero visible margin.
+    let guard = 8. * f64::from(f32::EPSILON);
+    let (scale, placements) = match mode {
+        Mode::Quick => arrange(&mut charts, &regions, max_scale),
+        Mode::Margin(m) => super::arrange_padded(&mut charts, &regions, max_scale, f64::from(m) + guard, None),
+        Mode::Advanced(options) => {
+            // Each moving shell contributes half the gap. Supply the other
+            // half at the tile boundary and around stationary triangles.
+            let gap = f64::from(options.spacing_px) / f64::from(options.resolution);
+            for region in &mut regions {
+                region.origin += DVec2::splat(gap * 0.5);
+                region.size -= DVec2::splat(gap);
+            }
+            regions.retain(|region| region.size.min_element() > 0.);
+            super::arrange_padded(&mut charts, &regions, max_scale, gap * 0.5 + guard, Some(options))
+        }
     }
     .ok_or(UvEditError::PackFailed)?;
-    for (chart, placement) in charts.iter().zip(placements) {
+    let rotated = placements.iter().filter(|p| p.quarter_turn).count();
+    for (chart, mut placement) in charts.iter().zip(placements) {
+        if scale == 1. && matches!(mode, Mode::Advanced(_)) {
+            // Quantize the translation, never the individual corners. Moving
+            // by whole f32 steps in the tile avoids needless distortion of
+            // short edges at 1:1, within the rounding guard above.
+            let lo = uvs.as_flattened()[chart.vertices[0]].as_dvec2() - chart.coordinates[0];
+            let anchor = if placement.quarter_turn { DVec2::new(-lo.y - chart.size.y, lo.x) } else { lo };
+            let step = 0.5 * f64::from(f32::EPSILON);
+            let delta = placement.origin - anchor;
+            placement.origin += (delta / step).round() * step - delta;
+        }
         place_shell(chart, placement, scale, uvs, &mut output)?;
     }
     if fixed {
@@ -76,7 +168,7 @@ pub(crate) fn pack_with_margin(
             return Err(UvEditError::PackFailed);
         }
     }
-    Ok(output)
+    Ok(PackedIslands { corners: output, scale, rotated, packed: charts.len(), pinned: locked.len() })
 }
 
 // Rounding to f32 can close a slit or collapse a tiny face. Retry just
@@ -210,6 +302,84 @@ fn free_regions(mut occupied: [u128; GRID]) -> Vec<Rect> {
 mod tests {
     use super::*;
     use crate::unwrap::check_overlaps;
+
+    #[test]
+    fn advanced_pack_measures_pixels_between_shells_and_at_tile_edges() {
+        let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y]; 2];
+        for (resolution, spacing_px) in [(1024, 16), (4096, 16), (2048, 0)] {
+            let options = PackOptions { resolution, spacing_px, lock_orientation: true, ..Default::default() };
+            let result = pack_islands_with_options(&uv, &[1, 2], None, &[], options).unwrap();
+            let gap = spacing_px as f32 / resolution as f32;
+            let [a, b] = [result.corners[0], result.corners[1]];
+            assert!(result.corners.iter().flatten().all(|p| p.min_element() >= gap && p.max_element() <= 1. - gap));
+            let separation = (b[0].x - a[1].x).max(b[0].y - a[2].y);
+            assert!(separation >= gap && separation <= gap + 1e-5);
+            assert!((2. * result.scale + 3. * f64::from(gap) - 1.).abs() < 1e-5);
+            assert_eq!((result.packed, result.rotated, result.pinned), (2, 0, 0));
+        }
+    }
+
+    #[test]
+    fn advanced_pack_respects_both_locks_and_whole_pinned_shells() {
+        let x = Vec2::X * 0.5;
+        let uv = [
+            [x, Vec2::X, Vec2::ONE],
+            [x, Vec2::ONE, x + Vec2::Y],
+            [Vec2::ZERO, Vec2::X * 0.7, Vec2::Y * 0.2],
+            [Vec2::new(-0., -1.), -Vec2::ONE, -Vec2::Y * 2.],
+        ];
+        let pack = |keep_scale, lock_orientation| {
+            let options = PackOptions { keep_scale, lock_orientation, resolution: 1024, spacing_px: 16 };
+            pack_islands_with_options(&uv, &[8, 8, 3, 4], Some(&[3, 8]), &[4], options)
+        };
+        let result = pack(true, false).unwrap();
+        assert_eq!((result.packed, result.rotated, result.pinned), (1, 1, 1));
+        assert_eq!(result.scale, 1.);
+        let bits = |p: Vec2| p.to_array().map(f32::to_bits);
+        for i in [0, 1, 3] {
+            assert_eq!(result.corners[i].map(bits), uv[i].map(bits));
+        }
+        assert!(result.corners[2].iter().all(|p| p.x <= 0.5 - 16. / 1024.));
+        assert!((result.corners[2][1].distance(result.corners[2][0]) - 0.7).abs() < 1e-6);
+        assert!(matches!(pack(true, true), Err(UvEditError::PackFailed)));
+        let locked = pack(false, true).unwrap();
+        assert!(locked.scale < 1.);
+        assert_eq!(locked.rotated, 0);
+        assert_eq!(locked.corners[2][0].y, locked.corners[2][1].y);
+    }
+
+    #[test]
+    fn advanced_pack_translates_at_one_to_one_without_rounding_each_corner_differently() {
+        let origin = Vec2::splat(0.25);
+        let tri = [origin, origin + Vec2::X * 0.375, origin + Vec2::Y * 0.375];
+        // A non-binary margin places the corners in different f32 exponents.
+        let options = PackOptions { resolution: 1000, spacing_px: 16, lock_orientation: true, keep_scale: true };
+        let result = pack_islands_with_options(&[tri], &[1], None, &[], options).unwrap();
+        let after = result.corners[0].map(|p| p.as_dvec2());
+        assert_eq!(after[1] - after[0], DVec2::X * 0.375);
+        assert_eq!(after[2] - after[0], DVec2::Y * 0.375);
+    }
+
+    #[test]
+    fn advanced_pack_rejects_impossible_spacing_stale_ids_and_missing_movable_shells() {
+        let uv = [[Vec2::ZERO, Vec2::X, Vec2::Y]; 2];
+        let pack = |ids: &[u32], pins: &[u32], resolution, spacing_px| {
+            pack_islands_with_options(
+                &uv,
+                &[1, 2],
+                Some(ids),
+                pins,
+                PackOptions { resolution, spacing_px, ..Default::default() },
+            )
+            .err()
+        };
+        assert_eq!(pack(&[1, 2], &[], 100, 40), Some(UvEditError::PackFailed));
+        assert_eq!(pack(&[1, 2], &[], 0, 0), Some(UvEditError::InvalidLayout));
+        assert_eq!(pack(&[1, 2], &[], 2048, u32::MAX), Some(UvEditError::InvalidLayout));
+        assert_eq!(pack(&[1, 3], &[0], 2048, 8), Some(UvEditError::InvalidLayout));
+        assert_eq!(pack(&[1], &[6], 2048, 8), Some(UvEditError::InvalidLayout));
+        assert_eq!(pack(&[1], &[0], 2048, 8), Some(UvEditError::PinConflict));
+    }
 
     #[test]
     fn pack_all_separates_stacked_shells_without_changing_winding_or_relative_size() {

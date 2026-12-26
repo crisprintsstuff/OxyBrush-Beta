@@ -920,6 +920,24 @@ shells, as they do during a manual transform. Preserve seams, winding,
 relative shell sizes and unmapped faces. Each successful pack is one
 undoable edit.
 
+In **Inspect → UV shells**, **Advanced pack…** previews a layout before
+committing. Set **Texture size** to the width of a square texture (64–16,384 pixels). **Spacing**
+is the minimum distance in pixels from a moved shell to another shell or
+the edge of the tile. The default 8 pixels at 2048 × 2048 means a gap of
+8/2048 UV units. This setting does not resize a texture. Allow zero for
+no requested gutter. Leave a small numerical margin for UV rounding.
+
+Choose **Preview all** or select whole shells and choose **Preview
+selected**. A single pinned point fixes its whole shell, even if selected.
+**Lock orientation** prevents quarter turns. **Keep scale** preserves
+texel density at 1:1. With both on, only translation is allowed. If the
+search cannot find a safe fit, keep the source layout and report the
+failure. Never silently reduce spacing or unlock scale.
+
+The cyan rectangle marks the inner tile margin. Check the shell counts,
+turns, scale, stretch and overlap, then choose **Apply UV layout** for
+one undoable edit. **Cancel** keeps the original UVs and selection.
+
 Use conservative padded rectangles and a bounded search for free space.
 If no safe placement fits, leave the layout unchanged. Packing separates
 shells but cannot unfold self-overlap or separate two fixed shells.

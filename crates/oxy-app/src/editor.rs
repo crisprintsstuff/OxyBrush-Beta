@@ -16574,6 +16574,57 @@ mod tests {
     }
 
     #[test]
+    fn uv_advanced_pack_previews_without_moving_pins_and_applies_one_undoable_edit() {
+        let mut ed = editor_with_uv_card();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut vec![0]));
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let position = ed.camera.project(Vec3::new(0.5, 0.0, 0.0), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_component(position));
+        let before = ed.scene.active().mesh.to_data();
+        for apply in [false, true] {
+            click_uv_button(&mut ed, &ctx, "Advanced pack…");
+            uv_frame(&mut ed, &ctx, vec![]);
+            if !apply {
+                click_uv_button(&mut ed, &ctx, "Lock orientation");
+                click_uv_button(&mut ed, &ctx, "Keep scale");
+            }
+            click_uv_button(&mut ed, &ctx, if apply { "Preview selected" } else { "Preview all" });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ed.uv_draft_active() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                uv_frame(&mut ed, &ctx, vec![]);
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), before);
+            assert!(!ed.can_undo());
+            let shapes = uv_frame(&mut ed, &ctx, vec![]);
+            assert!(shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t)
+                if t.galley.job.text.contains("Orientation locked · Scale locked"))));
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            assert!(!ed.uv_draft_active());
+        }
+        let after = ed.scene.active().mesh.to_data();
+        // Mesh storage may interleave triangles from the two shells.
+        for (original, packed) in before.uv.iter().zip(&after.uv) {
+            assert_eq!(original == packed, original[0].x < 0.5);
+        }
+        assert_eq!(after.uv_pins, before.uv_pins);
+        let saved = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = Scene::from_data(oxy_doc::format::decode(&saved).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.uvs(), after.uv);
+        assert_eq!(reopened.active().mesh.uv_pins(), after.uv_pins);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
+    #[test]
     fn uv_seams_from_islands_buttons_mark_the_shared_border_in_one_step() {
         let mut ed = editor_with_uv_card();
         ed.uv_view.open = true;

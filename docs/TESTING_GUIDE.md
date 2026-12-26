@@ -56,6 +56,13 @@ Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and ti
 
 Project a cube and check for six separate sides, no overlap and a readable checker on the back and bottom. Rotate the box, cancel, and try a single selected side. Verify pins and surrounding corners before and after undo.
 
+## Advanced UV packing
+
+1. In **Paint > UV view**, open an existing multi-shell layout. Pin one point and select that shell and two others in **UV shells**. Leave at least one unselected.
+2. In **Advanced pack…**, set **Texture size** to 2048 and **Spacing** to 8. Use **Preview selected**. Check the tile margin and gaps at high zoom. Pinned and unselected shells must stay in place. Check stretch and overlap. Cancel and verify the selection and UVs are unchanged.
+3. Set 4096 and 4 px. Enable **Lock orientation** and check that **Preview all** shows no turns. Enable **Keep scale** too. A successful preview must preserve edge lengths. If the tile is too full, expect an explanation and no edit. Repeat with small shells and free space.
+4. Apply a preview. Compare the result with the preview, undo once, redo and reopen the saved project. Verify pins and shell connectivity. Check that quick **Pack all** and **Pack selected** still apply directly and carry pins with their shells.
+
 ## Frame selected UVs
 
 1. In Paint > UV view > Inspect, select a point. Click **Frame selected**. Confirm it is centered in each view with room around it. Press **F** with an edge, face and shell selected. Repeat with Move active.
