@@ -46,16 +46,15 @@ impl Projection {
     }
 }
 
-// Project onto the closest outward side of the rotated box. Use the same
+// Use box planes or automatically oriented charts. Use the same
 // collision grid as automatic projection to separate occluding layers.
-pub(crate) fn cube(
+pub(crate) fn project_planes(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
-    rotation: Vec3,
+    rotation: Option<Vec3>,
+    min_dot: f64,
 ) -> Option<Unwrapped> {
-    let [x, y, z] = rotation.as_dvec3().to_array().map(f64::to_radians);
-    let frame = glam::DQuat::from_euler(glam::EulerRot::XYZ, x, y, z);
     let normals: Vec<_> = triangles
         .iter()
         .map(|t| {
@@ -67,16 +66,20 @@ pub(crate) fn cube(
     if areas.iter().any(|a| !a.is_finite() || *a == 0.) {
         return None;
     }
-    let planes: Vec<_> = normals
-        .iter()
-        .map(|&n| {
-            let d = frame.conjugate() * n;
-            let axis = d.abs().max_position();
-            frame * DVec3::AXES[axis] * d[axis].signum()
-        })
-        .collect();
+    let planes = rotation.map(|rotation| {
+        let [x, y, z] = rotation.as_dvec3().to_array().map(f64::to_radians);
+        let frame = glam::DQuat::from_euler(glam::EulerRot::XYZ, x, y, z);
+        normals
+            .iter()
+            .map(|&n| {
+                let d = frame.conjugate() * n;
+                let axis = d.abs().max_position();
+                frame * DVec3::AXES[axis] * d[axis].signum()
+            })
+            .collect::<Vec<_>>()
+    });
     let neighbors = adjacency(triangles, seams);
-    let charts = grow(positions, triangles, &normals, &neighbors, &areas, Some(&planes), MIN_NORMAL_DOT)?;
+    let charts = grow(positions, triangles, &normals, &neighbors, &areas, planes.as_deref(), min_dot)?;
     pack_candidate(triangles, &neighbors, &areas, &charts.labels, &charts.corners, seams.len())
 }
 

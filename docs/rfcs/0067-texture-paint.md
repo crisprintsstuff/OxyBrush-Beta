@@ -93,6 +93,16 @@ retain positive winding. Marked cuts stay open, and pins and unselected
 corners stay fixed. Preview, check seams and apply in one Undo step.
 Parts that would overlap on one side get separate charts.
 
+### Smart UV Project
+
+Choose **Smart UV Project** to grow charts from large triangles toward
+connected neighbors. The angle limits the tilt of each triangle relative
+to the chart normal. Choose a lower limit for less stretch or a higher one
+for fewer cuts. Marked seams and projected collisions stop growth.
+Island margin pads each side of movable shells in fractions of one tile.
+Pins and unselected UVs take priority and stay fixed. If packing fails,
+reduce the margin or free up space. Auto Unwrap keeps its original defaults.
+
 ### Cylinder Projection
 
 In **Paint > UV view > Inspect**, choose **UV faces** and select a tubular

@@ -2,7 +2,7 @@
 use super::{ReunwrappedIsland, Topology, UvEditError, pins::fit_pinned_charts};
 use crate::{
     unwrap::{
-        ExtraCuts, check_overlaps, clear_of_unselected_uvs, pack_islands, stretch_count,
+        ExtraCuts, check_overlaps, clear_of_unselected_uvs, pack_with_margin, stretch_count,
         unwrap_and_pack_with_seam_hints, unwrap_region_charts,
     },
     uv_cut::UvCutTopology,
@@ -196,9 +196,13 @@ fn unwrap_selection(
         corners[face] = initial[i];
     }
     // A full unpinned Auto Unwrap already has its final packed layout.
-    let already_packed = auto && faces.len() == triangles.len() && anchored.is_empty();
+    let margin = match method {
+        Method::Projection(super::Projection::Smart { margin, .. }) => Some(margin),
+        _ => None,
+    };
+    let already_packed = margin.is_none() && auto && faces.len() == triangles.len() && anchored.is_empty();
     if !moving.is_empty() && !already_packed {
-        corners = pack_islands(&corners, &ids, Some(&moving))?;
+        corners = pack_with_margin(&corners, &ids, Some(&moving), margin)?;
     }
     let placed: Vec<_> = faces.iter().map(|&f| corners[f]).collect();
     if !anchored.is_empty() && !clear_of_unselected_uvs(uvs, &selected, &placed) {

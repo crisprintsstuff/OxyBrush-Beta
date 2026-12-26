@@ -49,6 +49,10 @@ Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and ti
 
 Project a cube and check for six separate sides, no overlap and a readable checker on the back and bottom. Rotate the box, cancel, and try a single selected side. Verify pins and surrounding corners before and after undo.
 
+## Smart UV Project
+
+Project a bent strip at 10° and 70°. Check for more cuts at 10°. Mark the fold and check that it stays split at 70°. Change the margin, preview, apply and undo. Check pins and unselected corners.
+
 ## Viewport quick menu
 
 1. Right-click the background and check that the quick menu opens. In **Preferences > Keymap**, turn off **Right-click empty space for the quick menu**.

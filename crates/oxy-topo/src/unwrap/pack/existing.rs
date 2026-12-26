@@ -12,6 +12,15 @@ pub fn pack_islands(
     islands: &[u32],
     selected: Option<&[u32]>,
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    pack_with_margin(uvs, islands, selected, None)
+}
+
+pub(crate) fn pack_with_margin(
+    uvs: &[[Vec2; 3]],
+    islands: &[u32],
+    selected: Option<&[u32]>,
+    margin: Option<f32>,
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     if islands.len() != uvs.len() || uvs.iter().flatten().any(|p| !p.is_finite()) {
         return Err(UvEditError::InvalidLayout);
     }
@@ -50,7 +59,12 @@ pub fn pack_islands(
     let regions = if fixed { free_regions(occupied) } else { vec![Rect::TILE] };
     let mut output = uvs.to_vec();
     let max_scale = if fixed { 1.0 } else { f64::INFINITY };
-    let (scale, placements) = arrange(&mut charts, &regions, max_scale).ok_or(UvEditError::PackFailed)?;
+    let (scale, placements) = match margin {
+        // Leave room for f32 rounding retries even at zero visible margin.
+        Some(m) => super::arrange_padded(&mut charts, &regions, max_scale, f64::from(m) + 8. * f64::from(f32::EPSILON)),
+        None => arrange(&mut charts, &regions, max_scale),
+    }
+    .ok_or(UvEditError::PackFailed)?;
     for (chart, placement) in charts.iter().zip(placements) {
         place_shell(chart, placement, scale, uvs, &mut output)?;
     }
