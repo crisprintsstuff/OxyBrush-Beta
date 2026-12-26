@@ -249,6 +249,7 @@
 //!   Version 30 appends one relief edge tag per primitive, then per
 //!   group. 0 = absent, 1 = smooth, 2 = chamfer. A nonzero tag is
 //!   followed by the requested secondary width as a little-endian f32.
+//!   Version 31 appends the mesh smoothing pass count (u8, 1–4).
 //! - `VDMB` (optional): the captured VDM plane and its target's topology/UV signature.
 //! - `TUBX` (optional, since 4.0.0-beta.11): the shape of the tubes in the
 //!   **preceding** `TUBE`, in the same order: `count:u32` then per tube
@@ -3249,6 +3250,7 @@ const SDF_ARRAY_VERSION: u32 = 27;
 const SDF_LARGE_STACK_VERSION: u32 = 28;
 const SDF_NESTED_VERSION: u32 = 29;
 const SDF_RELIEF_EDGE_VERSION: u32 = 30;
+const SDF_SMOOTHING_VERSION: u32 = 31;
 const LEGACY_SDF_SLOTS: usize = 16;
 const SDF_SYMMETRY_BYTES: usize = 7;
 const SDF_STYLE_BYTES: usize = 4;
@@ -3269,7 +3271,8 @@ const MAX_SDF_MODEL_BYTES: usize = SDF_HEADER_BYTES
     + 2 * SDF_STYLE_BYTES * oxy_mesh::sdf::MAX_SHAPES + 33 // SDFM v26 styles and color digest
     + 2 * (3 + SDF_POINT_BYTES) * oxy_mesh::sdf::MAX_SHAPES // SDFM v27 arrays
     + oxy_mesh::sdf::MAX_SHAPES // SDFM v29 parents
-    + 2 * 5 * oxy_mesh::sdf::MAX_SHAPES; // SDFM v30 secondary edges
+    + 2 * 5 * oxy_mesh::sdf::MAX_SHAPES // SDFM v30 secondary edges
+    + 1; // SDFM v31 mesh smoothing
 
 fn encode_sdf_boolean(operation: oxy_mesh::sdf::Operation, profile: oxy_mesh::sdf::BlendProfile) -> u8 {
     use oxy_mesh::sdf::{BlendProfile, Operation};
@@ -3376,7 +3379,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
     let arrays = model.primitives.iter().map(|p| p.array).chain(model.groups.iter().map(|g| g.array));
     let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
     let edges = model.primitives.iter().map(|p| p.relief_edge).chain(model.groups.iter().map(|g| g.relief_edge));
-    let version = if edges.clone().any(|edge| edge.is_some()) {
+    let version = if model.bake_options.smooth_passes != 0 {
+        SDF_SMOOTHING_VERSION
+    } else if edges.clone().any(|edge| edge.is_some()) {
         SDF_RELIEF_EDGE_VERSION
     } else if stack.has_nested_groups() {
         SDF_NESTED_VERSION
@@ -3456,7 +3461,7 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_RELIEF_EDGE_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_SMOOTHING_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => SDF_ROTATED_PRIMITIVE_BYTES,
@@ -3640,6 +3645,9 @@ fn encode_sdf_model(model: &crate::sdf::SdfModel) -> Vec<u8> {
             }
         }
     }
+    if version >= SDF_SMOOTHING_VERSION {
+        raw.push(model.bake_options.smooth_passes);
+    }
     raw
 }
 
@@ -3661,7 +3669,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         SDF_LOCAL_SCALE_VERSION..=SDF_SPLINE_RADII_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES
         }
-        SDF_OPERAND_SYMMETRY_VERSION..=SDF_RELIEF_EDGE_VERSION => {
+        SDF_OPERAND_SYMMETRY_VERSION..=SDF_SMOOTHING_VERSION => {
             SDF_EDITABLE_PRIMITIVE_BYTES + SDF_OPERATION_AMOUNT_BYTES + SDF_POINT_BYTES + SDF_SYMMETRY_BYTES
         }
         _ => return Err(invalid()),
@@ -3950,7 +3958,14 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
             *slot = Some(edge);
             found = true;
         }
-        if !found {
+        if version == SDF_RELIEF_EDGE_VERSION && !found {
+            return Err(invalid());
+        }
+    }
+    let mut bake_options = oxy_mesh::sdf::BakeOptions::default();
+    if version >= SDF_SMOOTHING_VERSION {
+        bake_options.smooth_passes = r.u8()?;
+        if !bake_options.valid() || bake_options.smooth_passes == 0 {
             return Err(invalid());
         }
     }
@@ -3978,6 +3993,7 @@ fn decode_sdf_model(raw: &[u8]) -> Result<crate::sdf::SdfModel> {
         brush_strokes,
         resolution,
         adaptive_detail,
+        bake_options,
         vertices,
         triangles,
         surface,
@@ -5087,7 +5103,7 @@ fn decode_multires_parts(r: &mut Reader) -> Result<MultiresParts> {
 pub fn save(scene: &SceneData, path: &Path) -> Result<()> {
     for model in scene.pieces.iter().filter_map(|piece| piece.sdf_model.as_ref()) {
         let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
-        if !stack.valid() {
+        if !model.bake_options.valid() || !stack.valid() {
             return Err(Error::Corrupt("invalid SDF stack".into()));
         }
     }
@@ -6134,6 +6150,30 @@ mod tests {
         let normal = raw.len() - 4;
         raw[normal..].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_sdf_model(&raw).is_err());
+    }
+
+    #[test]
+    fn sdf_smoothing_is_opt_in_and_bounded() {
+        use oxy_mesh::sdf::{Operation, Primitive, Shape};
+        let mesh = oxy_mesh::primitives::icosphere(1, 1.);
+        let shape = Primitive::new(Shape::Sphere { radius: 1. }, Vec3::ZERO, Operation::Add);
+        let mut model = crate::sdf::SdfModel::new(vec![shape], 32, &mesh);
+        let old = encode_sdf_model(&model);
+        assert_eq!(decode_sdf_model(&old).unwrap(), model);
+        for passes in 1..=4 {
+            model.bake_options.smooth_passes = passes;
+            let mut raw = encode_sdf_model(&model);
+            assert_eq!(&raw[..4], &31u32.to_le_bytes());
+            assert_eq!(decode_sdf_model(&raw).unwrap(), model);
+            for invalid in [0, 5, 255] {
+                *raw.last_mut().unwrap() = invalid;
+                assert!(decode_sdf_model(&raw).is_err());
+            }
+            raw.pop();
+            assert!(decode_sdf_model(&raw).is_err());
+        }
+        model.bake_options.smooth_passes = 0;
+        assert_eq!(encode_sdf_model(&model), old);
     }
 
     #[test]

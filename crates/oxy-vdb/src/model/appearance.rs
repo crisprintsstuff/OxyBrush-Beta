@@ -8,7 +8,8 @@ use rayon::prelude::*;
 use std::sync::Arc;
 
 use super::{
-    StrokePreviewCache, bake_mirrored_stack, bake_stack, compose_edge, operand_distance, retained_push_socket,
+    BakeOptions, StrokePreviewCache, bake_mirrored_stack, bake_stack, compose_edge, operand_distance,
+    retained_push_socket,
 };
 
 /// Sample the colors of an analytic stack at the contour's vertices.
@@ -20,7 +21,19 @@ pub fn bake_colored_stack(
     resolution: u32,
     adaptive_detail: bool,
 ) -> Result<Option<Mesh>, &'static str> {
-    styled_contour(None, stack, mirrors, styles, |geometry, mirrors| {
+    bake_colored_stack_with_options(stack, mirrors, styles, resolution, adaptive_detail, BakeOptions::default())
+}
+
+/// As [`bake_colored_stack`], with optional feature-preserving mesh smoothing.
+pub fn bake_colored_stack_with_options(
+    stack: Stack<'_>,
+    mirrors: OperandMirrors,
+    styles: &OperandStyles,
+    resolution: u32,
+    adaptive_detail: bool,
+    options: BakeOptions,
+) -> Result<Option<Mesh>, &'static str> {
+    styled_contour(None, stack, mirrors, styles, options, |geometry, mirrors| {
         bake_mirrored_stack(geometry, mirrors, resolution, adaptive_detail)
     })
 }
@@ -34,7 +47,28 @@ pub fn bake_stack_with_styles(
     resolution: u32,
     adaptive_detail: bool,
 ) -> Result<Option<Mesh>, &'static str> {
-    styled_contour(source.map(Arc::as_ref), stack, OperandMirrors::default(), styles, |geometry, _| {
+    bake_stack_with_styles_and_options(
+        source,
+        stack,
+        styles,
+        strokes,
+        resolution,
+        adaptive_detail,
+        BakeOptions::default(),
+    )
+}
+
+/// As [`bake_stack_with_styles`], with optional feature-preserving mesh smoothing.
+pub fn bake_stack_with_styles_and_options(
+    source: Option<&Arc<MeshSource>>,
+    stack: Stack<'_>,
+    styles: &OperandStyles,
+    strokes: &[BrushStroke],
+    resolution: u32,
+    adaptive_detail: bool,
+    options: BakeOptions,
+) -> Result<Option<Mesh>, &'static str> {
+    styled_contour(source.map(Arc::as_ref), stack, OperandMirrors::default(), styles, options, |geometry, _| {
         bake_stack(source, geometry, strokes, resolution, adaptive_detail)
     })
 }
@@ -52,7 +86,32 @@ impl StrokePreviewCache {
         resolution: u32,
         adaptive_detail: bool,
     ) -> Result<Option<Mesh>, &'static str> {
-        styled_contour(source.map(Arc::as_ref), stack, OperandMirrors::default(), styles, |geometry, _| {
+        self.mesh_with_styles_and_options(
+            source,
+            stack,
+            styles,
+            strokes,
+            pending,
+            resolution,
+            adaptive_detail,
+            BakeOptions::default(),
+        )
+    }
+
+    /// As [`Self::mesh_with_styles`], with optional feature-preserving mesh smoothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mesh_with_styles_and_options(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        stack: Stack<'_>,
+        styles: &OperandStyles,
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+        options: BakeOptions,
+    ) -> Result<Option<Mesh>, &'static str> {
+        styled_contour(source.map(Arc::as_ref), stack, OperandMirrors::default(), styles, options, |geometry, _| {
             self.mesh_with_stack(source, geometry, strokes, pending, resolution, adaptive_detail)
         })
     }
@@ -63,8 +122,14 @@ pub(super) fn styled_contour(
     stack: Stack<'_>,
     mirrors: OperandMirrors,
     styles: &OperandStyles,
+    options: BakeOptions,
     contour: impl FnOnce(Stack<'_>, OperandMirrors) -> Result<Option<Mesh>, &'static str>,
 ) -> Result<Option<Mesh>, &'static str> {
+    if !options.valid() {
+        return Err("SDF smooth passes must be in 0..=4");
+    }
+    let contour =
+        |stack: Stack<'_>, mirrors| contour(stack, mirrors).map(|mesh| super::smoothing::apply(mesh, options));
     // Expand before splitting paint from geometry so masks, groups and style
     // indices refer to the same copies. Volume strokes run after this stack.
     let expanded;

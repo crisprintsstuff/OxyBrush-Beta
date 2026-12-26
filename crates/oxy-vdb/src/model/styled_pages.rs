@@ -76,6 +76,7 @@ pub(super) struct Snapshot {
     pending: Option<BrushStroke>,
     resolution: u32,
     adaptive: bool,
+    options: BakeOptions,
     lattice: Option<(Vec3, f32)>,
     center: Vec3,
     pages: Pages,
@@ -98,9 +99,35 @@ impl StrokePreviewCache {
         resolution: u32,
         adaptive_detail: bool,
     ) -> Result<PreviewPages, &'static str> {
+        self.pages_with_styles_and_options(
+            source,
+            stack,
+            styles,
+            strokes,
+            pending,
+            resolution,
+            adaptive_detail,
+            BakeOptions::default(),
+        )
+    }
+
+    /// Smooth the full contour before splitting pages, including across page boundaries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pages_with_styles_and_options(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        stack: Stack<'_>,
+        styles: &OperandStyles,
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+        options: BakeOptions,
+    ) -> Result<PreviewPages, &'static str> {
         let same_document = self.styled.as_ref().is_some_and(|old| {
             old.resolution == resolution
                 && old.adaptive == adaptive_detail
+                && old.options == options
                 && match (&old.source, source) {
                     (None, None) => true,
                     (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -154,6 +181,7 @@ impl StrokePreviewCache {
             stack,
             OperandMirrors::default(),
             styles,
+            options,
             |geometry, _| match self.evaluate(
                 source,
                 geometry,
@@ -193,6 +221,7 @@ impl StrokePreviewCache {
             pending: pending.cloned(),
             resolution,
             adaptive: adaptive_detail,
+            options,
             lattice,
             center,
             pages,
@@ -350,6 +379,12 @@ mod tests {
         let mut cache = StrokePreviewCache::default();
         let result = cache.pages_with_styles(None, stack, &styles, &strokes, None, 64, true).unwrap();
         let fresh = bake_stack_with_styles(None, stack, &styles, &strokes, 64, true).unwrap();
+        assert!(facets(result.updates.iter().filter_map(|(_, m)| m.as_ref())) == facets(&fresh));
+        let options = BakeOptions { smooth_passes: 2 };
+        let result =
+            cache.pages_with_styles_and_options(None, stack, &styles, &strokes, None, 64, true, options).unwrap();
+        assert!(result.reset);
+        let fresh = bake_stack_with_styles_and_options(None, stack, &styles, &strokes, 64, true, options).unwrap();
         assert!(facets(result.updates.iter().filter_map(|(_, m)| m.as_ref())) == facets(&fresh));
     }
 }
