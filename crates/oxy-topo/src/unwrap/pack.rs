@@ -120,7 +120,9 @@ fn arrange_padded(
     max_scale: f64,
     pad: f64,
 ) -> Option<(f64, Vec<Placement>)> {
-    let largest_region = *regions.first()?;
+    // Dense selections skip compact placement. Use all disjoint free
+    // rectangles so a fixed island cannot strand the remaining gutters.
+    let shelf_regions = if charts.len() > MAX_COMPACT_CHARTS { regions } else { regions.get(..1)? };
     charts.sort_by(|a, b| b.size.y.total_cmp(&a.size.y));
     let largest = charts.iter().map(|chart| chart.size.max_element()).fold(0.0, f64::max);
     let limit = ((1.0 - 2.0 * pad) / largest).min(max_scale);
@@ -128,7 +130,7 @@ fn arrange_padded(
 
     // Shelves are linear in the chart count and provide a fallback for
     // surfaces with many thousands of islands.
-    let mut fit_shelves = |scale| shelves(charts, scale, pad, largest_region, &mut placements);
+    let mut fit_shelves = |scale| shelves(charts, scale, pad, shelf_regions, &mut placements);
     let mut scale =
         if limit == max_scale && fit_shelves(limit) { limit } else { search_scale(0.0, limit, &mut fit_shelves) };
     if scale > 0.0 && !fit_shelves(scale) {
@@ -182,7 +184,11 @@ fn search_scale(mut lo: f64, mut hi: f64, mut fit: impl FnMut(f64) -> bool) -> f
     lo
 }
 
-fn shelves(charts: &[FlatChart], scale: f64, pad: f64, region: Rect, placements: &mut [Placement]) -> bool {
+fn shelves(charts: &[FlatChart], scale: f64, pad: f64, regions: &[Rect], placements: &mut [Placement]) -> bool {
+    let mut remaining = regions.iter();
+    let Some(mut region) = remaining.next() else {
+        return false;
+    };
     let (mut x, mut y, mut height) = (0.0_f64, 0.0_f64, 0.0_f64);
     for (chart, placement) in charts.iter().zip(placements) {
         let size = chart.size * scale + DVec2::splat(2.0 * pad);
@@ -191,8 +197,12 @@ fn shelves(charts: &[FlatChart], scale: f64, pad: f64, region: Rect, placements:
             x = 0.0;
             height = 0.0;
         }
-        if size.x > region.size.x || y + size.y > region.size.y {
-            return false;
+        while size.x > region.size.x || y + size.y > region.size.y {
+            let Some(next) = remaining.next() else {
+                return false;
+            };
+            region = next;
+            (x, y, height) = (0., 0., 0.);
         }
         *placement = Placement { origin: region.origin + DVec2::new(x + pad, y + pad), quarter_turn: false };
         x += size.x;
@@ -248,6 +258,17 @@ fn compact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_gutters_can_span_multiple_free_rectangles() {
+        let mut charts: Vec<_> =
+            (0..4100).map(|_| FlatChart { vertices: vec![], coordinates: vec![], size: DVec2::splat(0.001) }).collect();
+        let regions = [0., 0.55].map(|x| Rect { origin: DVec2::new(x, 0.), size: DVec2::new(0.45, 1.) });
+        let (_, placements) = arrange_padded(&mut charts, &regions, 1., 0.006).unwrap();
+        assert!(placements.iter().any(|p| p.origin.x > 0.55));
+        assert!(placements.iter().all(|p| p.origin.x < 0.45 || p.origin.x > 0.55));
+        assert!(arrange_padded(&mut charts, &regions[..1], 1., 0.006).is_none());
+    }
 
     #[test]
     fn a_rounded_sliver_recovers_without_splitting_its_shell_or_moving_its_neighbor() {

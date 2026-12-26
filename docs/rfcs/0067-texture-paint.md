@@ -124,6 +124,21 @@ All three use the existing pin fit after solving. Constraints can change
 distortion. Review the preview before applying. Unsolved charts, incompatible
 pins or unsafe packing leave the previous layout intact.
 
+### Lightmap Pack
+
+Choose **Lightmap Pack** in **Inspect > Unwrap by…**. Adjacent faces within
+one degree of the chart plane can share a patch. Overlapping layers, marked
+seams and opposing faces stay separate. The packer uses a square texture size
+of 64 to 16384 pixels and a gutter on each side of every movable patch.
+Two movable neighbors get twice that space between them.
+
+Applying replaces the current UVs on the target faces. This does not create
+a second UV channel or bake lighting. Pins and unselected corners stay fixed,
+so their existing padding cannot be guaranteed. For a complete lightmap,
+clear pins and project the whole piece. Dense curved pieces can produce
+many small patches. Increase the texture size or reduce the gutter if
+the patches cannot fit.
+
 ### Cylinder Projection
 
 In **Paint > UV view > Inspect**, choose **UV faces** and select a tubular

@@ -197,6 +197,9 @@ fn unwrap_selection(
     }
     // A full unpinned Auto Unwrap already has its final packed layout.
     let margin = match method {
+        Method::Projection(super::Projection::Lightmap { resolution, gutter }) => {
+            Some(f32::from(gutter) / f32::from(resolution))
+        }
         Method::Projection(super::Projection::Smart { margin, .. }) => Some(margin),
         _ => None,
     };
