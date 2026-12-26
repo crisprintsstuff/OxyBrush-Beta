@@ -266,6 +266,34 @@ pub(super) fn relax_stitch(
     optimize(&faces, uv, &cut.triangles, &pinned, PASSES)
 }
 
+// Reuse the free-border optimizer before packing, while every chart has
+// room to grow. The caller checks the resulting outline for collisions.
+pub(crate) fn minimize_chart(points: &[glam::DVec3], indices: &[[usize; 3]], uv: &[DVec2]) -> Option<Vec<DVec2>> {
+    let positions = points.iter().map(|p| p.as_vec3()).collect::<Vec<_>>();
+    let corners = indices.iter().map(|t| t.map(|i| uv[i].as_vec2())).collect::<Vec<_>>();
+    let faces = indices
+        .iter()
+        .zip(&corners)
+        .map(|(t, &c)| StretchFace::new(&positions, t.map(|i| i as u32), c))
+        .collect::<Vec<_>>();
+    if faces.iter().any(Option::is_none) {
+        return None;
+    }
+    let mut updated = uv.to_vec();
+    match optimize(&faces, &corners, indices, &vec![false; points.len()], PASSES) {
+        Ok(result) => {
+            for (ids, tri) in indices.iter().zip(result) {
+                for (&i, p) in ids.iter().zip(tri) {
+                    updated[i] = p.as_dvec2();
+                }
+            }
+        }
+        Err(UvEditError::NoRelaxation) => {}
+        Err(_) => return None,
+    }
+    Some(updated)
+}
+
 fn optimize(
     faces: &[Option<StretchFace>],
     uv: &[[Vec2; 3]],

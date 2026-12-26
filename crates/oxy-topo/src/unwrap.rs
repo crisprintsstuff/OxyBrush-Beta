@@ -6,6 +6,7 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::uv_cut::UvCutTopology;
 
+mod angles;
 mod conformal;
 pub(crate) use conformal::balance_density;
 mod pack;
@@ -238,6 +239,45 @@ struct FlatChart {
     size: DVec2,
 }
 
+/// Free-boundary methods for explicitly cut charts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnwrapSolver {
+    Conformal,
+    AngleBased,
+    MinimumStretch,
+}
+
+#[derive(Clone, Copy)]
+struct Solve<'a> {
+    method: UnwrapSolver,
+    seed: Option<&'a [DVec2]>,
+}
+
+pub(crate) fn solve_charts(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    seams: &[[u32; 2]],
+    solver: UnwrapSolver,
+    seed: Option<&[[Vec2; 3]]>,
+) -> Result<Unwrapped, UnwrapError> {
+    let cut = UvCutTopology::from_seams(triangles, seams).ok_or(UnwrapError::InvalidSurface)?;
+    let vertices = seed.map(|seed| {
+        let mut uv = vec![DVec2::ZERO; cut.source_vertices.len()];
+        for (face, t) in cut.triangles.iter().zip(seed) {
+            for (&i, p) in face.iter().zip(t) {
+                uv[i] = p.as_dvec2();
+            }
+        }
+        uv
+    });
+    let solve = Solve { method: solver, seed: vertices.as_deref() };
+    let flat = flatten_charts(positions, &cut, 48_000_000, Some(solve))
+        .map(|(_, chart)| chart)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(UnwrapError::FlatteningFailed)?;
+    pack_cut(flat, &cut, seams.len())
+}
+
 fn flatten_and_pack(
     positions: &[Vec3],
     cut: &UvCutTopology,
@@ -249,7 +289,7 @@ fn flatten_and_pack(
     if cut.seams.iter().any(|&[a, b]| a == b) {
         return Err(UnwrapError::FlatteningFailed);
     }
-    let flat = flatten_charts(positions, cut, solve_budget)
+    let flat = flatten_charts(positions, cut, solve_budget, None)
         .map(|(_, chart)| chart)
         .collect::<Option<Vec<_>>>()
         .ok_or(UnwrapError::FlatteningFailed)?;
@@ -267,7 +307,7 @@ pub(crate) fn failed_charts(
         return Err(UnwrapError::InvalidSurface);
     }
     let cut = UvCutTopology::from_seams(triangles, seams).ok_or(UnwrapError::InvalidSurface)?;
-    Ok(flatten_charts(positions, &cut, 48_000_000)
+    Ok(flatten_charts(positions, &cut, 48_000_000, None)
         .filter_map(|(face, chart)| chart.is_none().then_some(face))
         .collect())
 }
@@ -278,6 +318,7 @@ fn flatten_charts(
     positions: &[Vec3],
     cut: &UvCutTopology,
     mut solve_budget: usize,
+    solver: Option<Solve<'_>>,
 ) -> impl Iterator<Item = (usize, Option<FlatChart>)> {
     let count = cut.source_vertices.len();
     let mut neighbors = vec![Vec::new(); count];
@@ -342,7 +383,7 @@ fn flatten_charts(
                 row
             })
             .collect();
-        (face, flatten_chart(chart, &vertices, &rows, &mut solve_budget))
+        (face, flatten_chart(chart, &vertices, &rows, &mut solve_budget, solver))
     })
 }
 
@@ -412,20 +453,70 @@ fn chart_boundaries(faces: &[[usize; 3]], vertex_count: usize) -> Option<(Vec<us
     (!loops.is_empty() && vertex_count + faces.len() + loops.len() == edge_count + 2).then_some((border, loops))
 }
 
-fn flatten_chart(chart: Chart, points: &[DVec3], rows: &[Vec<usize>], solve_budget: &mut usize) -> Option<FlatChart> {
-    let border = disk_border(&chart.faces, points.len())?;
-    let uv = planar_chart(points, &chart.faces, &border).or_else(|| {
-        let initial = harmonic_chart(points, rows, &border)?;
-        // A fixed circular border can compress the ends of a long strip.
-        // Retain the disk if freeing its boundary would fold or overlap it.
-        if *solve_budget > 0
-            && let Some((_, solved)) = conformal::flatten(points, &chart.faces, &border, &initial, solve_budget)
-            && projected::curved::valid_chart(points, &chart.faces, &solved)
-        {
-            return Some(solved);
+// Backtrack a free-boundary update before a narrow opening closes or a
+// face shrinks enough to be lost when the packed chart is rounded to f32.
+fn safe_step(faces: &[[usize; 3]], start: &[DVec2], end: &[DVec2]) -> Option<Vec<DVec2>> {
+    let mut alpha = 1.;
+    (0..14).find_map(|_| {
+        let trial = start.iter().zip(end).map(|(&a, &b)| a.lerp(b, alpha)).collect::<Vec<_>>();
+        alpha *= 0.5;
+        let mut tris = Vec::with_capacity(faces.len());
+        for face in faces {
+            let [a, b, c] = face.map(|i| start[i]);
+            let [u, v, w] = face.map(|i| trial[i].as_vec2());
+            if f64::from((v - u).perp_dot(w - u)) <= 0.2 * (b - a).perp_dot(c - a) {
+                return None;
+            }
+            tris.push([u, v, w]);
         }
-        Some(initial)
-    })?;
+        let (overlap, complete) = check_overlaps(&tris);
+        (complete && overlap.is_empty()).then_some(trial)
+    })
+}
+
+fn flatten_chart(
+    chart: Chart,
+    points: &[DVec3],
+    rows: &[Vec<usize>],
+    solve_budget: &mut usize,
+    solver: Option<Solve<'_>>,
+) -> Option<FlatChart> {
+    let uv = if let Some(solve) = solver {
+        let seed = solve.seed.map(|uv| chart.vertices.iter().map(|&v| uv[v]).collect::<Vec<_>>());
+        // A projected seed can carry several boundary loops or a split
+        // vertex fan. Use the existing embedding to choose free anchors.
+        let border =
+            if seed.is_some() { (0..points.len()).collect() } else { disk_border(&chart.faces, points.len())? };
+        let initial = seed.or_else(|| harmonic_chart(points, rows, &border))?;
+        let (start, end) = conformal::flatten(points, &chart.faces, &border, &initial, solve_budget)?;
+        if *solve_budget == 0 {
+            return None;
+        }
+        let fit = if solve.seed.is_some() { safe_step(&chart.faces, &start, &end)? } else { end };
+        if solve.method == UnwrapSolver::AngleBased {
+            let optimized = angles::minimize(points, &chart.faces, fit.clone(), solve_budget)?;
+            safe_step(&chart.faces, &fit, &optimized)?
+        } else if solve.method == UnwrapSolver::MinimumStretch {
+            let optimized = crate::uv_edit::minimize_chart(points, &chart.faces, &fit)?;
+            safe_step(&chart.faces, &fit, &optimized)?
+        } else {
+            fit
+        }
+    } else {
+        let border = disk_border(&chart.faces, points.len())?;
+        planar_chart(points, &chart.faces, &border).or_else(|| {
+            let initial = harmonic_chart(points, rows, &border)?;
+            // A fixed circular border can compress the ends of a long strip.
+            // Retain the disk if freeing its boundary would fold or overlap it.
+            if *solve_budget > 0
+                && let Some((_, solved)) = conformal::flatten(points, &chart.faces, &border, &initial, solve_budget)
+                && projected::curved::valid_chart(points, &chart.faces, &solved)
+            {
+                return Some(solved);
+            }
+            Some(initial)
+        })?
+    };
     let mut surface_area = 0.0;
     let mut uv_area = 0.0;
     for &[a, b, c] in &chart.faces {

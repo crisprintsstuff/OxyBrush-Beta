@@ -53,6 +53,7 @@ pub(crate) fn project_planes(
     triangles: &[[u32; 3]],
     seams: &[[u32; 2]],
     rotation: Option<Vec3>,
+    disk_only: bool,
     min_dot: f64,
 ) -> Option<Unwrapped> {
     let normals: Vec<_> = triangles
@@ -79,8 +80,21 @@ pub(crate) fn project_planes(
             .collect::<Vec<_>>()
     });
     let neighbors = adjacency(triangles, seams);
-    let charts = grow(positions, triangles, &normals, &neighbors, &areas, planes.as_deref(), min_dot)?;
+    let charts = grow(
+        positions,
+        triangles,
+        &normals,
+        &neighbors,
+        &areas,
+        Growth { planes: planes.as_deref(), min_dot, disk_only },
+    )?;
     pack_candidate(triangles, &neighbors, &areas, &charts.labels, &charts.corners, seams.len())
+}
+
+struct Growth<'a> {
+    planes: Option<&'a [DVec3]>,
+    min_dot: f64,
+    disk_only: bool,
 }
 
 fn grow(
@@ -89,9 +103,9 @@ fn grow(
     normals: &[DVec3],
     neighbors: &[Neighbors],
     areas: &[f64],
-    planes: Option<&[DVec3]>,
-    min_dot: f64,
+    Growth { planes, min_dot, disk_only }: Growth<'_>,
 ) -> Option<ChartLayout> {
+    let mut owner = if disk_only { vec![usize::MAX; positions.len()] } else { Vec::new() };
     let mut seeds: Vec<_> = (0..triangles.len()).collect();
     seeds.sort_unstable_by(|&a, &b| areas[b].total_cmp(&areas[a]).then_with(|| a.cmp(&b)));
     let mut projections = Vec::new();
@@ -130,9 +144,26 @@ fn grow(
             {
                 continue;
             }
+            // Free-boundary solvers can pull apart two fans touching at one
+            // projected point. Keep each vertex fan connected as we grow.
+            if disk_only
+                && triangles[face].iter().enumerate().any(|(i, &v)| {
+                    owner[v as usize] == id
+                        && [i, (i + 2) % 3]
+                            .iter()
+                            .all(|&side| neighbors[face][side].is_none_or(|link| labels[link.face] != id))
+                })
+            {
+                continue;
+            }
             let points = triangles[face].map(|v| projection.point(positions[v as usize]));
             if !grid.insert(points, &mut budget)? {
                 continue;
+            }
+            if disk_only {
+                for v in triangles[face] {
+                    owner[v as usize] = id;
+                }
             }
             labels[face] = id;
             frontier.extend(neighbors[face].iter().flatten().filter(|link| !link.marked).map(|link| link.face));
@@ -162,8 +193,14 @@ pub(super) fn unwrap(
 ) -> Option<Unwrapped> {
     let neighbors = adjacency(triangles, seams);
     let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
-    let ChartLayout { labels, corners: projected } =
-        grow(positions, triangles, normals, &neighbors, &areas, None, MIN_NORMAL_DOT)?;
+    let ChartLayout { labels, corners: projected } = grow(
+        positions,
+        triangles,
+        normals,
+        &neighbors,
+        &areas,
+        Growth { planes: None, min_dot: MIN_NORMAL_DOT, disk_only: false },
+    )?;
     let mut merged_labels = labels.clone();
     let mut merged_uv = projected.clone();
     let merged = curved::merge(positions, triangles, &areas, &neighbors, &mut merged_labels, &mut merged_uv, &[]);

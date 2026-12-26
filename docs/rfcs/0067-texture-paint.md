@@ -103,6 +103,27 @@ Island margin pads each side of movable shells in fractions of one tile.
 Pins and unselected UVs take priority and stay fixed. If packing fails,
 reduce the margin or free up space. Auto Unwrap keeps its original defaults.
 
+### Seam unwrap methods
+
+In **Inspect > Unwrap by…**, select one of the three unwrap methods.
+Mark cuts that open the surface into disks or select a patch with an open
+boundary. The solver first tries only those edges and the selection border.
+With **Allow extra cuts**, a failed fit can retry with additional projected
+boundaries. Each new chart still uses the requested method.
+
+- **Conformal** uses a least-squares conformal map with two boundary
+  anchors per disk. Extra charts start from a projection, then limit the
+  conformal step if needed to keep their borders clear.
+- **Angle Based** starts from the conformal fit and minimizes squared
+  corner angle differences with a bounded line search. It uses shared UV
+  coordinates directly, so adjacent triangles agree at every step.
+- **Minimum Stretch** starts from the conformal fit and reduces area-weighted
+  directional stretch. It can move the border before packing.
+
+All three use the existing pin fit after solving. Constraints can change
+distortion. Review the preview before applying. Unsolved charts, incompatible
+pins or unsafe packing leave the previous layout intact.
+
 ### Cylinder Projection
 
 In **Paint > UV view > Inspect**, choose **UV faces** and select a tubular
