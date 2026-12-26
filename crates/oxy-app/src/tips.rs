@@ -257,7 +257,7 @@ commands! {
     Carve => "Carve", "", "Brushes remove clay. Hold Alt to raise for one stroke.";
     Lasso => "Selection shape", "L", "Cycle the active tool’s selection shape. Paint Groups also offers Freehand.";
     MaskGroup => "Mask face group", "Ctrl+M", "Mask the face group under the pointer.";
-    QuickMenu => "Quick menu", "Q", "Hold Q, or right-click the view, for size, strength, focal shift and Raise or Carve next to the cursor.";
+    QuickMenu => "Quick menu", "Q", "Hold Q, or right-click the model, for size, strength, focal shift and Raise or Carve next to the cursor.";
     ClearGroups => "Clear groups", "", "Put every face back in the same group.";
     GrowVisible => "Grow visible", "", "Show one more ring of faces around what is already visible.";
     GrowAllVisible => "Grow all visibility", "", "Reveal the whole welded island for every visible face. Disconnected islands stay hidden.";

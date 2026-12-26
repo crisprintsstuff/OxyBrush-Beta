@@ -997,6 +997,8 @@ pub struct Keymap {
     commands: Vec<(CommandId, Vec<Chord>)>,
     pub nav: Vec<NavRule>,
     pub wheel_zoom: bool,
+    /// Allow a secondary click to open the quick menu even when it misses every visible piece.
+    pub quick_menu_on_empty: bool,
     /// A zoom drag (e.g. Ctrl+right-drag) zooms in when dragged down, as in
     /// ZBrush; otherwise dragging up zooms in.
     pub zoom_drag_down_in: bool,
@@ -1046,6 +1048,7 @@ impl Keymap {
             commands: COMMANDS.iter().map(|c| (c.id, parse_chords(command_defaults(c.id, shortcuts)))).collect(),
             nav: navigation_for(preset),
             wheel_zoom: true,
+            quick_menu_on_empty: true,
             zoom_drag_down_in: preset == Preset::RightDrag,
             invert_wheel_zoom: false,
             snap,
@@ -1343,7 +1346,8 @@ impl Keymap {
         if let Some(k) = self.snap {
             rows.push((format!("{k} while orbiting", k = k.label()), "Snap the view to 45° steps".into()));
         }
-        rows.push(("Right click".into(), "Quick menu at the cursor".into()));
+        let click = if self.quick_menu_on_empty { "Right click" } else { "Right click on the model" };
+        rows.push((click.into(), "Quick menu at the cursor".into()));
         rows.push(("Hover a control".into(), "Read what it does, and its shortcut".into()));
         rows.push(("Press and hold (touch)".into(), "The same explanation; the control does not activate".into()));
         rows.push(("Middle-drag on a panel".into(), "Scroll the panel".into()));
@@ -1352,7 +1356,7 @@ impl Keymap {
         }
         for meta in COMMANDS {
             let keys = self.list(meta.id);
-            if !keys.is_empty() && meta.id != CommandId::QuickMenu {
+            if !keys.is_empty() {
                 rows.push((keys, meta.name.to_string()));
             }
         }
@@ -1364,7 +1368,7 @@ impl Keymap {
             "# OxyBrush keymap {VERSION}. Delete this file to restore the defaults.\n\
              # Unknown lines are kept. A missing command keeps the preset's binding.\n\
              version = {}\npreset = {}\nshortcuts = {}\nsmooth = {}\nmask = {}\ninvert = {}\nsnap = {}\n\
-             wheel_zoom = {}\nzoom_drag_down_in = {}\ninvert_wheel_zoom = {}\nmask_empty = {}\n",
+             wheel_zoom = {}\nzoom_drag_down_in = {}\ninvert_wheel_zoom = {}\nquick_menu_on_empty = {}\nmask_empty = {}\n",
             self.version,
             self.preset.key(),
             self.shortcuts.key(),
@@ -1375,6 +1379,7 @@ impl Keymap {
             self.wheel_zoom,
             self.zoom_drag_down_in,
             self.invert_wheel_zoom,
+            self.quick_menu_on_empty,
             self.mask_empty.token(),
         );
         for rule in &self.nav {
@@ -1504,6 +1509,10 @@ impl Keymap {
                     }
                     _ => false,
                 },
+                "quick_menu_on_empty" => v.parse::<bool>().is_ok_and(|enabled| {
+                    map.quick_menu_on_empty = enabled;
+                    true
+                }),
                 "mask_empty" => MaskEmpty::from_token(v).is_some_and(|m| {
                     map.mask_empty = m;
                     true
@@ -1591,6 +1600,7 @@ impl Keymap {
                     | "wheel_zoom"
                     | "zoom_drag_down_in"
                     | "invert_wheel_zoom"
+                    | "quick_menu_on_empty"
                     | "mask_empty"
                     | "nav"
             ) || key.starts_with("bind.")
@@ -1853,6 +1863,12 @@ fn conflict_banner(ui: &mut egui::Ui, ed: &Editor) {
     }
 }
 
+pub fn quick_menu_preference(ui: &mut egui::Ui, keymap: &mut Keymap) {
+    ui.checkbox(&mut keymap.quick_menu_on_empty, "Right-click empty space for the quick menu").on_hover_text(
+        "Turn off to limit right-clicks to the model. The quick menu shortcut and right-drag navigation still work.",
+    );
+}
+
 fn navigation_section(ui: &mut egui::Ui, ed: &mut Editor) {
     ui.label(egui::RichText::new("Mouse navigation").strong());
     ui.label(
@@ -1882,6 +1898,7 @@ fn navigation_section(ui: &mut egui::Ui, ed: &mut Editor) {
     if ui.button("Add mouse binding").clicked() {
         ed.keymap.nav.push(rule(NavButton::Middle, ModMatch::No, ModMatch::No, ModMatch::No, NavAction::Orbit));
     }
+    quick_menu_preference(ui, &mut ed.keymap);
     ui.checkbox(&mut ed.keymap.wheel_zoom, "Mouse wheel zooms");
     ui.label(egui::RichText::new("Zoom direction").strong());
     ui.checkbox(&mut ed.keymap.zoom_drag_down_in, "Invert zoom drag: drag down to zoom in (as in ZBrush)");
@@ -2270,6 +2287,26 @@ mod tests {
         assert!(again.command_for(chord("numpad1")).is_none());
         assert!(again.is_ctrl_carve());
         assert_eq!(again.preset, Preset::MmbOrbit);
+    }
+
+    #[test]
+    fn quick_menu_on_empty_survives_presets_save_and_import() {
+        let mut map = Keymap::from_text("version = 1\npreset = oxybrush\n");
+        assert!(map.quick_menu_on_empty, "older keymaps keep the original behavior");
+        map.quick_menu_on_empty = false;
+        map.apply_navigation_preset(Preset::Pen);
+        map.apply_shortcuts_preset(ShortcutsPreset::SingleKey);
+        assert!(!map.quick_menu_on_empty);
+        let path = std::env::temp_dir().join(format!("oxy-quick-menu-{}.txt", std::process::id()));
+        map.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(Keymap::from_text(&saved), map);
+        assert_eq!(Keymap::import_text(&saved).unwrap(), map);
+        assert!(map.shortcut_rows().iter().any(|(label, _)| label == "Right click on the model"));
+        assert_eq!(map.command_for(chord("space")), Some(CommandId::QuickMenu));
+        map.reset_all();
+        assert!(map.quick_menu_on_empty);
     }
 
     #[test]

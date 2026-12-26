@@ -41,6 +41,12 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
 
+## Viewport quick menu
+
+1. Right-click the background and check that the quick menu opens. In **Preferences > Keymap**, turn off **Right-click empty space for the quick menu**.
+2. Right-click the background again. The menu should stay closed. Right-click any visible piece or hold the quick menu key (default **Q**) over the background to open it. Check right-drag navigation and the brush shelf context menu.
+3. Restart and check that the choice persists. Export the keymap, enable the checkbox and import the saved keymap. The checkbox should be off again. Restore your original setting.
+
 ## Mask gestures
 
 1. Mask half a sphere. Try Rectangle, Lasso, Circle, Ellipse and Curve. For each shape, Ctrl/Cmd-click the model to blur, then add Alt/Option and click to sharpen. Undo each edit separately.

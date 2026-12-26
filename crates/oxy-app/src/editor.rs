@@ -3409,8 +3409,14 @@ impl Editor {
             return;
         }
         if button != PointerButton::Primary {
-            // A right click (without dragging) opens the quick menu.
-            self.rmb_press = (button == PointerButton::Secondary).then_some(p);
+            // Decide before navigation moves the camera. Any visible piece counts,
+            // even if it isn't active. The default needs no extra raycast.
+            self.rmb_press = (button == PointerButton::Secondary
+                && (self.keymap.quick_menu_on_empty || {
+                    let (origin, direction) = self.camera.ray(self.canvas_local(p), self.canvas_size());
+                    self.pick_piece(origin, direction).is_some()
+                }))
+            .then_some(p);
             let nav_button = if button == PointerButton::Middle { NavButton::Middle } else { NavButton::Right };
             self.drag = self.drag_for_nav(self.keymap.nav_action(nav_button, self.active_modifiers()), button);
             return;
@@ -28221,6 +28227,72 @@ Connections: {
         e.pointer_up();
         assert!(e.quick_menu.is_none(), "a drag pans instead");
         assert_ne!(e.camera.target, target);
+    }
+
+    #[test]
+    fn quick_menu_on_empty_only_filters_background_right_clicks() {
+        let mut e = editor();
+        let empty = Vec2::new(12.0, 12.0);
+        let model = Vec2::new(400.0, 300.0);
+        let click = |e: &mut Editor, at| {
+            e.pointer = Some(at);
+            e.pointer_down(PointerButton::Secondary);
+            e.pointer_up();
+            e.quick_menu.take()
+        };
+        let menu = |pos| Some(QuickMenu { pos, held: false });
+        assert_eq!(click(&mut e, empty), menu(empty));
+        e.keymap.quick_menu_on_empty = false;
+        assert_eq!(click(&mut e, empty), None);
+        e.perform_command(CommandId::QuickMenu);
+        assert_eq!(e.quick_menu.take(), menu(empty), "the command still works anywhere");
+        assert_eq!(click(&mut e, model), menu(model));
+
+        e.add_primitive("cube");
+        e.scene.active_mut().visible = false;
+        assert_eq!(click(&mut e, model), menu(model), "visible inactive piece");
+        e.scene.pieces[0].visible = false;
+        assert_eq!(click(&mut e, model), None, "hidden pieces count as background");
+        e.replace_document(Scene::empty(), None);
+        assert_eq!(click(&mut e, model), None);
+        e.keymap.quick_menu_on_empty = true;
+        assert_eq!(click(&mut e, model), menu(model));
+    }
+
+    #[test]
+    fn quick_menu_on_empty_uses_the_clicked_pane_and_keeps_navigation() {
+        use crate::split_view::{SplitLayout, pane_rects};
+
+        let mut e = editor();
+        e.keymap.quick_menu_on_empty = false;
+        e.set_split(SplitLayout::LeftRight);
+        let [x, y, w, h] = pane_rects(e.split, e.canvas_full, e.split_ratio)[1];
+        let pos = Vec2::new(x + w * 0.5, y + h * 0.5);
+        e.pointer = Some(pos);
+        e.pointer_down(PointerButton::Secondary);
+        e.pointer_up();
+        assert_eq!(e.active_pane, 1);
+        assert_eq!(e.quick_menu.take(), Some(QuickMenu { pos, held: false }));
+
+        let empty = Vec2::new(x + 12.0, y + 12.0);
+        let target = e.camera.target;
+        e.pointer = Some(empty);
+        e.pointer_down(PointerButton::Secondary);
+        e.pointer_moved(empty + Vec2::new(24.0, 0.0));
+        e.pointer_up();
+        assert_ne!(e.camera.target, target);
+        assert!(e.quick_menu.is_none());
+
+        e.keymap.apply_navigation_preset(keymap::Preset::RightDrag);
+        e.pointer_down(PointerButton::Secondary);
+        assert!(matches!(e.drag, Drag::Orbit));
+        e.pointer_up();
+        e.modifiers.ctrl = true;
+        e.pointer_down(PointerButton::Secondary);
+        assert!(matches!(e.drag, Drag::Zoom));
+        e.pointer_up();
+        assert!(e.quick_menu.is_none());
+        assert_eq!(e.history.undo_labels().count(), 0);
     }
 
     #[test]

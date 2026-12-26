@@ -2169,6 +2169,7 @@ fn settings_keymap_tab(ui: &mut Ui, ed: &mut Editor) {
         }
     }
     ui.label(RichText::new(ed.keymap.preset.description()).weak().small());
+    keymap::quick_menu_preference(ui, &mut ed.keymap);
     ui.add_space(6.0);
 
     ui.separator();
