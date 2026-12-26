@@ -56,6 +56,13 @@ Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and ti
 
 Project a cube and check for six separate sides, no overlap and a readable checker on the back and bottom. Rotate the box, cancel, and try a single selected side. Verify pins and surrounding corners before and after undo.
 
+## UV snapping
+
+1. In **Paint > UV view > Inspect**, select a point and press W. Check that snapping starts off. In **Snap…**, choose **Pixel corners**, set a 2048 × 1024 texture and use **Snap now**. Check alignment at high zoom. Repeat with **Pixel centers** and with a point outside the base tile.
+2. Select a shell and choose **Grid** with 10 divisions. Drag an arrow across a grid line with some sideways drift. Only the chosen axis should change. The ring shows the snapped pivot. Check that release matches the preview, Escape cancels a drag and Undo and Redo each take one step.
+3. In **Cursor** mode, right-click to position the cursor. Try a nearby drag and a distant **Snap now**. In **UV point** mode, try a seam copy on another shell. Check that a moving point never targets itself. Verify ordinary selection gestures still work away from the gizmo.
+4. Pin the target point. Snap another selection to it. Verify the target and unrelated coordinates stay fixed. Select a pinned shell and check the move is blocked. Try a point move that would collapse or flip a triangle. Verify the rejection leaves no undo step. Save and reopen after a successful move and check UVs and pins.
+
 ## Advanced UV packing
 
 1. In **Paint > UV view**, open an existing multi-shell layout. Pin one point and select that shell and two others in **UV shells**. Leave at least one unselected.

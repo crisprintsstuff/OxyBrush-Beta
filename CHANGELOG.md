@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **UV snapping.** Move UVs to pixel corners or centers, grid intersections, the UV cursor or an unselected UV point. Use the center grip or constrain the move to U or V. Snapping protects pins and starts off.
+
 - **Advanced UV packing.** Preview a pack at a chosen texture size and pixel spacing. Keep pinned shells in place, lock orientation or scale independently, and check stretch and overlap before applying.
 
 - **Frame selected UVs.** Press F in UV Inspect to frame the selected points, edges, faces or shells in the UV pane and on the model. Pan and zoom either view independently afterward. [RFC 0067](docs/rfcs/0067-texture-paint.md#frame-selected-uvs)
