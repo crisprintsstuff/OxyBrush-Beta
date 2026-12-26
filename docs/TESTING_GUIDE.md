@@ -229,6 +229,13 @@ UV edits leave the texture pixels in place. Moving or rebuilding islands changes
 2. Preview Relax or Re-unwrap island and check that the marker stays on the same UV coordinates. Apply and undo the edit. Pinning incompatible points should report a conflict while keeping the saved layout.
 3. Save and reopen the project. Confirm the markers remain, then choose **Clear pins** and check that Undo restores them.
 
+## Live Unwrap
+
+1. Open **Paint > UV view > Inspect** on an unwrapped mesh. Turn on **Checker**. Pin a point on the current shell and a point on another shell. Select an adjacent unpinned point.
+2. With **Live Unwrap** off, use Move to pull the point toward a nearby edge. Check stretch and overlap with **UV checks**, then undo. Turn on **Live Unwrap** and repeat the move. Confirm nearby interior points respond in the UV pane and the checker changes on the model during the drag.
+3. Press Esc before releasing and check that the original layout remains. Drag again and release. Check that the preview matches the saved result, pins and unrelated shells stay fixed and one Undo restores the entire edit. Redo, save and reopen.
+4. Repeat with edges, faces, mixed pinned and unpinned selections, snapping, Scale and Rotate. Try dragging across a neighboring triangle or into another shell. Check that unsafe placements leave the layout unchanged. In shell mode verify that a pinned shell cannot be moved while Live Unwrap is enabled.
+
 ## Advanced UV pinning
 
 1. In **Paint > UV view > Inspect**, select the edge on just one side of a seam. With the pointer in the UV pane, press **P** twice. Check that only the selected endpoints have green markers. One Undo should remove both pins. Redo should restore both.

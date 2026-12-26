@@ -15824,7 +15824,16 @@ mod tests {
     }
 
     fn uv_frame(ed: &mut Editor, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        uv_frame_sized(ed, ctx, events, egui::vec2(800., 600.))
+    }
+
+    fn uv_frame_sized(
+        ed: &mut Editor,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        size: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
             ed.uv_view_canvas(ui, rect);
         });
@@ -16942,6 +16951,127 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.uv_pins().len(), 12);
         ed.undo_scene();
         assert!(!ed.can_undo());
+    }
+
+    #[test]
+    fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
+        use egui::{Event, Modifiers, PointerButton};
+        for cancel in [true, false] {
+            let mut positions = Vec::new();
+            let mut triangles = Vec::new();
+            for y in 0..5 {
+                for x in 0..5 {
+                    positions.push(Vec3::new(x as f32, y as f32, 0.));
+                    let i = y * 5 + x;
+                    if y < 4 && x < 4 {
+                        triangles.extend([[i, i + 1, i + 6], [i, i + 6, i + 5]]);
+                    }
+                }
+            }
+            let mut data = Mesh::new(positions, triangles).to_data();
+            data.uv = data
+                .triangles
+                .iter()
+                .map(|t| t.map(|v| data.positions[v as usize].truncate() * 0.2 + Vec2::splat(0.1)))
+                .collect();
+            let pin = data.uv.as_flattened().iter().position(|p| p.distance(Vec2::new(0.3, 0.5)) < 0.001).unwrap();
+            data.uv_pins = vec![pin as u32];
+            let mut ed = editor_with_uv_card();
+            ed.scene = Scene::new(Piece::new("Live UV grid", Mesh::from_data(data)));
+            let original = ed.scene.active().mesh.to_data();
+            ed.show_panels = true;
+            ed.uv_view.open = true;
+            let ctx = egui::Context::default();
+            uv_frame(&mut ed, &ctx, vec![]);
+            let target = ed.uv_target().unwrap();
+            ed.uv_view.finish_test_layout(target);
+            click_uv_button(&mut ed, &ctx, "UV points");
+            click_uv_button(&mut ed, &ctx, "Live Unwrap");
+            assert!(ed.uv_transform_shortcut(crate::keymap::Chord::parse("w").unwrap()));
+            // Leave enough canvas below the point tools for a drag to
+            // exceed the click threshold without crossing a grid cell.
+            let frame = |ed: &mut Editor, events| uv_frame_sized(ed, &ctx, events, egui::vec2(1440., 1080.));
+            frame(&mut ed, vec![]);
+            let mut dots = frame(&mut ed, vec![])
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Circle(c) if c.radius == 1.6 => Some(c.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            dots.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+            assert_eq!(dots.len(), 25);
+            let start = dots[12];
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut ed, vec![Event::PointerMoved(start), button(start, true)]);
+            frame(&mut ed, vec![button(start, false)]);
+            assert_eq!(ed.uv_view.selection_count(), 1);
+            let start = frame(&mut ed, vec![])
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Circle(c) if c.radius == 6. && c.stroke.width == 1.5 => Some(c.center),
+                    _ => None,
+                })
+                .expect("move gizmo");
+            frame(&mut ed, vec![Event::PointerMoved(start)]);
+            frame(&mut ed, vec![button(start, true)]);
+            let end = start + egui::vec2(12., -4.);
+            frame(&mut ed, vec![Event::PointerMoved(end)]);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let preview = loop {
+                frame(&mut ed, vec![]);
+                if let Some(draft) = ed.uv_view.inspection(target).and_then(|i| i.draft) {
+                    break draft.corners.to_vec();
+                }
+                assert!(std::time::Instant::now() < until, "no live checker preview");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            assert_eq!(original, ed.scene.active().mesh.to_data());
+            assert_eq!(preview.as_flattened()[pin], original.uv.as_flattened()[pin]);
+            assert!(
+                preview
+                    .as_flattened()
+                    .iter()
+                    .zip(original.uv.as_flattened())
+                    .any(|(a, b)| a != b && *b != Vec2::splat(0.5))
+            );
+            if cancel {
+                frame(
+                    &mut ed,
+                    vec![Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+                frame(&mut ed, vec![button(end, false)]);
+                assert!(!ed.can_undo());
+                assert_eq!(original, ed.scene.active().mesh.to_data());
+                assert!(ed.uv_view.inspection(target).is_none_or(|i| i.draft.is_none()));
+                continue;
+            }
+            frame(&mut ed, vec![button(end, false)]);
+            while !ed.can_undo() {
+                assert!(std::time::Instant::now() < until, "{}", ed.status);
+                frame(&mut ed, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let after = ed.scene.active().mesh.to_data();
+            assert_eq!(after.uv, preview);
+            assert_eq!(after.uv_pins, original.uv_pins);
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            ed.redo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), after);
+        }
     }
 
     #[test]

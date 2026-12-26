@@ -38,7 +38,7 @@ pub(super) struct Selection<'a> {
 }
 
 impl Selection<'_> {
-    fn pinned(&self) -> bool {
+    pub(super) fn pinned(&self) -> bool {
         self.pins.iter().any(|&pin| {
             let i = pin as usize;
             self.layout
