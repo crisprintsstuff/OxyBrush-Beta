@@ -42,6 +42,27 @@ all its points, edges and faces. Until the selection changes, each switch
 uses the original selection, so returning to the original mode restores
 even a single point or a partial border.
 
+### Check a committed UV layout
+
+In **Paint → UV view → Inspect**, open **UV checks** beside the island
+count. Run the same directional stretch and positive-area overlap checks
+as an unwrap preview on the current layout, even for imported UVs. Show
+the search limit if the overlap check is incomplete. Shared edges and
+point contacts do not count. Both faces of an overlap count.
+
+**Density** compares linear texel density on each triangle to the mapped
+surface as a whole, or to one chosen UV shell. Use the square root of
+total absolute UV area divided by total model area for the reference.
+A mirrored triangle has the same density as its unmirrored counterpart.
+Ignore unmapped UVs and zero-area model faces. Flag below 0.8× in blue
+and above 1.25× in orange. Changing the reference changes only the display.
+
+Counts refer to triangles. Select a result to switch to **UV faces** and
+pick complete UV polygons. Shift adds and Ctrl/Cmd removes. Both views
+use the same flags and keep the checker available. Diagnostics do not
+change UVs, pins, seam marks, textures or project history. Recheck after
+geometry or UV edits and discard obsolete background results.
+
 ### Select UV faces
 
 Choose **UV faces** in Inspect. Click a polygon on the model or in the

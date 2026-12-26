@@ -56,6 +56,13 @@ Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and ti
 
 Project a cube and check for six separate sides, no overlap and a readable checker on the back and bottom. Rotate the box, cancel, and try a single selected side. Verify pins and surrounding corners before and after undo.
 
+## UV checks
+
+1. In **Paint > UV view > Inspect**, open **UV checks** beside the island count. Switch between **Stretch**, **Overlap** and **Density**. Compare both panes with the checker on and off.
+2. In **UV shells**, pick one shell and choose **Use shell** in Density. Compare the result with **All**. Blue marks low density, orange marks high density.
+3. Try stacked UVs and borders that only touch. **Select overlaps** should pick both stacked faces and skip touching borders. Try Shift to add and Ctrl/Cmd to remove. Close the checks and verify the selection remains.
+4. Move a shell, undo and redo. Check that the flags update. Opening and closing checks should leave pins, seam marks and history untouched.
+
 ## Smart UV Project
 
 Project a bent strip at 10° and 70°. Check for more cuts at 10°. Mark the fold and check that it stays split at 70°. Change the margin, preview, apply and undo. Check pins and unselected corners.
