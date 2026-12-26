@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod array_tests;
 mod brush;
+#[cfg(test)]
+mod color_tests;
 mod groups;
 #[cfg(test)]
 mod nested_tests;
@@ -20,7 +22,7 @@ use oxy_doc::sdf::SdfModel;
 use oxy_doc::{Piece, Scene};
 use oxy_history::Step;
 use oxy_mesh::Mesh;
-use oxy_mesh::sdf::{BakeOptions, OperandStyle, OperandStyles};
+use oxy_mesh::sdf::{BakeOptions, ColorBlendMode, OperandStyle, OperandStyles};
 use oxy_topo::sdf_model::{
     self, BrushOperation, Group, MeshSource, Operation, PreviewPages, Primitive, Shape, Stack, StrokePreviewCache,
 };
@@ -46,6 +48,7 @@ pub(crate) struct Draft {
     shapes: Vec<Primitive>,
     groups: Vec<Group>,
     pub(crate) styles: OperandStyles,
+    pub(crate) color_blend_mode: ColorBlendMode,
     anchor: Vec3,
     selected: usize,
     selected_group: Option<usize>,
@@ -116,6 +119,7 @@ impl Draft {
             shapes,
             groups: Vec::new(),
             styles: OperandStyles::default(),
+            color_blend_mode: ColorBlendMode::Continuous,
             anchor,
             selected: 0,
             selected_group: None,
@@ -204,6 +208,7 @@ impl Draft {
             model.primitives != self.shapes
                 || model.groups != self.groups
                 || model.styles != self.styles
+                || model.color_blend_mode != self.color_blend_mode
                 || model.brush_strokes != self.brushes.strokes
                 || model.resolution != self.resolution
                 || model.adaptive_detail != self.adaptive_detail
@@ -276,6 +281,7 @@ pub(crate) fn open(ed: &mut Editor) {
     let mut draft = Draft::new(anchor, model.primitives.clone(), span);
     draft.groups.clone_from(&model.groups);
     draft.styles = model.styles;
+    draft.color_blend_mode = model.color_blend_mode;
     draft.selected = selected;
     draft.source = model.source.clone();
     draft.resolution = model.resolution;
@@ -440,6 +446,7 @@ fn schedule(ed: &mut Editor) {
     let (id, revision, shapes) = (draft.id, draft.revision, draft.shapes.clone());
     let groups = draft.groups.clone();
     let styles = draft.styles;
+    let mode = draft.color_blend_mode;
     let source = draft.source.clone();
     let strokes = draft.brushes.strokes.clone();
     let pending = draft.brushes.pending();
@@ -471,10 +478,10 @@ fn schedule(ed: &mut Editor) {
                 .map(DraftPreview::Pages)
         } else {
             cache
-                .mesh_with_styles_and_options(
+                .mesh_with_appearance(
                     source.as_ref(),
                     Stack { primitives: &shapes, groups: &groups },
-                    &styles,
+                    styles.appearance(mode),
                     &strokes,
                     pending.as_ref(),
                     resolution,
@@ -599,13 +606,14 @@ fn bake_mesh(ed: &mut Editor, guides: bool) {
         let (source, shapes, strokes) = (draft.source.clone(), draft.shapes.clone(), draft.brushes.strokes.clone());
         let groups = draft.groups.clone();
         let styles = draft.styles;
+        let mode = draft.color_blend_mode;
         let adaptive_detail = draft.adaptive_detail;
         let bake_options = draft.bake_options;
         ed.start_draft_job(BAKE_JOB.into(), move || {
-            let mesh = sdf_model::bake_stack_with_styles_and_options(
+            let mesh = sdf_model::bake_stack_with_appearance(
                 source.as_ref(),
                 Stack { primitives: &shapes, groups: &groups },
-                &styles,
+                styles.appearance(mode),
                 &strokes,
                 resolution,
                 adaptive_detail,
@@ -695,6 +703,7 @@ pub(crate) fn save_model(ed: &mut Editor) {
     model.brush_strokes = draft.brushes.strokes;
     model.adaptive_detail = draft.adaptive_detail;
     model.bake_options = draft.bake_options;
+    model.color_blend_mode = draft.color_blend_mode;
     let model = Box::new(model);
     if let Some((id, _)) = target {
         let piece = ed.scene.get_mut(id).expect("target checked above");
@@ -977,6 +986,13 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                             "Keep fine triangles around volume strokes and use larger triangles on smooth areas.",
                         )
                         .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Color blending");
+                        changed |= ui.selectable_value(&mut draft.color_blend_mode, ColorBlendMode::Legacy, "Legacy")
+                            .on_hover_text("Use the original colors, including a constant mix across chamfers.").changed();
+                        changed |= ui.selectable_value(&mut draft.color_blend_mode, ColorBlendMode::Continuous, "Continuous")
+                            .on_hover_text("Fade between colors across smooth and chamfered joins.").changed();
+                    });
                     ui.horizontal(|ui| {
                         ui.label("Mesh smoothing passes");
                         changed |= ui

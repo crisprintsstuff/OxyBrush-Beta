@@ -72,6 +72,7 @@ pub(super) struct Snapshot {
     primitives: Vec<Primitive>,
     groups: Vec<Group>,
     styles: OperandStyles,
+    mode: ColorBlendMode,
     strokes: Vec<BrushStroke>,
     pending: Option<BrushStroke>,
     resolution: u32,
@@ -124,6 +125,32 @@ impl StrokePreviewCache {
         adaptive_detail: bool,
         options: BakeOptions,
     ) -> Result<PreviewPages, &'static str> {
+        self.pages_with_appearance(
+            source,
+            stack,
+            styles.appearance(ColorBlendMode::Legacy),
+            strokes,
+            pending,
+            resolution,
+            adaptive_detail,
+            options,
+        )
+    }
+
+    /// Use the editable recipe's color mode together with its original style indices.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pages_with_appearance(
+        &mut self,
+        source: Option<&Arc<MeshSource>>,
+        stack: Stack<'_>,
+        appearance: Appearance<'_>,
+        strokes: &[BrushStroke],
+        pending: Option<&BrushStroke>,
+        resolution: u32,
+        adaptive_detail: bool,
+        options: BakeOptions,
+    ) -> Result<PreviewPages, &'static str> {
+        let Appearance { styles, mode } = appearance;
         let same_document = self.styled.as_ref().is_some_and(|old| {
             old.resolution == resolution
                 && old.adaptive == adaptive_detail
@@ -151,12 +178,12 @@ impl StrokePreviewCache {
             // Swatches can influence distant copies through groups, blends
             // and symmetry. Resample colors without touching the contour.
             let mut updates = Vec::new();
-            if old.styles != *styles {
+            if old.styles != *styles || old.mode != mode {
                 let sample = appearance::color_sampler(
                     source.map(Arc::as_ref),
                     stack,
                     OperandMirrors::default(),
-                    styles,
+                    appearance,
                     old.center,
                 );
                 updates = old
@@ -173,6 +200,7 @@ impl StrokePreviewCache {
                     })
                     .collect();
                 old.styles = *styles;
+                old.mode = mode;
             }
             return Ok(PreviewPages { reset: false, updates });
         }
@@ -180,7 +208,7 @@ impl StrokePreviewCache {
             source.map(Arc::as_ref),
             stack,
             OperandMirrors::default(),
-            styles,
+            appearance,
             options,
             |geometry, _| match self.evaluate(
                 source,
@@ -217,6 +245,7 @@ impl StrokePreviewCache {
             primitives: stack.primitives.to_vec(),
             groups: stack.groups.to_vec(),
             styles: *styles,
+            mode,
             strokes: strokes.to_vec(),
             pending: pending.cloned(),
             resolution,
@@ -369,6 +398,32 @@ mod tests {
         assert!(!recolored.reset && (1..count).contains(&recolored.updates.len()));
         styles.shapes[3].color = Some([0, 0, 255]);
         assert!(draw(&rows, &styles).updates.is_empty());
+    }
+
+    #[test]
+    fn changing_color_mode_replaces_only_affected_pages() {
+        use ColorBlendMode::{Continuous, Legacy};
+        let (mut rows, styles) = scene();
+        rows[1].blend = 0.19;
+        rows[1].blend_profile = oxy_mesh::sdf::BlendProfile::Chamfer;
+        let stack = Stack::flat(&rows);
+        let mut cache = StrokePreviewCache::default();
+        let mut pages = FxHashMap::default();
+        let options = BakeOptions::default();
+        for (i, mode) in [Legacy, Continuous, Legacy].into_iter().enumerate() {
+            let look = styles.appearance(mode);
+            let delta = cache.pages_with_appearance(None, stack, look, &[], None, 48, false, options).unwrap();
+            assert_eq!(delta.reset, i == 0);
+            assert!(!delta.updates.is_empty());
+            if i > 0 {
+                assert!(delta.updates.len() < pages.len());
+            }
+            for (key, mesh) in delta.updates {
+                pages.insert(key, mesh.unwrap());
+            }
+            let fresh = crate::model::bake_stack_with_appearance(None, stack, look, &[], 48, false, options).unwrap();
+            assert!(facets(pages.values()) == facets(&fresh));
+        }
     }
 
     #[test]

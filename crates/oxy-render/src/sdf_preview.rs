@@ -473,8 +473,16 @@ impl SdfPass {
         }
     }
 
-    pub(super) fn set(&mut self, preview: Option<SdfPreview<'_>>, mirrors: OperandMirrors, styles: &OperandStyles) {
-        self.scene = preview.and_then(|preview| Scene::new(preview, mirrors, styles));
+    pub(super) fn set(
+        &mut self,
+        preview: Option<SdfPreview<'_>>,
+        mirrors: OperandMirrors,
+        appearance: oxy_mesh::sdf::Appearance<'_>,
+    ) {
+        self.scene = preview.and_then(|preview| Scene::new(preview, mirrors, appearance.styles));
+        if let Some(scene) = &mut self.scene {
+            scene.group_count[2] = u32::from(appearance.mode == oxy_mesh::sdf::ColorBlendMode::Continuous);
+        }
         if self.scene.is_none() {
             self.coarse = None;
         }

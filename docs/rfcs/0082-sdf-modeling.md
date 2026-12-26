@@ -1056,3 +1056,37 @@ Use the same value for `SdfModel.bake_options`. Existing calls and older recipes
 use zero passes. Only nonzero counts require SDFM v31, which appends one byte
 (1–4) to the v30 layout. Earlier readers can open the embedded mesh without
 editing the new recipe. See `crates/oxy-app/tests/data/smoothing-v31.oxb`.
+
+## Boolean color blending
+
+**Color blending** applies to the whole editable model. New OxyBrush SDF
+drafts use **Continuous**. Open an existing recipe and choose **Continuous**
+to opt in, or **Legacy** to restore its original weights. Use **Update model**
+and save to retain the choice. Mesh smoothing is independent.
+
+Legacy smooth joins use a linear ramp and legacy chamfers mix both colors
+equally across the bevel. Continuous joins use the same linear RGB space
+and operation-specific signed distances as before. For positive width,
+compute `t = clamp(0.5 + 0.5 * (a - b) / width, 0, 1)` and give the incoming
+color weight `t * t * (3 - 2 * t)`. Both ends now have zero slope. The center
+of a smooth transition is steeper. Neither mode changes geometry, hard joins,
+paint-only falloff or explicit group color overrides. Baked colors are sampled
+at mesh vertices, so very narrow transitions need sufficient mesh resolution.
+
+For compatibility, `SdfModel::new` and the previous styling APIs use Legacy.
+When creating a new project, use
+`.with_color_blend_mode(oxy_mesh::sdf::ColorBlendMode::Continuous)`.
+On load, always use the stored `model.color_blend_mode`. Pass
+`model.styles.appearance(model.color_blend_mode)` in place of the styles
+reference to `bake_stack_with_appearance`, `bake_colored_stack_with_appearance`,
+`StrokePreviewCache::mesh_with_appearance` and `pages_with_appearance`.
+Each takes `model.bake_options` last. Pass the same appearance to
+`ViewportRenderer::set_sdf_preview_with_appearance`.
+
+SDFM v32 stores a smoothing byte (0–4) and a required mode byte (1) after
+the v30 fields. Older versions always imply Legacy. Switching back writes
+the minimum version needed for the other settings. Readers without v32
+support can use the embedded mesh. Compare the editable fixtures
+`boolean-colors-legacy-v29.oxb` and `boolean-colors-continuous-v32.oxb`
+in `crates/oxy-app/tests/data`. Both contain the same three overlapping
+spheres, a smooth join, a nested chamfered group and a gold color-only mask.

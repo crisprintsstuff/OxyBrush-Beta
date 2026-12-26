@@ -11,7 +11,7 @@ pub use array::{ArraySpace, ExpandedStack, LinearArray};
 pub use hierarchy::{GroupTransform, MAX_GROUP_DEPTH, OperandSource, OperandSources};
 mod operand_symmetry;
 mod spline;
-pub use appearance::{OperandStyle, OperandStyles};
+pub use appearance::{Appearance, ColorBlendMode, OperandStyle, OperandStyles};
 pub use operand_symmetry::{MAX_RADIAL_REPETITIONS, MAX_SYMMETRY_EVALUATIONS, OperandSymmetry};
 pub use spline::{
     MAX_SPLINE_CONTROLS, MAX_SPLINE_SAMPLES, SplineControl, SplinePoints, spline_distance, tapered_spline_distance,
