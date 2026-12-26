@@ -4310,7 +4310,7 @@ fn current_pickers(ui: &mut Ui, ed: &mut Editor, stacked: bool, compact: bool) {
 }
 
 fn view_actions(ui: &mut Ui, ed: &mut Editor) {
-    if tips::button_km(ui, &ed.keymap, "Frame scene", Cmd::Frame).clicked() {
+    if tips::button_km(ui, &ed.keymap, "Frame", Cmd::Frame).clicked() && !ed.frame_uv_selection() {
         ed.frame();
     }
     if tips::button_km(ui, &ed.keymap, "Zoom in", Cmd::ZoomIn).clicked() {
@@ -5183,7 +5183,9 @@ fn view_buttons(ui: &mut Ui, ed: &mut Editor) {
         }
         ui.separator();
     }
-    if widgets::icon_button(ui, Icon::Frame, false, true, &Cmd::Frame.tip_in(&ed.keymap)).clicked() {
+    if widgets::icon_button(ui, Icon::Frame, false, true, &Cmd::Frame.tip_in(&ed.keymap)).clicked()
+        && !ed.frame_uv_selection()
+    {
         ed.frame();
     }
     let ppp = ed.pixels_per_point;

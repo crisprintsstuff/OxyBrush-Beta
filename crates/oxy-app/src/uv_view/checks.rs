@@ -304,33 +304,40 @@ impl Checks {
 }
 
 impl UvView {
-    pub(super) fn check_controls(&mut self, ui: &mut Ui, mesh: Option<&Mesh>) {
+    /// Return whether the user asked to frame the current selection.
+    pub(super) fn inspection_controls(&mut self, ui: &mut Ui, mesh: Option<&Mesh>) -> bool {
+        let selected = self.selection_count() > 0;
         let checks = &mut self.checks;
-        let Some(layout) = &self.layout else {
+        let (Some(layout), Some(mesh), Some(target)) = (&self.layout, mesh, self.target) else {
             checks.overlay = None;
-            return;
+            return false;
         };
-        let (Some(mesh), Some(target)) = (mesh, self.target) else { return };
         if layout.count == 0 {
             checks.overlay = None;
-            return;
+            return false;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.small(format!("{} UV islands", layout.count));
-            if ui
-                .add(egui::Button::new("UV checks").small().selected(checks.open))
-                .on_hover_text("Find stretched or overlapping UVs and compare texel density")
-                .clicked()
-            {
-                checks.open = !checks.open;
-            }
-        });
+        let frame = ui
+            .horizontal_wrapped(|ui| {
+                ui.small(format!("{} UV islands", layout.count));
+                if ui
+                    .add(egui::Button::new("UV checks").small().selected(checks.open))
+                    .on_hover_text("Find stretched or overlapping UVs and compare texel density")
+                    .clicked()
+                {
+                    checks.open = !checks.open;
+                }
+                ui.add_enabled(selected, egui::Button::new("Frame selected").small())
+                    .on_hover_text("Frame the selection in UV view and on the model")
+                    .on_disabled_hover_text("Select UV points, edges, faces or shells")
+                    .clicked()
+            })
+            .inner;
         if !checks.open {
             checks.ready = None;
             checks.overlay = None;
             checks.reference = None;
             checks.controls_height = 0.;
-            return;
+            return frame;
         }
         checks.update(ui.ctx(), (target, mesh.edit_version()), layout, mesh);
         let shell = match (self.component, self.selected.as_slice()) {
@@ -348,6 +355,7 @@ impl UvView {
             self.set_component(Component::Face);
             self.select_hits(hits, change);
         }
+        frame
     }
 }
 

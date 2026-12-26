@@ -22,6 +22,7 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 mod checks;
 mod edges;
 mod faces;
+mod frame;
 mod island_seams;
 mod island_transform;
 mod line;
@@ -191,6 +192,7 @@ impl GroupCuts {
 }
 
 enum LayoutAction {
+    FrameSelected,
     MarkSuggested,
     Waypoint(seam_path::Action),
     Unwrap,
@@ -1539,7 +1541,9 @@ impl UvView {
         // Keep this row in place until a dropped shell commits. Removing it
         // would change the canvas scale between release and the background edit.
         if can_check {
-            ui.add_enabled_ui(pending.is_none(), |ui| self.check_controls(ui, mesh));
+            if ui.add_enabled_ui(pending.is_none(), |ui| self.inspection_controls(ui, mesh)).inner {
+                action = Some(LayoutAction::FrameSelected);
+            }
         } else {
             self.checks.clear_overlay();
         }
@@ -1853,6 +1857,10 @@ impl Editor {
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
         match self.uv_view.panel(&mut pane_ui, message, mark_target, has_textures, piece.map(|p| &p.mesh)) {
+            Some(LayoutAction::FrameSelected) => {
+                self.frame_uv_selection();
+                ui.ctx().request_repaint();
+            }
             Some(LayoutAction::MarkSuggested) => {
                 if let Some(edges) = self.suggested_seams().map(<[_]>::to_vec) {
                     self.commit_seam_edges(&edges, "suggestions");

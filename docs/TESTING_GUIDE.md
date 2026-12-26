@@ -56,6 +56,14 @@ Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and ti
 
 Project a cube and check for six separate sides, no overlap and a readable checker on the back and bottom. Rotate the box, cancel, and try a single selected side. Verify pins and surrounding corners before and after undo.
 
+## Frame selected UVs
+
+1. In Paint > UV view > Inspect, select a point. Click **Frame selected**. Confirm it is centered in each view with room around it. Press **F** with an edge, face and shell selected. Repeat with Move active.
+2. Pick a seam on the model. Check that both UV copies fit. Pick just one side in the UV pane and confirm only that side determines the UV framing.
+3. In **UV checks** select stretched faces, then frame them in a narrow viewport. Repeat in orthographic and perspective views. Keep the camera angle and projection unchanged.
+4. Orbit the model, then pan the UV pane. Each action should move just one view. **Fit UVs** should leave the camera alone. Clear the selection and confirm F frames the active piece again.
+5. Confirm the selection, pins and UV coordinates survived framing and Undo still targets the last edit.
+
 ## UV checks
 
 1. In **Paint > UV view > Inspect**, open **UV checks** beside the island count. Switch between **Stretch**, **Overlap** and **Density**. Compare both panes with the checker on and off.

@@ -42,6 +42,26 @@ all its points, edges and faces. Until the selection changes, each switch
 uses the original selection, so returning to the original mode restores
 even a single point or a partial border.
 
+### Frame selected UVs
+
+In **Paint → UV view → Inspect**, use **Frame selected** beside the island
+count or the Frame command (F or Ctrl+0 by default). This centers the
+UV pane and the active 3D view on the current points, edges, faces or
+shells once. The camera keeps its viewing direction, roll, lens and
+projection. A single point leaves some surrounding detail visible.
+Geometry on the far side of the model can still require an orbit.
+
+A model pick on a seam can include several UV copies. A UV pick includes
+only the chosen copies, even when unrelated shells overlap. To inspect
+stretch or density, select the flagged faces in **UV checks** and press F.
+Panning, orbiting and zooming remain independent. **Fit UVs** restores
+the full layout in the UV pane alone.
+
+The shortcut respects custom bindings. With no selection, outside Inspect,
+in a layout preview or with **Paint on model** enabled, the regular Frame
+command keeps its usual behavior. Framing does not change the selection,
+UVs, pins, seams, paint or undo history.
+
 ### Check a committed UV layout
 
 In **Paint → UV view → Inspect**, open **UV checks** beside the island

@@ -12582,7 +12582,9 @@ impl Editor {
                 E::None
             }
             C::Frame => {
-                self.frame_active();
+                if !self.frame_uv_selection() {
+                    self.frame_active();
+                }
                 E::None
             }
             C::ZoomIn => {
@@ -16651,6 +16653,38 @@ mod tests {
         ed.redo_scene();
         ed.redo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), packed);
+    }
+
+    #[test]
+    fn uv_frame_button_and_rebound_command_target_the_same_quad() {
+        use crate::keymap::{Chord, CommandId};
+        let mut ed = editor_with_uv_card();
+        ed.canvas = [0., 0., 508., 600.];
+        set_uv_card_diagonals(&ed.scene.active().mesh);
+        let original = ed.scene.active().mesh.to_data();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV faces");
+        let hit = ed.retopo_project(Vec3::new(-0.75, 0.2, 0.)).unwrap();
+        assert!(ed.pick_uv_component(hit));
+        assert!(ed.uv_transform_shortcut(Chord::parse("w").unwrap()));
+        click_uv_button(&mut ed, &ctx, "Frame selected");
+        let framed = ed.camera;
+        assert_eq!(framed.target, Vec3::new(-0.5, 0., 0.));
+        click_uv_button(&mut ed, &ctx, "Fit UVs");
+        assert_eq!(ed.camera, framed);
+        ed.frame_active();
+        assert_eq!(ed.camera.target, Vec3::ZERO);
+        let key = Chord::parse("home").unwrap();
+        ed.keymap.set_chord(CommandId::Frame, Some(0), key);
+        ed.perform_command(ed.keymap.command_for(key).unwrap());
+        assert_eq!(ed.camera, framed);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
     }
 
     #[test]

@@ -679,7 +679,7 @@ fn view_menu(ed: &Editor) -> Vec<Node> {
         .map(|&look| check(MenuId::Inactive(look), look.label(), ed.view.inactive_look == look))
         .collect();
     vec![
-        cmd(Cmd::Frame, "Frame scene"),
+        cmd(Cmd::Frame, "Frame"),
         cmd(Cmd::ZoomIn, "Zoom in"),
         cmd(Cmd::ZoomOut, "Zoom out"),
         sub(
