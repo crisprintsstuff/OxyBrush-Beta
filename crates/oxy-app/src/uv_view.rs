@@ -13,7 +13,9 @@ use oxy_mesh::{Mesh, render_material::MAX_TEXTURE_PAINT_TRIANGLES};
 use oxy_render::{ModelingEdge, ModelingEdgeStyle, UvDraft, UvInspection};
 use oxy_topo::unwrap::UnwrapSolver;
 use oxy_topo::unwrap::{ExtraCuts, UnwrapError, UnwrapReview};
-use oxy_topo::uv_edit::{self, AlignMode, CylinderProjection, Projection, ProjectionAxis, SphereProjection, UvEdge};
+use oxy_topo::uv_edit::{
+    self, AlignMode, CylinderProjection, IslandScaleStats, Projection, ProjectionAxis, SphereProjection, UvEdge,
+};
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
@@ -206,6 +208,7 @@ enum LayoutRequest {
     Unwrap,
     UnwrapGroups(GroupCuts),
     Pack(Option<Vec<u32>>),
+    AverageScale { selected: Option<Vec<u32>>, pack: bool },
     Edge(EdgeEdit),
     Merge { mode: uv_edit::MergeMode, selection: Vec<u32>, fans: Vec<u32> },
     Relax,
@@ -256,6 +259,7 @@ enum DraftOperation {
     FollowQuads { quads: usize, previous_stretch: usize, outside_base_tile: bool },
     Align(AlignMode),
     Pack,
+    AverageScale { stats: IslandScaleStats, previous_stretch: usize, previous_overlap: Option<usize> },
     Unwrap { outside_base_tile: bool },
     UnwrapGroups { mode: GroupCuts, borders: usize, extra: usize, outside_base_tile: bool },
     Cut { outside_base_tile: bool },
@@ -692,6 +696,7 @@ impl UvView {
                     if !matches!(
                         draft.operation,
                         DraftOperation::Pack
+                            | DraftOperation::AverageScale { .. }
                             | DraftOperation::RelaxSelected { .. }
                             | DraftOperation::UnwrapFaces { .. }
                             | DraftOperation::FollowQuads { .. }
@@ -957,6 +962,42 @@ impl UvView {
                 {
                     action = Some(LayoutAction::Edit(LayoutRequest::Pack(Some(self.selected.clone()))));
                 }
+                let average = ui.add_enabled(
+                    mapped && !self.regions.enabled,
+                    egui::Button::new("Average Island Scale…").wrap_mode(egui::TextWrapMode::Extend),
+                );
+                if average.enabled() {
+                    egui::Popup::menu(&average).show(|ui| {
+                        ui.small("Match texel density. Pinned shells stay fixed.");
+                        for (label, only_selected, pack) in [
+                            ("Selected shells", true, false),
+                            ("All shells", false, false),
+                            ("Scale and pack selected", true, true),
+                            ("Scale and pack all", false, true),
+                        ] {
+                            if only_selected && pack {
+                                ui.separator();
+                            }
+                            let ready = !only_selected || (shells && self.selected.len() >= 2);
+                            let tip = if pack {
+                                "Fit the scaled shells in the base tile. Other UVs stay fixed."
+                            } else {
+                                "Scale around each shell’s center and preserve total UV area. Check overlap before applying."
+                            };
+                            if ui.add_enabled(ready, egui::Button::new(label))
+                                .on_disabled_hover_text("Select at least two unpinned UV shells")
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                action = Some(LayoutAction::Preview(LayoutRequest::AverageScale {
+                                    selected: only_selected.then(|| self.selected.clone()),
+                                    pack,
+                                }));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 if ui
                     .add_enabled(mapped, egui::Button::new("Relax UVs"))
                     .on_hover_text("Reduce stretch while holding island borders and pins in place")
@@ -1045,6 +1086,18 @@ impl UvView {
                 }
                 DraftOperation::ReunwrapIsland { outside_base_tile: true, .. } => {
                     ui.small("The rebuilt island is outside the base tile.");
+                }
+                DraftOperation::AverageScale { stats, .. } => {
+                    let placement = if stats.packed { "Packed" } else { "In place" };
+                    ui.small(format!("{placement} · {} shells · {} pinned shells skipped", stats.shells, stats.pinned));
+                    ui.small(format!("Texel density spread {:.3}× → {:.3}×", stats.before_ratio, stats.after_ratio))
+                        .on_hover_text("Highest divided by lowest density among scaled shells. 1× means equal texture detail per surface area.");
+                    if !stats.packed && (stats.outside_base_tile || !draft.review.overlapping.is_empty()) {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Check overlaps and tile bounds. Cancel and try Scale and pack to refit.",
+                        );
+                    }
                 }
                 DraftOperation::RelaxSelected { faces, .. } => {
                     ui.small(format!("{faces} selected triangles · Borders and pins fixed"));
@@ -1401,7 +1454,8 @@ impl UvView {
                 }
                 let stretch = draft.review.stretched.len();
                 let stretch_label = match draft.operation {
-                    DraftOperation::Relax { previous_stretch }
+                    DraftOperation::AverageScale { previous_stretch, .. }
+                    | DraftOperation::Relax { previous_stretch }
                     | DraftOperation::ProjectPiece { previous_stretch, .. }
                     | DraftOperation::StitchChain { previous_stretch, .. } => {
                         format!("Stretch ({previous_stretch} → {stretch})")
@@ -1424,11 +1478,15 @@ impl UvView {
                     .on_hover_text(
                         "Highlight UV triangles that stretch more than twice as much in one direction as another",
                     );
-                ui.checkbox(
-                    &mut draft.show_overlap,
-                    egui::RichText::new(format!("Overlap ({})", draft.review.overlapping.len())).color(OVERLAP_COLOR),
-                )
-                .on_hover_text("Highlight UV triangles that share area with another triangle");
+                let overlap = draft.review.overlapping.len();
+                let overlap_label = match draft.operation {
+                    DraftOperation::AverageScale { previous_overlap: Some(before), .. } => {
+                        format!("Overlap ({before} → {overlap})")
+                    }
+                    _ => format!("Overlap ({overlap})"),
+                };
+                ui.checkbox(&mut draft.show_overlap, egui::RichText::new(overlap_label).color(OVERLAP_COLOR))
+                    .on_hover_text("Highlight UV triangles that share area with another triangle");
             });
             if !draft.review.overlap_complete {
                 ui.small("Overlap check reached its search limit. Some overlaps may still be present.");
@@ -1965,7 +2023,10 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let transform = request.transform();
-        let source_islands = if matches!(&request, LayoutRequest::Pack(_) | LayoutRequest::Edge(EdgeEdit::Preview(_))) {
+        let source_islands = if matches!(
+            &request,
+            LayoutRequest::Pack(_) | LayoutRequest::AverageScale { .. } | LayoutRequest::Edge(EdgeEdit::Preview(_))
+        ) {
             let Some(layout) = self.uv_view.ready(target.layout) else { return };
             layout.islands.clone()
         } else {
@@ -1973,7 +2034,7 @@ impl Editor {
         };
         let positions = if commit
             && (transform.is_some()
-                || !source_islands.is_empty()
+                || (!source_islands.is_empty() && !matches!(request, LayoutRequest::AverageScale { .. }))
                 || matches!(request, LayoutRequest::Align(..) | LayoutRequest::Merge { .. }))
         {
             Vec::new()
@@ -2017,7 +2078,8 @@ impl Editor {
                 || unwrap_faces
                 || matches!(
                     request,
-                    LayoutRequest::RelaxShells(_)
+                    LayoutRequest::AverageScale { .. }
+                        | LayoutRequest::RelaxShells(_)
                         | LayoutRequest::Align(..)
                         | LayoutRequest::Merge { .. }
                         | LayoutRequest::FollowQuads(_)
@@ -2039,6 +2101,7 @@ impl Editor {
                 LayoutRequest::SplitFaces => "Splitting selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
+                LayoutRequest::AverageScale { .. } => "Averaging UV island scale…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
                 LayoutRequest::Edge(EdgeEdit::Preview(_)) => "Fitting UV borders…",
                 LayoutRequest::Merge { .. } => "Merging UV points…",
@@ -2100,6 +2163,25 @@ impl Editor {
                             })
                             .map_err(|error| error.to_string())
                     }
+                    LayoutRequest::AverageScale { selected, pack } => uv_edit::average_island_scale(
+                        &positions,
+                        &triangles,
+                        &uvs,
+                        &source_islands,
+                        selected.as_deref(),
+                        &pins,
+                        pack,
+                    )
+                    .map(|result| {
+                        let before = oxy_topo::unwrap::review_layout(&positions, &triangles, &uvs);
+                        let operation = DraftOperation::AverageScale {
+                            stats: result.stats,
+                            previous_stretch: before.stretched.len(),
+                            previous_overlap: before.overlap_complete.then_some(before.overlapping.len()),
+                        };
+                        (operation, result.corners, Vec::new())
+                    })
+                    .map_err(|error| error.to_string()),
                     LayoutRequest::Pack(selected) => {
                         oxy_topo::unwrap::pack_islands(&uvs, &source_islands, selected.as_deref())
                             .map(|corners| (DraftOperation::Pack, corners, Vec::new()))
@@ -2418,6 +2500,7 @@ impl Editor {
                 matches!(
                     draft.operation,
                     DraftOperation::Transform { .. }
+                        | DraftOperation::AverageScale { .. }
                         | DraftOperation::RelaxSelected { .. }
                         | DraftOperation::UnwrapFaces { .. }
                         | DraftOperation::FollowQuads { .. }
@@ -2447,14 +2530,14 @@ impl Editor {
         }
         let mut draft = self.uv_view.draft.take().expect("current UV draft");
         // Rounding a tiny gap to f32 must never weld a slit in a shell.
-        if matches!(draft.operation, DraftOperation::Pack)
+        if matches!(draft.operation, DraftOperation::Pack | DraftOperation::AverageScale { .. })
             && self
                 .uv_view
                 .layout
                 .as_ref()
                 .is_none_or(|before| before.islands != draft.layout.islands || before.fans != draft.layout.fans)
         {
-            self.status = "Packing would change UV connectivity. The layout is unchanged.".into();
+            self.status = "This edit would change UV connectivity. The layout is unchanged.".into();
             return false;
         }
         let piece = self.scene.active_mut();
@@ -2473,6 +2556,7 @@ impl Editor {
                 | DraftOperation::Align(_)
                 | DraftOperation::Merge { .. }
                 | DraftOperation::Pack
+                | DraftOperation::AverageScale { .. }
                 | DraftOperation::RelaxSelected { .. }
                 | DraftOperation::UnwrapFaces { .. }
                 | DraftOperation::FollowQuads { .. }
@@ -2481,7 +2565,8 @@ impl Editor {
         );
         let outside_tile = matches!(
             &draft.operation,
-            DraftOperation::Unwrap { outside_base_tile: true }
+            DraftOperation::AverageScale { stats: IslandScaleStats { outside_base_tile: true, .. }, .. }
+                | DraftOperation::Unwrap { outside_base_tile: true }
                 | DraftOperation::ProjectPiece { outside_base_tile: true, .. }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
                 | DraftOperation::Merge { outside_base_tile: true }
@@ -2500,6 +2585,7 @@ impl Editor {
             DraftOperation::Align(AlignMode::Horizontal) => ("Align UVs horizontally", "Aligned UVs horizontally"),
             DraftOperation::Align(AlignMode::Vertical) => ("Align UVs vertically", "Aligned UVs vertically"),
             DraftOperation::Pack => ("Pack UV shells", "Packed UV shells"),
+            DraftOperation::AverageScale { .. } => ("Average island scale", "Matched UV shell texel density"),
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
             DraftOperation::UnwrapGroups { mode, .. } => match mode {
                 GroupCuts::Marks => ("Unwrap seam regions", "Applied seam region UV layout"),
@@ -3076,6 +3162,53 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(3));
             frame(editor, ctx);
         }
+    }
+
+    #[test]
+    fn average_island_scale_keeps_pinned_and_unselected_shells_through_preview_and_history() {
+        let mut data = oxy_mesh::MeshData::default();
+        for i in 0..4 {
+            let p = glam::Vec3::X * (i * 2) as f32;
+            data.positions.extend([p, p + glam::Vec3::X, p + glam::Vec3::Y]);
+            data.triangles.push([i * 3, i * 3 + 1, i * 3 + 2]);
+            let origin = Vec2::new(0.05 + i as f32 * 0.24, 0.1);
+            let size = 0.05 * (i + 1) as f32;
+            data.uv.push([origin, origin + Vec2::X * size, origin + Vec2::Y * size]);
+        }
+        data.uv_pins = vec![0];
+        let mut ed = paint_editor(Mesh::from_data(data));
+        let ctx = egui::Context::default();
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_pending_layout();
+        let before = ed.scene.active().mesh.to_data();
+        let ids = ed.uv_view.layout.as_ref().unwrap().islands.clone();
+        let selected = ids[..3].to_vec();
+        for &id in &selected {
+            ed.uv_view.select_island(Some(id), Modify::Add);
+        }
+        let request = |pack| LayoutRequest::AverageScale { selected: Some(selected.clone()), pack };
+        preview(&mut ed, &ctx, request(false));
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        ed.cancel_unwrap();
+        assert_eq!(ed.uv_view.selected, selected);
+        preview(&mut ed, &ctx, request(true));
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        let DraftOperation::AverageScale { stats, .. } = draft.operation else { panic!() };
+        assert_eq!((stats.shells, stats.pinned), (2, 1));
+        assert!(stats.after_ratio < 1.00001 && stats.before_ratio > 1.1);
+        assert!(draft.review.overlap_complete && draft.review.overlapping.is_empty());
+        let expected = draft.layout.corners.clone();
+        assert!(ed.apply_unwrap());
+        let after = ed.scene.active().mesh.to_data();
+        assert_eq!(after.uv, expected);
+        assert_eq!(after.uv[0], before.uv[0]);
+        assert_eq!(after.uv[3], before.uv[3]);
+        assert_eq!(after.uv_pins, before.uv_pins);
+        assert_eq!(ed.uv_view.selected, selected);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
     }
 
     #[test]

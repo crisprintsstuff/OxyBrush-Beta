@@ -822,6 +822,32 @@ charts to their pins and distribute the remaining adjustment over unpinned
 points. If the constraints would collapse, fold, or overlap the rebuilt
 layout, report the conflict and keep the saved layout available.
 
+### Average Island Scale
+
+Use **Paint → UV view → Average Island Scale…** to match the average texture
+detail per unit of surface across **Selected shells** or **All shells**.
+Select at least two shells in UV shells mode for the selected commands.
+A pin anywhere in a shell locks the entire shell and excludes it from the
+target. Unselected shells and unmapped faces keep their original coordinates.
+
+For each eligible shell, sum absolute UV triangle areas and corresponding
+3D triangle areas in model space. Its linear density is the square root of
+UV area divided by surface area, in tiles per model unit. The target uses
+the totals over all eligible shells. Scale uniformly by target divided by
+current density about each shell's UV area centroid. This preserves the
+combined UV area and the shape of each shell, including mirrored shells.
+A spread within 0.02% of equal is already matched for in-place scaling.
+
+The preview shows the highest divided by the lowest eligible density before
+and after scaling. A spread of 1× means equal shell averages. Stretch and
+overlap counts cover the whole layout. Enlarging a shell in place may
+overlap another shell or cross a tile edge. Choose **Scale and pack selected**
+or **Scale and pack all** to fit the same movable shells into the base tile
+with a common packing scale. Fixed UVs act as obstacles. Packing cannot
+repair self-overlap inside a shell. If no safe placement fits, the command
+leaves the layout unchanged. Cancel to discard the preview or apply it in
+one undoable step.
+
 ### Pack existing UV islands
 
 In **Paint → UV view**, **Pack all** fits the existing shells into the
