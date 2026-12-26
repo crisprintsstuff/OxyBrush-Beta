@@ -549,6 +549,9 @@ fn fs_uv(
         let light = dot(shaded.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let dim = uv_display.z != 0u && uv_display.z != region;
         shaded.color = vec4<f32>(select(tint, vec3<f32>(0.085), dim) * (0.38 + 1.35 * light), shaded.color.a);
+    } else if ((uv_display.w & 8u) != 0u && i.uv_island > 1u) {
+        let tint = linear_vertex_paint(i.uv_island);
+        shaded.color = vec4<f32>(mix(shaded.color.rgb, tint, 0.62), shaded.color.a);
     } else if (i.uv_island != 0u && i.uv_island == uv_display.z) {
         // Keep the surface legible behind selected points or edges.
         let component_fill = (uv_display.w & 4u) != 0u;

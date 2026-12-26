@@ -15978,6 +15978,48 @@ mod tests {
     }
 
     #[test]
+    fn uv_checks_select_both_overlapping_quads_without_editing_the_project() {
+        let mut ed = editor_with_uv_card();
+        let mesh = &mut ed.scene.active_mut().mesh;
+        set_uv_card_diagonals(mesh);
+        let mut stacked = mesh.uvs().to_vec();
+        for p in stacked.iter_mut().flatten() {
+            if p.x >= 0.6 {
+                p.x -= 0.6;
+            }
+        }
+        assert!(mesh.swap_uvs(&mut stacked));
+        assert!(mesh.swap_uv_pins(&mut vec![0, 9]));
+        let original = mesh.to_data();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        let target = ed.uv_target().unwrap();
+        ed.uv_view.finish_test_layout(target);
+        click_uv_button(&mut ed, &ctx, "UV checks");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ed.uv_view.inspection(target).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            uv_frame(&mut ed, &ctx, vec![]);
+        }
+        click_uv_button(&mut ed, &ctx, "Overlap");
+        let overlay = ed.uv_view.inspection(target).unwrap();
+        assert_eq!(overlay.selected, Some(oxy_render::UvInspection::CHECKS));
+        assert!(overlay.islands.iter().all(|&label| label > 1));
+        let revision = overlay.draft.unwrap().revision;
+        click_uv_button(&mut ed, &ctx, "Select overlaps (4)");
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        assert_eq!(ed.uv_view.inspection(target).unwrap().draft.unwrap().revision, revision);
+        click_uv_button(&mut ed, &ctx, "UV checks");
+        assert_ne!(ed.uv_view.inspection(target).unwrap().selected, Some(oxy_render::UvInspection::CHECKS));
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_cylinder_projects_only_picked_faces_and_undoes_once() {
         check_uv_face_edit("Preview selected faces");
     }

@@ -110,6 +110,7 @@ fn xray_and_glass_respect_opaque_depth() {
     let settings = ViewSettings { ambient_occlusion: 0.0, cavity: 0.0, ..Default::default() };
     let regions = std::cell::Cell::new(None);
     let fill = std::cell::Cell::new(None);
+    let fill_mode = std::cell::Cell::new(oxy_render::UvInspection::COMPLETE_FACE);
     let mut render = |settings: &ViewSettings, items: &[DrawItem], plane: Option<ReferencePlane>| -> Vec<u8> {
         if let Some((labels, revision)) = fill.get() {
             viewport.sync_base_color(
@@ -121,7 +122,7 @@ fn xray_and_glass_respect_opaque_depth() {
                 Some(oxy_render::UvInspection {
                     islands: labels,
                     checker: true,
-                    selected: Some(oxy_render::UvInspection::COMPLETE_FACE),
+                    selected: Some(fill_mode.get()),
                     draft: Some(oxy_render::UvDraft { corners: reversed.uvs(), revision }),
                 }),
             );
@@ -536,6 +537,26 @@ fn xray_and_glass_respect_opaque_depth() {
         assert_ne!(first == original, second == original);
         let tint = if first == original { second } else { first };
         assert!(tint[0] > tint[2], "warm selection tint: {tint:?}");
+    }
+    // UV checks tint only flagged triangles. Switching checks replaces
+    // cached labels even when the piece and UV coordinates do not change.
+    const COOL: u32 = oxy_render::UvInspection::check_tint([74, 161, 255]);
+    const WARM: u32 = oxy_render::UvInspection::check_tint([255, 128, 44]);
+    fill_mode.set(oxy_render::UvInspection::CHECKS);
+    fill.set(Some((&[COOL, 1][..], 3)));
+    let cool = render(&settings, &[mapped], None);
+    fill.set(Some((&[1, WARM][..], 4)));
+    let warm = render(&settings, &[mapped], None);
+    for (x, y) in [(24, 24), (40, 40)] {
+        let original = sample(&card, x, y);
+        let low = sample(&cool, x, y);
+        let high = sample(&warm, x, y);
+        assert_ne!(low == original, high == original);
+        if low != original {
+            assert!(low[2] > low[0]);
+        } else {
+            assert!(high[0] > high[2]);
+        }
     }
     fill.set(None);
 

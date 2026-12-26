@@ -153,6 +153,15 @@ impl UvInspection<'_> {
     /// for a light fill over the committed UVs. The draft revision tracks
     /// changes to the labels alone, so painted textures remain visible.
     pub const COMPLETE_FACE: u32 = 0x8000_0000;
+
+    /// Per-triangle UV checks over the saved texture or checker. In this
+    /// mode labels are 0 for unmapped, 1 for clear, or a packed sRGB tint.
+    /// Use a fresh draft revision when replacing the labels.
+    pub const CHECKS: u32 = 0x8000_0001;
+
+    pub const fn check_tint([r, g, b]: [u8; 3]) -> u32 {
+        u32::from_le_bytes([r, g, b, 255])
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2275,9 +2284,10 @@ impl ViewportRenderer {
         }
         let selected = inspection.and_then(|state| state.selected).unwrap_or(0);
         let component_fill = regions.is_none() && selected == UvInspection::COMPLETE_FACE;
+        let checks = regions.is_none() && selected == UvInspection::CHECKS;
         let textures = [previews.base_color, previews.material].map(|preview| {
             preview
-                .filter(|_| draft.is_none() || component_fill)
+                .filter(|_| draft.is_none() || component_fill || checks)
                 .map(|preview| match preview {
                     BaseColorPreview::Stored { texture, baked_vertex_color } => {
                         (texture.size, &*texture.rgb, BaseColorSource::Stored(texture.rgb.clone()), baked_vertex_color)
@@ -2298,7 +2308,8 @@ impl ViewportRenderer {
             selected,
             u32::from(textures[0].as_ref().is_some_and(|(_, _, _, baked)| *baked))
                 | (u32::from(textures[1].is_some()) << 1)
-                | (u32::from(component_fill) << 2),
+                | (u32::from(component_fill) << 2)
+                | (u32::from(checks) << 3),
         ];
         let geometry = (
             mesh.topology_version(),

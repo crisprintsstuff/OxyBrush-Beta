@@ -19,6 +19,7 @@ use oxy_topo::uv_edit::{
 
 use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
+mod checks;
 mod edges;
 mod faces;
 mod island_seams;
@@ -75,6 +76,7 @@ pub(crate) struct UvView {
     merge: merge::MergeTools,
     projection: Projection,
     checker: bool,
+    checks: checks::Checks,
     paint_on_model: bool,
     edge_editor: EdgeEditor,
     island_editor: IslandEditor,
@@ -151,27 +153,14 @@ impl LayoutDraft {
     }
 
     fn highlights(&self, view: &edges::UvCanvas, [lo, hi]: [Vec2; 2]) -> egui::Mesh {
-        let mut highlights = egui::Mesh::default();
-        for (shown, faces, color) in [
-            (self.show_stretch, &self.review.stretched, STRETCH_COLOR),
-            (self.show_overlap, &self.review.overlapping, OVERLAP_COLOR),
-        ] {
-            if !shown {
-                continue;
-            }
-            let tint = color.gamma_multiply(0.55);
-            for &face in faces {
-                let points @ [a, b, c] = self.layout.corners[face];
-                if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all() {
-                    let start = highlights.vertices.len() as u32;
-                    for point in points {
-                        highlights.colored_vertex(view.screen(point), tint);
-                    }
-                    highlights.add_triangle(start, start + 1, start + 2);
-                }
-            }
-        }
-        highlights
+        self.layout.highlights(
+            view,
+            [lo, hi],
+            [
+                (if self.show_stretch { &self.review.stretched } else { &[] }, STRETCH_COLOR),
+                (if self.show_overlap { &self.review.overlapping } else { &[] }, OVERLAP_COLOR),
+            ],
+        )
     }
 }
 
@@ -672,6 +661,9 @@ impl UvView {
             });
         }
         let layout = self.ready(target)?;
+        if let Some(checks) = self.checks.inspection(layout, self.checker) {
+            return Some(checks);
+        }
         if !self.face_overlay.is_empty() {
             return Some(self.face_overlay.inspection(layout, self.checker));
         }
@@ -1542,11 +1534,22 @@ impl UvView {
                 ui.small("Overlap check reached its search limit. Some overlaps may still be present.");
             }
         }
+        let can_check =
+            showing_components && !self.paint_on_model && !show_regions && self.seam_tool == SeamTool::Inspect;
+        // Keep this row in place until a dropped shell commits. Removing it
+        // would change the canvas scale between release and the background edit.
+        if can_check {
+            ui.add_enabled_ui(pending.is_none(), |ui| self.check_controls(ui, mesh));
+        } else {
+            self.checks.clear_overlay();
+        }
         let Some(layout) = self.draft.as_ref().map(|draft| &draft.layout).or(self.layout.as_ref()) else {
             ui.label(message);
             return action;
         };
-        ui.small(format!("{} UV islands", layout.count));
+        if !can_check || layout.count == 0 {
+            ui.small(format!("{} UV islands", layout.count));
+        }
         if layout.count == 0 {
             return action;
         }
@@ -1711,6 +1714,11 @@ impl UvView {
             wire.append(selected_dots);
         }
         wire.paint(&painter, layout.edges.len());
+        // At fit zoom the wire can cover entire triangles on dense layouts.
+        // Tint over it so those flags are still visible.
+        if live.is_none() {
+            self.checks.paint(&painter, layout, &view, [visible_lo, visible_hi]);
+        }
         if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, show_proposed: true, .. }) =
             &self.draft
         {
