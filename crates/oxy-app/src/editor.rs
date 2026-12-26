@@ -16868,6 +16868,116 @@ mod tests {
     }
 
     #[test]
+    fn uv_snap_grid_axis_drag_commits_the_preview_and_respects_pins() {
+        use egui::{Event, Modifiers as Keys, vec2};
+        for pinned in [false, true] {
+            let mut ed = editor_with_uv_card();
+            ed.show_panels = true;
+            ed.uv_view.open = true;
+            if pinned {
+                assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut vec![0]));
+            }
+            let before = ed.scene.active().mesh.to_data();
+            let ctx = egui::Context::default();
+            uv_frame(&mut ed, &ctx, vec![]);
+            ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+            let pos = ed.camera.project(Vec3::new(-0.5, 0., 0.), ed.canvas_size()).unwrap();
+            assert!(ed.pick_uv_component(pos));
+            assert!(ed.uv_transform_shortcut(crate::keymap::Chord::parse("w").unwrap()));
+            click_uv_button(&mut ed, &ctx, "Snap…");
+            uv_frame(&mut ed, &ctx, vec![]);
+            click_uv_button(&mut ed, &ctx, "Grid");
+            uv_frame(&mut ed, &ctx, vec![]);
+            click_uv_button(&mut ed, &ctx, "Snap · Grid…");
+            let bounds = |shapes: Vec<egui::epaint::ClippedShape>| {
+                let mut rect = egui::Rect::NOTHING;
+                for shape in shapes {
+                    if let egui::Shape::LineSegment { points, stroke } = shape.shape
+                        && stroke.color == egui::Color32::from_rgb(80, 194, 252)
+                    {
+                        for p in points {
+                            rect.extend_with(p);
+                        }
+                    }
+                }
+                assert!(rect.is_positive());
+                rect
+            };
+            let shell = bounds(uv_frame(&mut ed, &ctx, vec![]));
+            let start = shell.center() + vec2(25., 0.);
+            // Move 0.07 UV along U with perpendicular pointer drift.
+            let end = start + vec2(0.175 * shell.width(), 16.);
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Keys::NONE,
+            };
+            uv_frame(&mut ed, &ctx, vec![Event::PointerMoved(start)]);
+            uv_frame(&mut ed, &ctx, vec![button(start, true)]);
+            let live = bounds(uv_frame(&mut ed, &ctx, vec![Event::PointerMoved(end)]));
+            let distance = if pinned { 0. } else { 0.1 };
+            let shift = vec2(distance * shell.width() / 0.4, 0.);
+            assert!(live.center().distance(shell.center() + shift) < 0.01);
+            assert_eq!(ed.scene.active().mesh.uvs(), before.uv);
+            uv_frame(&mut ed, &ctx, vec![button(end, false)]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !pinned && !ed.can_undo() {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                uv_frame(&mut ed, &ctx, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(ed.can_undo(), !pinned);
+            for (a, b) in before.uv.iter().flatten().zip(ed.scene.active().mesh.uvs().iter().flatten()) {
+                assert_eq!(a.y, b.y);
+                let dx = if a.x < 0.5 { distance } else { 0. };
+                assert!((b.x - a.x - dx).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn uv_snap_moves_the_shell_as_one_edit_and_preserves_other_uvs_and_pins() {
+        let mut ed = editor_with_uv_card();
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut vec![0]));
+        let before = ed.scene.active().mesh.to_data();
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let pos = ed.camera.project(Vec3::new(0.5, 0., 0.), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_component(pos));
+        assert!(ed.uv_transform_shortcut(crate::keymap::Chord::parse("w").unwrap()));
+        click_uv_button(&mut ed, &ctx, "Snap…");
+        uv_frame(&mut ed, &ctx, vec![]);
+        click_uv_button(&mut ed, &ctx, "Pixel corners");
+        uv_frame(&mut ed, &ctx, vec![]);
+        click_uv_button(&mut ed, &ctx, "Snap now");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ed.can_undo() {
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            uv_frame(&mut ed, &ctx, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let after = ed.scene.active().mesh.to_data();
+        let offset = Vec2::X * (1638. / 2048. - 0.8);
+        for (a, b) in before.uv.iter().zip(&after.uv) {
+            if a[0].x < 0.5 {
+                assert_eq!(a, b);
+            } else {
+                assert_eq!(a.map(|p| p + offset), *b);
+            }
+        }
+        assert_eq!(after.uv_pins, before.uv_pins);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
+    #[test]
     fn uv_transform_keys_and_handle_drags_leave_selection_gestures_available() {
         use crate::keymap::Chord;
         use egui::{Event, Modifiers as Keys, Pos2, vec2};

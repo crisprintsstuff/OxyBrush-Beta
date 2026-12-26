@@ -6,7 +6,7 @@ use oxy_topo::uv_edit::MergeMode;
 use super::edges::UvCanvas;
 
 pub(super) struct MergeTools {
-    cursor: Vec2,
+    pub(super) cursor: Vec2,
     distance: f32,
 }
 

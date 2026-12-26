@@ -985,6 +985,31 @@ match to join shells. Unrelated vertices can share a UV position without
 becoming connected. A merge can increase stretch or introduce overlap.
 Check texture placement after moving UVs.
 
+### UV snapping
+
+In **Inspect**, activate **Move** (W) and open **Snap…**. Start with
+snapping off. Snap a single UV point directly. For multiple points,
+edges, faces or shells, translate the selection by its bounding box
+center so all selected UVs keep their relative spacing. U and V arrows
+adjust only their own coordinate. The center grip moves both.
+
+- **Pixel corners** and **Pixel centers** use the chosen texture width
+  and height. **Grid** uses equal subdivisions of each UV tile.
+- **Cursor** uses the Merge cursor. Right-click the UV pane to place it.
+- **UV point** targets a mapped point outside the selection, including
+  a pinned point or the matching point on another shell.
+
+Drag near a point or cursor to attract the center within 12 screen points.
+A ring marks an acquired target. **Snap now** aligns directly without the
+distance limit. Grid lines appear when the spacing is at least six screen
+points. Pixel centers are halfway between the pixel boundaries. To keep
+thin triangles intact, whole shells use a common translation rounded to
+the nearest single-precision step near the edge of the unit tile.
+Numeric offsets remain explicit. A selected pin blocks the move while
+snapping is active. Reject collapsed or
+flipped triangles. Escape cancels a drag. A completed move uses one Undo
+step. Check for overlap after moving, as with other manual transforms.
+
 ### Transform UV components
 
 In Inspect, use **W** to move, **E** to scale and **R** to rotate UVs.

@@ -2,7 +2,10 @@ use egui::{Color32, CursorIcon, DragValue, Event, Painter, PointerButton, Pos2, 
 use glam::{DAffine2, Vec2};
 use oxy_topo::uv_edit::IslandTransform;
 
-use super::edges::UvCanvas;
+use super::{
+    edges::UvCanvas,
+    snapping::{Selection, Snap},
+};
 use crate::widgets::{self, Icon};
 
 pub(super) fn primary_release(response: &Response) -> Option<(Pos2, egui::Modifiers)> {
@@ -171,6 +174,8 @@ pub(super) struct IslandEditor {
     tool: Option<Tool>,
     values: IslandTransform,
     drag: Option<Drag>,
+    snap: Snap,
+    acquired: bool,
 }
 
 impl IslandEditor {
@@ -190,6 +195,7 @@ impl IslandEditor {
 
     pub(super) fn cancel(&mut self) {
         self.drag = None;
+        self.acquired = false;
         self.values = IslandTransform::default();
     }
 
@@ -197,7 +203,22 @@ impl IslandEditor {
         self.tool.is_some()
     }
 
-    pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Option<Vec2>) -> Option<DAffine2> {
+    pub(super) fn snapping(&self) -> bool {
+        self.tool == Some(Tool::Move) && self.snap.enabled()
+    }
+
+    pub(super) fn paint_grid(&self, painter: &Painter, view: &UvCanvas) {
+        if self.tool == Some(Tool::Move) {
+            self.snap.paint_grid(painter, view);
+        }
+    }
+
+    pub(super) fn show_cursor(&self) -> bool {
+        self.tool == Some(Tool::Move) && self.snap.cursor()
+    }
+
+    pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Option<Vec2>, selection: &Selection<'_>) -> Option<DAffine2> {
+        let mut snapped = None;
         ui.horizontal_wrapped(|ui| {
             ui.label("Transform");
             for (tool, icon, hint) in [
@@ -210,6 +231,9 @@ impl IslandEditor {
                     self.cancel();
                 }
             }
+            if self.tool == Some(Tool::Move) {
+                snapped = self.snap.controls(ui, selection, pivot);
+            }
         });
 
         let tool = self.tool?;
@@ -219,7 +243,7 @@ impl IslandEditor {
         }
         let mut preview = false;
         ui.horizontal_wrapped(|ui| {
-            if pivot.is_none() {
+            if pivot.is_none() || (tool == Tool::Move && self.snap.blocked(selection)) {
                 ui.disable();
             }
             match tool {
@@ -245,6 +269,9 @@ impl IslandEditor {
             }
             preview = ui.add_enabled(!self.values.is_identity(), egui::Button::new("Transform")).clicked();
         });
+        if snapped.is_some() {
+            return snapped;
+        }
         let pivot = pivot?;
         preview.then(|| {
             let mut transform = std::mem::take(&mut self.values);
@@ -261,9 +288,15 @@ impl IslandEditor {
         view: &UvCanvas,
         pivot: Vec2,
         release: Option<Pos2>,
+        selection: &Selection<'_>,
     ) -> (bool, Option<DAffine2>) {
         let Some(tool) = self.tool else { return (false, None) };
         let gizmo = Gizmo::new(view.screen(pivot), response.rect);
+        self.acquired = false;
+        let blocked = tool == Tool::Move && self.snap.blocked(selection);
+        if blocked && response.hover_pos().is_some_and(|p| gizmo.hit(tool, p).is_some()) {
+            response.clone().on_hover_text("Snapping holds pinned UVs fixed. Deselect or unpin them to move.");
+        }
         if response.ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.cancel();
             return (true, None);
@@ -289,7 +322,23 @@ impl IslandEditor {
         if (response.dragged_by(PointerButton::Primary) || stopped)
             && let Some(pos) = release.filter(|_| stopped).or_else(|| response.interact_pointer_pos())
         {
-            drag.update(tool, pos, pivot, view.scale);
+            if blocked {
+                drag.preview = DAffine2::IDENTITY;
+            } else {
+                drag.update(tool, pos, pivot, view.scale);
+                if tool == Tool::Move
+                    && let Some(mut delta) =
+                        self.snap.translation(selection, pivot, drag.preview.translation, 12. / f64::from(view.scale))
+                {
+                    match drag.handle {
+                        Handle::U => delta.y = 0.,
+                        Handle::V => delta.x = 0.,
+                        _ => {}
+                    }
+                    drag.preview = DAffine2::from_translation(delta);
+                    self.acquired = true;
+                }
+            }
         }
         if stopped || !response.is_pointer_button_down_on() || release.is_some() {
             let preview = drag.preview;
@@ -312,6 +361,9 @@ impl IslandEditor {
             response.ctx.set_cursor_icon(CursorIcon::Grab);
         }
         gizmo.paint(painter, tool, hot);
+        if self.acquired {
+            painter.circle_stroke(center, 10., Stroke::new(2., super::PROPOSED_COLOR));
+        }
     }
 
     pub(super) fn live_transform(&self) -> Option<DAffine2> {

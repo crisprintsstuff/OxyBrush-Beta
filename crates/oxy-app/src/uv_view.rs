@@ -33,6 +33,7 @@ mod seam_loop;
 mod seam_mirror;
 mod seam_path;
 mod selection;
+mod snapping;
 mod wire;
 use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
 use island_transform::{IslandEditor, primary_release};
@@ -1435,8 +1436,16 @@ impl UvView {
             } else {
                 layout.point_pivot(&transform_fans)
             };
-            let transform =
-                ui.add_enabled_ui(pending.is_none(), |ui| self.island_editor.controls(ui, transform_pivot)).inner;
+            let selection = snapping::Selection {
+                layout,
+                fans: &transform_fans,
+                shells: if self.component == Component::Shell { &self.selected } else { &[] },
+                pins,
+                cursor: self.merge.cursor,
+            };
+            let transform = ui
+                .add_enabled_ui(pending.is_none(), |ui| self.island_editor.controls(ui, transform_pivot, &selection))
+                .inner;
             if let Some(transform) = transform {
                 action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
             }
@@ -1586,7 +1595,14 @@ impl UvView {
         self.hovered_uv = response.hover_pos().map(|pos| view.uv(pos));
         let release = primary_release(&response);
         let (captured, finished) = transform_pivot.filter(|_| pending.is_none()).map_or((false, None), |pivot| {
-            self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos))
+            let selection = snapping::Selection {
+                layout,
+                fans: &transform_fans,
+                shells: if self.component == Component::Shell { &self.selected } else { &[] },
+                pins,
+                cursor: self.merge.cursor,
+            };
+            self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos), &selection)
         });
         if let Some(transform) = finished {
             action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
@@ -1613,6 +1629,9 @@ impl UvView {
                     );
                 }
             }
+        }
+        if transforming {
+            self.island_editor.paint_grid(&painter, &view);
         }
         let [visible_lo, visible_hi] = view.uv_rect(response.rect.expand(6.0));
         if let Some(draft) = &self.draft {
@@ -1758,7 +1777,13 @@ impl UvView {
                 painter.circle(pos, 4.0, PIN_COLOR, Stroke::new(1.0, Color32::BLACK));
             }
         }
-        if editing_points && can_mark && self.seam_tool == SeamTool::Inspect && !show_regions && pending.is_none() {
+        if (editing_points || self.island_editor.show_cursor())
+            && can_mark
+            && self.seam_tool == SeamTool::Inspect
+            && !show_regions
+            && pending.is_none()
+            && self.draft.is_none()
+        {
             self.merge.canvas(&response, &painter, &view);
         }
         if transforming && let Some(pivot) = transform_pivot {
@@ -2105,6 +2130,7 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let transform = request.transform();
+        let snapped_move = transform.is_some() && self.uv_view.island_editor.snapping();
         let source_islands = if matches!(
             &request,
             LayoutRequest::Pack(..)
@@ -2544,6 +2570,12 @@ impl Editor {
                             .map_err(|error| error.to_string())
                     }
                 }
+                .and_then(|result| {
+                    if snapped_move && matches!(result.0, DraftOperation::Transform { flipped_faces: 1.., .. }) {
+                        return Err("Snapping would flip a UV triangle. Choose a closer target.".to_owned());
+                    }
+                    Ok(result)
+                })
                 .map(|(mut operation, corners, proposed)| {
                     let mut review = if commit || matches!(operation, DraftOperation::IslandSeams(_)) {
                         UnwrapReview { stretched: Vec::new(), overlapping: Vec::new(), overlap_complete: true }
