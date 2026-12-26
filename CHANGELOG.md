@@ -9,6 +9,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 - **SDF color blending.** New models blend colors continuously across smooth and chamfered joins. Existing recipes keep their original colors unless you opt in. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#boolean-color-blending)
 - **SDF mesh smoothing.** Choose up to four passes on the generated mesh. Zero keeps the original Dual Contouring result. [RFC 0082](docs/rfcs/0082-sdf-modeling.md#mesh-smoothing)
 
+- **Seams from Islands.** Recover seam marks from a UV layout for all islands or selected shells. Keep existing marks by default or remove redundant marks within the chosen shells. [RFC 0067](docs/rfcs/0067-texture-paint.md#seams-from-islands)
+
 - **Average Island Scale.** Match texel density across selected or all unpinned UV shells. Preview density, stretch and overlap, optionally pack, then apply in one Undo step. [RFC 0067](docs/rfcs/0067-texture-paint.md#average-island-scale)
 
 - **Sphere Projection.** Project selected faces or a whole piece with a movable seam, adjustable poles and fixed pins. [RFC 0067](docs/rfcs/0067-texture-paint.md#sphere-projection)

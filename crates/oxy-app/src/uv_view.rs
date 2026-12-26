@@ -21,6 +21,7 @@ use crate::{editor::Editor, settings::UiLayout, workspace::Workspace};
 
 mod edges;
 mod faces;
+mod island_seams;
 mod island_transform;
 mod line;
 mod merge;
@@ -129,6 +130,22 @@ struct LayoutDraft {
 }
 
 impl LayoutDraft {
+    fn island_seams(&self) -> bool {
+        matches!(self.operation, DraftOperation::IslandSeams(_))
+    }
+
+    fn locks_selection(&self) -> bool {
+        matches!(self.operation, DraftOperation::Transform { .. } | DraftOperation::IslandSeams(_))
+    }
+
+    fn visible_marks<'a>(&'a self, marks: &'a [[u32; 2]]) -> &'a [[u32; 2]] {
+        match &self.operation {
+            DraftOperation::IslandSeams(plan) => plan.marks(marks),
+            _ if self.ignores_marks() => &[],
+            _ => marks,
+        }
+    }
+
     fn ignores_marks(&self) -> bool {
         matches!(self.operation, DraftOperation::UnwrapGroups { mode: GroupCuts::Borders, .. })
     }
@@ -208,6 +225,7 @@ enum LayoutRequest {
     Unwrap,
     UnwrapGroups(GroupCuts),
     Pack(Option<Vec<u32>>),
+    IslandSeams(Option<Vec<u32>>),
     AverageScale { selected: Option<Vec<u32>>, pack: bool },
     Edge(EdgeEdit),
     Merge { mode: uv_edit::MergeMode, selection: Vec<u32>, fans: Vec<u32> },
@@ -256,6 +274,7 @@ fn projected_area_percent(before: &[[Vec2; 3]], after: &[[Vec2; 3]], faces: &[us
 }
 
 enum DraftOperation {
+    IslandSeams(island_seams::Plan),
     FollowQuads { quads: usize, previous_stretch: usize, outside_base_tile: bool },
     Align(AlignMode),
     Pack,
@@ -637,6 +656,14 @@ impl UvView {
 
     pub(crate) fn inspection(&self, target: Target) -> Option<UvInspection<'_>> {
         if let Some(draft) = self.draft.as_ref().filter(|draft| draft.target.layout == target) {
+            if draft.island_seams() {
+                return self.checker.then_some(UvInspection {
+                    islands: &draft.layout.islands,
+                    checker: true,
+                    selected: None,
+                    draft: None,
+                });
+            }
             return Some(UvInspection {
                 islands: &draft.layout.islands,
                 checker: true,
@@ -661,8 +688,9 @@ impl UvView {
     }
 
     fn sync_layout_job(&mut self, current: Option<LayoutTarget>, ctx: &egui::Context) -> Option<String> {
-        if self.draft.as_ref().is_some_and(|draft| Some(draft.target) != current) {
-            self.draft = None;
+        if let Some(stale) = self.draft.take_if(|draft| Some(draft.target) != current)
+            && !stale.island_seams()
+        {
             self.clear_islands();
         }
         let job = self.layout_job.as_mut()?;
@@ -696,6 +724,7 @@ impl UvView {
                     if !matches!(
                         draft.operation,
                         DraftOperation::Pack
+                            | DraftOperation::IslandSeams(_)
                             | DraftOperation::AverageScale { .. }
                             | DraftOperation::RelaxSelected { .. }
                             | DraftOperation::UnwrapFaces { .. }
@@ -853,6 +882,9 @@ impl UvView {
 
     fn layout_controls(&mut self, ui: &mut Ui, enabled: bool, has_textures: bool) -> Option<LayoutAction> {
         let mut action = None;
+        if let Some(LayoutDraft { operation: DraftOperation::IslandSeams(plan), proposed, .. }) = &mut self.draft {
+            return plan.controls(ui, enabled, proposed.len());
+        }
         // Keep face actions separate so the following menu has room to open.
         if self.draft.is_none()
             && self.layout_job.is_none()
@@ -961,6 +993,26 @@ impl UvView {
                     .clicked()
                 {
                     action = Some(LayoutAction::Edit(LayoutRequest::Pack(Some(self.selected.clone()))));
+                }
+                if self.component == Component::Shell && self.seam_tool == SeamTool::Inspect && !self.regions.enabled {
+                    let seams = ui.add_enabled(
+                        mapped,
+                        egui::Button::new("Seams from Islands…").wrap_mode(egui::TextWrapMode::Extend),
+                    ).on_hover_text("Mark existing UV splits on the model without moving UVs or pins.");
+                    if seams.enabled() {
+                        egui::Popup::menu(&seams).show(|ui| {
+                            for (label, selected) in [("Selected shells", true), ("All islands", false)] {
+                                if ui.add_enabled(!selected || shells, egui::Button::new(label))
+                                    .on_disabled_hover_text("Select one or more UV shells")
+                                    .clicked() {
+                                    action = Some(LayoutAction::Preview(LayoutRequest::IslandSeams(
+                                        selected.then(|| self.selected.clone()),
+                                    )));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                 }
                 let average = ui.add_enabled(
                     mapped && !self.regions.enabled,
@@ -1188,11 +1240,7 @@ impl UvView {
     ) -> Option<LayoutAction> {
         self.hovered_uv = None;
         let can_mark = mark_target.is_some();
-        let seams = if self.draft.as_ref().is_some_and(LayoutDraft::ignores_marks) {
-            &[][..]
-        } else {
-            mesh.map_or(&[][..], Mesh::uv_seams)
-        };
+        let seams = mesh.map_or(&[][..], Mesh::uv_seams);
         let pins = mesh.map_or(&[][..], Mesh::uv_pins);
         let triangles = mesh.map_or(&[][..], |mesh| mesh.triangles.as_slice());
         let pending = self.pending_transform();
@@ -1418,7 +1466,9 @@ impl UvView {
                 }
             });
         });
-        if let Some(draft) = &mut self.draft {
+        if let Some(draft) = &mut self.draft
+            && !draft.island_seams()
+        {
             ui.horizontal_wrapped(|ui| {
                 if matches!(
                     draft.operation,
@@ -1503,15 +1553,15 @@ impl UvView {
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         if response.hovered()
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
-            && (pending.is_some()
-                || self.draft.as_ref().is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. })))
+            && (pending.is_some() || self.draft.as_ref().is_some_and(LayoutDraft::locks_selection))
         {
             action = Some(LayoutAction::Cancel);
         }
         let [lo, hi] = layout.bounds;
         let span = hi - lo;
         let transforming = transform_pivot.is_some() && self.island_editor.active();
-        let selecting_area = self.seam_tool == SeamTool::Inspect
+        let selecting_area = !self.draft.as_ref().is_some_and(LayoutDraft::locks_selection)
+            && self.seam_tool == SeamTool::Inspect
             && self.layout_job.is_none()
             && (self.draft.is_none() || self.component == Component::Shell);
         let navigate = !(transforming || selecting_area)
@@ -1564,6 +1614,7 @@ impl UvView {
         let primary = self.selected.last().copied();
         let mut island_click = None;
         if self.component == Component::Shell
+            && self.layout_job.is_none()
             && let Some(pos) = click
         {
             if self.seam_tool == SeamTool::Pin && self.draft.is_none() {
@@ -1573,11 +1624,7 @@ impl UvView {
                 {
                     action = Some(LayoutAction::TogglePin(pin));
                 }
-            } else if !self
-                .draft
-                .as_ref()
-                .is_some_and(|draft| matches!(draft.operation, DraftOperation::Transform { .. }))
-            {
+            } else if !self.draft.as_ref().is_some_and(LayoutDraft::locks_selection) {
                 island_click = Some(layout.pick(view.uv(pos), primary));
             }
         }
@@ -1600,6 +1647,7 @@ impl UvView {
         }
         let point_click =
             if editing_points { click.map(|pos| layout.pick_pin(view.uv(pos), 7.0 / view.scale, None)) } else { None };
+        let seams = self.draft.as_ref().map_or(seams, |d| d.visible_marks(seams));
         let proposed = self.draft.as_ref().filter(|draft| draft.show_proposed).map(|draft| &draft.proposed);
         let joining =
             self.draft.as_ref().is_some_and(|draft| matches!(draft.operation, DraftOperation::StitchChain { .. }));
@@ -2025,17 +2073,21 @@ impl Editor {
         let transform = request.transform();
         let source_islands = if matches!(
             &request,
-            LayoutRequest::Pack(_) | LayoutRequest::AverageScale { .. } | LayoutRequest::Edge(EdgeEdit::Preview(_))
+            LayoutRequest::Pack(_)
+                | LayoutRequest::IslandSeams(_)
+                | LayoutRequest::AverageScale { .. }
+                | LayoutRequest::Edge(EdgeEdit::Preview(_))
         ) {
             let Some(layout) = self.uv_view.ready(target.layout) else { return };
             layout.islands.clone()
         } else {
             Vec::new()
         };
-        let positions = if commit
-            && (transform.is_some()
-                || (!source_islands.is_empty() && !matches!(request, LayoutRequest::AverageScale { .. }))
-                || matches!(request, LayoutRequest::Align(..) | LayoutRequest::Merge { .. }))
+        let positions = if matches!(request, LayoutRequest::IslandSeams(_))
+            || commit
+                && (transform.is_some()
+                    || (!source_islands.is_empty() && !matches!(request, LayoutRequest::AverageScale { .. }))
+                    || matches!(request, LayoutRequest::Align(..) | LayoutRequest::Merge { .. }))
         {
             Vec::new()
         } else {
@@ -2055,8 +2107,10 @@ impl Editor {
         }
         let seams = if uses_seams
             || unwrap_faces
-            || matches!(request, LayoutRequest::RelaxShells(_) | LayoutRequest::FollowQuads(_))
-        {
+            || matches!(
+                request,
+                LayoutRequest::IslandSeams(_) | LayoutRequest::RelaxShells(_) | LayoutRequest::FollowQuads(_)
+            ) {
             mesh.uv_seams().to_vec()
         } else {
             Vec::new()
@@ -2079,6 +2133,7 @@ impl Editor {
                 || matches!(
                     request,
                     LayoutRequest::AverageScale { .. }
+                        | LayoutRequest::IslandSeams(_)
                         | LayoutRequest::RelaxShells(_)
                         | LayoutRequest::Align(..)
                         | LayoutRequest::Merge { .. }
@@ -2100,6 +2155,7 @@ impl Editor {
                 LayoutRequest::FollowQuads(_) => "Following active quad…",
                 LayoutRequest::SplitFaces => "Splitting selected faces…",
                 LayoutRequest::UnwrapGroups(_) => "Unwrapping regions…",
+                LayoutRequest::IslandSeams(_) => "Finding UV borders…",
                 LayoutRequest::Pack(_) => "Packing UV shells…",
                 LayoutRequest::AverageScale { .. } => "Averaging UV island scale…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
@@ -2162,6 +2218,10 @@ impl Editor {
                                 (DraftOperation::Unwrap { outside_base_tile: false }, result.corners, proposed)
                             })
                             .map_err(|error| error.to_string())
+                    }
+                    LayoutRequest::IslandSeams(selected) => {
+                        island_seams::plan(&triangles, &uvs, &source_islands, selected.as_deref(), &seams)
+                            .map(|(plan, added)| (DraftOperation::IslandSeams(plan), uvs, added))
                     }
                     LayoutRequest::AverageScale { selected, pack } => uv_edit::average_island_scale(
                         &positions,
@@ -2446,7 +2506,7 @@ impl Editor {
                     }
                 }
                 .map(|(mut operation, corners, proposed)| {
-                    let mut review = if commit {
+                    let mut review = if commit || matches!(operation, DraftOperation::IslandSeams(_)) {
                         UnwrapReview { stretched: Vec::new(), overlapping: Vec::new(), overlap_complete: true }
                     } else {
                         oxy_topo::unwrap::review_layout(&positions, &triangles, &corners)
@@ -2500,6 +2560,7 @@ impl Editor {
                 matches!(
                     draft.operation,
                     DraftOperation::Transform { .. }
+                        | DraftOperation::IslandSeams(_)
                         | DraftOperation::AverageScale { .. }
                         | DraftOperation::RelaxSelected { .. }
                         | DraftOperation::UnwrapFaces { .. }
@@ -2529,6 +2590,9 @@ impl Editor {
             return false;
         }
         let mut draft = self.uv_view.draft.take().expect("current UV draft");
+        if let DraftOperation::IslandSeams(plan) = draft.operation {
+            return self.apply_island_seams(plan, draft.proposed);
+        }
         // Rounding a tiny gap to f32 must never weld a slit in a shell.
         if matches!(draft.operation, DraftOperation::Pack | DraftOperation::AverageScale { .. })
             && self
@@ -2584,6 +2648,7 @@ impl Editor {
             DraftOperation::Align(AlignMode::Straighten) => ("Straighten UVs", "Straightened UV rows"),
             DraftOperation::Align(AlignMode::Horizontal) => ("Align UVs horizontally", "Aligned UVs horizontally"),
             DraftOperation::Align(AlignMode::Vertical) => ("Align UVs vertically", "Aligned UVs vertically"),
+            DraftOperation::IslandSeams(_) => unreachable!("seam edits never replace UVs"),
             DraftOperation::Pack => ("Pack UV shells", "Packed UV shells"),
             DraftOperation::AverageScale { .. } => ("Average island scale", "Matched UV shell texel density"),
             DraftOperation::Unwrap { .. } => ("Auto Unwrap UVs", "Applied packed UV layout"),
@@ -2877,10 +2942,12 @@ impl Editor {
         let Some(piece) = self.uv_seam_piece() else { return false };
         let mesh = &piece.mesh;
         let preview = self.uv_view.draft.as_ref().filter(|draft| Some(draft.target) == self.layout_target());
-        let marks = if preview.is_some_and(LayoutDraft::ignores_marks) { &[][..] } else { mesh.uv_seams() };
+        let marks = preview.map_or(mesh.uv_seams(), |d| d.visible_marks(mesh.uv_seams()));
         let draft = preview.filter(|draft| draft.show_proposed && !draft.proposed.is_empty());
-        let selection =
-            self.active_uv_layout().filter(|_| !self.previewing_regions()).filter(|_| match self.uv_view.component {
+        let selection = self
+            .active_uv_layout()
+            .filter(|_| !self.previewing_regions() && !self.previewing_island_seams())
+            .filter(|_| match self.uv_view.component {
                 Component::Point => !self.uv_view.points.is_empty(),
                 Component::Edge => self.uv_view.edge_editor.selection().next().is_some(),
                 Component::Face => preview.is_none() && !self.uv_view.faces.is_empty(),
@@ -2896,7 +2963,7 @@ impl Editor {
         mesh.uv_seam_version().hash(&mut version);
         regions.map(|_| self.uv_view.regions.revision).hash(&mut version);
         suggestions.map(|_| self.uv_view.regions.focus).hash(&mut version);
-        preview.is_some_and(LayoutDraft::ignores_marks).hash(&mut version);
+        marks.len().hash(&mut version);
         draft.map(|draft| draft.revision).hash(&mut version);
         if selection.is_some() {
             (mesh.uv_version(), self.uv_view.selection_revision).hash(&mut version);
@@ -3051,9 +3118,11 @@ impl Editor {
             return true;
         }
         if self.uv_view.layout_job.is_some()
-            || self.uv_view.draft.as_ref().is_some_and(|d| {
-                self.uv_view.component != Component::Shell || matches!(d.operation, DraftOperation::Transform { .. })
-            })
+            || self
+                .uv_view
+                .draft
+                .as_ref()
+                .is_some_and(|d| self.uv_view.component != Component::Shell || d.locks_selection())
         {
             return false;
         }
@@ -3097,7 +3166,7 @@ mod tests {
     use super::*;
     use oxy_topo::uv_edit::IslandTransform;
 
-    fn paint_editor(mesh: Mesh) -> Editor {
+    pub(super) fn paint_editor(mesh: Mesh) -> Editor {
         let mut editor = Editor::default();
         editor.scene = oxy_doc::Scene::new(oxy_doc::Piece::new("UV card", mesh));
         editor.layout = UiLayout::Workspaces;
@@ -3145,7 +3214,7 @@ mod tests {
         assert!(!ed.pointer_in_uv_pane(), "closed pane returns input to the viewport");
     }
 
-    fn frame(editor: &mut Editor, ctx: &egui::Context) {
+    pub(super) fn frame(editor: &mut Editor, ctx: &egui::Context) {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
             editor.uv_view_canvas(ui, rect);
@@ -3153,7 +3222,7 @@ mod tests {
         output.textures_delta.clear();
     }
 
-    fn preview(editor: &mut Editor, ctx: &egui::Context, request: LayoutRequest) {
+    pub(super) fn preview(editor: &mut Editor, ctx: &egui::Context, request: LayoutRequest) {
         frame(editor, ctx);
         editor.begin_layout_job(ctx, request, false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

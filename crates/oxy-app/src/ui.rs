@@ -5916,6 +5916,9 @@ pub fn context_hint(ed: &Editor) -> String {
         .into();
     }
     if ed.uv_draft_active() {
+        if ed.previewing_island_seams() {
+            return "Seam preview · Cyan adds marks · Orange keeps marks · Apply seams or Cancel".into();
+        }
         return "UV preview · Apply UV layout or Cancel · drag to orbit".into();
     }
     if ed.scene.try_active().is_some_and(oxy_doc::Piece::is_armature) {

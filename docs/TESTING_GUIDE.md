@@ -41,6 +41,13 @@ Optional: check your download against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS
 9. **Brush presets:** in the right panel, click **Presets…**, try a starter preset, then save your own brush and right-click it > **Copy brush code**. Paste that code into the **Paste a brush code** field on another computer (or after deleting the preset) to get the brush back.
 10. **Alphas and selection:** pick an alpha (right panel > Alpha, e.g. Scales), set Stroke mode to **Stamp** and drag on the model. Try the **Stabilizer** slider for smooth lines. **Ctrl+drag** on empty space to mask a rectangle (press **L** for lasso), **Ctrl+Shift+drag** to show only part of the model.
 
+## Seams from Islands
+
+1. Pin a UV point. In **Paint > UV view > Inspect > UV shells**, select a mapped shell. Mark an interior edge on that shell and another on a different shell.
+2. Preview **Seams from Islands… > Selected shells**. Check new cuts in cyan on the model and both sides in the UV pane. Existing marks stay orange. Turn off **Preserve existing seams**. Only the redundant interior mark on the selected shell should disappear. Cancel and check both marks return.
+3. Apply, undo, redo and reopen a saved copy. Check UVs and pins stay fixed. Repeat with **All islands**, then preview **Face groups + marked seams** to check the recovered cuts.
+
+
 ## Sphere Projection
 
 Preview a UV sphere with the Y axis. Check both polar caps, turn the seam and tilt the pole. Cancel, then preview again and apply. Undo and redo. Repeat on selected head faces with a pin and check unchanged coordinates outside the patch. Try Allow extra cuts around the ears.

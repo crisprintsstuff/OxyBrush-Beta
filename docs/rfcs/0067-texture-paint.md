@@ -295,6 +295,26 @@ marks as cuts. Marks are stored separately from coordinates
 and textures. Rebuilding the topology can remove marks, and Undo restores
 the seam marks with the original mesh.
 
+### Seams from Islands
+
+In **Paint → UV view → Inspect → UV shells**, choose **Seams from Islands…** and
+preview all islands or just the selected UV shells. Compare the UV
+coordinates at both endpoints of each shared model edge. A split at
+either endpoint is a seam even if the faces connect elsewhere in the same
+shell. Require exactly two mapped incident faces. Skip open borders,
+unmapped neighbors and non-manifold junctions.
+
+Cyan shows new marks in both views. **Preserve existing seams** starts on.
+Turn it off to remove redundant marks where both faces belong to the
+requested scope and the UVs are continuous. Orange shows the marks that
+will stay. A shared split is marked once even when just one side is
+selected. The mirror setting for manual edits does not add unrelated cuts.
+
+**Apply seams** changes only the marked edge set in a single Undo step.
+Cancel leaves the original marks intact. UV coordinates, pins and the
+selection stay fixed. The marks use the existing UVSM project data and
+can guide **Unwrap by… → Face groups + marked seams**.
+
 ### Mirrored seam editing
 
 In **Paint > UV view**, choose **Mark seam**, **Clear seam** or
