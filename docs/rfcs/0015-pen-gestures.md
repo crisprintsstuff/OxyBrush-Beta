@@ -30,6 +30,14 @@ A pen is recognised by its pressure: OxyBrush has seen a pressure reading within
 
 It's saved as `panel_drag_scroll`.
 
+### Secondary clicks in the viewport
+
+A tap with a pen button mapped to right-click follows the same rule as a mouse.
+**Preferences > Keymap > Right-click empty space for the quick menu** defaults
+to on. When off, only a press over a visible piece can open the menu on release.
+This leaves panel gestures, navigation drags and keyboard access unchanged.
+The keymap saves the choice as `quick_menu_on_empty` independently of the preset.
+
 ## How
 
 - **Drag and hold:** the app layer (`app.rs`) tracks a pen press on a panel (`PenPress`). Movement past the click distance becomes mouse-wheel events, the same mechanism middle-drag scrolling uses. A press held for 0.8 s becomes a secondary click sent to egui, marked for one frame so the tooltip helper pins the control's tip.

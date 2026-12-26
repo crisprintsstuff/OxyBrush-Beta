@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Quick menu on empty space.** In Preferences > Keymap, you can turn off the quick menu when right-clicking the background. Right-clicking a model, holding the menu shortcut and right-dragging to navigate still work. [#361](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/361)
+
 ### Fixed
 
 - **Mask clicks across selection shapes.** Ctrl/Cmd-click the model to blur an existing mask or add Alt/Option to sharpen it. Click empty space with Ctrl/Cmd to invert. A selection that misses the model clears the mask, including an empty side of a Curve. [#426](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/426) · [#427](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/427)
