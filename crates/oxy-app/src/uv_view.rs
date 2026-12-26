@@ -724,6 +724,7 @@ impl UvView {
                 (Projection::Sphere(SphereProjection::default()), "Sphere"),
                 (Projection::Cube { rotation_degrees: glam::Vec3::ZERO }, "Cube"),
                 (Projection::Smart { angle_degrees: 55., margin: 0.002 }, "Smart UV Project"),
+                (Projection::Lightmap { resolution: 2048, gutter: 2 }, "Lightmap Pack"),
             ] {
                 let selected = std::mem::discriminant(&self.projection) == std::mem::discriminant(&option);
                 if ui.selectable_label(selected, label).clicked() && !selected {
@@ -772,6 +773,18 @@ impl UvView {
                         UnwrapSolver::MinimumStretch => "Relax directional stretch across the chart and its border.",
                     });
                     ui.small("Use marked seams to open closed surfaces or allow extra cuts.");
+                }
+                Projection::Lightmap { resolution, gutter } => {
+                    ui.horizontal(|ui| {
+                        ui.label("Texture size");
+                        ui.add(egui::DragValue::new(resolution).range(64..=16384).suffix(" px"));
+                    });
+                    *gutter = (*gutter).min(*resolution / 8);
+                    ui.horizontal(|ui| {
+                        ui.label("Gutter per side");
+                        ui.add(egui::DragValue::new(gutter).range(1..=*resolution / 8).suffix(" px"));
+                    });
+                    ui.small("Pack flat patches in one tile. Pins stay fixed. Apply replaces the current UVs.");
                 }
                 Projection::Smart { angle_degrees, margin } => {
                     ui.horizontal(|ui| {
@@ -2264,6 +2277,7 @@ impl Editor {
                             Projection::Sphere(_) => "Sphere Projection",
                             Projection::Cube { .. } => "Cube Projection",
                             Projection::Smart { .. } => "Smart UV Project",
+                            Projection::Lightmap { .. } => "Lightmap Pack",
                             Projection::Unwrap { solver, .. } => match solver {
                                 UnwrapSolver::Conformal => "Conformal",
                                 UnwrapSolver::AngleBased => "Angle Based",
@@ -3118,6 +3132,25 @@ mod tests {
             &mut ed,
             &ctx,
             LayoutRequest::Project { options: Projection::Smart { angle_degrees: 45., margin: 0.01 }, whole: true },
+        );
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        assert_eq!(draft.layout.count, 6);
+        let expected = draft.layout.corners.clone();
+        assert!(ed.apply_unwrap());
+        assert_eq!(ed.scene.active().mesh.uvs(), expected);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+    }
+
+    #[test]
+    fn uv_lightmap_whole_piece_preview_matches_applied_uvs() {
+        let mut ed = paint_editor(oxy_mesh::primitives::cube(3, 2.));
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        preview(
+            &mut ed,
+            &ctx,
+            LayoutRequest::Project { options: Projection::Lightmap { resolution: 1024, gutter: 3 }, whole: true },
         );
         let draft = ed.uv_view.draft.as_ref().unwrap();
         assert_eq!(draft.layout.count, 6);

@@ -57,6 +57,10 @@ Project a bent strip at 10° and 70°. Check for more cuts at 10°. Mark the fol
 
 Try Conformal, Angle Based and Minimum Stretch on a curved patch. Confirm Preview keeps the border connected and pins fixed. On a closed box without marks, confirm a warning with Allow extra cuts off, then turn it on, preview six shells, apply and undo.
 
+## Lightmap Pack
+
+Pack a cube at 256 px with a four-pixel gutter. Verify six shells with at least eight pixels between movable neighbors. Compare with 512 px and an eight-pixel gutter. Confirm identical UVs, apply and undo.
+
 ## Viewport quick menu
 
 1. Right-click the background and check that the quick menu opens. In **Preferences > Keymap**, turn off **Right-click empty space for the quick menu**.

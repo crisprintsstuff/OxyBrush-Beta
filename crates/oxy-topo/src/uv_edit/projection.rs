@@ -45,6 +45,11 @@ pub enum Projection {
         solver: UnwrapSolver,
         allow_extra_cuts: bool,
     },
+    /// Pack near-planar patches with a per-side gutter in texture pixels.
+    Lightmap {
+        resolution: u16,
+        gutter: u16,
+    },
     Cylinder(CylinderProjection),
     Sphere(SphereProjection),
     /// Local XYZ rotations of the projection frame in degrees.
@@ -64,7 +69,9 @@ impl Projection {
         match self {
             Self::Cylinder(_) => UvEditError::CylinderFit,
             Self::Sphere(_) => UvEditError::SphereFit,
-            Self::Cube { .. } | Self::Smart { .. } | Self::Unwrap { .. } => UvEditError::InvalidLayout,
+            Self::Lightmap { .. } | Self::Cube { .. } | Self::Smart { .. } | Self::Unwrap { .. } => {
+                UvEditError::InvalidLayout
+            }
         }
     }
 }
@@ -347,6 +354,9 @@ pub(super) fn project(
         Projection::Smart { angle_degrees, margin } => {
             (1.0..=85.0).contains(&angle_degrees) && (0.0..=0.1).contains(&margin)
         }
+        Projection::Lightmap { resolution, gutter } => {
+            (64..=16384).contains(&resolution) && gutter > 0 && gutter <= resolution / 8
+        }
         Projection::Unwrap { .. } => true,
         Projection::Cube { rotation_degrees } => rotation_degrees.is_finite(),
         Projection::Cylinder(c) => c.seam_degrees.is_finite(),
@@ -357,6 +367,12 @@ pub(super) fn project(
     }
     if let Projection::Unwrap { solver, allow_extra_cuts } = options {
         return solve(positions, triangles, marks, solver, allow_extra_cuts);
+    }
+    if let Projection::Lightmap { .. } = options {
+        // A one-degree tolerance keeps tessellation noise from splitting
+        // planar surfaces. Opposing or occluded layers cannot share a chart.
+        return crate::unwrap::project_planes(positions, triangles, marks, None, false, 1f64.to_radians().cos())
+            .ok_or(UvEditError::PackFailed);
     }
     if let Projection::Cube { rotation_degrees } = options {
         return crate::unwrap::project_planes(positions, triangles, marks, Some(rotation_degrees), false, 0.52)
@@ -389,7 +405,10 @@ pub(super) fn project(
     let mut faces = vec![Face::default(); triangles.len()];
     for patch in patches.iter().filter(|p| !p.is_empty()) {
         match options {
-            Projection::Cube { .. } | Projection::Smart { .. } | Projection::Unwrap { .. } => {
+            Projection::Lightmap { .. }
+            | Projection::Cube { .. }
+            | Projection::Smart { .. }
+            | Projection::Unwrap { .. } => {
                 unreachable!("handled before angular charts")
             }
             Projection::Cylinder(c) => cylinder_patch(&points, patch, c, &mut faces)?,
@@ -667,6 +686,36 @@ mod tests {
             let review = review_layout(&mesh.positions, &mesh.triangles, &result.corners);
             assert!(review.overlap_complete && review.overlapping.is_empty());
         }
+    }
+
+    #[test]
+    fn lightmap_gutters_are_measured_in_pixels() {
+        let m = primitives::cube(2, 1.);
+        let all: Vec<_> = (0..m.triangles.len()).collect();
+        let run = |resolution, gutter| {
+            project_faces(&m.positions, &m.triangles, &[], &[], &all, &[], Projection::Lightmap { resolution, gutter })
+        };
+        let uv = run(256, 4).unwrap().corners;
+        assert_eq!(uv, run(512, 8).unwrap().corners);
+        let ids = Topology::new(&m.triangles, &uv).unwrap().islands(&uv, &HashSet::new());
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 6);
+        let pad = 4. / 256.;
+        for (i, face) in uv.iter().enumerate() {
+            let lo = face.iter().copied().reduce(Vec2::min).unwrap();
+            let hi = face.iter().copied().reduce(Vec2::max).unwrap();
+            assert!(lo.min_element() >= pad && hi.max_element() <= 1. - pad);
+            for (j, other) in uv[..i].iter().enumerate() {
+                if ids[i] == ids[j] {
+                    continue;
+                }
+                let a = other.iter().copied().reduce(Vec2::min).unwrap();
+                let b = other.iter().copied().reduce(Vec2::max).unwrap();
+                assert!((a - hi).max(lo - b).max_element() >= 2. * pad);
+            }
+        }
+        assert!(run(0, 4).is_err());
+        assert!(run(512, 0).is_err());
+        assert!(run(64, 9).is_err());
     }
 
     #[test]

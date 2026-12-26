@@ -14,6 +14,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Seam unwrap methods.** Choose Conformal, Angle Based or Minimum Stretch for selected faces or a whole piece. Marked seams stay open and extra cuts require permission. [RFC 0067](docs/rfcs/0067-texture-paint.md#seam-unwrap-methods)
 
+- **Lightmap Pack.** Pack flat patches into one tile with per-side gutters measured in pixels at a chosen texture size. [RFC 0067](docs/rfcs/0067-texture-paint.md#lightmap-pack)
+
 - **Quick menu on empty space.** In Preferences > Keymap, you can turn off the quick menu when right-clicking the background. Right-clicking a model, holding the menu shortcut and right-dragging to navigate still work. [#361](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/361)
 
 ### Fixed
