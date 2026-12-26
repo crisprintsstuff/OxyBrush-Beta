@@ -83,6 +83,16 @@ Enable **Allow extra cuts** to let the unwrapper subdivide these charts
 around difficult features. Check proposed seams and retained area before
 applying. A conflicting pin or unsafe placement blocks the edit.
 
+### Cube Projection
+
+In **Inspect > Unwrap by…**, choose **Cube** under **Projection**.
+Rotate the box in degrees around its local X, Y and Z axes to match the
+piece. Each triangle projects onto the side most closely aligned with
+its outward normal. Separate sides pack independently. Opposite sides
+retain positive winding. Marked cuts stay open, and pins and unselected
+corners stay fixed. Preview, check seams and apply in one Undo step.
+Parts that would overlap on one side get separate charts.
+
 ### Cylinder Projection
 
 In **Paint > UV view > Inspect**, choose **UV faces** and select a tubular

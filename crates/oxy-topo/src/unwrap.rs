@@ -10,6 +10,7 @@ mod conformal;
 pub(crate) use conformal::balance_density;
 mod pack;
 mod projected;
+pub(crate) use projected::cube;
 mod review;
 mod suggest;
 pub use pack::pack_islands;
