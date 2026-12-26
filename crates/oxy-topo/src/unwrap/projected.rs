@@ -56,13 +56,7 @@ pub(crate) fn project_planes(
     disk_only: bool,
     min_dot: f64,
 ) -> Option<Unwrapped> {
-    let normals: Vec<_> = triangles
-        .iter()
-        .map(|t| {
-            let [a, b, c] = t.map(|v| positions[v as usize].as_dvec3());
-            (b - a).cross(c - a)
-        })
-        .collect();
+    let normals = face_normals(positions, triangles);
     let areas: Vec<_> = normals.iter().map(|n| n.length()).collect();
     if areas.iter().any(|a| !a.is_finite() || *a == 0.) {
         return None;
@@ -183,6 +177,87 @@ fn grow(
     Some(ChartLayout { labels, corners: projected })
 }
 
+fn face_normals(positions: &[Vec3], triangles: &[[u32; 3]]) -> Vec<DVec3> {
+    triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| positions[v as usize].as_dvec3());
+            (b - a).cross(c - a)
+        })
+        .collect()
+}
+
+pub(crate) struct Joined {
+    pub labels: Vec<usize>,
+    pub corners: Vec<[Vec2; 3]>,
+}
+
+/// Join only across soft, unmarked borders. A chart with an internal slit
+/// cannot use the seam-free disk fit, even if the other chart is a disk.
+pub(crate) fn join_solved(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    marks: &[[u32; 2]],
+    uv: &[[Vec2; 3]],
+    original: &[usize],
+    fixed: &mut HashSet<usize>,
+) -> Option<Joined> {
+    if original.iter().all(|id| *id == original[0]) {
+        return None;
+    }
+    let mut neighbors = adjacency(triangles, marks);
+    let normals = face_normals(positions, triangles);
+    let areas = normals.iter().map(|n| n.length()).collect::<Vec<_>>();
+    for (i, row) in neighbors.iter_mut().enumerate() {
+        for (side, link) in row.iter_mut().enumerate() {
+            let Some(link) = link else {
+                continue;
+            };
+            if original[i] == original[link.face] && !joined(uv, i, side, *link) {
+                fixed.insert(original[i]);
+            }
+            link.marked |= normals[i].dot(normals[link.face]) <= 0.;
+        }
+    }
+    let mut labels = original.to_vec();
+    let protected = labels.iter().map(|id| fixed.contains(id)).collect::<Vec<_>>();
+    let mut corners = uv.iter().map(|t| t.map(|p| p.as_dvec2())).collect::<Vec<_>>();
+    if !curved::merge(
+        positions,
+        triangles,
+        &areas,
+        &neighbors,
+        &mut labels,
+        &mut corners,
+        curved::Merge::Solved(&protected),
+    ) {
+        return None;
+    }
+
+    // A border fit changes the incoming chart's scale. Restore the total
+    // area of each joined set before asking the packer for a common scale.
+    let mut sums = vec![(0., 0.); labels.iter().max()? + 1];
+    let area = |[a, b, c]: [DVec2; 3]| (b - a).perp_dot(c - a);
+    for (i, &id) in labels.iter().enumerate() {
+        sums[id].0 += area(uv[i].map(|p| p.as_dvec2()));
+        sums[id].1 += area(corners[i]);
+    }
+    let corners = corners
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let id = labels[i];
+            if id == original[i] {
+                return uv[i];
+            }
+            let (before, after) = sums[id];
+            let scale = (before / after).sqrt();
+            t.map(|p| (p * scale).as_vec2())
+        })
+        .collect();
+    Some(Joined { labels, corners })
+}
+
 pub(super) fn unwrap(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
@@ -203,7 +278,15 @@ pub(super) fn unwrap(
     )?;
     let mut merged_labels = labels.clone();
     let mut merged_uv = projected.clone();
-    let merged = curved::merge(positions, triangles, &areas, &neighbors, &mut merged_labels, &mut merged_uv, &[]);
+    let merged = curved::merge(
+        positions,
+        triangles,
+        &areas,
+        &neighbors,
+        &mut merged_labels,
+        &mut merged_uv,
+        curved::Merge::Automatic(&[]),
+    );
     let (base_labels, base_uv) = if merged { (&merged_labels, &merged_uv) } else { (&labels, &projected) };
     if let Some(hinted::Layout { labels, corners, retained }) =
         hinted::join(positions, triangles, &neighbors, existing, base_labels, base_uv)
@@ -211,17 +294,23 @@ pub(super) fn unwrap(
         let mut rejoined_labels = labels.clone();
         let mut rejoined_uv = corners.clone();
         // Nearby fallback patches can join after taking out the hinted charts.
-        if curved::merge(positions, triangles, &areas, &neighbors, &mut rejoined_labels, &mut rejoined_uv, &retained)
-            && let Some(result) = pack_with_small_joins(
-                positions,
-                triangles,
-                &neighbors,
-                &areas,
-                &rejoined_labels,
-                &rejoined_uv,
-                marked_count,
-            )
-        {
+        if curved::merge(
+            positions,
+            triangles,
+            &areas,
+            &neighbors,
+            &mut rejoined_labels,
+            &mut rejoined_uv,
+            curved::Merge::Automatic(&retained),
+        ) && let Some(result) = pack_with_small_joins(
+            positions,
+            triangles,
+            &neighbors,
+            &areas,
+            &rejoined_labels,
+            &rejoined_uv,
+            marked_count,
+        ) {
             return Some(result);
         }
         if let Some(result) =

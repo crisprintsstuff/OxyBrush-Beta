@@ -57,6 +57,8 @@ Project a bent strip at 10° and 70°. Check for more cuts at 10°. Mark the fol
 
 Try Conformal, Angle Based and Minimum Stretch on a curved patch. Confirm Preview keeps the border connected and pins fixed. On a closed box without marks, confirm a warning with Allow extra cuts off, then turn it on, preview six shells, apply and undo.
 
+On a curved ring, mark one edge and allow extra cuts. Check that the mark stays open and the proposed cuts match the final shell borders. Repeat on a dense head selection with a pin inside and another outside. Compare shell counts, stretch warnings and overlap with the previous build. Verify both pins and every unselected UV corner are unchanged after applying. The projection tests in `oxy-topo` also check stored float bits.
+
 ## Lightmap Pack
 
 Pack a cube at 256 px with a four-pixel gutter. Verify six shells with at least eight pixels between movable neighbors. Compare with 512 px and an eight-pixel gutter. Confirm identical UVs, apply and undo.

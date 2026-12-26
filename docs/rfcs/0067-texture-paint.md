@@ -124,6 +124,18 @@ All three use the existing pin fit after solving. Constraints can change
 distortion. Review the preview before applying. Unsolved charts, incompatible
 pins or unsafe packing leave the previous layout intact.
 
+When the solver needs extra cuts, it tries to rejoin adjacent shells after
+fitting pins. The smaller side can have up to 64 triangles. The larger side
+keeps its shape. The smaller side fits the shared border and can receive a
+local conformal correction, with a 1.2:1 stretch limit. Marked seams and
+edges turning 90 degrees or more stay split. Shells containing pins,
+internal slits or stretch warnings stay out of this pass.
+
+Repacking may move other unpinned shells inside the selection. Unselected
+corners remain fixed. The original solved layout wins if the new one
+introduces stretch warnings, changes winding, closes a required seam,
+fails overlap checks or loses more than a quarter of the movable UV area.
+
 ### Lightmap Pack
 
 Choose **Lightmap Pack** in **Inspect > Unwrap by…**. Adjacent faces within
