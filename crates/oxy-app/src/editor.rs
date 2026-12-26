@@ -16868,6 +16868,83 @@ mod tests {
     }
 
     #[test]
+    fn uv_pin_menu_keeps_seam_copies_separate_and_round_trips_one_edit() {
+        let mut ed = editor_with_uv_card();
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let original = ed.scene.active().mesh.to_data();
+        let pos = ed.camera.project(Vec3::new(-0.5, 0., 0.), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_component(pos));
+        let menu = |ed: &mut Editor, label| {
+            click_uv_button(ed, &ctx, "Pins…");
+            uv_frame(ed, &ctx, vec![]);
+            click_uv_button(ed, &ctx, label);
+        };
+        menu(&mut ed, "Pin selected");
+        let after = ed.scene.active().mesh.to_data();
+        // The mesh may reorder triangles. Only the left shell should be pinned.
+        let left: Vec<_> = original
+            .uv
+            .as_flattened()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.x < 0.5).then_some(i as u32))
+            .collect();
+        assert_eq!(left.len(), 6);
+        assert_eq!(after.uv_pins, left);
+        assert_eq!(after.uv, original.uv);
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        menu(&mut ed, "Pin selected");
+        menu(&mut ed, "Select pinned");
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let opened = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        assert_eq!(opened.active().mesh.uv_pins(), after.uv_pins);
+        assert_eq!(opened.active().mesh.uvs(), original.uv);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+        menu(&mut ed, "Invert pins");
+        assert!(ed.scene.active().mesh.uv_pins().is_empty());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
+    #[test]
+    fn uv_pin_keys_are_pane_local_and_ignore_empty_selections() {
+        use crate::keymap::Chord;
+        let mut ed = editor_with_uv_card();
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let key = |ed: &mut Editor, k| ed.uv_selection_shortcut(Chord::parse(k).unwrap());
+        ed.pointer = Some(Vec2::new(5., 10.));
+        assert!(!key(&mut ed, "p"));
+        ed.pointer = Some(Vec2::new(700., 450.) * ed.pixels_per_point);
+        assert!(!key(&mut ed, "ctrl+p"));
+        assert!(key(&mut ed, "p"));
+        assert!(!ed.can_undo());
+        assert!(key(&mut ed, "ctrl+a"));
+        assert!(key(&mut ed, "p"));
+        assert_eq!(ed.scene.active().mesh.uv_pins().len(), 12);
+        assert!(key(&mut ed, "shift+p"));
+        assert_eq!(ed.uv_view.selection_count(), 8);
+        assert!(key(&mut ed, "alt+p"));
+        assert!(ed.scene.active().mesh.uv_pins().is_empty());
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.uv_pins().len(), 12);
+        ed.undo_scene();
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_snap_grid_axis_drag_commits_the_preview_and_respects_pins() {
         use egui::{Event, Modifiers as Keys, vec2};
         for pinned in [false, true] {

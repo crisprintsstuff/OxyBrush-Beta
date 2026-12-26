@@ -870,6 +870,26 @@ space in the base tile or place them beside the atlas and flag that placement
 in the status bar. UV coordinates outside the selection stay in place, and
 the completed re-unwrap is one Undo step.
 
+### Advanced UV pinning
+
+In Inspect, use **Pins…** to pin (P), unpin (Alt+P) or invert pins on the
+current selection. **Pin borders** pins only selected points on an open UV
+border, including cuts. **Select pinned** (Shift+P) switches to UV points
+and replaces the selection with the active piece's pinned points. Shortcuts
+apply while the pointer is over the UV pane. **Clear pins** acts on the
+whole piece. The single-click **UV pins** tool remains available.
+
+**Hide pin markers** hides the green dots without changing the constraints.
+The individual pin tool always shows the markers. Selected pinned UV points
+have a green ring so the selection color remains visible.
+
+Resolve selected points, edge endpoints, polygon corners and whole shells
+to connected UV points. Treat a point as pinned if any of its corners is
+pinned. Pin all its corners together or unpin them together, leaving other
+seam copies and unrelated corner records untouched. A batch changes only
+pin metadata in one undo step. Repeating an edit with no change adds no
+history. Keep the existing project format and each layout tool's pin rules.
+
 ### Pin UV points
 
 Choose **UV pins** in the UV pane and click a UV point to pin or unpin it.
