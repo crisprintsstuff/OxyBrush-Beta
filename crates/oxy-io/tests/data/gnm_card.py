@@ -14,6 +14,13 @@ identity[0, 0, 0] = 0.125
 identity[1, 5, 1] = -0.125
 expression = np.zeros((1, 8, 3), dtype="<f4")
 expression[0, 0, 0] = 0.0625
+# Keep the eyes in reverse order to exercise name-based mapping.
+joints = np.array([[0, 0, 0], [0, 1, 0], [1, 1, 0], [0, 1, 0]], dtype="<f4")
+joint_basis = np.zeros((2, 4, 3), dtype="<f4")
+joint_basis[0, 1:, 0] = 0.125
+skin = np.zeros((4, 8), dtype="<f4")
+skin[0, 0] = skin[1, 1:4] = skin[2, 4:6] = skin[3, 6:] = 1
+skin[:, 3] = [0.5, 0.5, 0, 0]
 np.savez_compressed(
     Path(__file__).with_suffix(".npz"),
     version="4.0",
@@ -28,4 +35,9 @@ np.savez_compressed(
     quad_uvs=np.stack([square, square]) * 0.75,
     vertex_group_names=np.array(names, dtype="<U32"),
     vertex_groups=weights,
+    joint_names=np.array(["neck", "head", "right_eye", "left_eye"], dtype="<U9"),
+    joint_parent_indices=np.array([0, 0, 1, 1], dtype="<i4"),
+    template_joint_positions=joints,
+    joint_identity_basis=joint_basis,
+    skinning_weights=skin,
 )

@@ -6,6 +6,7 @@ use glam::{Vec2, Vec3};
 use std::{fs::File, io::Read, path::Path};
 use zip::ZipArchive;
 
+mod pose;
 mod shape;
 pub use shape::{Channel, Shape};
 
@@ -28,7 +29,10 @@ impl Model {
     ) -> Result<(impl Read + use<'a>, usize)> {
         let err = || invalid(&format!("missing or invalid {name} array"));
         let mut entry = self.0.by_name(&format!("{name}.npy")).map_err(|_| err())?;
-        let width = dtype.strip_prefix("<U").map_or(4, |n| 4 * n.parse::<usize>().expect("fixed Unicode width"));
+        let width = match dtype {
+            "<i8" => 8,
+            _ => dtype.strip_prefix("<U").map_or(4, |n| 4 * n.parse::<usize>().expect("fixed Unicode width")),
+        };
         let row_size = width * tail.iter().product::<usize>();
         let limit = max_rows * row_size;
         let mut prefix = [0; 10];
@@ -232,6 +236,8 @@ mod tests {
             "unrelated",
             "expression_basis",
             "vertex_identity_basis",
+            "joint_parent_indices",
+            "skinning_weights",
         ] {
             let mut archive = ZipArchive::new(File::open(SAMPLE).unwrap()).unwrap();
             let mut out = ZipWriter::new(Cursor::new(Vec::new()));
@@ -252,6 +258,8 @@ mod tests {
                         "vertex_groups" => buf[128..].fill(0),
                         "expression_basis" => buf[128..132].copy_from_slice(&f32::INFINITY.to_le_bytes()),
                         "vertex_identity_basis" => buf.truncate(128 + 8 * 12),
+                        "joint_parent_indices" => buf[132..136].copy_from_slice(&2i32.to_le_bytes()),
+                        "skinning_weights" => buf[128..].fill(0),
                         "vertex_group_names" => buf[22] = b'O',
                         _ => unreachable!(),
                     }
@@ -260,7 +268,7 @@ mod tests {
                 out.write_all(&buf).unwrap();
             }
             std::fs::write(&path, out.finish().unwrap().into_inner()).unwrap();
-            if key.ends_with("_basis") {
+            if key.ends_with("_basis") || matches!(key, "joint_parent_indices" | "skinning_weights") {
                 assert!(crate::import_pieces(&path).is_ok(), "neutral import skips {key}");
                 assert!(Shape::read(&path).is_err(), "{key}");
             } else {
