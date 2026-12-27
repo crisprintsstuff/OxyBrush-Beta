@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(super) struct Source {
+    proportional: Option<super::proportional::Patch>,
     positions: Vec<glam::Vec3>,
     triangles: Vec<[u32; 3]>,
     uv: Vec<[Vec2; 3]>,
@@ -30,6 +31,10 @@ impl Source {
     }
 
     pub(super) fn finish(&self, transform: DAffine2) -> Result<TransformedIslands, String> {
+        if let Some(p) = &self.proportional {
+            return p.solve(&self.uv, transform);
+        }
+
         self.patch()?.finish(transform).map_err(|e| e.to_string())
     }
 }
@@ -46,8 +51,18 @@ pub(super) struct Drag {
 }
 
 impl Drag {
-    pub(super) fn new(key: (LayoutTarget, u64), mesh: &Mesh, handles: &HashSet<u32>) -> Self {
+    pub(super) fn new(
+        key: (LayoutTarget, u64),
+        mesh: &Mesh,
+        handles: &HashSet<u32>,
+        layout: &super::Layout,
+        settings: super::proportional::Settings,
+    ) -> Self {
         let source = Arc::new(Source {
+            proportional: settings
+                .enabled
+                .then(|| super::proportional::Patch::new(layout, handles, mesh.uv_pins(), settings)),
+
             positions: mesh.positions.clone(),
             triangles: mesh.triangles.clone(),
             uv: mesh.uvs().to_vec(),
@@ -78,7 +93,12 @@ impl Drag {
             let source = self.source.clone();
             let ctx = ctx.clone();
             self.worker = Some(std::thread::spawn(move || {
-                let result = source.patch().ok().and_then(|p| p.preview(transform).ok()).map(|r| r.corners);
+                let result = if let Some(p) = &source.proportional {
+                    p.solve(&source.uv, transform).ok()
+                } else {
+                    source.patch().ok().and_then(|p| p.preview(transform).ok())
+                }
+                .map(|r| r.corners);
                 ctx.request_repaint();
                 (transform, result)
             }));

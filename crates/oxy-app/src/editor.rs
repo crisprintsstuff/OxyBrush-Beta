@@ -17071,6 +17071,13 @@ mod tests {
 
     #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
+        uv_neighbor_drag(false);
+    }
+    #[test]
+    fn uv_series_proportional_drag_previews_then_cancels_or_records_one_exact_edit() {
+        uv_neighbor_drag(true);
+    }
+    fn uv_neighbor_drag(proportional: bool) {
         use egui::{Event, Modifiers, PointerButton};
         for cancel in [true, false] {
             let mut positions = Vec::new();
@@ -17102,7 +17109,11 @@ mod tests {
             let target = ed.uv_target().unwrap();
             ed.uv_view.finish_test_layout(target);
             click_uv_button(&mut ed, &ctx, "UV points");
-            click_uv_button(&mut ed, &ctx, "Live Unwrap");
+            if proportional {
+                uv_series_menu(&mut ed, &ctx, "Proportional editing");
+            } else {
+                click_uv_button(&mut ed, &ctx, "Live Unwrap");
+            }
             assert!(ed.uv_transform_shortcut(crate::keymap::Chord::parse("w").unwrap()));
             // Leave enough canvas below the point tools for a drag to
             // exceed the click threshold without crossing a grid cell.

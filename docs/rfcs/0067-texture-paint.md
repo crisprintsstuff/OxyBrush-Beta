@@ -1294,3 +1294,15 @@ Select all and overlays in the UV pane. The model stays visible for context.
 Visibility is temporary, separate from mesh visibility and selection history.
 Whole-piece operations and diagnostics still cover the entire layout.
 Reveal hidden shells when UV connectivity changes or the layout reloads.
+
+### Proportional UV editing
+
+Move, Scale or Rotate UV points, edges and faces using a radius of 1–24
+connected edge rings. Smooth, Linear and Sharp profiles reach zero just
+beyond the chosen ring count. Propagate along polygon edges, stopping at
+pins and UV cuts. Hidden and unrelated shells stay unchanged. Preview
+against the original layout in both views, then commit once or cancel.
+Reject flipped or collapsed triangles and accidental welds. Check for
+overlap after the edit. Live Unwrap and proportional editing are alternate
+neighbor treatments. Shell transforms and individual-origin rotation or
+scaling remain rigid.
