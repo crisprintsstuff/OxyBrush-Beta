@@ -2497,7 +2497,7 @@ impl App {
                 let doc_id = ed.id;
                 let target = if edit {
                     let Some(id) = crate::gnm_ui::editable(ed) else {
-                        ed.status = "Select a piece with saved GNM controls.".into();
+                        ed.status = "Select a piece with saved OxyForm controls.".into();
                         return;
                     };
                     Some(id)
@@ -2505,7 +2505,11 @@ impl App {
                     None
                 };
                 let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title(if edit { "Edit GNM shape — choose the original NPZ" } else { "GNM shape" })
+                    .set_title(if edit {
+                        "Edit OxyForm shape — choose the original NPZ"
+                    } else {
+                        "OxyForm — choose a Google GNM template"
+                    })
                     .add_filter("Google GNM v4 template", &["npz", "NPZ"]);
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);

@@ -138,13 +138,13 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         ui_cmd(
             ed,
             Cmd::AddGnm,
-            "pieces add google gnm npz human head body face sliders expression identity",
+            "pieces add oxyform google gnm anatomy height build npz human head body face sliders expression identity",
             UiAction::LoadGnm(crate::gnm_ui::Request::Add),
         ),
         ui_cmd(
             ed,
             Cmd::EditGnm,
-            "pieces edit google gnm npz saved sliders expression identity",
+            "pieces edit oxyform google gnm anatomy height build npz saved sliders expression identity",
             UiAction::LoadGnm(crate::gnm_ui::Request::Edit),
         ),
         cmd(ed, Cmd::AddSvg, "pieces add svg vector paths extrusion", |e| e.request_import_svg = true),

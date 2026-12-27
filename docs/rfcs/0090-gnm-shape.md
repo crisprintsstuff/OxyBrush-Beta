@@ -227,3 +227,29 @@ gaze when the two angles differ.
 Keep the preset library independent of Apply, Cancel and project history.
 Apply and Update store the visible result and controls together using the
 existing GNMR v1–v3 formats. Reopening a project needs no preset library.
+
+## OxyForm and anatomical controls
+
+Use **OxyForm** as the display name for the built-in workspace and
+**Powered by Google GNM** beneath its heading. Keep the GNM layout key,
+commands, preset paths and GNMR recipe identifiers intact. OxyCharacter
+remains a separate optional tool.
+
+Offer Body controls only for a compatible local Body rig. Drive named
+skeletal coefficients on both sides together so existing asymmetry is
+retained. Estimate standing height in centimetres from the neutral
+crown and sole landmarks, independently of the current pose. Leg balance
+transfers length between legs and torso. Arm length, shoulder width and
+hip width adjust their respective paired channels. Compensate changes
+in stature through the spine and legs.
+
+Build is a leaner-to-fuller shape control. Estimate an outward direction
+from the local body basis over a central torso band. It does not infer
+weight, muscle mass or body composition. Keep the number of active basis
+rows small and respect every native slider limit. Expose the detailed
+controls on Identity as before.
+
+Store only the resulting native identity weights. Recover the anatomical
+values from those weights when reopening or leaving the detailed sliders.
+Reuse the existing preset, preview, pose, undo and editable save paths.
+No new project version, external model data or network access is needed.

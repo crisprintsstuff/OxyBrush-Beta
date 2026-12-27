@@ -12,6 +12,14 @@ pub struct Channel {
     offsets: Vec<(u32, Vec3)>,
 }
 
+impl Channel {
+    /// Nonzero displacements for one unit of this control, sorted in
+    /// Shape::template().positions order. These are bind-space offsets.
+    pub fn offsets(&self) -> &[(u32, Vec3)] {
+        &self.offsets
+    }
+}
+
 /// Immutable local basis data. Identity channels precede expression channels.
 pub struct Shape {
     template: Mesh,
@@ -307,7 +315,15 @@ mod tests {
         assert_eq!(shape.identity_count(), 2);
         assert_eq!(shape.channels()[2].name, "lower_face_region_000");
         let neutral = shape.template();
+        let mut reconstructed = neutral.positions.clone();
+        for (channel, weight) in shape.channels().iter().zip([2., -1., -1.]) {
+            assert!(channel.offsets().windows(2).all(|pair| pair[0].0 < pair[1].0));
+            for &(index, delta) in channel.offsets() {
+                reconstructed[index as usize] += delta * weight;
+            }
+        }
         let edited = shape.evaluate(&[2., -1., -1.]).unwrap();
+        assert_eq!(reconstructed, edited.positions);
         for (i, &source) in neutral.source_vertices().iter().enumerate() {
             let delta = match source {
                 0 => Vec3::X * 0.1875,

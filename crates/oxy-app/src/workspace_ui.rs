@@ -999,10 +999,10 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
         Workspace::Gnm => {
             let idle = !busy && ed.gnm.is_none();
             let editable = idle && crate::gnm_ui::editable(ed).is_some();
-            if tips::button_on(ui, idle, "Add GNM shape…", Cmd::AddGnm).clicked() {
+            if tips::button_on(ui, idle, "Add OxyForm shape…", Cmd::AddGnm).clicked() {
                 ed.request_gnm = Some(crate::gnm_ui::Request::Add);
             }
-            if tips::button_on(ui, editable, "Edit GNM shape…", Cmd::EditGnm).clicked() {
+            if tips::button_on(ui, editable, "Edit OxyForm shape…", Cmd::EditGnm).clicked() {
                 ed.request_gnm = Some(crate::gnm_ui::Request::Edit);
             }
             ui.separator();

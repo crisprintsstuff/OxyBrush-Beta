@@ -1,4 +1,5 @@
-//! A local, document-owned GNM preview. Workers never modify the scene.
+//! A local, document-owned OxyForm preview. Workers never modify the scene.
+mod anatomy;
 mod presets;
 pub(crate) mod viewport;
 
@@ -34,6 +35,7 @@ pub(crate) enum Session {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
+    Body,
     Identity,
     Expression,
     Pose,
@@ -77,6 +79,7 @@ pub(crate) struct Draft {
     shown: Frame,
     pending: Option<(Frame, Reply<Preview>)>,
     page: Page,
+    anatomy: Option<anatomy::Anatomy>,
     identity_presets: presets::Panel,
     expression_presets: presets::Panel,
     pose_presets: presets::PosePanel,
@@ -105,7 +108,7 @@ pub(crate) fn available(ed: &mut Editor) -> bool {
         || ed.viewing_shot().is_some()
         || ed.preview_mesh_mut().is_some()
     {
-        ed.status = "Finish the current preview or operation before starting GNM shape.".into();
+        ed.status = "Finish the current preview or operation before starting OxyForm shape.".into();
         return false;
     }
     true
@@ -123,7 +126,7 @@ fn poll<T>(rx: &Reply<T>) -> Result<Option<T>, String> {
     match rx.try_recv() {
         Ok(result) => result.map(Some),
         Err(TryRecvError::Empty) => Ok(None),
-        Err(TryRecvError::Disconnected) => Err("GNM worker stopped".into()),
+        Err(TryRecvError::Disconnected) => Err("OxyForm worker stopped".into()),
     }
 }
 
@@ -192,7 +195,7 @@ pub(crate) fn start(ed: &mut Editor, path: PathBuf) {
 
 pub(crate) fn edit(ed: &mut Editor, id: u64, path: PathBuf) {
     if editable(ed) != Some(id) {
-        ed.status = "Select the original GNM piece again.".into();
+        ed.status = "Select the original OxyForm piece again.".into();
         return;
     }
     load(ed, path, Some(id));
@@ -209,7 +212,7 @@ fn read_source(path: PathBuf, saved: Option<&GnmRecipe>) -> Result<(Shape, [u8; 
     }
     let archive = digest.finalize().into();
     if saved.is_some_and(|r| r.archive != archive) {
-        return Err("This file does not match the saved GNM shape. Choose the original NPZ.".into());
+        return Err("This file does not match the saved OxyForm shape. Choose the original NPZ.".into());
     }
     file.rewind().map_err(|e| e.to_string())?;
     Ok((Shape::read_file(file).map_err(|e| e.to_string())?, archive))
@@ -263,6 +266,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
         let identity_presets = presets::Panel::new(root.as_deref(), archive, "identity", identity);
         let expression_presets = presets::Panel::new(root.as_deref(), archive, "expression", expression);
         let pose_presets = presets::PosePanel::new(root.as_deref(), archive, &shape);
+        let anatomy = anatomy::Anatomy::new(&shape, &weights);
         Ok(Box::new(Draft {
             name,
             mesh,
@@ -283,7 +287,8 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             shown,
             weights,
             pending: None,
-            page: Page::Identity,
+            page: if anatomy.is_some() { Page::Body } else { Page::Identity },
+            anatomy,
             identity_presets,
             expression_presets,
             pose_presets,
@@ -292,7 +297,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
         }))
     });
     ed.gnm = Some(Session::Loading(loading));
-    ed.status = "Loading GNM controls…".into();
+    ed.status = "Loading OxyForm controls…".into();
 }
 
 impl Draft {
@@ -473,6 +478,9 @@ impl Draft {
         }
         ui.horizontal(|ui| {
             let previous = self.page;
+            if self.anatomy.is_some() {
+                ui.selectable_value(&mut self.page, Page::Body, "Body");
+            }
             ui.selectable_value(&mut self.page, Page::Identity, "Identity");
             ui.selectable_value(&mut self.page, Page::Expression, "Expression");
             if self.shape.supports_head_pose() || self.shape.body_rig().is_some() {
@@ -482,6 +490,18 @@ impl Draft {
                 self.search.clear();
             }
         });
+        if self.page == Page::Body
+            && let Some(anatomy) = &mut self.anatomy
+        {
+            anatomy.sync_if_needed(&self.weights);
+            if anatomy.show(ui, self.shape.channels(), &mut self.weights) {
+                self.identity_presets.end_blend();
+            }
+            if !self.current() {
+                ui.spinner();
+            }
+            return;
+        }
         if self.page == Page::Pose {
             let panel = ui.push_id(Page::Pose, |ui| {
                 ui.collapsing("Pose presets", |ui| {
@@ -576,7 +596,7 @@ pub(crate) fn update(ed: &mut Editor) -> Result<(), String> {
                 *session = Session::Ready(draft);
                 ed.orbit_pivot = None;
                 ed.camera.frame(bounds);
-                ed.status = "Adjust GNM identity and expression, then apply or cancel.".into();
+                ed.status = "Adjust the OxyForm preview, then apply or cancel.".into();
             }
         }
         Session::Ready(d) => d.update()?,
@@ -590,7 +610,7 @@ pub(crate) fn cancel(ed: &mut Editor) {
             ed.camera = d.camera;
             ed.orbit_pivot = None;
         }
-        ed.status = "GNM preview discarded".into();
+        ed.status = "OxyForm preview discarded".into();
     }
 }
 
@@ -606,11 +626,11 @@ pub(crate) fn apply(ed: &mut Editor) {
     if let Some(t) = d.target {
         if !t.current(ed) {
             ed.camera = d.camera;
-            ed.status = "GNM piece changed during preview. Reopen Edit GNM shape to try again.".into();
+            ed.status = "OxyForm piece changed during preview. Reopen Edit OxyForm shape to try again.".into();
             return;
         }
         if recipe == t.recipe {
-            ed.status = "GNM controls unchanged".into();
+            ed.status = "OxyForm controls unchanged".into();
             return;
         }
         let piece = ed.scene.get_mut(t.id).unwrap();
@@ -621,13 +641,13 @@ pub(crate) fn apply(ed: &mut Editor) {
         piece.mesh.refresh_positions();
         let old = piece.gnm_recipe.replace(recipe);
         ed.history.record_compound(
-            "Update GNM shape",
+            "Update OxyForm shape",
             vec![
                 Step::Topology { piece: t.id, previous, previous_multires: None },
                 Step::GnmRecipe { piece: t.id, previous: old },
             ],
         );
-        ed.status = "Updated GNM shape".into();
+        ed.status = "Updated OxyForm shape".into();
     } else {
         let name = ed.scene.unique_name(&d.name);
         let mut piece = Piece::new(name.clone(), d.mesh);
@@ -636,7 +656,7 @@ pub(crate) fn apply(ed: &mut Editor) {
             map: piece.mesh.source_vertices().to_vec(),
         });
         piece.gnm_recipe = Some(recipe);
-        ed.add_piece(piece, "GNM shape");
+        ed.add_piece(piece, "OxyForm shape");
         ed.status = format!("Added {name}");
     }
 }
@@ -657,7 +677,8 @@ pub(crate) fn dock(ui: &mut egui::Ui, ed: &mut Editor) -> bool {
         ui,
         |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.heading("GNM shape");
+                ui.heading("OxyForm");
+                ui.weak("Powered by Google GNM");
                 ui.separator();
                 if ed.gnm.is_some() {
                     show(&ui.ctx().clone(), ed, Some(ui));
@@ -700,7 +721,7 @@ fn start_panel(ui: &mut egui::Ui, ed: &mut Editor) {
     ui.label("Head and OpenXR Head");
     ui.weak("Adjust proportions, facial expressions, neck, head and gaze.");
     ui.label("Body");
-    ui.weak("Adjust proportions, expression and all 64 joints. Mirror edits across the body.");
+    ui.weak("Set height, proportions and build. Pose all 64 joints or mirror edits across the body.");
     ui.separator();
     ui.label("Apply the preview to sculpt it. Keep the NPZ to edit the shape later.");
 }
@@ -754,13 +775,16 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
     if let Some(ui) = dock {
         draw(ui);
     } else {
-        egui::Window::new("GNM shape").open(&mut open).resizable(false).default_pos(egui::pos2(28., 140.)).show(
-            ctx,
-            |ui| {
+        egui::Window::new("OxyForm")
+            .id(egui::Id::unique("GNM shape"))
+            .open(&mut open)
+            .resizable(false)
+            .default_pos(egui::pos2(28., 140.))
+            .show(ctx, |ui| {
                 ui.set_min_width(300.);
+                ui.weak("Powered by Google GNM");
                 draw(ui);
-            },
-        );
+            });
     }
     if accepted {
         apply(ed);
@@ -807,6 +831,9 @@ pub(crate) fn set_test_weights(ed: &mut Editor, identity: f32, expression: f32) 
     d.weights[0] = identity;
     d.weights[d.shape.identity_count()] = expression;
 }
+
+#[cfg(test)]
+pub(crate) use anatomy::test_anatomy;
 
 #[cfg(test)]
 pub(crate) use tests::{blend_saved_upper_body, exercise_pose_presets, exercise_presets};
