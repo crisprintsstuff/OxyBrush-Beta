@@ -5688,6 +5688,7 @@ mod tests {
         assert!(decode(&plain).unwrap().pieces[0].gnm_recipe.is_none());
         data.pieces[0].gnm_recipe = Some(Box::new(crate::gnm::GnmRecipe {
             archive: [8; 32],
+            pose: Default::default(),
             translation: Vec3::X,
             weights: vec![0., -0.5, 1.],
         }));

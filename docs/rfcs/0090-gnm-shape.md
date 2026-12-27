@@ -109,3 +109,23 @@ identity and surface attributes, with one undo step for positions and
 controls together. When geometry has changed or dependent edits prevent
 safe replacement, offer the saved controls as a new piece beside the
 scene. Recheck the target before committing.
+
+## Head and eye pose
+
+Pose is available on Head and OpenXR Head with a four-joint rig. Body
+has a different skeleton and stays in its bind pose. Keep joint and
+vertex deformation in the same worker evaluation. The Pose tab controls
+neck, head and gaze with angles in degrees. Link gaze starts on. Turning
+it on again copies the left eye to the right. Reset pose preserves
+identity and expression. Apply uses only the last matching preview.
+
+Use the archive's world-aligned local rotations in Y-X-Z order. Compute
+identity-dependent bind pivots, accumulate parent transforms and blend
+the four joint influences in mesh order. Apply any rotation correctives
+in bind space before skinning. The exact zero pose bypasses skinning.
+See Google's [GNM equations](https://github.com/google/GNM/blob/main/gnm/shape/gnm_common.py).
+
+GNMR v2 adds a link flag and four XYZ degree triples after translation
+and before the weights. Joint order is neck, head, left eye, right eye.
+Continue writing v1 for neutral linked poses. Reading v1 supplies those
+defaults. Updating a pose obeys the same copy protection as slider edits.

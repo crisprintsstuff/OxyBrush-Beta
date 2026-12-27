@@ -28896,6 +28896,55 @@ Connections: {
     }
 
     #[test]
+    fn gnm_pose_update_undo_and_reopen_match_the_preview() {
+        use crate::gnm_ui as gnm;
+        use oxy_doc::gnm::HeadPose;
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
+        let mut e = editor();
+        gnm::start(&mut e, source.clone());
+        wait_gnm(&mut e);
+        gnm::set_test_weights(&mut e, 0.75, 0.5);
+        wait_gnm(&mut e);
+        let bind = gnm::preview(&e).unwrap().to_data();
+        let mut pose = HeadPose::default();
+        pose.degrees[0].y = 25.;
+        gnm::set_test_pose(&mut e, pose);
+        gnm::update(&mut e).unwrap();
+        pose.linked = false;
+        pose.degrees[2].x = 15.;
+        gnm::set_test_pose(&mut e, pose);
+        assert!(!gnm::ready(&e));
+        wait_gnm(&mut e);
+        let posed = gnm::preview(&e).unwrap().to_data();
+        assert_ne!(bind.positions, posed.positions);
+        gnm::apply(&mut e);
+        assert_eq!(e.scene.active().mesh.to_data(), posed);
+        let dir = import_dir("gnm-posed");
+        let project = dir.join("posed.oxb");
+        assert!(e.save(&project));
+        let mut e = editor();
+        e.open(&project);
+        let id = gnm::editable(&e).unwrap();
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap().pose, pose);
+        gnm::edit(&mut e, id, source);
+        wait_gnm(&mut e);
+        assert_eq!(e.preview_in_place(), Some(id));
+        assert_eq!(gnm::preview(&e).unwrap().to_data(), posed);
+        gnm::set_test_pose(&mut e, HeadPose::default());
+        wait_gnm(&mut e);
+        assert_eq!(gnm::preview(&e).unwrap().to_data(), bind);
+        gnm::apply(&mut e);
+        let reset = e.scene.active().mesh.to_data();
+        e.undo();
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap().pose, pose);
+        assert_ne!(e.scene.active().mesh.positions, reset.positions);
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), reset);
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap().pose, HeadPose::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn gnm_changed_piece_cannot_be_overwritten_even_during_preview() {
         use crate::gnm_ui as gnm;
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
@@ -28941,6 +28990,16 @@ Connections: {
             let neutral = gnm::preview(&e).unwrap().to_data();
             gnm::set_test_weights(&mut e, 0.05, 0.75);
             wait_gnm(&mut e);
+            if variant != "body" {
+                let before_pose = gnm::preview(&e).unwrap().positions.clone();
+                let mut pose = oxy_doc::gnm::HeadPose::default();
+                pose.degrees[1].y = 15.;
+                pose.degrees[2].x = -5.;
+                pose.degrees[3].x = -5.;
+                gnm::set_test_pose(&mut e, pose);
+                wait_gnm(&mut e);
+                assert_ne!(gnm::preview(&e).unwrap().positions, before_pose);
+            }
             let edited = gnm::preview(&e).unwrap();
             assert_ne!(edited.positions, neutral.positions);
             assert_eq!(edited.uvs(), neutral.uv);
@@ -28967,6 +29026,7 @@ Connections: {
             assert_eq!(reopened.preview_in_place(), Some(id), "{variant}");
             assert_eq!(gnm::preview(&reopened).unwrap().positions, data.positions);
             gnm::set_test_weights(&mut reopened, 0., 0.);
+            gnm::set_test_pose(&mut reopened, oxy_doc::gnm::HeadPose::default());
             wait_gnm(&mut reopened);
             gnm::apply(&mut reopened);
             assert_eq!(reopened.scene.pieces.len(), 1);

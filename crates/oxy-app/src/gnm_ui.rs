@@ -1,7 +1,8 @@
 //! A local, document-owned GNM preview. Workers never modify the scene.
 use crate::editor::Editor;
 use glam::Vec3;
-use oxy_doc::{Piece, VertexOrigin, gnm::GnmRecipe};
+use oxy_doc::gnm::{GnmRecipe, HeadPose};
+use oxy_doc::{Piece, VertexOrigin};
 use oxy_history::Step;
 use oxy_io::gnm::Shape;
 use oxy_mesh::Mesh;
@@ -28,6 +29,18 @@ pub(crate) enum Session {
     Ready(Box<Draft>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Page {
+    Identity,
+    Expression,
+    Pose,
+}
+
+struct Frame {
+    weights: Vec<f32>,
+    pose: HeadPose,
+}
+
 pub(crate) struct Draft {
     name: String,
     archive: [u8; 32],
@@ -38,9 +51,10 @@ pub(crate) struct Draft {
     mesh: Mesh,
     camera: Camera,
     weights: Vec<f32>,
-    shown: Vec<f32>,
-    pending: Option<(Vec<f32>, Reply<Mesh>)>,
-    expression: bool,
+    pose: HeadPose,
+    shown: Frame,
+    pending: Option<(Frame, Reply<Mesh>)>,
+    page: Page,
     search: String,
     edited: bool,
 }
@@ -199,6 +213,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (shape, archive) = read_source(path, saved.as_deref())?;
         let weights = saved.as_ref().map_or_else(|| vec![0.; shape.channels().len()], |r| r.weights.clone());
+        let pose = saved.as_ref().map_or_else(HeadPose::default, |r| r.pose);
         let beside_scene = || {
             if scene.is_empty() {
                 return Vec3::ZERO;
@@ -207,14 +222,14 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             Vec3::X * (scene.max.x - bounds.min.x + bounds.extent().x * 0.25)
         };
         let mut translation = saved.as_ref().map_or_else(beside_scene, |r| r.translation);
-        let mut mesh = shape.evaluate_at(&weights, translation).map_err(|e| e.to_string())?;
+        let mut mesh = shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string())?;
         if target.as_mut().is_some_and(|t| !t.bind(&mesh)) {
             target = None;
         }
         let copy = saved.is_some() && target.is_none();
         if copy {
             translation = beside_scene();
-            mesh = shape.evaluate_at(&weights, translation).map_err(|e| e.to_string())?;
+            mesh = shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string())?;
         }
         Ok(Box::new(Draft {
             name,
@@ -225,10 +240,11 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             copy,
             camera,
             shape: Arc::new(shape),
-            shown: weights.clone(),
+            pose,
+            shown: Frame { weights: weights.clone(), pose },
             weights,
             pending: None,
-            expression: false,
+            page: Page::Identity,
             search: String::new(),
             edited: false,
         }))
@@ -239,7 +255,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
 
 impl Draft {
     fn current(&self) -> bool {
-        self.pending.is_none() && self.shown == self.weights
+        self.pending.is_none() && self.shown.weights == self.weights && self.shown.pose == self.pose
     }
 
     fn update(&mut self) -> Result<(), String> {
@@ -256,12 +272,53 @@ impl Draft {
             let shape = Arc::clone(&self.shape);
             let translation = self.translation;
             let weights = self.weights.clone();
-            self.pending = Some((
-                self.weights.clone(),
-                worker(move || shape.evaluate_at(&weights, translation).map_err(|e| e.to_string())),
-            ));
+            let pose = self.pose;
+            let requested = Frame { weights: weights.clone(), pose };
+            let rx =
+                worker(move || shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string()));
+            self.pending = Some((requested, rx));
         }
         Ok(())
+    }
+
+    fn pose_controls(&mut self, ui: &mut egui::Ui) {
+        let pose = &mut self.pose;
+        let joint = |ui: &mut egui::Ui, name: &str, angles: &mut Vec3, limit: f32| {
+            ui.push_id(name, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(name);
+                    if ui.add_enabled(*angles != Vec3::ZERO, egui::Button::new("Reset")).clicked() {
+                        *angles = Vec3::ZERO;
+                    }
+                });
+                for (axis, label) in ["Pitch", "Yaw", "Roll"].into_iter().enumerate() {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 115.).clamp(70., 170.);
+                    let slider = egui::Slider::new(&mut angles[axis], -limit..=limit);
+                    ui.add(slider.suffix("°").text(label).max_decimals(2));
+                }
+            });
+        };
+        egui::ScrollArea::vertical().max_height(ui.ctx().viewport_rect().height() * 0.5).show(ui, |ui| {
+            joint(ui, "Neck", &mut pose.degrees[0], 60.);
+            joint(ui, "Head", &mut pose.degrees[1], 90.);
+            ui.separator();
+            ui.checkbox(&mut pose.linked, "Link gaze").on_hover_text("Link both eyes to the left eye.");
+            if pose.linked {
+                joint(ui, "Both eyes", &mut pose.degrees[2], 45.);
+                pose.degrees[3] = pose.degrees[2];
+            } else {
+                joint(ui, "Left eye", &mut pose.degrees[2], 45.);
+                joint(ui, "Right eye", &mut pose.degrees[3], 45.);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Reset pose").clicked() {
+                *pose = HeadPose::default();
+            }
+            if self.pending.is_some() {
+                ui.spinner();
+            }
+        });
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
@@ -274,20 +331,27 @@ impl Draft {
             ui.weak("Keep the NPZ to edit saved controls later.");
         }
         ui.horizontal(|ui| {
-            let previous = self.expression;
-            ui.selectable_value(&mut self.expression, false, "Identity");
-            ui.selectable_value(&mut self.expression, true, "Expression");
-            if self.expression != previous {
+            let previous = self.page;
+            ui.selectable_value(&mut self.page, Page::Identity, "Identity");
+            ui.selectable_value(&mut self.page, Page::Expression, "Expression");
+            if self.shape.supports_head_pose() {
+                ui.selectable_value(&mut self.page, Page::Pose, "Pose");
+            }
+            if self.page != previous {
                 self.search.clear();
             }
         });
+        if self.page == Page::Pose {
+            self.pose_controls(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a control").desired_width(176.0));
             ui.checkbox(&mut self.edited, "Edited only");
         });
         let channels = self.shape.channels();
         let split = self.shape.identity_count();
-        let range = if self.expression { split..channels.len() } else { 0..split };
+        let range = if self.page == Page::Expression { split..channels.len() } else { 0..split };
         let term = self.search.trim().to_ascii_lowercase().replace(' ', "_");
         let indices: Vec<_> =
             range.filter(|&i| (!self.edited || self.weights[i] != 0.) && channels[i].name.contains(&term)).collect();
@@ -295,7 +359,7 @@ impl Draft {
             ui.weak("No matching controls.");
         }
         egui::ScrollArea::vertical()
-            .id_salt(("gnm", self.expression))
+            .id_salt(("gnm", self.page))
             .max_height(ui.ctx().viewport_rect().height() * 0.45)
             .show_rows(ui, 48., indices.len(), |ui, rows| {
                 for row in rows {
@@ -316,8 +380,9 @@ impl Draft {
             });
         ui.horizontal(|ui| {
             let count = self.weights.iter().filter(|&&x| x != 0.).count();
-            if ui.add_enabled(count > 0, egui::Button::new("Reset all")).clicked() {
+            if ui.add_enabled(count > 0 || self.pose != HeadPose::default(), egui::Button::new("Reset all")).clicked() {
                 self.weights.fill(0.);
+                self.pose = HeadPose::default();
             }
             ui.weak(format!("{count} edited"));
             if !self.current() {
@@ -360,7 +425,8 @@ pub(crate) fn apply(ed: &mut Editor) {
     }
     ed.pointer_up();
     let Some(Session::Ready(d)) = ed.gnm.take() else { return };
-    let recipe = Box::new(GnmRecipe { archive: d.archive, translation: d.translation, weights: d.weights });
+    let recipe = GnmRecipe { archive: d.archive, translation: d.translation, weights: d.weights, pose: d.pose };
+    let recipe = Box::new(recipe);
     if let Some(t) = d.target {
         if !t.current(ed) {
             ed.camera = d.camera;
@@ -463,6 +529,12 @@ pub(crate) fn ready(ed: &Editor) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn set_test_pose(ed: &mut Editor, pose: HeadPose) {
+    let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
+    d.pose = pose;
+}
+
+#[cfg(test)]
 pub(crate) fn set_test_weights(ed: &mut Editor, identity: f32, expression: f32) {
     let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
     d.weights[0] = identity;
@@ -522,6 +594,11 @@ mod tests {
             frame(&mut ed, &ctx, vec![], "");
         }
         assert!(frame(&mut ed, &ctx, vec![], "head 000").is_some());
+        click(&mut ed, &ctx, "Pose");
+        assert!(frame(&mut ed, &ctx, vec![], "Both eyes").is_some());
+        click(&mut ed, &ctx, "Link gaze");
+        assert!(frame(&mut ed, &ctx, vec![], "Left eye").is_some());
+        click(&mut ed, &ctx, "Reset pose");
         click(&mut ed, &ctx, "Expression");
         assert!(frame(&mut ed, &ctx, vec![], "lower face region 000").is_some());
         set_test_weights(&mut ed, 1., 0.5);

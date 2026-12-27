@@ -17,6 +17,7 @@ pub struct Shape {
     template: Mesh,
     channels: Vec<Channel>,
     identity_count: usize,
+    rig: Option<super::pose::Rig>,
 }
 
 impl Shape {
@@ -62,7 +63,12 @@ impl Shape {
             }
             read_basis(&mut model, basis, template.source_vertices(), rows)?;
         }
-        Ok(Self { template, channels, identity_count })
+        let rig = if variant == "body" {
+            None
+        } else {
+            super::pose::Rig::read(&mut model, identity_count, template.source_vertices())?
+        };
+        Ok(Self { template, channels, identity_count, rig })
     }
 
     pub fn channels(&self) -> &[Channel] {
@@ -95,6 +101,15 @@ impl Shape {
 
     /// Apply placement before deformation in the same order as the original preview.
     pub fn evaluate_at(&self, weights: &[f32], translation: Vec3) -> Result<Mesh> {
+        self.evaluate_posed_at(weights, translation, [Vec3::ZERO; 4])
+    }
+
+    pub fn supports_head_pose(&self) -> bool {
+        self.rig.is_some()
+    }
+
+    /// Joint order is neck, head, left eye, right eye. XYZ degrees, Y-X-Z Euler order.
+    pub fn evaluate_posed_at(&self, weights: &[f32], translation: Vec3, degrees: [Vec3; 4]) -> Result<Mesh> {
         if !translation.is_finite() {
             return Err(invalid("invalid placement"));
         }
@@ -102,7 +117,8 @@ impl Shape {
             return Err(invalid("wrong coefficient count"));
         }
         let mut mesh = self.template.clone();
-        if translation != Vec3::ZERO {
+        let posed = degrees != [Vec3::ZERO; 4];
+        if !posed && translation != Vec3::ZERO {
             for point in &mut mesh.positions {
                 *point += translation;
             }
@@ -117,6 +133,10 @@ impl Shape {
             for &(i, d) in &channel.offsets {
                 mesh.positions[i as usize] += weight * d;
             }
+        }
+        if posed {
+            let rig = self.rig.as_ref().ok_or_else(|| invalid("this template has no head rig"))?;
+            rig.pose(&mut mesh.positions, &weights[..self.identity_count], degrees, translation)?;
         }
         mesh.refresh_positions();
         Ok(mesh)
@@ -181,6 +201,43 @@ fn read_basis(model: &mut Model, name: &str, source: &[u32], rows: &mut [Channel
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnm_pose_uses_identity_pivots_parent_rotations_and_named_eye_weights() {
+        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/gnm_card.npz"));
+        let shape = Shape::read(path).unwrap();
+        assert!(shape.supports_head_pose());
+        let offset = Vec3::new(2., 0., -1.);
+        let weights = [2., -1., 0.5];
+        let bind = shape.evaluate_at(&weights, offset).unwrap();
+        let neutral = [Vec3::ZERO; 4];
+        let flat = shape.evaluate_posed_at(&weights, offset, neutral).unwrap();
+        assert_eq!(bind.to_data(), flat.to_data());
+        let quarter = Vec3::Z * 90.;
+        let angles = [quarter, -quarter, Vec3::Y * 90., Vec3::ZERO];
+        let mesh = shape.evaluate_posed_at(&weights, offset, angles).unwrap();
+        // The neck turns the identity-adjusted head pivot (.25, 1, 0)
+        // to (-1, .25, 0). The inverse head rotation cancels the turn.
+        let shift = Vec3::new(-1.25, -0.75, 0.);
+        for (i, &v) in shape.template().source_vertices().iter().enumerate() {
+            let point = bind.positions[i] - offset;
+            let neck = Vec3::new(-point.y, point.x, point.z);
+            let head = point + shift;
+            let expected = match v {
+                0 => neck,
+                3 => (head + neck) * 0.5,
+                6 | 7 => Vec3::new(-1. + point.z, head.y, 0.25 - point.x),
+                _ => head,
+            };
+            assert!((mesh.positions[i] - offset - expected).length() < 1e-5);
+        }
+        assert_eq!(mesh.uvs(), bind.uvs());
+        assert_eq!(mesh.groups(), bind.groups());
+        assert_eq!(mesh.quad_diagonals_ref(), bind.quad_diagonals_ref());
+        let mut bad = neutral;
+        bad[3].x = f32::NAN;
+        assert!(shape.evaluate_posed_at(&weights, offset, bad).is_err());
+    }
 
     #[test]
     fn gnm_weights_follow_source_indices_and_only_change_positions() {
