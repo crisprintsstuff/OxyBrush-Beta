@@ -214,6 +214,9 @@
 //!   fingerprint:f32*3`. Older readers skip it; the tubes stay ordinary
 //!   triangles.
 //! - `GNMR` (optional): the preceding piece’s GNM shape controls.
+//!   V1 stores archive hash, translation and weights. Before the weights,
+//!   v2 inserts the gaze link flag and four head XYZ triples, or v3 inserts
+//!   the mirror flag and 64 Body rotation vectors in degrees.
 //! - `SDFM` (optional): the preceding piece's editable SDF model.
 //!   Version 2 appends XYZ rotation in degrees to each primitive record.
 //!   Version 3 uses the version 2 primitive records, then a u32 stroke count.
@@ -5689,6 +5692,7 @@ mod tests {
         data.pieces[0].gnm_recipe = Some(Box::new(crate::gnm::GnmRecipe {
             archive: [8; 32],
             pose: Default::default(),
+            body: Default::default(),
             translation: Vec3::X,
             weights: vec![0., -0.5, 1.],
         }));

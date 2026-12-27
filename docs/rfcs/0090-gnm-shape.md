@@ -113,7 +113,7 @@ scene. Recheck the target before committing.
 ## Head and eye pose
 
 Pose is available on Head and OpenXR Head with a four-joint rig. Body
-has a different skeleton and stays in its bind pose. Keep joint and
+uses the separate skeleton described below. Keep joint and
 vertex deformation in the same worker evaluation. The Pose tab controls
 neck, head and gaze with angles in degrees. Link gaze starts on. Turning
 it on again copies the left eye to the right. Reset pose preserves
@@ -140,3 +140,32 @@ saved-shape editing and direct access to identity, expression and pose.
 The ordinary floating editor takes over when leaving the workspace with
 a draft. Apply and Cancel remain explicit. The applied mesh is immediately
 available for sculpting in any workspace.
+
+## Body posing
+
+On the Body template, the same Pose page selects one of the 64 control
+joints by name. Adjust the three components of a local rotation vector
+in degrees. Its direction is the axis and its length is the angle, up to
+180°. The Z axis runs along the bone. Keep identity, expression and piece
+placement independent of pose.
+
+Follow the [Body specification](https://github.com/google/GNM/blob/main/gnm/shape/README_BODY.md)
+and the [swing-twist equations](https://github.com/google/GNM/blob/main/gnm/shape/gnm_deformation_rig.py).
+Use the archive's joint order, parent indices, identity-dependent pivots
+and bone orientations. Compute forward kinematics before distributing
+twist over the helper joints. Apply skin weights in source vertex order.
+Use the collapsed weights only on archives without helper metadata.
+A neutral pose keeps the original evaluation path.
+
+Mirror edits reflects a rotation vector across the character's sagittal
+plane in the bind frame, then expresses it in the paired bone's axes.
+Only subsequent slider edits update the opposite joint. Reset joint
+clears just the selected rotation. Reset pose clears all joint rotations.
+Apply and Update commit the visible mesh and controls together.
+
+GNMR v3 stores the archive digest and translation followed by one mirror
+byte, 64 XYZ degree triples in archive order and the coefficient array.
+The digest binds that order to the exact local NPZ. Keep v1 for neutral
+unmirrored Body and v1/v2 for Head. The saved mesh opens without the
+archive. Editing requires the original file and uses the same copy
+protection as Head.
