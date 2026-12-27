@@ -14,12 +14,16 @@ pub(super) struct Rig {
     correctives: Vec<f32>,
 }
 
+fn contains(model: &Model, name: &str) -> bool {
+    model.0.file_names().any(|item| item.is_ok_and(|s| s == name))
+}
+
 impl Rig {
     pub(super) fn read(model: &mut Model, identities: usize, source: &[u32]) -> Result<Option<Self>> {
-        if !model.0.file_names().any(|s| s == "joint_names.npy") {
+        if !contains(model, "joint_names.npy") {
             return Ok(None);
         }
-        if model.0.file_names().any(|s| s == "rotation_frame.npy")
+        if contains(model, "rotation_frame.npy")
             && unicode(&model.array("rotation_frame", "scalar", &[], 32)?)? != "world_aligned"
         {
             return Err(invalid("expected world-aligned Head rotations"));
@@ -67,7 +71,7 @@ impl Rig {
         }
         let row = |r: &[f32]| std::array::from_fn(|i| Vec3::from_slice(&r[3 * i..]));
         let joints = row(&rest);
-        let basis = deltas.chunks_exact(12).map(row).collect();
+        let basis = deltas.as_chunks::<12>().0.iter().map(|r| row(r)).collect();
         let mut weights = Vec::with_capacity(n);
         for &v in source {
             let w: [f32; 4] = std::array::from_fn(|j| skin[j * n + v as usize]);
@@ -77,7 +81,7 @@ impl Rig {
             weights.push(w);
         }
         let mut correctives = Vec::new();
-        if model.0.file_names().any(|s| s == "pose_correctives_regressor.npy") {
+        if contains(model, "pose_correctives_regressor.npy") {
             correctives = model.floats("pose_correctives_regressor", &[3 * n], 36)?;
             if correctives.len() != 36 * 3 * n {
                 return Err(invalid("incomplete Head pose correctives"));

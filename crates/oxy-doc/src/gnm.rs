@@ -63,7 +63,7 @@ impl GnmRecipe {
             1 => &raw[45..],
             2 if raw.len() >= 98 && raw[45] <= 1 => {
                 pose.linked = raw[45] == 1;
-                for (angle, bytes) in pose.degrees.iter_mut().zip(raw[46..94].chunks_exact(12)) {
+                for (angle, bytes) in pose.degrees.iter_mut().zip(raw[46..94].as_chunks::<12>().0) {
                     *angle = vector(bytes);
                 }
                 &raw[94..]
