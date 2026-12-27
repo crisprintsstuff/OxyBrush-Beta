@@ -1,6 +1,7 @@
 //! Mesh import and export.
 //!
-//! Supported: OBJ import/export, binary/ASCII STL import, binary STL export,
+//! Supported: local Google GNM v4 Shape template import (desktop NPZ),
+//! OBJ import/export, binary/ASCII STL import, binary STL export,
 //! PLY import/export, glTF 2.0 import (`.glb`, `.gltf`; see
 //! [`gltf_import`]) and export (`.glb` and self-contained `.gltf`), 3MF
 //! geometry export (`.3mf`; see [`threemf`]), and Autodesk FBX import
@@ -22,6 +23,8 @@ mod fbx_export;
 mod fbx_import;
 mod gltf;
 mod gltf_import;
+#[cfg(not(target_arch = "wasm32"))]
+mod gnm;
 mod meshopt;
 mod ply;
 mod scene;
@@ -70,6 +73,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Import by file extension.
 pub fn import(path: &Path) -> Result<Mesh> {
     match extension(path).as_str() {
+        #[cfg(not(target_arch = "wasm32"))]
+        "npz" => gnm::import(path),
         "obj" => import_obj(path),
         "stl" => import_stl(&std::fs::read(path)?),
         "ply" => import_ply(&std::fs::read(path)?),
@@ -95,6 +100,8 @@ pub fn import(path: &Path) -> Result<Mesh> {
 pub fn import_pieces(path: &Path) -> Result<Vec<(String, Mesh)>> {
     let stem = path.file_stem().map_or("Imported".into(), |s| s.to_string_lossy().into_owned());
     match extension(path).as_str() {
+        #[cfg(not(target_arch = "wasm32"))]
+        "npz" => Ok(vec![(stem, gnm::import(path)?)]),
         "obj" => import_obj_pieces_bytes(&std::fs::read(path)?, &stem, None),
         "stl" => Ok(vec![(stem, import_stl(&std::fs::read(path)?)?)]),
         "ply" => Ok(vec![(stem, import_ply(&std::fs::read(path)?)?)]),

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Google GNM templates.** Import a local v4.0 Head, OpenXR Head or Body `.npz` as a sculptable mesh. The neutral shape keeps its quads and UVs across seven tiles.
+
 - **Highlight matching seam.** Pick UV points or border edges to see their matching copies in violet without adding them to the selection. Toggle the overlay under **Select…**.
 
 - **Compact UV toolbar.** In **UV view → Inspect**, choose **Compact** to switch between Edit, Layout and Seams while keeping the selection and UV framing.

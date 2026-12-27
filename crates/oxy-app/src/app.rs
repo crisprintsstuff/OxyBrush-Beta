@@ -2090,13 +2090,14 @@ impl App {
                     .add_filter(
                         "OxyBrush project or mesh",
                         &[
-                            "oxb", "obj", "glb", "gltf", "stl", "ply", "ztl", "zpr", "fbx", "OXB", "OBJ", "GLB",
-                            "GLTF", "STL", "PLY", "ZTL", "ZPR", "FBX",
+                            "oxb", "obj", "glb", "gltf", "stl", "ply", "ztl", "zpr", "fbx", "npz", "OXB", "OBJ", "GLB",
+                            "GLTF", "STL", "PLY", "ZTL", "ZPR", "FBX", "NPZ",
                         ],
                     )
                     .add_filter("OxyBrush project (*.oxb)", &["oxb", "OXB"])
                     .add_filter("glTF (*.glb, *.gltf)", &["glb", "gltf", "GLB", "GLTF"])
                     .add_filter("Wavefront OBJ (*.obj)", &["obj", "OBJ"])
+                    .add_filter("Google GNM v4 template (*.npz)", &["npz", "NPZ"])
                     .add_filter("Autodesk FBX (*.fbx)", &["fbx", "FBX"])
                     .add_filter("STL mesh (*.stl)", &["stl", "STL"])
                     .add_filter("PLY mesh, with vertex color (*.ply)", &["ply", "PLY"])
@@ -2114,12 +2115,13 @@ impl App {
                     .add_filter(
                         "Meshes",
                         &[
-                            "obj", "glb", "gltf", "stl", "ply", "ztl", "zpr", "fbx", "OBJ", "GLB", "GLTF", "STL",
-                            "PLY", "ZTL", "ZPR", "FBX",
+                            "obj", "glb", "gltf", "stl", "ply", "ztl", "zpr", "fbx", "npz", "OBJ", "GLB", "GLTF",
+                            "STL", "PLY", "ZTL", "ZPR", "FBX", "NPZ",
                         ],
                     )
                     .add_filter("glTF (*.glb, *.gltf)", &["glb", "gltf", "GLB", "GLTF"])
                     .add_filter("Wavefront OBJ (*.obj)", &["obj", "OBJ"])
+                    .add_filter("Google GNM v4 template (*.npz)", &["npz", "NPZ"])
                     .add_filter("Autodesk FBX (*.fbx)", &["fbx", "FBX"])
                     .add_filter("STL mesh (*.stl)", &["stl", "STL"])
                     .add_filter("PLY mesh, with vertex color (*.ply)", &["ply", "PLY"])
