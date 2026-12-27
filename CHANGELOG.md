@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **UV transform pivots.** In **Transform…**, choose Selection center, Active component, UV cursor or Individual origins.
+
 - **Flip UVs.** Use **Transform… → Flip U** or **Flip V** to mirror selected UVs horizontally or vertically.
 
 - **Constrain to Image Bounds.** In UV view, choose **Transform… → Constrain to Image Bounds** to keep edits in the 0–1 tile.

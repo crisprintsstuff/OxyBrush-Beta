@@ -5,7 +5,7 @@ use glam::Vec2;
 use oxy_mesh::Mesh;
 use oxy_topo::uv_edit::UvEdge;
 
-use super::{Layout, UvView, edges::UvCanvas};
+use super::{Layout, UvView, edges::UvCanvas, pivot};
 use crate::{
     editor::{SelectShape, point_in_polygon},
     select_shapes::select_outline,
@@ -170,6 +170,7 @@ impl UvView {
         if self.component == mode {
             return;
         }
+        self.active_uv = None;
         self.last_pick = None;
         self.selection_gesture.cancel();
         self.island_editor.cancel();
@@ -260,6 +261,9 @@ impl UvView {
     }
 
     pub(super) fn select_hits(&mut self, hits: Hits, change: Modify) {
+        if change != Modify::Remove {
+            self.active_uv = pivot::Active::from_hits(&hits);
+        }
         let before = self.selection_count();
         let previous = self.active_face;
         if change == Modify::Replace {
