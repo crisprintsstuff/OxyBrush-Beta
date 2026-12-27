@@ -100,7 +100,7 @@ impl Selection<'_> {
         // Visit each connected UV point once in stable corner order. Only
         // check membership for candidates within the current best radius.
         for (i, &fan) in self.layout.fans.iter().enumerate() {
-            if fan as usize != i || self.layout.islands[i / 3] == 0 {
+            if fan as usize != i || !self.layout.visible(i / 3) {
                 continue;
             }
             let p = self.layout.corners.as_flattened()[i].as_dvec2();

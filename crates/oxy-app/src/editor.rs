@@ -17055,6 +17055,21 @@ mod tests {
     }
 
     #[test]
+    fn uv_series_isolate_reveal_preserves_mesh_and_history() {
+        let (mut ed, ctx) = uv_series_card();
+        let before = ed.scene.active().mesh.to_data();
+        for (label, count) in [("Isolate selected", 1), ("Reveal all", 2)] {
+            click_uv_button(&mut ed, &ctx, "Select…");
+            uv_frame(&mut ed, &ctx, vec![]);
+            click_uv_button(&mut ed, &ctx, label);
+            click_uv_button(&mut ed, &ctx, "Select all");
+            assert_eq!(ed.uv_view.selection_count(), count);
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         use egui::{Event, Modifiers, PointerButton};
         for cancel in [true, false] {

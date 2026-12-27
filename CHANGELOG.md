@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **UV shell visibility.** Use **Select… → Hide selected**, **Isolate selected** or **Reveal all** to focus on specific shells in UV view.
+
 - **Grow and shrink UV selection.** Choose **Select… → Grow** or **Shrink** to adjust the current UV point, edge or face selection by one connected step.
 
 - **Round UVs to pixels.** Use **Transform… → Round to pixels** to round each selected UV to pixel corners or centers at a chosen texture size.

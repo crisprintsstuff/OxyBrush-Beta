@@ -1285,3 +1285,12 @@ adjacent to unselected ones. Points follow polygon edges, edges meet at
 a welded UV point and faces share a UV edge. Stop at UV cuts. Coincident
 coordinates alone never connect shells. Whole shells have no further UV
 neighbors. Selection commands do not edit geometry, pins or history.
+
+### UV shell visibility
+
+Act on the complete UV shells touched by the selection, even in point,
+edge or face mode. Hidden shells are excluded from UV picking, snapping,
+Select all and overlays in the UV pane. The model stays visible for context.
+Visibility is temporary, separate from mesh visibility and selection history.
+Whole-piece operations and diagnostics still cover the entire layout.
+Reveal hidden shells when UV connectivity changes or the layout reloads.
