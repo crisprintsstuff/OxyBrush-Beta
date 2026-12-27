@@ -203,3 +203,27 @@ template's declared ranges. Saving a preset is independent of applying
 the draft. Apply and Update record the resulting weights with the mesh
 in the usual undo step. Cancel discards draft edits. Keep GNMR v1–v3
 so saved projects remain independent of the preset library.
+
+## Pose presets
+
+Reuse a pose or part of it in the Pose tab of either layout. Save named
+presets locally for the exact template, independently of identity and
+expression. Full pose stores every control rotation, including neutral
+joints. Partial presets store only the chosen region in archive order.
+Use joint names to define the regions. Upper body includes the spine,
+shoulders, arms and elbows. Lower body includes hips, legs and feet.
+Hands include wrists and fingers. Head includes neck and head. Gaze
+includes both eyes and, on Head templates, the link setting.
+
+Load previews the saved rotations. Blend from the starting pose to the
+target without accumulating edits. Interpolate Body rotations on the
+shortest arc and Head's bounded sliders in their native degree ranges.
+Keep exact endpoints. A manual pose edit ends the blend. Mirroring copies
+the chosen side to its partner using the rig's bind frames and leaves
+midline joints alone. The Mirror edits switch remains a user preference
+for subsequent edits. On Head templates a directional eye copy unlinks
+gaze when the two angles differ.
+
+Keep the preset library independent of Apply, Cancel and project history.
+Apply and Update store the visible result and controls together using the
+existing GNMR v1–v3 formats. Reopening a project needs no preset library.

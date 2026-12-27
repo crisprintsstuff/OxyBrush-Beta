@@ -79,6 +79,7 @@ pub(crate) struct Draft {
     page: Page,
     identity_presets: presets::Panel,
     expression_presets: presets::Panel,
+    pose_presets: presets::PosePanel,
     search: String,
     edited: bool,
 }
@@ -261,6 +262,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
         let (identity, expression) = shape.channels().split_at(shape.identity_count());
         let identity_presets = presets::Panel::new(root.as_deref(), archive, "identity", identity);
         let expression_presets = presets::Panel::new(root.as_deref(), archive, "expression", expression);
+        let pose_presets = presets::PosePanel::new(root.as_deref(), archive, &shape);
         Ok(Box::new(Draft {
             name,
             mesh,
@@ -284,6 +286,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             page: Page::Identity,
             identity_presets,
             expression_presets,
+            pose_presets,
             search: String::new(),
             edited: false,
         }))
@@ -332,14 +335,14 @@ impl Draft {
         }
     }
 
-    fn body_controls(&mut self, ui: &mut egui::Ui) {
+    fn body_controls(&mut self, ui: &mut egui::Ui, panel_height: f32) {
         let rig = self.shape.body_rig().unwrap();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find joint").desired_width(164.));
             ui.checkbox(&mut self.edited, "Edited only");
         });
         let term = self.search.trim().to_ascii_lowercase().replace(' ', "_");
-        let height = (ui.ctx().viewport_rect().height() * 0.2).clamp(72., 180.);
+        let height = (ui.ctx().viewport_rect().height() * 0.2 - panel_height).clamp(60., 180.);
         egui::ScrollArea::vertical().id_salt("body_joints").max_height(height).show(ui, |ui| {
             let mut any = false;
             for (i, name) in rig.joint_names().iter().enumerate() {
@@ -382,7 +385,7 @@ impl Draft {
             ui.spacing_mut().slider_width = (ui.available_width() - 115.).clamp(70., 170.);
             for (axis, label) in ["Bend X", "Bend Y", "Twist Z"].into_iter().enumerate() {
                 let slider = egui::Slider::new(&mut degrees[axis], -180.0..=180.0);
-                ui.add(slider.suffix("°").text(label).max_decimals(2))
+                ui.add(slider.clamping(egui::SliderClamping::Edits).suffix("°").text(label).max_decimals(2))
                     .on_hover_text("Local rotation vector. Total rotation is limited to 180°.");
             }
         });
@@ -399,11 +402,11 @@ impl Draft {
         });
     }
 
-    fn pose_controls(&mut self, ui: &mut egui::Ui) {
+    fn pose_controls(&mut self, ui: &mut egui::Ui, panel_height: f32) {
         ui.checkbox(&mut self.show_rig, "Viewport joints")
             .on_hover_text("Pick a joint and drag a ring. Shift snaps. Escape cancels the drag.");
         if self.shape.body_rig().is_some() {
-            self.body_controls(ui);
+            self.body_controls(ui, panel_height);
             return;
         }
         let pose = &mut self.pose;
@@ -425,25 +428,30 @@ impl Draft {
                 for (axis, label) in ["Pitch", "Yaw", "Roll"].into_iter().enumerate() {
                     ui.spacing_mut().slider_width = (ui.available_width() - 115.).clamp(70., 170.);
                     let slider = egui::Slider::new(&mut angles[axis], -limit..=limit);
-                    if ui.add(slider.suffix("°").text(label).max_decimals(2)).changed() {
+                    if ui
+                        .add(slider.clamping(egui::SliderClamping::Edits).suffix("°").text(label).max_decimals(2))
+                        .changed()
+                    {
                         *selected = index;
                     }
                 }
             });
         };
-        egui::ScrollArea::vertical().max_height(ui.ctx().viewport_rect().height() * 0.5).show(ui, |ui| {
-            joint(ui, 0, "Neck", &mut pose.degrees[0]);
-            joint(ui, 1, "Head", &mut pose.degrees[1]);
-            ui.separator();
-            ui.checkbox(&mut pose.linked, "Link gaze").on_hover_text("Link both eyes to the left eye.");
-            if pose.linked {
-                joint(ui, 2, "Both eyes", &mut pose.degrees[2]);
-                pose.degrees[3] = pose.degrees[2];
-            } else {
-                joint(ui, 2, "Left eye", &mut pose.degrees[2]);
-                joint(ui, 3, "Right eye", &mut pose.degrees[3]);
-            }
-        });
+        egui::ScrollArea::vertical()
+            .max_height((ui.ctx().viewport_rect().height() * 0.5 - panel_height).max(110.))
+            .show(ui, |ui| {
+                joint(ui, 0, "Neck", &mut pose.degrees[0]);
+                joint(ui, 1, "Head", &mut pose.degrees[1]);
+                ui.separator();
+                ui.checkbox(&mut pose.linked, "Link gaze").on_hover_text("Link both eyes to the left eye.");
+                if pose.linked {
+                    joint(ui, 2, "Both eyes", &mut pose.degrees[2]);
+                    pose.degrees[3] = pose.degrees[2];
+                } else {
+                    joint(ui, 2, "Left eye", &mut pose.degrees[2]);
+                    joint(ui, 3, "Right eye", &mut pose.degrees[3]);
+                }
+            });
         ui.horizontal(|ui| {
             if ui.button("Reset pose").clicked() {
                 *pose = HeadPose::default();
@@ -475,7 +483,16 @@ impl Draft {
             }
         });
         if self.page == Page::Pose {
-            self.pose_controls(ui);
+            let panel = ui.push_id(Page::Pose, |ui| {
+                ui.collapsing("Pose presets", |ui| {
+                    self.pose_presets.show(ui, &self.shape, &mut self.pose, &mut self.body);
+                })
+            });
+            let before = (self.pose, self.body.degrees);
+            self.pose_controls(ui, panel.response.rect.height());
+            if before != (self.pose, self.body.degrees) {
+                self.pose_presets.end_blend();
+            }
             return;
         }
         let channels = self.shape.channels();
@@ -538,6 +555,7 @@ impl Draft {
                 self.body = BodyPose::default();
                 self.identity_presets.end_blend();
                 self.expression_presets.end_blend();
+                self.pose_presets.end_blend();
                 self.weights.fill(0.);
                 self.pose = HeadPose::default();
             }
@@ -791,7 +809,7 @@ pub(crate) fn set_test_weights(ed: &mut Editor, identity: f32, expression: f32) 
 }
 
 #[cfg(test)]
-pub(crate) use tests::exercise_presets;
+pub(crate) use tests::{blend_saved_upper_body, exercise_pose_presets, exercise_presets};
 
 #[cfg(test)]
 mod tests {
@@ -830,6 +848,82 @@ mod tests {
         }
     }
 
+    pub(crate) fn exercise_pose_presets(ed: &mut Editor, root: &std::path::Path) {
+        let ctx = Context::default();
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        let (pose, body, weights) = (d.pose, d.body, d.weights.clone());
+        let is_body = d.shape.body_rig().is_some();
+        d.page = Page::Pose;
+        d.search.clear();
+        d.pose_presets = presets::PosePanel::new(Some(root), d.archive, &d.shape);
+        d.pose_presets.test_name("A pose");
+        for _ in 0..3 {
+            frame(ed, &ctx, vec![], "");
+        }
+        click(ed, &ctx, "Pose presets");
+        for _ in 0..15 {
+            frame(ed, &ctx, vec![], "");
+        }
+        click(ed, &ctx, "Save");
+        click(ed, &ctx, "Full pose");
+        click(ed, &ctx, if is_body { "Upper body" } else { "Gaze" });
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        d.pose_presets.test_name("B partial");
+        click(ed, &ctx, "Save");
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        if is_body {
+            let rig = d.shape.body_rig().unwrap();
+            d.body.degrees[rig.joint_names().iter().position(|n| n == "left_elbow").unwrap()] = Vec3::ZERO;
+            d.body.degrees[0] = Vec3::Y * 8.;
+        } else {
+            d.pose.degrees[1].y = 18.;
+            d.pose.degrees[2..].fill(Vec3::ZERO);
+            d.pose.linked = false;
+        }
+        click(ed, &ctx, "Load");
+        assert!(frame(ed, &ctx, vec![], "Blend").is_some());
+        let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+        if is_body {
+            assert_eq!(d.body.degrees[0], Vec3::Y * 8.);
+            assert_eq!(d.body.degrees[1..], body.degrees[1..]);
+        } else {
+            assert_eq!(d.pose.degrees[1].y, 18.);
+            assert_eq!(d.pose.degrees[2..], pose.degrees[2..]);
+            assert_eq!(d.pose.linked, pose.linked);
+        }
+        click(ed, &ctx, "Left to right");
+        click(ed, &ctx, "Right to left");
+        click(ed, &ctx, "Reset pose");
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        d.pose_presets = presets::PosePanel::new(Some(root), d.archive, &d.shape);
+        click(ed, &ctx, "Load");
+        assert!(frame(ed, &ctx, vec![], "Blend").is_some());
+        let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+        assert_eq!(d.pose, pose);
+        assert_eq!(d.body, body);
+        assert_eq!(d.weights, weights);
+    }
+
+    pub(crate) fn blend_saved_upper_body(ed: &mut Editor, root: &std::path::Path) {
+        let ctx = Context::default();
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        d.page = Page::Pose;
+        d.pose_presets = presets::PosePanel::new(Some(root), d.archive, &d.shape);
+        for _ in 0..3 {
+            frame(ed, &ctx, vec![], "");
+        }
+        click(ed, &ctx, "Pose presets");
+        for _ in 0..15 {
+            frame(ed, &ctx, vec![], "");
+        }
+        click(ed, &ctx, "Full pose · A pose");
+        click(ed, &ctx, "Upper body · B partial");
+        click(ed, &ctx, "Load");
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        d.pose_presets.test_blend_body(&mut d.body, 50.);
+        assert!(frame(ed, &ctx, vec![], "Blend").is_some());
+    }
+
     /// Exercise both pages through the actual floating controls, using a
     /// private library and a fresh panel to simulate another document.
     pub(crate) fn exercise_presets(ed: &mut Editor, root: &std::path::Path) {
@@ -840,8 +934,8 @@ mod tests {
         let (identity, expression) = d.shape.channels().split_at(split);
         d.identity_presets = presets::Panel::new(Some(root), d.archive, "identity", identity);
         d.expression_presets = presets::Panel::new(Some(root), d.archive, "expression", expression);
-        d.identity_presets.name = "Study".into();
-        d.expression_presets.name = "Study".into();
+        d.identity_presets.test_name("Study");
+        d.expression_presets.test_name("Study");
         d.search = "hidden".into();
         d.page = Page::Identity;
         for (label, range, other) in
