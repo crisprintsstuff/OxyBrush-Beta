@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **GNM Body posing.** Search all 64 joints, mirror rotations across the body and reset individual joints. The mesh and editable pose stay together through undo, redo and project saves.
+
 - **GNM workspace.** Open a local template or reopen a saved GNM piece beside the viewport. Carry a preview between layouts and move to Sculpt after applying it.
 
 - **GNM head posing.** Adjust neck, head and eye rotations alongside identity and expression on Head and OpenXR Head. Save the pose in the editable project or reset it independently.

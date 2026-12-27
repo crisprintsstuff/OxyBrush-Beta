@@ -18,6 +18,7 @@ pub struct Shape {
     channels: Vec<Channel>,
     identity_count: usize,
     rig: Option<super::pose::Rig>,
+    body: Option<super::BodyRig>,
 }
 
 impl Shape {
@@ -63,12 +64,13 @@ impl Shape {
             }
             read_basis(&mut model, basis, template.source_vertices(), rows)?;
         }
-        let rig = if variant == "body" {
-            None
+        let source = template.source_vertices();
+        let (rig, body) = if variant == "body" {
+            (None, super::BodyRig::read(&mut model, identity_count, source)?)
         } else {
-            super::pose::Rig::read(&mut model, identity_count, template.source_vertices())?
+            (super::pose::Rig::read(&mut model, identity_count, source)?, None)
         };
-        Ok(Self { template, channels, identity_count, rig })
+        Ok(Self { template, channels, identity_count, rig, body })
     }
 
     pub fn channels(&self) -> &[Channel] {
@@ -89,6 +91,9 @@ impl Shape {
         for p in &mut self.template.positions {
             *p += delta;
         }
+        if let Some(body) = &mut self.body {
+            body.translate(delta);
+        }
         self.template.refresh_positions();
         Ok(())
     }
@@ -108,8 +113,36 @@ impl Shape {
         self.rig.is_some()
     }
 
+    pub fn body_rig(&self) -> Option<&super::BodyRig> {
+        self.body.as_ref()
+    }
+
+    /// Body rotation vectors in bone-aligned degrees, in joint_names() order.
+    /// Zero rotations follow the original bind evaluation exactly.
+    pub fn evaluate_body_at(&self, weights: &[f32], translation: Vec3, degrees: &[Vec3; 64]) -> Result<Mesh> {
+        let rig = self.body_rig().ok_or_else(|| invalid("this template has no Body rig"))?;
+        if degrees.iter().all(|&v| v == Vec3::ZERO) {
+            return self.evaluate_at(weights, translation);
+        }
+        let mut mesh = self.bind(weights, Vec3::ZERO)?;
+        rig.pose(&mut mesh.positions, &weights[..self.identity_count], degrees, translation)?;
+        mesh.refresh_positions();
+        Ok(mesh)
+    }
+
     /// Joint order is neck, head, left eye, right eye. XYZ degrees, Y-X-Z Euler order.
     pub fn evaluate_posed_at(&self, weights: &[f32], translation: Vec3, degrees: [Vec3; 4]) -> Result<Mesh> {
+        let posed = degrees != [Vec3::ZERO; 4];
+        let mut mesh = self.bind(weights, if posed { Vec3::ZERO } else { translation })?;
+        if posed {
+            let rig = self.rig.as_ref().ok_or_else(|| invalid("this template has no head rig"))?;
+            rig.pose(&mut mesh.positions, &weights[..self.identity_count], degrees, translation)?;
+        }
+        mesh.refresh_positions();
+        Ok(mesh)
+    }
+
+    fn bind(&self, weights: &[f32], translation: Vec3) -> Result<Mesh> {
         if !translation.is_finite() {
             return Err(invalid("invalid placement"));
         }
@@ -117,8 +150,7 @@ impl Shape {
             return Err(invalid("wrong coefficient count"));
         }
         let mut mesh = self.template.clone();
-        let posed = degrees != [Vec3::ZERO; 4];
-        if !posed && translation != Vec3::ZERO {
+        if translation != Vec3::ZERO {
             for point in &mut mesh.positions {
                 *point += translation;
             }
@@ -134,11 +166,6 @@ impl Shape {
                 mesh.positions[i as usize] += weight * d;
             }
         }
-        if posed {
-            let rig = self.rig.as_ref().ok_or_else(|| invalid("this template has no head rig"))?;
-            rig.pose(&mut mesh.positions, &weights[..self.identity_count], degrees, translation)?;
-        }
-        mesh.refresh_positions();
         Ok(mesh)
     }
 }

@@ -6,8 +6,10 @@ use glam::{Vec2, Vec3};
 use std::{fs::File, io::Read, path::Path};
 use zip::ZipArchive;
 
+mod body;
 mod pose;
 mod shape;
+pub use body::BodyRig;
 pub use shape::{Channel, Shape};
 
 fn invalid(detail: &str) -> Error {

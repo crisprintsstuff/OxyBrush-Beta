@@ -28896,6 +28896,65 @@ Connections: {
     }
 
     #[test]
+    fn gnm_body_pose_preview_history_and_editable_reopen() {
+        use crate::gnm_ui as gnm;
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_body_card.npz");
+        let mut e = editor();
+        gnm::start(&mut e, source.clone());
+        wait_gnm(&mut e);
+        gnm::set_test_weights(&mut e, 0.25, 0.5);
+        gnm::pose_test_joint(&mut e, "left_arm", Vec3::X * 20., true);
+        gnm::update(&mut e).unwrap();
+        gnm::pose_test_joint(&mut e, "left_elbow", Vec3::Z * 30., true);
+        assert!(!gnm::ready(&e));
+        wait_gnm(&mut e);
+        let first = gnm::preview(&e).unwrap().to_data();
+        gnm::apply(&mut e);
+        let saved = e.scene.active().gnm_recipe.clone().unwrap();
+        assert!(saved.body.mirror);
+        assert_eq!(saved.body.degrees[5], -Vec3::Z * 30.);
+        e.undo();
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), first);
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap(), &saved);
+
+        let dir = import_dir("gnm-body");
+        let project = dir.join("body.oxb");
+        assert!(e.save(&project));
+        let mut e = editor();
+        e.open(&project);
+        let id = gnm::editable(&e).unwrap();
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap(), &saved);
+        gnm::edit(&mut e, id, source.clone());
+        wait_gnm(&mut e);
+        assert_eq!(e.preview_in_place(), Some(id));
+        assert_eq!(gnm::preview(&e).unwrap().to_data(), first);
+        gnm::pose_test_joint(&mut e, "left_elbow", Vec3::ZERO, false);
+        wait_gnm(&mut e);
+        gnm::apply(&mut e);
+        let updated = e.scene.active().gnm_recipe.clone().unwrap();
+        let mesh = e.scene.active().mesh.to_data();
+        assert!(!updated.body.mirror);
+        assert_eq!(updated.body.degrees[2], Vec3::ZERO);
+        assert_eq!(updated.body.degrees[5], saved.body.degrees[5]);
+        e.undo();
+        assert_ne!(e.scene.active().mesh.positions, mesh.positions);
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap(), &saved);
+        e.redo();
+        assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap(), &updated);
+        assert_eq!(e.scene.active().mesh.to_data(), mesh);
+        assert!(e.save(&project));
+        let mut reopened = editor();
+        reopened.open(&project);
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref().unwrap(), &updated);
+        let id = gnm::editable(&reopened).unwrap();
+        gnm::edit(&mut reopened, id, source);
+        wait_gnm(&mut reopened);
+        assert_eq!(reopened.preview_in_place(), Some(id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn gnm_pose_update_undo_and_reopen_match_the_preview() {
         use crate::gnm_ui as gnm;
         use oxy_doc::gnm::HeadPose;
@@ -28999,6 +29058,12 @@ Connections: {
                 gnm::set_test_pose(&mut e, pose);
                 wait_gnm(&mut e);
                 assert_ne!(gnm::preview(&e).unwrap().positions, before_pose);
+            } else {
+                let before_pose = gnm::preview(&e).unwrap().positions.clone();
+                gnm::pose_test_joint(&mut e, "left_elbow", Vec3::X * 25., true);
+                gnm::pose_test_joint(&mut e, "left_knee", Vec3::X * 15., true);
+                wait_gnm(&mut e);
+                assert_ne!(gnm::preview(&e).unwrap().positions, before_pose);
             }
             let edited = gnm::preview(&e).unwrap();
             assert_ne!(edited.positions, neutral.positions);
@@ -29027,6 +29092,10 @@ Connections: {
             assert_eq!(gnm::preview(&reopened).unwrap().positions, data.positions);
             gnm::set_test_weights(&mut reopened, 0., 0.);
             gnm::set_test_pose(&mut reopened, oxy_doc::gnm::HeadPose::default());
+            if variant == "body" {
+                gnm::pose_test_joint(&mut reopened, "left_elbow", Vec3::ZERO, true);
+                gnm::pose_test_joint(&mut reopened, "left_knee", Vec3::ZERO, true);
+            }
             wait_gnm(&mut reopened);
             gnm::apply(&mut reopened);
             assert_eq!(reopened.scene.pieces.len(), 1);

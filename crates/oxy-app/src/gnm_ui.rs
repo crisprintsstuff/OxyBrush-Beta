@@ -1,7 +1,7 @@
 //! A local, document-owned GNM preview. Workers never modify the scene.
 use crate::editor::Editor;
 use glam::Vec3;
-use oxy_doc::gnm::{GnmRecipe, HeadPose};
+use oxy_doc::gnm::{BodyPose, GnmRecipe, HeadPose};
 use oxy_doc::{Piece, VertexOrigin};
 use oxy_history::Step;
 use oxy_io::gnm::Shape;
@@ -36,9 +36,22 @@ enum Page {
     Pose,
 }
 
+#[derive(Clone)]
 struct Frame {
     weights: Vec<f32>,
     pose: HeadPose,
+    body: BodyPose,
+}
+
+impl Frame {
+    fn evaluate(&self, shape: &Shape, translation: Vec3) -> Result<Mesh, String> {
+        let result = if self.body != BodyPose::default() {
+            shape.evaluate_body_at(&self.weights, translation, &self.body.degrees)
+        } else {
+            shape.evaluate_posed_at(&self.weights, translation, self.pose.degrees)
+        };
+        result.map_err(|e| e.to_string())
+    }
 }
 
 pub(crate) struct Draft {
@@ -52,6 +65,8 @@ pub(crate) struct Draft {
     camera: Camera,
     weights: Vec<f32>,
     pose: HeadPose,
+    body: BodyPose,
+    joint: usize,
     shown: Frame,
     pending: Option<(Frame, Reply<Mesh>)>,
     page: Page,
@@ -214,6 +229,8 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
         let (shape, archive) = read_source(path, saved.as_deref())?;
         let weights = saved.as_ref().map_or_else(|| vec![0.; shape.channels().len()], |r| r.weights.clone());
         let pose = saved.as_ref().map_or_else(HeadPose::default, |r| r.pose);
+        let body = saved.as_ref().map_or_else(BodyPose::default, |r| r.body);
+        let shown = Frame { weights: weights.clone(), pose, body };
         let beside_scene = || {
             if scene.is_empty() {
                 return Vec3::ZERO;
@@ -222,14 +239,14 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             Vec3::X * (scene.max.x - bounds.min.x + bounds.extent().x * 0.25)
         };
         let mut translation = saved.as_ref().map_or_else(beside_scene, |r| r.translation);
-        let mut mesh = shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string())?;
+        let mut mesh = shown.evaluate(&shape, translation)?;
         if target.as_mut().is_some_and(|t| !t.bind(&mesh)) {
             target = None;
         }
         let copy = saved.is_some() && target.is_none();
         if copy {
             translation = beside_scene();
-            mesh = shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string())?;
+            mesh = shown.evaluate(&shape, translation)?;
         }
         Ok(Box::new(Draft {
             name,
@@ -241,7 +258,9 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             camera,
             shape: Arc::new(shape),
             pose,
-            shown: Frame { weights: weights.clone(), pose },
+            body,
+            joint: 0,
+            shown,
             weights,
             pending: None,
             page: Page::Identity,
@@ -255,7 +274,10 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
 
 impl Draft {
     fn current(&self) -> bool {
-        self.pending.is_none() && self.shown.weights == self.weights && self.shown.pose == self.pose
+        self.pending.is_none()
+            && self.shown.weights == self.weights
+            && self.shown.pose == self.pose
+            && self.shown.body == self.body
     }
 
     fn update(&mut self) -> Result<(), String> {
@@ -271,17 +293,92 @@ impl Draft {
         if !self.current() {
             let shape = Arc::clone(&self.shape);
             let translation = self.translation;
-            let weights = self.weights.clone();
-            let pose = self.pose;
-            let requested = Frame { weights: weights.clone(), pose };
-            let rx =
-                worker(move || shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string()));
+            let requested = Frame { weights: self.weights.clone(), pose: self.pose, body: self.body };
+            let input = requested.clone();
+            let rx = worker(move || input.evaluate(&shape, translation));
             self.pending = Some((requested, rx));
         }
         Ok(())
     }
 
+    fn rotate_joint(&mut self, degrees: Vec3) {
+        self.body.degrees[self.joint] = degrees.clamp_length_max(180.);
+        if self.body.mirror
+            && let Some(rig) = self.shape.body_rig()
+            && let Some((other, paired)) = rig.mirrored(self.joint, self.body.degrees[self.joint])
+        {
+            self.body.degrees[other] = paired;
+        }
+    }
+
+    fn body_controls(&mut self, ui: &mut egui::Ui) {
+        let rig = self.shape.body_rig().unwrap();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find joint").desired_width(164.));
+            ui.checkbox(&mut self.edited, "Edited only");
+        });
+        let term = self.search.trim().to_ascii_lowercase().replace(' ', "_");
+        let height = (ui.ctx().viewport_rect().height() * 0.2).clamp(72., 180.);
+        egui::ScrollArea::vertical().id_salt("body_joints").max_height(height).show(ui, |ui| {
+            let mut any = false;
+            for (i, name) in rig.joint_names().iter().enumerate() {
+                let changed = self.body.degrees[i] != Vec3::ZERO;
+                if (self.edited && !changed) || !name.contains(&term) {
+                    continue;
+                }
+                any = true;
+                let mut label = name.replace('_', " ");
+                if changed {
+                    label.push_str("  •");
+                }
+                ui.selectable_value(&mut self.joint, i, label);
+            }
+            if !any {
+                ui.weak("No matching joints.");
+            }
+        });
+        ui.separator();
+        let i = self.joint;
+        ui.horizontal(|ui| {
+            ui.strong(rig.joint_names()[i].replace('_', " "));
+            if ui.add_enabled(self.body.degrees[i] != Vec3::ZERO, egui::Button::new("Reset joint")).clicked() {
+                self.body.degrees[i] = Vec3::ZERO;
+            }
+        });
+        ui.checkbox(&mut self.body.mirror, "Mirror edits")
+            .on_hover_text("Mirror slider changes to the opposite side. Reset joint only clears this joint.");
+        if self.body.mirror
+            && let Some((other, _)) = rig.mirrored(i, Vec3::ZERO)
+        {
+            ui.weak(format!("Also moves {}", rig.joint_names()[other].replace('_', " ")));
+        }
+        let mut degrees = self.body.degrees[i];
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 115.).clamp(70., 170.);
+            for (axis, label) in ["Bend X", "Bend Y", "Twist Z"].into_iter().enumerate() {
+                let slider = egui::Slider::new(&mut degrees[axis], -180.0..=180.0);
+                ui.add(slider.suffix("°").text(label).max_decimals(2))
+                    .on_hover_text("Local rotation vector. Total rotation is limited to 180°.");
+            }
+        });
+        if degrees != self.body.degrees[i] {
+            self.rotate_joint(degrees);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Reset pose").clicked() {
+                self.body.degrees.fill(Vec3::ZERO);
+            }
+            if !self.current() {
+                ui.spinner();
+            }
+        });
+    }
+
     fn pose_controls(&mut self, ui: &mut egui::Ui) {
+        if self.shape.body_rig().is_some() {
+            self.body_controls(ui);
+            return;
+        }
         let pose = &mut self.pose;
         let joint = |ui: &mut egui::Ui, name: &str, angles: &mut Vec3, limit: f32| {
             ui.push_id(name, |ui| {
@@ -334,7 +431,7 @@ impl Draft {
             let previous = self.page;
             ui.selectable_value(&mut self.page, Page::Identity, "Identity");
             ui.selectable_value(&mut self.page, Page::Expression, "Expression");
-            if self.shape.supports_head_pose() {
+            if self.shape.supports_head_pose() || self.shape.body_rig().is_some() {
                 ui.selectable_value(&mut self.page, Page::Pose, "Pose");
             }
             if self.page != previous {
@@ -380,7 +477,9 @@ impl Draft {
             });
         ui.horizontal(|ui| {
             let count = self.weights.iter().filter(|&&x| x != 0.).count();
-            if ui.add_enabled(count > 0 || self.pose != HeadPose::default(), egui::Button::new("Reset all")).clicked() {
+            let edited = count > 0 || self.pose != HeadPose::default() || self.body != BodyPose::default();
+            if ui.add_enabled(edited, egui::Button::new("Reset all")).clicked() {
+                self.body = BodyPose::default();
                 self.weights.fill(0.);
                 self.pose = HeadPose::default();
             }
@@ -425,7 +524,8 @@ pub(crate) fn apply(ed: &mut Editor) {
     }
     ed.pointer_up();
     let Some(Session::Ready(d)) = ed.gnm.take() else { return };
-    let recipe = GnmRecipe { archive: d.archive, translation: d.translation, weights: d.weights, pose: d.pose };
+    let recipe =
+        GnmRecipe { archive: d.archive, translation: d.translation, weights: d.weights, pose: d.pose, body: d.body };
     let recipe = Box::new(recipe);
     if let Some(t) = d.target {
         if !t.current(ed) {
@@ -505,6 +605,10 @@ fn start_panel(ui: &mut egui::Ui, ed: &mut Editor) {
         if recipe.pose.degrees.iter().any(|&d| d != Vec3::ZERO) {
             ui.label("Saved head pose");
         }
+        let posed = recipe.body.degrees.iter().filter(|&&v| v != Vec3::ZERO).count();
+        if posed > 0 {
+            ui.label(format!("Posed joints  {posed} / 64"));
+        }
         ui.weak("Choose the original NPZ to reopen these controls.");
         if ui.add_enabled(idle, egui::Button::new("Reopen controls…")).clicked() {
             ed.request_gnm = Some(Request::Edit);
@@ -520,7 +624,7 @@ fn start_panel(ui: &mut egui::Ui, ed: &mut Editor) {
     ui.label("Head and OpenXR Head");
     ui.weak("Adjust proportions, facial expressions, neck, head and gaze.");
     ui.label("Body");
-    ui.weak("Adjust proportions and expression.");
+    ui.weak("Adjust proportions, expression and all 64 joints. Mirror edits across the body.");
     ui.separator();
     ui.label("Apply the preview to sculpt it. Keep the NPZ to edit the shape later.");
 }
@@ -600,6 +704,15 @@ pub(crate) fn ready(ed: &Editor) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn pose_test_joint(ed: &mut Editor, name: &str, degrees: Vec3, mirror: bool) {
+    let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
+    let names = d.shape.body_rig().unwrap().joint_names();
+    d.joint = names.iter().position(|n| n == name).unwrap();
+    d.body.mirror = mirror;
+    d.rotate_joint(degrees);
+}
+
+#[cfg(test)]
 pub(crate) fn set_test_pose(ed: &mut Editor, pose: HeadPose) {
     let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
     d.pose = pose;
@@ -647,6 +760,39 @@ mod tests {
                 "",
             );
         }
+    }
+
+    #[test]
+    fn gnm_body_mirror_and_individual_reset_keep_the_other_arm() {
+        let mut ed = Editor::for_tests();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_body_card.npz");
+        start(&mut ed, path);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ready(&ed) {
+            assert!(std::time::Instant::now() < deadline);
+            update(&mut ed).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ctx = Context::default();
+        for _ in 0..3 {
+            frame(&mut ed, &ctx, vec![], "");
+        }
+        click(&mut ed, &ctx, "Pose");
+        click(&mut ed, &ctx, "Mirror edits");
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        assert!(d.body.mirror);
+        d.joint = 1;
+        d.rotate_joint(Vec3::X * 30.);
+        assert_eq!(d.body.degrees[4], -Vec3::Y * 30.);
+        frame(&mut ed, &ctx, vec![], "");
+        click(&mut ed, &ctx, "Reset joint");
+        let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+        assert_eq!(d.body.degrees[1], Vec3::ZERO);
+        assert_eq!(d.body.degrees[4], -Vec3::Y * 30.);
+        click(&mut ed, &ctx, "Reset pose");
+        let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+        assert_eq!(d.body.degrees, [Vec3::ZERO; 64]);
+        assert!(d.body.mirror);
     }
 
     #[test]
