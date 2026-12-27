@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **GNM pose presets.** Save and blend a full pose or just the joints you need. Mirror either side onto the other without changing identity or expression.
+
 - **GNM presets.** Save proportions and expressions separately for each template. Blend a saved preset or a random variation with your current sliders while keeping the pose.
 
 - **GNM viewport posing.** Pick a joint and rotate it with the colored rings on the Pose page. Body mirroring and linked gaze work with the rings and sliders alike.

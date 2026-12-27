@@ -148,6 +148,8 @@ pub(crate) fn end_drag(ed: &mut Editor, cancel: bool) -> bool {
         d.pose = drag.head;
         d.body = drag.body;
         d.cancelled_drag = true;
+    } else if d.pose != drag.head || d.body != drag.body {
+        d.pose_presets.end_blend();
     }
     true
 }

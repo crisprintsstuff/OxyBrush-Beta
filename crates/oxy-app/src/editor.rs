@@ -28838,6 +28838,7 @@ Connections: {
         gnm::set_test_pose(&mut e, pose);
         gnm::set_test_weights(&mut e, 0.75, -0.25123456);
         gnm::exercise_presets(&mut e, &dir);
+        gnm::exercise_pose_presets(&mut e, &dir);
         wait_gnm(&mut e);
         assert!(!e.can_undo());
         let visible = gnm::preview(&e).unwrap().to_data();
@@ -29047,6 +29048,9 @@ Connections: {
         gnm::pose_test_joint(&mut e, "left_elbow", Vec3::Z * 30., true);
         assert!(!gnm::ready(&e));
         wait_gnm(&mut e);
+        let dir = import_dir("gnm-body");
+        gnm::exercise_pose_presets(&mut e, &dir);
+        wait_gnm(&mut e);
         let first = gnm::preview(&e).unwrap().to_data();
         gnm::apply(&mut e);
         let saved = e.scene.active().gnm_recipe.clone().unwrap();
@@ -29057,7 +29061,6 @@ Connections: {
         assert_eq!(e.scene.active().mesh.to_data(), first);
         assert_eq!(e.scene.active().gnm_recipe.as_ref().unwrap(), &saved);
 
-        let dir = import_dir("gnm-body");
         let project = dir.join("body.oxb");
         assert!(e.save(&project));
         let mut e = editor();
@@ -29090,6 +29093,29 @@ Connections: {
         gnm::edit(&mut reopened, id, source);
         wait_gnm(&mut reopened);
         assert_eq!(reopened.preview_in_place(), Some(id));
+        // Blend only the upper body from the original preset into the
+        // reopened piece. The left elbow was reset, the right was not.
+        gnm::pose_test_joint(&mut reopened, "left_knee", Vec3::X * 10., false);
+        gnm::blend_saved_upper_body(&mut reopened, &dir);
+        wait_gnm(&mut reopened);
+        let mixed = gnm::preview(&reopened).unwrap().to_data();
+        gnm::apply(&mut reopened);
+        let result = reopened.scene.active().gnm_recipe.clone().unwrap();
+        assert!((result.body.degrees[2].z - 15.).abs() < 1e-4);
+        assert_eq!(result.body.degrees[5], updated.body.degrees[5]);
+        assert!(result.body.degrees.contains(&(Vec3::X * 10.)));
+        assert_eq!(result.weights, updated.weights);
+        assert!(!result.body.mirror);
+        reopened.undo();
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref().unwrap(), &updated);
+        reopened.redo();
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref().unwrap(), &result);
+        assert_eq!(reopened.scene.active().mesh.to_data(), mixed);
+        assert!(reopened.save(&project));
+        std::fs::remove_dir_all(dir.join("gnm-presets")).unwrap();
+        let mut final_scene = editor();
+        final_scene.open(&project);
+        assert_eq!(final_scene.scene.active().gnm_recipe.as_ref().unwrap(), &result);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -29205,6 +29231,7 @@ Connections: {
                 assert_ne!(gnm::preview(&e).unwrap().positions, before_pose);
             }
             gnm::exercise_presets(&mut e, &dir);
+            gnm::exercise_pose_presets(&mut e, &dir);
             wait_gnm(&mut e);
             let edited = gnm::preview(&e).unwrap();
             assert_ne!(edited.positions, neutral.positions);
