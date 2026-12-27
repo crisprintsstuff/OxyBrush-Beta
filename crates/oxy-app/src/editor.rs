@@ -17070,6 +17070,31 @@ mod tests {
     }
 
     #[test]
+    fn uv_series_compact_toolbar_switches_without_losing_selection_or_apply_controls() {
+        let (mut ed, ctx) = uv_series_card();
+        let before = ed.scene.active().mesh.to_data();
+        let visible = |ed: &mut Editor, label: &str| {
+            uv_frame(ed, &ctx, vec![])
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text==label))
+        };
+        click_uv_button(&mut ed, &ctx, "Compact");
+        assert!(visible(&mut ed, "Transform…"));
+        assert!(!visible(&mut ed, "Pack all"));
+        click_uv_button(&mut ed, &ctx, "Layout");
+        assert!(visible(&mut ed, "Pack all"));
+        assert!(!visible(&mut ed, "Transform…"));
+        click_uv_button(&mut ed, &ctx, "Seams");
+        assert!(visible(&mut ed, "Mark seam"));
+        click_uv_button(&mut ed, &ctx, "Expand");
+        assert!(visible(&mut ed, "Pack all"));
+        assert!(visible(&mut ed, "Transform…"));
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         uv_neighbor_drag(false);
     }
