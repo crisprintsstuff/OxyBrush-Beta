@@ -49,10 +49,12 @@ pub enum Workspace {
     Paint,
     Materials,
     Presentation,
+    Gnm,
 }
 
 impl Workspace {
-    pub const ALL: [Self; 5] = [Self::Sculpt, Self::Retopology, Self::Paint, Self::Materials, Self::Presentation];
+    pub const ALL: [Self; 6] =
+        [Self::Sculpt, Self::Retopology, Self::Paint, Self::Materials, Self::Presentation, Self::Gnm];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -61,6 +63,7 @@ impl Workspace {
             Self::Paint => "Paint",
             Self::Materials => "Materials",
             Self::Presentation => "Presentation",
+            Self::Gnm => "GNM",
         }
     }
 
@@ -311,6 +314,7 @@ impl WorkspaceLayout {
                 Workspace::Paint => Panel::Brush.bit() | Panel::Masking.bit(),
                 Workspace::Materials => Panel::Materials.bit(),
                 Workspace::Presentation => Panel::Presentation.bit(),
+                Workspace::Gnm => 0,
             };
         Self { panels, placements: default_placements(), custom_menus: Vec::new(), toolbar: Vec::new() }
     }
@@ -753,6 +757,22 @@ impl WorkspaceSettings {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn gnm_has_independent_layout_and_profiles() {
+        let mut settings = Settings::default();
+        let workspace = &mut settings.workspace;
+        let sculpt = workspace.export_layout(Workspace::Sculpt);
+        workspace.selected = Workspace::Gnm;
+        assert!(workspace.is_open(Panel::Pieces));
+        assert!(!workspace.is_open(Panel::Brush));
+        workspace.create_profile("Portrait").unwrap();
+        workspace.place(Panel::Pieces, Dock::Bottom, None);
+        let restored = Settings::from_text(&settings.to_text()).workspace;
+        assert_eq!(restored, settings.workspace);
+        assert_eq!(restored.profile_name(Workspace::Gnm), Some("Portrait"));
+        assert_eq!(restored.export_layout(Workspace::Sculpt), sculpt);
+    }
 
     #[test]
     fn named_profiles_preserve_docks_menus_shortcuts_and_pins_across_switches_and_reload() {

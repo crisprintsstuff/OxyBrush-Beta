@@ -465,7 +465,71 @@ pub(crate) fn apply(ed: &mut Editor) {
     }
 }
 
+/// Return true only when this frame has a full inspector. Narrow views
+/// and hidden panels keep the floating editor, including the pending job.
+pub(crate) fn dock(ui: &mut egui::Ui, ed: &mut Editor) -> bool {
+    if ed.workspace.selected != crate::workspace::Workspace::Gnm
+        || ed.workspace.addon().is_some()
+        || !ed.show_panels
+        || !ed.show_inspector
+        || ui.available_width() < 680.
+    {
+        return false;
+    }
+    let max = (ui.available_width() - 360.).min(480.);
+    egui::Panel::left("gnm_inspector").resizable(true).size_range(320.0..=max).default_size(344.0_f32.min(max)).show(
+        ui,
+        |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.heading("GNM shape");
+                ui.separator();
+                if ed.gnm.is_some() {
+                    show(&ui.ctx().clone(), ed, Some(ui));
+                } else {
+                    start_panel(ui, ed);
+                }
+            });
+        },
+    );
+    true
+}
+
+fn start_panel(ui: &mut egui::Ui, ed: &mut Editor) {
+    let idle = ed.job.is_none();
+    if let Some(piece) = ed.scene.try_active()
+        && let Some(recipe) = &piece.gnm_recipe
+    {
+        ui.strong(&piece.name);
+        let changed = recipe.weights.iter().filter(|&&w| w != 0.).count();
+        ui.label(format!("Adjusted sliders  {changed} / {}", recipe.weights.len()));
+        if recipe.pose.degrees.iter().any(|&d| d != Vec3::ZERO) {
+            ui.label("Saved head pose");
+        }
+        ui.weak("Choose the original NPZ to reopen these controls.");
+        if ui.add_enabled(idle, egui::Button::new("Reopen controls…")).clicked() {
+            ed.request_gnm = Some(Request::Edit);
+        }
+        ui.separator();
+    }
+    ui.strong("New shape");
+    ui.label("Use a local Google GNM v4.0 template.");
+    if ui.add_enabled(idle, egui::Button::new("Choose template…")).clicked() {
+        ed.request_gnm = Some(Request::Add);
+    }
+    ui.add_space(8.);
+    ui.label("Head and OpenXR Head");
+    ui.weak("Adjust proportions, facial expressions, neck, head and gaze.");
+    ui.label("Body");
+    ui.weak("Adjust proportions and expression.");
+    ui.separator();
+    ui.label("Apply the preview to sculpt it. Keep the NPZ to edit the shape later.");
+}
+
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
+    show(ctx, ed, None);
+}
+
+fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
     if ed.gnm.is_none() {
         return;
     }
@@ -479,35 +543,42 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
     let mut cancelled = false;
     let busy = ed.job.is_some();
     let session = ed.gnm.as_mut().unwrap();
-    egui::Window::new("GNM shape").open(&mut open).resizable(false).default_pos(egui::pos2(28., 140.)).show(
-        ctx,
-        |ui| {
-            ui.set_min_width(300.);
-            let action = match session {
-                Session::Ready(d) if d.target.is_some() => "Update shape",
-                Session::Ready(d) if d.copy => "Add as copy",
-                _ => "Apply as piece",
-            };
-            let ready = match session {
-                Session::Loading(_) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Loading identity and expression…");
-                    });
-                    false
-                }
-                Session::Ready(d) => {
-                    d.controls(ui);
-                    d.current()
-                }
-            };
-            ui.separator();
-            ui.horizontal(|ui| {
-                accepted = ui.add_enabled(ready && !busy, egui::Button::new(action)).clicked();
-                cancelled = ui.button("Cancel").clicked();
-            });
-        },
-    );
+    let mut draw = |ui: &mut egui::Ui| {
+        let action = match session {
+            Session::Ready(d) if d.target.is_some() => "Update shape",
+            Session::Ready(d) if d.copy => "Add as copy",
+            _ => "Apply as piece",
+        };
+        let ready = match session {
+            Session::Loading(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading identity and expression…");
+                });
+                false
+            }
+            Session::Ready(d) => {
+                d.controls(ui);
+                d.current()
+            }
+        };
+        ui.separator();
+        ui.horizontal(|ui| {
+            accepted = ui.add_enabled(ready && !busy, egui::Button::new(action)).clicked();
+            cancelled = ui.button("Cancel").clicked();
+        });
+    };
+    if let Some(ui) = dock {
+        draw(ui);
+    } else {
+        egui::Window::new("GNM shape").open(&mut open).resizable(false).default_pos(egui::pos2(28., 140.)).show(
+            ctx,
+            |ui| {
+                ui.set_min_width(300.);
+                draw(ui);
+            },
+        );
+    }
     if accepted {
         apply(ed);
     } else if cancelled

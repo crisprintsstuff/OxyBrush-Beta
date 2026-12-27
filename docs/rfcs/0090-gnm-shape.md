@@ -129,3 +129,14 @@ GNMR v2 adds a link flag and four XYZ degree triples after translation
 and before the weights. Joint order is neck, head, left eye, right eye.
 Continue writing v1 for neutral linked poses. Reading v1 supplies those
 defaults. Updating a pose obeys the same copy protection as slider edits.
+
+## GNM workspace
+
+Offer a built-in GNM tab in the Workspaces layout alongside the optional
+OxyCharacter add-on. Keep the project and active piece in the same
+document. An inspector next to the viewport hosts the same draft used
+by Pieces → Add and Edit GNM shape. It offers local template selection,
+saved-shape editing and direct access to identity, expression and pose.
+The ordinary floating editor takes over when leaving the workspace with
+a draft. Apply and Cancel remain explicit. The applied mesh is immediately
+available for sculpting in any workspace.
