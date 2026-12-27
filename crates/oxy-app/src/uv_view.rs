@@ -31,6 +31,7 @@ mod merge;
 mod packing;
 mod pins;
 mod pivot;
+mod proportional;
 mod regions;
 mod remap;
 mod seam_loop;
@@ -1515,7 +1516,7 @@ impl UvView {
                 };
                 action = Some(LayoutAction::Edit(LayoutRequest::Align(mode, selected)));
             }
-            if self.island_editor.live_unwrap {
+            if self.island_editor.neighbors() {
                 for &pin in pins {
                     transform_fans.remove(&layout.fans[pin as usize]);
                 }
@@ -1537,7 +1538,7 @@ impl UvView {
                 pins,
                 cursor: self.merge.cursor,
             };
-            if self.island_editor.live_unwrap && self.component == Component::Shell && selection.pinned() {
+            if self.island_editor.neighbors() && self.component == Component::Shell && selection.pinned() {
                 transform_pivot = None;
             }
             typed = ui
@@ -1735,7 +1736,7 @@ impl UvView {
                     &origins,
                 ))));
             }
-        } else if self.island_editor.live_unwrap
+        } else if self.island_editor.neighbors()
             && self.component != Component::Shell
             && let Some(transform) = live.filter(|t| *t != DAffine2::IDENTITY)
             && let (Some(target), Some(mesh)) = (mark_target, mesh)
@@ -1744,7 +1745,9 @@ impl UvView {
             if self.live_drag.as_ref().is_some_and(|drag| drag.key != key) {
                 self.live_drag = None;
             }
-            let drag = self.live_drag.get_or_insert_with(|| live::Drag::new(key, mesh, &transform_fans));
+            let drag = self.live_drag.get_or_insert_with(|| {
+                live::Drag::new(key, mesh, &transform_fans, layout, self.island_editor.proportional)
+            });
             drag.update(ui.ctx(), transform, submit.is_some() || pending.is_some(), &mut self.next_draft);
             if submit.is_some() {
                 action = Some(LayoutAction::Edit(LayoutRequest::Live { source: drag.source.clone(), transform }));

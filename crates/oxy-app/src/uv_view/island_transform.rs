@@ -177,12 +177,17 @@ pub(super) struct IslandEditor {
     snap: Snap,
     acquired: bool,
     pub(super) live_unwrap: bool,
+    pub(super) proportional: super::proportional::Settings,
     pub(super) bounds: bool,
     pub(super) pivot: super::pivot::Mode,
     pub(super) command: Option<super::remap::Command>,
 }
 
 impl IslandEditor {
+    pub(super) fn neighbors(&self) -> bool {
+        self.live_unwrap || self.proportional.enabled
+    }
+
     pub(super) fn shortcut(&mut self, key: char) -> bool {
         let tool = match key {
             'w' => Tool::Move,
@@ -226,6 +231,7 @@ impl IslandEditor {
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Transform…", |ui| {
                 self.pivot.controls(ui);
+                self.proportional.controls(ui, &mut self.live_unwrap);
                 for (label, axis) in [("Flip U", 0), ("Flip V", 1)] {
                     if ui
                         .add_enabled(pivot.is_some() && !selection.pinned(), egui::Button::new(label))
@@ -276,9 +282,9 @@ impl IslandEditor {
             if self.tool == Some(Tool::Move) {
                 snapped = self.snap.controls(ui, selection, pivot);
             }
-            ui.checkbox(&mut self.live_unwrap, "Live Unwrap").on_hover_text(
+            if ui.checkbox(&mut self.live_unwrap, "Live Unwrap").on_hover_text(
                 "Relax nearby UVs as you transform points, edges or faces. Pins stay fixed. Pinned shells cannot move.",
-            );
+            ).changed() && self.live_unwrap{self.proportional.enabled=false;}
         });
 
         let tool = self.tool?;
