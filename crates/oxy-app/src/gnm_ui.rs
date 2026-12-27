@@ -274,9 +274,8 @@ impl Draft {
             let weights = self.weights.clone();
             let pose = self.pose;
             let requested = Frame { weights: weights.clone(), pose };
-            let rx = worker(move || {
-                shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string())
-            });
+            let rx =
+                worker(move || shape.evaluate_posed_at(&weights, translation, pose.degrees).map_err(|e| e.to_string()));
             self.pending = Some((requested, rx));
         }
         Ok(())

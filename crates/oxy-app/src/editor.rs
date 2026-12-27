@@ -28990,6 +28990,16 @@ Connections: {
             let neutral = gnm::preview(&e).unwrap().to_data();
             gnm::set_test_weights(&mut e, 0.05, 0.75);
             wait_gnm(&mut e);
+            if variant != "body" {
+                let before_pose = gnm::preview(&e).unwrap().positions.clone();
+                let mut pose = oxy_doc::gnm::HeadPose::default();
+                pose.degrees[1].y = 15.;
+                pose.degrees[2].x = -5.;
+                pose.degrees[3].x = -5.;
+                gnm::set_test_pose(&mut e, pose);
+                wait_gnm(&mut e);
+                assert_ne!(gnm::preview(&e).unwrap().positions, before_pose);
+            }
             let edited = gnm::preview(&e).unwrap();
             assert_ne!(edited.positions, neutral.positions);
             assert_eq!(edited.uvs(), neutral.uv);
@@ -29016,6 +29026,7 @@ Connections: {
             assert_eq!(reopened.preview_in_place(), Some(id), "{variant}");
             assert_eq!(gnm::preview(&reopened).unwrap().positions, data.positions);
             gnm::set_test_weights(&mut reopened, 0., 0.);
+            gnm::set_test_pose(&mut reopened, oxy_doc::gnm::HeadPose::default());
             wait_gnm(&mut reopened);
             gnm::apply(&mut reopened);
             assert_eq!(reopened.scene.pieces.len(), 1);
