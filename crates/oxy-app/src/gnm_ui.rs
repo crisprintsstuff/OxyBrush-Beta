@@ -1,10 +1,12 @@
 //! A local, document-owned GNM preview. Workers never modify the scene.
+pub(crate) mod viewport;
+
 use crate::editor::Editor;
 use glam::Vec3;
 use oxy_doc::gnm::{BodyPose, GnmRecipe, HeadPose};
 use oxy_doc::{Piece, VertexOrigin};
 use oxy_history::Step;
-use oxy_io::gnm::Shape;
+use oxy_io::gnm::{JointFrame, Shape};
 use oxy_mesh::Mesh;
 use oxy_render::Camera;
 use std::{
@@ -43,14 +45,13 @@ struct Frame {
     body: BodyPose,
 }
 
+type Preview = (Mesh, Vec<JointFrame>);
+
 impl Frame {
-    fn evaluate(&self, shape: &Shape, translation: Vec3) -> Result<Mesh, String> {
-        let result = if self.body != BodyPose::default() {
-            shape.evaluate_body_at(&self.weights, translation, &self.body.degrees)
-        } else {
-            shape.evaluate_posed_at(&self.weights, translation, self.pose.degrees)
-        };
-        result.map_err(|e| e.to_string())
+    fn evaluate(&self, shape: &Shape, translation: Vec3) -> Result<Preview, String> {
+        shape
+            .evaluate_with_joints(&self.weights, translation, self.pose.degrees, &self.body.degrees)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -67,8 +68,13 @@ pub(crate) struct Draft {
     pose: HeadPose,
     body: BodyPose,
     joint: usize,
+    joints: Vec<JointFrame>,
+    show_rig: bool,
+    reveal_joint: bool,
+    ring_drag: Option<viewport::RingDrag>,
+    cancelled_drag: bool,
     shown: Frame,
-    pending: Option<(Frame, Reply<Mesh>)>,
+    pending: Option<(Frame, Reply<Preview>)>,
     page: Page,
     search: String,
     edited: bool,
@@ -239,14 +245,14 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             Vec3::X * (scene.max.x - bounds.min.x + bounds.extent().x * 0.25)
         };
         let mut translation = saved.as_ref().map_or_else(beside_scene, |r| r.translation);
-        let mut mesh = shown.evaluate(&shape, translation)?;
+        let (mut mesh, mut joints) = shown.evaluate(&shape, translation)?;
         if target.as_mut().is_some_and(|t| !t.bind(&mesh)) {
             target = None;
         }
         let copy = saved.is_some() && target.is_none();
         if copy {
             translation = beside_scene();
-            mesh = shown.evaluate(&shape, translation)?;
+            (mesh, joints) = shown.evaluate(&shape, translation)?;
         }
         Ok(Box::new(Draft {
             name,
@@ -260,6 +266,11 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             pose,
             body,
             joint: 0,
+            joints,
+            show_rig: true,
+            reveal_joint: false,
+            ring_drag: None,
+            cancelled_drag: false,
             shown,
             weights,
             pending: None,
@@ -284,10 +295,11 @@ impl Draft {
         // Limit work to one in-flight mesh. Display completed frames during a
         // drag, then go straight to the most recent requested coefficients.
         if let Some((_, rx)) = &self.pending {
-            let Some(mesh) = poll(rx)? else {
+            let Some((mesh, joints)) = poll(rx)? else {
                 return Ok(());
             };
             self.mesh = mesh;
+            self.joints = joints;
             self.shown = self.pending.take().unwrap().0;
         }
         if !self.current() {
@@ -331,7 +343,11 @@ impl Draft {
                 if changed {
                     label.push_str("  •");
                 }
-                ui.selectable_value(&mut self.joint, i, label);
+                let row = ui.selectable_value(&mut self.joint, i, label);
+                if self.reveal_joint && self.joint == i {
+                    row.scroll_to_me(Some(egui::Align::Center));
+                    self.reveal_joint = false;
+                }
             }
             if !any {
                 ui.weak("No matching joints.");
@@ -375,37 +391,48 @@ impl Draft {
     }
 
     fn pose_controls(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.show_rig, "Viewport joints")
+            .on_hover_text("Pick a joint and drag a ring. Shift snaps. Escape cancels the drag.");
         if self.shape.body_rig().is_some() {
             self.body_controls(ui);
             return;
         }
         let pose = &mut self.pose;
-        let joint = |ui: &mut egui::Ui, name: &str, angles: &mut Vec3, limit: f32| {
+        let selected = &mut self.joint;
+        let linked = pose.linked;
+        let mut joint = |ui: &mut egui::Ui, index: usize, name: &str, angles: &mut Vec3| {
+            let limit = viewport::head_limit(index);
             ui.push_id(name, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong(name);
+                    let active = *selected == index || (linked && index == 2 && *selected == 3);
+                    if ui.selectable_label(active, name).clicked() {
+                        *selected = index;
+                    }
                     if ui.add_enabled(*angles != Vec3::ZERO, egui::Button::new("Reset")).clicked() {
+                        *selected = index;
                         *angles = Vec3::ZERO;
                     }
                 });
                 for (axis, label) in ["Pitch", "Yaw", "Roll"].into_iter().enumerate() {
                     ui.spacing_mut().slider_width = (ui.available_width() - 115.).clamp(70., 170.);
                     let slider = egui::Slider::new(&mut angles[axis], -limit..=limit);
-                    ui.add(slider.suffix("°").text(label).max_decimals(2));
+                    if ui.add(slider.suffix("°").text(label).max_decimals(2)).changed() {
+                        *selected = index;
+                    }
                 }
             });
         };
         egui::ScrollArea::vertical().max_height(ui.ctx().viewport_rect().height() * 0.5).show(ui, |ui| {
-            joint(ui, "Neck", &mut pose.degrees[0], 60.);
-            joint(ui, "Head", &mut pose.degrees[1], 90.);
+            joint(ui, 0, "Neck", &mut pose.degrees[0]);
+            joint(ui, 1, "Head", &mut pose.degrees[1]);
             ui.separator();
             ui.checkbox(&mut pose.linked, "Link gaze").on_hover_text("Link both eyes to the left eye.");
             if pose.linked {
-                joint(ui, "Both eyes", &mut pose.degrees[2], 45.);
+                joint(ui, 2, "Both eyes", &mut pose.degrees[2]);
                 pose.degrees[3] = pose.degrees[2];
             } else {
-                joint(ui, "Left eye", &mut pose.degrees[2], 45.);
-                joint(ui, "Right eye", &mut pose.degrees[3], 45.);
+                joint(ui, 2, "Left eye", &mut pose.degrees[2]);
+                joint(ui, 3, "Right eye", &mut pose.degrees[3]);
             }
         });
         ui.horizontal(|ui| {
@@ -642,6 +669,9 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
         ed.status = error;
         return;
     }
+    // The native Cancel command and egui can receive the same Escape.
+    let escape = !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let cancel_draft = viewport::cancel_draft_on_escape(ed, escape);
     let mut open = true;
     let mut accepted = false;
     let mut cancelled = false;
@@ -663,7 +693,7 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
             }
             Session::Ready(d) => {
                 d.controls(ui);
-                d.current()
+                d.ring_drag.is_none() && d.current()
             }
         };
         ui.separator();
@@ -685,10 +715,7 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
     }
     if accepted {
         apply(ed);
-    } else if cancelled
-        || !open
-        || (!ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
-    {
+    } else if cancelled || !open || cancel_draft {
         cancel(ed);
     } else if !ready_for_apply(session) {
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -696,11 +723,18 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
 }
 
 fn ready_for_apply(session: &Session) -> bool {
-    matches!(session, Session::Ready(d) if d.current())
+    matches!(session, Session::Ready(d) if d.ring_drag.is_none() && d.current())
 }
 
 pub(crate) fn ready(ed: &Editor) -> bool {
     ed.gnm.as_ref().is_some_and(ready_for_apply)
+}
+
+#[cfg(test)]
+pub(crate) fn open_test_pose(ed: &mut Editor, index: usize) -> Vec3 {
+    let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
+    d.page = Page::Pose;
+    d.joints[index].pivot
 }
 
 #[cfg(test)]

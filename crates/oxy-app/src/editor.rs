@@ -3306,10 +3306,11 @@ impl Editor {
                 PointerButton::Secondary => NavButton::Right,
                 PointerButton::Middle => NavButton::Middle,
             };
-            let action = self
-                .keymap
-                .nav_action(nav_button, self.active_modifiers())
-                .or_else(|| (button == PointerButton::Primary).then_some(NavAction::Orbit));
+            let navigation = self.keymap.nav_action(nav_button, self.active_modifiers());
+            if button == PointerButton::Primary && navigation.is_none() && crate::gnm_ui::viewport::start(self, p) {
+                return;
+            }
+            let action = navigation.or_else(|| (button == PointerButton::Primary).then_some(NavAction::Orbit));
             self.drag = self.drag_for_nav(action, button);
             return;
         }
@@ -4785,7 +4786,10 @@ impl Editor {
     /// Returns true if anything changed that needs a redraw.
     pub fn pointer_moved(&mut self, pos: Vec2) -> bool {
         let prev = self.pointer.replace(pos);
-        if crate::sdf_ui::move_drag(self, pos) || crate::svg_ui::move_gizmo(self, pos) {
+        if crate::gnm_ui::viewport::move_drag(self, pos)
+            || crate::sdf_ui::move_drag(self, pos)
+            || crate::svg_ui::move_gizmo(self, pos)
+        {
             return true;
         }
         if self.viewing_shot().is_some() {
@@ -5323,7 +5327,8 @@ impl Editor {
     }
 
     fn finish_pointer_gesture(&mut self, background: bool) {
-        if crate::oxyremesh_ui::end_guide(self, false)
+        if crate::gnm_ui::viewport::end_drag(self, false)
+            || crate::oxyremesh_ui::end_guide(self, false)
             || crate::sdf_ui::end_drag(self, false)
             || crate::svg_ui::end_gizmo(self, false)
         {
@@ -5571,7 +5576,8 @@ impl Editor {
 
     /// Cancel an in-progress drag without applying it (Escape).
     pub fn cancel_drag(&mut self) {
-        if crate::oxyremesh_ui::cancel(self)
+        if crate::gnm_ui::viewport::end_drag(self, true)
+            || crate::oxyremesh_ui::cancel(self)
             || crate::sdf_ui::end_drag(self, true)
             || crate::svg_ui::end_gizmo(self, true)
         {
@@ -28893,6 +28899,100 @@ Connections: {
         assert_eq!(reopened.scene.active().current_origin(), Some(origin.as_slice()));
         assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&updated));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn gnm_pick_joint(ed: &mut Editor, index: usize) -> pose::Layout {
+        use crate::gnm_ui as gnm;
+        let pivot = gnm::open_test_pose(ed, index);
+        ed.canvas = [270., 105., 1440., 900.];
+        ed.pixels_per_point = 1.5;
+        ed.camera = Camera { target: pivot, orthographic: true, ..Camera::default() };
+        let center = Vec2::new(990., 555.);
+        ed.pointer = Some(center);
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::None));
+        ed.pointer_released();
+        let layout = gnm::viewport::layout(ed).unwrap();
+        assert_eq!(layout.pivot, pivot);
+        layout
+    }
+
+    fn gnm_ring_drag(ed: &mut Editor, layout: &pose::Layout) {
+        let rings = layout.rings.as_ref().unwrap();
+        let (p, _) = rings.points[2]
+            .iter()
+            .copied()
+            .find(|&(p, front)| {
+                front && layout.pick(p, pose::PICK_PT * ed.pixels_per_point) == Some(pose::Handle::Axis(2))
+            })
+            .expect("visible Z ring");
+        let start = p - ed.canvas_local(Vec2::ZERO);
+        let tangent = rings.tangent_at(2, p).unwrap();
+        ed.pointer = Some(start);
+        ed.pointer_down(PointerButton::Primary);
+        ed.modifiers.shift = true;
+        assert!(ed.pointer_moved(start + tangent * 0.48));
+        ed.modifiers.shift = false;
+    }
+
+    #[test]
+    fn gnm_viewport_ring_mirrors_cancels_and_commits_as_one_edit() {
+        use crate::gnm_ui as gnm;
+        let mut ed = editor();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_body_card.npz");
+        gnm::start(&mut ed, path);
+        wait_gnm(&mut ed);
+        assert!(gnm::viewport::layout(&ed).is_none());
+        gnm::pose_test_joint(&mut ed, "left_arm", Vec3::ZERO, true);
+        wait_gnm(&mut ed);
+        let original = gnm::preview(&ed).unwrap().to_data();
+        let layout = gnm_pick_joint(&mut ed, 2);
+        ed.pointer = Some(Vec2::new(290., 120.));
+        ed.pointer_down(PointerButton::Primary);
+        assert!(matches!(ed.drag, Drag::Orbit));
+        ed.pointer_up();
+        let revision = ed.history.revision();
+        gnm_ring_drag(&mut ed, &layout);
+        gnm::update(&mut ed).unwrap();
+        ed.cancel_drag();
+        wait_gnm(&mut ed);
+        assert_eq!(gnm::preview(&ed).unwrap().to_data(), original);
+
+        gnm_ring_drag(&mut ed, &layout);
+        ed.pointer_released();
+        wait_gnm(&mut ed);
+        assert_eq!(ed.history.revision(), revision);
+        let visible = gnm::preview(&ed).unwrap().to_data();
+        assert_ne!(visible.positions, original.positions);
+        gnm::apply(&mut ed);
+        let recipe = ed.scene.active().gnm_recipe.as_ref().unwrap();
+        assert!(recipe.body.degrees[2].abs_diff_eq(Vec3::Z * 30., 0.001));
+        assert!(recipe.body.degrees[5].abs_diff_eq(-Vec3::Z * 30., 0.001));
+        assert_eq!(ed.scene.active().mesh.to_data(), visible);
+        ed.undo();
+        ed.redo();
+        assert_eq!(ed.scene.active().mesh.to_data(), visible);
+    }
+
+    #[test]
+    fn gnm_viewport_right_eye_respects_gaze_link() {
+        use crate::gnm_ui as gnm;
+        for linked in [true, false] {
+            let mut ed = editor();
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
+            gnm::start(&mut ed, path);
+            wait_gnm(&mut ed);
+            gnm::set_test_pose(&mut ed, oxy_doc::gnm::HeadPose { linked, ..Default::default() });
+            wait_gnm(&mut ed);
+            let layout = gnm_pick_joint(&mut ed, 3);
+            gnm_ring_drag(&mut ed, &layout);
+            ed.pointer_released();
+            wait_gnm(&mut ed);
+            gnm::apply(&mut ed);
+            let angles = ed.scene.active().gnm_recipe.as_ref().unwrap().pose.degrees;
+            assert!(angles[3].abs_diff_eq(Vec3::Z * 30., 0.001));
+            assert_eq!(angles[2], if linked { angles[3] } else { Vec3::ZERO });
+        }
     }
 
     #[test]

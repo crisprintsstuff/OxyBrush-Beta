@@ -169,3 +169,19 @@ The digest binds that order to the exact local NPZ. Keep v1 for neutral
 unmirrored Body and v1/v2 for Head. The saved mesh opens without the
 archive. Editing requires the original file and uses the same copy
 protection as Head.
+
+## Viewport posing
+
+Show the rig on the Pose page for Body, Head and OpenXR Head. Pick a dot
+to select a joint or use the panel for crowded joints. Draw the standard
+rotation rings at that joint. The outer ring turns around the camera
+axis. Use the editor's existing snap settings and Shift gesture. Leave
+empty drags and navigation bindings available for moving the camera.
+
+Return posed joint frames together with the preview mesh from the
+same worker evaluation. Only draw the active pane's rig. Convert ring
+motion back to the joint's original local frame, then reuse the slider
+path for mirrored Body edits, linked eyes and angle limits. Escape
+during a drag restores the controls from pointer down, including the
+opposite side. Apply or Update still commits a single history entry.
+Joint selection and overlay visibility are transient. Keep GNMR v1–v3.

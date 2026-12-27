@@ -1207,6 +1207,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     let guiding_remesh = crate::oxyremesh_ui::viewport_active(ed);
     if !ed.show_welcome && !viewing_shot && ed.current_patch_preview().is_none() && !measuring && !guiding_remesh {
         transform_gizmo(ui.ctx(), ed, canvas);
+        crate::gnm_ui::viewport::overlay(ui, ed, canvas);
     }
     crate::references::alignment_overlay(ui, ed, canvas);
     crate::texture_stencil::overlay(ui, ed, canvas);
@@ -5278,6 +5279,15 @@ const AXIS_COLORS: [Color32; 3] =
 
 /// Transform gizmo over the model, plus its mode bar at the bottom of the viewport.
 fn transform_gizmo(ctx: &egui::Context, ed: &mut Editor, canvas: egui::Rect) {
+    if ed.gnm.is_some() {
+        if let Some(layout) = crate::gnm_ui::viewport::layout(ed) {
+            let [x, y, w, h] = ed.canvas;
+            let ppp = ed.pixels_per_point;
+            let pane = egui::Rect::from_min_size(egui::pos2(x, y) / ppp, egui::vec2(w, h) / ppp);
+            paint_transform_gizmo(ctx, ed, canvas.intersect(pane), GizmoMode::Rotate, layout);
+        }
+        return;
+    }
     if crate::sdf_ui::viewport_active(ed) {
         if let Some((mode, layout)) = crate::sdf_ui::gizmo_layout(ed) {
             let [x, y, w, h] = ed.canvas;

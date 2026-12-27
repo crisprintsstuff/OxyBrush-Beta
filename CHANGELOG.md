@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **GNM viewport posing.** Pick a joint and rotate it with the colored rings on the Pose page. Body mirroring and linked gaze work with the rings and sliders alike.
+
 - **GNM Body posing.** Search all 64 joints, mirror rotations across the body and reset individual joints. The mesh and editable pose stay together through undo, redo and project saves.
 
 - **GNM workspace.** Open a local template or reopen a saved GNM piece beside the viewport. Carry a preview between layouts and move to Sculpt after applying it.
