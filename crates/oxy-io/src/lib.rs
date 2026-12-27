@@ -24,7 +24,7 @@ mod fbx_import;
 mod gltf;
 mod gltf_import;
 #[cfg(not(target_arch = "wasm32"))]
-mod gnm;
+pub mod gnm;
 mod meshopt;
 mod ply;
 mod scene;

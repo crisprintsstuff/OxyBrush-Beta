@@ -399,6 +399,7 @@ fn pieces_menu(ed: &Editor, busy: bool) -> Vec<Node> {
                 cmd(Cmd::AddTube, "Tube (draw)…"),
                 cmd(Cmd::AddSpheres, "OxySpheres…"),
                 cmd(Cmd::AddText, "Text…"),
+                cmd(Cmd::AddGnm, "GNM shape…"),
                 cmd(Cmd::AddSvg, "SVG…"),
                 cmd(Cmd::NewSdfModel, "SDF model…"),
                 Node::Separator,

@@ -187,6 +187,10 @@ enum DialogReply {
         draft_id: u64,
         imported: Option<Result<crate::text_geometry_ui::InputFile, String>>,
     },
+    LoadGnm {
+        doc_id: u64,
+        path: Option<PathBuf>,
+    },
     LoadSvg {
         doc_id: u64,
         imported: Option<Result<Box<crate::svg_ui::Draft>, String>>,
@@ -1055,6 +1059,7 @@ impl App {
             || ed.tube.is_some()
             || ed.spheres.is_some()
             || ed.primitive_edit.is_some()
+            || crate::gnm_ui::preview(ed).is_some()
             || ed.svg_draft.is_some()
             || sdf_preview
             || ed.preview_in_place().is_some();
@@ -2480,6 +2485,19 @@ impl App {
                     imported: path.map(|path| kind.read(&path)),
                 });
             }
+            UiAction::LoadGnm => {
+                if self.dialog_active || !crate::gnm_ui::available(ed) {
+                    return;
+                }
+                let doc_id = ed.id;
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title("GNM shape")
+                    .add_filter("Google GNM v4 template", &["npz", "NPZ"]);
+                if let Some(g) = &self.gfx {
+                    dialog = dialog.set_parent(&g.window);
+                }
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadGnm { doc_id, path });
+            }
             UiAction::LoadSvg => {
                 if self.dialog_active {
                     return;
@@ -2681,6 +2699,9 @@ impl App {
                 DialogReply::ExportAlpha(Some(p)) => self.editor.export_alpha(&p),
                 DialogReply::LoadTextGeometry { doc_id, draft_id, imported: Some(result) } => {
                     crate::text_geometry_ui::imported(&mut self.editor, doc_id, draft_id, result);
+                }
+                DialogReply::LoadGnm { doc_id, path: Some(path) } if self.editor.id == doc_id => {
+                    crate::gnm_ui::start(&mut self.editor, path);
                 }
                 DialogReply::LoadSvg { doc_id, imported: Some(result) } => {
                     crate::svg_ui::imported(&mut self.editor, doc_id, result);

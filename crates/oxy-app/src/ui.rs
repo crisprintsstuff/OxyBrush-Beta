@@ -34,6 +34,7 @@ pub enum UiAction {
     },
     LoadStencil,
     LoadVertexPaintImage,
+    LoadGnm,
     LoadSvg,
     LoadTextGeometry(crate::text_geometry_ui::FileKind),
     SaveShot(crate::shot_preview::RenderOutput),
@@ -1146,6 +1147,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     crate::polyedit_ui::window(ui.ctx(), ed);
     crate::primitive_ui::window(ui.ctx(), ed);
+    crate::gnm_ui::window(ui.ctx(), ed);
     if let Some(file) = crate::svg_ui::window(ui.ctx(), ed) {
         action = Some(UiAction::LoadTextGeometry(file));
     }
@@ -9323,7 +9325,12 @@ fn dialogs(ui: &mut Ui, ed: &mut Editor, action: &mut Option<UiAction>) {
         hold_offer_window(&ctx, ed);
     }
     toast(&ctx, ed);
-    if ed.show_welcome && ed.pending.is_none() && ed.recoverable.is_empty() && ed.svg_draft.is_none() {
+    if ed.show_welcome
+        && ed.pending.is_none()
+        && ed.recoverable.is_empty()
+        && ed.svg_draft.is_none()
+        && ed.gnm.is_none()
+    {
         welcome(&ctx, ed, action);
     }
 

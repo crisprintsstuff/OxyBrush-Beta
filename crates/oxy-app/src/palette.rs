@@ -135,6 +135,12 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
             e.paste_pieces();
         }),
         cmd(ed, Cmd::AddText, "pieces add text font lettering extrusion", crate::svg_ui::start_text),
+        ui_cmd(
+            ed,
+            Cmd::AddGnm,
+            "pieces add google gnm npz human head body face sliders expression identity",
+            UiAction::LoadGnm,
+        ),
         cmd(ed, Cmd::AddSvg, "pieces add svg vector paths extrusion", |e| e.request_import_svg = true),
         cmd(ed, Cmd::AddSphere, "pieces primitive", |e| e.open_primitive("sphere")),
         cmd(ed, Cmd::AddCube, "pieces primitive", |e| e.open_primitive("cube")),

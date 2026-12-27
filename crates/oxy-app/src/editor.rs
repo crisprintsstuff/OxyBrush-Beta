@@ -3298,6 +3298,19 @@ impl Editor {
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
         self.finish_released_stroke();
+        if crate::gnm_ui::preview(self).is_some() {
+            let nav_button = match button {
+                PointerButton::Primary => NavButton::Left,
+                PointerButton::Secondary => NavButton::Right,
+                PointerButton::Middle => NavButton::Middle,
+            };
+            let action = self
+                .keymap
+                .nav_action(nav_button, self.active_modifiers())
+                .or_else(|| (button == PointerButton::Primary).then_some(NavAction::Orbit));
+            self.drag = self.drag_for_nav(action, button);
+            return;
+        }
         if button == PointerButton::Primary
             && !crate::sdf_ui::viewport_active(self)
             && (crate::svg_ui::pick_surface(self, p) || crate::svg_ui::start_gizmo_drag(self, p))
@@ -6795,6 +6808,7 @@ impl Editor {
             && doc.retopo.is_none()
             && doc.curve.is_none()
             && doc.primitive_edit.is_none()
+            && doc.gnm.is_none()
             && doc.svg_draft.is_none()
             && doc.sdf_draft.is_none()
             && doc.extract_preview.is_none()
@@ -9348,6 +9362,9 @@ impl Editor {
         if self.modeling_preview_tint {
             return None;
         }
+        if let Some(mesh) = crate::gnm_ui::preview(self) {
+            return Some((mesh.topology_version(), None));
+        }
         if let Some(draft) = &self.svg_draft {
             return Some((draft.mesh.topology_version(), None));
         }
@@ -9366,6 +9383,9 @@ impl Editor {
     /// The mesh to draw as a preview (an inserted primitive, a mask extract
     /// or a curve stroke), if any.
     pub fn preview_mesh_mut(&mut self) -> Option<&mut Mesh> {
+        if crate::gnm_ui::preview(self).is_some() {
+            return crate::gnm_ui::preview_mut(self);
+        }
         if crate::live_boolean_ui::viewport_setup(self).is_some() {
             return crate::live_boolean_ui::preview_mesh(&mut self.documents[self.active_document]);
         }
@@ -9448,6 +9468,9 @@ impl Editor {
 
     /// The piece replaced by a preview that keeps the piece's material.
     pub fn preview_in_place(&self) -> Option<u64> {
+        if crate::gnm_ui::preview(self).is_some() {
+            return None;
+        }
         if let Some(base) = crate::live_boolean_ui::viewport_setup(self).and_then(|setup| setup.base) {
             return Some(base);
         }
@@ -11786,7 +11809,7 @@ impl Editor {
     /// Where the transform gizmo is drawn (canvas-local physical px), or
     /// None when it is off or there is nothing to move.
     pub fn gizmo_layout(&mut self) -> Option<pose::Layout> {
-        if self.svg_draft.is_some() {
+        if self.svg_draft.is_some() || self.gnm.is_some() {
             return None;
         }
         if self.rig_joint_name().is_some() {
@@ -12322,6 +12345,12 @@ impl Editor {
     /// Centre and frame the active piece (F), or every visible piece when
     /// the active one is hidden.
     pub fn frame_active(&mut self) {
+        if let Some(mesh) = crate::gnm_ui::preview(self) {
+            let bounds = mesh.bounds();
+            self.orbit_pivot = None;
+            self.camera.frame(bounds);
+            return;
+        }
         if self.viewing_shot().is_some() {
             self.frame_shot();
             return;
@@ -28716,6 +28745,103 @@ Connections: {
         e.undo();
         assert!(e.scene.pieces.is_empty());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn wait_gnm(ed: &mut Editor) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !crate::gnm_ui::ready(ed) {
+            assert!(Instant::now() < deadline, "GNM preview timed out");
+            crate::gnm_ui::update(ed).unwrap();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    #[test]
+    fn gnm_sliders_coalesce_and_commit_only_the_visible_piece() {
+        use crate::gnm_ui as gnm;
+        let dir = import_dir("gnm-sliders");
+        let path = dir.join("Card.npz");
+        std::fs::write(&path, include_bytes!("../../oxy-io/tests/data/gnm_card.npz")).unwrap();
+        let mut e = editor();
+        let original = e.scene.active().mesh.to_data();
+        let camera = e.camera;
+        gnm::start(&mut e, path.clone());
+        wait_gnm(&mut e);
+        assert!(!e.is_empty_tab(0));
+        let neutral = e.preview_mesh_mut().unwrap().to_data();
+        assert!(!e.can_undo());
+        gnm::set_test_weights(&mut e, 1., -1.);
+        gnm::update(&mut e).unwrap();
+        gnm::set_test_weights(&mut e, -2., 1.);
+        gnm::apply(&mut e);
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.new_tab("empty");
+        assert!(gnm::preview(&e).is_none());
+        e.switch_tab(0);
+        wait_gnm(&mut e);
+        let changed = e.preview_mesh_mut().unwrap();
+        let i = changed.source_vertices().iter().position(|&v| v == 0).unwrap();
+        assert!((changed.positions[i].x - neutral.positions[i].x + 0.1875).abs() < 1e-6);
+        gnm::set_test_weights(&mut e, 0., 0.);
+        wait_gnm(&mut e);
+        assert_eq!(gnm::preview(&e).unwrap().to_data(), neutral);
+        gnm::set_test_weights(&mut e, 1., 1.);
+        gnm::update(&mut e).unwrap();
+        gnm::cancel(&mut e);
+        assert_eq!(camera, e.camera);
+        assert!(!e.can_undo());
+        assert_eq!(e.scene.active().mesh.to_data(), original);
+        gnm::start(&mut e, path);
+        wait_gnm(&mut e);
+        gnm::set_test_weights(&mut e, 1., 0.5);
+        wait_gnm(&mut e);
+        let final_mesh = gnm::preview(&e).unwrap().to_data();
+        gnm::apply(&mut e);
+        assert_eq!(e.history.undo_labels().collect::<Vec<_>>(), ["GNM shape"]);
+        assert_eq!(e.scene.active().mesh.to_data(), final_mesh);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.to_data(), original);
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), final_mesh);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the original v4.0 Google Shape archives in OXY_GNM_DIR"]
+    fn gnm_adjusted_models_match_preview_after_save_and_reopen() {
+        use crate::gnm_ui as gnm;
+        let dir = import_dir("gnm-shaped");
+        let root = PathBuf::from(std::env::var_os("OXY_GNM_DIR").unwrap());
+        for variant in ["head", "body", "openxr_head"] {
+            let mut e = editor();
+            e.new_tab("empty");
+            gnm::start(&mut e, root.join(format!("gnm_{variant}.npz")));
+            wait_gnm(&mut e);
+            let neutral = gnm::preview(&e).unwrap().to_data();
+            gnm::set_test_weights(&mut e, 0.05, 0.75);
+            wait_gnm(&mut e);
+            let edited = gnm::preview(&e).unwrap();
+            assert_ne!(edited.positions, neutral.positions);
+            assert_eq!(edited.uvs(), neutral.uv);
+            let quads = edited.quad_diagonals_ref().len();
+            let data = edited.to_data();
+            gnm::apply(&mut e);
+            let path = dir.join(format!("{variant}.oxb"));
+            assert!(e.save(&path));
+            let mut reopened = editor();
+            reopened.open(&path);
+            let mesh = &reopened.scene.active().mesh;
+            assert_eq!(mesh.quad_diagonals_ref().len(), quads);
+            // Reopening can reorder triangles spatially after a deformation.
+            for (i, &v) in mesh.source_vertices().iter().enumerate() {
+                assert_eq!(mesh.positions[i], data.positions[v as usize]);
+            }
+            for (i, &t) in mesh.source_triangles().iter().enumerate() {
+                assert_eq!(mesh.uvs()[i], data.uv[t as usize]);
+                assert_eq!(mesh.groups()[i], data.groups[t as usize]);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

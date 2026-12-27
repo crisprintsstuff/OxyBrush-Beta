@@ -9,10 +9,19 @@ names = ["skin", "left_eye", "right_eye", "eye_interiors", "eye_exteriors",
 weights = np.zeros((len(names), 8), dtype="<f4")
 weights[0, :4] = weights[-1, 4:] = 1
 square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype="<f4")
+identity = np.zeros((2, 8, 3), dtype="<f4")
+identity[0, 0, 0] = 0.125
+identity[1, 5, 1] = -0.125
+expression = np.zeros((1, 8, 3), dtype="<f4")
+expression[0, 0, 0] = 0.0625
 np.savez_compressed(
     Path(__file__).with_suffix(".npz"),
     version="4.0",
     variant="head",
+    identity_names=np.array(["head_000", "teeth_000"], dtype="<U9"),
+    expression_names=np.array(["lower_face_region_000"], dtype="<U21"),
+    vertex_identity_basis=identity,
+    expression_basis=expression,
     template_vertex_positions=np.array(
         [[x, y, z] for z in [0, 0.1] for x, y in square], dtype="<f4"),
     quads=np.arange(8, dtype="<i4").reshape(2, 4),

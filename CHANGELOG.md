@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **GNM shape controls.** Use **Pieces → Add → GNM shape…** to preview identity and expression changes before adding a sculptable piece. OpenXR Head includes named facial expressions.
+
 - **Google GNM templates.** Import a local v4.0 Head, OpenXR Head or Body `.npz` as a sculptable mesh. The neutral shape keeps its quads and UVs across seven tiles.
 
 - **Highlight matching seam.** Pick UV points or border edges to see their matching copies in violet without adding them to the selection. Toggle the overlay under **Select…**.

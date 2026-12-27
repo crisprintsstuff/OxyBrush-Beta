@@ -1,0 +1,361 @@
+//! A local, document-owned GNM preview. Workers never modify the scene.
+use crate::editor::Editor;
+use glam::Vec3;
+use oxy_doc::Piece;
+use oxy_io::gnm::Shape;
+use oxy_mesh::Mesh;
+use oxy_render::Camera;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    time::Duration,
+};
+
+type Reply<T> = Receiver<Result<T, String>>;
+
+pub(crate) enum Session {
+    Loading(Reply<Box<Draft>>),
+    Ready(Box<Draft>),
+}
+
+pub(crate) struct Draft {
+    name: String,
+    shape: Arc<Shape>,
+    mesh: Mesh,
+    camera: Camera,
+    weights: Vec<f32>,
+    shown: Vec<f32>,
+    pending: Option<(Vec<f32>, Reply<Mesh>)>,
+    expression: bool,
+    search: String,
+    edited: bool,
+}
+
+pub(crate) fn preview(ed: &Editor) -> Option<&Mesh> {
+    match ed.gnm.as_ref()? {
+        Session::Ready(d) => Some(&d.mesh),
+        _ => None,
+    }
+}
+
+pub(crate) fn preview_mut(ed: &mut Editor) -> Option<&mut Mesh> {
+    match ed.gnm.as_mut()? {
+        Session::Ready(d) => Some(&mut d.mesh),
+        _ => None,
+    }
+}
+
+pub(crate) fn available(ed: &mut Editor) -> bool {
+    if ed.gnm.is_some()
+        || ed.job.is_some()
+        || ed.sdf_draft.is_some()
+        || ed.viewing_shot().is_some()
+        || ed.preview_mesh_mut().is_some()
+    {
+        ed.status = "Finish the current preview or operation before starting GNM shape.".into();
+        return false;
+    }
+    true
+}
+
+fn worker<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Reply<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx
+}
+
+fn poll<T>(rx: &Reply<T>) -> Result<Option<T>, String> {
+    match rx.try_recv() {
+        Ok(result) => result.map(Some),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => Err("GNM worker stopped".into()),
+    }
+}
+
+pub(crate) fn start(ed: &mut Editor, path: PathBuf) {
+    if !available(ed) {
+        return;
+    }
+    ed.pointer_up();
+    ed.show_welcome = false;
+    let scene = ed.scene.bounds();
+    let camera = ed.camera;
+    let loading = worker(move || {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut shape = Shape::read(&path).map_err(|e| e.to_string())?;
+        if !scene.is_empty() {
+            let bounds = shape.template().bounds();
+            shape
+                .translate(Vec3::X * (scene.max.x - bounds.min.x + bounds.extent().x * 0.25))
+                .map_err(|e| e.to_string())?;
+        }
+        let weights = vec![0.; shape.channels().len()];
+        Ok(Box::new(Draft {
+            name,
+            mesh: shape.template().clone(),
+            camera,
+            shape: Arc::new(shape),
+            shown: weights.clone(),
+            weights,
+            pending: None,
+            expression: false,
+            search: String::new(),
+            edited: false,
+        }))
+    });
+    ed.gnm = Some(Session::Loading(loading));
+    ed.status = "Loading GNM controls…".into();
+}
+
+impl Draft {
+    fn current(&self) -> bool {
+        self.pending.is_none() && self.shown == self.weights
+    }
+
+    fn update(&mut self) -> Result<(), String> {
+        // Limit work to one in-flight mesh. Display completed frames during a
+        // drag, then go straight to the most recent requested coefficients.
+        if let Some((_, rx)) = &self.pending {
+            let Some(mesh) = poll(rx)? else {
+                return Ok(());
+            };
+            self.mesh = mesh;
+            self.shown = self.pending.take().unwrap().0;
+        }
+        if !self.current() {
+            let shape = Arc::clone(&self.shape);
+            let weights = self.weights.clone();
+            self.pending =
+                Some((self.weights.clone(), worker(move || shape.evaluate(&weights).map_err(|e| e.to_string()))));
+        }
+        Ok(())
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.strong(&self.name);
+        ui.weak("Apply adds a mesh. Sliders stay in this preview.");
+        ui.horizontal(|ui| {
+            let previous = self.expression;
+            ui.selectable_value(&mut self.expression, false, "Identity");
+            ui.selectable_value(&mut self.expression, true, "Expression");
+            if self.expression != previous {
+                self.search.clear();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a control").desired_width(176.0));
+            ui.checkbox(&mut self.edited, "Edited only");
+        });
+        let channels = self.shape.channels();
+        let split = self.shape.identity_count();
+        let range = if self.expression { split..channels.len() } else { 0..split };
+        let term = self.search.trim().to_ascii_lowercase().replace(' ', "_");
+        let indices: Vec<_> =
+            range.filter(|&i| (!self.edited || self.weights[i] != 0.) && channels[i].name.contains(&term)).collect();
+        if indices.is_empty() {
+            ui.weak("No matching controls.");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("gnm", self.expression))
+            .max_height(ui.ctx().viewport_rect().height() * 0.45)
+            .show_rows(ui, 48., indices.len(), |ui, rows| {
+                for row in rows {
+                    let i = indices[row];
+                    let channel = &channels[i];
+                    ui.push_id(i, |ui| {
+                        ui.set_min_height(48.);
+                        ui.label(channel.name.replace('_', " "));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().slider_width = 154.;
+                            ui.add(egui::Slider::new(&mut self.weights[i], channel.range.clone()).max_decimals(4));
+                            if ui.add_enabled(self.weights[i] != 0., egui::Button::new("Reset")).clicked() {
+                                self.weights[i] = 0.;
+                            }
+                        });
+                    });
+                }
+            });
+        ui.horizontal(|ui| {
+            let count = self.weights.iter().filter(|&&x| x != 0.).count();
+            if ui.add_enabled(count > 0, egui::Button::new("Reset all")).clicked() {
+                self.weights.fill(0.);
+            }
+            ui.weak(format!("{count} edited"));
+            if !self.current() {
+                ui.spinner();
+            }
+        });
+    }
+}
+
+pub(crate) fn update(ed: &mut Editor) -> Result<(), String> {
+    let Some(session) = ed.gnm.as_mut() else { return Ok(()) };
+    match session {
+        Session::Loading(rx) => {
+            if let Some(draft) = poll(rx)? {
+                let bounds = draft.mesh.bounds();
+                *session = Session::Ready(draft);
+                ed.orbit_pivot = None;
+                ed.camera.frame(bounds);
+                ed.status = "Adjust GNM shape, then apply to add a sculptable piece.".into();
+            }
+        }
+        Session::Ready(d) => d.update()?,
+    }
+    Ok(())
+}
+
+pub(crate) fn cancel(ed: &mut Editor) {
+    if let Some(session) = ed.gnm.take() {
+        if let Session::Ready(d) = session {
+            ed.camera = d.camera;
+            ed.orbit_pivot = None;
+        }
+        ed.status = "GNM preview discarded".into();
+    }
+}
+
+pub(crate) fn apply(ed: &mut Editor) {
+    if ed.job.is_some() || !ready(ed) {
+        return;
+    }
+    let Session::Ready(d) = ed.gnm.take().unwrap() else { unreachable!() };
+    let name = ed.scene.unique_name(&d.name);
+    ed.add_piece(Piece::new(name.clone(), d.mesh), "GNM shape");
+    ed.status = format!("Added {name}");
+}
+
+pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
+    if ed.gnm.is_none() {
+        return;
+    }
+    if let Err(error) = update(ed) {
+        cancel(ed);
+        ed.status = error;
+        return;
+    }
+    let mut open = true;
+    let mut accepted = false;
+    let mut cancelled = false;
+    let busy = ed.job.is_some();
+    let session = ed.gnm.as_mut().unwrap();
+    egui::Window::new("GNM shape").open(&mut open).resizable(false).default_pos(egui::pos2(28., 140.)).show(
+        ctx,
+        |ui| {
+            ui.set_min_width(300.);
+            let ready = match session {
+                Session::Loading(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Loading identity and expression…");
+                    });
+                    false
+                }
+                Session::Ready(d) => {
+                    d.controls(ui);
+                    d.current()
+                }
+            };
+            ui.separator();
+            ui.horizontal(|ui| {
+                accepted = ui.add_enabled(ready && !busy, egui::Button::new("Apply as piece")).clicked();
+                cancelled = ui.button("Cancel").clicked();
+            });
+        },
+    );
+    if accepted {
+        apply(ed);
+    } else if cancelled
+        || !open
+        || (!ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
+        cancel(ed);
+    } else if !ready_for_apply(session) {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+fn ready_for_apply(session: &Session) -> bool {
+    matches!(session, Session::Ready(d) if d.current())
+}
+
+pub(crate) fn ready(ed: &Editor) -> bool {
+    ed.gnm.as_ref().is_some_and(ready_for_apply)
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_weights(ed: &mut Editor, identity: f32, expression: f32) {
+    let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
+    d.weights[0] = identity;
+    d.weights[d.shape.identity_count()] = expression;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, Pos2};
+
+    fn frame(ed: &mut Editor, ctx: &Context, events: Vec<Event>, label: &str) -> Option<Pos2> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 700.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| window(ui.ctx(), ed));
+        output.textures_delta.clear();
+        output.shapes.into_iter().find_map(|s| match s.shape {
+            egui::Shape::Text(t) if t.galley.job.text == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+    }
+
+    fn click(ed: &mut Editor, ctx: &Context, label: &str) {
+        let pos = frame(ed, ctx, vec![], label).unwrap_or_else(|| panic!("missing {label}"));
+        frame(ed, ctx, vec![Event::PointerMoved(pos)], "");
+        for pressed in [true, false] {
+            frame(
+                ed,
+                ctx,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                "",
+            );
+        }
+    }
+
+    #[test]
+    fn gnm_panel_switches_channels_resets_and_cancels() {
+        let mut ed = Editor::for_tests();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
+        start(&mut ed, path);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ready(&ed) {
+            assert!(std::time::Instant::now() < deadline);
+            update(&mut ed).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ctx = Context::default();
+        for _ in 0..3 {
+            frame(&mut ed, &ctx, vec![], "");
+        }
+        assert!(frame(&mut ed, &ctx, vec![], "head 000").is_some());
+        click(&mut ed, &ctx, "Expression");
+        assert!(frame(&mut ed, &ctx, vec![], "lower face region 000").is_some());
+        set_test_weights(&mut ed, 1., 0.5);
+        click(&mut ed, &ctx, "Reset all");
+        let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+        assert!(d.weights.iter().all(|&x| x == 0.));
+        click(&mut ed, &ctx, "Cancel");
+        assert!(ed.gnm.is_none());
+        assert!(!ed.can_undo());
+    }
+}
