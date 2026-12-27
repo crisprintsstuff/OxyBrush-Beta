@@ -176,6 +176,7 @@ pub(super) struct IslandEditor {
     drag: Option<Drag>,
     snap: Snap,
     acquired: bool,
+    pub(super) live_unwrap: bool,
 }
 
 impl IslandEditor {
@@ -234,6 +235,9 @@ impl IslandEditor {
             if self.tool == Some(Tool::Move) {
                 snapped = self.snap.controls(ui, selection, pivot);
             }
+            ui.checkbox(&mut self.live_unwrap, "Live Unwrap").on_hover_text(
+                "Relax nearby UVs as you transform points, edges or faces. Pins stay fixed. Pinned shells cannot move.",
+            );
         });
 
         let tool = self.tool?;

@@ -1222,3 +1222,19 @@ tools operate on base color.
 
 Workflow references include [TextureCraft’s paint and stencil guide](https://craft.wiki/apps/texturecraft/workflows/)
 and [UvCraft’s linked view and UV quality controls](https://github.com/RafaelMendes1407/UvCraft/blob/main/docs/user-guide.md).
+
+### Live Unwrap
+
+In **UV view > Inspect**, enable **Live Unwrap** to reshape existing UVs
+while moving, scaling or rotating points, edges or faces. The option starts
+off. Unpinned selected points follow the gizmo exactly. Other points within
+four triangle rings can relax to reduce directional stretch. Pins, unselected
+shell borders, marked seams and the outer edge of the neighborhood constrain
+the solve. Whole shells retain rigid transform behavior, with pinned shells
+protected while the option is enabled.
+
+Always solve from the committed layout. Show the result in the UV pane and
+on the model without rewriting the mesh during the drag. Skip superseded
+pointer positions. Escape cancels. On release, check connectivity, winding
+and overlap against the complete piece before recording one undo step.
+No automatic cuts, packing or project format changes.

@@ -26,6 +26,7 @@ mod frame;
 mod island_seams;
 mod island_transform;
 mod line;
+mod live;
 mod merge;
 mod packing;
 mod pins;
@@ -86,6 +87,7 @@ pub(crate) struct UvView {
     paint_on_model: bool,
     edge_editor: EdgeEditor,
     island_editor: IslandEditor,
+    live_drag: Option<live::Drag>,
     pub(crate) seam_tool: SeamTool,
     seam_path: Option<seam_path::Pick>,
     pub(crate) seam_mirror_axis: Option<usize>,
@@ -237,12 +239,15 @@ enum LayoutRequest {
     SplitPoints(Vec<u32>),
     Transform { islands: Vec<u32>, transform: DAffine2 },
     TransformCorners { corners: Vec<(usize, [bool; 3])>, transform: DAffine2 },
+    Live { source: Arc<live::Source>, transform: DAffine2 },
 }
 
 impl LayoutRequest {
     fn transform(&self) -> Option<DAffine2> {
         match self {
-            Self::Transform { transform, .. } | Self::TransformCorners { transform, .. } => Some(*transform),
+            Self::Transform { transform, .. }
+            | Self::TransformCorners { transform, .. }
+            | Self::Live { transform, .. } => Some(*transform),
             _ => None,
         }
     }
@@ -599,6 +604,7 @@ impl UvView {
     fn sync(&mut self, target: Option<(Target, &Mesh)>, ctx: &egui::Context) {
         let key = target.map(|(key, _)| key);
         if self.target != key {
+            self.live_drag = None;
             let piece = |target: Option<Target>| target.map(|t| (t.document, t.piece, t.topology));
             if piece(self.target) != piece(key) {
                 self.edge_editor.fit();
@@ -670,6 +676,17 @@ impl UvView {
             });
         }
         let layout = self.ready(target)?;
+        if let Some(drag) = &self.live_drag
+            && drag.key.0.layout == target
+            && let Some(corners) = &drag.corners
+        {
+            return Some(UvInspection {
+                islands: &layout.islands,
+                checker: true,
+                selected: None,
+                draft: Some(UvDraft { corners, revision: drag.revision }),
+            });
+        }
         if let Some(checks) = self.checks.inspection(layout, self.checker) {
             return Some(checks);
         }
@@ -1399,6 +1416,7 @@ impl UvView {
         }
         let mut transform_fans = HashSet::new();
         let mut transform_pivot = None;
+        let mut typed = None;
         if (can_mark || pending.is_some())
             && self.seam_tool == SeamTool::Inspect
             && showing_components
@@ -1437,6 +1455,11 @@ impl UvView {
                 };
                 action = Some(LayoutAction::Edit(LayoutRequest::Align(mode, selected)));
             }
+            if self.island_editor.live_unwrap {
+                for &pin in pins {
+                    transform_fans.remove(&layout.fans[pin as usize]);
+                }
+            }
             transform_pivot = if self.component == Component::Shell {
                 layout.selection_pivot(&self.selected)
             } else {
@@ -1449,12 +1472,12 @@ impl UvView {
                 pins,
                 cursor: self.merge.cursor,
             };
-            let transform = ui
+            if self.island_editor.live_unwrap && self.component == Component::Shell && selection.pinned() {
+                transform_pivot = None;
+            }
+            typed = ui
                 .add_enabled_ui(pending.is_none(), |ui| self.island_editor.controls(ui, transform_pivot, &selection))
                 .inner;
-            if let Some(transform) = transform {
-                action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
-            }
         } else {
             self.island_editor.cancel();
         }
@@ -1610,10 +1633,28 @@ impl UvView {
             };
             self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos), &selection)
         });
-        if let Some(transform) = finished {
-            action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
+        let submit = finished.or(typed);
+        let live = pending.or(submit).or_else(|| self.island_editor.live_transform());
+        if self.island_editor.live_unwrap
+            && self.component != Component::Shell
+            && let Some(transform) = live.filter(|t| *t != DAffine2::IDENTITY)
+            && let (Some(target), Some(mesh)) = (mark_target, mesh)
+        {
+            let key = (target, self.selection_revision);
+            if self.live_drag.as_ref().is_some_and(|drag| drag.key != key) {
+                self.live_drag = None;
+            }
+            let drag = self.live_drag.get_or_insert_with(|| live::Drag::new(key, mesh, &transform_fans));
+            drag.update(ui.ctx(), transform, submit.is_some() || pending.is_some(), &mut self.next_draft);
+            if submit.is_some() {
+                action = Some(LayoutAction::Edit(LayoutRequest::Live { source: drag.source.clone(), transform }));
+            }
+        } else {
+            self.live_drag = None;
+            if let Some(transform) = submit {
+                action = Some(LayoutAction::Edit(self.transform_request(layout, &transform_fans, transform)));
+            }
         }
-        let live = pending.or(finished).or_else(|| self.island_editor.live_transform());
         let area = if selecting_area && !captured {
             self.selection_gesture.update(&response, release.map(|(pos, _)| pos))
         } else {
@@ -1680,6 +1721,9 @@ impl UvView {
         }
         let selected: HashSet<_> = self.displayed_selection().iter().copied().collect();
         let transformed_point = |point: Vec2, face: usize, corner: usize| {
+            if let Some(corners) = self.live_drag.as_ref().and_then(|drag| drag.corners.as_ref()) {
+                return corners[face][corner];
+            }
             live.filter(|_| {
                 selected.contains(&layout.islands[face]) || transform_fans.contains(&layout.fans[face * 3 + corner])
             })
@@ -1877,6 +1921,7 @@ impl Editor {
             self.apply_layout(job_target);
         }
         if !self.uv_view.shown {
+            self.uv_view.live_drag = None;
             self.uv_view.paint_on_model = false;
             self.uv_view.regions.clear();
             self.uv_view.pane_rect = None;
@@ -2213,6 +2258,7 @@ impl Editor {
                 LayoutRequest::Relax => "Relaxing UVs…",
                 LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => "Relaxing selected UVs…",
                 LayoutRequest::ReunwrapIsland(_) => "Re-unwrapping island…",
+                LayoutRequest::Live { .. } => "Checking Live Unwrap…",
                 LayoutRequest::Transform { .. } | LayoutRequest::TransformCorners { .. } => "Updating UVs…",
             },
             worker: std::thread::spawn(move || {
@@ -2451,6 +2497,17 @@ impl Editor {
                         )
                     })
                     .map_err(|error| error.to_string()),
+                    LayoutRequest::Live { source, transform } => source.finish(transform).map(|result| {
+                        (
+                            DraftOperation::Transform {
+                                islands: Vec::new(),
+                                outside_base_tile: result.outside_base_tile,
+                                flipped_faces: 0,
+                            },
+                            result.corners,
+                            Vec::new(),
+                        )
+                    }),
                     LayoutRequest::TransformCorners { corners, transform } => {
                         uv_edit::transform_corners_affine(&uvs, corners, transform)
                             .map(|result| {
@@ -2613,6 +2670,7 @@ impl Editor {
     }
 
     pub(crate) fn cancel_unwrap(&mut self) {
+        self.uv_view.live_drag = None;
         let keeps_selection = self.uv_view.draft.take().map_or_else(
             || self.uv_view.layout_job.as_ref().is_some_and(|job| job.preserve_selection),
             |draft| {
@@ -2769,6 +2827,7 @@ impl Editor {
                 ("Transform UVs", "Transformed UV selection")
             }
         };
+        self.uv_view.live_drag = None;
         self.uv_view.target = Some(next_target);
         self.uv_view.basis = None;
         if keeps_selection {

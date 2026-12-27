@@ -7,6 +7,7 @@ mod align;
 mod average;
 mod face_groups;
 mod follow;
+mod live;
 mod merge;
 mod partial;
 mod pins;
@@ -23,6 +24,7 @@ pub use align::{AlignMode, align_components};
 pub use average::{AveragedIslands, IslandScaleStats, average_island_scale};
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use follow::{FollowedQuads, QuadSelection, follow_active_quads};
+pub use live::LiveUnwrap;
 pub use merge::{MergeMode, merge_points};
 pub use partial::{ComponentSplit, SplitSelection, SplitSelection as ComponentSelection, split_components};
 pub use projection::{
@@ -69,6 +71,7 @@ pub enum UvEditError {
     StitchPins,
     Collapsed,
     NoRelaxation,
+    LiveUnsafe,
     IslandSelection,
     ScaleSelection,
     EqualDensity,
@@ -115,6 +118,7 @@ impl std::fmt::Display for UvEditError {
             Self::StitchOverlap => "No clear space for this stitch. Move nearby UVs or try the opposite border.",
             Self::StitchPins => "This stitch conflicts with pinned UVs. Try the other side or release the pins.",
             Self::Collapsed => "The edited island would have collapsed or flipped UV triangles.",
+            Self::LiveUnsafe => "Live Unwrap could not verify a clear fit without changing seams. Try a smaller move.",
             Self::NoRelaxation => "No interior UVs could be relaxed with the current fixed points.",
             Self::IslandSelection => "Select an existing UV island to re-unwrap.",
             Self::ScaleSelection => "Average Island Scale needs at least two unpinned UV shells with surface area.",

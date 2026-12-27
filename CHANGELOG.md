@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Live Unwrap.** Preview local relaxation in the UV pane and on the model while transforming points, edges or faces. Keep pins and unrelated UVs fixed. The option starts off.
+
 - **Advanced UV pinning.** Pin or unpin a selection in one edit. Invert selected pins, pin shell borders, select pinned points or hide pin markers in **UV view > Inspect > Pins…**. Copies across seams stay independent.
 
 - **UV snapping.** Move UVs to pixel corners or centers, grid intersections, the UV cursor or an unselected UV point. Use the center grip or constrain the move to U or V. Snapping protects pins and starts off.
