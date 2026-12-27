@@ -6174,13 +6174,13 @@ fn mirror_duplicate_menu(ui: &mut Ui, ed: &mut Editor, title: &str, axes: [(&str
 }
 
 fn add_gnm_button(ui: &mut Ui, ed: &mut Editor) {
-    if tips::button(ui, "GNM shape…", Cmd::AddGnm).clicked() {
+    if tips::button(ui, "OxyForm shape…", Cmd::AddGnm).clicked() {
         ed.request_gnm = Some(crate::gnm_ui::Request::Add);
     }
 }
 
 fn edit_gnm_button(ui: &mut Ui, ed: &mut Editor) {
-    if tips::button_on(ui, crate::gnm_ui::editable(ed).is_some(), "Edit GNM shape…", Cmd::EditGnm).clicked() {
+    if tips::button_on(ui, crate::gnm_ui::editable(ed).is_some(), "Edit OxyForm shape…", Cmd::EditGnm).clicked() {
         ed.request_gnm = Some(crate::gnm_ui::Request::Edit);
     }
 }
@@ -12187,6 +12187,7 @@ mod tests {
         ed.show_panels = true;
         ed.workspace.selected = Workspace::Gnm;
         let ctx = egui::Context::default();
+        assert!(!widgets_labelled(&mut ed, &ctx, "OxyForm").is_empty());
         let choose = widgets_labelled(&mut ed, &ctx, "Choose template…")[0].center();
         click_at(&mut ed, &ctx, choose);
         assert_eq!(ed.request_gnm.take(), Some(gnm::Request::Add));

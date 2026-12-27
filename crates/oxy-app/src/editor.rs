@@ -28767,7 +28767,7 @@ Connections: {
     fn wait_gnm(ed: &mut Editor) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !crate::gnm_ui::ready(ed) {
-            assert!(Instant::now() < deadline, "GNM preview timed out");
+            assert!(Instant::now() < deadline, "OxyForm preview timed out");
             crate::gnm_ui::update(ed).unwrap();
             std::thread::sleep(Duration::from_millis(4));
         }
@@ -28814,7 +28814,7 @@ Connections: {
         wait_gnm(&mut e);
         let final_mesh = gnm::preview(&e).unwrap().to_data();
         gnm::apply(&mut e);
-        assert_eq!(e.history.undo_labels().collect::<Vec<_>>(), ["GNM shape"]);
+        assert_eq!(e.history.undo_labels().collect::<Vec<_>>(), ["OxyForm shape"]);
         assert_eq!(e.scene.active().mesh.to_data(), final_mesh);
         e.undo();
         assert_eq!(e.scene.active().mesh.to_data(), original);
@@ -29198,6 +29198,102 @@ Connections: {
         e.undo();
         assert_eq!(e.scene.pieces.len(), count);
         assert_eq!(e.scene.get(id).unwrap().mesh.to_data(), sculpt);
+    }
+
+    #[test]
+    #[ignore = "requires the original v4.0 Google Body archive in OXY_GNM_DIR"]
+    fn gnm_anatomy_preserves_pose_expression_history_and_editable_reopen() {
+        use crate::gnm_ui as gnm;
+        let source = PathBuf::from(std::env::var_os("OXY_GNM_DIR").unwrap()).join("gnm_body.npz");
+        let dir = import_dir("gnm-anatomy");
+        let path = dir.join("body.oxb");
+        let mut e = editor();
+        e.new_tab("empty");
+        gnm::start(&mut e, source.clone());
+        wait_gnm(&mut e);
+        let neutral = gnm::preview(&e).unwrap().to_data();
+        let torso: Vec<_> = neutral
+            .positions
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| (0.94..1.23).contains(&p.y) && p.x.abs() < 0.19)
+            .map(|(i, _)| i)
+            .collect();
+        let girth = |points: &[Vec3]| {
+            let center = torso.iter().map(|&i| points[i]).sum::<Vec3>() / torso.len() as f32;
+            100. * torso.iter().map(|&i| ((points[i] - center) * Vec3::new(1., 0., 1.)).length()).sum::<f32>()
+                / torso.len() as f32
+        };
+        gnm::set_test_weights(&mut e, 0., 0.6);
+        let targets = [180., 2.5, 7., 10., 6., 50.];
+        let edits: Vec<_> = targets.into_iter().enumerate().collect();
+        let check_values = |values: Vec<f64>| {
+            for (a, b) in values.into_iter().zip(targets) {
+                assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+            }
+        };
+        check_values(gnm::test_anatomy(&mut e, &edits));
+        wait_gnm(&mut e);
+        let height = gnm::preview(&e).unwrap().bounds().extent().y * 100.;
+        assert!((height - 180.).abs() < 0.5, "{height} cm");
+        gnm::pose_test_joint(&mut e, "left_elbow", Vec3::X * 25., true);
+        wait_gnm(&mut e);
+        let first = gnm::preview(&e).unwrap().to_data();
+        gnm::apply(&mut e);
+        let saved = e.scene.active().gnm_recipe.clone().unwrap();
+        let expression = saved.weights.iter().position(|&v| v == 0.6).unwrap();
+        assert!(saved.body.mirror);
+        e.undo();
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), first);
+        assert_eq!(e.scene.active().gnm_recipe.as_ref(), Some(&saved));
+        assert!(e.save(&path));
+        let mut e = editor();
+        e.open(&path);
+        let id = gnm::editable(&e).unwrap();
+        gnm::edit(&mut e, id, source);
+        wait_gnm(&mut e);
+        assert_eq!(e.preview_in_place(), Some(id));
+        check_values(gnm::test_anatomy(&mut e, &[]));
+        assert_eq!(gnm::preview(&e).unwrap().to_data(), first);
+        gnm::test_anatomy(&mut e, &[(5, 0.)]);
+        wait_gnm(&mut e);
+        let middle = girth(&gnm::preview(&e).unwrap().to_data().positions);
+        gnm::test_anatomy(&mut e, &[(5, -50.)]);
+        wait_gnm(&mut e);
+        let second = gnm::preview(&e).unwrap().to_data();
+        let (lean, full) = (girth(&second.positions), girth(&first.positions));
+        println!("Standing height {height:.3} cm, mean torso radii {lean:.3}, {middle:.3}, {full:.3} cm");
+        assert!(lean < middle && middle < full);
+        // Reopening spatially reorders vertices. Match the updated piece
+        // against the preview by the archive vertex ID, including after redo.
+        let preview = gnm::preview(&e).unwrap();
+        let mut expected = vec![Vec3::ZERO; preview.vertex_count()];
+        for (&id, &point) in preview.source_vertices().iter().zip(&preview.positions) {
+            expected[id as usize] = point;
+        }
+        let check_mesh = |ed: &Editor| {
+            let piece = ed.scene.active();
+            assert_eq!(piece.mesh.vertex_count(), expected.len());
+            for (&id, &point) in piece.current_origin().unwrap().iter().zip(&piece.mesh.positions) {
+                assert_eq!(expected[id as usize], point);
+            }
+        };
+        gnm::apply(&mut e);
+        check_mesh(&e);
+        let updated = e.scene.active().gnm_recipe.clone().unwrap();
+        assert_eq!(updated.body, saved.body);
+        assert_eq!(updated.weights[expression], 0.6);
+        e.undo();
+        assert_eq!(e.scene.active().gnm_recipe.as_ref(), Some(&saved));
+        e.redo();
+        check_mesh(&e);
+        assert!(e.save(&path));
+        let mut reopened = editor();
+        reopened.open(&path);
+        check_mesh(&reopened);
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&updated));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

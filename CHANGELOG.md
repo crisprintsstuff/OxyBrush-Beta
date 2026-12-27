@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **OxyForm** — Powered by Google GNM. The renamed workspace adds a **Body** tab with standing height, leg balance, arm length, shoulder width, hip width and build. Save these adjustments with the piece or in an Identity preset. Existing GNM layouts and projects still work.
+
 - **GNM pose presets.** Save and blend a full pose or just the joints you need. Mirror either side onto the other without changing identity or expression.
 
 - **GNM presets.** Save proportions and expressions separately for each template. Blend a saved preset or a random variation with your current sliders while keeping the pose.

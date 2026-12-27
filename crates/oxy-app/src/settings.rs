@@ -1431,7 +1431,7 @@ impl Settings {
             },
         ) + &format!(
             "workspace = {}\nworkspace_panels = {}\nworkspace_dock_version = 2\n{}",
-            self.workspace.selected.label(),
+            self.workspace.selected.settings_key(),
             self.workspace.panel_flags(),
             self.workspace.placement_lines()
         ) + &format!("boolean_blend = {}\n", self.boolean_blend)
