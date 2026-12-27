@@ -28824,6 +28824,45 @@ Connections: {
     }
 
     #[test]
+    fn gnm_presets_preserve_pose_and_commit_the_visible_result_without_library_dependencies() {
+        use crate::gnm_ui as gnm;
+        let dir = import_dir("gnm-presets");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
+        let project = dir.join("saved.oxb");
+        let mut e = editor();
+        let original = e.scene.active().mesh.to_data();
+        gnm::start(&mut e, path.clone());
+        wait_gnm(&mut e);
+        let mut pose = oxy_doc::gnm::HeadPose::default();
+        pose.degrees[1].y = 12.;
+        gnm::set_test_pose(&mut e, pose);
+        gnm::set_test_weights(&mut e, 0.75, -0.25123456);
+        gnm::exercise_presets(&mut e, &dir);
+        wait_gnm(&mut e);
+        assert!(!e.can_undo());
+        let visible = gnm::preview(&e).unwrap().to_data();
+        gnm::apply(&mut e);
+        let recipe = e.scene.active().gnm_recipe.clone().unwrap();
+        assert_eq!(recipe.weights, [0.75, 0., -0.25123456]);
+        assert_eq!(recipe.pose, pose);
+        assert_eq!(e.scene.active().mesh.to_data(), visible);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.to_data(), original);
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), visible);
+        assert!(e.save(&project));
+        std::fs::remove_dir_all(dir.join("gnm-presets")).unwrap();
+        let mut reopened = editor();
+        reopened.open(&project);
+        let id = reopened.scene.active().id;
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&recipe));
+        gnm::edit(&mut reopened, id, path);
+        wait_gnm(&mut reopened);
+        assert_eq!(gnm::preview(&reopened).unwrap().positions, visible.positions);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn gnm_reedit_reopens_without_source_and_updates_in_one_undo_step() {
         use crate::gnm_ui as gnm;
         let dir = import_dir("gnm-reedit");
@@ -29165,6 +29204,8 @@ Connections: {
                 wait_gnm(&mut e);
                 assert_ne!(gnm::preview(&e).unwrap().positions, before_pose);
             }
+            gnm::exercise_presets(&mut e, &dir);
+            wait_gnm(&mut e);
             let edited = gnm::preview(&e).unwrap();
             assert_ne!(edited.positions, neutral.positions);
             assert_eq!(edited.uvs(), neutral.uv);
