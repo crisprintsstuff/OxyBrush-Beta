@@ -1268,3 +1268,12 @@ origins use a separate bounding-box center for the selected part of each
 UV shell. The common gizmo controls the amount. Translation keeps the whole
 selection together. Individual rotation and scale use rigid transforms
 without Live Unwrap relaxation. Check bounds on the resulting coordinates.
+
+### Round UVs to pixels
+
+Width and height share settings with Move snapping. Round each welded
+point independently, including negative tiles. At a pixel boundary,
+choose the center in the positive direction. With bounds enabled, use
+the nearest center inside the base tile. Preserve unrelated UVs. Reject
+collapsed triangles, flipped winding, unintended welds and pinned
+selections. This is a single undoable edit and never repacks shells.

@@ -237,6 +237,29 @@ impl IslandEditor {
                     }
                 }
                 ui.separator();
+                ui.label("Round to pixels");
+                ui.horizontal(|ui| {
+                    for (n, label) in self.snap.texture.iter_mut().zip(["W ", "H "]) {
+                        ui.add(DragValue::new(n).range(1..=65536).prefix(label).suffix(" px"));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    for (centers, label) in [(false, "To corners"), (true, "To centers")] {
+                        if ui
+                            .add_enabled(pivot.is_some() && !selection.pinned(), egui::Button::new(label))
+                            .on_disabled_hover_text("Select unpinned UVs")
+                            .clicked()
+                        {
+                            self.command = Some(super::remap::Command::Pixels {
+                                size: self.snap.texture,
+                                centers,
+                                bounds: self.bounds,
+                            });
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
                 ui.checkbox(&mut self.bounds, "Constrain to Image Bounds")
                     .on_hover_text("Keep transforms in the 0–1 tile. Deselect pinned points to move.");
             });

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Round UVs to pixels.** Use **Transform… → Round to pixels** to round each selected UV to pixel corners or centers at a chosen texture size.
+
 - **UV transform pivots.** In **Transform…**, choose Selection center, Active component, UV cursor or Individual origins.
 
 - **Flip UVs.** Use **Transform… → Flip U** or **Flip V** to mirror selected UVs horizontally or vertically.

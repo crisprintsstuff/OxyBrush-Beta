@@ -17028,6 +17028,20 @@ mod tests {
     }
 
     #[test]
+    fn uv_series_round_individual_points_changes_spacing_and_undoes_once() {
+        let (mut ed, ctx) = uv_series_card();
+        let before = ed.scene.active().mesh.to_data();
+        uv_series_menu(&mut ed, &ctx, "To corners");
+        uv_series_wait(&mut ed, &ctx);
+        let uv = ed.scene.active().mesh.uvs();
+        for (&old, &new) in before.uv.iter().flatten().zip(uv.iter().flatten()) {
+            assert_eq!(new, if old.x > 0.5 { old } else { (old * 2048.).round() / 2048. });
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+    }
+
+    #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         use egui::{Event, Modifiers, PointerButton};
         for cancel in [true, false] {
