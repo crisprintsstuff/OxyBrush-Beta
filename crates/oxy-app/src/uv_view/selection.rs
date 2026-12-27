@@ -321,6 +321,63 @@ impl UvView {
         }
     }
 
+    pub(super) fn resize_selection(&mut self, grow: bool) {
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        // Discover all transitions before applying any of them. Otherwise a
+        // single click could flood a shell in triangle storage order.
+        let mut hits = Hits::default();
+        match self.component {
+            Component::Point => {
+                for edge in layout.edges.iter().filter(|e| !e.inner) {
+                    let [a, b] = edge.fans(layout);
+                    if self.points.contains(&a) != self.points.contains(&b) {
+                        hits.points.push(if self.points.contains(&a) == grow { b } else { a });
+                    }
+                }
+            }
+            Component::Edge => {
+                let mut seeds = vec![false; layout.fans.len()];
+                for e in &layout.edges {
+                    if !e.inner && self.edge_editor.selected(e.key()) == grow {
+                        for id in e.fans(layout) {
+                            seeds[id as usize] = true;
+                        }
+                    }
+                }
+                for e in &layout.edges {
+                    if !e.inner
+                        && self.edge_editor.selected(e.key()) != grow
+                        && e.fans(layout).iter().any(|&id| seeds[id as usize])
+                    {
+                        hits.edges.push((e.key(), e.shared));
+                    }
+                }
+            }
+            Component::Face => {
+                let mut seeds = vec![false; layout.edges.len()];
+                for (f, slots) in layout.face_edges.iter().enumerate() {
+                    if layout.islands[f] != 0 && self.faces.contains(&layout.polygons[f]) == grow {
+                        for &s in slots {
+                            seeds[s as usize] = true;
+                        }
+                    }
+                }
+                for (f, slots) in layout.face_edges.iter().enumerate() {
+                    if layout.islands[f] != 0
+                        && self.faces.contains(&layout.polygons[f]) != grow
+                        && slots.iter().any(|&s| seeds[s as usize])
+                    {
+                        hits.faces.insert(layout.polygons[f]);
+                    }
+                }
+            }
+            Component::Shell => return,
+        }
+        self.select_hits(hits, if grow { Modify::Add } else { Modify::Remove });
+    }
+
     pub(super) fn select_all(&mut self) {
         if let Some(layout) = &self.layout {
             self.select_hits(layout.components(self.component, |_| true), Modify::Replace);
@@ -553,6 +610,26 @@ mod tests {
             vec![card, [Vec2::Y, Vec2::X, Vec2::ONE], card.map(|p| p + 2.0 * Vec2::X), card, [Vec2::ZERO; 3]],
         );
         UvView { layout: Some(layout), ..Default::default() }
+    }
+
+    #[test]
+    fn uv_series_grow_and_shrink_stop_at_seams_and_take_one_step() {
+        let mut view = seam_view();
+        view.set_component(Component::Point);
+        view.select_hits(point(0), Modify::Replace);
+        view.resize_selection(true);
+        assert_eq!(view.points, HashSet::from([0, 1, 2]));
+        view.resize_selection(false);
+        assert_eq!(view.points, HashSet::from([0]));
+        view.set_component(Component::Face);
+        view.resize_selection(true);
+        assert_eq!(view.faces, HashSet::from([0, 1]));
+        view.set_component(Component::Edge);
+        let e = UvEdge { face: 0, vertices: [0, 1] };
+        view.select_hits(Hits { edges: vec![(e, false)], ..Hits::default() }, Modify::Replace);
+        view.resize_selection(true);
+        assert_eq!(view.selection_count(), 4);
+        assert!(view.edge_editor.selection().all(|e| e.face < 2));
     }
 
     #[test]
