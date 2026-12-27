@@ -19,7 +19,7 @@ enum Mode {
 
 pub(super) struct Snap {
     mode: Mode,
-    texture: [u32; 2],
+    pub(super) texture: [u32; 2],
     divisions: u32,
 }
 

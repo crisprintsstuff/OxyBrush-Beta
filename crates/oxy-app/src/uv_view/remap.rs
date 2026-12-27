@@ -6,6 +6,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy)]
 pub(super) enum Command {
     Flip(usize),
+    Pixels { size: [u32; 2], centers: bool, bounds: bool },
     Individual(glam::DAffine2),
 }
 
@@ -71,6 +72,8 @@ impl Edit {
                 }
                 let center = self.origins.get(face).copied().unwrap_or(self.pivot);
                 match self.command {
+                    Command::Pixels { size, centers, bounds } => *p = rounded(*p, size, centers, bounds),
+
                     Command::Individual(t) => *p = super::pivot::around(t, *p, center),
                     Command::Flip(axis) => p[axis] = (2. * f64::from(center[axis]) - f64::from(p[axis])) as f32,
                 }
@@ -81,6 +84,9 @@ impl Edit {
                 return Err("This transform would collapse UV triangles.".into());
             }
             if a * area(uv[face]) < 0. {
+                if matches!(self.command, Command::Pixels { .. }) {
+                    return Err("Rounding would flip UV triangles. Try a higher resolution.".into());
+                }
                 flipped_faces += 1;
             }
         }
@@ -89,4 +95,22 @@ impl Edit {
         }
         Ok((DraftOperation::Transform { islands: self.islands, outside_base_tile, flipped_faces }, corners))
     }
+}
+
+fn rounded(p: Vec2, size: [u32; 2], centers: bool, bounds: bool) -> Vec2 {
+    let n = glam::DVec2::from_array(size.map(f64::from));
+    let grid = p.as_dvec2() * n;
+    if !centers {
+        return (grid.round() / n).as_vec2();
+    }
+    let center = grid.floor() + glam::DVec2::splat(0.5);
+    let half = glam::DVec2::splat(0.5);
+    let target = if bounds { center.clamp(half, n - half) } else { center };
+    (target / n).as_vec2()
+}
+#[test]
+fn uv_series_pixels_use_rectangular_textures_and_signed_tiles() {
+    assert_eq!(rounded(Vec2::new(-0.26, 1.13), [4, 8], false, false), Vec2::new(-0.25, 1.125));
+    assert_eq!(rounded(Vec2::new(-0.26, 1.13), [4, 8], true, false), Vec2::new(-0.375, 1.1875));
+    assert_eq!(rounded(Vec2::ONE, [4, 8], true, true), Vec2::new(0.875, 0.9375));
 }
