@@ -477,11 +477,9 @@ pub(crate) fn dock(ui: &mut egui::Ui, ed: &mut Editor) -> bool {
         return false;
     }
     let max = (ui.available_width() - 360.).min(480.);
-    egui::Panel::left("gnm_inspector")
-        .resizable(true)
-        .size_range(320.0..=max)
-        .default_size(344.0_f32.min(max))
-        .show(ui, |ui| {
+    egui::Panel::left("gnm_inspector").resizable(true).size_range(320.0..=max).default_size(344.0_f32.min(max)).show(
+        ui,
+        |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.heading("GNM shape");
                 ui.separator();
@@ -491,7 +489,8 @@ pub(crate) fn dock(ui: &mut egui::Ui, ed: &mut Editor) -> bool {
                     start_panel(ui, ed);
                 }
             });
-        });
+        },
+    );
     true
 }
 
