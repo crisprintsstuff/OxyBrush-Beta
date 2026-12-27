@@ -303,6 +303,7 @@ enum DraftOperation {
 }
 
 struct Layout {
+    hidden: Vec<bool>,
     islands: Vec<u32>,
     corners: Vec<[Vec2; 3]>,
     fans: Vec<u32>,
@@ -325,6 +326,11 @@ struct Edge {
 }
 
 impl Layout {
+    fn visible(&self, face: usize) -> bool {
+        let id = self.islands[face];
+        id != 0 && !self.hidden.get(id as usize).copied().unwrap_or(false)
+    }
+
     #[cfg(test)]
     fn build(triangles: Vec<[u32; 3]>, corners: Vec<[Vec2; 3]>) -> Self {
         Self::build_polygons(triangles, corners, &HashSet::new())
@@ -409,7 +415,18 @@ impl Layout {
         for i in 0..polygons.len() {
             polygons[i] = root(&mut polygons, i);
         }
-        Self { islands, corners, fans, edges, polygons, face_edges, bounds: [lo, hi], island_bounds, count }
+        Self {
+            hidden: Vec::new(),
+            islands,
+            corners,
+            fans,
+            edges,
+            polygons,
+            face_edges,
+            bounds: [lo, hi],
+            island_bounds,
+            count,
+        }
     }
 
     fn selection_pivot(&self, selected: &[u32]) -> Option<Vec2> {
@@ -436,7 +453,7 @@ impl Layout {
         let mut best = None::<(bool, f32, u32)>;
         for (index, (&fan, uv)) in self.fans.iter().zip(self.corners.iter().flatten()).enumerate() {
             let id = self.islands[index / 3];
-            if fan as usize != index || id == 0 {
+            if fan as usize != index || !self.visible(index / 3) {
                 continue;
             }
             let distance = uv.distance_squared(point);
@@ -456,7 +473,7 @@ impl Layout {
         self.corners
             .iter()
             .enumerate()
-            .filter_map(move |(face, &uv)| (self.islands[face] != 0 && faces::contains(uv, point)).then_some(face))
+            .filter_map(move |(face, &uv)| (self.visible(face) && faces::contains(uv, point)).then_some(face))
     }
 
     fn pick(&self, point: Vec2, selected: Option<u32>) -> Option<u32> {
@@ -1297,6 +1314,19 @@ impl UvView {
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    for (label,isolate) in [("Hide selected",false),("Isolate selected",true)]{
+                        if ui.add_enabled(pending.is_none() && self.selection_count()>0,egui::Button::new(label))
+                            .on_hover_text("Affects whole shells in this UV view. Global commands still use all shells.").clicked(){
+                            self.hide_shells(isolate);
+                            ui.close();
+                        }
+                    }
+                    if let Some(layout)=&mut self.layout && ui.add_enabled(pending.is_none()&&!layout.hidden.is_empty(),egui::Button::new("Reveal all")).clicked(){
+                        layout.hidden.clear();
+                        ui.close();
+                    }
+
                 });
             }else{ui.strong("UVs");}
             if self.draft.is_some() {
@@ -1829,6 +1859,9 @@ impl UvView {
         let mut nearest = None::<(f32, UvEdge, bool)>;
         for edge in &layout.edges {
             let id = layout.islands[edge.face];
+            if !layout.visible(edge.face) {
+                continue;
+            }
             let points =
                 std::array::from_fn(|i| transformed_point(edge.positions[i], edge.face, edge.corners[i] as usize));
             let [a, b] = points;
@@ -1867,7 +1900,7 @@ impl UvView {
             let mut selected_dots = Wire::default();
             let point_rect = response.rect.expand(4.0);
             for (index, &fan) in layout.fans.iter().enumerate() {
-                if index != fan as usize || layout.islands[index / 3] == 0 {
+                if index != fan as usize || !layout.visible(index / 3) {
                     continue;
                 }
                 let uv = transformed_point(layout.corners[index / 3][index % 3], index / 3, index % 3);
@@ -1900,7 +1933,7 @@ impl UvView {
             for &pin in pins {
                 let Some(&point) = layout.fans.get(pin as usize) else { continue };
                 let point = point as usize;
-                if layout.islands[point / 3] == 0 || drawn[point] {
+                if !layout.visible(point / 3) || drawn[point] {
                     continue;
                 }
                 drawn[point] = true;
@@ -2935,6 +2968,13 @@ impl Editor {
             self.uv_view.points.clear();
             self.uv_view.faces.clear();
             self.uv_view.active_face = None;
+        }
+        if let Some(previous) = self.uv_view.layout.as_mut()
+            && !previous.hidden.is_empty()
+            && previous.islands == draft.layout.islands
+            && previous.fans == draft.layout.fans
+        {
+            draft.layout.hidden = std::mem::take(&mut previous.hidden);
         }
         self.uv_view.layout = Some(draft.layout);
         self.uv_view.face_overlay = Default::default();

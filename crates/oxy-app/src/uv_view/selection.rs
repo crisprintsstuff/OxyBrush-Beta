@@ -260,7 +260,15 @@ impl UvView {
         self.refresh_faces();
     }
 
-    pub(super) fn select_hits(&mut self, hits: Hits, change: Modify) {
+    pub(super) fn select_hits(&mut self, mut hits: Hits, change: Modify) {
+        if let Some(layout) = &self.layout
+            && !layout.hidden.is_empty()
+        {
+            hits.points.retain(|&p| layout.visible(p as usize / 3));
+            hits.edges.retain(|(e, _)| layout.visible(e.face));
+            hits.faces.retain(|&f| layout.visible(f));
+            hits.shells.retain(|&id| layout.visible(id as usize - 1));
+        }
         if change != Modify::Remove {
             self.active_uv = pivot::Active::from_hits(&hits);
         }
@@ -318,6 +326,30 @@ impl UvView {
             Component::Edge => self.edge_editor.selection.len(),
             Component::Face => self.faces.len(),
             Component::Shell => self.selected.len(),
+        }
+    }
+
+    pub(super) fn hide_shells(&mut self, isolate: bool) {
+        let Some(l) = self.layout.as_mut() else {
+            return;
+        };
+        let ids: HashSet<u32> = match self.component {
+            Component::Shell => self.selected.iter().copied().collect(),
+            Component::Point => self.points.iter().map(|&p| l.islands[p as usize / 3]).collect(),
+            Component::Edge => self.edge_editor.selection().map(|e| l.islands[e.face]).collect(),
+            Component::Face => self.faces.iter().map(|&f| l.islands[f]).collect(),
+        };
+        if ids.is_empty() {
+            return;
+        }
+        l.hidden.resize(l.islands.len() + 1, false);
+        for &id in l.island_bounds.keys() {
+            if ids.contains(&id) != isolate {
+                l.hidden[id as usize] = true;
+            }
+        }
+        if !isolate {
+            self.select_hits(Hits::default(), Modify::Replace);
         }
     }
 
@@ -630,6 +662,20 @@ mod tests {
         view.resize_selection(true);
         assert_eq!(view.selection_count(), 4);
         assert!(view.edge_editor.selection().all(|e| e.face < 2));
+    }
+
+    #[test]
+    fn uv_series_hidden_shell_never_occludes_overlapping_visible_copy() {
+        let mut view = seam_view();
+        view.set_component(Component::Point);
+        view.select_hits(point(0), Modify::Replace);
+        view.hide_shells(false);
+        let l = view.layout.as_ref().unwrap();
+        assert_eq!(l.pick(Vec2::splat(0.1), None), Some(4));
+        assert_eq!(l.pick_pin(Vec2::ZERO, 0.01, None), Some(9));
+        view.select_all();
+        assert!(!view.points.contains(&0));
+        assert!(view.points.contains(&9));
     }
 
     #[test]
