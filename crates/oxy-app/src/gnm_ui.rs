@@ -1,7 +1,8 @@
 //! A local, document-owned GNM preview. Workers never modify the scene.
 use crate::editor::Editor;
 use glam::Vec3;
-use oxy_doc::Piece;
+use oxy_doc::{Piece, VertexOrigin, gnm::GnmRecipe};
+use oxy_history::Step;
 use oxy_io::gnm::Shape;
 use oxy_mesh::Mesh;
 use oxy_render::Camera;
@@ -16,6 +17,12 @@ use std::{
 
 type Reply<T> = Receiver<Result<T, String>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    Add,
+    Edit,
+}
+
 pub(crate) enum Session {
     Loading(Reply<Box<Draft>>),
     Ready(Box<Draft>),
@@ -23,6 +30,10 @@ pub(crate) enum Session {
 
 pub(crate) struct Draft {
     name: String,
+    archive: [u8; 32],
+    translation: Vec3,
+    target: Option<Target>,
+    copy: bool,
     shape: Arc<Shape>,
     mesh: Mesh,
     camera: Camera,
@@ -77,7 +88,95 @@ fn poll<T>(rx: &Reply<T>) -> Result<Option<T>, String> {
     }
 }
 
+pub(crate) fn editable(ed: &Editor) -> Option<u64> {
+    let p = ed.scene.try_active()?;
+    p.gnm_recipe.as_ref().map(|_| p.id)
+}
+
+pub(crate) fn target(ed: &Editor) -> Option<u64> {
+    let Session::Ready(d) = ed.gnm.as_ref()? else { return None };
+    d.target.as_ref().map(|t| t.id)
+}
+
+// A saved VMAP points to archive vertex numbers. The evaluated template and
+// the reopened sculpt each have their own spatial ordering.
+struct Target {
+    id: u64,
+    recipe: Box<GnmRecipe>,
+    origin: Vec<u32>,
+    baseline: Vec<Vec3>,
+    order: Vec<usize>,
+}
+
+impl Target {
+    fn bind(&mut self, generated: &Mesh) -> bool {
+        let n = generated.vertex_count();
+        if self.origin.len() != n {
+            return false;
+        }
+        let mut inverse = vec![None; n];
+        for (i, &v) in generated.source_vertices().iter().enumerate() {
+            let Some(slot) = inverse.get_mut(v as usize) else { return false };
+            *slot = Some(i);
+        }
+        for (&v, &position) in self.origin.iter().zip(&self.baseline) {
+            let Some(i) = inverse.get_mut(v as usize).and_then(Option::take) else { return false };
+            if generated.positions[i] != position {
+                return false;
+            }
+            self.order.push(i);
+        }
+        true
+    }
+
+    fn current(&self, ed: &Editor) -> bool {
+        ed.scene.get(self.id).is_some_and(|p| {
+            eligible(ed, p)
+                && p.gnm_recipe.as_ref() == Some(&self.recipe)
+                && p.current_origin() == Some(self.origin.as_slice())
+                && p.mesh.positions == self.baseline
+        })
+    }
+}
+
+fn eligible(ed: &Editor, p: &Piece) -> bool {
+    p.visible
+        && p.mesh.vertex_count() <= 40_000
+        && p.sdf_model.is_none()
+        && p.spheres.is_none()
+        && crate::pieces_ops::has_no_dependent_edits(ed, p)
+}
+
 pub(crate) fn start(ed: &mut Editor, path: PathBuf) {
+    load(ed, path, None);
+}
+
+pub(crate) fn edit(ed: &mut Editor, id: u64, path: PathBuf) {
+    if editable(ed) != Some(id) {
+        ed.status = "Select the original GNM piece again.".into();
+        return;
+    }
+    load(ed, path, Some(id));
+}
+
+fn read_source(path: PathBuf, saved: Option<&GnmRecipe>) -> Result<(Shape, [u8; 32]), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    if std::io::copy(&mut file.by_ref().take(LIMIT + 1), &mut digest).map_err(|e| e.to_string())? > LIMIT {
+        return Err("GNM archive exceeds 128 MiB.".into());
+    }
+    let archive = digest.finalize().into();
+    if saved.is_some_and(|r| r.archive != archive) {
+        return Err("This file does not match the saved GNM shape. Choose the original NPZ.".into());
+    }
+    file.rewind().map_err(|e| e.to_string())?;
+    Ok((Shape::read_file(file).map_err(|e| e.to_string())?, archive))
+}
+
+fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
     if !available(ed) {
         return;
     }
@@ -85,19 +184,45 @@ pub(crate) fn start(ed: &mut Editor, path: PathBuf) {
     ed.show_welcome = false;
     let scene = ed.scene.bounds();
     let camera = ed.camera;
+    let piece = id.and_then(|id| ed.scene.get(id));
+    let saved = piece.and_then(|p| p.gnm_recipe.clone());
+    let mut target = piece.filter(|p| eligible(ed, p)).and_then(|p| {
+        Some(Target {
+            id: p.id,
+            recipe: saved.clone()?,
+            origin: p.current_origin()?.to_vec(),
+            baseline: p.mesh.positions.clone(),
+            order: Vec::new(),
+        })
+    });
     let loading = worker(move || {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut shape = Shape::read(&path).map_err(|e| e.to_string())?;
-        if !scene.is_empty() {
+        let (shape, archive) = read_source(path, saved.as_deref())?;
+        let weights = saved.as_ref().map_or_else(|| vec![0.; shape.channels().len()], |r| r.weights.clone());
+        let beside_scene = || {
+            if scene.is_empty() {
+                return Vec3::ZERO;
+            }
             let bounds = shape.template().bounds();
-            shape
-                .translate(Vec3::X * (scene.max.x - bounds.min.x + bounds.extent().x * 0.25))
-                .map_err(|e| e.to_string())?;
+            Vec3::X * (scene.max.x - bounds.min.x + bounds.extent().x * 0.25)
+        };
+        let mut translation = saved.as_ref().map_or_else(beside_scene, |r| r.translation);
+        let mut mesh = shape.evaluate_at(&weights, translation).map_err(|e| e.to_string())?;
+        if target.as_mut().is_some_and(|t| !t.bind(&mesh)) {
+            target = None;
         }
-        let weights = vec![0.; shape.channels().len()];
+        let copy = saved.is_some() && target.is_none();
+        if copy {
+            translation = beside_scene();
+            mesh = shape.evaluate_at(&weights, translation).map_err(|e| e.to_string())?;
+        }
         Ok(Box::new(Draft {
             name,
-            mesh: shape.template().clone(),
+            mesh,
+            archive,
+            translation,
+            target,
+            copy,
             camera,
             shape: Arc::new(shape),
             shown: weights.clone(),
@@ -129,16 +254,25 @@ impl Draft {
         }
         if !self.current() {
             let shape = Arc::clone(&self.shape);
+            let translation = self.translation;
             let weights = self.weights.clone();
-            self.pending =
-                Some((self.weights.clone(), worker(move || shape.evaluate(&weights).map_err(|e| e.to_string()))));
+            self.pending = Some((
+                self.weights.clone(),
+                worker(move || shape.evaluate_at(&weights, translation).map_err(|e| e.to_string())),
+            ));
         }
         Ok(())
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.strong(&self.name);
-        ui.weak("Apply adds a mesh. Sliders stay in this preview.");
+        if self.copy {
+            ui.label("The original has other edits. Add a separate copy.");
+        } else if self.target.is_some() {
+            ui.weak("Update keeps this piece and its saved controls.");
+        } else {
+            ui.weak("Keep the NPZ to edit saved controls later.");
+        }
         ui.horizontal(|ui| {
             let previous = self.expression;
             ui.selectable_value(&mut self.expression, false, "Identity");
@@ -202,7 +336,7 @@ pub(crate) fn update(ed: &mut Editor) -> Result<(), String> {
                 *session = Session::Ready(draft);
                 ed.orbit_pivot = None;
                 ed.camera.frame(bounds);
-                ed.status = "Adjust GNM shape, then apply to add a sculptable piece.".into();
+                ed.status = "Adjust GNM identity and expression, then apply or cancel.".into();
             }
         }
         Session::Ready(d) => d.update()?,
@@ -224,10 +358,45 @@ pub(crate) fn apply(ed: &mut Editor) {
     if ed.job.is_some() || !ready(ed) {
         return;
     }
-    let Session::Ready(d) = ed.gnm.take().unwrap() else { unreachable!() };
-    let name = ed.scene.unique_name(&d.name);
-    ed.add_piece(Piece::new(name.clone(), d.mesh), "GNM shape");
-    ed.status = format!("Added {name}");
+    ed.pointer_up();
+    let Some(Session::Ready(d)) = ed.gnm.take() else { return };
+    let recipe = Box::new(GnmRecipe { archive: d.archive, translation: d.translation, weights: d.weights });
+    if let Some(t) = d.target {
+        if !t.current(ed) {
+            ed.camera = d.camera;
+            ed.status = "GNM piece changed during preview. Reopen Edit GNM shape to try again.".into();
+            return;
+        }
+        if recipe == t.recipe {
+            ed.status = "GNM controls unchanged".into();
+            return;
+        }
+        let piece = ed.scene.get_mut(t.id).unwrap();
+        let previous = piece.mesh.clone();
+        for (position, &i) in piece.mesh.positions.iter_mut().zip(&t.order) {
+            *position = d.mesh.positions[i];
+        }
+        piece.mesh.refresh_positions();
+        let old = piece.gnm_recipe.replace(recipe);
+        ed.history.record_compound(
+            "Update GNM shape",
+            vec![
+                Step::Topology { piece: t.id, previous, previous_multires: None },
+                Step::GnmRecipe { piece: t.id, previous: old },
+            ],
+        );
+        ed.status = "Updated GNM shape".into();
+    } else {
+        let name = ed.scene.unique_name(&d.name);
+        let mut piece = Piece::new(name.clone(), d.mesh);
+        piece.origin = Some(VertexOrigin {
+            topology_version: piece.mesh.topology_version(),
+            map: piece.mesh.source_vertices().to_vec(),
+        });
+        piece.gnm_recipe = Some(recipe);
+        ed.add_piece(piece, "GNM shape");
+        ed.status = format!("Added {name}");
+    }
 }
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
@@ -248,6 +417,11 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
         ctx,
         |ui| {
             ui.set_min_width(300.);
+            let action = match session {
+                Session::Ready(d) if d.target.is_some() => "Update shape",
+                Session::Ready(d) if d.copy => "Add as copy",
+                _ => "Apply as piece",
+            };
             let ready = match session {
                 Session::Loading(_) => {
                     ui.horizontal(|ui| {
@@ -263,7 +437,7 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
             };
             ui.separator();
             ui.horizontal(|ui| {
-                accepted = ui.add_enabled(ready && !busy, egui::Button::new("Apply as piece")).clicked();
+                accepted = ui.add_enabled(ready && !busy, egui::Button::new(action)).clicked();
                 cancelled = ui.button("Cancel").clicked();
             });
         },

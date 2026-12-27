@@ -1714,6 +1714,7 @@ pub struct Editor {
     pub request_export_preset: Option<oxy_sculpt::BrushPreset>,
     /// Set by the UI: import a preset file.
     pub request_import_preset: bool,
+    pub(crate) request_gnm: Option<crate::gnm_ui::Request>,
     pub(crate) request_import_svg: bool,
     /// The user's Recipe Box library (RFC 0026).
     pub parts_library: crate::parts::PartsLibrary,
@@ -2148,6 +2149,7 @@ impl Default for Editor {
             alpha_library: Vec::new(),
             request_export_preset: None,
             request_import_preset: false,
+            request_gnm: None,
             request_import_svg: false,
             parts_library: crate::parts::PartsLibrary::default(),
             parts_dir: None,
@@ -8452,6 +8454,15 @@ impl Editor {
                 symmetry_center,
                 symmetry,
                 multires,
+                origin: if reflection.is_none() && src.gnm_recipe.is_some() {
+                    src.current_origin().map(|map| oxy_doc::VertexOrigin {
+                        topology_version: mesh.topology_version(),
+                        map: map.to_vec(),
+                    })
+                } else {
+                    None
+                },
+                gnm_recipe: if reflection.is_none() { src.gnm_recipe.clone() } else { None },
                 sdf_model: if reflection.is_none() { src.sdf_model.clone() } else { None },
                 material: src.material.clone(),
                 matcap_color: src.matcap_color,
@@ -9469,7 +9480,7 @@ impl Editor {
     /// The piece replaced by a preview that keeps the piece's material.
     pub fn preview_in_place(&self) -> Option<u64> {
         if crate::gnm_ui::preview(self).is_some() {
-            return None;
+            return crate::gnm_ui::target(self);
         }
         if let Some(base) = crate::live_boolean_ui::viewport_setup(self).and_then(|setup| setup.base) {
             return Some(base);
@@ -28807,6 +28818,116 @@ Connections: {
     }
 
     #[test]
+    fn gnm_reedit_reopens_without_source_and_updates_in_one_undo_step() {
+        use crate::gnm_ui as gnm;
+        let dir = import_dir("gnm-reedit");
+        let path = dir.join("shape.npz");
+        let project = dir.join("saved.oxb");
+        let bytes = include_bytes!("../../oxy-io/tests/data/gnm_card.npz");
+        std::fs::write(&path, bytes).unwrap();
+        let mut e = editor();
+        gnm::start(&mut e, path.clone());
+        wait_gnm(&mut e);
+        gnm::set_test_weights(&mut e, 1., -0.5);
+        wait_gnm(&mut e);
+        gnm::apply(&mut e);
+        let initial = e.scene.active().gnm_recipe.clone().unwrap();
+        assert_ne!(initial.translation, Vec3::ZERO);
+        assert!(e.save(&project));
+        std::fs::remove_file(&path).unwrap();
+        let mut e = editor();
+        e.open(&project);
+        let id = gnm::editable(&e).unwrap();
+        let count = e.scene.pieces.len();
+        e.scene.active_mut().mesh.fill_color(Vec3::X, 1.);
+        e.scene.active_mut().mesh.mask[0] = 0.25;
+        let old = e.scene.active().mesh.to_data();
+        assert_eq!(e.scene.active().gnm_recipe.as_ref(), Some(&initial));
+        std::fs::write(&path, b"unrelated file").unwrap();
+        gnm::edit(&mut e, id, path.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while gnm::update(&mut e).is_ok() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        gnm::cancel(&mut e);
+        assert_eq!(e.scene.active().mesh.to_data(), old);
+        let moved = dir.join("renamed.npz");
+        std::fs::write(&moved, bytes).unwrap();
+        gnm::edit(&mut e, id, moved.clone());
+        wait_gnm(&mut e);
+        assert_eq!(e.preview_in_place(), Some(id));
+        gnm::set_test_weights(&mut e, -1., 0.75);
+        wait_gnm(&mut e);
+        gnm::apply(&mut e);
+        assert_eq!(e.scene.pieces.len(), count);
+        let changed = e.scene.active().mesh.to_data();
+        let updated = e.scene.active().gnm_recipe.clone().unwrap();
+        assert_ne!(old.positions, changed.positions);
+        assert_eq!(old.uv, changed.uv);
+        assert_eq!(old.color, changed.color);
+        assert_eq!(old.mask, changed.mask);
+        assert_eq!(old.triangles, changed.triangles);
+        assert_eq!(updated.weights, [-1., 0., 0.75]);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.to_data(), old);
+        assert_eq!(e.scene.active().gnm_recipe.as_ref(), Some(&initial));
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), changed);
+        assert_eq!(e.scene.active().gnm_recipe.as_ref(), Some(&updated));
+        assert!(e.save(&project));
+        let mut reopened = editor();
+        reopened.open(&project);
+        let id = reopened.scene.active().id;
+        gnm::edit(&mut reopened, id, moved);
+        wait_gnm(&mut reopened);
+        assert_eq!(reopened.preview_in_place(), Some(id));
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&updated));
+        gnm::cancel(&mut reopened);
+        reopened.duplicate_active(None);
+        let origin = reopened.scene.get(id).unwrap().current_origin().unwrap().to_vec();
+        assert_eq!(reopened.scene.active().current_origin(), Some(origin.as_slice()));
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&updated));
+        assert_eq!(reopened.copy_pieces(), 1);
+        assert_eq!(reopened.paste_pieces(), 1);
+        assert_eq!(reopened.scene.active().current_origin(), Some(origin.as_slice()));
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&updated));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gnm_changed_piece_cannot_be_overwritten_even_during_preview() {
+        use crate::gnm_ui as gnm;
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
+        let mut e = editor();
+        gnm::start(&mut e, path.clone());
+        wait_gnm(&mut e);
+        gnm::apply(&mut e);
+        let id = e.scene.active().id;
+        let count = e.scene.pieces.len();
+        gnm::edit(&mut e, id, path.clone());
+        wait_gnm(&mut e);
+        assert_eq!(e.preview_in_place(), Some(id));
+        gnm::set_test_weights(&mut e, 1., -0.5);
+        wait_gnm(&mut e);
+        e.scene.active_mut().mesh.positions[0].x += 0.123;
+        e.scene.active_mut().mesh.refresh_positions();
+        let sculpt = e.scene.active().mesh.to_data();
+        gnm::apply(&mut e);
+        assert_eq!(e.scene.active().mesh.to_data(), sculpt);
+        assert_eq!(e.scene.pieces.len(), count);
+        gnm::edit(&mut e, id, path);
+        wait_gnm(&mut e);
+        assert_eq!(e.preview_in_place(), None);
+        gnm::apply(&mut e);
+        assert_eq!(e.scene.pieces.len(), count + 1);
+        assert_eq!(e.scene.get(id).unwrap().mesh.to_data(), sculpt);
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), count);
+        assert_eq!(e.scene.get(id).unwrap().mesh.to_data(), sculpt);
+    }
+
+    #[test]
     #[ignore = "requires the original v4.0 Google Shape archives in OXY_GNM_DIR"]
     fn gnm_adjusted_models_match_preview_after_save_and_reopen() {
         use crate::gnm_ui as gnm;
@@ -28839,6 +28960,19 @@ Connections: {
             for (i, &t) in mesh.source_triangles().iter().enumerate() {
                 assert_eq!(mesh.uvs()[i], data.uv[t as usize]);
                 assert_eq!(mesh.groups()[i], data.groups[t as usize]);
+            }
+            let id = reopened.scene.active().id;
+            gnm::edit(&mut reopened, id, root.join(format!("gnm_{variant}.npz")));
+            wait_gnm(&mut reopened);
+            assert_eq!(reopened.preview_in_place(), Some(id), "{variant}");
+            assert_eq!(gnm::preview(&reopened).unwrap().positions, data.positions);
+            gnm::set_test_weights(&mut reopened, 0., 0.);
+            wait_gnm(&mut reopened);
+            gnm::apply(&mut reopened);
+            assert_eq!(reopened.scene.pieces.len(), 1);
+            let reset = &reopened.scene.active().mesh;
+            for (i, &v) in reset.source_vertices().iter().enumerate() {
+                assert_eq!(reset.positions[i], neutral.positions[v as usize]);
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

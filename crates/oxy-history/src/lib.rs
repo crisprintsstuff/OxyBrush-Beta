@@ -60,6 +60,10 @@ enum Change {
         mesh: Box<Mesh>,
         multires: Option<Box<Multires>>,
     },
+    GnmRecipe {
+        piece: u64,
+        model: Option<Box<oxy_doc::gnm::GnmRecipe>>,
+    },
     SdfModel {
         piece: u64,
         model: Option<Box<oxy_doc::sdf::SdfModel>>,
@@ -206,6 +210,10 @@ pub enum Step {
         previous: Mesh,
         previous_multires: Option<Multires>,
     },
+    GnmRecipe {
+        piece: u64,
+        previous: Option<Box<oxy_doc::gnm::GnmRecipe>>,
+    },
     SdfModel {
         piece: u64,
         previous: Option<Box<oxy_doc::sdf::SdfModel>>,
@@ -330,6 +338,7 @@ impl From<Step> for Change {
             Step::Topology { piece, previous, previous_multires } => {
                 Change::Topology { piece, mesh: Box::new(previous), multires: previous_multires.map(Box::new) }
             }
+            Step::GnmRecipe { piece, previous } => Change::GnmRecipe { piece, model: previous },
             Step::SdfModel { piece, previous } => Change::SdfModel { piece, model: previous },
             Step::Inserted { index } => Change::Piece { index, piece: None },
             Step::Removed { index, piece } => Change::Piece { index, piece: Some(piece) },
@@ -420,6 +429,7 @@ impl Change {
             Change::Chunks { piece, .. }
             | Change::CompressedChunks { piece, .. }
             | Change::Topology { piece, .. }
+            | Change::GnmRecipe { piece, .. }
             | Change::SdfModel { piece, .. }
             | Change::Faces { piece, .. }
             | Change::CompressedFaces { piece, .. }
@@ -464,6 +474,7 @@ impl Change {
             Change::Chunks { piece, .. }
             | Change::CompressedChunks { piece, .. }
             | Change::Topology { piece, .. }
+            | Change::GnmRecipe { piece, .. }
             | Change::SdfModel { piece, .. }
             | Change::Faces { piece, .. }
             | Change::CompressedFaces { piece, .. }
@@ -555,6 +566,9 @@ impl Change {
             Change::UvLayout { corners, .. } => std::mem::size_of_val(corners.as_slice()) + 32,
             Change::UvPins { pins, .. } => std::mem::size_of_val(pins.as_slice()) + 32,
             Change::Link { .. } => 80,
+            Change::GnmRecipe { model, .. } => model
+                .as_ref()
+                .map_or(0, |m| std::mem::size_of_val(m.as_ref()) + std::mem::size_of_val(m.weights.as_slice())),
             Change::SdfModel { model, .. } => model.as_ref().map_or(0, |model| {
                 std::mem::size_of_val(model.as_ref())
                     + model.source.as_ref().map_or(0, |source| source.bytes())
@@ -664,6 +678,10 @@ impl Change {
             Change::Instancers { piece, list } => {
                 let p = scene.get_mut(*piece)?;
                 std::mem::swap(&mut p.instancers, list);
+                Some(*piece)
+            }
+            Change::GnmRecipe { piece, model } => {
+                std::mem::swap(&mut scene.get_mut(*piece)?.gnm_recipe, model);
                 Some(*piece)
             }
             Change::SdfModel { piece, model } => {

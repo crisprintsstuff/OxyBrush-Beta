@@ -374,31 +374,9 @@ pub(crate) fn open_voxel(ed: &mut Editor) {
     }
 }
 
-// Updating a recipe replaces topology. Keep sculpt and paint data, rigging,
-// and other topology-bound edits safe by opening a copy in those cases.
 fn can_update(ed: &Editor, piece: &Piece) -> bool {
     let mesh = &piece.mesh;
-    piece.multires.is_none()
-        && piece.rig.is_none()
-        && piece.link.is_none()
-        && piece.parent_joint.is_none()
-        && piece.fur.is_none()
-        && piece.cage.is_none()
-        && piece.tubes.is_empty()
-        && piece.curve.is_none()
-        && piece.strokes.is_none()
-        && piece.sculpt_checkpoint.is_none()
-        && piece.instancers.is_empty()
-        && piece.render_textures.is_empty()
-        && piece.render_textures.base_color_layers.is_none()
-        && !ed.living.strokes.iter().any(|s| s.piece == piece.id && s.listed())
-        && !ed.scene.pieces.iter().any(|p| p.link.is_some_and(|link| link.source == piece.id))
-        && !ed
-            .scene
-            .splat_reference
-            .as_ref()
-            .and_then(|scan| scan.binding.as_ref())
-            .is_some_and(|b| b.target == piece.id)
+    crate::pieces_ops::has_no_dependent_edits(ed, piece)
         && !mesh.has_uvs()
         && mesh.uv_seams().is_empty()
         && !mesh.any_hidden()
