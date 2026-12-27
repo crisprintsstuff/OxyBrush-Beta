@@ -142,7 +142,7 @@ impl Layout {
         for (indices, color) in flags {
             let tint = color.gamma_multiply(0.55);
             for &i in indices {
-                if !self.visible(i) {
+                if !self.hidden.is_empty() && !self.visible(i) {
                     continue;
                 }
                 let points @ [a, b, c] = self.corners[i];
