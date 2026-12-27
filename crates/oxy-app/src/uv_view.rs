@@ -27,6 +27,7 @@ mod island_seams;
 mod island_transform;
 mod line;
 mod live;
+mod matching;
 mod merge;
 mod packing;
 mod pins;
@@ -96,6 +97,8 @@ pub(crate) struct UvView {
     pack_options: oxy_topo::unwrap::PackOptions,
     checker: bool,
     hide_pin_markers: bool,
+    hide_matching_seam: bool,
+    matching: matching::Overlay,
     checks: checks::Checks,
     paint_on_model: bool,
     edge_editor: EdgeEditor,
@@ -1316,6 +1319,17 @@ impl UvView {
                 }
             }
             ui.separator();
+            let mut show = !self.hide_matching_seam;
+            if ui
+                .checkbox(&mut show, egui::RichText::new("Highlight matching seam").color(matching::COLOR))
+                .on_hover_text(
+                    "Show matching UV points and edges in violet. The highlights leave your selection unchanged.",
+                )
+                .changed()
+            {
+                self.hide_matching_seam = !show;
+            }
+            ui.separator();
             for (label, isolate) in [("Hide selected", false), ("Isolate selected", true)] {
                 if ui
                     .add_enabled(self.selection_count() > 0, egui::Button::new(label))
@@ -1718,6 +1732,11 @@ impl UvView {
         } else {
             self.checks.clear_overlay();
         }
+        let show_matches =
+            can_check && !self.hide_matching_seam && (editing_points || editing_edges) && self.selection_count() != 0;
+        if show_matches && let Some(mesh) = mesh {
+            self.update_matching_seam(mesh);
+        }
         let Some(layout) = self.draft.as_ref().map(|draft| &draft.layout).or(self.layout.as_ref()) else {
             ui.label(message);
             return action;
@@ -1917,6 +1936,7 @@ impl UvView {
         let mut wire = Wire::default();
         let mut borders = Wire::default();
         let mut accents = Wire::default();
+        let mut picks = Wire::default();
         let mut nearest = None::<(f32, UvEdge, bool)>;
         for edge in &layout.edges {
             let id = layout.islands[edge.face];
@@ -1940,7 +1960,7 @@ impl UvView {
             if editing_faces && self.face_overlay.outlines(edge) {
                 accents.line(segment, Stroke::new(2.0, SEAM_COLOR));
             } else if editing_edges && self.edge_editor.selected(key) {
-                accents.line(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
+                picks.line(segment, Stroke::new(2.0, ui.visuals().selection.stroke.color));
             } else if joining && proposed.is_some_and(|edges| edges.binary_search(&key.vertices).is_ok()) {
                 accents.line(segment, Stroke::new(2.0, PROPOSED_COLOR));
             } else if seams.binary_search(&edge.vertices).is_ok() {
@@ -1958,7 +1978,6 @@ impl UvView {
         wire.append(borders);
         wire.append(accents);
         if editing_points {
-            let mut selected_dots = Wire::default();
             let point_rect = response.rect.expand(4.0);
             for (index, &fan) in layout.fans.iter().enumerate() {
                 if index != fan as usize || !layout.visible(index / 3) {
@@ -1968,14 +1987,20 @@ impl UvView {
                 let point = screen(uv);
                 if point_rect.contains(point) {
                     if self.points.contains(&fan) {
-                        selected_dots.point(point, 3.2, SEAM_COLOR);
+                        picks.point(point, 3.2, SEAM_COLOR);
                     } else {
                         wire.point(point, 1.6, Color32::GRAY);
                     }
                 }
             }
-            wire.append(selected_dots);
         }
+        // Keep matches above the dense point cloud, but leave actual picks on top.
+        if show_matches {
+            self.matching.draw(&mut wire, layout, response.rect.expand(7.0), |i| {
+                screen(transformed_point(layout.corners[i / 3][i % 3], i / 3, i % 3))
+            });
+        }
+        wire.append(picks);
         wire.paint(&painter, layout.edges.len());
         // At fit zoom the wire can cover entire triangles on dense layouts.
         // Tint over it so those flags are still visible.

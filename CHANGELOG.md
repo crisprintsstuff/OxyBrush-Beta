@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Highlight matching seam.** Pick UV points or border edges to see their matching copies in violet without adding them to the selection. Toggle the overlay under **Select…**.
+
 - **Compact UV toolbar.** In **UV view → Inspect**, choose **Compact** to switch between Edit, Layout and Seams while keeping the selection and UV framing.
 
 - **Proportional UV editing.** Turn on **Transform… → Proportional editing** and adjust Rings and falloff to move nearby points with the selection.

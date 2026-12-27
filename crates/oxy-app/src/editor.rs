@@ -16824,6 +16824,53 @@ mod tests {
     }
 
     #[test]
+    fn uv_matching_seam_keeps_one_sided_edits_and_respects_isolation() {
+        let mut ed = editor_with_uv_card();
+        let mesh = &ed.scene.active().mesh;
+        let seam: Vec<_> =
+            mesh.positions.iter().enumerate().filter_map(|(i, p)| (p.x == 0.).then_some(i as u32)).collect();
+        let original = mesh.to_data();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        ed.uv_view.select_test_border(seam.try_into().unwrap());
+        let markers = |ed: &mut Editor| {
+            let mut counts = (0, 0);
+            for shape in uv_frame(ed, &ctx, vec![]) {
+                match shape.shape {
+                    egui::Shape::LineSegment { stroke, .. } if stroke.width == 3.5 => counts.0 += 1,
+                    egui::Shape::Circle(dot) if dot.radius == 6.5 => counts.1 += 1,
+                    _ => {}
+                }
+            }
+            counts
+        };
+        let select = |ed: &mut Editor, label| {
+            click_uv_button(ed, &ctx, "Select…");
+            uv_frame(ed, &ctx, vec![]);
+            click_uv_button(ed, &ctx, label);
+            uv_frame(ed, &ctx, vec![]);
+        };
+        assert_eq!(markers(&mut ed), (1, 0));
+        assert_eq!(ed.uv_view.selection_count(), 1);
+        select(&mut ed, "Isolate selected");
+        assert_eq!(markers(&mut ed), (0, 0));
+        select(&mut ed, "Reveal all");
+        assert_eq!(markers(&mut ed), (1, 0));
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert_eq!(markers(&mut ed), (0, 2));
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        select(&mut ed, "Highlight matching seam");
+        assert_eq!(markers(&mut ed), (0, 0));
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_double_click_on_the_card_adds_and_removes_border_runs_without_an_edit() {
         use egui::{Event, Modifiers as Keys};
         let mut ed = editor_with_uv_card();
