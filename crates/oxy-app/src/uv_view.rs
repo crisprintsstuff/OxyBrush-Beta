@@ -4010,6 +4010,11 @@ mod tests {
         let mut ed = paint_editor(mesh);
         let ctx = egui::Context::default();
         let original = ed.scene.active().mesh.to_data();
+        // A cut preview can finish before the source inspector. Complete its
+        // one-shell layout now so a stale worker cannot occupy the slot on Redo.
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        assert_eq!(ed.uv_view.layout.as_ref().unwrap().count, 1);
         preview(&mut ed, &ctx, LayoutRequest::Edge(EdgeEdit::Cut(vec![edge])));
         assert_eq!(ed.uv_view.draft.as_ref().unwrap().layout.count, 2);
         assert_eq!(ed.scene.active().mesh.to_data(), original);
@@ -4031,6 +4036,7 @@ mod tests {
         // the edge picker does before enabling the stitch controls.
         frame(&mut ed, &ctx);
         ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        assert_eq!(ed.uv_view.layout.as_ref().unwrap().count, 2);
 
         preview(
             &mut ed,
