@@ -178,6 +178,7 @@ pub(super) struct IslandEditor {
     acquired: bool,
     pub(super) live_unwrap: bool,
     pub(super) bounds: bool,
+    pub(super) command: Option<super::remap::Command>,
 }
 
 impl IslandEditor {
@@ -223,6 +224,17 @@ impl IslandEditor {
         let mut snapped = None;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Transform…", |ui| {
+                for (label, axis) in [("Flip U", 0), ("Flip V", 1)] {
+                    if ui
+                        .add_enabled(pivot.is_some() && !selection.pinned(), egui::Button::new(label))
+                        .on_disabled_hover_text("Select unpinned UVs to mirror")
+                        .clicked()
+                    {
+                        self.command = Some(super::remap::Command::Flip(axis));
+                        ui.close();
+                    }
+                }
+                ui.separator();
                 ui.checkbox(&mut self.bounds, "Constrain to Image Bounds")
                     .on_hover_text("Keep transforms in the 0–1 tile. Deselect pinned points to move.");
             });

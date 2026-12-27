@@ -1248,3 +1248,13 @@ pins fixed by blocking a constrained transform that includes them. Live
 Unwrap still filters pins before moving a mixed selection. Validate every
 changed coordinate, including relaxed neighbors, again before committing.
 Unchanged corners in other tiles are exempt.
+
+### Flip UVs
+
+Flip U reflects left to right and Flip V reflects bottom to top around the
+transform pivot. The initial pivot is the selection center. Flip is an
+explicit reflection, so inverted UV winding is expected and reported.
+Pins block the operation. Check for overlap after mirroring. Reject a
+collapse or unintended seam weld and respect Constrain to Image Bounds.
+One Undo restores the entire selection. Live Unwrap is for dragging and
+does not relax a reflection.
