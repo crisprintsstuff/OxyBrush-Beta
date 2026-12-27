@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.5.0-beta.2] - 2026-12-27
+
+**[Renaissance](docs/releases/v6.5.0-beta.2.md)** · Shape and pose characters in OxyForm, refine UVs with Live Unwrap, and control mesh smoothing and color blending in SDF models.
+
 ### Added
 
 - **OxyForm** — Powered by Google GNM. The renamed workspace adds a **Body** tab with standing height, leg balance, arm length, shoulder width, hip width and build. Save these adjustments with the piece or in an Identity preset. Existing GNM layouts and projects still work.
@@ -16,13 +20,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **GNM Body posing.** Search all 64 joints, mirror rotations across the body and reset individual joints. The mesh and editable pose stay together through undo, redo and project saves.
 
-- **GNM workspace.** Open a local template or reopen a saved GNM piece beside the viewport. Carry a preview between layouts and move to Sculpt after applying it.
+- **OxyForm workspace.** Open a local template or reopen a saved GNM piece beside the viewport. Carry a preview between layouts and move to Sculpt after applying it.
 
 - **GNM head posing.** Adjust neck, head and eye rotations alongside identity and expression on Head and OpenXR Head. Save the pose in the editable project or reset it independently.
 
-- **Edit saved GNM shapes.** Reopen identity and expression sliders from **Pieces → Edit GNM shape…** with the original NPZ. Update the piece in one undo step or add a separate copy when the original has other edits.
+- **Edit saved GNM shapes.** Reopen identity and expression sliders from **Pieces → Edit OxyForm shape…** with the original NPZ. Update the piece in one undo step or add a separate copy when the original has other edits.
 
-- **GNM shape controls.** Use **Pieces → Add → GNM shape…** to preview identity and expression changes before adding a sculptable piece. OpenXR Head includes named facial expressions.
+- **GNM shape controls.** Use **Pieces → Add → OxyForm shape…** to preview identity and expression changes before adding a sculptable piece. OpenXR Head includes named facial expressions.
 
 - **Google GNM templates.** Import a local v4.0 Head, OpenXR Head or Body `.npz` as a sculptable mesh. The neutral shape keeps its quads and UVs across seven tiles.
 
@@ -2133,7 +2137,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.1...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.2...HEAD
+[6.5.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.1...v6.5.0-beta.2
 [6.5.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.15...v6.5.0-beta.1
 [6.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.9...v6.0.0-beta.6
 [6.0.0-beta.4.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.4.1...v6.0.0-beta.4.2
