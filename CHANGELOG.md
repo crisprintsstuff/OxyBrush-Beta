@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Compact UV toolbar.** In **UV view → Inspect**, choose **Compact** to switch between Edit, Layout and Seams while keeping the selection and UV framing.
+
 - **Proportional UV editing.** Turn on **Transform… → Proportional editing** and adjust Rings and falloff to move nearby points with the selection.
 
 - **UV shell visibility.** Use **Select… → Hide selected**, **Isolate selected** or **Reveal all** to focus on specific shells in UV view.

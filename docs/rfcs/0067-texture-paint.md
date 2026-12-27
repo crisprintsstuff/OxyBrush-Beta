@@ -1306,3 +1306,13 @@ Reject flipped or collapsed triangles and accidental welds. Check for
 overlap after the edit. Live Unwrap and proportional editing are alternate
 neighbor treatments. Shell transforms and individual-origin rotation or
 scaling remain rigid.
+
+### Compact UV toolbar
+
+Edit keeps component selection, pins, transforms and tools for the
+current component together. Layout shows projection, packing and unwrap
+commands. Seams shows marking, waypoints and region preview. Return to
+Inspect and close the seam region preview before changing groups.
+Expand restores the full toolbar. Layout previews always expose Apply
+and Cancel. The choice is temporary view state. Changing tool groups
+does not modify the piece or its history.

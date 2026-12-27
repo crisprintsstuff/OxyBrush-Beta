@@ -74,8 +74,18 @@ fn seam_editable(piece: &oxy_doc::Piece) -> bool {
         && piece.mesh.triangle_count() <= MAX_TEXTURE_PAINT_TRIANGLES
 }
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum Toolbar {
+    #[default]
+    Full,
+    Edit,
+    Layout,
+    Seams,
+}
+
 #[derive(Default)]
 pub(crate) struct UvView {
+    toolbar: Toolbar,
     pub open: bool,
     shown: bool,
     pane_rect: Option<Rect>,
@@ -1290,6 +1300,56 @@ impl UvView {
         assert!(self.ready(target).is_some(), "the UV worker should prepare the active layout");
     }
 
+    fn toolbar_controls(&mut self, ui: &mut Ui) {
+        ui.menu_button("Select…", |ui| {
+            for (label, grow) in [("Grow", true), ("Shrink", false)] {
+                if ui
+                    .add_enabled(
+                        self.selection_count() > 0 && self.component != Component::Shell,
+                        egui::Button::new(label),
+                    )
+                    .on_disabled_hover_text("Select UV points, edges or faces")
+                    .clicked()
+                {
+                    self.resize_selection(grow);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for (label, isolate) in [("Hide selected", false), ("Isolate selected", true)] {
+                if ui
+                    .add_enabled(self.selection_count() > 0, egui::Button::new(label))
+                    .on_hover_text("Affects whole shells in this UV view. Global commands still use all shells.")
+                    .clicked()
+                {
+                    self.hide_shells(isolate);
+                    ui.close();
+                }
+            }
+            if let Some(layout) = &mut self.layout
+                && ui.add_enabled(!layout.hidden.is_empty(), egui::Button::new("Reveal all")).clicked()
+            {
+                layout.hidden.clear();
+                ui.close();
+            }
+        });
+
+        let compact = self.toolbar != Toolbar::Full;
+        if ui
+            .button(if compact { "Expand" } else { "Compact" })
+            .on_hover_text("Switch between all UV tools and a compact toolbar")
+            .clicked()
+        {
+            self.toolbar = if compact { Toolbar::Full } else { Toolbar::Edit };
+        }
+        if self.toolbar != Toolbar::Full {
+            ui.separator();
+            ui.selectable_value(&mut self.toolbar, Toolbar::Edit, "Edit");
+            ui.selectable_value(&mut self.toolbar, Toolbar::Layout, "Layout");
+            ui.selectable_value(&mut self.toolbar, Toolbar::Seams, "Seams");
+        }
+    }
+
     fn panel(
         &mut self,
         ui: &mut Ui,
@@ -1306,30 +1366,14 @@ impl UvView {
         let pending = self.pending_transform();
         let showing_components = self.draft.is_none() && (self.layout_job.is_none() || pending.is_some());
         ui.horizontal_wrapped(|ui| {
-            if showing_components && self.seam_tool==SeamTool::Inspect && !self.regions.enabled && self.layout.is_some() {
-                ui.menu_button("Select…", |ui| {
-                    for (label,grow) in [("Grow",true),("Shrink",false)]{
-                        if ui.add_enabled(pending.is_none() && self.selection_count()>0 && self.component!=Component::Shell,egui::Button::new(label))
-                            .on_disabled_hover_text("Select UV points, edges or faces").clicked(){
-                            self.resize_selection(grow);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for (label,isolate) in [("Hide selected",false),("Isolate selected",true)]{
-                        if ui.add_enabled(pending.is_none() && self.selection_count()>0,egui::Button::new(label))
-                            .on_hover_text("Affects whole shells in this UV view. Global commands still use all shells.").clicked(){
-                            self.hide_shells(isolate);
-                            ui.close();
-                        }
-                    }
-                    if let Some(layout)=&mut self.layout && ui.add_enabled(pending.is_none()&&!layout.hidden.is_empty(),egui::Button::new("Reveal all")).clicked(){
-                        layout.hidden.clear();
-                        ui.close();
-                    }
-
-                });
-            }else{ui.strong("UVs");}
+            if showing_components && self.seam_tool == SeamTool::Inspect && !self.regions.enabled && self.layout.is_some() {
+                ui.add_enabled_ui(pending.is_none(), |ui| self.toolbar_controls(ui));
+                if matches!(self.toolbar, Toolbar::Edit | Toolbar::Layout) {
+                    return;
+                }
+            } else {
+                ui.strong("UVs");
+            }
             if self.draft.is_some() {
                 return;
             }
@@ -1377,8 +1421,17 @@ impl UvView {
             .response
             .on_disabled_hover_text("Finish or cancel the current path to change the mirror axis");
         }
+        // Always expose the existing region, seam, and preview exit controls.
+        let full = self.toolbar == Toolbar::Full
+            || self.layout.is_none()
+            || self.draft.is_some()
+            || self.seam_tool != SeamTool::Inspect
+            || self.regions.enabled;
+        let edit = full || self.toolbar == Toolbar::Edit;
+        let layout_tools = full || self.toolbar == Toolbar::Layout;
         let mut region_action = None;
         let show_regions = if let (Some(target), Some(mesh)) = (mark_target, mesh)
+            && (full || self.toolbar == Toolbar::Seams)
             && showing_components
             && self.seam_tool != SeamTool::Pin
         {
@@ -1391,7 +1444,8 @@ impl UvView {
             false
         };
         let mut pin_action = None;
-        if showing_components && self.seam_tool == SeamTool::Inspect && self.layout.is_some() {
+        if (edit || layout_tools) && showing_components && self.seam_tool == SeamTool::Inspect && self.layout.is_some()
+        {
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(pending.is_none(), |ui| {
                     for (mode, label) in [
@@ -1445,14 +1499,17 @@ impl UvView {
             && let Some(path) = &self.seam_path
         {
             path.controls(ui).map(LayoutAction::Waypoint)
-        } else {
+        } else if layout_tools || self.layout_job.is_some() {
             self.layout_controls(ui, can_mark && pending.is_none() && !editing_path, has_textures)
+        } else {
+            None
         };
         action = pin_action.map(LayoutAction::Pins).or(region_action).or(action);
         let editing_edges = self.component == Component::Edge && showing_components;
         let editing_faces = self.component == Component::Face && showing_components;
         let editing_points = self.component == Component::Point && showing_components;
-        if editing_edges
+        if edit
+            && editing_edges
             && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
         {
             action = Some(if matches!(edit, EdgeEdit::Preview(_) | EdgeEdit::Split(_)) {
@@ -1478,7 +1535,8 @@ impl UvView {
         let mut transform_fans = HashSet::new();
         let mut transform_pivot = None;
         let mut typed = None;
-        if (can_mark || pending.is_some())
+        if edit
+            && (can_mark || pending.is_some())
             && self.seam_tool == SeamTool::Inspect
             && showing_components
             && let Some(layout) = &self.layout
@@ -2121,6 +2179,9 @@ impl Editor {
         }
         // Keep the 3D tools out of an in-progress UV edit.
         if self.uv_view.layout_job.is_none() && !self.job_blocks_active() {
+            if self.uv_view.toolbar != Toolbar::Full {
+                self.uv_view.toolbar = Toolbar::Edit;
+            }
             self.uv_view.paint_on_model = false;
             self.uv_view.island_editor.shortcut(key);
         }
