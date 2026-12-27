@@ -177,6 +177,7 @@ pub(super) struct IslandEditor {
     snap: Snap,
     acquired: bool,
     pub(super) live_unwrap: bool,
+    pub(super) bounds: bool,
 }
 
 impl IslandEditor {
@@ -221,7 +222,10 @@ impl IslandEditor {
     pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Option<Vec2>, selection: &Selection<'_>) -> Option<DAffine2> {
         let mut snapped = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Transform");
+            ui.menu_button("Transform…", |ui| {
+                ui.checkbox(&mut self.bounds, "Constrain to Image Bounds")
+                    .on_hover_text("Keep transforms in the 0–1 tile. Deselect pinned points to move.");
+            });
             for (tool, icon, hint) in [
                 (Tool::Move, Icon::Pan, "Move UVs (W) · Drag an arrow or the center"),
                 (Tool::Scale, Icon::Frame, "Scale UVs (E) · Drag an axis box or the center for uniform scale"),
@@ -274,13 +278,13 @@ impl IslandEditor {
             preview = ui.add_enabled(!self.values.is_identity(), egui::Button::new("Transform")).clicked();
         });
         if snapped.is_some() {
-            return snapped;
+            return snapped.map(|t| selection.limit(t, self.bounds));
         }
         let pivot = pivot?;
         preview.then(|| {
             let mut transform = std::mem::take(&mut self.values);
             transform.pivot = pivot;
-            transform.affine()
+            selection.limit(transform.affine(), self.bounds)
         })
     }
 
@@ -344,6 +348,7 @@ impl IslandEditor {
                 }
             }
         }
+        drag.preview = selection.limit(drag.preview, self.bounds);
         if stopped || !response.is_pointer_button_down_on() || release.is_some() {
             let preview = drag.preview;
             self.drag = None;

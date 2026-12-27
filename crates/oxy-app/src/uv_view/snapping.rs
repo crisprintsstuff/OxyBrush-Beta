@@ -37,7 +37,52 @@ pub(super) struct Selection<'a> {
     pub cursor: Vec2,
 }
 
+pub(super) fn inside(p: Vec2) -> bool {
+    p.cmpge(Vec2::ZERO).all() && p.cmple(Vec2::ONE).all()
+}
+
 impl Selection<'_> {
+    pub(super) fn limit(&self, transform: DAffine2, enabled: bool) -> DAffine2 {
+        if !enabled || transform == DAffine2::IDENTITY {
+            return transform;
+        }
+        if self.pinned() {
+            return DAffine2::IDENTITY;
+        }
+        let points = self.fans.iter().map(|&i| self.layout.corners.as_flattened()[i as usize]);
+        let shells = self.shells.iter().filter_map(|id| self.layout.island_bounds.get(id)).flatten().copied();
+        let Some([lo, hi]) = points.chain(shells).map(|p| [p, p]).reduce(|[lo, hi], [a, b]| [lo.min(a), hi.max(b)])
+        else {
+            return DAffine2::IDENTITY;
+        };
+        if !inside(lo) || !inside(hi) {
+            return DAffine2::IDENTITY;
+        }
+        if transform.matrix2 == glam::DMat2::IDENTITY {
+            return DAffine2::from_translation(transform.translation.clamp(-lo.as_dvec2(), DVec2::ONE - hi.as_dvec2()));
+        }
+        // Test actual selected points. Empty bounding-box corners can swing
+        // outside the tile even when a rotated shell still fits.
+        let fits = |p: Vec2| inside(transform.transform_point2(p.as_dvec2()).as_vec2());
+        if self.shells.is_empty() {
+            if self.fans.iter().all(|&i| fits(self.layout.corners.as_flattened()[i as usize])) {
+                return transform;
+            }
+        } else {
+            let ids: HashSet<_> = self.shells.iter().copied().collect();
+            if self
+                .layout
+                .corners
+                .iter()
+                .zip(&self.layout.islands)
+                .all(|(uv, id)| !ids.contains(id) || uv.iter().copied().all(fits))
+            {
+                return transform;
+            }
+        }
+        DAffine2::IDENTITY
+    }
+
     pub(super) fn pinned(&self) -> bool {
         self.pins.iter().any(|&pin| {
             let i = pin as usize;

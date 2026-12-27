@@ -16953,6 +16953,32 @@ mod tests {
         assert!(!ed.can_undo());
     }
 
+    fn uv_series_card() -> (Editor, egui::Context) {
+        let mut ed = editor_with_uv_card();
+        ed.show_panels = true;
+        ed.uv_view.open = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let pos = ed.camera.project(Vec3::new(-0.5, 0., 0.), ed.canvas_size()).unwrap();
+        assert!(ed.pick_uv_component(pos));
+        (ed, ctx)
+    }
+
+    fn uv_series_menu(ed: &mut Editor, ctx: &egui::Context, label: &str) {
+        click_uv_button(ed, ctx, "Transform…");
+        uv_frame(ed, ctx, vec![]);
+        click_uv_button(ed, ctx, label);
+    }
+
+    #[test]
+    fn uv_series_bounds_limit_moves_after_snapping_and_reject_oversized_scale() {
+        let (mut ed, ctx) = uv_series_card();
+        uv_series_menu(&mut ed, &ctx, "Constrain to Image Bounds");
+        ed.uv_view.assert_test_bounds();
+        assert!(!ed.can_undo());
+    }
+
     #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         use egui::{Event, Modifiers, PointerButton};

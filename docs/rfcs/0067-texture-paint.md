@@ -1238,3 +1238,13 @@ on the model without rewriting the mesh during the drag. Skip superseded
 pointer positions. Escape cancels. On release, check connectivity, winding
 and overlap against the complete piece before recording one undo step.
 No automatic cuts, packing or project format changes.
+
+### Constrain to Image Bounds
+
+The constraint starts off for multi-tile layouts. Clamp a Move as a unit after
+snapping, including numeric moves. Reject rotations or scales that leave
+the tile. Return the pointer to a valid position to resume. Keep selected
+pins fixed by blocking a constrained transform that includes them. Live
+Unwrap still filters pins before moving a mixed selection. Validate every
+changed coordinate, including relaxed neighbors, again before committing.
+Unchanged corners in other tiles are exempt.

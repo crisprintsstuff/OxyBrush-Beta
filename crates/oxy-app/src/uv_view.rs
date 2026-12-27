@@ -514,6 +514,21 @@ fn drawable(uv: [Vec2; 3]) -> bool {
 }
 
 impl UvView {
+    #[cfg(test)]
+    pub(crate) fn assert_test_bounds(&self) {
+        let layout = self.layout.as_ref().unwrap();
+        let fans = HashSet::new();
+        let mut picks =
+            snapping::Selection { layout, fans: &fans, shells: &self.selected, pins: &[], cursor: Vec2::ZERO };
+        let large = DAffine2::from_translation(glam::DVec2::splat(2.));
+        assert_eq!(picks.limit(large, false), large);
+        let t = picks.limit(large, self.island_editor.bounds);
+        assert!((t.translation - glam::DVec2::new(0.6, 0.1)).length() < 1e-6);
+        assert_eq!(picks.limit(DAffine2::from_scale(glam::DVec2::splat(2.)), true), DAffine2::IDENTITY);
+        picks.pins = &[0];
+        assert_eq!(picks.limit(large, true), DAffine2::IDENTITY);
+    }
+
     fn transform_fans(&self, triangles: &[[u32; 3]], layout: &Layout) -> HashSet<u32> {
         match self.component {
             Component::Shell => HashSet::new(),
@@ -1633,7 +1648,7 @@ impl UvView {
             };
             self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos), &selection)
         });
-        let submit = finished.or(typed);
+        let submit = finished.or(typed).filter(|t| *t != DAffine2::IDENTITY);
         let live = pending.or(submit).or_else(|| self.island_editor.live_transform());
         if self.island_editor.live_unwrap
             && self.component != Component::Shell
@@ -1956,6 +1971,11 @@ impl Editor {
         // the root layout would cover the viewport with egui's hit area.
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().id_salt("uv_inspector").max_rect(pane.shrink(9.0)));
         pane_ui.set_clip_rect(pane.intersect(pane_ui.clip_rect()));
+        // Limit toolbar wrapping and keep room for picking on short or split viewports.
+        if pane.height() < 720.0 {
+            let spacing = &mut pane_ui.spacing_mut().item_spacing;
+            *spacing = spacing.min(egui::vec2(4.0, 1.0));
+        }
         let mark_target = layout_target.filter(|_| !self.job_blocks_active());
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
@@ -2163,6 +2183,7 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let transform = request.transform();
+        let constrained = transform.is_some() && self.uv_view.island_editor.bounds;
         let snapped_move = transform.is_some() && self.uv_view.island_editor.snapping();
         let source_islands = if matches!(
             &request,
@@ -2194,7 +2215,7 @@ impl Editor {
             LayoutRequest::UnwrapGroups(_) => mesh.groups().to_vec(),
             _ => Vec::new(),
         };
-        let uvs = if grouped && pins.is_empty() { Vec::new() } else { mesh.uvs().to_vec() };
+        let mut uvs = if grouped && pins.is_empty() { Vec::new() } else { mesh.uvs().to_vec() };
         if unwrap && !pins.is_empty() {
             selected_faces = (0..triangles.len()).collect();
         }
@@ -2316,7 +2337,7 @@ impl Editor {
                     }
                     LayoutRequest::IslandSeams(selected) => {
                         island_seams::plan(&triangles, &uvs, &source_islands, selected.as_deref(), &seams)
-                            .map(|(plan, added)| (DraftOperation::IslandSeams(plan), uvs, added))
+                            .map(|(plan, added)| (DraftOperation::IslandSeams(plan), std::mem::take(&mut uvs), added))
                     }
                     LayoutRequest::AverageScale { selected, pack } => uv_edit::average_island_scale(
                         &positions,
@@ -2616,6 +2637,16 @@ impl Editor {
                     }
                 }
                 .and_then(|result| {
+                    if constrained
+                        && result
+                            .1
+                            .iter()
+                            .flatten()
+                            .zip(uvs.iter().flatten())
+                            .any(|(&p, &q)| p != q && !snapping::inside(p))
+                    {
+                        return Err("Transform exceeds the 0–1 tile. Try a smaller change.".to_owned());
+                    }
                     if snapped_move && matches!(result.0, DraftOperation::Transform { flipped_faces: 1.., .. }) {
                         return Err("Snapping would flip a UV triangle. Choose a closer target.".to_owned());
                     }
