@@ -178,6 +178,7 @@ pub(super) struct IslandEditor {
     acquired: bool,
     pub(super) live_unwrap: bool,
     pub(super) bounds: bool,
+    pub(super) pivot: super::pivot::Mode,
     pub(super) command: Option<super::remap::Command>,
 }
 
@@ -217,13 +218,14 @@ impl IslandEditor {
     }
 
     pub(super) fn show_cursor(&self) -> bool {
-        self.tool == Some(Tool::Move) && self.snap.cursor()
+        self.pivot == super::pivot::Mode::Cursor || (self.tool == Some(Tool::Move) && self.snap.cursor())
     }
 
     pub(super) fn controls(&mut self, ui: &mut Ui, pivot: Option<Vec2>, selection: &Selection<'_>) -> Option<DAffine2> {
         let mut snapped = None;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Transform…", |ui| {
+                self.pivot.controls(ui);
                 for (label, axis) in [("Flip U", 0), ("Flip V", 1)] {
                     if ui
                         .add_enabled(pivot.is_some() && !selection.pinned(), egui::Button::new(label))
@@ -296,7 +298,10 @@ impl IslandEditor {
         preview.then(|| {
             let mut transform = std::mem::take(&mut self.values);
             transform.pivot = pivot;
-            selection.limit(transform.affine(), self.bounds)
+            selection.limit(
+                transform.affine(),
+                self.bounds && (self.pivot != super::pivot::Mode::Individual || tool == Tool::Move),
+            )
         })
     }
 
@@ -360,7 +365,8 @@ impl IslandEditor {
                 }
             }
         }
-        drag.preview = selection.limit(drag.preview, self.bounds);
+        drag.preview = selection
+            .limit(drag.preview, self.bounds && (self.pivot != super::pivot::Mode::Individual || tool == Tool::Move));
         if stopped || !response.is_pointer_button_down_on() || release.is_some() {
             let preview = drag.preview;
             self.drag = None;

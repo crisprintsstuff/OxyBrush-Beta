@@ -17013,6 +17013,21 @@ mod tests {
     }
 
     #[test]
+    fn uv_series_individual_pivot_flips_each_selected_shell_in_place() {
+        let (mut ed, ctx) = uv_series_card();
+        let original = ed.scene.active().mesh.to_data();
+        click_uv_button(&mut ed, &ctx, "Select all");
+        uv_series_menu(&mut ed, &ctx, "Individual origins");
+        uv_series_menu(&mut ed, &ctx, "Flip U");
+        uv_series_wait(&mut ed, &ctx);
+        let uvs = ed.scene.active().mesh.uvs();
+        for (&old, &new) in original.uv.iter().flatten().zip(uvs.iter().flatten()) {
+            let sum = if old.x < 0.5 { 0.4 } else { 1.6 };
+            assert!((old.x + new.x - sum).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         use egui::{Event, Modifiers, PointerButton};
         for cancel in [true, false] {

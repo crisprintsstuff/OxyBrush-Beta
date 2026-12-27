@@ -6,6 +6,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy)]
 pub(super) enum Command {
     Flip(usize),
+    Individual(glam::DAffine2),
 }
 
 pub(super) struct Edit {
@@ -13,10 +14,18 @@ pub(super) struct Edit {
     islands: Vec<u32>,
     command: Command,
     pivot: Vec2,
+    origins: Vec<Vec2>,
 }
 
 impl Edit {
-    pub(super) fn new(layout: &Layout, fans: &HashSet<u32>, shells: &[u32], command: Command, pivot: Vec2) -> Self {
+    pub(super) fn new(
+        layout: &Layout,
+        fans: &HashSet<u32>,
+        shells: &[u32],
+        command: Command,
+        pivot: Vec2,
+        origins: &super::pivot::Origins,
+    ) -> Self {
         let ids: HashSet<_> = shells.iter().copied().collect();
         let mask = layout
             .fans
@@ -30,7 +39,17 @@ impl Edit {
                 },
             )
             .collect();
-        Self { mask, islands: shells.to_vec(), command, pivot }
+        Self {
+            mask,
+            islands: shells.to_vec(),
+            command,
+            pivot,
+            origins: if origins.is_empty() {
+                vec![]
+            } else {
+                layout.islands.iter().map(|id| origins.get(id).copied().unwrap_or(pivot)).collect()
+            },
+        }
     }
 
     pub(super) fn apply(self, uv: &[[Vec2; 3]], pins: &[u32]) -> Result<(DraftOperation, Vec<[Vec2; 3]>), String> {
@@ -50,8 +69,10 @@ impl Edit {
                 if !selected {
                     continue;
                 }
+                let center = self.origins.get(face).copied().unwrap_or(self.pivot);
                 match self.command {
-                    Command::Flip(axis) => p[axis] = (2. * f64::from(self.pivot[axis]) - f64::from(p[axis])) as f32,
+                    Command::Individual(t) => *p = super::pivot::around(t, *p, center),
+                    Command::Flip(axis) => p[axis] = (2. * f64::from(center[axis]) - f64::from(p[axis])) as f32,
                 }
                 outside_base_tile |= !snapping::inside(*p);
             }

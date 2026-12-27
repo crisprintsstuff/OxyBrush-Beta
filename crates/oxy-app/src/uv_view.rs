@@ -30,6 +30,7 @@ mod live;
 mod merge;
 mod packing;
 mod pins;
+mod pivot;
 mod regions;
 mod remap;
 mod seam_loop;
@@ -99,6 +100,7 @@ pub(crate) struct UvView {
     points: HashSet<u32>,
     faces: HashSet<usize>,
     active_face: Option<usize>,
+    active_uv: Option<pivot::Active>,
     face_overlay: faces::Overlay,
     selection_revision: u64,
     basis: Option<Basis>,
@@ -630,6 +632,7 @@ impl UvView {
             self.edge_editor.clear();
             self.points.clear();
             self.faces.clear();
+            self.active_uv = None;
             self.active_face = None;
             self.face_overlay = Default::default();
             self.selection_gesture.cancel();
@@ -1482,6 +1485,11 @@ impl UvView {
             } else {
                 layout.point_pivot(&transform_fans)
             };
+            transform_pivot = transform_pivot.map(|center| match self.island_editor.pivot {
+                pivot::Mode::Cursor => self.merge.cursor,
+                pivot::Mode::Active => self.active_uv.and_then(|pick| pick.center(self, layout)).unwrap_or(center),
+                _ => center,
+            });
             let selection = snapping::Selection {
                 layout,
                 fans: &transform_fans,
@@ -1650,6 +1658,15 @@ impl UvView {
             };
             self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos), &selection)
         });
+        let individual = self.island_editor.pivot == pivot::Mode::Individual;
+        let origins = if individual
+            && (self.island_editor.command.is_some()
+                || finished.or(typed).or_else(|| self.island_editor.live_transform()).is_some())
+        {
+            pivot::origins(layout, &transform_fans, &self.selected)
+        } else {
+            HashMap::new()
+        };
         if let Some(command) = self.island_editor.command.take()
             && let Some(pivot) = transform_pivot
         {
@@ -1659,11 +1676,26 @@ impl UvView {
                 &self.selected,
                 command,
                 pivot,
+                &origins,
             ))));
         }
         let submit = finished.or(typed).filter(|t| *t != DAffine2::IDENTITY);
         let live = pending.or(submit).or_else(|| self.island_editor.live_transform());
-        if self.island_editor.live_unwrap
+        if individual && let Some(t) = live.filter(|t| t.matrix2 != glam::DMat2::IDENTITY) {
+            self.live_drag = None;
+            if submit.is_some()
+                && let Some(pivot) = transform_pivot
+            {
+                action = Some(LayoutAction::Edit(LayoutRequest::Remap(remap::Edit::new(
+                    layout,
+                    &transform_fans,
+                    &self.selected,
+                    remap::Command::Individual(t),
+                    pivot,
+                    &origins,
+                ))));
+            }
+        } else if self.island_editor.live_unwrap
             && self.component != Component::Shell
             && let Some(transform) = live.filter(|t| *t != DAffine2::IDENTITY)
             && let (Some(target), Some(mesh)) = (mark_target, mesh)
@@ -1755,7 +1787,15 @@ impl UvView {
             live.filter(|_| {
                 selected.contains(&layout.islands[face]) || transform_fans.contains(&layout.fans[face * 3 + corner])
             })
-            .map_or(point, |affine| affine.transform_point2(point.as_dvec2()).as_vec2())
+            .map_or(point, |affine| {
+                if affine.matrix2 != glam::DMat2::IDENTITY
+                    && let Some(origin) = origins.get(&layout.islands[face])
+                {
+                    pivot::around(affine, point, *origin)
+                } else {
+                    affine.transform_point2(point.as_dvec2()).as_vec2()
+                }
+            })
         };
         if showing_components && !self.face_overlay.is_empty() {
             self.face_overlay.paint(

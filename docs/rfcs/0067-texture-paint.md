@@ -1258,3 +1258,13 @@ Pins block the operation. Check for overlap after mirroring. Reject a
 collapse or unintended seam weld and respect Constrain to Image Bounds.
 One Undo restores the entire selection. Live Unwrap is for dragging and
 does not relax a reflection.
+
+### UV transform pivots
+
+Scale, Rotate and Flip use the chosen origin. Right-click the UV pane to
+position the cursor. Active uses the most recent single pick still selected,
+falling back to the selection center after ambiguous picks. Individual
+origins use a separate bounding-box center for the selected part of each
+UV shell. The common gizmo controls the amount. Translation keeps the whole
+selection together. Individual rotation and scale use rigid transforms
+without Live Unwrap relaxation. Check bounds on the resulting coordinates.
