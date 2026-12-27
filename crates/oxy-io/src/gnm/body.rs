@@ -1,6 +1,6 @@
 //! GNM Body v4. See Google's README_BODY.md, gnm_common.py and
 //! gnm_deformation_rig.py. Bind-frame axes and control order come from the NPZ.
-use super::{Model, invalid, unicode};
+use super::{JointFrame, Model, invalid, unicode};
 use crate::Result;
 use glam::{Mat3, Quat, Vec3};
 
@@ -178,7 +178,7 @@ impl BodyRig {
         identity: &[f32],
         degrees: &[Vec3; N],
         translation: Vec3,
-    ) -> Result<()> {
+    ) -> Result<Vec<JointFrame>> {
         if degrees.iter().any(|v| !v.is_finite() || v.length() > 180.001) {
             return Err(invalid("invalid Body joint angle"));
         }
@@ -198,6 +198,17 @@ impl BodyRig {
             let p = self.parents[i];
             world[i] = world[p] + rotation[p] * (bind[i] - bind[p]);
             rotation[i] = rotation[p] * local[i];
+        }
+
+        let joints = (0..N)
+            .map(|i| JointFrame {
+                pivot: world[i] + translation,
+                axes: Mat3::from_quat(rotation[i]) * self.axes[i],
+                parent: (i != 0).then_some(self.parents[i]),
+            })
+            .collect();
+        if degrees.iter().all(|&v| v == Vec3::ZERO) {
+            return Ok(joints);
         }
 
         // Keep the full control transform for descendants. Only the skin
@@ -222,7 +233,7 @@ impl BodyRig {
             return Err(invalid("non-finite Body pose"));
         }
         vertices.copy_from_slice(&result);
-        Ok(())
+        Ok(joints)
     }
 }
 
@@ -254,6 +265,13 @@ mod tests {
         assert_eq!(rig.mirrored(other, paired), Some((1, pose[1])));
         pose[other] = paired;
         let bent = shape.evaluate_body_at(&weights, offset, &pose).unwrap();
+        let (preview, joints) = shape.evaluate_with_joints(&weights, offset, [Vec3::ZERO; 4], &pose).unwrap();
+        assert_eq!(preview.to_data(), bent.to_data());
+        assert_eq!(joints.len(), 64);
+        assert_eq!(joints[3].parent, Some(2));
+        assert!(joints[3].pivot.abs_diff_eq(offset + Vec3::new(2., 0., 1.), 1e-5));
+        assert!(joints[2].axes.y_axis.abs_diff_eq(Vec3::Z, 1e-5));
+        assert!(joints[4].axes.x_axis.abs_diff_eq(Vec3::Z, 1e-5));
         let index = |source| bind.source_vertices().iter().position(|&v| v == source).unwrap();
         for (source, x) in [(2, 2.), (6, -2.)] {
             assert!((bent.positions[index(source)] - offset - Vec3::new(x, 0., 1.)).length() < 1e-5);

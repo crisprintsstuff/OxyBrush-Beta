@@ -1,5 +1,5 @@
 //! GNM bind-pose deformation, following gnm_common.vertex_positions_bind_pose.
-use super::{Model, invalid, open_file, unicode};
+use super::{JointFrame, Model, invalid, open_file, unicode};
 use crate::Result;
 use glam::Vec3;
 use oxy_mesh::Mesh;
@@ -106,7 +106,9 @@ impl Shape {
 
     /// Apply placement before deformation in the same order as the original preview.
     pub fn evaluate_at(&self, weights: &[f32], translation: Vec3) -> Result<Mesh> {
-        self.evaluate_posed_at(weights, translation, [Vec3::ZERO; 4])
+        let mut mesh = self.bind(weights, translation)?;
+        mesh.refresh_positions();
+        Ok(mesh)
     }
 
     pub fn supports_head_pose(&self) -> bool {
@@ -120,26 +122,51 @@ impl Shape {
     /// Body rotation vectors in bone-aligned degrees, in joint_names() order.
     /// Zero rotations follow the original bind evaluation exactly.
     pub fn evaluate_body_at(&self, weights: &[f32], translation: Vec3, degrees: &[Vec3; 64]) -> Result<Mesh> {
-        let rig = self.body_rig().ok_or_else(|| invalid("this template has no Body rig"))?;
+        if self.body.is_none() {
+            return Err(invalid("this template has no Body rig"));
+        }
         if degrees.iter().all(|&v| v == Vec3::ZERO) {
             return self.evaluate_at(weights, translation);
         }
-        let mut mesh = self.bind(weights, Vec3::ZERO)?;
-        rig.pose(&mut mesh.positions, &weights[..self.identity_count], degrees, translation)?;
-        mesh.refresh_positions();
-        Ok(mesh)
+        Ok(self.evaluate_with_joints(weights, translation, [Vec3::ZERO; 4], degrees)?.0)
     }
 
     /// Joint order is neck, head, left eye, right eye. XYZ degrees, Y-X-Z Euler order.
     pub fn evaluate_posed_at(&self, weights: &[f32], translation: Vec3, degrees: [Vec3; 4]) -> Result<Mesh> {
-        let posed = degrees != [Vec3::ZERO; 4];
-        let mut mesh = self.bind(weights, if posed { Vec3::ZERO } else { translation })?;
-        if posed {
-            let rig = self.rig.as_ref().ok_or_else(|| invalid("this template has no head rig"))?;
-            rig.pose(&mut mesh.positions, &weights[..self.identity_count], degrees, translation)?;
+        if degrees == [Vec3::ZERO; 4] {
+            return self.evaluate_at(weights, translation);
         }
+        Ok(self.evaluate_with_joints(weights, translation, degrees, &[Vec3::ZERO; 64])?.0)
+    }
+
+    /// Return the posed mesh and its matching control frames. Supply zero
+    /// rotations for the unused rig. Body uses joint_names() order, Head
+    /// uses the canonical order of evaluate_posed_at. Unrigged shapes return
+    /// no frames. At rest, retain the exact original placement arithmetic.
+    pub fn evaluate_with_joints(
+        &self,
+        weights: &[f32],
+        translation: Vec3,
+        head: [Vec3; 4],
+        body: &[Vec3; 64],
+    ) -> Result<(Mesh, Vec<JointFrame>)> {
+        let posed_head = head != [Vec3::ZERO; 4];
+        let posed_body = body.iter().any(|&v| v != Vec3::ZERO);
+        if (posed_head && self.rig.is_none()) || (posed_body && self.body.is_none()) {
+            return Err(invalid("pose does not match the template rig"));
+        }
+        let placement = if posed_head || posed_body { Vec3::ZERO } else { translation };
+        let mut mesh = self.bind(weights, placement)?;
+        let identity = &weights[..self.identity_count];
+        let joints = if let Some(rig) = &self.body {
+            rig.pose(&mut mesh.positions, identity, body, translation)?
+        } else if let Some(rig) = &self.rig {
+            rig.pose(&mut mesh.positions, identity, head, translation)?
+        } else {
+            Vec::new()
+        };
         mesh.refresh_positions();
-        Ok(mesh)
+        Ok((mesh, joints))
     }
 
     fn bind(&self, weights: &[f32], translation: Vec3) -> Result<Mesh> {
@@ -243,6 +270,14 @@ mod tests {
         let quarter = Vec3::Z * 90.;
         let angles = [quarter, -quarter, Vec3::Y * 90., Vec3::ZERO];
         let mesh = shape.evaluate_posed_at(&weights, offset, angles).unwrap();
+        let (preview, joints) = shape.evaluate_with_joints(&weights, offset, angles, &[Vec3::ZERO; 64]).unwrap();
+        assert_eq!(preview.to_data(), mesh.to_data());
+        assert_eq!(joints.len(), 4);
+        assert_eq!(joints[2].parent, Some(1));
+        assert!(joints[2].pivot.abs_diff_eq(offset + Vec3::new(-1., 0.25, 0.), 1e-5));
+        assert!(joints[3].pivot.abs_diff_eq(offset + Vec3::new(0., 0.25, 0.), 1e-5));
+        assert!(joints[2].axes.z_axis.abs_diff_eq(Vec3::X, 1e-5));
+        assert!(joints[3].axes.z_axis.abs_diff_eq(Vec3::Z, 1e-5));
         // The neck turns the identity-adjusted head pivot (.25, 1, 0)
         // to (-1, .25, 0). The inverse head rotation cancels the turn.
         let shift = Vec3::new(-1.25, -0.75, 0.);

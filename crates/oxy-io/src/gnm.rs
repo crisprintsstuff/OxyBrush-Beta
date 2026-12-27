@@ -2,7 +2,7 @@
 //! bases. Load a [Shape] explicitly to evaluate identity and expression.
 //! Schema and tile conventions: https://github.com/google/GNM/tree/main/gnm/shape
 use super::{Error, Result, finish_with_weld};
-use glam::{Vec2, Vec3};
+use glam::{Mat3, Vec2, Vec3};
 use std::{fs::File, io::Read, path::Path};
 use zip::ZipArchive;
 
@@ -11,6 +11,14 @@ mod pose;
 mod shape;
 pub use body::BodyRig;
 pub use shape::{Channel, Shape};
+
+/// One posed control joint, in the same coordinate system as the evaluated mesh.
+#[derive(Clone, Copy, Debug)]
+pub struct JointFrame {
+    pub pivot: Vec3,
+    pub axes: Mat3,
+    pub parent: Option<usize>,
+}
 
 fn invalid(detail: &str) -> Error {
     Error::Format(format!("Google GNM template: {detail}"))

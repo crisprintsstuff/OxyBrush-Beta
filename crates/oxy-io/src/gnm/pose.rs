@@ -1,6 +1,6 @@
 //! World-aligned GNM Head rig. See Google's gnm_common.py for the
 //! bind-pose, rotation corrective, hierarchy and linear skinning equations.
-use super::{Model, invalid, unicode};
+use super::{JointFrame, Model, invalid, unicode};
 use crate::Result;
 use glam::{EulerRot, Mat3, Quat, Vec3};
 
@@ -96,7 +96,7 @@ impl Rig {
         identity: &[f32],
         degrees: [Vec3; 4],
         translation: Vec3,
-    ) -> Result<()> {
+    ) -> Result<Vec<JointFrame>> {
         if degrees.iter().any(|a| !a.is_finite() || a.abs().max_element() > 180.0) {
             return Err(invalid("invalid joint angle"));
         }
@@ -128,6 +128,19 @@ impl Rig {
             world[j] = world[parent] + rotation[parent] * (pivots[j] - pivots[parent]);
             rotation[j] = rotation[parent] * local[j];
         }
+        // Mesh skinning uses archive order. The editor always uses left eye
+        // before right eye, even for templates that store the eyes reversed.
+        let mut joints = vec![JointFrame { pivot: Vec3::ZERO, axes: Mat3::IDENTITY, parent: None }; 4];
+        for (i, &control) in self.controls.iter().enumerate() {
+            joints[control] = JointFrame {
+                pivot: world[i] + translation,
+                axes: Mat3::from_quat(rotation[i]),
+                parent: [None, Some(0), Some(1), Some(1)][control],
+            };
+        }
+        if degrees == [Vec3::ZERO; 4] {
+            return Ok(joints);
+        }
         for (v, weights) in vertices.iter_mut().zip(&self.weights) {
             let mut result = translation;
             for (j, &w) in weights.iter().enumerate() {
@@ -138,6 +151,6 @@ impl Rig {
             }
             *v = result;
         }
-        Ok(())
+        Ok(joints)
     }
 }
