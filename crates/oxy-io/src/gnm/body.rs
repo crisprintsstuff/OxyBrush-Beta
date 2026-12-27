@@ -45,13 +45,9 @@ fn names(model: &mut Model, key: &str, count: usize) -> Result<Vec<String>> {
 fn indices(model: &mut Model, key: &str, count: usize) -> Result<Vec<i64>> {
     let rows: Vec<i64> = match model.array(key, "<i4", &[], count) {
         Ok(raw) => raw.as_chunks::<4>().0.iter().map(|&b| i64::from(i32::from_le_bytes(b))).collect(),
-        Err(_) => model
-            .array(key, "<i8", &[], count)?
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|&b| i64::from_le_bytes(b))
-            .collect(),
+        Err(_) => {
+            model.array(key, "<i8", &[], count)?.as_chunks::<8>().0.iter().map(|&b| i64::from_le_bytes(b)).collect()
+        }
     };
     if rows.len() != count {
         return Err(invalid("incomplete Body joint indices"));

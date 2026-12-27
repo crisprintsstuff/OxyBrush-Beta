@@ -524,13 +524,8 @@ pub(crate) fn apply(ed: &mut Editor) {
     }
     ed.pointer_up();
     let Some(Session::Ready(d)) = ed.gnm.take() else { return };
-    let recipe = GnmRecipe {
-        archive: d.archive,
-        translation: d.translation,
-        weights: d.weights,
-        pose: d.pose,
-        body: d.body,
-    };
+    let recipe =
+        GnmRecipe { archive: d.archive, translation: d.translation, weights: d.weights, pose: d.pose, body: d.body };
     let recipe = Box::new(recipe);
     if let Some(t) = d.target {
         if !t.current(ed) {

@@ -178,8 +178,13 @@ mod tests {
     #[test]
     fn gnm_recipe_is_bounded_and_versioned() {
         let pose = HeadPose::default();
-        let recipe =
-            GnmRecipe { archive: [42; 32], translation: Vec3::X, weights: vec![-3.; 768], pose, body: BodyPose::default() };
+        let recipe = GnmRecipe {
+            archive: [42; 32],
+            translation: Vec3::X,
+            weights: vec![-3.; 768],
+            pose,
+            body: BodyPose::default(),
+        };
         let raw = recipe.encode();
         assert_eq!(GnmRecipe::decode(&raw), Some(recipe));
         for bad in [&raw[..45], &raw[..46], &raw[..raw.len() - 1], &[0; 4000]] {
