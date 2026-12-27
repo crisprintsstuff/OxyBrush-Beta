@@ -86,7 +86,7 @@ fn unicode(bytes: &[u8]) -> Result<String> {
 // See GNM's gnm_udim.py. Two regions share the teeth and gums tile.
 fn regions(model: &mut Model, vertices: usize) -> Result<Vec<u8>> {
     let labels = model.array("vertex_group_names", "<U32", &[], 128)?;
-    let labels = labels.chunks_exact(128).map(unicode).collect::<Result<Vec<_>>>()?;
+    let labels = labels.as_chunks::<128>().0.iter().map(|s| unicode(s)).collect::<Result<Vec<_>>>()?;
     let weights = model.floats("vertex_groups", &[vertices], labels.len())?;
     if weights.len() != labels.len() * vertices {
         return Err(invalid("vertex group count mismatch"));
@@ -148,7 +148,7 @@ pub(super) fn import(path: &Path) -> Result<oxy_mesh::Mesh> {
     let mut corners = Vec::with_capacity(n * 2);
     let mut groups = Vec::with_capacity(n * 2);
     let mut faces = Vec::with_capacity(n * 2);
-    for (i, bytes) in quads.chunks_exact(16).enumerate() {
+    for (i, bytes) in quads.as_chunks::<16>().0.iter().enumerate() {
         let q: [u32; 4] = std::array::from_fn(|j| u32::from_le_bytes(bytes.as_chunks::<4>().0[j]));
         if q.iter().enumerate().any(|(j, &v)| v as usize >= positions.len() || q[..j].contains(&v)) {
             return Err(invalid("quad has invalid or repeated vertex indices"));
