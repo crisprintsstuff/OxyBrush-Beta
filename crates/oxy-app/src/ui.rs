@@ -12191,7 +12191,6 @@ mod tests {
         let original = gnm::preview(&ed).unwrap().positions.clone();
         for workspace in [Workspace::Gnm, Workspace::Sculpt, Workspace::Gnm] {
             ed.workspace.selected = workspace;
-            widgets_labelled(&mut ed, &ctx, "Apply as piece");
             assert_eq!(widgets_labelled(&mut ed, &ctx, "Apply as piece").len(), 1);
             assert_eq!(gnm::preview(&ed).unwrap().positions, original);
         }

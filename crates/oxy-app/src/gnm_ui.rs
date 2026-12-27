@@ -29,7 +29,7 @@ pub(crate) enum Session {
     Ready(Box<Draft>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     Identity,
     Expression,
