@@ -1984,6 +1984,11 @@ impl Editor {
         // the root layout would cover the viewport with egui's hit area.
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().id_salt("uv_inspector").max_rect(pane.shrink(9.0)));
         pane_ui.set_clip_rect(pane.intersect(pane_ui.clip_rect()));
+        // Limit toolbar wrapping and keep room for picking on short or split viewports.
+        if pane.height() < 720.0 {
+            let spacing = &mut pane_ui.spacing_mut().item_spacing;
+            *spacing = spacing.min(egui::vec2(4.0, 1.0));
+        }
         let mark_target = layout_target.filter(|_| !self.job_blocks_active());
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
