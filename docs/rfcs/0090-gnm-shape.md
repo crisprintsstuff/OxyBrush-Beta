@@ -34,7 +34,7 @@ unknown variants and ambiguous region assignments. Never execute Python,
 deserialize objects, extract paths to disk or inflate rig and basis arrays.
 The result is an ordinary mesh. Saving an .oxb stores the sculpt and UVs
 independently of the original file and requires no format change.
-Parametric identity, expressions, posing, textures and photo fitting
+Posing, textures and photo fitting
 remain outside this import. An OpenXR Head imports in its neutral state.
 
 ## Verification
@@ -44,10 +44,45 @@ with NumPy to regenerate it. To exercise the original files, put the three
 downloads in one folder with their original names and run the following.
 
 ```sh
-OXY_GNM_DIR=/path/to/v4_0 cargo test --locked -p oxy-app --bin oxybrush gnm_v4_templates_round_trip -- --ignored --nocapture
+OXY_GNM_DIR=/path/to/v4_0 cargo test --locked -p oxy-app --bin oxybrush gnm_ -- --ignored --nocapture
 ```
 
 The importer accepts the published v4.0 NumPy 1.0 header layout, little-endian
 32-bit floats and indices, and fixed-width Unicode metadata. It reads up to
 65,536 vertices, 65,536 quads and 128 group rows from files up to 128 MiB.
 Arbitrary NPZ files and repackaged models with other encodings are unsupported.
+
+## Adjustable template before sculpting
+
+Keep Open, Import and drag-and-drop lightweight. **Pieces → Add → GNM shape…**
+opens an explicit, document-local preview. Read the two linear bases and
+coefficient names from the selected archive on a worker. Follow Google's
+[bind-pose evaluator](https://github.com/google/GNM/blob/main/gnm/shape/gnm_common.py).
+Start with the neutral template and sum the weighted displacement vectors in
+file order, matching each source vertex to its sculpt mesh index.
+
+Offer searchable Identity and Expression tabs with a way to see only
+edited controls. Keep the trained component names. Numbered components
+do not imply specific facial actions. The Head and Body coefficients
+range from −3 to 3, except skeletal scales which use three times each
+column norm of the skeletal PCA mapping in either direction. OpenXR
+expressions use 0 to 1. Reset individual controls or the entire draft.
+
+Use the viewport to inspect changes. Add the preview beside existing
+geometry, or at the original coordinates in an empty scene. Keep the
+latest requested values while one evaluation runs. Apply is available
+only when the displayed mesh matches the sliders. Apply inserts that
+mesh in one undo step. Cancel drops the draft. Only the applied mesh
+is saved. No rigging, fitting, source link or project format change.
+
+| Google v4.0 template | Identity | Expression |
+|---|---:|---:|
+| Head | 253 | 383 |
+| OpenXR Head | 126 | 68 |
+| Body | 352 | 383 |
+
+The adjustable path accepts up to 40,000 vertices and 384 channels per
+basis. Read one displacement row at a time and retain only nonzero vectors.
+The draft keeps these vectors in memory until Apply, Cancel or tab close.
+An ordinary import can still open the neutral mesh when the optional
+deformation data is missing or invalid.

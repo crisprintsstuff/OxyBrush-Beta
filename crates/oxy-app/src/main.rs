@@ -20,6 +20,7 @@ mod document;
 mod editor;
 mod fur;
 mod gizmo_ops;
+mod gnm_ui;
 mod group_paint;
 mod guide;
 mod instances;

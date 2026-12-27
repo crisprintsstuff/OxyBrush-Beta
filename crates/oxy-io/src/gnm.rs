@@ -1,26 +1,34 @@
-//! Neutral GNM v4 Shape templates. The model already contains the base mesh.
-//! Read seven arrays by name, leaving the large deformation bases on disk.
+//! Local GNM v4 Shape templates. Ordinary imports skip the deformation
+//! bases. Load a [Shape] explicitly to evaluate identity and expression.
 //! Schema and tile conventions: https://github.com/google/GNM/tree/main/gnm/shape
 use super::{Error, Result, finish_with_weld};
 use glam::{Vec2, Vec3};
 use std::{fs::File, io::Read, path::Path};
 use zip::ZipArchive;
 
+mod shape;
+pub use shape::{Channel, Shape};
+
 fn invalid(detail: &str) -> Error {
     Error::Format(format!("Google GNM template: {detail}"))
 }
 
 /// The published v4 files use NumPy's canonical NPY 1.0 headers. Accept only
-/// their little-endian, C-order subset. Derive the leading dimension from
-/// the actual payload size before checking the header. Never allocate based
-/// on a Python expression, a claimed shape or a compressed size.
+/// their little-endian, C-order subset. Validate declared sizes against
+/// bounded dimensions, then require exact reads and EOF (including CRC).
 struct Model(ZipArchive<File>);
 
 impl Model {
-    fn array(&mut self, name: &str, dtype: &str, tail: &[usize], max_rows: usize) -> Result<Vec<u8>> {
+    fn reader<'a>(
+        &'a mut self,
+        name: &str,
+        dtype: &str,
+        tail: &[usize],
+        max_rows: usize,
+    ) -> Result<(impl Read + use<'a>, usize)> {
         let err = || invalid(&format!("missing or invalid {name} array"));
         let mut entry = self.0.by_name(&format!("{name}.npy")).map_err(|_| err())?;
-        let width = if dtype == "<U32" { 128 } else { 4 };
+        let width = dtype.strip_prefix("<U").map_or(4, |n| 4 * n.parse::<usize>().expect("fixed Unicode width"));
         let row_size = width * tail.iter().product::<usize>();
         let limit = max_rows * row_size;
         let mut prefix = [0; 10];
@@ -32,16 +40,11 @@ impl Model {
         let mut header = vec![0; len];
         entry.read_exact(&mut header).map_err(|_| err())?;
         let header = std::str::from_utf8(&header).map_err(|_| err())?.trim_end();
-        let mut bytes = Vec::new();
-        entry.by_ref().take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| err())?;
-        if bytes.is_empty()
-            || bytes.len() > limit
-            || !bytes.len().is_multiple_of(row_size)
-            || entry.size() != (10 + len + bytes.len()) as u64
-        {
+        let size = entry.size().checked_sub((10 + len) as u64).ok_or_else(err)?;
+        if size == 0 || size > limit as u64 || !(size as usize).is_multiple_of(row_size) {
             return Err(err());
         }
-        let rows = bytes.len() / row_size;
+        let rows = size as usize / row_size;
         let (dtype, shape) = if dtype == "scalar" {
             (format!("<U{rows}"), String::new())
         } else {
@@ -56,6 +59,16 @@ impl Model {
         };
         if header != format!("{{'descr': '{dtype}', 'fortran_order': False, 'shape': ({shape}), }}") {
             return Err(err());
+        }
+        Ok((entry, size as usize))
+    }
+
+    fn array(&mut self, name: &str, dtype: &str, tail: &[usize], max_rows: usize) -> Result<Vec<u8>> {
+        let (mut reader, size) = self.reader(name, dtype, tail, max_rows)?;
+        let mut bytes = Vec::new();
+        reader.by_ref().take(size as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() != size {
+            return Err(invalid(&format!("wrong length for {name}")));
         }
         Ok(bytes)
     }
@@ -120,13 +133,18 @@ fn regions(model: &mut Model, vertices: usize) -> Result<Vec<u8>> {
 }
 
 pub(super) fn import(path: &Path) -> Result<oxy_mesh::Mesh> {
+    open(path).map(|(_, mesh, _)| mesh)
+}
+
+fn open(path: &Path) -> Result<(Model, oxy_mesh::Mesh, String)> {
     let file = File::open(path)?;
     if file.metadata()?.len() > 128 * 1024 * 1024 {
         return Err(invalid("archive exceeds 128 MiB"));
     }
     let mut model = Model(ZipArchive::new(file).map_err(|_| invalid("expected a GNM v4 .npz file"))?);
+    let variant = unicode(&model.array("variant", "scalar", &[], 16)?)?;
     if unicode(&model.array("version", "scalar", &[], 16)?)? != "4.0"
-        || !matches!(unicode(&model.array("variant", "scalar", &[], 16)?)?.as_str(), "head" | "openxr_head" | "body")
+        || !matches!(variant.as_str(), "head" | "openxr_head" | "body")
     {
         return Err(invalid("expected v4.0 Head, OpenXR Head or Body"));
     }
@@ -170,7 +188,8 @@ pub(super) fn import(path: &Path) -> Result<oxy_mesh::Mesh> {
             faces.push(i as u32);
         }
     }
-    finish_with_weld(positions, triangles, Vec::new(), corners, groups, faces, false)
+    let mesh = finish_with_weld(positions, triangles, Vec::new(), corners, groups, faces, false)?;
+    Ok((model, mesh, variant))
 }
 
 #[cfg(test)]
@@ -208,6 +227,8 @@ mod tests {
             "vertex_groups",
             "vertex_group_names",
             "unrelated",
+            "expression_basis",
+            "vertex_identity_basis",
         ] {
             let mut archive = ZipArchive::new(File::open(SAMPLE).unwrap()).unwrap();
             let mut out = ZipWriter::new(Cursor::new(Vec::new()));
@@ -226,6 +247,8 @@ mod tests {
                         "quads" => buf[128..132].copy_from_slice(&(-1i32).to_le_bytes()),
                         "quad_uvs" => buf.truncate(129),
                         "vertex_groups" => buf[128..].fill(0),
+                        "expression_basis" => buf[128..132].copy_from_slice(&f32::INFINITY.to_le_bytes()),
+                        "vertex_identity_basis" => buf.truncate(128 + 8 * 12),
                         "vertex_group_names" => buf[22] = b'O',
                         _ => unreachable!(),
                     }
@@ -234,7 +257,12 @@ mod tests {
                 out.write_all(&buf).unwrap();
             }
             std::fs::write(&path, out.finish().unwrap().into_inner()).unwrap();
-            assert!(matches!(crate::import_pieces(&path), Err(Error::Format(_))), "{key}");
+            if key.ends_with("_basis") {
+                assert!(crate::import_pieces(&path).is_ok(), "neutral import skips {key}");
+                assert!(Shape::read(&path).is_err(), "{key}");
+            } else {
+                assert!(matches!(crate::import_pieces(&path), Err(Error::Format(_))), "{key}");
+            }
         }
         std::fs::remove_file(path).unwrap();
     }

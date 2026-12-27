@@ -1,0 +1,190 @@
+//! GNM bind-pose deformation, following gnm_common.vertex_positions_bind_pose.
+use super::{Model, invalid, open, unicode};
+use crate::Result;
+use glam::Vec3;
+use oxy_mesh::Mesh;
+use std::{io::Read, ops::RangeInclusive, path::Path};
+
+/// One coefficient in the archive's original order and native units.
+pub struct Channel {
+    pub name: String,
+    pub range: RangeInclusive<f32>,
+    offsets: Vec<(u32, Vec3)>,
+}
+
+/// Immutable local basis data. Identity channels precede expression channels.
+pub struct Shape {
+    template: Mesh,
+    channels: Vec<Channel>,
+    identity_count: usize,
+}
+
+impl Shape {
+    /// Read the local archive on a worker. No model data is needed after apply.
+    pub fn read(path: &Path) -> Result<Self> {
+        let (mut model, template, variant) = open(path)?;
+        let (identity_width, expression_width) = match variant.as_str() {
+            "body" => (24, 21),
+            "openxr_head" => (9, 22),
+            _ => (9, 21),
+        };
+        let mut channels: Vec<Channel> = Vec::new();
+        let mut identity_count = 0;
+        for (name, width, basis) in [
+            ("identity_names", identity_width, "vertex_identity_basis"),
+            ("expression_names", expression_width, "expression_basis"),
+        ] {
+            let names = model.array(name, &format!("<U{width}"), &[], 384)?;
+            let start = channels.len();
+            for raw in names.chunks_exact(width * 4) {
+                let label = unicode(raw)?;
+                if label.is_empty()
+                    || label.chars().any(char::is_control)
+                    || channels[start..].iter().any(|c| c.name == label)
+                {
+                    return Err(invalid("invalid or duplicate coefficient name"));
+                }
+                let range =
+                    if variant == "openxr_head" && basis == "expression_basis" { 0.0..=1.0 } else { -3.0..=3.0 };
+                channels.push(Channel { name: label, range, offsets: Vec::new() });
+            }
+            let rows = &mut channels[start..];
+            if start == 0 {
+                identity_count = rows.len();
+            }
+            if start == 0 && variant == "body" {
+                skeletal_ranges(&mut model, rows)?;
+            }
+            read_basis(&mut model, basis, template.source_vertices(), rows)?;
+        }
+        Ok(Self { template, channels, identity_count })
+    }
+
+    pub fn channels(&self) -> &[Channel] {
+        &self.channels
+    }
+    pub fn identity_count(&self) -> usize {
+        self.identity_count
+    }
+    pub fn template(&self) -> &Mesh {
+        &self.template
+    }
+
+    /// Translate the neutral pose once when placing a new piece in an existing scene.
+    pub fn translate(&mut self, delta: Vec3) -> Result<()> {
+        if !delta.is_finite() {
+            return Err(invalid("invalid placement"));
+        }
+        for p in &mut self.template.positions {
+            *p += delta;
+        }
+        self.template.refresh_positions();
+        Ok(())
+    }
+
+    /// Rebuild from neutral on each evaluation, so resetting any combination
+    /// of controls never accumulates floating point drift.
+    pub fn evaluate(&self, weights: &[f32]) -> Result<Mesh> {
+        if weights.len() != self.channels.len() {
+            return Err(invalid("wrong coefficient count"));
+        }
+        let mut mesh = self.template.clone();
+        for (channel, &weight) in self.channels.iter().zip(weights) {
+            if !channel.range.contains(&weight) {
+                return Err(invalid("coefficient outside slider range"));
+            }
+            if weight == 0.0 {
+                continue;
+            }
+            for &(i, d) in &channel.offsets {
+                mesh.positions[i as usize] += weight * d;
+            }
+        }
+        mesh.refresh_positions();
+        Ok(mesh)
+    }
+}
+
+// Per-bone controls are length ratios, unlike standard deviation PCA weights.
+// The columns of the mapping follow skel_* in identity_names order.
+fn skeletal_ranges(model: &mut Model, rows: &mut [Channel]) -> Result<()> {
+    let bones: Vec<_> = rows.iter_mut().filter(|r| r.name.starts_with("skel_")).collect();
+    let n = bones.len();
+    if n != 61 {
+        return Err(invalid("expected 61 skeletal components"));
+    }
+    let map = model.floats("skeletal_pca_mapping", &[n], n)?;
+    if map.len() != n * n {
+        return Err(invalid("incomplete skeletal mapping"));
+    }
+    for (i, bone) in bones.into_iter().enumerate() {
+        let limit = 3.0 * map[i..].iter().step_by(n).map(|x| x * x).sum::<f32>().sqrt();
+        if !(limit > 0.0 && limit <= 3.0) {
+            return Err(invalid("invalid skeletal scale"));
+        }
+        bone.range = -limit..=limit;
+    }
+    Ok(())
+}
+
+// Stream one displacement field at a time. Mouth and eye coefficients
+// mostly contain exact zeros, especially on Body. Keep only affected points.
+fn read_basis(model: &mut Model, name: &str, source: &[u32], rows: &mut [Channel]) -> Result<()> {
+    let n = source.len();
+    if n == 0 || n > 40_000 || source.iter().any(|&s| s as usize >= n) {
+        return Err(invalid("too many vertices for parametric preview"));
+    }
+    let (mut reader, size) = model.reader(name, "<f4", &[n, 3], rows.len())?;
+    if size != rows.len() * n * 12 {
+        return Err(invalid("coefficient and basis counts differ"));
+    }
+    let mut buf = vec![0; n * 12];
+    for row in rows {
+        reader.read_exact(&mut buf)?;
+        let vectors = buf.as_chunks::<12>().0;
+        for (i, &s) in source.iter().enumerate() {
+            let v = vectors[s as usize].as_chunks::<4>().0;
+            let d = Vec3::new(f32::from_le_bytes(v[0]), f32::from_le_bytes(v[1]), f32::from_le_bytes(v[2]));
+            if !d.is_finite() || d.abs().max_element() > 1.0 {
+                return Err(invalid("invalid displacement vector"));
+            }
+            if d != Vec3::ZERO {
+                row.offsets.push((i as u32, d));
+            }
+        }
+        row.offsets.shrink_to_fit();
+    }
+    if reader.read(&mut [0])? != 0 {
+        return Err(invalid("trailing displacement data"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gnm_weights_follow_source_indices_and_only_change_positions() {
+        let shape = Shape::read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/gnm_card.npz"))).unwrap();
+        assert_eq!(shape.identity_count(), 2);
+        assert_eq!(shape.channels()[2].name, "lower_face_region_000");
+        let neutral = shape.template();
+        let edited = shape.evaluate(&[2., -1., -1.]).unwrap();
+        for (i, &source) in neutral.source_vertices().iter().enumerate() {
+            let delta = match source {
+                0 => Vec3::X * 0.1875,
+                5 => Vec3::Y * 0.125,
+                _ => Vec3::ZERO,
+            };
+            assert_eq!(edited.positions[i], neutral.positions[i] + delta);
+        }
+        assert_eq!(edited.uvs(), neutral.uvs());
+        assert_eq!(edited.groups(), neutral.groups());
+        assert_eq!(edited.quad_diagonals_ref(), neutral.quad_diagonals_ref());
+        assert_eq!(shape.evaluate(&[0.; 3]).unwrap().to_data(), neutral.to_data());
+        for bad in [&[1.][..], &[4., 0., 0.], &[0., f32::NAN, 0.], &[0., 0., f32::INFINITY]] {
+            assert!(shape.evaluate(bad).is_err());
+        }
+    }
+}
