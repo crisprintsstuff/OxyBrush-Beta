@@ -1,4 +1,5 @@
 //! A local, document-owned GNM preview. Workers never modify the scene.
+mod presets;
 pub(crate) mod viewport;
 
 use crate::editor::Editor;
@@ -76,6 +77,8 @@ pub(crate) struct Draft {
     shown: Frame,
     pending: Option<(Frame, Reply<Preview>)>,
     page: Page,
+    identity_presets: presets::Panel,
+    expression_presets: presets::Panel,
     search: String,
     edited: bool,
 }
@@ -254,6 +257,10 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             translation = beside_scene();
             (mesh, joints) = shown.evaluate(&shape, translation)?;
         }
+        let root = crate::plugins::app_data_dir();
+        let (identity, expression) = shape.channels().split_at(shape.identity_count());
+        let identity_presets = presets::Panel::new(root.as_deref(), archive, "identity", identity);
+        let expression_presets = presets::Panel::new(root.as_deref(), archive, "expression", expression);
         Ok(Box::new(Draft {
             name,
             mesh,
@@ -275,6 +282,8 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
             weights,
             pending: None,
             page: Page::Identity,
+            identity_presets,
+            expression_presets,
             search: String::new(),
             edited: false,
         }))
@@ -469,13 +478,23 @@ impl Draft {
             self.pose_controls(ui);
             return;
         }
+        let channels = self.shape.channels();
+        let split = self.shape.identity_count();
+        let (panel, range) = if self.page == Page::Expression {
+            (&mut self.expression_presets, split..channels.len())
+        } else {
+            (&mut self.identity_presets, 0..split)
+        };
+        let header = ui.push_id(self.page, |ui| {
+            ui.collapsing("Presets", |ui| {
+                panel.show(ui, &channels[range.clone()], &mut self.weights[range.clone()]);
+            })
+        });
+        let panel_height = header.response.rect.height();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a control").desired_width(176.0));
             ui.checkbox(&mut self.edited, "Edited only");
         });
-        let channels = self.shape.channels();
-        let split = self.shape.identity_count();
-        let range = if self.page == Page::Expression { split..channels.len() } else { 0..split };
         let term = self.search.trim().to_ascii_lowercase().replace(' ', "_");
         let indices: Vec<_> =
             range.filter(|&i| (!self.edited || self.weights[i] != 0.) && channels[i].name.contains(&term)).collect();
@@ -484,7 +503,7 @@ impl Draft {
         }
         egui::ScrollArea::vertical()
             .id_salt(("gnm", self.page))
-            .max_height(ui.ctx().viewport_rect().height() * 0.45)
+            .max_height((ui.ctx().viewport_rect().height() * 0.45 - panel_height).max(96.))
             .show_rows(ui, 48., indices.len(), |ui, rows| {
                 for row in rows {
                     let i = indices[row];
@@ -494,8 +513,18 @@ impl Draft {
                         ui.label(channel.name.replace('_', " "));
                         ui.horizontal(|ui| {
                             ui.spacing_mut().slider_width = 154.;
-                            ui.add(egui::Slider::new(&mut self.weights[i], channel.range.clone()).max_decimals(4));
+                            // Display precision must not round a loaded or mixed
+                            // coefficient just because its row scrolled into view.
+                            let slider = egui::Slider::new(&mut self.weights[i], channel.range.clone())
+                                .clamping(egui::SliderClamping::Edits)
+                                .max_decimals(4);
+                            if ui.add(slider).changed() {
+                                // A skeletal limit can fall between two slider steps.
+                                self.weights[i] = self.weights[i].clamp(*channel.range.start(), *channel.range.end());
+                                panel.end_blend();
+                            }
                             if ui.add_enabled(self.weights[i] != 0., egui::Button::new("Reset")).clicked() {
+                                panel.end_blend();
                                 self.weights[i] = 0.;
                             }
                         });
@@ -507,6 +536,8 @@ impl Draft {
             let edited = count > 0 || self.pose != HeadPose::default() || self.body != BodyPose::default();
             if ui.add_enabled(edited, egui::Button::new("Reset all")).clicked() {
                 self.body = BodyPose::default();
+                self.identity_presets.end_blend();
+                self.expression_presets.end_blend();
                 self.weights.fill(0.);
                 self.pose = HeadPose::default();
             }
@@ -760,6 +791,9 @@ pub(crate) fn set_test_weights(ed: &mut Editor, identity: f32, expression: f32) 
 }
 
 #[cfg(test)]
+pub(crate) use tests::exercise_presets;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Context, Event, Pos2};
@@ -793,6 +827,61 @@ mod tests {
                 }],
                 "",
             );
+        }
+    }
+
+    /// Exercise both pages through the actual floating controls, using a
+    /// private library and a fresh panel to simulate another document.
+    pub(crate) fn exercise_presets(ed: &mut Editor, root: &std::path::Path) {
+        let ctx = Context::default();
+        let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+        let (pose, body, weights) = (d.pose, d.body, d.weights.clone());
+        let split = d.shape.identity_count();
+        let (identity, expression) = d.shape.channels().split_at(split);
+        d.identity_presets = presets::Panel::new(Some(root), d.archive, "identity", identity);
+        d.expression_presets = presets::Panel::new(Some(root), d.archive, "expression", expression);
+        d.identity_presets.name = "Study".into();
+        d.expression_presets.name = "Study".into();
+        d.search = "hidden".into();
+        d.page = Page::Identity;
+        for (label, range, other) in
+            [("Identity", 0..split, split..weights.len()), ("Expression", split..weights.len(), 0..split)]
+        {
+            for _ in 0..3 {
+                frame(ed, &ctx, vec![], "");
+            }
+            if label == "Expression" {
+                click(ed, &ctx, label);
+            }
+            click(ed, &ctx, "Presets");
+            for _ in 0..15 {
+                frame(ed, &ctx, vec![], "");
+            }
+            click(ed, &ctx, "Save");
+            let Some(Session::Ready(d)) = ed.gnm.as_mut() else { panic!() };
+            let channels = &d.shape.channels()[range.clone()];
+            let (panel, page) = if label == "Identity" {
+                (&mut d.identity_presets, "identity")
+            } else {
+                (&mut d.expression_presets, "expression")
+            };
+            *panel = presets::Panel::new(Some(root), d.archive, page, channels);
+            click(ed, &ctx, "Randomize");
+            let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+            assert_eq!(d.weights[other.clone()], weights[other]);
+            let changed = d.weights[range.clone()].iter().zip(&weights[range.clone()]).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, range.len().min(8));
+            assert!(d.shape.channels().iter().zip(&d.weights).all(|(c, v)| c.range.contains(v)));
+            let randomized = d.weights.clone();
+            assert!(frame(ed, &ctx, vec![], "Blend").is_some());
+            let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+            assert_eq!(d.weights, randomized);
+            click(ed, &ctx, "Load");
+            assert!(frame(ed, &ctx, vec![], "Blend").is_some());
+            let Some(Session::Ready(d)) = ed.gnm.as_ref() else { panic!() };
+            assert_eq!(d.weights, weights);
+            assert_eq!(d.pose, pose);
+            assert_eq!(d.body, body);
         }
     }
 

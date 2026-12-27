@@ -185,3 +185,21 @@ path for mirrored Body edits, linked eyes and angle limits. Escape
 during a drag restores the controls from pointer down, including the
 opposite side. Apply or Update still commits a single history entry.
 Joint selection and overlay visibility are transient. Keep GNMR v1–v3.
+
+## Identity and expression presets
+
+Artists can reuse proportions across characters and audition expressions
+without disturbing the pose. Put **Presets** on the Identity and Expression
+pages of both GNM layouts. Save all sliders on the active page, including
+those hidden by search. Use separate named libraries for each page and
+exact NPZ digest. Keep these local to the application data directory.
+Store only names, coefficients and compatibility metadata. Never store
+a source path, basis data, pose or placement in a preset.
+
+Load or randomize the active page in the draft. Blend from a snapshot
+of its previous values so repeated adjustments never accumulate error.
+A manual edit ends that blend. Randomize a small subset within the
+template's declared ranges. Saving a preset is independent of applying
+the draft. Apply and Update record the resulting weights with the mesh
+in the usual undo step. Cancel discards draft edits. Keep GNMR v1–v3
+so saved projects remain independent of the preset library.
