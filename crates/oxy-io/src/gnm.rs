@@ -137,7 +137,10 @@ pub(super) fn import(path: &Path) -> Result<oxy_mesh::Mesh> {
 }
 
 fn open(path: &Path) -> Result<(Model, oxy_mesh::Mesh, String)> {
-    let file = File::open(path)?;
+    open_file(File::open(path)?)
+}
+
+fn open_file(file: File) -> Result<(Model, oxy_mesh::Mesh, String)> {
     if file.metadata()?.len() > 128 * 1024 * 1024 {
         return Err(invalid("archive exceeds 128 MiB"));
     }

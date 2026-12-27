@@ -407,6 +407,7 @@ fn pieces_menu(ed: &Editor, busy: bool) -> Vec<Node> {
                 cmd(Cmd::AddHumanMale, "Human (male)"),
             ],
         ),
+        cmd_on(Cmd::EditGnm, "Edit GNM shape…", crate::gnm_ui::editable(ed).is_some()),
         cmd_on(Cmd::EditTube, "Edit tube…", ed.can_edit_tube()),
         cmd_on(Cmd::EditSpheres, "Edit OxySpheres…", ed.can_edit_spheres()),
         cmd_on(Cmd::CopyPiece, "Copy piece", !ed.scene.pieces.is_empty()),

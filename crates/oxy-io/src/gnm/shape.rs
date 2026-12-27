@@ -1,5 +1,5 @@
 //! GNM bind-pose deformation, following gnm_common.vertex_positions_bind_pose.
-use super::{Model, invalid, open, unicode};
+use super::{Model, invalid, open_file, unicode};
 use crate::Result;
 use glam::Vec3;
 use oxy_mesh::Mesh;
@@ -22,7 +22,12 @@ pub struct Shape {
 impl Shape {
     /// Read the local archive on a worker. No model data is needed after apply.
     pub fn read(path: &Path) -> Result<Self> {
-        let (mut model, template, variant) = open(path)?;
+        Self::read_file(std::fs::File::open(path)?)
+    }
+
+    /// Use the same file handle that the caller verified against a saved recipe.
+    pub fn read_file(file: std::fs::File) -> Result<Self> {
+        let (mut model, template, variant) = open_file(file)?;
         let (identity_width, expression_width) = match variant.as_str() {
             "body" => (24, 21),
             "openxr_head" => (9, 22),
@@ -85,10 +90,23 @@ impl Shape {
     /// Rebuild from neutral on each evaluation, so resetting any combination
     /// of controls never accumulates floating point drift.
     pub fn evaluate(&self, weights: &[f32]) -> Result<Mesh> {
+        self.evaluate_at(weights, Vec3::ZERO)
+    }
+
+    /// Apply placement before deformation in the same order as the original preview.
+    pub fn evaluate_at(&self, weights: &[f32], translation: Vec3) -> Result<Mesh> {
+        if !translation.is_finite() {
+            return Err(invalid("invalid placement"));
+        }
         if weights.len() != self.channels.len() {
             return Err(invalid("wrong coefficient count"));
         }
         let mut mesh = self.template.clone();
+        if translation != Vec3::ZERO {
+            for point in &mut mesh.positions {
+                *point += translation;
+            }
+        }
         for (channel, &weight) in self.channels.iter().zip(weights) {
             if !channel.range.contains(&weight) {
                 return Err(invalid("coefficient outside slider range"));

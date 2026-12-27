@@ -14,6 +14,32 @@ use oxy_doc::Piece;
 use oxy_history::Step;
 use oxy_mesh::{Aabb, Mesh};
 
+// Shared update guard for generated SDF and GNM pieces. Prefer a new
+// piece if regenerating the surface could invalidate dependent edits.
+pub(crate) fn has_no_dependent_edits(ed: &Editor, piece: &Piece) -> bool {
+    piece.multires.is_none()
+        && piece.rig.is_none()
+        && piece.link.is_none()
+        && piece.parent_joint.is_none()
+        && piece.fur.is_none()
+        && piece.cage.is_none()
+        && piece.tubes.is_empty()
+        && piece.curve.is_none()
+        && piece.strokes.is_none()
+        && piece.sculpt_checkpoint.is_none()
+        && piece.instancers.is_empty()
+        && piece.render_textures.is_empty()
+        && piece.render_textures.base_color_layers.is_none()
+        && !ed.living.strokes.iter().any(|s| s.piece == piece.id && s.listed())
+        && !ed.scene.pieces.iter().any(|p| p.link.is_some_and(|link| link.source == piece.id))
+        && !ed
+            .scene
+            .splat_reference
+            .as_ref()
+            .and_then(|scan| scan.binding.as_ref())
+            .is_some_and(|b| b.target == piece.id)
+}
+
 /// One piece (and its living strokes) copied onto the cross-tab clipboard.
 #[derive(Clone)]
 pub struct CopiedPiece {
@@ -21,6 +47,8 @@ pub struct CopiedPiece {
     pub visible: bool,
     pub mesh: Mesh,
     pub multires: Option<oxy_mesh::multires::Multires>,
+    pub gnm_origin: Option<oxy_doc::VertexOrigin>,
+    pub gnm_recipe: Option<Box<oxy_doc::gnm::GnmRecipe>>,
     pub sdf_model: Option<Box<oxy_doc::sdf::SdfModel>>,
     pub symmetry_center: Option<Vec3>,
     pub symmetry: Option<oxy_sculpt::Symmetry>,
@@ -709,6 +737,8 @@ impl Editor {
                     visible: piece.visible,
                     mesh: piece.mesh.clone(),
                     multires: piece.multires.clone(),
+                    gnm_origin: piece.gnm_recipe.as_ref().and(piece.origin.as_ref()).cloned(),
+                    gnm_recipe: piece.gnm_recipe.clone(),
                     sdf_model: piece.sdf_model.clone(),
                     symmetry_center: piece.symmetry_center,
                     symmetry: piece.symmetry,
@@ -763,6 +793,8 @@ impl Editor {
             let piece = Piece {
                 visible: item.visible,
                 multires,
+                origin: item.gnm_origin.clone(),
+                gnm_recipe: item.gnm_recipe.clone(),
                 sdf_model: item.sdf_model.clone(),
                 symmetry_center: item.symmetry_center,
                 symmetry: item.symmetry,

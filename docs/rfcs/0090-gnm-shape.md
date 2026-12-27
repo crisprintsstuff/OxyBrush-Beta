@@ -72,8 +72,8 @@ Use the viewport to inspect changes. Add the preview beside existing
 geometry, or at the original coordinates in an empty scene. Keep the
 latest requested values while one evaluation runs. Apply is available
 only when the displayed mesh matches the sliders. Apply inserts that
-mesh in one undo step. Cancel drops the draft. Only the applied mesh
-is saved. No rigging, fitting, source link or project format change.
+mesh in one undo step. Cancel drops the draft. Only the applied mesh and its compact controls
+are saved. No rigging, fitting or automatic source link.
 
 | Google v4.0 template | Identity | Expression |
 |---|---:|---:|
@@ -86,3 +86,26 @@ basis. Read one displacement row at a time and retain only nonzero vectors.
 The draft keeps these vectors in memory until Apply, Cancel or tab close.
 An ordinary import can still open the neutral mesh when the optional
 deformation data is missing or invalid.
+
+## Reopening an applied shape
+
+Pieces → Edit GNM shape… requests the original local NPZ for the active
+piece. Check its SHA-256 fingerprint before loading the bases. Never
+record a file path or open an external file on project load. The saved
+mesh remains usable without the archive. Ordinary neutral imports and
+older pieces without controls remain ordinary meshes.
+
+Store the optional per-piece GNMR v1 section alongside the applied mesh.
+Use a version byte, 32 archive digest bytes, XYZ translation and one to
+768 coefficients in archive order, all numbers little-endian f32. The
+section length defines the count. Validate the exact count and native
+ranges against the matching archive. Ignore a damaged optional section
+without losing the sculpt. Keep the existing VMAP vertex correspondence
+through file reordering.
+
+Regenerate the last applied positions and compare them with the current
+piece through that map. Update a matching piece in place, keeping its
+identity and surface attributes, with one undo step for positions and
+controls together. When geometry has changed or dependent edits prevent
+safe replacement, offer the saved controls as a new piece beside the
+scene. Recheck the target before committing.

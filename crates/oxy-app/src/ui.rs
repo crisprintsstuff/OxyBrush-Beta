@@ -34,7 +34,7 @@ pub enum UiAction {
     },
     LoadStencil,
     LoadVertexPaintImage,
-    LoadGnm,
+    LoadGnm(crate::gnm_ui::Request),
     LoadSvg,
     LoadTextGeometry(crate::text_geometry_ui::FileKind),
     SaveShot(crate::shot_preview::RenderOutput),
@@ -6160,6 +6160,18 @@ fn mirror_duplicate_menu(ui: &mut Ui, ed: &mut Editor, title: &str, axes: [(&str
     });
 }
 
+fn add_gnm_button(ui: &mut Ui, ed: &mut Editor) {
+    if tips::button(ui, "GNM shape…", Cmd::AddGnm).clicked() {
+        ed.request_gnm = Some(crate::gnm_ui::Request::Add);
+    }
+}
+
+fn edit_gnm_button(ui: &mut Ui, ed: &mut Editor) {
+    if tips::button_on(ui, crate::gnm_ui::editable(ed).is_some(), "Edit GNM shape…", Cmd::EditGnm).clicked() {
+        ed.request_gnm = Some(crate::gnm_ui::Request::Edit);
+    }
+}
+
 fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     tips::menu(ui, "Add", plain::ADD, |ui| {
         for (label, which, cmd) in [
@@ -6184,6 +6196,7 @@ fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
         if tips::button(ui, "Text…", Cmd::AddText).clicked() {
             crate::svg_ui::start_text(ed);
         }
+        add_gnm_button(ui, ed);
         if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
             ed.request_import_svg = true;
         }
@@ -6199,6 +6212,7 @@ fn piece_actions(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             }
         }
     });
+    edit_gnm_button(ui, ed);
     if tips::button_on(ui, ed.can_edit_tube(), "Edit tube…", Cmd::EditTube).clicked() {
         ed.edit_tube();
     }
@@ -7887,6 +7901,7 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             if tips::button(ui, "Text…", Cmd::AddText).clicked() {
                 crate::svg_ui::start_text(ed);
             }
+            add_gnm_button(ui, ed);
             if tips::button(ui, "SVG…", Cmd::AddSvg).clicked() {
                 ed.request_import_svg = true;
             }
@@ -7894,6 +7909,7 @@ fn pieces_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                 crate::sdf_ui::open_new(ed);
             }
         });
+        edit_gnm_button(ui, ed);
         if tips::button_on(ui, ed.can_edit_tube(), "Edit tube…", Cmd::EditTube).clicked() {
             ed.edit_tube();
         }

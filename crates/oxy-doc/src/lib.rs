@@ -8,6 +8,7 @@
 pub mod autosave;
 pub mod cameras;
 pub mod format;
+pub mod gnm;
 pub mod live_boolean;
 pub mod sculpt_patch;
 pub mod sdf;
@@ -59,6 +60,8 @@ pub struct Piece {
     /// How the tubes in this piece were made, newest last, so they can be
     /// edited again (RFC 0009); written as the `TUBE` section.
     pub tubes: Vec<TubeRecipe>,
+    /// The optional GNMR section for applied GNM controls.
+    pub gnm_recipe: Option<Box<gnm::GnmRecipe>>,
     /// Ordered SDF primitives accompanying a generated mesh (the `SDFM` section).
     pub sdf_model: Option<Box<sdf::SdfModel>>,
     /// Set on an OxySpheres piece (RFC 0034): the spheres themselves, kept
@@ -348,6 +351,7 @@ impl Piece {
             symmetry: None,
             cage: None,
             tubes: Vec::new(),
+            gnm_recipe: None,
             sdf_model: None,
             spheres: None,
             curve: None,
@@ -473,6 +477,7 @@ impl Piece {
                     symmetry: self.symmetry,
                     cage: None,
                     tubes: Vec::new(),
+                    gnm_recipe: self.gnm_recipe.clone(),
                     sdf_model: self.sdf_model.clone(),
                     spheres,
                     skin_of: None,
@@ -505,6 +510,7 @@ impl Piece {
                 symmetry: self.symmetry,
                 cage: self.current_cage(),
                 tubes: self.tubes.clone(),
+                gnm_recipe: self.gnm_recipe.clone(),
                 sdf_model: self.sdf_model.clone(),
                 spheres,
                 skin_of: None,
@@ -549,6 +555,8 @@ pub struct PieceData {
     pub cage: Option<Cage>,
     /// The `TUBE` section: how its tubes were made.
     pub tubes: Vec<TubeRecipe>,
+    /// The optional GNMR section for applied GNM controls.
+    pub gnm_recipe: Option<Box<gnm::GnmRecipe>>,
     /// The optional `SDFM` section for an editable volume piece.
     pub sdf_model: Option<Box<sdf::SdfModel>>,
     /// The `ARMS` section (version 2): this is an OxySpheres piece.
@@ -724,6 +732,7 @@ impl PieceData {
             symmetry: self.symmetry,
             cage,
             tubes: self.tubes,
+            gnm_recipe: self.gnm_recipe,
             sdf_model,
             spheres: self.spheres,
             curve: self.curve,

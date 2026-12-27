@@ -189,6 +189,7 @@ enum DialogReply {
     },
     LoadGnm {
         doc_id: u64,
+        target: Option<u64>,
         path: Option<PathBuf>,
     },
     LoadSvg {
@@ -1979,6 +1980,9 @@ impl App {
         if let Some(a) = action.or(menu_action) {
             self.run_action(a);
         }
+        if let Some(request) = self.editor.request_gnm.take() {
+            self.run_action(UiAction::LoadGnm(request));
+        }
         if std::mem::take(&mut self.editor.request_import_svg) {
             self.run_action(UiAction::LoadSvg);
         }
@@ -2485,18 +2489,28 @@ impl App {
                     imported: path.map(|path| kind.read(&path)),
                 });
             }
-            UiAction::LoadGnm => {
+            UiAction::LoadGnm(request) => {
+                let edit = request == crate::gnm_ui::Request::Edit;
                 if self.dialog_active || !crate::gnm_ui::available(ed) {
                     return;
                 }
                 let doc_id = ed.id;
+                let target = if edit {
+                    let Some(id) = crate::gnm_ui::editable(ed) else {
+                        ed.status = "Select a piece with saved GNM controls.".into();
+                        return;
+                    };
+                    Some(id)
+                } else {
+                    None
+                };
                 let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title("GNM shape")
+                    .set_title(if edit { "Edit GNM shape — choose the original NPZ" } else { "GNM shape" })
                     .add_filter("Google GNM v4 template", &["npz", "NPZ"]);
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
-                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadGnm { doc_id, path });
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadGnm { doc_id, target, path });
             }
             UiAction::LoadSvg => {
                 if self.dialog_active {
@@ -2700,8 +2714,12 @@ impl App {
                 DialogReply::LoadTextGeometry { doc_id, draft_id, imported: Some(result) } => {
                     crate::text_geometry_ui::imported(&mut self.editor, doc_id, draft_id, result);
                 }
-                DialogReply::LoadGnm { doc_id, path: Some(path) } if self.editor.id == doc_id => {
-                    crate::gnm_ui::start(&mut self.editor, path);
+                DialogReply::LoadGnm { doc_id, target, path: Some(path) } if self.editor.id == doc_id => {
+                    if let Some(id) = target {
+                        crate::gnm_ui::edit(&mut self.editor, id, path);
+                    } else {
+                        crate::gnm_ui::start(&mut self.editor, path);
+                    }
                 }
                 DialogReply::LoadSvg { doc_id, imported: Some(result) } => {
                     crate::svg_ui::imported(&mut self.editor, doc_id, result);

@@ -213,6 +213,7 @@
 //!   caps:u8 mirror:u8 mirror_x:f32 group:u32 triangles:u32
 //!   fingerprint:f32*3`. Older readers skip it; the tubes stay ordinary
 //!   triangles.
+//! - `GNMR` (optional): the preceding piece’s GNM shape controls.
 //! - `SDFM` (optional): the preceding piece's editable SDF model.
 //!   Version 2 appends XYZ rotation in degrees to each primitive record.
 //!   Version 3 uses the version 2 primitive records, then a u32 stroke count.
@@ -495,6 +496,9 @@ pub fn encode(scene: &SceneData) -> Vec<u8> {
             if p.tubes.iter().any(|t| t.profile.as_ref().is_some_and(|p| p.has_corners())) {
                 sections.push((*b"TPRC", encode_profile_corners(&p.tubes)));
             }
+        }
+        if let Some(recipe) = p.gnm_recipe.as_ref().filter(|r| r.valid()) {
+            sections.push((*b"GNMR", recipe.encode()));
         }
         if let Some(model) = &p.sdf_model {
             sections.push((*b"SDFM", encode_sdf_model(model)));
@@ -1906,12 +1910,14 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
         let named_versions = &tag == b"SVRS";
         let sculpt_level = &tag == b"SLVL";
         let resolution = &tag == b"SRES";
+        let gnm = &tag == b"GNMR";
         let sdf_model = &tag == b"SDFM";
         let optional = resolution
             || acceptance
             || review_draft
             || named_versions
             || sculpt_level
+            || gnm
             || sdf_model
             || checkpoint
             || morph
@@ -1940,6 +1946,12 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
             return Err(Error::Corrupt("section too large".into()));
         }
         let packed = r.take(usize::try_from(packed_len).map_err(|_| truncated())?)?;
+        if gnm
+            && (raw_len > crate::gnm::GnmRecipe::MAX_BYTES as u64
+                || !scene.pieces.last().is_some_and(|p| p.gnm_recipe.is_none()))
+        {
+            continue;
+        }
         if sdf_model
             && (raw_len > MAX_SDF_MODEL_BYTES as u64 || !scene.pieces.last().is_some_and(|p| p.sdf_model.is_none()))
         {
@@ -2107,6 +2119,13 @@ pub fn decode_with_budget(data: &[u8], mut remaining: u64) -> Result<SceneData> 
                 }
             }
             b"PIEC" => scene.pieces.push(decode_piece(&raw)?),
+            b"GNMR" => {
+                let piece = scene.pieces.last_mut().expect("piece checked above");
+                piece.gnm_recipe = crate::gnm::GnmRecipe::decode(&raw).map(Box::new);
+                if piece.gnm_recipe.is_none() {
+                    log::warn!("ignoring damaged GNM controls on piece {:?}", piece.name);
+                }
+            }
             b"SDFM" => {
                 let piece = scene.pieces.last_mut().expect("piece checked above");
                 match decode_sdf_model(&raw) {
@@ -4904,6 +4923,7 @@ fn decode_piece(raw: &[u8]) -> Result<PieceData> {
         symmetry: None,
         cage: None,
         tubes: Vec::new(),
+        gnm_recipe: None,
         sdf_model: None,
         curve: None,
         strokes: None,
@@ -5119,6 +5139,9 @@ fn decode_multires_parts(r: &mut Reader) -> Result<MultiresParts> {
 
 /// Write atomically: temp file in the same directory, flush, then rename.
 pub fn save(scene: &SceneData, path: &Path) -> Result<()> {
+    if scene.pieces.iter().filter_map(|p| p.gnm_recipe.as_ref()).any(|r| !r.valid()) {
+        return Err(Error::Corrupt("invalid GNM controls".into()));
+    }
     for model in scene.pieces.iter().filter_map(|piece| piece.sdf_model.as_ref()) {
         let stack = oxy_mesh::sdf::Stack { primitives: &model.primitives, groups: &model.groups };
         if !model.bake_options.valid() || !stack.valid() {
@@ -5654,6 +5677,32 @@ mod tests {
         piece.sdf_model = Some(Box::new(model.clone()));
         let loaded = decode(&encode(&crate::Scene::new(piece).to_data())).unwrap();
         assert_eq!(loaded.pieces[0].sdf_model.as_deref(), Some(&model));
+    }
+
+    #[test]
+    fn gnm_controls_are_optional_and_damage_keeps_the_applied_mesh() {
+        let piece = crate::Piece::new("Shape", oxy_mesh::primitives::icosphere(1, 1.0));
+        let mut data = crate::Scene::new(piece).to_data();
+        let plain = encode(&data);
+        assert!(!plain.windows(4).any(|t| t == b"GNMR"));
+        assert!(decode(&plain).unwrap().pieces[0].gnm_recipe.is_none());
+        data.pieces[0].gnm_recipe = Some(Box::new(crate::gnm::GnmRecipe {
+            archive: [8; 32],
+            translation: Vec3::X,
+            weights: vec![0., -0.5, 1.],
+        }));
+        let bytes = encode(&data);
+        assert_eq!(decode(&bytes).unwrap().pieces[0].gnm_recipe, data.pieces[0].gnm_recipe);
+        let section = bytes.windows(4).position(|t| t == b"GNMR").unwrap();
+        let mut bad = bytes.clone();
+        bad[section + 20] ^= 1;
+        let mut unknown = bytes;
+        unknown[section..section + 4].copy_from_slice(b"GNMX");
+        for raw in [bad, unknown] {
+            let restored = decode(&raw).unwrap();
+            assert!(restored.pieces[0].gnm_recipe.is_none());
+            assert_eq!(restored.pieces[0].mesh, data.pieces[0].mesh);
+        }
     }
 
     #[test]
@@ -6721,6 +6770,7 @@ mod tests {
                     symmetry: None,
                     cage: None,
                     tubes: Vec::new(),
+                    gnm_recipe: None,
                     sdf_model: None,
                     curve: None,
                     strokes: None,
@@ -6752,6 +6802,7 @@ mod tests {
                     symmetry: None,
                     cage: None,
                     tubes: Vec::new(),
+                    gnm_recipe: None,
                     sdf_model: None,
                     curve: None,
                     strokes: None,
@@ -7004,6 +7055,7 @@ mod tests {
             symmetry: None,
             cage: None,
             tubes: Vec::new(),
+            gnm_recipe: None,
             sdf_model: None,
             curve: None,
             sculpt_checkpoint: None,
@@ -7942,6 +7994,7 @@ mod tests {
                 symmetry: None,
                 cage: None,
                 tubes: Vec::new(),
+                gnm_recipe: None,
                 sdf_model: None,
                 curve: None,
                 strokes: None,
