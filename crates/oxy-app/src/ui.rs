@@ -1070,6 +1070,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
         dock_trays(ui, ed, busy);
         view_strip(ui, ed);
     }
+    let gnm_docked = workspace_layout && crate::gnm_ui::dock(ui, ed);
     menu_dock::drop_targets(ui.ctx(), ed);
 
     if std::mem::take(&mut ed.request_load_alpha) {
@@ -1147,7 +1148,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor) -> (Option<UiAction>, egui::Rect) {
     }
     crate::polyedit_ui::window(ui.ctx(), ed);
     crate::primitive_ui::window(ui.ctx(), ed);
-    crate::gnm_ui::window(ui.ctx(), ed);
+    if !gnm_docked {
+        crate::gnm_ui::window(ui.ctx(), ed);
+    }
     if let Some(file) = crate::svg_ui::window(ui.ctx(), ed) {
         action = Some(UiAction::LoadTextGeometry(file));
     }
@@ -12160,6 +12163,49 @@ mod tests {
             click_in_screen(&mut ed, &ctx, x.center(), size);
             assert_ne!(ed.symmetry().x, on);
         }
+    }
+
+    #[test]
+    fn gnm_workspace_edits_one_draft_across_docked_and_floating_controls() {
+        use crate::gnm_ui as gnm;
+        use crate::workspace::Workspace;
+
+        let mut ed = Editor::for_tests();
+        ed.layout = UiLayout::Workspaces;
+        ed.show_welcome = false;
+        ed.show_inspector = true;
+        ed.show_panels = true;
+        ed.workspace.selected = Workspace::Gnm;
+        let ctx = egui::Context::default();
+        let choose = widgets_labelled(&mut ed, &ctx, "Choose template…")[0].center();
+        click_at(&mut ed, &ctx, choose);
+        assert_eq!(ed.request_gnm.take(), Some(gnm::Request::Add));
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oxy-io/tests/data/gnm_card.npz");
+        gnm::start(&mut ed, path);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !gnm::ready(&ed) {
+            assert!(std::time::Instant::now() < deadline);
+            gnm::update(&mut ed).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let original = gnm::preview(&ed).unwrap().positions.clone();
+        for workspace in [Workspace::Gnm, Workspace::Sculpt, Workspace::Gnm] {
+            ed.workspace.selected = workspace;
+            widgets_labelled(&mut ed, &ctx, "Apply as piece");
+            assert_eq!(widgets_labelled(&mut ed, &ctx, "Apply as piece").len(), 1);
+            assert_eq!(gnm::preview(&ed).unwrap().positions, original);
+        }
+        let apply = widgets_labelled(&mut ed, &ctx, "Apply as piece")[0].center();
+        click_at(&mut ed, &ctx, apply);
+        assert!(ed.gnm.is_none());
+        assert!(gnm::editable(&ed).is_some());
+        let edit = widgets_labelled(&mut ed, &ctx, "Reopen controls…")[0].center();
+        click_at(&mut ed, &ctx, edit);
+        assert_eq!(ed.request_gnm.take(), Some(gnm::Request::Edit));
+        let sculpt = widgets_labelled(&mut ed, &ctx, "Go to Sculpt")[0].center();
+        click_at(&mut ed, &ctx, sculpt);
+        assert_eq!(ed.workspace.selected, Workspace::Sculpt);
+        assert!(widgets_labelled(&mut ed, &ctx, "Choose template…").is_empty());
     }
 
     #[test]

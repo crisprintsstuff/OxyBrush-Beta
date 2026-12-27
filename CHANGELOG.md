@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **GNM workspace.** Open a local template or reopen a saved GNM piece beside the viewport. Carry a preview between layouts and move to Sculpt after applying it.
+
 - **GNM head posing.** Adjust neck, head and eye rotations alongside identity and expression on Head and OpenXR Head. Save the pose in the editable project or reset it independently.
 
 - **Edit saved GNM shapes.** Reopen identity and expression sliders from **Pieces → Edit GNM shape…** with the original NPZ. Update the piece in one undo step or add a separate copy when the original has other edits.
