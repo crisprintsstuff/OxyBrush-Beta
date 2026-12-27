@@ -74,14 +74,15 @@ impl Layout {
         mesh.vertex_triangles(vertex).iter().map(|t| t as usize).filter(|&f| !mesh.hidden()[f] && self.islands[f] != 0)
     }
 
+    pub(super) fn vertex_fans<'a>(&'a self, mesh: &'a Mesh, vertex: u32) -> impl Iterator<Item = u32> + 'a {
+        self.visible_faces(mesh, vertex).filter_map(move |face| {
+            let corner = mesh.triangles[face].iter().position(|&v| v == vertex)?;
+            Some(self.fans[3 * face + corner])
+        })
+    }
+
     pub(super) fn vertex_hits(&self, mesh: &Mesh, vertex: u32) -> Hits {
-        let mut hits = Hits::default();
-        for face in self.visible_faces(mesh, vertex) {
-            if let Some(corner) = mesh.triangles[face].iter().position(|&v| v == vertex) {
-                hits.points.push(self.fans[3 * face + corner]);
-            }
-        }
-        hits
+        Hits { points: self.vertex_fans(mesh, vertex).collect(), ..Default::default() }
     }
 
     // The layout stores each continuous edge only on its first face.

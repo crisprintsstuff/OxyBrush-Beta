@@ -42,6 +42,27 @@ all its points, edges and faces. Until the selection changes, each switch
 uses the original selection, so returning to the original mode restores
 even a single point or a partial border.
 
+### Highlight matching seam
+
+In **Inspect**, select a point or border edge in the UV pane. A violet ring
+marks each other visible copy of the same mesh vertex. A thick violet line
+with a midpoint dot identifies the opposite edge, including along a selected
+border run. Turn this overlay off under **Select… → Highlight matching seam**.
+It starts on and belongs to the view.
+
+Match by source vertex IDs and UV connectivity. Coincident positions alone
+cannot match. An edge needs exactly two incident faces and separate UV
+sides. Skip open rims, continuous edges and ambiguous non-manifold edges.
+Keep selected copies in their selection colors. A model pick that already
+selects every copy needs no extra marks.
+
+Cache the matching corner IDs until selection, layout or mesh visibility
+changes. Draw them in the existing wire pass with current shell visibility
+and preview coordinates. Hide the overlay during seam marking, paint and
+layout review. These hints never expand a selection or change the side
+held by Stitch. Stitch still checks whether the join
+can fit without overlap.
+
 ### Frame selected UVs
 
 In **Paint → UV view → Inspect**, use **Frame selected** beside the island
