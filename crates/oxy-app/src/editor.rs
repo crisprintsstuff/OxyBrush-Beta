@@ -17042,6 +17042,19 @@ mod tests {
     }
 
     #[test]
+    fn uv_series_grow_menu_extends_a_face_on_one_side_only() {
+        let (mut ed, ctx) = uv_series_card();
+        click_uv_button(&mut ed, &ctx, "UV points");
+        // A full shell cannot grow through the coincident source seam.
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        click_uv_button(&mut ed, &ctx, "Select…");
+        uv_frame(&mut ed, &ctx, vec![]);
+        click_uv_button(&mut ed, &ctx, "Grow");
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         use egui::{Event, Modifiers, PointerButton};
         for cancel in [true, false] {

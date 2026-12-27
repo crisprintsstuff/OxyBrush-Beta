@@ -1288,7 +1288,17 @@ impl UvView {
         let pending = self.pending_transform();
         let showing_components = self.draft.is_none() && (self.layout_job.is_none() || pending.is_some());
         ui.horizontal_wrapped(|ui| {
-            ui.strong("UVs");
+            if showing_components && self.seam_tool==SeamTool::Inspect && !self.regions.enabled && self.layout.is_some() {
+                ui.menu_button("Select…", |ui| {
+                    for (label,grow) in [("Grow",true),("Shrink",false)]{
+                        if ui.add_enabled(pending.is_none() && self.selection_count()>0 && self.component!=Component::Shell,egui::Button::new(label))
+                            .on_disabled_hover_text("Select UV points, edges or faces").clicked(){
+                            self.resize_selection(grow);
+                            ui.close();
+                        }
+                    }
+                });
+            }else{ui.strong("UVs");}
             if self.draft.is_some() {
                 return;
             }

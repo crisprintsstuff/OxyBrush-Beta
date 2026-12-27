@@ -1277,3 +1277,11 @@ choose the center in the positive direction. With bounds enabled, use
 the nearest center inside the base tile. Preserve unrelated UVs. Reject
 collapsed triangles, flipped winding, unintended welds and pinned
 selections. This is a single undoable edit and never repacks shells.
+
+### Grow and shrink UV selection
+
+Grow includes neighboring components. Shrink removes selected components
+adjacent to unselected ones. Points follow polygon edges, edges meet at
+a welded UV point and faces share a UV edge. Stop at UV cuts. Coincident
+coordinates alone never connect shells. Whole shells have no further UV
+neighbors. Selection commands do not edit geometry, pins or history.
