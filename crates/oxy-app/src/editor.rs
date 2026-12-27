@@ -12987,7 +12987,11 @@ const IMPORT_BACKGROUND_BYTES: u64 = 1024 * 1024;
 
 fn import_runs_on_worker(paths: &[PathBuf]) -> bool {
     // A small glTF descriptor can reference a much larger external buffer.
-    if paths.iter().any(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))) {
+    // GNM archives can contain highly compressed template arrays.
+    if paths
+        .iter()
+        .any(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("npz")))
+    {
         return true;
     }
     let bytes = paths.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>();
@@ -28712,6 +28716,80 @@ Connections: {
         e.undo();
         assert!(e.scene.pieces.is_empty());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn gnm_import_is_undoable_and_the_saved_mesh_is_independent() {
+        let dir = import_dir("gnm");
+        let path = dir.join("Card.NPZ");
+        std::fs::write(&path, include_bytes!("../../oxy-io/tests/data/gnm_card.npz")).unwrap();
+        let mut e = editor();
+        e.open_dropped(std::slice::from_ref(&path));
+        assert!(e.job.is_some());
+        wait_job(&mut e);
+        assert_eq!(e.scene.pieces.len(), 2, "{}", e.status);
+        assert_eq!(e.scene.active().name, "Card");
+        let original = e.scene.active().mesh.to_data();
+        assert_eq!(original.uv.len(), 4);
+        assert_eq!(e.scene.active().mesh.quad_diagonals_ref().len(), 2);
+        std::fs::remove_file(&path).unwrap();
+        e.undo();
+        assert_eq!(e.scene.pieces.len(), 1);
+        e.redo();
+        assert_eq!(e.scene.active().mesh.to_data(), original);
+        let project = dir.join("card.oxb");
+        assert!(e.save(&project));
+        let mut reopened = editor();
+        reopened.open(&project);
+        assert_eq!(reopened.scene.active().mesh.to_data(), original);
+        assert_eq!(reopened.scene.active().mesh.quad_diagonals_ref().len(), 2);
+        std::fs::write(&path, b"not a model").unwrap();
+        reopened.import(&path);
+        wait_job(&mut reopened);
+        assert_eq!(reopened.scene.pieces.len(), 2);
+        assert!(!reopened.can_undo());
+        assert!(reopened.status.contains("GNM"), "{}", reopened.status);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Google's original v4.0 Shape archives in OXY_GNM_DIR"]
+    fn gnm_v4_templates_round_trip() {
+        let root = PathBuf::from(std::env::var_os("OXY_GNM_DIR").expect("set OXY_GNM_DIR"));
+        let dir = import_dir("gnm-v4");
+        for (variant, vertices, quads) in
+            [("head", 17821, 17662), ("openxr_head", 17821, 17662), ("body", 37105, 37000)]
+        {
+            let mut e = editor();
+            let start = Instant::now();
+            e.open(&root.join(format!("gnm_{variant}.npz")));
+            wait_job(&mut e);
+            let mesh = &e.scene.active().mesh;
+            eprintln!("GNM {variant} imported in {:?} — {}", start.elapsed(), e.status);
+            assert_eq!(mesh.positions.len(), vertices);
+            assert_eq!(mesh.quad_diagonals_ref().len(), quads);
+            assert_eq!(mesh.triangles.len(), 2 * quads);
+            assert_eq!(mesh.uvs().len(), 2 * quads);
+            let mut counts = [0; 7];
+            for (uv, &group) in mesh.uvs().iter().zip(mesh.groups()) {
+                counts[group as usize - 1] += 1;
+                assert!(uv.iter().all(|p| p.x.floor() == (group - 1) as f32 && p.y.floor() == 0.));
+            }
+            assert_eq!(counts, [2 * (quads - 5252), 744, 768, 744, 768, 5656, 1824]);
+            let original = mesh.to_data();
+            e.undo();
+            assert_eq!(e.scene.pieces.len(), 1);
+            e.redo();
+            assert_eq!(e.scene.active().mesh.to_data(), original);
+            let project = dir.join(format!("{variant}.oxb"));
+            assert!(e.save(&project));
+            let mut reopened = editor();
+            reopened.open(&project);
+            let mesh = &reopened.scene.active().mesh;
+            assert_eq!(mesh.quad_diagonals_ref().len(), quads);
+            assert_eq!(mesh.to_data(), original);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

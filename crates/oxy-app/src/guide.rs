@@ -17,6 +17,11 @@ pub struct Topic {
 
 pub const TOPICS: &[Topic] = &[
     Topic {
+        title: "Google GNM templates",
+        keywords: "google gnm npz human body head openxr sculpt base mesh udim",
+        body: "Download gnm_head.npz, gnm_openxr_head.npz or gnm_body.npz from Google's gnm-v4 repository on Hugging Face (v4_0 folder). Drop the file into OxyBrush or use File > Import mesh as piece. Each template becomes a sculptable piece in its neutral pose. Save your project as .oxb to keep the mesh without the NPZ.\n\nThe seven face groups follow the skin, eyes, teeth and tongue UV tiles. Use Fit UVs to see them all. Pack into one tile for single-image painting. Rigging, expression controls and image fitting are outside this import.",
+    },
+    Topic {
         title: "Sculpting a character from OxyCharacter",
         keywords: "oxycharacter character link linked send back return morph accessory oxylink sidecar",
         body: "When OxyCharacter opens a character in OxyBrush, the top bar shows Linked to OxyCharacter.\n\n\
