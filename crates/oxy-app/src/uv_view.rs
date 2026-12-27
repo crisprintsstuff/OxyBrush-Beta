@@ -31,6 +31,7 @@ mod merge;
 mod packing;
 mod pins;
 mod regions;
+mod remap;
 mod seam_loop;
 mod seam_mirror;
 mod seam_path;
@@ -219,6 +220,7 @@ enum AlignSelection {
 }
 
 enum LayoutRequest {
+    Remap(remap::Edit),
     Project { options: Projection, whole: bool },
     FollowQuads(usize),
     Align(AlignMode, AlignSelection),
@@ -1648,6 +1650,17 @@ impl UvView {
             };
             self.island_editor.gesture(&response, &view, pivot, release.map(|(pos, _)| pos), &selection)
         });
+        if let Some(command) = self.island_editor.command.take()
+            && let Some(pivot) = transform_pivot
+        {
+            action = Some(LayoutAction::Edit(LayoutRequest::Remap(remap::Edit::new(
+                layout,
+                &transform_fans,
+                &self.selected,
+                command,
+                pivot,
+            ))));
+        }
         let submit = finished.or(typed).filter(|t| *t != DAffine2::IDENTITY);
         let live = pending.or(submit).or_else(|| self.island_editor.live_transform());
         if self.island_editor.live_unwrap
@@ -2183,7 +2196,8 @@ impl Editor {
         }
         let mesh = &self.scene.active().mesh;
         let transform = request.transform();
-        let constrained = transform.is_some() && self.uv_view.island_editor.bounds;
+        let constrained =
+            (transform.is_some() || matches!(request, LayoutRequest::Remap(_))) && self.uv_view.island_editor.bounds;
         let snapped_move = transform.is_some() && self.uv_view.island_editor.snapping();
         let source_islands = if matches!(
             &request,
@@ -2243,6 +2257,7 @@ impl Editor {
             transform,
             commit,
             preserve_selection: transform.is_some()
+                || matches!(request, LayoutRequest::Remap(_))
                 || unwrap_faces
                 || matches!(
                     request,
@@ -2260,6 +2275,7 @@ impl Editor {
             message: match &request {
                 LayoutRequest::Align(AlignMode::Straighten, _) => "Straightening UVs…",
                 LayoutRequest::Align(..) => "Aligning UVs…",
+                LayoutRequest::Remap(_) => "Transforming UVs…",
                 LayoutRequest::Unwrap => "Unwrapping…",
                 LayoutRequest::UnwrapRegion => "Unwrapping selected region…",
                 LayoutRequest::Project { options: Projection::Unwrap { .. }, .. } => "Unwrapping UVs…",
@@ -2501,6 +2517,9 @@ impl Editor {
                             (DraftOperation::Relax { previous_stretch }, corners, Vec::new())
                         })
                         .map_err(|error| error.to_string()),
+                    LayoutRequest::Remap(edit) => {
+                        edit.apply(&uvs, &pins).map(|(op, corners)| (op, corners, Vec::new()))
+                    }
                     LayoutRequest::Transform { islands, transform } => uv_edit::transform_corners_affine(
                         &uvs,
                         selected_faces.iter().map(|&face| (face, [true; 3])),
@@ -2743,12 +2762,14 @@ impl Editor {
             return self.apply_island_seams(plan, draft.proposed);
         }
         // Rounding a tiny gap to f32 must never weld a slit in a shell.
-        if matches!(draft.operation, DraftOperation::Pack(_) | DraftOperation::AverageScale { .. })
-            && self
-                .uv_view
-                .layout
-                .as_ref()
-                .is_none_or(|before| before.islands != draft.layout.islands || before.fans != draft.layout.fans)
+        if matches!(
+            draft.operation,
+            DraftOperation::Pack(_) | DraftOperation::AverageScale { .. } | DraftOperation::Transform { .. }
+        ) && self
+            .uv_view
+            .layout
+            .as_ref()
+            .is_none_or(|before| before.islands != draft.layout.islands || before.fans != draft.layout.fans)
         {
             self.status = "This edit would change UV connectivity. The layout is unchanged.".into();
             return false;

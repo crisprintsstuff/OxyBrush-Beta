@@ -16979,6 +16979,39 @@ mod tests {
         assert!(!ed.can_undo());
     }
 
+    fn uv_series_wait(ed: &mut Editor, ctx: &egui::Context) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !ed.can_undo() {
+            frame_uv_series(ed, ctx);
+            assert!(std::time::Instant::now() < until, "{}", ed.status);
+        }
+    }
+    fn frame_uv_series(ed: &mut Editor, ctx: &egui::Context) {
+        uv_frame(ed, ctx, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    #[test]
+    fn uv_series_flip_both_axes_preserves_other_shell_and_undo() {
+        for (axis, label) in ["Flip U", "Flip V"].into_iter().enumerate() {
+            let (mut ed, ctx) = uv_series_card();
+            let original = ed.scene.active().mesh.to_data();
+            uv_series_menu(&mut ed, &ctx, label);
+            uv_series_wait(&mut ed, &ctx);
+            let result = ed.scene.active().mesh.uvs();
+            for (&old, &new) in original.uv.iter().flatten().zip(result.iter().flatten()) {
+                if old.x > 0.5 {
+                    assert_eq!(new, old);
+                } else {
+                    assert!((old[axis] + new[axis] - [0.4, 1.][axis]).abs() < 1e-5);
+                    assert_eq!(new[1 - axis], old[1 - axis]);
+                }
+            }
+            ed.undo_scene();
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+        }
+    }
+
     #[test]
     fn uv_live_unwrap_drag_previews_then_cancels_or_records_one_exact_edit() {
         use egui::{Event, Modifiers, PointerButton};
