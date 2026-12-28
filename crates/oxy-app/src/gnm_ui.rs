@@ -40,6 +40,7 @@ pub(crate) enum Session {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     Body,
+    Face,
     Identity,
     Expression,
     Pose,
@@ -84,6 +85,7 @@ pub(crate) struct Draft {
     pending: Option<(Frame, Reply<Preview>)>,
     page: Page,
     anatomy: Option<anatomy::Anatomy>,
+    face: Option<anatomy::Anatomy>,
     identity_presets: presets::Panel,
     expression_presets: presets::Panel,
     pose_presets: presets::PosePanel,
@@ -282,6 +284,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>, portrait: Option<(PathB
         let identity_presets = presets::Panel::new(root.as_deref(), archive, "identity", identity);
         let expression_presets = presets::Panel::new(root.as_deref(), archive, "expression", expression);
         let pose_presets = presets::PosePanel::new(root.as_deref(), archive, &shape);
+        let face = anatomy::Anatomy::face(&shape, &weights);
         let anatomy = anatomy::Anatomy::new(&shape, &weights);
         Ok(Box::new(Draft {
             name,
@@ -305,6 +308,7 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>, portrait: Option<(PathB
             pending: None,
             page: if anatomy.is_some() { Page::Body } else { Page::Identity },
             anatomy,
+            face,
             identity_presets,
             expression_presets,
             pose_presets,
@@ -492,10 +496,16 @@ impl Draft {
         } else {
             ui.weak("Keep the NPZ to edit saved controls later.");
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let previous = self.page;
             if self.anatomy.is_some() {
                 ui.selectable_value(&mut self.page, Page::Body, "Body");
+            }
+            if self.face.is_some() && ui.selectable_value(&mut self.page, Page::Face, "Face").changed() {
+                self.face = anatomy::Anatomy::face(&self.shape, &self.weights);
+                if self.face.is_none() {
+                    self.page = Page::Identity;
+                }
             }
             ui.selectable_value(&mut self.page, Page::Identity, "Identity");
             ui.selectable_value(&mut self.page, Page::Expression, "Expression");
@@ -506,9 +516,16 @@ impl Draft {
                 self.search.clear();
             }
         });
-        if self.page == Page::Body
-            && let Some(anatomy) = &mut self.anatomy
-        {
+        if let Some(anatomy) = match self.page {
+            Page::Body => self.anatomy.as_mut(),
+            Page::Face => self.face.as_mut(),
+            _ => None,
+        } {
+            ui.weak(if self.page == Page::Body {
+                "Height is estimated in the standing pose."
+            } else {
+                "Changes from neutral in millimetres."
+            });
             anatomy.sync_if_needed(&self.weights);
             if anatomy.show(ui, self.shape.channels(), &mut self.weights) {
                 self.identity_presets.end_blend();
@@ -858,7 +875,7 @@ pub(crate) fn set_test_weights(ed: &mut Editor, identity: f32, expression: f32) 
 }
 
 #[cfg(test)]
-pub(crate) use anatomy::test_anatomy;
+pub(crate) use anatomy::{test_anatomy, test_face};
 
 #[cfg(test)]
 pub(crate) use tests::{blend_saved_upper_body, exercise_pose_presets, exercise_presets};

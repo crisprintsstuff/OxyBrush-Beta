@@ -27,6 +27,7 @@ pub struct Shape {
     identity_count: usize,
     rig: Option<super::pose::Rig>,
     body: Option<super::BodyRig>,
+    face: Option<Vec<[f64; 4]>>,
 }
 
 impl Shape {
@@ -78,11 +79,17 @@ impl Shape {
         } else {
             (super::pose::Rig::read(&mut model, identity_count, source)?, None)
         };
-        Ok(Self { template, channels, identity_count, rig, body })
+        let face = face_metrics(&mut model, source, &channels[..identity_count])?;
+        Ok(Self { template, channels, identity_count, rig, body, face })
     }
 
     pub fn channels(&self) -> &[Channel] {
         &self.channels
+    }
+    /// Per identity coefficient, changes in cheek width, eye spacing,
+    /// nose projection and chin length in bind-space millimetres.
+    pub fn face_responses(&self) -> Option<&[[f64; 4]]> {
+        self.face.as_deref()
     }
     pub fn identity_count(&self) -> usize {
         self.identity_count
@@ -260,6 +267,59 @@ fn read_basis(model: &mut Model, name: &str, source: &[u32], rows: &mut [Channel
     Ok(())
 }
 
+// Project identity offsets onto named region centroids in bind space.
+// The Body and Head archives use different group indices.
+fn face_metrics(model: &mut Model, source: &[u32], channels: &[Channel]) -> Result<Option<Vec<[f64; 4]>>> {
+    let labels = model.array("vertex_group_names", "<U32", &[], 128)?;
+    let labels = labels.as_chunks::<128>().0.iter().map(|s| unicode(s)).collect::<Result<Vec<_>>>()?;
+    let names = [
+        "left_cheek_region",
+        "right_cheek_region",
+        "left_eye",
+        "right_eye",
+        "nose_region",
+        "upper_lip_region",
+        "chin_region",
+    ];
+    let Some(indices) = names.iter().map(|name| labels.iter().position(|s| s == name)).collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let n = source.len();
+    let rows = model.floats("vertex_groups", &[n], labels.len())?;
+    if rows.len() != labels.len() * n {
+        return Ok(None);
+    }
+    let mut centers = Vec::new();
+    for index in indices {
+        let weights = &rows[index * n..(index + 1) * n];
+        let sum = weights.iter().map(|&w| w as f64).sum::<f64>();
+        if sum <= 0. || weights.iter().any(|&w| w < 0.) {
+            return Ok(None);
+        }
+        centers.push(source.iter().map(|&v| weights[v as usize] as f64 * 1000. / sum).collect::<Vec<_>>());
+    }
+    Ok(Some(
+        channels
+            .iter()
+            .map(|channel| {
+                if !(channel.name.starts_with("head_") || channel.name.starts_with("face_")) {
+                    return [0.; 4];
+                }
+                let mut response = [0.; 4];
+                for &(i, p) in channel.offsets() {
+                    let w = |j: usize| centers[j][i as usize];
+                    response[0] += (w(0) - w(1)) * p.x as f64;
+                    response[1] += (w(2) - w(3)) * p.x as f64;
+                    response[2] += (w(4) - (w(0) + w(1)) * 0.5) * p.z as f64;
+                    response[3] += (w(5) - w(6)) * p.y as f64;
+                }
+                response
+            })
+            .collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +328,7 @@ mod tests {
     fn gnm_pose_uses_identity_pivots_parent_rotations_and_named_eye_weights() {
         let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/gnm_card.npz"));
         let shape = Shape::read(path).unwrap();
+        assert!(shape.face_responses().is_none());
         assert!(shape.supports_head_pose());
         let offset = Vec3::new(2., 0., -1.);
         let weights = [2., -1., 0.5];

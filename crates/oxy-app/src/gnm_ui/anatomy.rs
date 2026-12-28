@@ -1,4 +1,4 @@
-//! OxyForm's Body page is a change of coordinates on the native identity
+//! OxyForm's Body and Face pages are a change of coordinates on the native identity
 //! sliders. The native weights remain the only input to preview and save.
 use glam::Vec3;
 use oxy_io::gnm::{Channel, Shape};
@@ -110,6 +110,45 @@ fn build_direction(points: &[Vec3], channels: &[Channel], floor: f32, height: f3
 }
 
 impl Anatomy {
+    // For four region measurements M, Mᵀ(M Mᵀ)⁻¹ gives the smallest
+    // coefficient change for each isolated millimetre. Hold saturated
+    // photo/preset channels aside so they cannot lock all four sliders.
+    pub(super) fn face(shape: &Shape, weights: &[f32]) -> Option<Self> {
+        use glam::{DMat4, DVec4};
+        let rows = shape.face_responses()?;
+        let mut gram = DMat4::ZERO;
+        let columns: Vec<_> = rows
+            .iter()
+            .zip(weights)
+            .map(|(&r, &w)| {
+                let c = if w.abs() >= 2.9999 { DVec4::ZERO } else { DVec4::from_array(r) };
+                gram += DMat4::from_cols(c * c.x, c * c.y, c * c.z, c * c.w);
+                c
+            })
+            .collect();
+        if gram.determinant() < 1e-9 || !gram.is_finite() {
+            return None;
+        }
+        let inverse = gram.inverse();
+        let mut controls = vec![];
+        for (index, (label, hint, span)) in [
+            ("Cheek width", "Distance between cheek centers.", 14.),
+            ("Eye spacing", "Distance between the two eye regions.", 8.),
+            ("Nose projection", "Forward movement relative to the cheeks.", 8.),
+            ("Chin length", "Vertical distance from upper lip to chin.", 10.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let measure = rows.iter().map(|r| r[index]).collect();
+            let step = columns.iter().map(|v| v.dot(inverse.col(index))).collect();
+            controls.push(Control { label, hint, unit: " mm", neutral: 0., span, measure, step });
+        }
+        let mut result = Self { controls, working: vec![0.; rows.len()] };
+        result.sync(weights);
+        Some(result)
+    }
+
     pub(super) fn new(shape: &Shape, weights: &[f32]) -> Option<Self> {
         shape.body_rig()?;
         let points = &shape.template().positions;
@@ -148,9 +187,8 @@ impl Anatomy {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, channels: &[Channel], weights: &mut [f32]) -> bool {
         let mut changed = false;
-        ui.weak("Height is estimated in the standing pose.");
         egui::ScrollArea::vertical()
-            .id_salt("body_controls")
+            .id_salt(self.controls[0].label)
             .max_height(ui.ctx().viewport_rect().height() * 0.55)
             .show(ui, |ui| {
                 for control in &self.controls {
@@ -234,6 +272,14 @@ fn axes(names: &[&str], height: f64, rise: Vec<f64>, build: Vec<f64>) -> Option<
             step: shift,
         },
     ];
+    let mut arm_balance = group(&["left_elbow", "right_elbow"])?;
+    for (w, forearm) in arm_balance.iter_mut().zip(group(&["left_hand", "right_hand"])?) {
+        *w -= forearm;
+    }
+    let hands = names
+        .iter()
+        .map(|n| f64::from(n.starts_with("skel_left_hand_") || n.starts_with("skel_right_hand_")))
+        .collect();
     for (label, hint, mask, scale) in [
         (
             "Arm length",
@@ -249,14 +295,31 @@ fn axes(names: &[&str], height: f64, rise: Vec<f64>, build: Vec<f64>) -> Option<
         ),
         ("Hip width", "Distance from the pelvis to the leg joints.", group(&["left_leg", "right_leg"])?, 0.01),
         ("Build", "Move left for a leaner build or right for a fuller build.", build, 0.02),
+        ("Arm balance", "Lengthen upper arms while shortening forearms, or vice versa.", arm_balance, 0.01),
+        ("Finger length", "Scale both sets of finger bones together.", hands, 0.01),
     ] {
         let norm = dot(&mask, &mask);
+        if norm == 0. {
+            continue;
+        }
         let measure = mask.iter().map(|m| m / (scale * norm)).collect();
         let correction = dot(&rise, &mask);
         let step = mask.iter().zip(&stature).map(|(m, h)| scale * (m - h * correction)).collect();
         controls.push(Control { label, hint, unit: "%", neutral: 0., span: 100., measure, step });
     }
     Some(controls)
+}
+
+#[cfg(test)]
+pub(crate) fn test_face(ed: &mut super::Editor, target: Option<f64>) -> f64 {
+    let Some(super::Session::Ready(d)) = ed.gnm.as_mut() else { panic!("no draft") };
+    let a = d.face.as_mut().unwrap();
+    a.sync_if_needed(&d.weights);
+    let c = &a.controls[2];
+    if let Some(v) = target {
+        c.set(v, &mut a.working, &mut d.weights, d.shape.channels());
+    }
+    c.value(&a.working)
 }
 
 #[cfg(test)]
@@ -273,6 +336,34 @@ pub(crate) fn test_anatomy(ed: &mut super::Editor, edits: &[(usize, f64)]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Google v4 templates"]
+    fn gnm_face_measurements_are_independent() {
+        let root = std::path::PathBuf::from(std::env::var_os("OXY_GNM_DIR").unwrap());
+        for file in ["gnm_head.npz", "gnm_openxr_head.npz", "gnm_body.npz"] {
+            let shape = Shape::read(&root.join(file)).unwrap();
+            let mut weights = vec![0.; shape.channels().len()];
+            if shape.body_rig().is_some() {
+                assert_eq!(Anatomy::new(&shape, &weights).unwrap().controls.len(), 8);
+            }
+            weights[shape.identity_count()] = 0.3;
+            let original = weights.clone();
+            let mut a = Anatomy::face(&shape, &weights).expect(file);
+            for (i, c) in a.controls.iter().enumerate() {
+                c.set(1., &mut a.working, &mut weights, shape.channels());
+                let check = Anatomy::face(&shape, &weights).unwrap();
+                for (j, other) in check.controls.iter().enumerate() {
+                    assert!((other.value(&check.working) - f64::from(j <= i)).abs() < 1e-4, "{file} {}", other.label);
+                }
+            }
+            assert_ne!(shape.evaluate(&original).unwrap().positions, shape.evaluate(&weights).unwrap().positions);
+            for c in &a.controls {
+                c.set(0., &mut a.working, &mut weights, shape.channels());
+            }
+            assert_eq!(weights, original);
+        }
+    }
 
     #[test]
     fn gnm_anatomy_respects_native_limits_asymmetry_and_independent_resets() {

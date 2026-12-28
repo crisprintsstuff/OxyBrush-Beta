@@ -29257,7 +29257,8 @@ Connections: {
                 / torso.len() as f32
         };
         gnm::set_test_weights(&mut e, 0., 0.6);
-        let targets = [180., 2.5, 7., 10., 6., 50.];
+        assert!((gnm::test_face(&mut e, Some(1.)) - 1.).abs() < 1e-4);
+        let targets = [180., 2.5, 7., 10., 6., 50., 3., -5.];
         let edits: Vec<_> = targets.into_iter().enumerate().collect();
         let check_values = |values: Vec<f64>| {
             for (a, b) in values.into_iter().zip(targets) {
@@ -29287,6 +29288,7 @@ Connections: {
         wait_gnm(&mut e);
         assert_eq!(e.preview_in_place(), Some(id));
         check_values(gnm::test_anatomy(&mut e, &[]));
+        assert!((gnm::test_face(&mut e, None) - 1.).abs() < 1e-4);
         assert_eq!(gnm::preview(&e).unwrap().to_data(), first);
         gnm::test_anatomy(&mut e, &[(5, 0.)]);
         wait_gnm(&mut e);
