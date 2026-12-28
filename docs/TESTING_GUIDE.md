@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush 6.5.0-beta.2 Renaissance](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.2).
+Download [OxyBrush 6.5.0-beta.3 Renaissance](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.3).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush 6.5.0-beta.2 Renaissance](https://github.com/crisprintsstuff/
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.5.0-beta.2-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.5.0-beta.3-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -111,6 +111,20 @@ Pack a cube at 256 px with a four-pixel gutter. Verify six shells with at least 
 2. Ctrl/Cmd-click empty space to invert. Undo and drag a selection entirely off the model with Ctrl/Cmd held. For Curve, drag right to left above the sphere so the selected side is empty. The mask should clear. Undo and redo.
 3. With Curve and a mask present, hold Ctrl/Cmd and press the first point. Tap Alt/Option before releasing the pointer, then click the next point. Check that the mask stays unchanged until Enter. Repeat with Esc to cancel.
 4. Enable **Mask key on empty space** in the keymap. Verify that a Ctrl/Cmd-drag from empty space onto the model clears the mask and a click still inverts it. Restore the original setting.
+
+## 6.5.0-beta.3 Renaissance workflow
+
+### OxyForm templates, portraits and export
+
+1. Open **OxyForm → Template manager**. Download and install the Head and Body templates. Try reinstalling Head with a different file. Check that OxyBrush rejects it and that **Open** still loads the original Head.
+2. For photo testing, install GMR Head and follow the [local setup](rfcs/0090-gnm-shape.md#local-setup). Choose **Head from photo…** with one centered portrait. Adjust **Nose projection** by 1 mm. Check that the other three Face readings and the expression stay steady.
+3. Apply, undo, redo and save. Reopen the project without the photo. Use **Reopen controls…** with the original Head NPZ and compare the face and expression to the saved result.
+4. On Body, change **Arm balance** and **Finger length**. Bend an elbow. After the preview settles, choose **Export rigged FBX…**. Reset the pose and export a second file. Reimport both and compare their bind poses, UVs and 64 joints. Repeat with Head and check for four joints. Report which application you used for import.
+
+### UV winding and junction clusters
+
+- Use a mesh with one mirrored UV shell. Pin a point and open **UV checks → Winding**. Check that the mirrored shell is blue. Try **Select mirrored**, then close the check and verify that the selection remains and the pin has stayed put. On a folded shell, use **Select opposite** to pick the orange faces.
+- In OxyRemesh, preview a character at 25,000 and 100,000 faces. Toggle **Show junctions → Clusters only** on each result. Confirm that the filter changes only the markers. Apply one result and undo. Check that the original mesh and UVs return.
 
 ## 6.5.0-beta.2 Renaissance workflow
 
