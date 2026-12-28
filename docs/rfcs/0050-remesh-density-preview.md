@@ -30,3 +30,18 @@ copied ([CLEAN_ROOM.md](../CLEAN_ROOM.md)).
 ## Out of scope
 
 Copying another product’s overlay look, icons, or trademarked names.
+
+## Fixed voxel spacing (#365)
+
+The **Resolution** slider sets the voxel count across the piece's reference
+length. Remember that length per piece in this document session, before a
+gizmo changes the mesh or on first use of Voxel Remesh. A duplicate inherits
+its source's reference. **Fit to piece** takes the current longest dimension
+as the new reference. Changing the resolution still adjusts detail.
+
+Use the same model-space spacing for all three preview axes, the triangle
+estimate, shell guidance and both remesh engines. Subsample the grid by an
+integer stride for readability. Show the effective count across the current
+piece. Refuse settings outside the engine's range before launching a job
+and explain how to fit again. Keep the previous resolution behavior for
+multi-piece fusion, Booleans, OxyRemesh and scripted explicit resolutions.

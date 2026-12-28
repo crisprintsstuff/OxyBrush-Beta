@@ -975,7 +975,7 @@ pub mod plain {
     pub const RADIAL_AXIS: &str = "The axis the radial copies go around.";
     pub const SYM_RECENTER: &str = "Put this piece's mirror planes through the middle of its shape. Use it after moving the whole piece, or if mirroring lands in the wrong place.";
     pub const SYM_WORLD: &str = "Put this piece's mirror planes back through the world origin (0, 0, 0).";
-    pub const REMESH_RES: &str = "Voxel grid size for remeshing. Higher keeps more detail.";
+    pub const REMESH_RES: &str = "Cells across the reference size. Scaling the piece keeps voxel size fixed. Fit to piece resets the reference to its current size.";
     pub const SELECTION_RECT: &str =
         "The selection is a rectangle. With Plane Clip, Line Split or Cut Away, drag this shape as a cutter.";
     pub const SELECTION_LASSO: &str = "The selection is a lasso: draw round what you want. With Plane Clip, Line Split or Cut Away, drag this shape as a cutter.";

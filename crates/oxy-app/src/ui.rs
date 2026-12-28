@@ -8988,10 +8988,7 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
     ui.label(RichText::new("Voxel remesh").small().weak());
     ui.horizontal(|ui| {
         ui.label("Resolution");
-        let max_res = match ed.remesh_engine {
-            oxy_topo::RemeshEngine::Vdb => 1024,
-            oxy_topo::RemeshEngine::RegularGrid => oxy_topo::MAX_RESOLUTION,
-        };
+        let max_res = ed.remesh_engine.max_resolution();
         if tips::hover(
             ui.add(crate::widgets::Bar(egui::Slider::new(&mut ed.remesh_resolution, 32..=max_res))),
             plain::REMESH_RES,
@@ -9001,6 +8998,20 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
             ed.remesh_density_uses_oxyremesh = false;
         }
     });
+    if let Some(h) = ed.voxel_size() {
+        let extent = ed.scene.active().mesh.bounds().extent().max_element();
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("Voxel size {h:.6} · {:.0} across", extent / h));
+            if ui
+                .small_button("Fit to piece")
+                .on_hover_text("Use this piece’s current size as the new reference for Resolution.")
+                .clicked()
+            {
+                ed.fit_voxel_grid();
+                ed.remesh_density_uses_oxyremesh = false;
+            }
+        });
+    }
     tips::check_plain(
         ui,
         &mut ed.show_remesh_density,
@@ -9076,10 +9087,7 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                         );
                     }
                 });
-                let h = ed
-                    .scene
-                    .try_active()
-                    .map(|p| p.mesh.bounds().extent().max_element() / ed.remesh_resolution.max(1) as f32);
+                let h = ed.voxel_size();
                 if h.is_some_and(|h| ed.remesh_shell_thickness < 1.5 * h) {
                     ui.label(
                         RichText::new("Thinner than about two voxels: raise the resolution for a clean wall")
@@ -9105,8 +9113,14 @@ fn topology_section(ui: &mut Ui, ed: &mut Editor, busy: bool) {
                     });
             });
         });
+    let spacing_error = ed.voxel_size().and_then(|h| {
+        ed.remesh_options().check_voxel_size(ed.scene.active().mesh.bounds().extent().max_element(), h).err()
+    });
+    if let Some(error) = &spacing_error {
+        ui.colored_label(ui.visuals().warn_fg_color, error.to_string());
+    }
     ui.horizontal_wrapped(|ui| {
-        if tips::button_on_km(ui, &ed.keymap, !busy, "Remesh", Cmd::Remesh).clicked() {
+        if tips::button_on_km(ui, &ed.keymap, !busy && spacing_error.is_none(), "Remesh", Cmd::Remesh).clicked() {
             ed.remesh_active();
         }
         if tips::button(ui, "Subdivide once", Cmd::SubdivideOnce).clicked() {
@@ -9939,11 +9953,25 @@ fn remesh_density_divisions(ed: &Editor, extent: Vec3) -> u32 {
     (8.0 + 8.0 * (cells.max(1.0) / reference).log2()).round().clamp(2.0, 48.0) as u32
 }
 
+/// Show a fixed integer multiple of the real voxel pitch. Bound the
+/// number of lines even if a scale drag exceeds the allowed job size.
+fn voxel_preview_step(ed: &Editor, extent: Vec3) -> Option<f32> {
+    let h = ed.voxel_size()?;
+    let divisions = remesh_density_divisions(ed, extent);
+    let stride = (ed.remesh_resolution as f32 / divisions as f32).ceil().max(1.0);
+    let limit = (extent.max_element() / h / 128.0).ceil();
+    let step = h * stride.max(limit);
+    (step.is_finite() && step > 0.0).then_some(step)
+}
+
 /// Remesh / OxyRemesh density preview (#552): a wire grid of the current
 /// voxel (or field-cell) size drawn on the active piece's bounds.
-fn remesh_density_overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
+fn remesh_density_overlay(ui: &egui::Ui, ed: &mut Editor, canvas: egui::Rect) {
     if !ed.show_remesh_density || ed.show_welcome {
         return;
+    }
+    if !ed.remesh_density_uses_oxyremesh {
+        ed.remember_remesh_extent(ed.scene.active_index());
     }
     let Some(piece) = ed.scene.try_active() else { return };
     if !piece.visible {
@@ -9951,8 +9979,6 @@ fn remesh_density_overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     }
     let bounds = piece.mesh.bounds();
     let extent = bounds.extent();
-    let divisions = remesh_density_divisions(ed, extent);
-    let min = bounds.min;
     let painter = ui.painter().with_clip_rect(canvas);
     let stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 200, 255, 90));
     let line = |a: Vec3, b: Vec3| {
@@ -9962,17 +9988,29 @@ fn remesh_density_overlay(ui: &egui::Ui, ed: &Editor, canvas: egui::Rect) {
     };
     // Three face-aligned grids through the AABB (xy / xz / yz slices at mid).
     let mid = bounds.center();
-    for i in 0..=divisions {
-        let t = i as f32 / divisions as f32;
-        let x = min.x + extent.x * t;
-        let y = min.y + extent.y * t;
-        let z = min.z + extent.z * t;
-        line(Vec3::new(x, min.y, mid.z), Vec3::new(x, min.y + extent.y, mid.z));
-        line(Vec3::new(min.x, y, mid.z), Vec3::new(min.x + extent.x, y, mid.z));
-        line(Vec3::new(x, mid.y, min.z), Vec3::new(x, mid.y, min.z + extent.z));
-        line(Vec3::new(min.x, mid.y, z), Vec3::new(min.x + extent.x, mid.y, z));
-        line(Vec3::new(mid.x, y, min.z), Vec3::new(mid.x, y, min.z + extent.z));
-        line(Vec3::new(mid.x, min.y, z), Vec3::new(mid.x, min.y + extent.y, z));
+    let divisions = remesh_density_divisions(ed, extent);
+    let voxel_step = voxel_preview_step(ed, extent);
+    for axis in 0..3 {
+        let draw_slice = |value| {
+            for along in [(axis + 1) % 3, (axis + 2) % 3] {
+                let mut a = mid;
+                a[axis] = value;
+                a[along] = bounds.min[along];
+                let mut b = a;
+                b[along] = bounds.max[along];
+                line(a, b);
+            }
+        };
+        if ed.remesh_density_uses_oxyremesh {
+            for i in 0..=divisions {
+                draw_slice(bounds.min[axis] + extent[axis] * (i as f32 / divisions as f32));
+            }
+        } else if let Some(step) = voxel_step {
+            let half = (0.5 * extent[axis] / step).floor() as i32;
+            for i in -half..=half {
+                draw_slice(mid[axis] + i as f32 * step);
+            }
+        }
     }
 }
 
@@ -13103,6 +13141,21 @@ mod tests {
         }
         assert!(contrast_ratio([255, 255, 255], Color32::BLACK) > 20.0);
         assert!(contrast_ratio([200, 200, 200], Color32::from_gray(210)) < 3.0);
+    }
+
+    #[test]
+    fn voxel_preview_spacing_is_cubic_and_does_not_stretch_with_the_piece() {
+        let mut ed = Editor::for_tests();
+        ed.remesh_resolution = 128;
+        ed.fit_voxel_grid();
+        let h = ed.voxel_size().unwrap();
+        let extent = Vec3::new(2.0, 1.0, 0.5);
+        let step = voxel_preview_step(&ed, extent).unwrap();
+        assert_eq!((step / h).fract(), 0.0);
+        assert_eq!(voxel_preview_step(&ed, extent * 2.0), Some(step));
+        assert_eq!(voxel_preview_step(&ed, extent * Vec3::new(0.5, 2.0, 1.0)), Some(step));
+        let huge = extent * 1e6;
+        assert!(huge.x / voxel_preview_step(&ed, huge).unwrap() <= 128.001);
     }
 
     #[test]
