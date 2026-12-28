@@ -187,6 +187,7 @@ enum DialogReply {
         draft_id: u64,
         imported: Option<Result<crate::text_geometry_ui::InputFile, String>>,
     },
+    InstalledGnm(Option<Result<String, String>>),
     LoadGnm {
         photo: bool,
         doc_id: u64,
@@ -2496,6 +2497,18 @@ impl App {
                 if self.dialog_active || !crate::gnm_ui::available(ed) {
                     return;
                 }
+                if let crate::gnm_ui::Request::Install(asset) = request {
+                    let mut dialog = rfd::AsyncFileDialog::new()
+                        .set_title("OxyForm — install a downloaded Google v4.0 file")
+                        .add_filter("OxyForm model", &[asset.filter()]);
+                    if let Some(g) = &self.gfx {
+                        dialog = dialog.set_parent(&g.window);
+                    }
+                    self.spawn_dialog(dialog.pick_file(), move |path| {
+                        DialogReply::InstalledGnm(path.map(|p| asset.install(&p)))
+                    });
+                    return;
+                }
                 let doc_id = ed.id;
                 let target = if edit {
                     let Some(id) = crate::gnm_ui::editable(ed) else {
@@ -2725,6 +2738,10 @@ impl App {
                 DialogReply::ExportAlpha(Some(p)) => self.editor.export_alpha(&p),
                 DialogReply::LoadTextGeometry { doc_id, draft_id, imported: Some(result) } => {
                     crate::text_geometry_ui::imported(&mut self.editor, doc_id, draft_id, result);
+                }
+                DialogReply::InstalledGnm(Some(result)) => {
+                    crate::gnm_ui::library::refresh(&self.egui_ctx);
+                    self.editor.status = result.unwrap_or_else(|e| e);
                 }
                 DialogReply::LoadGnm { photo, doc_id, target, path: Some(path) } if self.editor.id == doc_id => {
                     if photo {

@@ -1,5 +1,6 @@
 //! A local, document-owned OxyForm preview. Workers never modify the scene.
 mod anatomy;
+pub(crate) mod library;
 mod photo;
 mod presets;
 pub(crate) mod viewport;
@@ -27,6 +28,7 @@ type Reply<T> = Receiver<Result<T, String>>;
 pub enum Request {
     Add,
     Photo,
+    Install(library::Asset),
     Edit,
 }
 
@@ -726,6 +728,7 @@ fn start_panel(ui: &mut egui::Ui, ed: &mut Editor) {
         }
         ui.separator();
     }
+    library::show(ui, ed);
     ui.strong("New shape");
     ui.label("Use a local Google GNM v4.0 template.");
     if ui.add_enabled(idle, egui::Button::new("Choose template…")).clicked() {

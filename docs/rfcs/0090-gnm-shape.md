@@ -284,3 +284,16 @@ Discard cancelled results. Do not persist the photo, path or camera metadata.
 4. Reopen with the original Head NPZ. Neither the photo nor LiteRT is needed
    to edit the saved controls. For the optional integration test also set
    `OXYFORM_PORTRAIT` and run `cargo test --locked -p oxy-app --bin oxybrush gnm_photo_prediction -- --ignored`.
+
+## Template manager
+
+Keep one local library in the folder shown by OxyForm. Download opens
+Google's official HTTPS link in the system browser. OxyBrush makes no
+outbound requests. Pick the downloaded file with Install to copy it to
+the library. Verify length and SHA-256 against Google's published v4.0
+files while streaming to a temporary file on the dialog worker. Only a
+complete match can replace an existing file. No paths are added to projects.
+
+Use Open to start a managed shape. Use Refresh after adding or removing
+files externally. Reopen controls continues to accept original archives
+elsewhere. The optional model.tflite is only for Head from photo.
