@@ -1,5 +1,6 @@
 //! A local, document-owned OxyForm preview. Workers never modify the scene.
 mod anatomy;
+mod photo;
 mod presets;
 pub(crate) mod viewport;
 
@@ -25,6 +26,7 @@ type Reply<T> = Receiver<Result<T, String>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
     Add,
+    Photo,
     Edit,
 }
 
@@ -190,7 +192,7 @@ fn eligible(ed: &Editor, p: &Piece) -> bool {
 }
 
 pub(crate) fn start(ed: &mut Editor, path: PathBuf) {
-    load(ed, path, None);
+    load(ed, path, None, None);
 }
 
 pub(crate) fn edit(ed: &mut Editor, id: u64, path: PathBuf) {
@@ -198,7 +200,7 @@ pub(crate) fn edit(ed: &mut Editor, id: u64, path: PathBuf) {
         ed.status = "Select the original OxyForm piece again.".into();
         return;
     }
-    load(ed, path, Some(id));
+    load(ed, path, Some(id), None);
 }
 
 fn read_source(path: PathBuf, saved: Option<&GnmRecipe>) -> Result<(Shape, [u8; 32]), String> {
@@ -218,7 +220,15 @@ fn read_source(path: PathBuf, saved: Option<&GnmRecipe>) -> Result<(Shape, [u8; 
     Ok((Shape::read_file(file).map_err(|e| e.to_string())?, archive))
 }
 
-fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
+pub(crate) fn from_photo(ed: &mut Editor, image: PathBuf) {
+    let Some(dir) = photo::directory() else {
+        ed.status = "No local OxyForm folder available.".into();
+        return;
+    };
+    load(ed, dir.join("gnm_head.npz"), None, Some((dir, image)));
+}
+
+fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>, portrait: Option<(PathBuf, PathBuf)>) {
     if !available(ed) {
         return;
     }
@@ -240,7 +250,11 @@ fn load(ed: &mut Editor, path: PathBuf, id: Option<u64>) {
     let loading = worker(move || {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (shape, archive) = read_source(path, saved.as_deref())?;
-        let weights = saved.as_ref().map_or_else(|| vec![0.; shape.channels().len()], |r| r.weights.clone());
+        let weights = if let Some((dir, image)) = portrait {
+            photo::predict(&dir, &image, archive)?
+        } else {
+            saved.as_ref().map_or_else(|| vec![0.; shape.channels().len()], |r| r.weights.clone())
+        };
         let pose = saved.as_ref().map_or_else(HeadPose::default, |r| r.pose);
         let body = saved.as_ref().map_or_else(BodyPose::default, |r| r.body);
         let shown = Frame { weights: weights.clone(), pose, body };
@@ -717,6 +731,14 @@ fn start_panel(ui: &mut egui::Ui, ed: &mut Editor) {
     if ui.add_enabled(idle, egui::Button::new("Choose template…")).clicked() {
         ed.request_gnm = Some(Request::Add);
     }
+    if ui.add_enabled(idle, egui::Button::new("Head from photo…")).clicked() {
+        ed.request_gnm = Some(Request::Photo);
+    }
+    ui.weak("Local prediction · Choose one centered, closely cropped face with a small margin.");
+    ui.collapsing("Photo setup",|ui|{
+        ui.label("Use Python 3.12 with NumPy, Pillow and ai-edge-litert. Keep gnm_head.npz and GMR Head model.tflite together in this folder.");
+        if let Some(path)=photo::directory(){ui.label(path.display().to_string());}
+    });
     ui.add_space(8.);
     ui.label("Head and OpenXR Head");
     ui.weak("Adjust proportions, facial expressions, neck, head and gaze.");
@@ -757,7 +779,7 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
             Session::Loading(_) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Loading identity and expression…");
+                    ui.label("Preparing OxyForm preview…");
                 });
                 false
             }

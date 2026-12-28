@@ -188,6 +188,7 @@ enum DialogReply {
         imported: Option<Result<crate::text_geometry_ui::InputFile, String>>,
     },
     LoadGnm {
+        photo: bool,
         doc_id: u64,
         target: Option<u64>,
         path: Option<PathBuf>,
@@ -2490,6 +2491,7 @@ impl App {
                 });
             }
             UiAction::LoadGnm(request) => {
+                let photo = request == crate::gnm_ui::Request::Photo;
                 let edit = request == crate::gnm_ui::Request::Edit;
                 if self.dialog_active || !crate::gnm_ui::available(ed) {
                     return;
@@ -2504,17 +2506,23 @@ impl App {
                 } else {
                     None
                 };
-                let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title(if edit {
-                        "Edit OxyForm shape — choose the original NPZ"
-                    } else {
-                        "OxyForm — choose a Google GNM template"
-                    })
-                    .add_filter("Google GNM v4 template", &["npz", "NPZ"]);
+                let mut dialog = if photo {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("OxyForm — choose a centered portrait")
+                        .add_filter("Portrait", &["png", "jpg", "jpeg"])
+                } else {
+                    rfd::AsyncFileDialog::new()
+                        .set_title(if edit {
+                            "Edit OxyForm shape — choose the original NPZ"
+                        } else {
+                            "OxyForm — choose a Google GNM template"
+                        })
+                        .add_filter("Google GNM v4 template", &["npz", "NPZ"])
+                };
                 if let Some(g) = &self.gfx {
                     dialog = dialog.set_parent(&g.window);
                 }
-                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadGnm { doc_id, target, path });
+                self.spawn_dialog(dialog.pick_file(), move |path| DialogReply::LoadGnm { photo, doc_id, target, path });
             }
             UiAction::LoadSvg => {
                 if self.dialog_active {
@@ -2718,8 +2726,10 @@ impl App {
                 DialogReply::LoadTextGeometry { doc_id, draft_id, imported: Some(result) } => {
                     crate::text_geometry_ui::imported(&mut self.editor, doc_id, draft_id, result);
                 }
-                DialogReply::LoadGnm { doc_id, target, path: Some(path) } if self.editor.id == doc_id => {
-                    if let Some(id) = target {
+                DialogReply::LoadGnm { photo, doc_id, target, path: Some(path) } if self.editor.id == doc_id => {
+                    if photo {
+                        crate::gnm_ui::from_photo(&mut self.editor, path);
+                    } else if let Some(id) = target {
                         crate::gnm_ui::edit(&mut self.editor, id, path);
                     } else {
                         crate::gnm_ui::start(&mut self.editor, path);

@@ -29201,6 +29201,38 @@ Connections: {
     }
 
     #[test]
+    #[ignore = "requires OXYFORM_DIR, OXYFORM_PORTRAIT and local Python LiteRT"]
+    fn gnm_photo_prediction_reopens_without_photo_or_model() {
+        use crate::gnm_ui as gnm;
+        let root = PathBuf::from(std::env::var_os("OXYFORM_DIR").unwrap());
+        let portrait = PathBuf::from(std::env::var_os("OXYFORM_PORTRAIT").unwrap());
+        let mut e = editor();
+        e.new_tab("empty");
+        gnm::from_photo(&mut e, portrait);
+        wait_gnm(&mut e);
+        let mesh = gnm::preview(&e).unwrap().to_data();
+        gnm::apply(&mut e);
+        let recipe = e.scene.active().gnm_recipe.clone().unwrap();
+        for part in [&recipe.weights[..253], &recipe.weights[253..]] {
+            assert!(part.iter().any(|v| v.abs() > 0.001));
+        }
+        e.undo();
+        e.redo();
+        let dir = import_dir("gnm-photo");
+        let path = dir.join("head.oxb");
+        assert!(e.save(&path));
+        let mut reopened = editor();
+        reopened.open(&path);
+        assert_eq!(reopened.scene.active().gnm_recipe.as_ref(), Some(&recipe));
+        let id = gnm::editable(&reopened).unwrap();
+        gnm::edit(&mut reopened, id, root.join("gnm_head.npz"));
+        wait_gnm(&mut reopened);
+        assert_eq!(reopened.preview_in_place(), Some(id));
+        assert!(gnm::preview(&reopened).unwrap().to_data() == mesh);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires the original v4.0 Google Body archive in OXY_GNM_DIR"]
     fn gnm_anatomy_preserves_pose_expression_history_and_editable_reopen() {
         use crate::gnm_ui as gnm;
