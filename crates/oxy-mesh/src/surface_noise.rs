@@ -1,7 +1,7 @@
 //! Whole-piece Surface Noise (RFC 0045): displace along normals with
 //! procedural 3D noise. Pure Rust; no GPU.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
 /// Which procedural pattern to sample.
@@ -62,12 +62,17 @@ pub fn apply_surface_noise(
     let scale = opts.scale.clamp(0.01, 8.0);
     // Larger scale → lower frequency → broader bumps.
     let freq = 1.0 / (scale * size);
-    let octaves = opts.octaves.clamp(1, 8);
-    let seed = opts.seed;
-    let offset = opts.offset;
     displace_along_normals(original, normals, weights, size, opts.strength, |p| {
-        let q = (p + offset) * freq;
-        match opts.pattern {
+        opts.sample_pattern((p + opts.offset) * freq)
+    })
+}
+
+impl SurfaceNoiseOptions {
+    /// Sample at a point already transformed into pattern space.
+    pub fn sample_pattern(self, q: Vec3) -> f32 {
+        let octaves = self.octaves.clamp(1, 8);
+        let seed = self.seed;
+        match self.pattern {
             NoisePattern::Smooth => fbm3(q, octaves, seed),
             NoisePattern::Turbulent => {
                 let mut sum = 0.0;
@@ -87,6 +92,37 @@ pub fn apply_surface_noise(
                 (1.0 - d1.clamp(0.0, 1.0)) * 2.0 - 1.0
             }
         }
+    }
+}
+
+/// Sample corner heights, keeping one displacement per welded vertex.
+/// Unmapped vertices stay put. Reuse the first sample in the common case
+/// where all incident corners belong to the same UV island.
+pub fn displace_using_uvs(
+    mesh: &crate::Mesh,
+    original: &[Vec3],
+    normals: &[Vec3],
+    weights: &[f32],
+    extent: f32,
+    strength: f32,
+    sample: impl Fn(Vec2) -> f32 + Sync,
+) -> Vec<Vec3> {
+    displace_indexed(original, normals, weights, extent, strength, |v, _| {
+        let mut corners = mesh.vertex_triangles(v).iter().filter_map(|face| {
+            let tri = mesh.triangles[face as usize];
+            let corner = tri.iter().position(|&index| index == v)?;
+            let uv = mesh.uvs().get(face as usize)?[corner];
+            uv.is_finite().then_some(uv)
+        });
+        let Some(first) = corners.next() else { return 0.0 };
+        let height = sample(first);
+        let mut total = height;
+        let mut count = 1;
+        for uv in corners {
+            total += if uv == first { height } else { sample(uv) };
+            count += 1;
+        }
+        total / count as f32
     })
 }
 
@@ -99,12 +135,28 @@ pub fn displace_along_normals(
     strength: f32,
     sample: impl Fn(Vec3) -> f32 + Sync,
 ) -> Vec<Vec3> {
+    displace_indexed(original, normals, weights, extent, strength, |_, p| sample(p))
+}
+
+fn displace_indexed(
+    original: &[Vec3],
+    normals: &[Vec3],
+    weights: &[f32],
+    extent: f32,
+    strength: f32,
+    sample: impl Fn(u32, Vec3) -> f32 + Sync,
+) -> Vec<Vec3> {
     let amplitude = strength.clamp(-2.0, 2.0) * extent.max(1e-6) * 0.25;
     original
         .par_iter()
         .zip(normals.par_iter())
         .zip(weights.par_iter())
-        .map(|((&p, &n), &w)| if w <= 0.0 || amplitude == 0.0 { p } else { p + n * (sample(p) * amplitude * w) })
+        .enumerate()
+        .map(
+            |(i, ((&p, &n), &w))| {
+                if w <= 0.0 || amplitude == 0.0 { p } else { p + n * (sample(i as u32, p) * amplitude * w) }
+            },
+        )
         .collect()
 }
 
@@ -174,6 +226,23 @@ fn worley3(p: Vec3, seed: u32) -> (f32, f32) {
 mod tests {
     use super::*;
     use crate::primitives;
+
+    #[test]
+    fn uv_seams_combine_heights_without_sampling_between_islands() {
+        let mut mesh =
+            crate::Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y], vec![[0, 1, 2], [2, 1, 3]]);
+        let run = |mesh: &crate::Mesh| {
+            displace_using_uvs(mesh, &mesh.positions, &mesh.normals, &[1., 1., 0., 1.], 4., 1., |uv| uv.x * uv.x)
+        };
+        assert_eq!(run(&mesh), mesh.positions);
+        let mut uvs = vec![[Vec2::ZERO; 3], [Vec2::ONE; 3]];
+        assert!(mesh.swap_uvs(&mut uvs));
+        let result = run(&mesh);
+        for (i, &p) in result.iter().enumerate() {
+            let height = [0.0, 0.5, 0.0, 1.0][i];
+            assert_eq!(p, mesh.positions[i] + Vec3::Z * height);
+        }
+    }
 
     #[test]
     fn strength_zero_is_identity() {

@@ -6,7 +6,9 @@ use crate::editor::Editor;
 use crate::tips;
 use egui::RichText;
 use glam::{Mat2, Vec2, Vec3};
-use oxy_mesh::surface_noise::{NoisePattern, SurfaceNoiseOptions, apply_surface_noise, displace_along_normals};
+use oxy_mesh::surface_noise::{
+    NoisePattern, SurfaceNoiseOptions, apply_surface_noise, displace_along_normals, displace_using_uvs,
+};
 use oxy_sculpt::Alpha;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -37,6 +39,7 @@ pub struct SurfaceNoiseSettings {
     pub pattern: NoisePattern,
     pub use_mask: bool,
     invert: bool,
+    use_uvs: bool,
     alpha_plane: AlphaPlane,
     alpha_offset: Vec2,
     alpha_angle: f32,
@@ -53,6 +56,7 @@ impl Default for SurfaceNoiseSettings {
             pattern: d.pattern,
             use_mask: true,
             invert: false,
+            use_uvs: false,
             alpha_plane: AlphaPlane::default(),
             alpha_offset: Vec2::ZERO,
             alpha_angle: 0.0,
@@ -119,6 +123,9 @@ impl Editor {
             return false;
         }
         self.pointer_up();
+        if !self.scene.active().mesh.has_uvs() {
+            self.surface_noise.use_uvs = false;
+        }
         let doc = &mut self.documents[self.active_document];
         let piece = doc.scene.active();
         let mesh = &piece.mesh;
@@ -169,8 +176,31 @@ impl Editor {
             return;
         }
         let weights = Self::surface_noise_weights(&piece.mesh, settings.use_mask);
-        let positions = if let Some(alpha) = &session.alpha {
-            let rotation = Mat2::from_angle(-settings.alpha_angle.to_radians());
+        let rotation = Mat2::from_angle(-settings.alpha_angle.to_radians());
+        let positions = if settings.use_uvs {
+            if !piece.mesh.has_uvs() {
+                self.surface_noise_cancel_preview();
+                self.status = "Unwrap this piece before using UV mapping".into();
+                return;
+            }
+            displace_using_uvs(
+                &piece.mesh,
+                &session.original,
+                &session.normals,
+                &weights,
+                session.extent,
+                opts.strength,
+                |uv| {
+                    // Center on the UV tile. Alpha coordinates span -1..1.
+                    let q = rotation * ((uv - Vec2::splat(0.5)) / opts.scale.max(0.01) - settings.alpha_offset);
+                    if let Some(alpha) = &session.alpha {
+                        alpha.sample_wrapped(q * 2.0)
+                    } else {
+                        opts.sample_pattern(q.extend(0.0))
+                    }
+                },
+            )
+        } else if let Some(alpha) = &session.alpha {
             let frequency = 2.0 / (opts.scale * session.extent);
             displace_along_normals(&session.original, &session.normals, &weights, session.extent, opts.strength, |p| {
                 let uv = settings.alpha_plane.project(p - session.center) * frequency;
@@ -310,9 +340,25 @@ pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) -> bool {
                 }
             });
 
+            let has_uvs =
+                ed.surface_noise_session.as_ref().and_then(|s| ed.scene.get(s.piece)).is_some_and(|p| p.mesh.has_uvs());
+            ui.horizontal(|ui| {
+                ui.label("Mapping");
+                ui.selectable_value(&mut ed.surface_noise.use_uvs, false, "Piece");
+                ui.add_enabled_ui(has_uvs, |ui| {
+                    ui.selectable_value(&mut ed.surface_noise.use_uvs, true, "UV")
+                        .on_hover_text("Follow the piece’s UV layout. Shared vertices average the heights at seams.")
+                        .on_disabled_hover_text("Unwrap this piece in UV View first.");
+                });
+            });
+            let uv = ed.surface_noise.use_uvs;
             tips::hover(
                 ui.add(egui::Slider::new(&mut ed.surface_noise.scale, 0.05..=2.0).text("Scale")),
-                "Feature size relative to the piece. Larger = broader bumps.",
+                if uv {
+                    "Size in UV tiles. At 1 an alpha covers the whole 0–1 tile."
+                } else {
+                    "Feature size relative to the piece. Larger = broader bumps."
+                },
             );
             tips::hover(
                 ui.add(egui::Slider::new(&mut ed.surface_noise.strength, 0.0..=1.0).text("Strength")),
@@ -320,19 +366,30 @@ pub fn surface_noise_window(ctx: &egui::Context, ed: &mut Editor) -> bool {
             );
             ui.checkbox(&mut ed.surface_noise.invert, "Invert")
                 .on_hover_text("Reverse the displacement along the surface normals.");
-            if has_alpha {
+            if has_alpha && !uv {
                 ui.horizontal(|ui| {
                     ui.label("Projection plane");
                     for (plane, label) in [(AlphaPlane::Xy, "XY"), (AlphaPlane::Xz, "XZ"), (AlphaPlane::Yz, "YZ")] {
                         ui.selectable_value(&mut ed.surface_noise.alpha_plane, plane, label);
                     }
                 });
-                ui.add(egui::Slider::new(&mut ed.surface_noise.alpha_offset.x, -1.0..=1.0).text("X offset"));
-                ui.add(egui::Slider::new(&mut ed.surface_noise.alpha_offset.y, -1.0..=1.0).text("Y offset"));
+            }
+            if has_alpha || uv {
+                ui.add(egui::Slider::new(&mut ed.surface_noise.alpha_offset.x, -1.0..=1.0).text(if uv {
+                    "U offset"
+                } else {
+                    "X offset"
+                }));
+                ui.add(egui::Slider::new(&mut ed.surface_noise.alpha_offset.y, -1.0..=1.0).text(if uv {
+                    "V offset"
+                } else {
+                    "Y offset"
+                }));
                 ui.add(
                     egui::Slider::new(&mut ed.surface_noise.alpha_angle, -180.0..=180.0).text("Rotation").suffix("°"),
                 );
-            } else {
+            }
+            if !has_alpha {
                 tips::hover(
                     ui.add(egui::Slider::new(&mut ed.surface_noise.octaves, 1..=8).text("Octaves")),
                     "Finer detail layers for Smooth and Turbulent. Cellular ignores this.",
@@ -391,6 +448,71 @@ mod tests {
         let mut e = Editor::default();
         e.show_welcome = false;
         e
+    }
+
+    fn uv_editor() -> Editor {
+        let mut e = editor();
+        let mut mesh = oxy_mesh::Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![[0, 1, 2]]);
+        // U increases along Y, unrelated to the default XY projection.
+        let mut uvs = vec![[Vec2::splat(0.25), Vec2::new(0.25, 0.75), Vec2::new(0.75, 0.25)]];
+        assert!(mesh.swap_uvs(&mut uvs));
+        assert!(mesh.swap_uv_pins(&mut vec![1]));
+        e.scene.active_mut().mesh = mesh;
+        assert!(e.surface_noise_open());
+        e.surface_noise.use_uvs = true;
+        e.surface_noise.scale = 1.0;
+        e.surface_noise.strength = 1.0;
+        e
+    }
+
+    #[test]
+    fn uv_alpha_follows_layout_rotation_and_offset_and_preserves_pins_on_undo() {
+        let mut e = uv_editor();
+        let original = e.scene.active().mesh.positions.clone();
+        let uvs = e.scene.active().mesh.uvs().to_vec();
+        // Use the native minimum alpha size so import does not filter the two halves.
+        let pixels: [u8; 256] = std::array::from_fn(|i| if i % 16 < 8 { 0 } else { 255 });
+        e.surface_noise_set_alpha(Alpha::from_luma("Right", 16, 16, &pixels));
+        let raised = e.scene.active().mesh.positions.clone();
+        assert_eq!(raised, [Vec3::ZERO, Vec3::X, Vec3::Y + Vec3::Z * 0.25]);
+        e.surface_noise.alpha_angle = 90.0;
+        e.surface_noise_preview();
+        let rotated = e.scene.active().mesh.positions.clone();
+        assert!((rotated[1].z - 0.25).abs() < 1e-6);
+        assert!(rotated[2].z.abs() < 1e-6);
+        e.surface_noise.alpha_angle = 0.0;
+        e.surface_noise.alpha_offset.x = 0.5;
+        e.surface_noise_preview();
+        let preview = e.scene.active().mesh.positions.clone();
+        assert_eq!(preview, [Vec3::Z * 0.25, Vec3::X + Vec3::Z * 0.25, Vec3::Y]);
+        e.surface_noise_apply();
+        assert_eq!(e.scene.active().mesh.positions, preview);
+        e.undo();
+        assert_eq!(e.scene.active().mesh.positions, original);
+        e.redo();
+        assert_eq!(e.scene.active().mesh.positions, preview);
+        assert_eq!(e.scene.active().mesh.uvs(), uvs);
+        assert_eq!(e.scene.active().mesh.uv_pins(), [1]);
+    }
+
+    #[test]
+    fn uv_procedural_patterns_respect_masks_and_cancel_without_changing_the_piece() {
+        let mut e = uv_editor();
+        e.scene.active_mut().mesh.mask[1] = 1.0;
+        let original = e.scene.active().mesh.positions.clone();
+        for pattern in NoisePattern::ALL {
+            e.surface_noise.pattern = pattern;
+            e.surface_noise_preview();
+            let mesh = &e.scene.active().mesh;
+            assert_eq!(mesh.positions[1], original[1]);
+            let expected = e.surface_noise.options().sample_pattern(Vec3::new(0.25, -0.25, 0.0));
+            assert!((mesh.positions[2].z - expected * 0.25).abs() < 1e-6);
+        }
+        e.surface_noise_close();
+        assert_eq!(e.scene.active().mesh.positions, original);
+        assert!(e.scene.active_mut().mesh.swap_uvs(&mut vec![]));
+        assert!(e.surface_noise_open());
+        assert!(!e.surface_noise.use_uvs);
     }
 
     #[test]

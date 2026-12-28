@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **UV mapping for Surface Noise (#429).** Orient procedural patterns and imported alphas with the piece’s UV layout. Adjust scale, rotation and U/V offsets before applying.
+
 ### Fixed
 
 - **Graphics tablets (#480).** Windows Ink keeps pen contacts when tablet mapping is unavailable and uses normal brush strength when pressure is missing. Pen taps use the current contact position and recover after a focus change. Check the pressure range in Preferences → Pen & tablet.
