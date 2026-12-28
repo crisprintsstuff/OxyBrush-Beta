@@ -81,3 +81,13 @@ centered on the piece. Black pixels leave vertices in place and white pixels
 use the full displacement. **Invert** reverses both image and procedural
 displacement. Masking, preview, Apply, and Undo use the same path for both
 sources. [Stable #707](https://github.com/crisprintsstuff/OxyBrush/issues/707)
+
+## UV mapping (#429)
+
+**Piece** keeps 3D procedural noise and planar alpha mapping. **UV** uses
+the active piece's existing layout for either source. Scale 1 maps one
+alpha tile to 0–1. Rotate around the tile center and offset in tile units.
+Sample the individual corners of each shared vertex and average their
+heights so the sculpt stays welded across seams. Never average the UVs
+themselves, split the mesh or change the layout. Without UVs, explain how
+to unwrap the piece and leave the UV option disabled.

@@ -80,6 +80,7 @@ Shared SDF API last updated 2026-12-25 for [mesh smoothing](rfcs/0082-sdf-modeli
 | **OxyForm template manager** | ✅ [Details](rfcs/0090-gnm-shape.md#template-manager) Open official downloads in the browser, verify and install them locally, then open a template from the workspace. |
 | **OxyForm proportions** | ✅ [Details](rfcs/0090-gnm-shape.md#face-and-limb-proportions) Adjust cheek width, eye spacing, nose projection and chin length on supported templates. Body also gains arm balance and finger length. |
 | **Rigged OxyForm export** | ✅ [Details](rfcs/0090-gnm-shape.md#rigged-fbx-export) Save the current pose as a skinned FBX with UVs and four Head or 64 Body joints. |
+| **UV Surface Noise** | ✅ [RFC 0045](rfcs/0045-surface-noise.md#uv-mapping-429) Map procedural detail and tiled alphas along an existing unwrap with scale, offsets and rotation. |
 | **UV winding check** | ✅ [Details](rfcs/0067-texture-paint.md#inspect-uv-winding) Find local changes in UV orientation separately from mirrored shells and select matching faces on the model and in UV view. |
 | **OxyRemesh junction clusters** | ✅ [Details](rfcs/0044-auto-retopology.md#inspect-junction-clusters) Filter out isolated junctions and compare cluster counts and sizes across preview targets. |
 | **OxyForm anatomy** | ✅ [RFC 0090](rfcs/0090-gnm-shape.md#oxyform-and-anatomical-controls) Adjust standing height, limb proportions, shoulder and hip width and build on the Google GNM Body template. Reopen the saved identity with the same archive. |
