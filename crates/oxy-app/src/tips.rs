@@ -94,8 +94,8 @@ commands! {
     UndoPiece => "Undo on this piece", "Ctrl+Alt+Z", "Undo the last change to the active piece only, even if you changed other pieces since.";
     RedoPiece => "Redo on this piece", "Ctrl+Alt+Shift+Z", "Put back the last change to the active piece that you undid, leaving other pieces as they are.";
     AddText => "Extrude Text", "", "Turn typed text into a solid mesh piece.";
-    EditGnm => "Edit GNM shape", "", "Choose the original local NPZ to adjust saved identity and expression. Sculpted pieces stay safe as a separate copy.";
-    AddGnm => "GNM shape", "", "Adjust identity and expression on a local Google GNM v4 template before adding a sculptable piece.";
+    EditGnm => "Edit OxyForm shape", "", "Choose the original local NPZ to adjust saved identity and expression. Sculpted pieces stay safe as a separate copy.";
+    AddGnm => "OxyForm shape", "", "Adjust body proportions, identity, expression and pose on a local Google GNM v4 template before adding a sculptable piece.";
     AddSvg => "Extrude SVG", "", "Load filled vector outlines as a new extruded mesh piece.";
     AddSphere => "Add sphere piece", "", "Add a sphere as a new piece.";
     AddCube => "Add cube piece", "", "Add a cube as a new piece.";

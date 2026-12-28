@@ -52,6 +52,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.5.0~beta.2" date="2026-12-27" type="development">
+      <description>
+        <p>Shape and pose characters in OxyForm, refine UVs with Live Unwrap, and control mesh smoothing and color blending in SDF models.</p>
+      </description>
+      <url>https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.2</url>
+    </release>
     <release version="6.5.0~beta.1" date="2026-12-25" type="development">
       <description>
         <p>Pick UVs directly on the model, stitch and relax borders, and project cylindrical parts. Nest SDF groups and shape both edges of raised and engraved details.</p>

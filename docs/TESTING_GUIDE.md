@@ -5,7 +5,7 @@ and one honest report is a real contribution.
 
 ## 1. Install
 
-Download [OxyBrush 6.5.0-beta.1 Renaissance](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.1).
+Download [OxyBrush 6.5.0-beta.2 Renaissance](https://github.com/crisprintsstuff/OxyBrush-Beta/releases/tag/v6.5.0-beta.2).
 
 **macOS 11 or newer (Apple Silicon or Intel)**
 - Open `OxyBrush-…-macos-universal.dmg` and drag **OxyBrush** onto **Applications**.
@@ -20,7 +20,7 @@ Download [OxyBrush 6.5.0-beta.1 Renaissance](https://github.com/crisprintsstuff/
 **Linux**
 - Flatpak (recommended):
   ```bash
-  flatpak install --user OxyBrush-6.5.0-beta.1-linux-x86_64.flatpak
+  flatpak install --user OxyBrush-6.5.0-beta.2-linux-x86_64.flatpak
   flatpak run io.github.crisprintsstuff.OxyBrush
   ```
   The first install downloads the freedesktop runtime from Flathub, so you need the Flathub remote (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
@@ -111,6 +111,24 @@ Pack a cube at 256 px with a four-pixel gutter. Verify six shells with at least 
 2. Ctrl/Cmd-click empty space to invert. Undo and drag a selection entirely off the model with Ctrl/Cmd held. For Curve, drag right to left above the sphere so the selected side is empty. The mask should clear. Undo and redo.
 3. With Curve and a mask present, hold Ctrl/Cmd and press the first point. Tap Alt/Option before releasing the pointer, then click the next point. Check that the mask stays unchanged until Enter. Repeat with Esc to cancel.
 4. Enable **Mask key on empty space** in the keymap. Verify that a Ctrl/Cmd-drag from empty space onto the model clears the mask and a click still inverts it. Restore the original setting.
+
+## 6.5.0-beta.2 Renaissance workflow
+
+### OxyForm · Powered by Google GNM
+
+Use [Google’s local v4.0 templates](https://huggingface.co/google/gnm-v4/tree/main/v4_0). Keep the files separate from your test project.
+
+1. In the Workspaces layout, open **OxyForm > Choose template…** and select `gnm_body.npz`. Set Height to 180 cm, adjust Leg balance and Build, then reset just Build. Check that the height and leg balance stay put. Switch to **Identity** and save a preset.
+2. In **Pose**, turn on **Mirror edits** and **Viewport joints**. Rotate an elbow and verify both arms move. Turn mirroring off and reset one joint. Save an upper-body pose. Change a knee and the expression, then blend the saved pose back in. Check the knee and expression stay as you left them.
+3. **Apply as piece**, undo, redo and save an `.oxb`. Reopen without loading the NPZ. Check the posed mesh and UVs. Choose **Reopen controls…**, supply the same file and verify the values. Change a proportion, choose **Update shape**, then undo, redo, save and reopen again.
+4. Sculpt the piece and reopen its controls. Check that **Add as copy** leaves the sculpt intact. Try a different template and check that it cannot replace the saved controls.
+5. Open `gnm_head.npz` and `gnm_openxr_head.npz` through **Pieces > Add > OxyForm shape…**. Check that the Body tab is absent, try independent gaze and an expression, then cancel. Check the original project is unchanged.
+
+### UVs and SDF models
+
+- In **Paint > UV view > Inspect**, isolate a shell and select a seam. Reveal all shells and check the matching edge appears in violet without changing the selection. Pin a point, enable **Live Unwrap** and move a nearby point. Check that the pin and unrelated shells stay fixed. Undo and compare the original layout.
+- Open the [smoothing example](../crates/oxy-app/tests/data/smoothing-v31.oxb). Compare zero and two **Mesh smoothing passes** after the preview settles. Check the baked edges and gaps, then save and reopen the editable model.
+- Compare [Legacy](../crates/oxy-app/tests/data/boolean-colors-legacy-v29.oxb) and [Continuous](../crates/oxy-app/tests/data/boolean-colors-continuous-v32.oxb) color blending. Switch modes on the same model, update, save and reopen. Check that joining colors change without moving the surface.
 
 ## 6.5.0-beta.1 Renaissance workflow
 

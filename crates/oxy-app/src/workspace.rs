@@ -63,11 +63,19 @@ impl Workspace {
             Self::Paint => "Paint",
             Self::Materials => "Materials",
             Self::Presentation => "Presentation",
-            Self::Gnm => "GNM",
+            Self::Gnm => "OxyForm",
         }
     }
 
+    // Profiles and settings predate the OxyForm display name.
+    pub(crate) fn settings_key(self) -> &'static str {
+        if self == Self::Gnm { "GNM" } else { self.label() }
+    }
+
     pub fn from_label(text: &str) -> Option<Self> {
+        if text.eq_ignore_ascii_case("GNM") {
+            return Some(Self::Gnm);
+        }
         Self::ALL.into_iter().find(|workspace| workspace.label().eq_ignore_ascii_case(text))
     }
 }
@@ -651,23 +659,23 @@ impl WorkspaceSettings {
     pub fn placement_lines(&self) -> String {
         let mut lines = String::new();
         for (workspace, layouts) in Workspace::ALL.into_iter().zip(&self.layouts) {
-            let _ = write!(lines, "workspace_docks = {}", workspace.label());
+            let _ = write!(lines, "workspace_docks = {}", workspace.settings_key());
             for entry in layouts.base.placements.iter().filter(|entry| entry.panel != Panel::Addon) {
                 let _ = write!(lines, "|{}:{}", entry.dock.label(), entry.panel.label());
             }
             lines.push('\n');
             if !layouts.base.custom_menus.is_empty() {
                 let json = serde_json::to_string(&layouts.base.custom_menus).expect("serializable custom menus");
-                let _ = writeln!(lines, "workspace_custom_menus = {}|{json}", workspace.label());
+                let _ = writeln!(lines, "workspace_custom_menus = {}|{json}", workspace.settings_key());
             }
             let toolbar = &layouts.base.toolbar;
             if !toolbar.is_empty() {
                 let json = serde_json::to_string(toolbar).expect("serializable custom toolbar");
-                let _ = writeln!(lines, "workspace_custom_toolbar = {}|{json}", workspace.label());
+                let _ = writeln!(lines, "workspace_custom_toolbar = {}|{json}", workspace.settings_key());
             }
             for (name, profile) in layouts.profiles.iter() {
                 let active = layouts.active.as_ref() == Some(name);
-                let json = serde_json::json!([workspace.label(), name, profile.export(true), active]);
+                let json = serde_json::json!([workspace.settings_key(), name, profile.export(true), active]);
                 let _ = writeln!(lines, "workspace_profile = {json}");
             }
         }
@@ -760,6 +768,10 @@ mod tests {
 
     #[test]
     fn gnm_has_independent_layout_and_profiles() {
+        assert_eq!(Workspace::Gnm.label(), "OxyForm");
+        assert_eq!(Workspace::Gnm.settings_key(), "GNM");
+        assert_eq!(Workspace::from_label("GNM"), Some(Workspace::Gnm));
+        assert_eq!(Workspace::from_label("OxyForm"), Some(Workspace::Gnm));
         let mut settings = Settings::default();
         let workspace = &mut settings.workspace;
         let sculpt = workspace.export_layout(Workspace::Sculpt);
