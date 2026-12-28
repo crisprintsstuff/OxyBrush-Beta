@@ -90,6 +90,16 @@ impl Rig {
         Ok(Some(Self { joints, basis, weights, controls, source: source.to_vec(), correctives }))
     }
 
+    pub(super) fn control_weights(&self, rows: &mut [Vec<(u16, f32)>]) {
+        for (row, weights) in rows.iter_mut().zip(&self.weights) {
+            for (&control, &w) in self.controls.iter().zip(weights) {
+                if w > 0. {
+                    row.push((control as u16, w));
+                }
+            }
+        }
+    }
+
     pub(super) fn pose(
         &self,
         vertices: &mut [Vec3],

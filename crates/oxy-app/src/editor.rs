@@ -28774,6 +28774,31 @@ Connections: {
     }
 
     #[test]
+    fn gnm_export_uses_the_visible_snapshot_even_after_cancel() {
+        use crate::gnm_ui as gnm;
+        let dir = import_dir("gnm-fbx");
+        let path = dir.join("Card.npz");
+        std::fs::write(&path, include_bytes!("../../oxy-io/tests/data/gnm_card.npz")).unwrap();
+        let mut e = editor();
+        gnm::start(&mut e, path.clone());
+        wait_gnm(&mut e);
+        gnm::set_test_weights(&mut e, 1., 0.5);
+        assert!(gnm::export_snapshot(&e).is_none());
+        wait_gnm(&mut e);
+        assert!(gnm::export_snapshot(&e).unwrap()(path).is_err());
+        let write = gnm::export_snapshot(&e).unwrap();
+        let expected = gnm::preview(&e).unwrap().bounds();
+        gnm::cancel(&mut e);
+        let export = dir.join("card.fbx");
+        write(export.clone()).unwrap();
+        let piece = oxy_io::import_fbx_rigs(&export).unwrap().pieces.pop().unwrap();
+        assert!(piece.rig.is_some());
+        assert!(piece.mesh.bounds().extent().abs_diff_eq(expected.extent(), 1e-5));
+        assert!(!e.can_undo());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn gnm_sliders_coalesce_and_commit_only_the_visible_piece() {
         use crate::gnm_ui as gnm;
         let dir = import_dir("gnm-sliders");

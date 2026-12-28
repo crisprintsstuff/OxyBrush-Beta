@@ -12,6 +12,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **OxyForm proportions.** Adjust cheek width, eye spacing, nose projection and chin length on supported templates. Body also gains arm balance and finger length.
 
+- **Rigged OxyForm export.** Save the current pose as a skinned FBX with UVs and four Head or 64 Body joints.
+
 ## [6.5.0-beta.2] - 2026-12-27
 
 **[Renaissance](docs/releases/v6.5.0-beta.2.md)** · Shape and pose characters in OxyForm, refine UVs with Live Unwrap, and control mesh smoothing and color blending in SDF models.

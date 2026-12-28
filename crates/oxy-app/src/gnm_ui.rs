@@ -29,6 +29,7 @@ pub enum Request {
     Add,
     Photo,
     Install(library::Asset),
+    ExportRig,
     Edit,
 }
 
@@ -786,6 +787,7 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
     let cancel_draft = viewport::cancel_draft_on_escape(ed, escape);
     let mut open = true;
     let mut accepted = false;
+    let mut export = false;
     let mut cancelled = false;
     let busy = ed.job.is_some();
     let session = ed.gnm.as_mut().unwrap();
@@ -808,6 +810,12 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
                 d.ring_drag.is_none() && d.current()
             }
         };
+        if matches!(session, Session::Ready(d) if !d.joints.is_empty()) {
+            export = ui
+                .add_enabled(ready && !busy, egui::Button::new("Export rigged FBX…"))
+                .on_hover_text("Use this pose as the bind pose. Includes skin weights and control joints. Twist and corrective effects are baked into the mesh.")
+                .clicked();
+        }
         ui.separator();
         ui.horizontal(|ui| {
             accepted = ui.add_enabled(ready && !busy, egui::Button::new(action)).clicked();
@@ -832,9 +840,33 @@ fn show(ctx: &egui::Context, ed: &mut Editor, dock: Option<&mut egui::Ui>) {
         apply(ed);
     } else if cancelled || !open || cancel_draft {
         cancel(ed);
+    } else if export {
+        ed.request_gnm = Some(Request::ExportRig);
     } else if !ready_for_apply(session) {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
+}
+
+// Freeze only the settled frame. The document can change while the
+// native picker is open, without redirecting the export to another piece.
+pub(crate) fn export_snapshot(ed: &Editor) -> Option<impl FnOnce(PathBuf) -> Result<String, String> + Send + 'static> {
+    let session = ed.gnm.as_ref()?;
+    let Session::Ready(d) = session else { return None };
+    if !ready_for_apply(session) || d.joints.is_empty() || ed.job.is_some() {
+        return None;
+    }
+    let shape = d.shape.clone();
+    let frame = d.shown.clone();
+    let translation = d.translation;
+    Some(move |path: PathBuf| {
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
+            return Err("Choose a file ending in .fbx for the rigged mesh.".into());
+        }
+        let stats = shape
+            .export_rigged_fbx(&path, &frame.weights, translation, frame.pose.degrees, &frame.body.degrees)
+            .map_err(|e| e.to_string())?;
+        Ok(format!("Exported rigged FBX ({} triangles) to {}", stats.triangles, path.display()))
+    })
 }
 
 fn ready_for_apply(session: &Session) -> bool {
