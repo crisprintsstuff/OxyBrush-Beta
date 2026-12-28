@@ -886,6 +886,7 @@ pub(crate) enum NavigationInput {
 }
 
 pub enum Drag {
+    LayerBrush(Box<crate::living::LayerDrag>),
     None,
     RigJoint(Box<crate::rig_pose::RigJointDrag>),
     RigPoint(Box<crate::rig_pose::RigPointDrag>),
@@ -2520,6 +2521,7 @@ impl Editor {
         matches!(
             self.drag,
             Drag::Stroke { .. }
+                | Drag::LayerBrush(_)
                 | Drag::InsertPrimitive { .. }
                 | Drag::CurveCut { .. }
                 | Drag::ShapeCut { .. }
@@ -2538,6 +2540,7 @@ impl Editor {
         matches!(
             self.drag,
             Drag::Stroke { .. }
+                | Drag::LayerBrush(_)
                 | Drag::InsertPrimitive { .. }
                 | Drag::CurveCut { .. }
                 | Drag::ShapeCut { .. }
@@ -2954,6 +2957,7 @@ impl Editor {
 
     /// Pick brush `k` from its own key (#259).
     pub fn pick_brush_from_key(&mut self, k: BrushKind) {
+        self.living.layer_brush = None;
         self.brush_kind = k;
         self.status = format!("{} brush", k.label());
     }
@@ -3303,6 +3307,10 @@ impl Editor {
     pub fn pointer_down(&mut self, button: PointerButton) {
         let Some(p) = self.pointer else { return };
         self.finish_released_stroke();
+        // A second button must not replace an uncommitted layer preview.
+        if matches!(self.drag, Drag::LayerBrush(_)) {
+            return;
+        }
         if crate::gnm_ui::preview(self).is_some() {
             let nav_button = match button {
                 PointerButton::Primary => NavButton::Left,
@@ -3754,6 +3762,20 @@ impl Editor {
             return;
         }
         let (kind, invert) = self.effective_brush();
+        if let Some(tool) = self.living.layer_brush
+            && kind != BrushKind::Mask
+        {
+            if self.oxymorph_comparison().is_some() {
+                self.status = "Turn off OxyMorph comparison to brush a layer".into();
+                return;
+            }
+            let radius = self.world_radius(hit.point, self.brush_radius_pt);
+            let footprint = self.new_stroke(BrushKind::Draw, false, radius, 0.0).with_alpha(None);
+            let sample =
+                StrokeSample { position: hit.point, normal: facing(hit.normal, d), pressure: self.stroke_pressure() };
+            self.begin_layer_brush(tool, footprint, sample);
+            return;
+        }
         if kind.is_curve_cut() {
             self.start_cut_gesture(kind, p);
             return;
@@ -4471,6 +4493,7 @@ impl Editor {
         self.sync_brush_look();
         self.put_away_look(self.brush_kind);
         self.look_kind = Some(p.kind);
+        self.living.layer_brush = None;
         self.brush_kind = p.kind;
         self.brush_looks.insert(p.kind, p.clone());
         self.brush_radius_pt = p.radius_pt;
@@ -5059,6 +5082,19 @@ impl Editor {
                 }
                 true
             }
+            Drag::LayerBrush(_) => {
+                let (o, d) = self.camera.ray(self.canvas_local(pos), self.canvas_size());
+                let sample = self.scene.active().mesh.raycast(o, d).map(|hit| StrokeSample {
+                    position: hit.point,
+                    normal: facing(hit.normal, d),
+                    pressure: self.stroke_pressure(),
+                });
+                let doc = &mut self.documents[self.active_document];
+                if let Drag::LayerBrush(drag) = &mut self.drag {
+                    drag.sample(doc.scene.active_mut(), sample);
+                }
+                true
+            }
             Drag::Stroke { released: true, .. } => true,
             Drag::Stroke { .. } if self.coalesce_strokes => {
                 let pressure = self.stroke_pressure();
@@ -5450,6 +5486,7 @@ impl Editor {
         }
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Orbit => self.performance_operation = Some(crate::performance_report::Operation::Orbit),
+            Drag::LayerBrush(drag) => self.finish_layer_brush(*drag, false),
             Drag::Stroke { mut stroke, dyn_topo, hold, .. } => self.commit_freehand_stroke(&mut stroke, dyn_topo, hold),
             Drag::GroupPaint { piece, before, changed, relax, .. } => {
                 self.finish_group_paint(piece, before, changed, false, relax)
@@ -5668,6 +5705,7 @@ impl Editor {
             return;
         }
         match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::LayerBrush(drag) => self.finish_layer_brush(*drag, true),
             Drag::Stroke { mut stroke, dyn_topo, hold, .. } => {
                 stroke.discard_pending_dabs();
                 self.commit_freehand_stroke(&mut stroke, dyn_topo, hold)
@@ -6160,6 +6198,7 @@ impl Editor {
     pub(crate) fn set_vdm_stamp(&mut self, vdm: crate::vdm_import::Loaded) {
         self.status = format!("Loaded {} for VDM stamping", vdm.name);
         self.vdm_stamp = Some(vdm);
+        self.living.layer_brush = None;
         self.brush_kind = BrushKind::Draw;
         self.sync_brush_look();
         self.stroke_mode = StrokeMode::VdmStamp;
@@ -12604,6 +12643,7 @@ impl Editor {
                     None => 0,
                 };
                 if let Some(k) = self.brush_for_number_key(n) {
+                    self.living.layer_brush = None;
                     self.brush_kind = k;
                     self.status = format!("{} brush", k.label());
                 }
@@ -23136,6 +23176,58 @@ mod tests {
             e.pointer_moved(Vec2::new(400.0 + i as f32 * 4.0, 300.0));
         }
         e.pointer_up();
+    }
+
+    #[test]
+    fn layer_brush_cannot_edit_a_different_piece_or_fall_back_to_draw() {
+        use crate::living::{LayerBrush, Target};
+        let mut e = with_living();
+        e.living_new_layer();
+        short_stroke(&mut e);
+        let source = e.scene.active().id;
+        let group = e.living.listed(source)[0].group.unwrap();
+        let before = e.scene.active().mesh.positions.clone();
+        e.duplicate_active(None);
+        e.living_set_target(Some(Target::Group(group)));
+        e.set_layer_brush(Some(LayerBrush::Erase));
+        let entry = e.history.newest_id();
+        short_stroke(&mut e);
+        assert_eq!(e.history.newest_id(), entry);
+        assert_eq!(e.scene.active().mesh.positions, before);
+        assert_eq!(e.scene.get(source).unwrap().mesh.positions, before);
+    }
+
+    #[test]
+    fn layer_brush_cancel_and_inactive_targets_never_draw_on_the_mesh() {
+        use crate::living::LayerBrush;
+        let mut e = editor();
+        e.set_living_strokes(true);
+        e.living_new_layer();
+        short_stroke(&mut e);
+        let group = e.living.strokes[0].group.unwrap();
+        e.set_layer_brush(Some(LayerBrush::Magnify));
+        let before = e.scene.active().mesh.positions.clone();
+        let entry = e.history.newest_id();
+        e.pointer = Some(Vec2::new(400.0, 300.0));
+        e.pointer_down(PointerButton::Primary);
+        assert!(e.is_stroking());
+        assert_ne!(e.scene.active().mesh.positions, before);
+        e.cancel_drag();
+        assert_eq!(e.scene.active().mesh.positions, before);
+        assert_eq!(e.history.newest_id(), entry);
+        e.living_toggle_group(group);
+        let hidden = e.scene.active().mesh.positions.clone();
+        let entry = e.history.newest_id();
+        short_stroke(&mut e);
+        assert_eq!(e.history.newest_id(), entry);
+        assert_eq!(e.scene.active().mesh.positions, hidden);
+        assert_eq!(e.living.strokes.len(), 1);
+        e.living_toggle_group(group);
+        e.living_set_group_strength(group, 0.0);
+        short_stroke(&mut e);
+        assert_eq!(e.scene.active().mesh.positions, hidden);
+        e.pick_brush_from_key(BrushKind::Draw);
+        assert!(e.living.layer_brush.is_none());
     }
 
     #[test]

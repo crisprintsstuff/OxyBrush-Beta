@@ -19,6 +19,9 @@ impl Editor {
     /// brush's, if the brush changed since the last call.
     pub fn sync_brush_look(&mut self) {
         let now = self.brush_kind;
+        if now != BrushKind::Draw {
+            self.living.layer_brush = None;
+        }
         if self.look_kind == Some(now) {
             return;
         }

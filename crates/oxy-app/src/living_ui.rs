@@ -637,6 +637,28 @@ pub(crate) fn sculpt_into(ui: &mut egui::Ui, ed: &mut Editor, pid: u64) {
             ed.living_new_layer();
         }
     });
+    use crate::living::LayerBrush;
+    let ready = current.is_some() && matches!(ed.living.target, Some(Target::Group(_)));
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Layer brush");
+        for tool in [LayerBrush::Erase, LayerBrush::Magnify, LayerBrush::Reduce] {
+            let selected = ed.living.layer_brush == Some(tool);
+            if ui
+                .add_enabled(ready || selected, egui::Button::selectable(selected, tool.label()))
+                .on_hover_text(tool.tip())
+                .on_disabled_hover_text("Choose an existing layer under Sculpt into first.")
+                .clicked()
+            {
+                ed.set_layer_brush((!selected).then_some(tool));
+            }
+        }
+    });
+    if ed.living.layer_brush.is_some() {
+        ui.small("Uses Draw size and strength. Click the active brush again to sculpt normally.");
+        if !ed.living.save {
+            ui.small("Enable “Save strokes with the project” to keep layers editable after reopening.");
+        }
+    }
     if let Some(name) = &current
         && !ed.living.groups_of(pid).iter().any(|g| g.name == *name)
     {

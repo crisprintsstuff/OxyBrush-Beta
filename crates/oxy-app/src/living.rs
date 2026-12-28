@@ -41,7 +41,9 @@
 
 use crate::editor::Editor;
 
+mod layer_brush;
 pub(crate) mod patches;
+pub(crate) use layer_brush::{LayerBrush, LayerDrag};
 mod placed;
 use crate::parts::PlaceChoice;
 use glam::{Mat4, Vec3};
@@ -561,6 +563,7 @@ struct DragFrom {
 /// The Living strokes state.
 #[derive(Default)]
 pub struct Living {
+    pub(crate) layer_brush: Option<LayerBrush>,
     /// Record strokes (Preferences > General); off by default.
     pub enabled: bool,
     /// Save strokes with the project (Preferences > General); on by default.
@@ -830,6 +833,7 @@ impl Living {
 
     /// Forget every record (nothing on the surface changes).
     fn clear(&mut self) {
+        self.layer_brush = None;
         self.strokes.clear();
         self.groups.clear();
         self.edits.clear();
@@ -1190,6 +1194,9 @@ impl Editor {
     /// Choose the layer new strokes go into: an existing group, a new one
     /// (made by the first stroke), or none.
     pub fn living_set_target(&mut self, target: Option<Target>) {
+        if !matches!(target, Some(Target::Group(_))) {
+            self.living.layer_brush = None;
+        }
         self.living.target = target;
         self.status = match &self.living.target {
             Some(Target::Group(g)) => {
@@ -1498,9 +1505,18 @@ impl Editor {
                 native_moved |= apply_native_stroke_changes(piece, &doc.living.strokes, &mut pending);
                 let s = &mut doc.living.strokes[index];
                 let (_, nd, nc) = data.swap_remove(k);
-                // Take the old change off at its share, put the new one on.
-                add_change(&mut piece.mesh, &s.vertices, &s.deltas, &s.colors, -b.applied);
-                add_change(&mut piece.mesh, &s.vertices, &nd, &nc, a.applied);
+                if b.applied == a.applied && s.colors == nc {
+                    // A local geometry edit must not round-trip untouched points
+                    // through floating-point subtraction or clamped paint.
+                    for ((&v, &old), &new) in s.vertices.iter().zip(&s.deltas).zip(&nd) {
+                        if old != new {
+                            piece.mesh.positions[v as usize] += (new - old) * a.applied;
+                        }
+                    }
+                } else {
+                    add_change(&mut piece.mesh, &s.vertices, &s.deltas, &s.colors, -b.applied);
+                    add_change(&mut piece.mesh, &s.vertices, &nd, &nc, a.applied);
+                }
                 let old = (std::mem::replace(&mut s.deltas, nd), std::mem::replace(&mut s.colors, nc));
                 data_log.push((id, old, (s.deltas.clone(), s.colors.clone())));
             } else if a.applied != b.applied {
@@ -3749,6 +3765,121 @@ mod tests {
         e.export(&dir.join("m.obj"));
         assert!(!e.status.contains("shape keys"), "{}", e.status);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn layer_brush_full_weight_is_local_and_does_not_build_up_with_event_rate() {
+        use crate::editor::Drag;
+        use oxy_sculpt::{BrushSettings, Stroke, StrokeSample, Symmetry};
+        let mut e = editor();
+        e.living_new_layer();
+        stroke(&mut e, 300.0);
+        let s = &e.living.strokes[0];
+        let i = s.vertices.len() / 2;
+        let v = s.vertices[i] as usize;
+        let original = s.deltas.clone();
+        let before = positions(&e);
+        let sample = StrokeSample { position: before[v], normal: e.scene.active().mesh.normals[v], pressure: 1.0 };
+        for (tool, scale) in [(LayerBrush::Erase, 0.0), (LayerBrush::Magnify, 2.0), (LayerBrush::Reduce, 0.5)] {
+            let settings = BrushSettings { radius: 0.001, strength: 1.0, ..Default::default() };
+            e.begin_layer_brush(tool, Stroke::new(settings, Symmetry::default(), false), sample);
+            let Drag::LayerBrush(mut drag) = std::mem::replace(&mut e.drag, Drag::None) else { panic!() };
+            drag.sample(e.scene.active_mut(), Some(sample));
+            e.finish_layer_brush(*drag, false);
+            assert_eq!(e.living.strokes[0].deltas[i], original[i] * scale);
+            for (j, &p) in before.iter().enumerate() {
+                if p.distance(before[v]) > 0.001 {
+                    assert_eq!(e.scene.active().mesh.positions[j], p);
+                }
+            }
+            e.undo();
+            assert_eq!(e.living.strokes[0].deltas, original);
+        }
+    }
+
+    #[test]
+    fn layer_brushes_only_edit_target_deltas_and_round_trip() {
+        for tool in [LayerBrush::Erase, LayerBrush::Magnify, LayerBrush::Reduce] {
+            let mut e = editor();
+            e.living_new_layer();
+            stroke(&mut e, 300.0);
+            let other = e.living.strokes[0].clone();
+            let other_only = positions(&e);
+            e.living_new_layer();
+            stroke(&mut e, 298.0);
+            stroke(&mut e, 302.0);
+            let group = e.living.strokes[1].group.unwrap();
+            e.living_set_group_strength(group, 0.5);
+            let before = positions(&e);
+            let deltas = |e: &Editor| e.living.strokes.iter().map(|s| s.deltas.clone()).collect::<Vec<_>>();
+            let original = deltas(&e);
+            // The selected stroke in the list belongs to a different layer.
+            e.living.selected = [other.id].into();
+            e.set_layer_brush(Some(tool));
+            *e.strength_mut(BrushKind::Draw) = 1.0;
+            stroke(&mut e, 300.0);
+            let after = positions(&e);
+            let edited = deltas(&e);
+            assert!(!close(&before, &after), "{}", tool.label());
+            assert_eq!(edited.len(), 3);
+            assert_eq!(edited[0], other.deltas);
+            for j in [1, 2] {
+                assert_ne!(original[j], edited[j]);
+                for (old, new) in original[j].iter().zip(&edited[j]) {
+                    let ratio = new.length() / old.length();
+                    let range = match tool {
+                        LayerBrush::Erase => 0.0..=1.00001,
+                        LayerBrush::Magnify => 0.99999..=2.00001,
+                        LayerBrush::Reduce => 0.49999..=1.00001,
+                    };
+                    assert!(range.contains(&ratio));
+                }
+            }
+            e.undo();
+            assert_eq!(positions(&e), before);
+            assert_eq!(deltas(&e), original);
+            e.redo();
+            assert_eq!(positions(&e), after);
+            assert_eq!(deltas(&e), edited);
+            let bytes = oxy_doc::format::encode(&e.scene_data());
+            let mut f = editor();
+            f.replace_document(oxy_doc::Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap(), None);
+            let order = f.scene.active().mesh.source_vertices().to_vec();
+            let reorder = |v: &[Vec3]| order.iter().map(|&i| v[i as usize]).collect::<Vec<_>>();
+            assert!(close(&positions(&f), &reorder(&after)));
+            let group = f.living.strokes[1].group.unwrap();
+            assert_eq!(f.living.group(group).unwrap().strength, 0.5);
+            f.living_toggle_group(group);
+            assert!(close(&positions(&f), &reorder(&other_only)));
+            f.living_toggle_group(group);
+            assert!(close(&positions(&f), &reorder(&after)));
+        }
+    }
+
+    #[test]
+    fn layer_brush_keeps_masked_points_and_painted_colors_exact() {
+        let mut e = editor();
+        e.living_new_layer();
+        stroke(&mut e, 300.0);
+        let verts = e.living.strokes[0].vertices.clone();
+        let before = positions(&e);
+        let colors = vec![Vec3::splat(0.25); verts.len()];
+        e.living.strokes[0].colors = colors.clone();
+        let mesh = &mut e.scene.active_mut().mesh;
+        mesh.color = vec![Vec3::splat(0.1); before.len()];
+        for &v in verts.iter().step_by(2) {
+            mesh.mask[v as usize] = 1.0;
+        }
+        let paint = mesh.color.clone();
+        e.set_layer_brush(Some(LayerBrush::Erase));
+        stroke(&mut e, 300.0);
+        let after = positions(&e);
+        assert!(!close(&before, &after));
+        for &v in verts.iter().step_by(2) {
+            assert_eq!(after[v as usize], before[v as usize]);
+        }
+        assert_eq!(e.scene.active().mesh.color, paint);
+        assert_eq!(e.living.strokes[0].colors, colors);
     }
 
     #[test]

@@ -277,3 +277,14 @@ it off bakes the list.
   complexity of navigating branches.
 - Recording strokes on meshes over the triangle limit for subdivision; the
   same limit applies.
+
+## Local sculpt layer brushes (#428)
+
+Use the existing Sculpt into group as the sole target. A drag samples a
+round brush on the visible surface and keeps the strongest coverage per
+vertex, including symmetry copies. Erase reduces a covered displacement
+to zero at full weight, Magnify doubles it and Reduce halves it. Release
+commits the weights to the group's contributing geometric stroke deltas
+in one panel edit. Cancel restores the original positions. Keep the
+stroke and layer strengths, paint and other groups unchanged. The existing
+STRK records carry the edited displacements without a new file version.
