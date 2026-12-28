@@ -1,5 +1,7 @@
 #![allow(non_snake_case)]
 
+#[path = "pointer_packet.rs"]
+mod pointer_packet;
 mod runner;
 
 use std::cell::Cell;
@@ -53,7 +55,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
-    MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
+    MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PEN_MASK_PRESSURE, PM_REMOVE, PT_PEN,
     PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
     SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WHEEL_DELTA, WINDOWPOS,
     WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
@@ -1992,11 +1994,9 @@ unsafe fn public_window_callback_inner(
             if let (
                 Some(GetPointerFrameInfoHistory),
                 Some(SkipPointerFrameMessages),
-                Some(GetPointerDeviceRects),
             ) = (
                 *util::GET_POINTER_FRAME_INFO_HISTORY,
                 *util::SKIP_POINTER_FRAME_MESSAGES,
-                *util::GET_POINTER_DEVICE_RECTS,
             ) {
                 let pointer_id = super::loword(wparam as u32) as u32;
                 let mut entries_count = 0u32;
@@ -2034,40 +2034,26 @@ unsafe fn public_window_callback_inner(
                 // The information retrieved appears in reverse chronological order, with the most
                 // recent entry in the first row of the returned array
                 for pointer_info in pointer_infos.iter().rev() {
-                    let mut device_rect = mem::MaybeUninit::uninit();
-                    let mut display_rect = mem::MaybeUninit::uninit();
-
-                    if unsafe {
-                        GetPointerDeviceRects(
-                            pointer_info.sourceDevice,
-                            device_rect.as_mut_ptr(),
-                            display_rect.as_mut_ptr(),
-                        )
-                    } == false.into()
-                    {
-                        continue;
+                    // OxyBrush patch (#480): some tablet drivers provide a valid
+                    // pixel location but no device rectangles. Never lose a down
+                    // or up event just because subpixel precision is unavailable.
+                    let mut location = pointer_info.ptPixelLocation;
+                    let mut device = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    let mut display = device;
+                    if let Some(GetPointerDeviceRects) = *util::GET_POINTER_DEVICE_RECTS {
+                        if unsafe {
+                            GetPointerDeviceRects(pointer_info.sourceDevice, &mut device, &mut display)
+                        } == 0 {
+                            device = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                        }
                     }
-
-                    let device_rect = unsafe { device_rect.assume_init() };
-                    let display_rect = unsafe { display_rect.assume_init() };
-
-                    // For the most precise himetric to pixel conversion we calculate the ratio
-                    // between the resolution of the display device (pixel) and
-                    // the touch device (himetric).
-                    let himetric_to_pixel_ratio_x = (display_rect.right - display_rect.left) as f64
-                        / (device_rect.right - device_rect.left) as f64;
-                    let himetric_to_pixel_ratio_y = (display_rect.bottom - display_rect.top) as f64
-                        / (device_rect.bottom - device_rect.top) as f64;
-
-                    // ptHimetricLocation's origin is 0,0 even on multi-monitor setups.
-                    // On multi-monitor setups we need to translate the himetric location to the
-                    // rect of the display device it's attached to.
-                    let x = display_rect.left as f64
-                        + pointer_info.ptHimetricLocation.x as f64 * himetric_to_pixel_ratio_x;
-                    let y = display_rect.top as f64
-                        + pointer_info.ptHimetricLocation.y as f64 * himetric_to_pixel_ratio_y;
-
-                    let mut location = POINT { x: x.floor() as i32, y: y.floor() as i32 };
+                    let hi = pointer_info.ptHimetricLocation;
+                    let dx = pointer_packet::subpixel_offset(
+                        location.x, hi.x, [device.left, device.right], [display.left, display.right],
+                    );
+                    let dy = pointer_packet::subpixel_offset(
+                        location.y, hi.y, [device.top, device.bottom], [display.top, display.bottom],
+                    );
 
                     if unsafe { ScreenToClient(window, &mut location) } == false.into() {
                         continue;
@@ -2090,8 +2076,8 @@ unsafe fn public_window_callback_inner(
                             use crate::event::MouseButton::Right;
                             use crate::event::WindowEvent::{CursorMoved, MouseInput};
                             let position = PhysicalPosition::new(
-                                location.x as f64 + x.fract(),
-                                location.y as f64 + y.fract(),
+                                location.x as f64 + dx,
+                                location.y as f64 + dy,
                             );
                             userdata.send_event(Event::WindowEvent {
                                 window_id: RootWindowId(WindowId(window)),
@@ -2140,11 +2126,12 @@ unsafe fn public_window_callback_inner(
                                 } {
                                     0 => None,
                                     _ => {
-                                        // Zero is the lightest pen reading. Keep it on a
-                                        // pen event so the app won't treat it as a finger.
-                                        let pressure = unsafe { pen_info.assume_init().pressure };
-                                        (pressure <= 1024)
-                                            .then_some(Force::Normalized(pressure as f64 / 1024.0))
+                                        // A missing pressure field can also contain zero.
+                                        let pen = unsafe { pen_info.assume_init() };
+                                        pointer_packet::pen_pressure(
+                                            pen.penMask & PEN_MASK_PRESSURE != 0,
+                                            pen.pressure,
+                                        ).map(Force::Normalized)
                                     }
                                 }
                             })
@@ -2152,8 +2139,8 @@ unsafe fn public_window_callback_inner(
                         _ => None,
                     };
 
-                    let x = location.x as f64 + x.fract();
-                    let y = location.y as f64 + y.fract();
+                    let x = location.x as f64 + dx;
+                    let y = location.y as f64 + dy;
                     let location = PhysicalPosition::new(x, y);
                     userdata.send_event(Event::WindowEvent {
                         window_id: RootWindowId(WindowId(window)),

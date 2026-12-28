@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **Graphics tablets (#480).** Windows Ink keeps pen contacts when tablet mapping is unavailable and uses normal brush strength when pressure is missing. Pen taps use the current contact position and recover after a focus change. Check the pressure range in Preferences → Pen & tablet.
+
 ## [6.5.0-beta.3] - 2026-12-28
 
 **[Renaissance](docs/releases/v6.5.0-beta.3.md)** · Create an editable head from a portrait, refine facial proportions and export a rigged FBX. Inspect UV winding and OxyRemesh junction clusters.

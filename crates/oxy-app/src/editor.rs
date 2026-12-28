@@ -1556,6 +1556,8 @@ pub struct Editor {
     pub pressure_min: f32,
     /// A pen (or other pressure source) has reported pressure this session.
     pub pen_seen: bool,
+    /// Raw readings for the tablet test. Mouse fallback never enters this range.
+    pub(crate) pressure_range: Option<(f32, f32)>,
     pub(crate) viewport_image: Option<crate::viewport_image::ViewportImage>,
     pub(crate) shot_preview: crate::shot_preview::Preview,
     pub(crate) patches: crate::living::patches::PatchPanel,
@@ -2059,6 +2061,7 @@ impl Default for Editor {
             pressure_gamma: 1.0,
             pressure_min: 0.0,
             pen_seen: false,
+            pressure_range: None,
             viewport_image: None,
             shot_preview: Default::default(),
             patches: Default::default(),
@@ -4072,9 +4075,20 @@ impl Editor {
         }
     }
 
+    /// Both contact force (Windows Ink) and separate pressure events (X11
+    /// and macOS) reach this path, including over the preferences window.
+    pub(crate) fn observe_pressure(&mut self, pressure: f32) {
+        if !self.pen_seen {
+            log::info!("pen pressure is coming in (first reading {pressure:.3})");
+            self.pen_seen = true;
+        }
+        let (min, max) = self.pressure_range.unwrap_or((pressure, pressure));
+        self.pressure_range = Some((min.min(pressure), max.max(pressure)));
+    }
+
     /// A pen is drawing right now, so its pressure is live.
     pub fn pen_active(&self) -> bool {
-        self.pen_seen && self.is_stroking()
+        self.pointer_pressure_reported && self.is_stroking()
     }
 
     /// Pen pressure after the pressure curve.
@@ -26211,6 +26225,24 @@ mod tests {
         let back = Settings::from_text(&Settings { pressure_shape: s, ..Settings::default() }.to_text());
         assert_eq!(back.pressure_shape, s);
         assert_eq!(Settings::from_text("pressure_shape = 2, 0, 0, 1\n").pressure_shape, LINEAR_PRESSURE_SHAPE);
+    }
+
+    #[test]
+    fn tablet_test_keeps_measured_range_separate_from_brush_fallback() {
+        let mut e = editor();
+        e.set_pointer_pressure(None);
+        assert_eq!(e.pressure_range, None);
+        for pressure in [0.0, 0.75, 0.25] {
+            e.observe_pressure(pressure);
+        }
+        assert!(e.pen_seen);
+        assert_eq!(e.pressure_range, Some((0.0, 0.75)));
+        e.set_pointer_pressure(None);
+        assert_eq!(e.pressure, 1.0);
+        assert_eq!(e.pressure_range, Some((0.0, 0.75)));
+        e.pressure_range = None;
+        e.observe_pressure(0.125);
+        assert_eq!(e.pressure_range, Some((0.125, 0.125)));
     }
 
     #[test]

@@ -52,3 +52,15 @@ The keymap saves the choice as `quick_menu_on_empty` independently of the preset
 ## Not verified
 
 These need real tablets to confirm: Wacom, Huion and XP-Pen, on Linux (X11/XWayland), macOS and Windows with and without Windows Ink. The logic is covered by unit tests, but no pen was used.
+
+## Tablet input fallback and feedback (#480)
+
+Use the current contact location for canvas picking, even when the last cursor
+was over a panel. Discard contacts on focus loss. On Windows, use the system
+screen pixel when the device mapping is missing or disagrees with that pixel.
+Only interpret pressure when the driver marks it valid. Missing force starts a
+normal full-strength stroke, while a measured zero remains zero.
+
+Show the range of pressure readings in Pen & tablet, even outside a sculpt
+stroke. This lets a user test the driver over the settings window without
+marking a model. Keep the readings in memory only.
