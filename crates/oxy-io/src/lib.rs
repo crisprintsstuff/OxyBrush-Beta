@@ -38,7 +38,7 @@ pub use gltf::GltfCompression;
 pub use ply::{export_splat_ply, read_ply, read_splat_ply, write_ply, write_splat_ply};
 pub use scene::{
     ExportOptions, ExportPiece, ExportShape, ExportStats, export_animated_mix, export_obj_bytes, export_pieces,
-    export_pieces_with, write_atomic,
+    export_pieces_with, write_atomic, write_atomic_with,
 };
 
 #[derive(Debug)]

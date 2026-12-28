@@ -300,7 +300,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(path, |file| file.write_all(bytes))
 }
 
-pub(crate) fn write_atomic_with(
+/// Stream to a sibling temporary file. Publish only after the callback,
+/// flush and sync all succeed.
+pub fn write_atomic_with(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<std::fs::File>) -> io::Result<()>,
 ) -> io::Result<()> {
