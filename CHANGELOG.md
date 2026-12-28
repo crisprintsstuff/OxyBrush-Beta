@@ -4,9 +4,13 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [6.5.0-beta.3] - 2026-12-28
+
+**[Renaissance](docs/releases/v6.5.0-beta.3.md)** · Create an editable head from a portrait, refine facial proportions and export a rigged FBX. Inspect UV winding and OxyRemesh junction clusters.
+
 ### Added
 
-- **Head from photo.** Start an editable OxyForm Head from one centered portrait. Requires local GMR v4.0, Head and an optional Python runtime.
+- **Head from photo.** Start an editable OxyForm Head from one centered portrait. Photo prediction requires the Google v4.0 Head template, GMR Head and a local Python environment with LiteRT.
 
 - **OxyForm template manager.** Open official downloads in the browser, verify and install them locally, then open a template from the workspace.
 
@@ -2151,7 +2155,8 @@ First public alpha.
 - Settings are not remembered between sessions.
 - The Windows installer is not code-signed (SmartScreen warning).
 
-[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.2...HEAD
+[Unreleased]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.3...HEAD
+[6.5.0-beta.3]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.2...v6.5.0-beta.3
 [6.5.0-beta.2]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.5.0-beta.1...v6.5.0-beta.2
 [6.5.0-beta.1]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.15...v6.5.0-beta.1
 [6.0.0-beta.6]: https://github.com/crisprintsstuff/OxyBrush-Beta/compare/v6.0.0-beta.5.9...v6.0.0-beta.6
