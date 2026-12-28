@@ -30187,6 +30187,12 @@ Connections: {
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         let preview = ed.preview_mesh_mut().unwrap().to_data();
         assert!(preview.triangles.len() < original.triangles.len());
+        let all = crate::oxyremesh_ui::test_junction_filter(&mut ed, false);
+        assert!(all > 0);
+        let clustered = crate::oxyremesh_ui::test_junction_filter(&mut ed, true);
+        assert!(clustered <= all);
+        assert_eq!(ed.preview_mesh_mut().unwrap().to_data(), preview);
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
 
         crate::oxyremesh_ui::apply(&mut ed);
         assert_eq!(ed.scene.active().mesh.island_ids().into_iter().max(), Some(1));

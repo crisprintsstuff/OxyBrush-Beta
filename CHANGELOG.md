@@ -16,6 +16,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **UV winding check.** Find local changes in UV orientation separately from mirrored shells and select matching faces on the model and in UV view.
 
+- **OxyRemesh junction clusters.** Filter out isolated junctions and compare cluster counts and sizes across preview targets.
+
 ## [6.5.0-beta.2] - 2026-12-27
 
 **[Renaissance](docs/releases/v6.5.0-beta.2.md)** · Shape and pose characters in OxyForm, refine UVs with Live Unwrap, and control mesh smoothing and color blending in SDF models.

@@ -75,6 +75,7 @@ pub(crate) struct Draft {
     show_result: bool,
     show_missed_edges: bool,
     show_junctions: bool,
+    clusters_only: bool,
     fit_guide_grid: bool,
     refinement_passes: u8,
 }
@@ -92,6 +93,11 @@ pub struct Preview {
 }
 
 impl Preview {
+    fn junction_markers(&self, clusters_only: bool) -> &[preview::Junction] {
+        let junctions = &self.quality.junctions;
+        if clusters_only { &junctions.cluster_markers } else { &junctions.markers }
+    }
+
     fn can_apply(&self) -> bool {
         self.locked_loops.iter().all(|(_, result)| result.is_ok())
             && self.locked_open_rows.iter().all(|(_, result)| result.is_some())
@@ -239,6 +245,7 @@ fn start_draft(ed: &mut Editor, doc_idx: usize, prefer_source_mesh: bool, covere
         show_result: false,
         show_missed_edges: false,
         show_junctions: false,
+        clusters_only: false,
         fit_guide_grid: false,
         refinement_passes: 0,
     });
@@ -343,7 +350,7 @@ pub(crate) fn calculate(ed: &mut Editor) {
         } else {
             guides
         };
-        let quality = preview::measure_with_continuity(&mesh, &output.mesh, &guides, &options);
+        let quality = preview::measure_for_preview(&mesh, &output.mesh, &guides, &options);
         let junction_rays = (!quality.junctions.markers.is_empty()).then(|| RaycastIndex::new(&output.mesh));
         let scan = scan.map(|source| crate::splat_ui::remesh_rebind(source, &mesh, &output.mesh));
         Ok(JobResult::OxyRemeshPreview(Box::new(Preview {
@@ -636,7 +643,7 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
                     let forward = camera.forward();
                     let outline = Stroke::new(1.0, Color32::BLACK);
                     let warning = ui.visuals().warn_fg_color;
-                    for marker in &preview.quality.junctions.markers {
+                    for marker in preview.junction_markers(draft.clusters_only) {
                         let vertex = marker.vertex as usize;
                         let position = mesh.positions[vertex];
                         let point = GuidePoint { position, normal: mesh.normals[vertex] };
@@ -711,6 +718,14 @@ pub(crate) fn overlay(ui: &Ui, ed: &Editor, canvas: Rect) {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_junction_filter(ed: &mut Editor, clusters_only: bool) -> usize {
+    let draft = ed.oxyremesh_draft.as_mut().unwrap();
+    draft.show_junctions = true;
+    draft.clusters_only = clusters_only;
+    draft.preview.as_ref().unwrap().junction_markers(draft.clusters_only).len()
 }
 
 pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
@@ -992,6 +1007,15 @@ pub(crate) fn window(ctx: &egui::Context, ed: &mut Editor) {
                     if draft.show_junctions {
                         ui.small(format!("● {} three-way · ◆ {} five or more", junctions.three_way, junctions.five_plus))
                             .on_hover_text("Dense previews show a sample of the markers.");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut draft.clusters_only, "Clusters only")
+                                .on_hover_text("Include adjacent junctions and those one regular midpoint apart along a row.");
+                            let total = junctions.clusters;
+                            let members = junctions.clustered;
+                            let largest = junctions.largest_cluster;
+                            ui.small(format!("{total} clusters · {members} vertices · largest {largest}"))
+                                .on_hover_text("Counts include the full result, even when only a sample of markers is drawn.");
+                        });
                     }
                 }
                 if let Some(percent) = preview.quality.sharp_edges {
