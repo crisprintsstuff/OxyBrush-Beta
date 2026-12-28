@@ -253,3 +253,34 @@ Store only the resulting native identity weights. Recover the anatomical
 values from those weights when reopening or leaving the detailed sliders.
 Reuse the existing preset, preview, pose, undo and editable save paths.
 No new project version, external model data or network access is needed.
+
+## Head from photo
+
+Use the [v4.0 GMR inference signature](https://github.com/google/GNM/tree/main/gnm/prediction)
+on a centered, close portrait. This is one forward pass without face detection
+or the iterative fitter. Keep camera placement and rotation out of the sculpt.
+Only accept 253 identity and 383 expression values, finite and bounded by
+the existing slider limits. Apply through the usual draft and GNMR history.
+
+The optional helper runs locally with isolated Python, Pillow, NumPy and
+LiteRT. It reads the published model after verifying its SHA-256, never
+downloads anything, and sends only coefficients back to the loading worker.
+Discard cancelled results. Do not persist the photo, path or camera metadata.
+
+### Local setup
+
+1. Put [gnm_head.npz](https://huggingface.co/google/gnm-v4/tree/main/v4_0)
+   and [model.tflite](https://huggingface.co/google/gmr-v4/tree/main/v4_0/tflite/gmr_head)
+   in the folder shown in **OxyForm > Photo setup**. Set `OXYFORM_DIR` before
+   starting the app to choose another folder. Allow 2 GB of storage and several GB of free RAM.
+2. Use a trusted Python 3.12 environment. Run `python -m pip install numpy Pillow ai-edge-litert`
+   in it. Set `OXYBRUSH_PYTHON` to its interpreter before starting OxyBrush.
+   Requires a platform with a compatible LiteRT wheel and access to the interpreter.
+3. Select **Head from photo…**. Use a JPEG or PNG you have permission to use.
+   Frame one face in the center square, with about 10% margin on each side.
+   Review the result before applying. The model can produce a head even for a
+   poor crop. It estimates shape and expression, without projecting textures.
+   Cancel discards the result even if the helper is still finishing.
+4. Reopen with the original Head NPZ. Neither the photo nor LiteRT is needed
+   to edit the saved controls. For the optional integration test also set
+   `OXYFORM_PORTRAIT` and run `cargo test --locked -p oxy-app --bin oxybrush gnm_photo_prediction -- --ignored`.

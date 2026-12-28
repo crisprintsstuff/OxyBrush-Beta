@@ -4,6 +4,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Head from photo.** Start an editable OxyForm Head from one centered portrait. Requires local GMR v4.0, Head and an optional Python runtime.
+
 ## [6.5.0-beta.2] - 2026-12-27
 
 **[Renaissance](docs/releases/v6.5.0-beta.2.md)** · Shape and pose characters in OxyForm, refine UVs with Live Unwrap, and control mesh smoothing and color blending in SDF models.
