@@ -174,6 +174,7 @@ Workspace, CI (Windows/Linux/macOS), wgpu matcap renderer, chunked mesh core, he
 - ✅ Per-piece mirror and radial settings with project persistence ([RFC 0087](rfcs/0087-piece-symmetry.md))
 - ✅ Brushes: Draw, Clay, Smooth, Inflate, Flatten, Amplify, Scene Project, Grab, Mask
 - ✅ Restore default settings for the selected brush or every brush from the Brush panel or Find Command.
+- **Tablet input (#480)**. Windows Ink falls back to the mapped screen pixel and distinguishes missing pressure from measured zero. Preferences shows the raw pressure range. Ugee UE16 hardware confirmation pending.
 - 🚧 **Pen pressure**: wired through winit touch/pen force; **not yet verified** with Windows Ink or Linux (libinput/Wayland tablet-v2) tablets. Needs alpha-tester feedback; may need a dedicated tablet input layer.
 
 ### Phase 2 — Topology and documents ✅ (first pass)

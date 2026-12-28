@@ -6649,6 +6649,22 @@ fn settings_pen_tab(ui: &mut Ui, ed: &mut Editor) {
         });
     });
     ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if let Some((min, max)) = ed.pressure_range {
+            ui.label(format!("Pressure detected   {min:.3} – {max:.3}"));
+            if ui.small_button("Reset range").clicked() {
+                ed.pressure_range = None;
+            }
+        } else {
+            ui.label("No pressure detected yet");
+        }
+    });
+    ui.weak("Press lightly, then firmly over this text to test without drawing.");
+    #[cfg(target_os = "windows")]
+    ui.weak("If the range stays flat, enable Windows Ink in your tablet driver.");
+    #[cfg(target_os = "linux")]
+    ui.weak("For tablet pressure, start OxyBrush with --x11 (X11 or XWayland).");
+    ui.add_space(8.0);
     egui::Grid::new("pen_pressure_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Curve");
         tips::hover(

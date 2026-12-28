@@ -290,6 +290,17 @@ fn pointer_start_pressure(last: Option<(Instant, f32)>, now: Instant) -> Option<
         .map(|(_, pressure)| pressure)
 }
 
+/// egui's pointer is from the previous frame. A pen can land directly
+/// on the canvas from a panel (or vice versa), without a cursor move.
+fn contact_on_canvas(editor: &Editor, ctx: &egui::Context) -> bool {
+    let Some(pos) = editor.pointer else { return false };
+    let point = pos / editor.pixels_per_point.max(1e-3);
+    editor.pointer_in_full_canvas()
+        && !editor.pointer_in_uv_pane()
+        && !ctx.egui_is_using_pointer()
+        && ctx.layer_id_at(egui::pos2(point.x, point.y)).is_none_or(|layer| layer.order == egui::Order::Background)
+}
+
 fn valid_pressure(pressure: f32) -> Option<f32> {
     pressure.is_finite().then(|| pressure.clamp(0.0, 1.0))
 }
@@ -3455,6 +3466,13 @@ impl ApplicationHandler for App {
                     }
                     self.editor.force_autosave();
                     self.last_pressure = None;
+                    self.pen_press = None;
+                    // An Ink contact may lift in another window. A stale id
+                    // would turn the next stroke into a two-finger gesture.
+                    self.touches.clear();
+                    self.touch_two_finger_start = None;
+                    self.touch_prev_dist = None;
+                    self.touch_prev_mid = None;
                     self.editor.pointer = None;
                     self.editor.quick_menu = None;
                     self.editor.quick_menu_key = None;
@@ -3503,15 +3521,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::TouchpadPressure { pressure, .. } => {
                 let Some(pressure) = valid_pressure(*pressure) else { return };
-                if !self.editor.pen_seen {
-                    // Once per session, so a bug report's log shows whether
-                    // pen pressure reaches OxyBrush at all.
-                    log::info!("pen pressure is coming in (first reading {pressure:.3})");
-                }
+                self.editor.observe_pressure(pressure);
                 if self.touches.is_empty() {
                     self.editor.set_pointer_pressure(Some(pressure));
                 }
-                self.editor.pen_seen = true;
                 self.last_pressure = Some((Instant::now(), pressure));
                 redraw = true;
             }
@@ -3583,8 +3596,8 @@ impl ApplicationHandler for App {
             WindowEvent::Touch(t) => {
                 let pos = Vec2::new(t.location.x as f32, t.location.y as f32);
                 let force_pressure = t.force.and_then(|f| valid_pressure(f.normalized() as f32));
-                if force_pressure.is_some() {
-                    self.editor.pen_seen = true;
+                if let Some(pressure) = force_pressure {
+                    self.editor.observe_pressure(pressure);
                 }
                 match t.phase {
                     TouchPhase::Started => {
@@ -3594,7 +3607,7 @@ impl ApplicationHandler for App {
                         if self.touches.len() == 1 {
                             self.editor.set_pointer_pressure(pressure);
                             self.editor.pointer = Some(pos);
-                            if !over_egui && self.editor.pointer_in_full_canvas() {
+                            if contact_on_canvas(&self.editor, &self.egui_ctx) {
                                 self.editor.pointer_down(PointerButton::Primary);
                             }
                         } else if self.touches.len() == 2 {
@@ -3647,7 +3660,13 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
-                        if self.touches.len() == 2 && self.touch_two_finger_start.is_some() {
+                        if !self.touches.contains_key(&t.id) {
+                            return;
+                        }
+                        if t.phase == TouchPhase::Ended
+                            && self.touches.len() == 2
+                            && self.touch_two_finger_start.is_some()
+                        {
                             let start_time = self.touch_two_finger_start.take().unwrap();
                             let elapsed = start_time.elapsed();
                             let moved_far = self.touches.values().any(|tp| tp.start_pos.distance(tp.pos) > 15.0);
@@ -4053,6 +4072,36 @@ mod tests {
         assert!(!super::needs_intel_dx12(Vulkan, 0x8086, 0x3185, true));
         assert!(!super::needs_intel_dx12(Dx12, 0x8086, 0x3185, false));
         assert!(!super::needs_intel_dx12(Vulkan, 0x8086, 0x4680, false));
+    }
+
+    #[test]
+    fn tablet_contact_uses_current_position_at_display_scale_and_respects_panels() {
+        let mut ed = super::Editor::for_tests();
+        ed.canvas_full = [0.0, 0.0, 800.0, 600.0];
+        ed.pixels_per_point = 2.0;
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::pos2(50.0, 50.0))],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Window::new("Panel").fixed_pos(egui::pos2(10.0, 10.0)).fixed_size(egui::vec2(120.0, 120.0)).show(
+                    ui.ctx(),
+                    |ui| {
+                        ui.label("Settings");
+                    },
+                );
+            });
+            output.textures_delta.clear();
+        }
+        assert!(ctx.is_pointer_over_egui());
+        ed.pointer = Some(Vec2::new(700.0, 500.0));
+        assert!(super::contact_on_canvas(&ed, &ctx));
+        ed.pointer = Some(Vec2::new(100.0, 100.0));
+        assert!(!super::contact_on_canvas(&ed, &ctx));
+        ed.pointer = Some(Vec2::new(900.0, 100.0));
+        assert!(!super::contact_on_canvas(&ed, &ctx));
     }
 
     #[test]
