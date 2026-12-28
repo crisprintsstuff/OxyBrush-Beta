@@ -24,6 +24,11 @@ pub struct Junctions {
     pub three_way: usize,
     pub five_plus: usize,
     pub markers: Vec<Junction>,
+    /// Connected sets of two or more interior junctions, counted before sampling.
+    pub clusters: usize,
+    pub largest_cluster: usize,
+    pub clustered: usize,
+    pub cluster_markers: Vec<Junction>,
 }
 
 impl Junctions {
@@ -39,7 +44,7 @@ pub struct Junction {
     pub three_way: bool,
 }
 
-fn junctions(mesh: &Mesh) -> Junctions {
+fn junctions(mesh: &Mesh, clusters: bool) -> Junctions {
     let mut report = Junctions::default();
     for vertex in 0..mesh.vertex_count() as u32 {
         let degree = mesh.polygon_neighbors(vertex).len();
@@ -59,16 +64,76 @@ fn junctions(mesh: &Mesh) -> Junctions {
         }
         report.markers.push(Junction { vertex, three_way });
     }
-    let stride = report.markers.len().div_ceil(MAX_HIGHLIGHTS);
-    if stride > 1 {
-        let mut index = 0usize;
-        report.markers.retain(|_| {
-            let keep = index.is_multiple_of(stride);
-            index += 1;
-            keep
-        });
+    if clusters {
+        collect_clusters(mesh, &mut report);
+    }
+    // Sample each set independently after counting the full mesh.
+    for markers in [&mut report.markers, &mut report.cluster_markers] {
+        let stride = markers.len().div_ceil(MAX_HIGHLIGHTS);
+        if stride > 1 {
+            let mut index = 0usize;
+            markers.retain(|_| {
+                let keep = index.is_multiple_of(stride);
+                index += 1;
+                keep
+            });
+            markers.shrink_to_fit();
+        }
     }
     report
+}
+
+fn collect_clusters(mesh: &Mesh, report: &mut Junctions) {
+    // Traverse polygon edges only. Triangulation diagonals and open
+    // boundaries must not join separate concentrations of irregularity.
+    if report.markers.is_empty() {
+        return;
+    }
+    let mut pending = vec![None; mesh.vertex_count()];
+    for marker in &report.markers {
+        pending[marker.vertex as usize] = Some(*marker);
+    }
+    let mut component = Vec::new();
+    for marker in &report.markers {
+        let Some(seed) = pending[marker.vertex as usize].take() else { continue };
+        component.clear();
+        component.push(seed);
+        let mut cursor = 0;
+        while cursor < component.len() {
+            let vertex = component[cursor].vertex;
+            cursor += 1;
+            for &neighbor in &mesh.polygon_neighbors(vertex) {
+                if let Some(next) = pending[neighbor as usize].take() {
+                    component.push(next);
+                    continue;
+                }
+                // Refinement inserts a regular midpoint between the original
+                // junctions. Follow the same row through at most one such point.
+                let row = mesh.polygon_neighbors(neighbor);
+                if row.len() != 4 || mesh.vertex_triangles(neighbor).len() != mesh.neighbors(neighbor).len() {
+                    continue;
+                }
+                for &b in &row {
+                    if pending[b as usize].is_some() {
+                        let mid = mesh.positions[neighbor as usize];
+                        let u = (mesh.positions[vertex as usize] - mid).normalize_or_zero();
+                        let v = (mesh.positions[b as usize] - mid).normalize_or_zero();
+                        if u.dot(v) <= -MIN_ALIGNMENT
+                            && let Some(next) = pending[b as usize].take()
+                        {
+                            component.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        if component.len() >= 2 {
+            report.clusters += 1;
+            report.clustered += component.len();
+            report.largest_cluster = report.largest_cluster.max(component.len());
+            report.cluster_markers.extend_from_slice(&component);
+        }
+    }
 }
 
 pub struct MissedEdge {
@@ -83,7 +148,23 @@ pub fn measure_with_continuity(
     guides: &[Vec<Vec3>],
     options: &AutoRetopoOptions,
 ) -> Quality {
-    let mut quality = measure(source, output, guides, options);
+    with_rows(source, output, guides, options, false)
+}
+
+/// Include cluster counts only on the final preview. Intermediate solver
+/// candidates also use continuity checks and do not need the extra traversal.
+pub fn measure_for_preview(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &AutoRetopoOptions) -> Quality {
+    with_rows(source, output, guides, options, true)
+}
+
+fn with_rows(
+    source: &Mesh,
+    output: &Mesh,
+    guides: &[Vec<Vec3>],
+    options: &AutoRetopoOptions,
+    clusters: bool,
+) -> Quality {
+    let mut quality = measure_core(source, output, guides, options, clusters);
     let spacing = (surface_area(source).max(1e-8) / options.target_faces.max(4) as f32).sqrt();
     quality.connected_guides =
         guides.iter().map(|guide| super::locked_loop::open::connected_percent(output, guide, spacing)).collect();
@@ -91,12 +172,22 @@ pub fn measure_with_continuity(
 }
 
 pub fn measure(source: &Mesh, output: &Mesh, guides: &[Vec<Vec3>], options: &AutoRetopoOptions) -> Quality {
+    measure_core(source, output, guides, options, false)
+}
+
+fn measure_core(
+    source: &Mesh,
+    output: &Mesh,
+    guides: &[Vec<Vec3>],
+    options: &AutoRetopoOptions,
+    clusters: bool,
+) -> Quality {
     let Some(lookup) = SurfaceLookup::new(&output.positions, &output.triangles) else {
         return Quality::default();
     };
     let spacing = (surface_area(source).max(1e-8) / options.target_faces.max(4) as f32).sqrt();
     let angle = oxy_mesh::hard_edges::clamp_split_angle(options.sharp_angle_deg);
-    let mut quality = Quality { junctions: junctions(output), ..Quality::default() };
+    let mut quality = Quality { junctions: junctions(output, clusters), ..Quality::default() };
     for guide in guides {
         let mut coverage = Coverage::default();
         for points in guide.windows(2) {
@@ -317,22 +408,59 @@ mod tests {
     }
 
     #[test]
+    fn junction_clusters_cross_one_aligned_regular_midpoint() {
+        let source = primitives::cube(6, 1.);
+        let options = AutoRetopoOptions { target_faces: 24, ..Default::default() };
+        let refined = super::super::box_charts::extract(&source, &options).unwrap();
+        let report = measure_for_preview(&source, &refined, &[], &options);
+        assert_eq!(report.junctions.three_way, 8);
+        assert_eq!(report.junctions.clusters, 1);
+        assert_eq!(report.junctions.largest_cluster, 8);
+        let fast = measure_with_continuity(&source, &refined, &[], &options);
+        assert!(fast.junctions.cluster_markers.is_empty());
+        assert_eq!(fast.sharp_edges, report.sharp_edges);
+    }
+
+    #[test]
+    fn junction_clusters_count_all_members_before_marker_sampling() {
+        let a = primitives::icosphere(4, 1.);
+        let mut positions = a.positions.clone();
+        positions.extend(a.positions.iter().map(|p| *p + Vec3::X * 4.));
+        let mut triangles = a.triangles.clone();
+        triangles.extend(a.triangles.iter().map(|t| t.map(|v| v + a.vertex_count() as u32)));
+        let mesh = Mesh::new(positions, triangles);
+        let before = mesh.to_data();
+        let report = junctions(&mesh, true);
+        assert_eq!(report.clusters, 2);
+        assert_eq!(report.clustered, mesh.vertex_count());
+        assert_eq!(report.largest_cluster, a.vertex_count());
+        assert!(report.clustered > MAX_HIGHLIGHTS);
+        assert!((1..=MAX_HIGHLIGHTS).contains(&report.cluster_markers.len()));
+        assert_eq!(mesh.to_data(), before);
+    }
+
+    #[test]
     fn junctions_count_polygon_edges_and_exclude_open_borders() {
         let cube = primitives::cube(6, 1.0);
         let options = AutoRetopoOptions { target_faces: 216, ..Default::default() };
         let closed_mesh = super::super::box_charts::extract(&cube, &options).unwrap();
-        let closed = junctions(&closed_mesh);
+        let closed = junctions(&closed_mesh, true);
         assert_eq!((closed.three_way, closed.five_plus), (8, 0));
         assert_eq!(closed.markers.len(), 8);
+        assert_eq!((closed.clusters, closed.clustered, closed.largest_cluster), (0, 0, 0));
+        assert!(closed.cluster_markers.is_empty());
         assert!((closed.irregular_percent(closed_mesh.vertex_count()) - 800.0 / 218.0).abs() < 1e-9);
         let plane = primitives::plane(8, 1.0);
         plane.set_ngon_edges(Default::default());
-        let open = junctions(&plane);
+        let open = junctions(&plane, true);
         assert!(open.markers.is_empty());
         assert_eq!(open.irregular_percent(plane.vertex_count()), 0.0);
-        let triangles = junctions(&primitives::icosphere(1, 1.0));
+        let triangles = junctions(&primitives::icosphere(1, 1.0), true);
         assert_eq!(triangles.three_way, 0);
         assert_eq!(triangles.five_plus, triangles.markers.len());
         assert!(triangles.five_plus > 0);
+        assert_eq!(triangles.clusters, 1);
+        assert_eq!(triangles.largest_cluster, triangles.five_plus);
+        assert_eq!(triangles.cluster_markers.len(), triangles.five_plus);
     }
 }

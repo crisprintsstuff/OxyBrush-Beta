@@ -600,3 +600,9 @@ Any implementation uses OxyBrush's clean-room and pure Rust rules.
   algorithm sources for isoline extraction, hole filling, and cleanup.
   Any MIQP solver in OxyRemesh follows the pure Rust requirement.
 - QuadriFlow remains a research option alongside Phase 4
+
+### Inspect junction clusters
+
+In the OxyRemesh result preview, enable **Show junctions → Clusters only** to hide isolated irregular vertices. A cluster contains at least two interior three-way or five-plus junctions. Link them across a polygon edge or along a row through one regular interior midpoint when the direction changes by at most 30°. This accounts for edge subdivision. Do not cross an open border or a triangulation diagonal.
+
+The final preview worker counts components before sampling up to 2,048 markers separately for each display mode. The cluster count, member total and largest cluster size cover the whole preview. Connected chains can span a large area. These counts help compare targets and do not score shape quality. Solver candidates skip the extra traversal. Filtering never moves vertices or changes which result applies.
