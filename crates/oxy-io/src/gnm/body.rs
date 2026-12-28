@@ -172,6 +172,21 @@ impl BodyRig {
         }
     }
 
+    // Fold twist helpers onto their owning controls after evaluating the pose.
+    pub(super) fn control_weights(&self, rows: &mut [Vec<(u16, f32)>]) {
+        for joint in &self.skin {
+            let id = joint.control as u16;
+            for &(i, w) in &joint.weights {
+                let row = &mut rows[i as usize];
+                if let Some((_, weight)) = row.iter_mut().find(|(j, _)| *j == id) {
+                    *weight += w;
+                } else {
+                    row.push((id, w));
+                }
+            }
+        }
+    }
+
     pub(super) fn pose(
         &self,
         vertices: &mut [Vec3],

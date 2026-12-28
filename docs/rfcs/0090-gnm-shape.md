@@ -303,3 +303,9 @@ elsewhere. The optional model.tflite is only for Head from photo.
 Face measures changes from the neutral identity in millimetres using bind-space region centroids. Cheek and eye widths use the left/right horizontal separation, nose projection uses depth relative to both cheeks, and chin length uses vertical separation from the upper lip. These are template estimates. The minimum-norm identity edit holds the other three measurements constant. Other contours can move with the learned basis. Missing landmarks or a singular basis disable these controls. Expression and posing are applied separately.
 
 On Body, Arm balance transfers fractional length between upper arms and forearms. Finger length drives the hand chains together. Each control respects the native coefficient limits. The existing identity coefficients store all changes in presets and editable projects.
+
+### Rigged FBX export
+
+After the preview settles, **Export rigged FBX…** saves a binary FBX with the visible pose as its bind pose. Use **Reset pose** first if you prefer to start rigging in the neutral pose. The export uses the active identity and expression, the template UVs and the posed joint hierarchy. It does not apply the draft or change undo history.
+
+Head uses four joints in canonical order. Body uses the 64 template controls. The current corrective deformations and fractional twists are part of the mesh. Helper weights are combined on their controlling joints for linear skinning. Subsequent posing in another program will not reproduce dynamic GNM correctives. This is a single skin, without animation tracks, identity sliders or the NPZ. Keep the editable project and original template for further OxyForm edits.

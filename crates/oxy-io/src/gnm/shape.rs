@@ -184,6 +184,57 @@ impl Shape {
         Ok((mesh, joints))
     }
 
+    /// Export the current evaluated shape as a new linear skin bind pose.
+    /// Pose correctives and fractional twist are baked into this snapshot.
+    pub fn export_rigged_fbx(
+        &self,
+        path: &Path,
+        weights: &[f32],
+        translation: Vec3,
+        head: [Vec3; 4],
+        body: &[Vec3; 64],
+    ) -> Result<crate::ExportStats> {
+        use oxy_mesh::rig::{BindJoint, Rig};
+        let (mesh, joints) = self.evaluate_with_joints(weights, translation, head, body)?;
+        let mut rows = vec![Vec::new(); mesh.vertex_count()];
+        let names = if let Some(rig) = &self.body {
+            rig.control_weights(&mut rows);
+            rig.joint_names().to_vec()
+        } else if let Some(rig) = &self.rig {
+            rig.control_weights(&mut rows);
+            ["neck", "head", "left_eye", "right_eye"].map(String::from).to_vec()
+        } else {
+            return Err(invalid("no skeleton on this template"));
+        };
+        let bind: Vec<_> = joints
+            .into_iter()
+            .zip(names)
+            .map(|(joint, name)| BindJoint {
+                name,
+                parent: joint.parent,
+                frame: glam::Mat4::from_mat3_translation(joint.axes, joint.pivot),
+            })
+            .collect();
+        // GNM skin weights are already in live mesh order. Rig takes
+        // source order and tighter normalization than the archive.
+        let mut source = vec![Vec::new(); rows.len()];
+        for (mut row, &id) in rows.into_iter().zip(mesh.source_vertices()) {
+            let sum = row.iter().map(|&(_, w)| w).sum::<f32>();
+            for (_, w) in &mut row {
+                *w /= sum;
+            }
+            source[id as usize] = row;
+        }
+        let skin = Rig::from_bind_joints(&bind)
+            .and_then(|rig| rig.with_source_weights(&source, &mesh))
+            .ok_or_else(|| invalid("cannot bind the template skin"))?;
+        crate::export_fbx(
+            path,
+            &[crate::FbxExportPiece { name: "OxyForm", mesh: &mesh, rig: Some(&skin) }],
+            "OxyForm Rig",
+        )
+    }
+
     fn bind(&self, weights: &[f32], translation: Vec3) -> Result<Mesh> {
         if !translation.is_finite() {
             return Err(invalid("invalid placement"));
@@ -323,6 +374,91 @@ fn face_metrics(model: &mut Model, source: &[u32], channels: &[Channel]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn check_skin(root: &Path, file: &str) {
+        let shape = Shape::read(&root.join(file)).unwrap();
+        let mut weights = vec![0.; shape.channels().len()];
+        weights[shape.identity_count()] = 0.25;
+        let mut head = [Vec3::ZERO; 4];
+        let mut body = [Vec3::ZERO; 64];
+        if shape.body_rig().is_some() {
+            body[1] = Vec3::Z * 12.;
+        } else {
+            head[1] = Vec3::Y * 10.;
+            head[2] = Vec3::X * 6.;
+        }
+        let translation = Vec3::new(1., 0.5, -0.2);
+        let (mesh, joints) = shape.evaluate_with_joints(&weights, translation, head, &body).unwrap();
+        let path = std::env::temp_dir().join(format!("oxyform-{}-{file}.fbx", std::process::id()));
+        let stats = shape.export_rigged_fbx(&path, &weights, translation, head, &body).unwrap();
+        assert_eq!(stats.triangles, mesh.triangle_count());
+        let mut imported = crate::import_fbx_rigs(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        let piece = imported.pieces.pop().unwrap();
+        let rig = piece.rig.unwrap();
+        let hierarchy = rig.joints();
+        assert_eq!(hierarchy.len(), joints.len());
+        let mut rows = vec![Vec::new(); mesh.vertex_count()];
+        let names = if let Some(body) = &shape.body {
+            body.control_weights(&mut rows);
+            body.joint_names().to_vec()
+        } else {
+            shape.rig.as_ref().unwrap().control_weights(&mut rows);
+            ["neck", "head", "left_eye", "right_eye"].map(String::from).to_vec()
+        };
+        let order: Vec<_> = names.iter().map(|n| rig.names().position(|v| v == n).unwrap()).collect();
+        for (i, j) in joints.iter().enumerate() {
+            assert_eq!(hierarchy[order[i]].1, j.parent.map(|id| order[id]));
+            let frame = glam::Mat4::from_mat3_translation(j.axes, j.pivot);
+            assert!(rig.joint_frame(order[i]).unwrap().abs_diff_eq(frame, 3e-5), "{file} joint {i}");
+        }
+        let skin = rig.mesh_weights(&piece.mesh).unwrap();
+        assert!(skin.iter().all(|row| !row.is_empty()));
+        assert_eq!(piece.mesh.has_uvs(), mesh.has_uvs());
+        assert_eq!(mesh.vertex_count(), piece.mesh.vertex_count());
+        let geometry = crate::scene::visible_fbx_geometry("preview", &mesh, true);
+        let source = geometry.source.unwrap();
+        for ((&i, &p), row) in piece.mesh.source_vertices().iter().zip(&piece.mesh.positions).zip(skin) {
+            let v = source[i as usize] as usize;
+            assert!(mesh.positions[v].abs_diff_eq(p, 2e-5), "{file} vertex {v}");
+            let sum = rows[v].iter().map(|&(_, w)| w).sum::<f32>();
+            for &(id, w) in &rows[v] {
+                let found = row.iter().find(|&&(j, _)| j as usize == order[id as usize]).map_or(0., |r| r.1);
+                assert!((found - w / sum).abs() < 1e-5, "{file} joint {id}, vertex {v}");
+            }
+        }
+        if mesh.has_uvs() {
+            let mut uv = std::collections::HashSet::new();
+            for (tri, corners) in mesh.triangles.iter().zip(mesh.uvs()) {
+                for (&v, p) in tri.iter().zip(corners) {
+                    uv.insert((v, p.to_array().map(f32::to_bits)));
+                }
+            }
+            for (tri, corners) in piece.mesh.triangles.iter().zip(piece.mesh.uvs()) {
+                for (&v, p) in tri.iter().zip(corners) {
+                    let original = source[piece.mesh.source_vertices()[v as usize] as usize];
+                    assert!(uv.contains(&(original, p.to_array().map(f32::to_bits))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gnm_fbx_rigged_cards() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data"));
+        for file in ["gnm_card.npz", "gnm_body_card.npz"] {
+            check_skin(root, file);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Google v4 templates"]
+    fn gnm_fbx_rigged_templates() {
+        let root = std::path::PathBuf::from(std::env::var_os("OXY_GNM_DIR").unwrap());
+        for file in ["gnm_head.npz", "gnm_openxr_head.npz", "gnm_body.npz"] {
+            check_skin(&root, file);
+        }
+    }
 
     #[test]
     fn gnm_pose_uses_identity_pivots_parent_rotations_and_named_eye_weights() {

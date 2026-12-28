@@ -187,6 +187,7 @@ enum DialogReply {
         draft_id: u64,
         imported: Option<Result<crate::text_geometry_ui::InputFile, String>>,
     },
+    ExportedGnm(Option<Result<String, String>>),
     InstalledGnm(Option<Result<String, String>>),
     LoadGnm {
         photo: bool,
@@ -2492,6 +2493,21 @@ impl App {
                 });
             }
             UiAction::LoadGnm(request) => {
+                if request == crate::gnm_ui::Request::ExportRig {
+                    if self.dialog_active {
+                        return;
+                    }
+                    let Some(write) = crate::gnm_ui::export_snapshot(ed) else { return };
+                    let mut dialog = rfd::AsyncFileDialog::new()
+                        .set_title("Export OxyForm rig")
+                        .set_file_name("OxyForm.fbx")
+                        .add_filter("Rigged FBX", &["fbx"]);
+                    if let Some(g) = &self.gfx {
+                        dialog = dialog.set_parent(&g.window);
+                    }
+                    self.spawn_dialog(dialog.save_file(), move |path| DialogReply::ExportedGnm(path.map(write)));
+                    return;
+                }
                 let photo = request == crate::gnm_ui::Request::Photo;
                 let edit = request == crate::gnm_ui::Request::Edit;
                 if self.dialog_active || !crate::gnm_ui::available(ed) {
@@ -2739,6 +2755,7 @@ impl App {
                 DialogReply::LoadTextGeometry { doc_id, draft_id, imported: Some(result) } => {
                     crate::text_geometry_ui::imported(&mut self.editor, doc_id, draft_id, result);
                 }
+                DialogReply::ExportedGnm(Some(result)) => self.editor.status = result.unwrap_or_else(|e| e),
                 DialogReply::InstalledGnm(Some(result)) => {
                     crate::gnm_ui::library::refresh(&self.egui_ctx);
                     self.editor.status = result.unwrap_or_else(|e| e);
