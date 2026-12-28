@@ -45,6 +45,23 @@ pub enum RemeshEngine {
     RegularGrid,
 }
 
+impl RemeshEngine {
+    /// Interactive rebuild budget, including requests with explicit spacing.
+    pub fn max_resolution(self) -> u32 {
+        match self {
+            Self::Vdb => 1024,
+            Self::RegularGrid => MAX_RESOLUTION,
+        }
+    }
+
+    pub fn min_voxel_size(self) -> f32 {
+        match self {
+            Self::Vdb => 1e-5,
+            Self::RegularGrid => 1e-6,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RemeshOptions {
     /// Voxels along the longest bounding-box axis.
@@ -170,6 +187,10 @@ pub enum RemeshError {
     /// Nothing to fill: an open sheet, with Shell off.
     NotClosed,
     BooleanRasterBudget,
+    /// Explicit spacing is invalid or would exceed the interactive grid budget.
+    VoxelSize {
+        max_resolution: u32,
+    },
 }
 
 impl std::fmt::Display for RemeshError {
@@ -179,6 +200,9 @@ impl std::fmt::Display for RemeshError {
             RemeshError::NoSurface => write!(f, "remesh produced no surface (try a higher resolution)"),
             RemeshError::NotClosed => {
                 write!(f, "this surface doesn't enclose anything to fill: turn on Shell to give it a thickness")
+            }
+            RemeshError::VoxelSize { max_resolution } => {
+                write!(f, "Voxel spacing needs 8–{max_resolution} cells across. Adjust Resolution or use Fit to piece.")
             }
             RemeshError::BooleanRasterBudget => {
                 write!(f, "This Boolean exceeds the raster budget. Choose a lower bake resolution.")
@@ -219,15 +243,48 @@ pub fn voxel_remesh(meshes: &[&Mesh], opts: RemeshOptions) -> Result<Mesh, Remes
     Ok(out)
 }
 
+impl RemeshOptions {
+    /// Validate before allocating a grid. Never silently rescale a fixed pitch.
+    pub fn check_voxel_size(self, extent: f32, size: f32) -> Result<(), RemeshError> {
+        let max = self.engine.max_resolution();
+        let cells = extent / size;
+        // Allow small rounding errors at the two inclusive limits.
+        if !size.is_finite()
+            || size < self.engine.min_voxel_size()
+            || !(8.0 - 1e-5..=max as f32 + 0.001).contains(&cells)
+        {
+            return Err(RemeshError::VoxelSize { max_resolution: max });
+        }
+        Ok(())
+    }
+}
+
+/// As [`voxel_remesh`], with a fixed voxel edge length in model units
+/// instead of a resolution relative to the input bounds.
+pub fn voxel_remesh_at_size(meshes: &[&Mesh], opts: RemeshOptions, size: f32) -> Result<Mesh, RemeshError> {
+    let bounds = meshes.iter().fold(Aabb::EMPTY, |a, m| a.union(&m.bounds()));
+    if bounds.is_empty() {
+        return Err(RemeshError::Empty);
+    }
+    opts.check_voxel_size(bounds.extent().max_element(), size)?;
+    let mut out = rebuild_geometry(meshes, opts, Some(size))?;
+    crate::transfer_attributes(meshes, &mut out);
+    Ok(out)
+}
+
 /// Rebuild just the geometry for callers that still need to process the result.
 pub(crate) fn voxel_remesh_geometry(meshes: &[&Mesh], opts: RemeshOptions) -> Result<Mesh, RemeshError> {
+    rebuild_geometry(meshes, opts, None)
+}
+
+fn rebuild_geometry(meshes: &[&Mesh], opts: RemeshOptions, voxel_size: Option<f32>) -> Result<Mesh, RemeshError> {
     let copies = patched(meshes, opts.shell)?;
     let filled: Vec<&Mesh> = meshes.iter().zip(&copies).map(|(m, c)| c.as_ref().unwrap_or(m)).collect();
     match opts.engine {
         RemeshEngine::Vdb => vdb_remesh(
             &filled,
             VdbRemeshOptions {
-                voxel_size: None,
+                voxel_size,
                 resolution: opts.resolution,
                 adaptivity: opts.adaptivity,
                 smooth_passes: opts.smooth_passes,
@@ -236,7 +293,7 @@ pub(crate) fn voxel_remesh_geometry(meshes: &[&Mesh], opts: RemeshOptions) -> Re
                 preserve_volume: opts.preserve_volume,
             },
         ),
-        RemeshEngine::RegularGrid => regular_grid_remesh(&filled, opts),
+        RemeshEngine::RegularGrid => regular_grid_with_size(&filled, opts, voxel_size),
     }
 }
 
@@ -681,12 +738,16 @@ pub fn boolean_intersection(a: &Mesh, b: &Mesh) -> Result<Mesh, RemeshError> {
 
 /// Dense regular-grid remesher (legacy narrow-band array).
 pub fn regular_grid_remesh(meshes: &[&Mesh], opts: RemeshOptions) -> Result<Mesh, RemeshError> {
+    regular_grid_with_size(meshes, opts, None)
+}
+
+fn regular_grid_with_size(meshes: &[&Mesh], opts: RemeshOptions, voxel_size: Option<f32>) -> Result<Mesh, RemeshError> {
     let bounds = meshes.iter().fold(Aabb::EMPTY, |a, m| a.union(&m.bounds()));
     if bounds.is_empty() || meshes.iter().all(|m| m.triangle_count() == 0) {
         return Err(RemeshError::Empty);
     }
     let res = opts.resolution.clamp(8, MAX_RESOLUTION);
-    let h = (bounds.extent().max_element() / res as f32).max(1e-6);
+    let h = voxel_size.unwrap_or_else(|| (bounds.extent().max_element() / res as f32).max(1e-6));
     // The band must reach past a shell's wall.
     let band = opts.shell.map_or(2.0 * h, |s| s.thickness.max(h * 0.5) + 2.0 * h);
     let pad = (band / h).ceil() + 1.0;
@@ -1084,6 +1145,41 @@ mod tests {
             }
         }
         m.vertex_count() as i64 - edges.len() as i64 + m.triangle_count() as i64
+    }
+
+    #[test]
+    fn fixed_voxel_spacing_scales_surface_density_on_both_engines() {
+        for engine in [RemeshEngine::Vdb, RemeshEngine::RegularGrid] {
+            let opts = RemeshOptions { engine, resolution: 24, ..Default::default() };
+            let mut counts = Vec::new();
+            for scale in [0.5, 1.0, 1.625, 2.0] {
+                let mesh = primitives::icosphere(2, scale);
+                let fixed = voxel_remesh_at_size(&[&mesh], opts, 2.0 / 24.0).unwrap();
+                let relative = voxel_remesh(&[&mesh], opts).unwrap();
+                let count = fixed.triangle_count();
+                eprintln!("{engine:?} scale {scale} relative {} fixed {count}", relative.triangle_count());
+                if scale == 1.0 {
+                    assert_eq!(relative.positions, fixed.positions);
+                    assert_eq!(relative.triangles, fixed.triangles);
+                }
+                counts.push(count as f32 / (scale * scale));
+            }
+            assert!(counts.iter().all(|n| (n / counts[1] - 1.0).abs() < 0.12), "{engine:?} {counts:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_voxel_spacing_rejects_invalid_and_over_budget_requests() {
+        let mesh = primitives::icosphere(1, 1.0);
+        for engine in [RemeshEngine::Vdb, RemeshEngine::RegularGrid] {
+            let opts = RemeshOptions { engine, ..Default::default() };
+            let max = engine.max_resolution() as f32;
+            for size in [0.0, -1.0, f32::NAN, f32::INFINITY, 1.0, 2.0 / (max + 1.0)] {
+                assert!(matches!(voxel_remesh_at_size(&[&mesh], opts, size), Err(RemeshError::VoxelSize { .. })));
+            }
+            assert!(opts.check_voxel_size(2.0, 2.0 / max).is_ok());
+            assert!(opts.check_voxel_size(2.0, 2.0 / 8.0).is_ok());
+        }
     }
 
     #[test]

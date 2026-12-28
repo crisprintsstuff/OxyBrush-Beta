@@ -6709,6 +6709,8 @@ impl Editor {
         self.oxymorph = None;
         self.measure = None;
         self.scene = scene;
+        self.remesh_extents.clear();
+        self.remesh_area = None;
         crate::live_boolean_ui::restore(self);
         self.performance_operation = None;
         if comparison {
@@ -8433,6 +8435,7 @@ impl Editor {
         let reflection = mirror_axis.map(|axis| Vec3::ONE - 2.0 * axis.vector());
         let shared_copy = reflection.is_none().then(|| self.scene.active_mut().mesh.clone_for_viewport());
         let src = self.scene.active();
+        let remesh_extent = self.remesh_extents.get(&src.id).copied();
         let mut multires = src.multires.clone();
         let (mesh, rig, strokes, groups) = if let Some(scale) = reflection {
             let mut data = match multires.as_mut() {
@@ -8497,6 +8500,9 @@ impl Editor {
         );
         let doc = &mut self.documents[self.active_document];
         let copy = doc.scene.active();
+        if let Some(extent) = remesh_extent {
+            doc.remesh_extents.insert(copy.id, extent);
+        }
         let entry = doc.history.newest_id().expect("duplicate has an undo entry");
         let copied = doc.living.paste_for_pieces(&[(copy.id, &copy.mesh, &strokes, &groups)], entry);
         self.status = format!("Created {name}");
@@ -10325,11 +10331,41 @@ impl Editor {
         });
     }
 
-    /// Voxel-remesh the active piece.
+    /// Capture before a transform, even if the Topology section has never
+    /// been opened. Do not change the reference on later edits or undo.
+    pub(crate) fn remember_remesh_extent(&mut self, index: usize) {
+        let doc = &mut self.documents[self.active_document];
+        let Some(piece) = doc.scene.pieces.get(index) else { return };
+        if let std::collections::hash_map::Entry::Vacant(slot) = doc.remesh_extents.entry(piece.id) {
+            let extent = piece.mesh.bounds().extent().max_element();
+            if extent.is_finite() && extent > 0.0 {
+                slot.insert(extent);
+            }
+        }
+    }
+
+    pub(crate) fn fit_voxel_grid(&mut self) {
+        if let Some(piece) = self.scene.try_active() {
+            let id = piece.id;
+            self.remesh_extents.remove(&id);
+            self.remember_remesh_extent(self.scene.active_index());
+        }
+    }
+
+    /// The same cubic pitch drives the worker, preview and shell warning.
+    pub(crate) fn voxel_size(&self) -> Option<f32> {
+        let piece = self.scene.try_active()?;
+        let reference =
+            self.remesh_extents.get(&piece.id).copied().unwrap_or_else(|| piece.mesh.bounds().extent().max_element());
+        let resolution = self.remesh_resolution.clamp(8, self.remesh_engine.max_resolution());
+        Some((reference / resolution as f32).max(self.remesh_engine.min_voxel_size()))
+    }
+
     /// About how many triangles a voxel remesh of the active piece at the
     /// current resolution makes: dual contouring gives close to three
     /// triangles per voxel-sized patch of surface.
     pub fn remesh_estimate(&mut self) -> usize {
+        self.remember_remesh_extent(self.scene.active_index());
         let Some(p) = self.scene.try_active() else { return 0 };
         let key = (p.id, self.history.revision());
         let area = match self.remesh_area {
@@ -10348,7 +10384,7 @@ impl Editor {
                 a
             }
         };
-        let h = self.scene.active().mesh.bounds().extent().max_element() / self.remesh_resolution.max(1) as f32;
+        let h = self.voxel_size().expect("active piece checked above");
         // A shell has two surfaces (or a sheet two sides).
         let walls = if self.remesh_shell { 2.0 } else { 1.0 };
         if h <= 0.0 { 0 } else { (walls * 3.0 * area / (h * h)) as usize }
@@ -10374,12 +10410,19 @@ impl Editor {
             return;
         }
         self.pointer_up();
+        self.remember_remesh_extent(self.scene.active_index());
         let piece = self.scene.active();
+        let opts = self.remesh_options();
+        let h = self.voxel_size().expect("active piece checked above");
+        let extent = piece.mesh.bounds().extent().max_element();
+        if let Err(error) = opts.check_voxel_size(extent, h) {
+            self.status = error.to_string();
+            return;
+        }
         let scan = crate::splat_ui::BoundScan::capture(&self.scene, Some(piece.id));
         let mesh = piece.mesh.clone();
-        let opts = self.remesh_options();
-        self.start_job(format!("Remesh ({})", opts.resolution), Vec::new(), move || {
-            oxy_topo::voxel_remesh(&[&mesh], opts)
+        self.start_job(format!("Remesh ({:.0} across)", extent / h), Vec::new(), move || {
+            oxy_topo::voxel_remesh_at_size(&[&mesh], opts, h)
                 .map(|built| crate::splat_ui::remeshed(scan, &mesh, built, false))
                 .map_err(|e| e.to_string())
         });
@@ -12046,6 +12089,7 @@ impl Editor {
         let is_ctrl = m.ctrl || self.modifiers.ctrl;
         let is_alt = m.alt || self.modifiers.alt;
 
+        self.remember_remesh_extent(self.scene.active_index());
         // Ctrl + Gizmo Drag: duplicate unmasked geometry
         if is_ctrl {
             let before = self.history.revision();
@@ -21372,6 +21416,94 @@ mod tests {
         // Off by default, also for files without the line.
         assert!(!Editor::default().remember_brushes);
         assert!(!crate::settings::Settings::from_text("ui_scale = 1.0\n").remember_brushes);
+    }
+
+    #[test]
+    fn voxel_spacing_survives_scale_remesh_and_undo_without_opening_the_panel() {
+        for engine in [oxy_topo::RemeshEngine::Vdb, oxy_topo::RemeshEngine::RegularGrid] {
+            let mut e = editor();
+            e.remesh_engine = engine;
+            e.remesh_resolution = 24;
+            let pitch = e.voxel_size().unwrap();
+            let scale = Vec3::new(1.65, 1.0, 0.75);
+            let transform = pose::Transform { linear: Mat3::from_diagonal(scale), translate: Vec3::ZERO };
+            assert!(e.apply_gizmo_transform("Scale", transform));
+            assert_eq!(e.voxel_size(), Some(pitch));
+            let scaled = e.scene.active().mesh.positions.clone();
+            let expected =
+                oxy_topo::voxel_remesh_at_size(&[&e.scene.active().mesh], e.remesh_options(), pitch).unwrap();
+            let estimate = e.remesh_estimate();
+            assert!((estimate as f32 / expected.triangle_count() as f32 - 1.0).abs() < 0.15);
+            e.remesh_active();
+            wait_job(&mut e);
+            assert_eq!(e.scene.active().mesh.triangle_count(), expected.triangle_count(), "{}", e.status);
+            assert_eq!(e.voxel_size(), Some(pitch));
+            e.undo();
+            assert_eq!(e.scene.active().mesh.positions, scaled);
+            e.undo();
+            assert_eq!(e.voxel_size(), Some(pitch));
+            e.redo();
+            assert_eq!(e.scene.active().mesh.positions, scaled);
+            assert_eq!(e.voxel_size(), Some(pitch));
+        }
+    }
+
+    #[test]
+    fn voxel_spacing_tracks_each_piece_during_single_and_hierarchy_scale_drags() {
+        for hierarchy in [false, true] {
+            let mut e = editor();
+            if hierarchy {
+                let parent = e.scene.active().id;
+                e.add_piece(Piece::new("Child", primitives::icosphere(2, 0.5)), "Add child");
+                let child = e.scene.active().id;
+                assert!(e.set_piece_parent(child, Some(parent)));
+                e.scene.set_active(0);
+            }
+            e.toggle_gizmo(GizmoMode::Scale);
+            let center = e.gizmo_layout().unwrap().center;
+            e.pointer = Some(center);
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_moved(center + Vec2::new(100.0, 0.0));
+            e.flush_gizmo();
+            assert_eq!(e.voxel_size(), Some(2.0 / 128.0));
+            e.pointer_up();
+            for i in 0..e.scene.pieces.len() {
+                e.scene.set_active(i);
+                let width = if i == 0 { 2.0 } else { 1.0 };
+                assert_eq!(e.voxel_size(), Some(width / 128.0));
+                let actual = e.scene.active().mesh.bounds().extent().x;
+                assert!((actual - 1.5 * width).abs() < 1e-4, "width {actual}");
+            }
+        }
+    }
+
+    #[test]
+    fn voxel_spacing_is_per_piece_and_refit_recovers_a_large_scale() {
+        let mut e = editor();
+        e.remesh_resolution = 32;
+        let estimate = e.remesh_estimate();
+        let pitch = e.voxel_size().unwrap();
+        assert!(e.set_gizmo_size(Vec3::splat(4.0)));
+        assert_eq!(e.voxel_size(), Some(pitch));
+        assert!(e.remesh_estimate().abs_diff(estimate * 4) < 5);
+        e.duplicate_active(None);
+        assert_eq!(e.voxel_size(), Some(pitch));
+        assert!(e.set_gizmo_size(Vec3::splat(128.0)));
+        let before = e.history.revision();
+        e.remesh_active();
+        assert!(e.job.is_none());
+        assert!(e.status.contains("Fit to piece"), "{}", e.status);
+        assert_eq!(e.history.revision(), before);
+        e.fit_voxel_grid();
+        assert_eq!(e.voxel_size(), Some(4.0));
+        e.scene.set_active(0);
+        assert_eq!(e.voxel_size(), Some(pitch));
+        e.remesh_resolution = 64;
+        assert_eq!(e.voxel_size(), Some(pitch * 0.5));
+        let fresh = Scene::new(Piece::new("Large", primitives::icosphere(2, 8.0)));
+        e.replace_document(fresh, None);
+        assert!(e.remesh_extents.is_empty());
+        assert_eq!(e.voxel_size(), Some(16.0 / 64.0));
     }
 
     #[test]

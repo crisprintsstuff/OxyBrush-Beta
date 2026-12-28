@@ -245,8 +245,11 @@ impl Editor {
             }
             _ => None,
         };
-        let parts = self
-            .gizmo_pieces()
+        let indices = self.gizmo_pieces();
+        for &index in &indices {
+            self.remember_remesh_extent(index);
+        }
+        let parts = indices
             .into_iter()
             .map(|i| {
                 let piece = &self.scene.pieces[i];

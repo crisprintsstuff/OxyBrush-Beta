@@ -141,6 +141,9 @@ pub struct Document {
     pub matcap: MatcapPreset,
     pub(crate) pieces_unsaved: bool,
     pub remesh_resolution: u32,
+    /// Longest side when each piece first used the voxel grid, in scene units.
+    /// Piece IDs survive history jumps. This tool state lives only in the tab.
+    pub(crate) remesh_extents: HashMap<u64, f32>,
     pub(crate) remesh_area: Option<((u64, u64), f32)>,
     pub remesh_adaptivity: f32,
     pub remesh_preserve_volume: bool,
@@ -414,6 +417,7 @@ impl Document {
             matcap: MatcapPreset::Terracotta,
             pieces_unsaved: false,
             remesh_resolution: 128,
+            remesh_extents: HashMap::new(),
             remesh_area: None,
             remesh_adaptivity: 0.0,
             remesh_preserve_volume: false,

@@ -254,6 +254,7 @@ impl Editor {
             self.status = "Nothing to move: everything is masked or hidden".into();
             return false;
         };
+        self.remember_remesh_extent(self.scene.active_index());
         let weights = pose::weights(&self.scene.active().mesh);
         if t.linear.determinant() < 0.0 {
             if weights.iter().any(|&w| w < 1.0) {
