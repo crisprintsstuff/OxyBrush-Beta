@@ -1379,6 +1379,20 @@ impl Stroke {
         self
     }
 
+    /// Visit the weighted vertices of a round dab without writing to the mesh.
+    /// Includes pressure, mask, visibility, front-face protection and symmetry.
+    /// Symmetry copies can visit a vertex more than once. For a non-building
+    /// tool, keep the greatest weight per vertex.
+    pub fn visit_round_dab(&self, mesh: &Mesh, sample: StrokeSample, mut visit: impl FnMut(u32, f32)) {
+        let base = self.make_dab(sample, 0.0);
+        for &transform in &self.transforms {
+            let dab = base.transformed(transform, self.sym_center);
+            for (v, weight) in gather_affected(mesh, &self.settings, &dab, None).1 {
+                visit(v, (weight * dab.strength).clamp(0.0, 1.0));
+            }
+        }
+    }
+
     pub fn settings(&self) -> &BrushSettings {
         &self.settings
     }
@@ -3623,6 +3637,23 @@ mod tests {
         let (_, a, _) = run(BrushKind::Mask, false, Symmetry::default());
         assert!(a.mask.iter().any(|&m| m > 0.5));
         assert!(a.mask.iter().all(|&m| (0.0..=1.0).contains(&m)));
+    }
+
+    #[test]
+    fn round_dab_visits_mirrored_points_with_pressure_and_mask() {
+        let mut mesh = primitives::icosphere(4, 1.0);
+        let settings = BrushSettings { radius: 0.3, strength: 1.0, pressure_strength: true, ..Default::default() };
+        let stroke = Stroke::new(settings, Symmetry { x: true, ..Default::default() }, false);
+        let sample = StrokeSample { position: Vec3::X, normal: Vec3::X, pressure: 0.5 };
+        let mut peak = [0.0f32; 2];
+        stroke.visit_round_dab(&mesh, sample, |v, w| {
+            let side = usize::from(mesh.positions[v as usize].x > 0.0);
+            peak[side] = peak[side].max(w);
+        });
+        assert!((peak[0] - peak[1]).abs() < 1e-5);
+        assert!(peak[0] > 0.0 && peak[0] < 1.0);
+        mesh.mask.fill(1.0);
+        stroke.visit_round_dab(&mesh, sample, |_, _| panic!("masked vertex"));
     }
 
     #[test]

@@ -3369,7 +3369,7 @@ fn brush_shelf(ui: &mut Ui, ed: &mut Editor, horizontal: bool) {
     // (brush, true to remove its key) from the right-click menu (#259).
     let mut hotkey: Option<(BrushKind, bool)> = None;
     let mut item = |ui: &mut Ui, i: Option<usize>, k: BrushKind, ed: &Editor, favoritable: bool| {
-        let selected = ed.brush_kind == k;
+        let selected = ed.living.layer_brush.is_none() && ed.brush_kind == k;
         let key_owned = ed.number_key(k);
         let key = key_owned.as_deref();
         let r = match (ed.layout, horizontal) {
@@ -3515,6 +3515,7 @@ fn brush_shelf(ui: &mut Ui, ed: &mut Editor, horizontal: bool) {
         ed.show_brush_shelves = true;
     }
     if let Some(k) = picked {
+        ed.living.layer_brush = None;
         ed.brush_kind = k;
     }
     if let Some(k) = fav_toggle {
@@ -4223,7 +4224,7 @@ fn current_pickers(ui: &mut Ui, ed: &mut Editor, stacked: bool, compact: bool) {
         let r = picker_button(
             ui,
             widgets::TilePreview::Texture(&brush_tex),
-            ed.brush_kind.label(),
+            ed.living.layer_brush.map_or(ed.brush_kind.label(), |tool| tool.label()),
             plain::BRUSH_TILE,
             compact,
         );
@@ -4232,7 +4233,16 @@ fn current_pickers(ui: &mut Ui, ed: &mut Editor, stacked: bool, compact: bool) {
         if compact {
             for index in 0..ed.favorite_brushes.len() {
                 let brush = ed.favorite_brushes[index];
-                if widgets::brush_icon_button(ui, brush, ed.brush_kind == brush, 22.0, None).clicked() {
+                if widgets::brush_icon_button(
+                    ui,
+                    brush,
+                    ed.living.layer_brush.is_none() && ed.brush_kind == brush,
+                    22.0,
+                    None,
+                )
+                .clicked()
+                {
+                    ed.living.layer_brush = None;
                     ed.brush_kind = brush;
                 }
             }
@@ -4748,7 +4758,16 @@ fn brush_picker(button: &egui::Response, style: &egui::Style, ed: &mut Editor) {
                     for (i, k) in brushes.iter().copied().enumerate() {
                         let t = widgets::brush_texture(ui.ctx(), k);
                         let tip = tips::brush_tip(k, ed.number_key(k).as_deref());
-                        if widgets::thumb(ui, Some(&t), k.label(), ed.brush_kind == k, &tip).clicked() {
+                        if widgets::thumb(
+                            ui,
+                            Some(&t),
+                            k.label(),
+                            ed.living.layer_brush.is_none() && ed.brush_kind == k,
+                            &tip,
+                        )
+                        .clicked()
+                        {
+                            ed.living.layer_brush = None;
                             ed.brush_kind = k;
                             ui.close();
                         }
@@ -5949,6 +5968,14 @@ pub fn context_hint(ed: &Editor) -> String {
         return hint.into();
     }
     let m = ed.brush_roles();
+    if !m.ctrl
+        && let Some(tool) = ed.living.layer_brush
+    {
+        return match ed.living_target_name() {
+            Some(name) => format!("{} detail on {name} · Esc cancels the drag", tool.label()),
+            None => "Choose a layer in Layers → Sculpt into".into(),
+        };
+    }
     let clear = ed.keymap.mask_empty == keymap::MaskEmpty::Clear;
     match (m.ctrl, m.shift, m.alt) {
         (true, true, true) => "Click a face group to hide it · drag on empty space: hide the selection".into(),
