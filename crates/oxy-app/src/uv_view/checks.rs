@@ -10,6 +10,7 @@ enum Mode {
     #[default]
     Stretch,
     Overlap,
+    Winding,
     Density,
 }
 
@@ -17,12 +18,14 @@ enum Mode {
 struct Area {
     uv: f64,
     surface: f64,
+    signed_uv: f64,
 }
 
 impl Area {
     fn add(&mut self, area: &Self) {
         self.uv += area.uv;
         self.surface += area.surface;
+        self.signed_uv += area.signed_uv;
     }
 
     fn density(&self) -> f64 {
@@ -33,6 +36,7 @@ impl Area {
 struct Report {
     review: UnwrapReview,
     density: Vec<f64>,
+    clockwise: Vec<bool>,
     shells: HashMap<u32, Area>,
     total: Area,
 }
@@ -44,6 +48,7 @@ impl Report {
         review.overlapping.retain(|&i| islands[i] != 0);
         let mut shells = HashMap::<u32, Area>::new();
         let mut total = Area::default();
+        let mut clockwise = vec![false; triangles.len()];
         let mut density = vec![0.; triangles.len()];
         for (i, &id) in islands.iter().enumerate() {
             if id == 0 {
@@ -53,15 +58,17 @@ impl Report {
             let [u, v, w] = corners[i].map(|p| p.as_dvec2());
             // Twice both areas, as in Average Island Scale. A mirrored
             // UV mapping still has positive texture coverage.
-            let area = Area { surface: (b - a).cross(c - a).length(), uv: (v - u).perp_dot(w - u).abs() };
+            let signed_uv = (v - u).perp_dot(w - u);
+            let area = Area { surface: (b - a).cross(c - a).length(), uv: signed_uv.abs(), signed_uv };
             let value = area.density();
             if value.is_finite() && value > 0. {
                 density[i] = value;
+                clockwise[i] = signed_uv < 0.;
                 total.add(&area);
                 shells.entry(id).or_default().add(&area);
             }
         }
-        Self { review, density, shells, total }
+        Self { review, density, clockwise, shells, total }
     }
 }
 
@@ -103,6 +110,23 @@ impl Overlay {
             Mode::Overlap => {
                 flags[0].clone_from(&report.review.overlapping);
                 [OVERLAP_COLOR, Color32::TRANSPARENT]
+            }
+            Mode::Winding => {
+                // A deliberately mirrored island is useful for texturing.
+                // Separate it from a local change of winding within a shell.
+                for (i, &shell) in layout.islands.iter().enumerate() {
+                    if report.density[i] == 0. {
+                        continue;
+                    }
+                    let reversed = report.clockwise[i];
+                    let majority_reversed = report.shells[&shell].signed_uv < 0.;
+                    if reversed != majority_reversed {
+                        flags[0].push(i);
+                    } else if reversed {
+                        flags[1].push(i);
+                    }
+                }
+                [HIGH, LOW]
             }
             Mode::Density => {
                 let target = reference.and_then(|id| report.shells.get(&id)).unwrap_or(&report.total).density();
@@ -221,6 +245,8 @@ impl Checks {
                 .on_hover_text("Directional stretch above 2:1");
             ui.selectable_value(&mut self.mode, Mode::Overlap, "Overlap")
                 .on_hover_text("Both sides of overlapping UVs, excluding touching borders");
+            ui.selectable_value(&mut self.mode, Mode::Winding, "Winding")
+                .on_hover_text("Orange runs opposite the dominant UV area of a shell. Blue follows a clockwise shell, which may be intentionally mirrored.");
             ui.selectable_value(&mut self.mode, Mode::Density, "Density")
                 .on_hover_text("Compare texel density on each triangle to the reference");
         });
@@ -274,6 +300,10 @@ impl Checks {
             match self.mode {
                 Mode::Stretch => button("Select >2:1", 0),
                 Mode::Overlap => button("Select overlaps", 0),
+                Mode::Winding => {
+                    button("Select opposite", 0);
+                    button("Select mirrored", 1);
+                }
                 Mode::Density => {
                     button("Select <0.8×", 0);
                     button("Select >1.25×", 1);
@@ -324,7 +354,7 @@ impl UvView {
                 ui.small(format!("{} UV islands", layout.count));
                 if ui
                     .add(egui::Button::new("UV checks").small().selected(checks.open))
-                    .on_hover_text("Find stretched or overlapping UVs and compare texel density")
+                    .on_hover_text("Check UV stretch, overlap, winding and texel density")
                     .clicked()
                 {
                     checks.open = !checks.open;
@@ -391,6 +421,82 @@ mod tests {
         assert_eq!(overlay.flags.each_ref().map(Vec::len), [1, 1]);
         assert_eq!(overlay.faces(&layout, 0).faces, HashSet::from([2]));
         assert_eq!(overlay.faces(&layout, 1).faces, HashSet::from([3]));
+    }
+
+    #[test]
+    #[ignore = "set OXY_UV_MODEL to a local character OBJ"]
+    fn uv_checks_winding_on_remeshed_character() {
+        let path = std::path::PathBuf::from(std::env::var_os("OXY_UV_MODEL").unwrap());
+        let (_, m) = oxy_io::import_pieces(&path).unwrap().into_iter().max_by_key(|(_, m)| m.triangle_count()).unwrap();
+        let source = oxy_mesh::topo::repair_import(&m, oxy_mesh::topo::ImportRepairAction::Faces, 500000)
+            .unwrap()
+            .mesh
+            .unwrap_or(m);
+        for target_faces in [25_000, 100_000] {
+            let opts = oxy_topo::AutoRetopoOptions { target_faces, ..Default::default() };
+            let mesh = oxy_topo::auto_retopo(&source, opts).unwrap();
+            let uv = oxy_topo::unwrap::unwrap_and_pack(&mesh.positions, &mesh.triangles, &[]).unwrap();
+            let layout = Layout::build_polygons(mesh.triangles.clone(), uv.corners.clone(), mesh.quad_diagonals_ref());
+            let report = Report::build(&mesh.positions, &mesh.triangles, &layout.corners, &layout.islands);
+            let overlay = Overlay::new(&layout, &report, Mode::Winding, None, 1);
+            println!(
+                "{} target, {} triangles, {} opposite, {} mirrored, {} stretched, {} overlapping",
+                target_faces,
+                mesh.triangle_count(),
+                overlay.flags[0].len(),
+                overlay.flags[1].len(),
+                report.review.stretched.len(),
+                report.review.overlapping.len()
+            );
+            assert_eq!(layout.corners, uv.corners);
+            assert!(report.review.overlap_complete);
+            assert!(report.review.overlapping.is_empty());
+            // Reverse a whole shell. A mirror changes the absolute winding
+            // and preserves the distinction between the two sides of a fold.
+            let (&shell, _) = report.shells.iter().max_by(|a, b| a.1.surface.total_cmp(&b.1.surface)).unwrap();
+            let mut mirrored = layout.corners.clone();
+            for (tri, &id) in mirrored.iter_mut().zip(&layout.islands) {
+                if id == shell {
+                    for p in tri {
+                        p.x = -p.x;
+                    }
+                }
+            }
+            let check = Report::build(&mesh.positions, &mesh.triangles, &mirrored, &layout.islands);
+            let other = Overlay::new(&layout, &check, Mode::Winding, None, 2);
+            assert_eq!(overlay.flags[0], other.flags[0]);
+            assert_ne!(overlay.flags[1], other.flags[1]);
+        }
+    }
+
+    #[test]
+    fn uv_checks_distinguish_local_reversals_from_mirrored_shells() {
+        let p = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ONE, Vec3::Z, Vec3::X * 2., Vec3::Y * 2.];
+        let triangles = [[0, 1, 2], [1, 3, 2], [4, 5, 6], [0, 2, 4]];
+        for mirror in [1., -1.] {
+            let mut uv = vec![
+                [Vec2::ZERO, Vec2::X, Vec2::Y],
+                [Vec2::X, Vec2::splat(0.4), Vec2::Y],
+                [Vec2::ZERO, Vec2::Y, Vec2::X].map(|v| v + Vec2::splat(2.)),
+                [Vec2::ZERO; 3],
+            ];
+            for tri in &mut uv[..2] {
+                for v in tri {
+                    v.x *= mirror;
+                }
+            }
+            let layout = Layout::build_polygons(triangles.to_vec(), uv.clone(), &[[1, 2]].into_iter().collect());
+            let report = Report::build(&p, &triangles, &layout.corners, &layout.islands);
+            let overlay = Overlay::new(&layout, &report, Mode::Winding, None, 1);
+            assert_eq!(overlay.flags[0], [1]);
+            assert_eq!(overlay.flags[1], if mirror > 0. { vec![2] } else { vec![0, 2] });
+            assert_eq!(overlay.labels[1], label(HIGH));
+            assert_eq!(overlay.labels[2], label(LOW));
+            assert_eq!(overlay.labels[3], 0);
+            let hits = overlay.faces(&layout, 0);
+            assert_eq!(layout.face_triangles(&hits.faces).collect::<Vec<_>>(), [0, 1]);
+            assert_eq!(layout.corners, uv);
+        }
     }
 
     #[test]
