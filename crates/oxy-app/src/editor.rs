@@ -16039,14 +16039,14 @@ mod tests {
     }
 
     #[test]
-    fn uv_checks_select_both_overlapping_quads_without_editing_the_project() {
+    fn uv_checks_select_mirrored_and_overlapping_quads_without_editing_the_project() {
         let mut ed = editor_with_uv_card();
         let mesh = &mut ed.scene.active_mut().mesh;
         set_uv_card_diagonals(mesh);
         let mut stacked = mesh.uvs().to_vec();
         for p in stacked.iter_mut().flatten() {
             if p.x >= 0.6 {
-                p.x -= 0.6;
+                p.x = 1.0 - p.x;
             }
         }
         assert!(mesh.swap_uvs(&mut stacked));
@@ -16065,6 +16065,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
             uv_frame(&mut ed, &ctx, vec![]);
         }
+        click_uv_button(&mut ed, &ctx, "Winding");
+        let mirrored = ed.uv_view.inspection(target).unwrap();
+        assert_eq!(mirrored.islands.iter().filter(|&&label| label > 1).count(), 2);
+        click_uv_button(&mut ed, &ctx, "Select mirrored (2)");
+        assert_eq!(ed.uv_view.selection_count(), 1);
         click_uv_button(&mut ed, &ctx, "Overlap");
         let overlay = ed.uv_view.inspection(target).unwrap();
         assert_eq!(overlay.selected, Some(oxy_render::UvInspection::CHECKS));

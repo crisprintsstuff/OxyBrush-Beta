@@ -1337,3 +1337,9 @@ Inspect and close the seam region preview before changing groups.
 Expand restores the full toolbar. Layout previews always expose Apply
 and Cancel. The choice is temporary view state. Changing tool groups
 does not modify the piece or its history.
+
+### Inspect UV winding
+
+Open **UV checks → Winding** to review orientation on the model and in the UV view. Orange triangles run opposite the dominant winding within their shell. Blue triangles follow a clockwise shell. Mirroring a whole shell can be deliberate. Use **Select opposite** or **Select mirrored** to select the matching polygons. Shift adds and Ctrl/Cmd removes.
+
+Determine the dominant winding by summing signed UV areas per connected shell. Equal opposing areas use counterclockwise as the reference. Skip unmapped and zero-area triangles. Counts describe triangles, while selection expands to whole faces. The check leaves pins, UV coordinates and seams unchanged. Use Overlap separately to find intersections with consistent winding.
