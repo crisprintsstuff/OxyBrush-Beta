@@ -10,6 +10,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **OxyForm template manager.** Open official downloads in the browser, verify and install them locally, then open a template from the workspace.
 
+- **OxyForm proportions.** Adjust cheek width, eye spacing, nose projection and chin length on supported templates. Body also gains arm balance and finger length.
+
 ## [6.5.0-beta.2] - 2026-12-27
 
 **[Renaissance](docs/releases/v6.5.0-beta.2.md)** · Shape and pose characters in OxyForm, refine UVs with Live Unwrap, and control mesh smoothing and color blending in SDF models.

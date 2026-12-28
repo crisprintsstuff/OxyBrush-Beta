@@ -297,3 +297,9 @@ complete match can replace an existing file. No paths are added to projects.
 Use Open to start a managed shape. Use Refresh after adding or removing
 files externally. Reopen controls continues to accept original archives
 elsewhere. The optional model.tflite is only for Head from photo.
+
+### Face and limb proportions
+
+Face measures changes from the neutral identity in millimetres using bind-space region centroids. Cheek and eye widths use the left/right horizontal separation, nose projection uses depth relative to both cheeks, and chin length uses vertical separation from the upper lip. These are template estimates. The minimum-norm identity edit holds the other three measurements constant. Other contours can move with the learned basis. Missing landmarks or a singular basis disable these controls. Expression and posing are applied separately.
+
+On Body, Arm balance transfers fractional length between upper arms and forearms. Finger length drives the hand chains together. Each control respects the native coefficient limits. The existing identity coefficients store all changes in presets and editable projects.
