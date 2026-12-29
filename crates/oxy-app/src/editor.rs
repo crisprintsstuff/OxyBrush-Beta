@@ -31840,6 +31840,125 @@ Connections: {
     }
 
     #[test]
+    fn whole_layer_filters_scale_coarse_and_fine_strokes_without_touching_neighbors() {
+        use crate::living::LayerBrush;
+        for (tool, amount, factor, on_coarse) in [
+            (LayerBrush::Magnify, 1.0, 2.0, false),
+            (LayerBrush::Reduce, 1.0, 0.5, true),
+            (LayerBrush::Erase, 1.0, 0.0, true),
+            (LayerBrush::Magnify, 0.25, 1.25, true),
+            (LayerBrush::Reduce, 0.5, 0.75, false),
+        ] {
+            let mut e = with_living();
+            e.living_new_layer();
+            short_stroke(&mut e);
+            let other = e.living.strokes[0].id;
+            e.living_new_layer();
+            short_stroke(&mut e);
+            let group = e.living.strokes[1].group.unwrap();
+            e.add_level();
+            short_stroke(&mut e);
+            e.living_set_group_strength(group, 0.6);
+            if on_coarse {
+                e.step_level(-1);
+            }
+            let before = level_positions(&e);
+            e.living_toggle_group(group);
+            let background = level_positions(&e);
+            e.living_toggle_group(group);
+            // The Strokes list selection is independent of Sculpt into.
+            e.living.selected = [other].into();
+            let expected: Vec<_> =
+                background.iter().zip(&before).map(|(&base, &p)| base + (p - base) * factor).collect();
+            e.apply_layer_filter(tool, amount);
+            assert_ne!(level_positions(&e), before, "{}", e.status);
+            assert_level_close(&e, &expected);
+            assert_eq!(e.living.strokes.len(), 3, "a uniform filter needs no extra adjustment");
+            assert_eq!(e.living.group(group).unwrap().strength, 0.6);
+            assert!(e.deform_last.is_none());
+            e.undo();
+            assert_level_close(&e, &before);
+            let mut unfiltered = reopen_layers(&e);
+            e.redo();
+            assert_level_close(&e, &expected);
+            let mut filtered = reopen_layers(&e);
+            assert_level_close(&filtered, &expected);
+            let step = if on_coarse { 1 } else { -1 };
+            unfiltered.step_level(step);
+            filtered.step_level(step);
+            let original = level_positions(&unfiltered);
+            let group = unfiltered.living.strokes[1].group.unwrap();
+            unfiltered.living_toggle_group(group);
+            let base = level_positions(&unfiltered);
+            let other_level: Vec<_> = base.iter().zip(&original).map(|(&b, &p)| b + (p - b) * factor).collect();
+            assert_level_close(&filtered, &other_level);
+            let group = filtered.living.strokes[1].group.unwrap();
+            filtered.living_toggle_group(group);
+            assert_level_close(&filtered, &base);
+            filtered.living_toggle_group(group);
+            filtered.step_level(-step);
+            assert_level_close(&filtered, &expected);
+        }
+    }
+
+    #[test]
+    fn masked_layer_filter_keeps_coarse_detail_under_a_fine_mask_after_reopen() {
+        let mut e = with_living();
+        e.living_new_layer();
+        short_stroke(&mut e);
+        e.add_level();
+        let protected = e.living.strokes[0].vertices[0] as usize;
+        let before = level_positions(&e);
+        let original = e.scene.active().mesh.positions[protected];
+        e.scene.active_mut().mesh.mask[protected] = 1.0;
+        e.apply_layer_filter(crate::living::LayerBrush::Reduce, 1.0);
+        assert_eq!(e.scene.active().mesh.positions[protected], original);
+        let filtered = level_positions(&e);
+        assert_ne!(filtered, before, "{}", e.status);
+        assert_eq!(e.living.strokes.len(), 2, "one fine adjustment");
+        e.undo();
+        assert_level_close(&e, &before);
+        e.redo();
+        assert_level_close(&e, &filtered);
+        e.step_level(-1);
+        let mut reopened = reopen_layers(&e);
+        reopened.step_level(1);
+        assert_level_close(&reopened, &filtered);
+    }
+
+    #[test]
+    fn whole_layer_filters_cannot_fall_back_to_the_piece_or_another_layer() {
+        use crate::living::{LayerBrush, Target};
+        let mut e = with_living();
+        e.living_new_layer();
+        short_stroke(&mut e);
+        let group = e.living.strokes[0].group.unwrap();
+        let blocked = |e: &mut Editor| {
+            let before = e.scene.active().mesh.positions.clone();
+            let entry = e.history.newest_id();
+            e.apply_layer_filter(LayerBrush::Erase, 1.0);
+            assert_eq!(e.history.newest_id(), entry);
+            assert_eq!(e.scene.active().mesh.positions, before);
+        };
+        e.living_toggle_group(group);
+        blocked(&mut e);
+        e.living_toggle_group(group);
+        e.living_set_group_strength(group, 0.0);
+        blocked(&mut e);
+        e.living_set_group_strength(group, 1.0);
+        e.living_set_target(None);
+        blocked(&mut e);
+        e.living_new_layer();
+        blocked(&mut e);
+        let source = e.scene.active().id;
+        let original = e.scene.active().mesh.positions.clone();
+        e.duplicate_active(None);
+        e.living_set_target(Some(Target::Group(group)));
+        blocked(&mut e);
+        assert_eq!(e.scene.get(source).unwrap().mesh.positions, original);
+    }
+
+    #[test]
     fn subdivision_layer_brush_preserves_fine_detail_undo_redo_and_reopen() {
         use crate::living::LayerBrush;
         for tool in [LayerBrush::Magnify, LayerBrush::Reduce, LayerBrush::Erase] {

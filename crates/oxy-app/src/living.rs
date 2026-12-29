@@ -3842,6 +3842,50 @@ mod tests {
     }
 
     #[test]
+    fn whole_layer_filter_respects_hidden_points_masks_paint_and_no_op_edits() {
+        let mut e = editor();
+        e.living_new_layer();
+        stroke(&mut e, 300.0);
+        let stroke = &mut e.living.strokes[0];
+        let vertices = stroke.vertices.clone();
+        let deltas = stroke.deltas.clone();
+        let colors = vec![Vec3::splat(0.25); vertices.len()];
+        stroke.colors = colors.clone();
+        let before = positions(&e);
+        let mesh = &mut e.scene.active_mut().mesh;
+        let paint = vec![Vec3::splat(0.75); before.len()];
+        mesh.color.clone_from(&paint);
+        mesh.set_hidden(mesh.triangles.iter().map(|tri| tri.contains(&vertices[0])).collect());
+        mesh.mask.fill(1.0);
+        let entry = e.history.newest_id();
+        e.apply_layer_filter(LayerBrush::Erase, 1.0);
+        assert_eq!(entry, e.history.newest_id());
+        let mesh = &mut e.scene.active_mut().mesh;
+        mesh.mask.fill(0.0);
+        mesh.mask[vertices[1] as usize] = 1.0;
+        mesh.mask[vertices[2] as usize] = 0.5;
+        e.apply_layer_filter(LayerBrush::Magnify, 1.0);
+        let after = positions(&e);
+        assert_eq!(after[vertices[0] as usize], before[vertices[0] as usize]);
+        assert_eq!(after[vertices[1] as usize], before[vertices[1] as usize]);
+        assert_eq!(e.living.strokes[0].deltas[2], deltas[2] * 1.5);
+        assert_eq!(e.living.strokes[0].deltas[3], deltas[3] * 2.0);
+        e.undo();
+        assert_eq!(positions(&e), before);
+        e.redo();
+        assert_eq!(positions(&e), after);
+        e.deform.use_mask = false;
+        e.apply_layer_filter(LayerBrush::Erase, 1.0);
+        assert_eq!(e.living.strokes[0].deltas[0], deltas[0]);
+        assert_eq!(e.living.strokes[0].deltas[1], Vec3::ZERO);
+        assert_eq!(e.scene.active().mesh.color, paint);
+        assert_eq!(e.living.strokes[0].colors, colors);
+        let entry = e.history.newest_id();
+        e.apply_layer_filter(LayerBrush::Erase, 1.0);
+        assert_eq!(entry, e.history.newest_id());
+    }
+
+    #[test]
     fn layer_brush_full_weight_is_local_and_does_not_build_up_with_event_rate() {
         use crate::editor::Drag;
         use oxy_sculpt::{BrushSettings, Stroke, StrokeSample, Symmetry};

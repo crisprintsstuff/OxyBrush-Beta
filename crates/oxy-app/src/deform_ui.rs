@@ -17,11 +17,12 @@ use std::sync::Arc;
 pub struct DeformSettings {
     pub axes: [[bool; 3]; Deformer::ALL.len()],
     pub use_mask: bool,
+    layer_percent: f32,
 }
 
 impl Default for DeformSettings {
     fn default() -> Self {
-        Self { axes: Deformer::ALL.map(Deformer::default_axes), use_mask: true }
+        Self { axes: Deformer::ALL.map(Deformer::default_axes), use_mask: true, layer_percent: 100.0 }
     }
 }
 
@@ -69,7 +70,7 @@ pub struct LastDeform {
 impl Editor {
     /// How much each point of the active piece may move: 0 for hidden
     /// points, and `1 - mask` (or 1 with Use mask off) for the rest.
-    fn deform_weights(&self, use_mask: bool) -> Vec<f32> {
+    pub(crate) fn deform_weights(&self, use_mask: bool) -> Vec<f32> {
         let mesh = &self.scene.active().mesh;
         (0..mesh.vertex_count())
             .map(|v| {
@@ -382,6 +383,8 @@ pub fn deform_window(ctx: &egui::Context, ed: &mut Editor) {
             });
             ui.separator();
             egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 300.0).show(ui, |ui| {
+                layer_filters(ui, ed);
+                ui.add_space(6.0);
                 for (section, title) in
                     [(Section::Shape, "Shape"), (Section::Surface, "Surface"), (Section::Smoothing, "Smoothing")]
                 {
@@ -421,6 +424,57 @@ pub fn deform_window(ctx: &egui::Context, ed: &mut Editor) {
         if ed.deform_drag.is_some() {
             ed.deform_end();
         }
+    }
+}
+
+/// A filter changes the selected layer's sculpt deltas. It must never
+/// become the whole-piece deformation used by Repeat on other pieces.
+fn layer_filters(ui: &mut Ui, ed: &mut Editor) {
+    use crate::living::LayerBrush;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Layer").strong());
+        ui.small("All levels · Keeps paint and hidden points");
+    });
+    if !ed.living.enabled {
+        ui.small("Turn on Living strokes in Layers to magnify, reduce or clear sculpt detail.");
+        return;
+    }
+    if let Some(pid) = ed.scene.try_active().map(|p| p.id) {
+        let current = ed.living_target_name();
+        ui.horizontal_wrapped(|ui| {
+            crate::living_ui::layer_picker(ui, ed, pid, current.as_deref());
+        });
+    }
+    let ready = ed.layer_filter_target();
+    ui.add_enabled_ui(ready.is_ok(), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Amount");
+            ui.add(egui::Slider::new(&mut ed.deform.layer_percent, 1.0..=100.0).integer().suffix("%"))
+                .on_hover_text("Adjust Magnify and Reduce. Clear always removes all unprotected sculpt detail.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            let amount = ed.deform.layer_percent / 100.0;
+            for (tool, tip) in [
+                (LayerBrush::Magnify, "Increase sculpt detail on this layer. At 100% the displacement doubles."),
+                (LayerBrush::Reduce, "Soften sculpt detail on this layer. At 100% the displacement halves."),
+            ] {
+                if ui.button(tool.label()).on_hover_text(tip).clicked() {
+                    ed.apply_layer_filter(tool, amount);
+                }
+            }
+            if ui
+                .button("Clear")
+                .on_hover_text("Remove sculpt detail across levels. Keep the layer, paint and other layers.")
+                .clicked()
+            {
+                ed.apply_layer_filter(LayerBrush::Erase, 1.0);
+            }
+        });
+    });
+    if let Err(reason) = ready {
+        ui.small(reason);
+    } else if !ed.living.save {
+        ui.small("Enable “Save strokes with the project” to keep layers editable after reopening.");
     }
 }
 

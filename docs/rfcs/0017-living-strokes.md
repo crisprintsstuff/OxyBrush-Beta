@@ -304,3 +304,21 @@ precise edits at fine resolution. The adjustment follows the group and
 can be faded separately. Undo swaps the entire affected level stack and
 stroke projections together. Save the active and native data with the
 existing STRK, STLV and STCL sections.
+
+### Whole-layer filters (#428)
+
+**Tools → Deform → Layer** shares the **Sculpt into** target with Layers.
+Each click affects only contributing sculpt strokes of that visible layer
+on the active piece. Never send a layer operation through Repeat on other
+pieces. Keep layer and stroke strengths, paint and the mask unchanged.
+
+For Amount A from 1% to 100%, Magnify multiplies displacement by 1 + A
+and Reduce by 1 − A/2. Clear always removes all unprotected displacement.
+Hidden points stay fixed. With Use mask enabled, scale the effect by the
+unmasked fraction.
+
+A uniform factor scales each native record and its displayed projection
+together, including any existing fine-level adjustments. This requires no
+new strokes. With partial coverage, use the same weight transfer and
+fine-level adjustment as a layer brush. Commit the edit once and keep
+the existing editable project format.
