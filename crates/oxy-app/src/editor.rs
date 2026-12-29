@@ -16009,6 +16009,157 @@ mod tests {
         uv_frame(ed, ctx, vec![button(false)]);
     }
 
+    fn morph_paint_target(ed: &mut Editor, ctx: &egui::Context, vertex: Vec2) -> egui::Pos2 {
+        ed.show_panels = true;
+        ed.uv_view.open = false;
+        ed.view.show_vertex_color = false;
+        ed.paint_color = Vec3::X;
+        ed.brush_radius_pt = 24.;
+        *ed.strength_mut(BrushKind::Paint) = 0.5;
+        ed.open_morph_uv();
+        assert!(ed.morph_uv_open(), "{}", ed.status);
+        uv_frame(ed, ctx, vec![]);
+        click_uv_button(ed, ctx, "Vertex paint");
+        uv_frame(ed, ctx, vec![]);
+        let rect = uv_frame(ed, ctx, vec![])
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Callback(c) => Some(c.rect.shrink(10.)),
+                _ => None,
+            })
+            .unwrap();
+        let corners = ed.scene.active().mesh.uvs().iter().flatten().copied();
+        let lo = corners.clone().fold(Vec2::splat(f32::INFINITY), Vec2::min);
+        let hi = corners.fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+        let scale = (rect.width() / (hi.x - lo.x)).min(rect.height() / (hi.y - lo.y));
+        let delta = (vertex - (lo + hi) * 0.5) * scale;
+        rect.center() + egui::vec2(delta.x, -delta.y)
+    }
+
+    fn morph_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn check_morph_paint_round_trip(mut ed: Editor, name: &str, target: Vec2) {
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        let original_colors = ed.scene.active().mesh.color.clone();
+        let pos = morph_paint_target(&mut ed, &ctx, target);
+        let a = pos - egui::vec2(33., 0.);
+        let b = pos + egui::vec2(33., 0.);
+        uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(a)]);
+        uv_frame(&mut ed, &ctx, vec![morph_button(a, true)]);
+        uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(b)]);
+        assert!(ed.scene.active().mesh.to_data() == original, "unreleased paint leaked into the project");
+        uv_frame(&mut ed, &ctx, vec![morph_button(b, false)]);
+        let painted = ed.scene.active().mesh.to_data();
+        let changed = original_colors.iter().zip(&painted.color).filter(|(a, b)| a != b).count();
+        eprintln!(
+            "{name}: {changed}/{} vertices painted, {} triangles",
+            original_colors.len(),
+            painted.triangles.len()
+        );
+        assert!(changed > 0 && changed < original_colors.len());
+        assert!(ed.view.show_vertex_color);
+        let mut expected = original.clone();
+        expected.color.clone_from(&painted.color);
+        assert!(painted == expected, "only colors may change");
+        if name == "card" {
+            assert_eq!(changed, 1);
+            let seam = painted.uv.iter().flatten().position(|uv| *uv == target).unwrap();
+            let v = painted.triangles[seam / 3][seam % 3] as usize;
+            assert!(painted.color[v].abs_diff_eq(Vec3::new(1., 0.5, 0.5), 1e-5));
+        }
+        click_uv_button(&mut ed, &ctx, "Undo");
+        assert!(ed.scene.active().mesh.to_data() == original);
+        click_uv_button(&mut ed, &ctx, "Redo");
+        assert!(ed.scene.active().mesh.to_data() == painted);
+        click_uv_button(&mut ed, &ctx, "Return to 3D");
+        assert!(!ed.morph_uv_open());
+        assert!(ed.scene.active().mesh.to_data() == painted);
+        ed.undo();
+        assert!(ed.scene.active().mesh.to_data() == original);
+        ed.redo();
+        assert!(ed.scene.active().mesh.to_data() == painted);
+        let path = std::env::temp_dir().join(format!("oxy-morph-paint-{name}-{}.oxb", std::process::id()));
+        assert!(ed.save(&path), "{}", ed.status);
+        let mut reopened = editor();
+        reopened.open(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(reopened.scene.active().mesh.to_data() == painted, "{}", reopened.status);
+    }
+
+    #[test]
+    fn morph_uv_paint_crosses_a_seam_vertex_once_and_survives_history_and_reopen() {
+        let mut ed = editor_with_uv_card();
+        assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut vec![0, 9]));
+        check_morph_paint_round_trip(ed, "card", Vec2::new(0.4, 0.9));
+    }
+
+    #[test]
+    #[ignore = "set OXY_UV_MODEL to a local model with UVs"]
+    fn morph_uv_paint_external_model_history_and_reopen() {
+        let path = std::path::PathBuf::from(std::env::var_os("OXY_UV_MODEL").unwrap());
+        let (_, mesh) =
+            oxy_io::import_pieces(&path).unwrap().into_iter().max_by_key(|(_, m)| m.triangle_count()).unwrap();
+        let target = mesh
+            .uvs()
+            .iter()
+            .flatten()
+            .copied()
+            .min_by(|a, b| a.distance_squared(Vec2::splat(0.5)).total_cmp(&b.distance_squared(Vec2::splat(0.5))))
+            .unwrap();
+        let mut ed = editor_with_uv_card();
+        ed.scene = Scene::new(Piece::new("Imported", mesh));
+        check_morph_paint_round_trip(ed, "external", target);
+    }
+
+    #[test]
+    fn morph_uv_dab_paints_overlapping_visible_shells_and_respects_partial_masks() {
+        let mut ed = editor_with_uv_card();
+        let positions = (0..3).flat_map(|i| [Vec3::ZERO, Vec3::X, Vec3::Y].map(|p| p + Vec3::Z * i as f32));
+        let mut mesh = Mesh::new(positions.collect(), vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]]);
+        let target = Vec2::splat(0.5);
+        assert!(mesh.swap_uvs(&mut vec![[target, Vec2::ZERO, Vec2::X]; 3]));
+        mesh.set_hidden(vec![false, false, true]);
+        let vertices: Vec<_> = mesh.triangles.iter().map(|face| face[0] as usize).collect();
+        mesh.mask[vertices[1]] = 0.5;
+        ed.scene = Scene::new(Piece::new("Overlapping shells", mesh));
+        let ctx = egui::Context::default();
+        let pos = morph_paint_target(&mut ed, &ctx, target);
+        uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        uv_frame(&mut ed, &ctx, vec![morph_button(pos, true), morph_button(pos, false)]);
+        let colors = &ed.scene.active().mesh.color;
+        assert_eq!(colors[vertices[0]], Vec3::new(1., 0.5, 0.5));
+        assert_eq!(colors[vertices[1]], Vec3::new(1., 0.75, 0.75));
+        assert_eq!(colors[vertices[2]], Vec3::ONE);
+    }
+
+    #[test]
+    fn morph_uv_masked_and_cancelled_strokes_leave_no_history() {
+        let mut ed = editor_with_uv_card();
+        for masked in [true, false] {
+            ed.scene.active_mut().mesh.mask.fill(if masked { 1. } else { 0. });
+            let ctx = egui::Context::default();
+            let pos = morph_paint_target(&mut ed, &ctx, Vec2::new(0.4, 0.9));
+            let before = ed.history.revision();
+            uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            uv_frame(&mut ed, &ctx, vec![morph_button(pos, true)]);
+            if !masked {
+                uv_frame(&mut ed, &ctx, vec![egui::Event::PointerGone]);
+            }
+            uv_frame(&mut ed, &ctx, vec![morph_button(pos, false)]);
+            assert_eq!(ed.history.revision(), before);
+            assert!(!ed.scene.active().mesh.is_painted());
+            ed.close_morph_uv();
+        }
+    }
+
     #[test]
     fn morph_uv_return_and_escape_leave_the_project_bit_exact() {
         let mut ed = editor_with_uv_card();
