@@ -226,7 +226,7 @@ pub fn window(ctx: &egui::Context, ed: &mut Editor) {
                 ui.label(RichText::new(format!("{mb:.1} of {} MB", ed.living.budget_mb)).weak().small());
             });
             ui.label(
-                RichText::new("Shift or Ctrl+click selects several. Strokes are saved with the project. A remesh, a subdivision level change or dynamic detail bakes the list.")
+                RichText::new("Shift or Ctrl+click selects several. Switching levels keeps layers editable. Remeshing or changing topology with dynamic detail bakes the list.")
                     .weak()
                     .small(),
             );

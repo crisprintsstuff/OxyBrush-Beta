@@ -31814,6 +31814,171 @@ Connections: {
         assert_ne!(e.scene.active().mesh.positions, before);
     }
 
+    fn level_positions(e: &Editor) -> Vec<Vec3> {
+        let piece = e.scene.active();
+        let mut points = vec![Vec3::ZERO; piece.mesh.vertex_count()];
+        for (i, &p) in
+            piece.multires.as_ref().unwrap().level_indices(&piece.mesh).into_iter().zip(&piece.mesh.positions)
+        {
+            points[i as usize] = p;
+        }
+        points
+    }
+
+    fn reopen_layers(e: &Editor) -> Editor {
+        let bytes = format::encode(&e.scene_data());
+        let mut reopened = with_living();
+        reopened.replace_document(Scene::from_data(format::decode(&bytes).unwrap()).unwrap(), None);
+        reopened
+    }
+
+    fn assert_level_close(e: &Editor, expected: &[Vec3]) {
+        let actual = level_positions(e);
+        assert_eq!(actual.len(), expected.len());
+        let error = actual.iter().zip(expected).map(|(a, b)| a.distance(*b)).fold(0.0f32, f32::max);
+        assert!(error < 1e-5, "level error {error}");
+    }
+
+    #[test]
+    fn subdivision_layer_brush_preserves_fine_detail_undo_redo_and_reopen() {
+        use crate::living::LayerBrush;
+        for tool in [LayerBrush::Magnify, LayerBrush::Reduce, LayerBrush::Erase] {
+            let mut e = with_living();
+            let inherited = e.scene.active().mesh.vertex_count();
+            e.add_level();
+            e.living_new_layer();
+            short_stroke(&mut e);
+            let lower = level_positions(&e);
+            e.living_new_layer();
+            short_stroke(&mut e);
+            let group = e.living.strokes[1].group.unwrap();
+            e.living_set_group_strength(group, 0.6);
+            let before = level_positions(&e);
+            e.step_level(-1);
+            let coarse = level_positions(&e);
+            e.set_layer_brush(Some(tool));
+            *e.strength_mut(BrushKind::Draw) = 1.0;
+            short_stroke(&mut e);
+            let brushed = level_positions(&e);
+            assert_ne!(coarse, brushed, "{}", e.status);
+            e.step_level(1);
+            let after = level_positions(&e);
+            // Newly created vertices, absent on the coarse mesh, change too.
+            assert!(after[inherited..].iter().zip(&before[inherited..]).any(|(a, b)| a.distance(*b) > 1e-5));
+            e.undo(); // return to the edited coarse view
+            assert_level_close(&e, &brushed);
+            e.undo(); // undo the layer edit
+            assert_level_close(&e, &coarse);
+            let mut undone = reopen_layers(&e);
+            undone.step_level(1);
+            assert_level_close(&undone, &before);
+            e.redo();
+            assert_level_close(&e, &brushed);
+            let mut reopened = reopen_layers(&e);
+            e.redo();
+            assert_level_close(&e, &after);
+            reopened.step_level(1);
+            assert_level_close(&reopened, &after);
+            let group = reopened.living.strokes[1].group.unwrap();
+            reopened.living_toggle_group(group);
+            assert_level_close(&reopened, &lower);
+            reopened.living_toggle_group(group);
+            assert_level_close(&reopened, &after);
+        }
+    }
+
+    #[test]
+    fn subdivision_layer_brush_mixed_levels_match_preview_and_abort_as_one_edit() {
+        use crate::living::LayerBrush;
+        let mut e = with_living();
+        e.living_new_layer();
+        short_stroke(&mut e);
+        e.add_level();
+        short_stroke(&mut e);
+        let group = e.living.strokes[0].group.unwrap();
+        assert_eq!(e.living.strokes[1].group, Some(group));
+        assert!(e.living.strokes[0].has_native_level());
+        assert!(!e.living.strokes[1].has_native_level());
+        e.set_layer_brush(Some(LayerBrush::Erase));
+        let entry = e.history.newest_id();
+        let before = level_positions(&e);
+        let start = |e: &mut Editor| {
+            e.pointer = Some(Vec2::new(400.0, 300.0));
+            e.pointer_down(PointerButton::Primary);
+            e.pointer_moved(Vec2::new(424.0, 300.0));
+            assert_ne!(level_positions(e), before);
+        };
+        start(&mut e);
+        e.cancel_drag();
+        assert_eq!(level_positions(&e), before);
+        // Refuse a new adjustment rather than dropping unrelated strokes.
+        let budget = e.living.budget_mb;
+        e.living.budget_mb = 0;
+        start(&mut e);
+        e.pointer_up();
+        assert_eq!(e.history.newest_id(), entry);
+        assert_eq!(level_positions(&e), before);
+        assert_eq!(e.living.strokes.len(), 2);
+        e.living.budget_mb = budget;
+        start(&mut e);
+        let preview = level_positions(&e);
+        e.pointer_up();
+        assert_level_close(&e, &preview);
+        e.undo();
+        assert_level_close(&e, &before);
+        e.redo();
+        assert_level_close(&e, &preview);
+        e.step_level(-1);
+        let mut f = reopen_layers(&e);
+        f.step_level(1);
+        assert_level_close(&f, &preview);
+    }
+
+    #[test]
+    fn subdivision_layer_brush_fine_adjustments_follow_the_layer_and_reuse_one_record() {
+        use crate::living::{LayerBrush, Target};
+        let mut e = with_living();
+        e.living_new_layer();
+        short_stroke(&mut e);
+        let group = e.living.strokes[0].group.unwrap();
+        e.living_set_group_strength(group, 0.5);
+        e.add_level();
+        e.living_toggle_group(group);
+        let base = level_positions(&e);
+        e.living_toggle_group(group);
+        let before = level_positions(&e);
+        e.set_layer_brush(Some(LayerBrush::Magnify));
+        short_stroke(&mut e);
+        let first = level_positions(&e);
+        assert_ne!(before, first);
+        assert_eq!(e.living.strokes.len(), 2);
+        e.undo();
+        assert_level_close(&e, &before);
+        assert_eq!(e.living.listed(e.scene.active().id).len(), 1);
+        e.redo();
+        assert_level_close(&e, &first);
+        e.step_level(-1);
+        let mut f = reopen_layers(&e);
+        f.step_level(1);
+        assert_level_close(&f, &first);
+        let group = f.living.strokes[0].group.unwrap();
+        f.living_set_target(Some(Target::Group(group)));
+        f.set_layer_brush(Some(LayerBrush::Reduce));
+        short_stroke(&mut f);
+        let second = level_positions(&f);
+        assert_ne!(first, second, "{}", f.status);
+        assert_eq!(f.living.strokes.len(), 2);
+        assert_eq!(f.living.strokes[1].label(), "Layer adjustment");
+        f.undo();
+        assert_level_close(&f, &first);
+        f.redo();
+        assert_level_close(&f, &second);
+        f.living_toggle_group(group);
+        assert_level_close(&f, &base);
+        f.living_toggle_group(group);
+        assert_level_close(&f, &second);
+    }
+
     #[test]
     fn fine_layer_strength_survives_coarse_view_undo_and_reopen() {
         let mut e = with_living();

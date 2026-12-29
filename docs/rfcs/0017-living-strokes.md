@@ -288,3 +288,19 @@ commits the weights to the group's contributing geometric stroke deltas
 in one panel edit. Cancel restores the original positions. Keep the
 stroke and layer strengths, paint and other groups unchanged. The existing
 STRK records carry the edited displacements without a new file version.
+
+### Brushing across subdivision levels
+
+Keep each stroke's native subdivision deltas. On release, transfer brush
+coverage in subdivision order. Inherited points keep their weight and
+new fine points interpolate it like a mask. Scale the stored displacements
+at their own level, even for points missing from the coarse view.
+
+A dab on a finer mesh can land between every point of a coarse stroke.
+Store that part as an additive **Layer adjustment** at the displayed level
+in the same group. Reuse a full-strength adjustment for subsequent edits.
+This keeps the original coarse stroke and its paint intact and permits
+precise edits at fine resolution. The adjustment follows the group and
+can be faded separately. Undo swaps the entire affected level stack and
+stroke projections together. Save the active and native data with the
+existing STRK, STLV and STCL sections.
