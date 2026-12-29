@@ -56,6 +56,23 @@ and overlaps exactly as authored. Overlapping triangles can cover one
 another. Draw both windings. Toggle **Wireframe** or **Checker**, scroll
 to zoom, middle-drag to pan and use **Fit** to frame all visible shells.
 
+Choose **Raise** or **Carve** to sculpt the 3D surface from this view.
+**Size** sets the brush radius on screen. **Height** sets the maximum
+displacement per stroke as a percentage of the piece’s longest dimension
+when you begin sculpting (0–1%, initially 0.2%). Move vertices along their
+3D normals at the start of each stroke. Limit the component of each move
+parallel to a face to one fifth of the local triangle altitude. Even a
+perpendicular move stops at two altitudes. Check all incident triangles,
+including those across shell borders.
+This guards against local folds. It does not check for collisions between
+separate surfaces. Use successive strokes to build up detail.
+
+Raise and Carve shade height relative to the mesh at entry. Switch to
+Vertex paint to see the colors without relief shading. Returning
+to 3D keeps the sculpted positions. The next flat session starts from
+that surface with a fresh shading reference. With Living strokes enabled,
+store the deformation as a transform that can be faded on its layer.
+
 Turn on **Vertex paint**, pick a color and adjust **Size** and **Strength**.
 Drag over vertices to paint. Detail depends on mesh density. On a coarse
 mesh, turn **Wireframe** back on to see where to aim. The brush respects
@@ -63,16 +80,16 @@ vertex masks and skips hidden faces. Overlapping shells under the brush
 paint together. All UV copies of a seam vertex share its color. Use the
 strongest hit per vertex along the stroke to avoid darkening seams.
 
-During a drag, preview colors only on the flat mesh. On release, write
-the changed vertex colors to the original piece in one undo step. Use
-**Undo** and **Redo** in Vertex paint or the usual shortcuts in 3D.
+During a drag, preview the stroke only on the flat mesh. On release,
+commit the changed positions or colors to the original piece in one
+undo step. Use **Undo** and **Redo** in the brush toolbar or the usual
+shortcuts in 3D.
 **Return to 3D** or **Esc** keeps completed strokes. Esc during a drag
 discards that unfinished stroke. Changing the source also drops the preview.
 
-Only the original mesh and its committed colors enter autosaves and
-`.oxb` files. Keep positions, UVs, pins, seams, texture images and the
-3D camera intact. Sculpting on the flat mesh remains open in
-[#450](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/450).
+Only committed 3D geometry and colors enter autosaves and `.oxb` files.
+Preserve topology, UVs, pins, seams, texture images and the 3D camera.
+See [#450](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/450).
 
 ### Highlight matching seam
 
