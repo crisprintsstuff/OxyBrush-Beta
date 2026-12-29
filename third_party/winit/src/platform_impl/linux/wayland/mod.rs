@@ -21,6 +21,21 @@ mod state;
 mod types;
 mod window;
 
+/// Check the protocol before choosing XWayland for a known tablet. Never
+/// consume an inherited socket, which can only be connected once.
+pub fn tablet_v2_available() -> bool {
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return true;
+    }
+    let Ok(conn) = client::Connection::connect_to_env() else { return false };
+    let Ok((globals, _)) = client::globals::registry_queue_init::<state::WinitState>(&conn) else {
+        return false;
+    };
+    globals.contents().with_list(|list| {
+        list.iter().any(|global| global.interface == "zwp_tablet_manager_v2")
+    })
+}
+
 #[derive(Debug)]
 pub enum WaylandError {
     /// Error connecting to the socket.

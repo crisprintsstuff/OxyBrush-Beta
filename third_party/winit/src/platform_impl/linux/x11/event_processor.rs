@@ -239,7 +239,7 @@ impl EventProcessor {
                             false,
                             &mut callback,
                         );
-                        self.xinput2_mouse_motion(xev, &mut callback);
+                        self.xinput2_pointer_sample(xev, false, &mut callback);
                     },
                     xinput2::XI_Enter => {
                         let xev: &XIEnterEvent = unsafe { xev.as_event() };
@@ -1075,6 +1075,16 @@ impl EventProcessor {
             return;
         }
 
+        // Some pens first report pressure and position with tip-down.
+        // Do not replay the other axes (especially scrolling) on buttons.
+        if event.detail == 1 && state == ElementState::Pressed {
+            let source = DeviceId(event.sourceid as xinput::DeviceId);
+            let pen = self.devices.borrow().get(&source).and_then(|d| d.pressure_axis);
+            if pen.is_some() {
+                self.xinput2_pointer_sample(event, true, &mut callback);
+            }
+        }
+
         let event = match event.detail as u32 {
             xlib::Button1 => {
                 WindowEvent::MouseInput { device_id, state, button: MouseButton::Left }
@@ -1112,8 +1122,12 @@ impl EventProcessor {
         callback(&self.target, event);
     }
 
-    fn xinput2_mouse_motion<T: 'static, F>(&self, event: &XIDeviceEvent, mut callback: F)
-    where
+    fn xinput2_pointer_sample<T: 'static, F>(
+        &self,
+        event: &XIDeviceEvent,
+        tip_down: bool,
+        mut callback: F,
+    ) where
         F: FnMut(&RootAEL, Event<T>),
     {
         let wt = Self::window_target(&self.target);
@@ -1131,16 +1145,22 @@ impl EventProcessor {
             util::maybe_change(&mut shared_state_lock.cursor_pos, new_cursor_pos)
         });
 
-        if cursor_moved == Some(true) {
-            let position = PhysicalPosition::new(event.event_x, event.event_y);
-
-            let event = Event::WindowEvent {
-                window_id,
-                event: WindowEvent::CursorMoved { device_id, position },
-            };
-            callback(&self.target, event);
-        } else if cursor_moved.is_none() {
+        if cursor_moved.is_none() {
             return;
+        }
+
+        let cursor = |callback: &mut F| {
+            if cursor_moved == Some(true) {
+                let position = PhysicalPosition::new(event.event_x, event.event_y);
+                let event = WindowEvent::CursorMoved { device_id, position };
+                callback(&self.target, Event::WindowEvent { window_id, event });
+            }
+        };
+        if event.valuators.mask_len <= 0
+            || event.valuators.mask.is_null()
+            || event.valuators.values.is_null()
+        {
+            return cursor(&mut callback);
         }
 
         // More gymnastics, for self.devices
@@ -1150,10 +1170,14 @@ impl EventProcessor {
         let mut devices = self.devices.borrow_mut();
         let physical_device = match devices.get_mut(&DeviceId(event.sourceid as xinput::DeviceId)) {
             Some(device) => device,
-            None => return,
+            None => {
+                drop(devices);
+                return cursor(&mut callback);
+            },
         };
 
         let mut events = Vec::new();
+        let mut force = None;
         let mut value = event.valuators.values;
         for i in 0..event.valuators.mask_len * 8 {
             if !xinput2::XIMaskIsSet(mask, i) {
@@ -1171,9 +1195,15 @@ impl EventProcessor {
                 .pressure_axis
                 .filter(|&(axis, _, _)| axis == i as i32)
                 .map(|(_, min, max)| ((x - min) / (max - min)).clamp(0.0, 1.0) as f32);
-            let event = if let Some(pressure) = pressure {
-                WindowEvent::TouchpadPressure { device_id, pressure, stage: 0 }
-            } else if let Some(&mut (_, ref mut info)) =
+            value = unsafe { value.offset(1) };
+            if let Some(pressure) = pressure {
+                force = Some(WindowEvent::TouchpadPressure { device_id, pressure, stage: 0 });
+                continue;
+            }
+            if tip_down {
+                continue;
+            }
+            let event = if let Some(&mut (_, ref mut info)) =
                 physical_device.scroll_axes.iter_mut().find(|&&mut (axis, _)| axis == i as _)
             {
                 let delta = (x - info.position) / info.increment;
@@ -1188,14 +1218,18 @@ impl EventProcessor {
 
                 WindowEvent::MouseWheel { device_id, delta, phase: TouchPhase::Moved }
             } else {
-                WindowEvent::AxisMotion { device_id, axis: i as u32, value: unsafe { *value } }
+                WindowEvent::AxisMotion { device_id, axis: i as u32, value: x }
             };
 
             events.push(Event::WindowEvent { window_id, event });
-
-            value = unsafe { value.offset(1) };
         }
 
+        drop(devices);
+        // OxyBrush consumes pressure when CursorMoved creates the dab.
+        if let Some(event) = force {
+            callback(&self.target, Event::WindowEvent { window_id, event });
+        }
+        cursor(&mut callback);
         for event in events {
             callback(&self.target, event);
         }

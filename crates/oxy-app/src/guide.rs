@@ -67,7 +67,7 @@ Every shortcut and the mouse buttons can be changed in Settings > Keymap, includ
 - In the viewport, the Pen side buttons navigation preset (Preferences > Keymap, or the button in Pen & tablet) makes the lower side button orbit, with Shift pan and with Ctrl zoom, and the upper side button pan.\n\
 - Pen side buttons can be mapped to right-click (quick menu), middle-click (navigation/scrolling), or modifier keys in your tablet driver.\n\
 - On Windows with Windows Ink, the pen's side button already acts as the right mouse button: a tap opens the quick menu, and with the Right-drag orbit preset (Settings > Keymap) holding it while you drag orbits the view and Ctrl + side button zooms.\n\
-- On Linux under Wayland compositors (CachyOS, KDE Wayland, GNOME Wayland, Hyprland), drawing tablets require the X11/XWayland backend because native Wayland tablet events are not exposed to winit. OxyBrush automatically detects connected tablets and defaults to the X11 backend when available. You can also manually force X11 mode by starting with `oxybrush --x11` (or `oxybrush --backend x11`), or by setting `OXY_BACKEND=x11`.",
+- On Linux, Wayland tablet-v2 supplies pen position, pressure and side buttons. If a tablet is detected and your compositor lacks tablet-v2, OxyBrush uses XWayland when available. To compare backends, start with `oxybrush --backend wayland` or `oxybrush --x11`. You can also set `OXY_BACKEND=wayland` or `OXY_BACKEND=x11`.",
     },
     Topic {
         title: "Brush cursor",

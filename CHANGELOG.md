@@ -14,6 +14,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Voxel Remesh (#365).** Scaling a piece now keeps the voxel size fixed. A larger piece gets more cells and the preview shows square spacing on all three axes. Choose **Fit to piece** to set a new reference size.
 
+- **Linux tablets (#480).** Pens can now draw and operate panels through native Wayland tablet-v2. X11 applies pressure before moving the brush and reads the first sample on tip-down.
+
 - **Graphics tablets (#480).** Windows Ink keeps pen contacts when tablet mapping is unavailable and uses normal brush strength when pressure is missing. Pen taps use the current contact position and recover after a focus change. Check the pressure range in Preferences → Pen & tablet.
 
 ## [6.5.0-beta.3] - 2026-12-28
