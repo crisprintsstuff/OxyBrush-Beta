@@ -42,6 +42,28 @@ all its points, edges and faces. Until the selection changes, each switch
 uses the original selection, so returning to the original mode restores
 even a single point or a partial border.
 
+### Morph UV
+
+In **Paint**, choose **Morph UV** to see the visible
+triangles of the active piece flattened into its committed UV layout.
+This first stage of [#450](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/450)
+is read only. Finish any pending UV edit first. The existing UV view
+limit of 500,000 triangles applies. A piece needs at least one visible
+triangle with nonzero UV area.
+
+Give every visible triangle corner its own position (U, V, 0) and the
+corresponding vertex color. Keep mirrored winding, tile offsets, seams
+and overlaps exactly as authored. Overlapping triangles can cover one
+another. Draw both windings. Toggle **Wireframe** or **Checker**, scroll
+to zoom, middle-drag to pan and use **Fit** to frame all visible shells.
+
+Keep the preview separate from the document, including during autosave.
+**Return to 3D** or **Esc** discards the flat mesh and its navigation
+state. Changing the source or leaving Paint also discards the preview.
+Never write back positions, UVs, pins or seams. Leave the camera, UV
+selection and undo history alone. Painting and sculpting on the flattened
+surface are future steps.
+
 ### Highlight matching seam
 
 In **Inspect**, select a point or border edge in the UV pane. A violet ring

@@ -6,6 +6,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
+- **Morph UV preview (#450).** In Paint, see the active piece flattened into its UV shells. Check the wireframe and vertex colors, then return to 3D with the original geometry and UVs intact. This first preview is read only.
+
 - **Sculpt layer filters (#428).** Open **Tools → Deform → Layer** to clear, magnify or reduce sculpt detail across subdivision levels on the active layer. Each filter respects hidden points and the Use mask setting, preserves paint and takes one undo step.
 
 - **Sculpt layer brushes (#428).** Choose a layer in **Layers → Sculpt into**, then brush away detail with **Erase**, boost it with **Magnify** or soften it with **Reduce**. Each drag edits that layer alone and undoes in one step. Edits carry across subdivision levels and stay editable after reopening. Brush at a finer level to add a local **Layer adjustment** to a coarse stroke.
