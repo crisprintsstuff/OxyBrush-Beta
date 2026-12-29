@@ -1,5 +1,5 @@
 //! Keep a layer's native detail and its displayed projection in one undo step.
-use super::{LayerDrag, contributes};
+use super::{Coverage, LayerEdit, contributes};
 use crate::editor::Editor;
 use crate::living::{Living, LivingStroke, NativeStroke, NoRecipe, StrokeProjection};
 use glam::Vec3;
@@ -11,12 +11,6 @@ use std::time::SystemTime;
 
 const INVALID: &str = "Layer data no longer matches this subdivision stack. No changes applied.";
 
-impl LayerDrag {
-    fn change_at(&self, v: u32) -> f32 {
-        self.points.get(&v).map_or(0.0, |p| self.tool.change(p.weight))
-    }
-}
-
 /// Build the entire edit before touching the surface or history. The displayed
 /// projection alone cannot restore fine-only samples when the user undoes.
 #[derive(Default)]
@@ -27,19 +21,20 @@ struct BrushEdit {
 }
 
 impl BrushEdit {
-    fn prepare(drag: &LayerDrag, living: &Living, piece: &Piece) -> Result<Self, &'static str> {
+    fn prepare(edit: &LayerEdit<'_>, living: &Living, piece: &Piece) -> Result<Self, &'static str> {
         let mesh = &piece.mesh;
         let stack = piece.multires.as_ref().ok_or(INVALID)?;
         let active = stack.active();
-        let targets = living.strokes.iter().filter(|s| contributes(s, drag.piece, drag.group));
+        let targets = living.strokes.iter().filter(|s| contributes(s, edit.piece, edit.group));
         let adjustment = targets.clone().find(|s| {
             s.no_recipe == Some(NoRecipe::LayerAdjustment)
                 && s.strength == 1.0
                 && s.native.as_ref().is_some_and(|n| n.positions.parts().0 == active)
         });
-        let coverage = stack
-            .capture_level_weights(mesh, |i| drag.points.get(&(i as u32)).map_or(0.0, |p| p.weight))
-            .ok_or(INVALID)?;
+        let coverage = match edit.coverage {
+            Coverage::Uniform(_) => None,
+            _ => Some(stack.capture_level_weights(mesh, |i| edit.weight(i as u32)).ok_or(INVALID)?),
+        };
         let mut weights = BTreeMap::new();
         let mut plan = Self::default();
         let mut correction = BTreeMap::<u32, Vec3>::new();
@@ -53,9 +48,9 @@ impl BrushEdit {
                 // A dab can land between every control point of a coarser
                 // stroke. Editing the control points would also move masked
                 // neighbors. Keep the local difference on this level instead.
-                if level < active || adjustment.is_some_and(|a| a.id == s.id) {
+                if coverage.is_some() && (level < active || adjustment.is_some_and(|a| a.id == s.id)) {
                     for (&v, &d) in s.vertices.iter().zip(&s.deltas) {
-                        let change = drag.change_at(v);
+                        let change = edit.change_at(v);
                         if change != 0.0 {
                             *correction.entry(v).or_default() += d * (s.strength * change);
                         }
@@ -64,12 +59,13 @@ impl BrushEdit {
                 }
                 // Transfer coverage, not geometry. A coarse projection may
                 // omit the entire displacement of a fine stroke.
-                let factors = weights.entry(level).or_insert_with(|| coverage.at(stack, level));
+                let factors = coverage.as_ref().map(|c| weights.entry(level).or_insert_with(|| c.at(stack, level)));
                 let mut difference = Vec::new();
                 let mut updated = old.to_vec();
                 for (v, d) in &mut updated {
                     let before = *d;
-                    *d *= 1.0 + drag.tool.change(factors[*v as usize]);
+                    let weight = factors.as_ref().map_or_else(|| edit.weight(*v), |weights| weights[*v as usize]);
+                    *d *= 1.0 + edit.tool.change(weight);
                     if *d != before {
                         difference.push((*v, *d - before));
                     }
@@ -91,7 +87,7 @@ impl BrushEdit {
                     .iter()
                     .zip(&s.deltas)
                     .filter_map(|(&v, &d)| {
-                        let delta = d * drag.change_at(v);
+                        let delta = d * edit.change_at(v);
                         (delta != Vec3::ZERO).then_some((v, delta))
                     })
                     .collect();
@@ -101,9 +97,9 @@ impl BrushEdit {
                 plan.edits.push((stack.capture_displacements(mesh, &difference).ok_or(INVALID)?, s.applied));
                 None
             };
-            // At or below the source level the projection consists of
-            // inherited points, so these weights match the native edit.
-            let deltas = s.vertices.iter().zip(&s.deltas).map(|(&v, &d)| d * (1.0 + drag.change_at(v))).collect();
+            // Inherited points keep their weights. A uniform scale also
+            // commutes with projection from coarser source levels.
+            let deltas = s.vertices.iter().zip(&s.deltas).map(|(&v, &d)| d * (1.0 + edit.change_at(v))).collect();
             plan.records.push((
                 s.id,
                 StrokeProjection {
@@ -119,7 +115,9 @@ impl BrushEdit {
             ));
         }
 
-        plan.add_adjustment(piece, living, drag.group, adjustment, correction)?;
+        if !correction.is_empty() {
+            plan.add_adjustment(piece, living, edit.group, adjustment, correction)?;
+        }
         Ok(plan)
     }
 
@@ -199,10 +197,10 @@ impl BrushEdit {
 }
 
 impl Editor {
-    pub(super) fn commit_subdivision_brush(&mut self, drag: &LayerDrag, label: &str) -> Result<bool, &'static str> {
+    pub(super) fn commit_subdivision_brush(&mut self, edit: &LayerEdit<'_>, label: &str) -> Result<bool, &'static str> {
         let doc = &mut self.documents[self.active_document];
         let piece = doc.scene.active_mut();
-        let BrushEdit { edits, records, added } = BrushEdit::prepare(drag, &doc.living, piece)?;
+        let BrushEdit { edits, records, added } = BrushEdit::prepare(edit, &doc.living, piece)?;
         let mesh = &mut piece.mesh;
         let stack = piece.multires.as_mut().ok_or(INVALID)?;
         let living = &mut doc.living;

@@ -150,12 +150,13 @@ The Spray slider scatters dabs around the stroke. The Stabilizer slider makes th
     },
     Topic {
         title: "Deform window",
-        keywords: "deform bend twist taper skew flatten squeeze sag inflate spherize noise polish relax smooth unify",
-        body: "Tools > Deform… changes the whole piece at once: bend, twist, taper, skew, flatten, squeeze, sag, inflate, spherize, noise, smooth, polish, relax and more.\n\n\
+        keywords: "deform bend twist taper skew flatten squeeze sag inflate spherize noise polish relax smooth unify layer magnify reduce clear",
+        body: "Tools > Deform… can filter a sculpt layer or deform the whole piece with Bend, Twist, Taper, Skew, Flatten, Squeeze, Sag, Inflate, Spherize, Noise, Smooth, Polish, Relax and more.\n\n\
+- In Layer, choose a visible Sculpt into layer. Magnify doubles its sculpt detail and Reduce halves it at 100% Amount. Clear removes all unprotected detail regardless of Amount. Each click affects all subdivision levels and keeps paint and other layers unchanged.\n\
 - Drag a bar left or right to see the result on the model; let go to apply it as one undo step. The bar springs back, so another drag adds more. Escape while dragging cancels.\n\
 - X, Y and Z next to each bar pick the axes it uses.\n\
 - Masked parts stay put. Turn off Use mask to deform the whole visible piece.\n\
-- Repeat on this piece applies the last one again; Repeat on other pieces applies it to every other visible piece.\n\
+- Repeat applies the last bar deformation to this piece or the other visible pieces. Layer filters are excluded.\n\
 - Fit to standard size centres the piece and scales it so its longest side is 2 units.",
     },
     Topic {

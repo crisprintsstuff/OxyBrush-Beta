@@ -250,7 +250,7 @@ fn commands_always(ed: &Editor) -> Vec<Entry> {
         cmd(
             ed,
             Cmd::DeformWindow,
-            "deformation bend twist taper skew inflate polish relax noise spherize squeeze flatten sag",
+            "deformation bend twist taper skew inflate polish relax noise spherize squeeze flatten sag layer clear magnify reduce",
             |e| e.show_deform = true,
         ),
         cmd(ed, Cmd::PoseRig, "rig bind pose bones joint skeleton oxyspheres", Editor::open_pose_rig),

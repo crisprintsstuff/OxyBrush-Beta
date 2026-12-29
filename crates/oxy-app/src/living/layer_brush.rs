@@ -1,4 +1,4 @@
-//! Local geometry edits to an existing sculpt layer (RFC 0017).
+//! Local and whole-layer geometry edits to an existing sculpt layer (RFC 0017).
 use super::{LivingStroke, Target};
 mod subdivision;
 use crate::editor::{Drag, Editor};
@@ -60,6 +60,35 @@ pub struct LayerDrag {
 
 fn contributes(s: &LivingStroke, piece: u64, group: u32) -> bool {
     s.piece == piece && s.group == Some(group) && s.listed() && s.applied != 0.0
+}
+
+// A uniform edit commutes with subdivision. Apply it at each stroke's
+// original level, including coarser strokes and any fine adjustments.
+enum Coverage<'a> {
+    Brush(&'a HashMap<u32, Point>),
+    Weighted(Vec<f32>),
+    Uniform(f32),
+}
+
+struct LayerEdit<'a> {
+    piece: u64,
+    group: u32,
+    tool: LayerBrush,
+    coverage: Coverage<'a>,
+}
+
+impl LayerEdit<'_> {
+    fn weight(&self, v: u32) -> f32 {
+        match &self.coverage {
+            Coverage::Brush(points) => points.get(&v).map_or(0.0, |p| p.weight),
+            Coverage::Weighted(weights) => weights[v as usize],
+            Coverage::Uniform(weight) => *weight,
+        }
+    }
+
+    fn change_at(&self, v: u32) -> f32 {
+        self.tool.change(self.weight(v))
+    }
 }
 
 impl LayerDrag {
@@ -130,22 +159,84 @@ impl Editor {
         self.living.layer_brush = tool;
     }
 
+    fn editable_layer(&self) -> Result<u32, &'static str> {
+        let Some(Target::Group(group)) = self.living.target else {
+            return Err("Choose a sculpt layer under Sculpt into first");
+        };
+        let piece = self.scene.active().id;
+        if !self.living.enabled || !self.living.group(group).is_some_and(|g| g.piece == piece && g.factor() != 0.0) {
+            return Err("Choose a visible layer with nonzero strength on the active piece");
+        }
+        if self.living.solo.is_some() || self.living.editing.is_some() {
+            return Err("Leave Solo and finish editing individual strokes before changing a layer");
+        }
+        Ok(group)
+    }
+
+    pub(crate) fn layer_filter_target(&self) -> Result<u32, &'static str> {
+        if !self.living.enabled {
+            return Err("Turn on Living strokes in Layers to filter a sculpt layer");
+        }
+        if !self.scene.try_active().is_some_and(|p| p.visible && !p.is_armature()) {
+            return Err("Select a visible mesh in Pieces");
+        }
+        if self.job_blocks_active() || self.deform_drag.is_some() || !matches!(self.drag, Drag::None) {
+            return Err("Finish the current edit before filtering a layer");
+        }
+        self.editable_layer()
+    }
+
+    pub(crate) fn apply_layer_filter(&mut self, tool: LayerBrush, amount: f32) {
+        let group = match self.layer_filter_target() {
+            Ok(group) => group,
+            Err(message) => {
+                self.status = message.into();
+                return;
+            }
+        };
+        if !amount.is_finite() || !(0.0..=1.0).contains(&amount) || amount == 0.0 {
+            return;
+        }
+        self.living_end_drag();
+        self.living_sync();
+        if self.layer_filter_target() != Ok(group) {
+            return;
+        }
+        let piece = self.scene.active();
+        let mesh = &piece.mesh;
+        let coverage = if mesh.any_hidden() || (self.deform.use_mask && mesh.mask.iter().any(|&m| m > 0.0)) {
+            let mut weights = self.deform_weights(self.deform.use_mask);
+            for weight in &mut weights {
+                *weight *= amount;
+            }
+            if weights.iter().all(|&w| w == 0.0) {
+                self.status = "Everything is masked or hidden".into();
+                return;
+            }
+            Coverage::Weighted(weights)
+        } else {
+            Coverage::Uniform(amount)
+        };
+        let edit = LayerEdit { piece: piece.id, group, tool, coverage };
+        let name = self.living_target_name().unwrap_or_default();
+        let label = match tool {
+            LayerBrush::Erase => format!("Clear sculpt detail on {name}"),
+            _ => format!("{} sculpt detail on {name}", tool.label()),
+        };
+        self.commit_layer_edit(edit, label);
+    }
+
     pub(crate) fn begin_layer_brush(&mut self, tool: LayerBrush, footprint: Stroke, sample: StrokeSample) {
         self.living_end_drag();
         self.living_sync();
         let piece = self.scene.active().id;
-        let Some(Target::Group(group)) = self.living.target else {
-            self.status = "Choose a sculpt layer under Sculpt into first".into();
-            return;
+        let group = match self.editable_layer() {
+            Ok(group) => group,
+            Err(message) => {
+                self.status = message.into();
+                return;
+            }
         };
-        if !self.living.enabled || !self.living.group(group).is_some_and(|g| g.piece == piece && g.factor() != 0.0) {
-            self.status = "Choose a visible layer with nonzero strength on the active piece".into();
-            return;
-        }
-        if self.living.solo.is_some() || self.living.editing.is_some() {
-            self.status = "Leave Solo and finish editing individual strokes before brushing a layer".into();
-            return;
-        }
         // Sum only this layer's visible contribution, never the difference
         // between the current mesh and a historical snapshot of the piece.
         let mesh = &self.scene.active().mesh;
@@ -216,31 +307,45 @@ impl Editor {
             return;
         }
         let label = format!("{} layer detail", drag.tool.label());
-        if self.living.strokes.iter().any(|s| contributes(s, drag.piece, drag.group) && s.native.is_some()) {
-            self.status = match self.commit_subdivision_brush(&drag, &label) {
+        let edit = LayerEdit {
+            piece: drag.piece,
+            group: drag.group,
+            tool: drag.tool,
+            coverage: Coverage::Brush(&drag.points),
+        };
+        self.commit_layer_edit(edit, label);
+    }
+
+    fn commit_layer_edit(&mut self, edit: LayerEdit<'_>, label: String) {
+        let targets = self.living.strokes.iter().filter(|s| contributes(s, edit.piece, edit.group));
+        let empty = match edit.coverage {
+            Coverage::Brush(_) => "No layer detail under the brush",
+            _ => "No visible sculpt detail to filter on this layer",
+        };
+        if targets.clone().any(|s| s.native.is_some()) {
+            self.status = match self.commit_subdivision_brush(&edit, &label) {
                 Ok(true) => label,
-                Ok(false) => "No layer detail under the brush".into(),
+                Ok(false) => empty.into(),
                 Err(message) => message.into(),
             };
             return;
         }
         let mut data = Vec::new();
-        for s in self.living.strokes.iter().filter(|s| contributes(s, drag.piece, drag.group)) {
+        for s in targets {
             let mut deltas = None;
             for (i, &v) in s.vertices.iter().enumerate() {
-                if let Some(point) = drag.points.get(&v)
-                    && point.weight > 0.0
-                    && s.deltas[i] != Vec3::ZERO
-                {
-                    deltas.get_or_insert_with(|| s.deltas.clone())[i] *= 1.0 + drag.tool.change(point.weight);
+                let change = edit.change_at(v);
+                if change != 0.0 && s.deltas[i] != Vec3::ZERO {
+                    deltas.get_or_insert_with(|| s.deltas.clone())[i] *= 1.0 + change;
                 }
             }
             if let Some(deltas) = deltas {
                 data.push((s.id, deltas, s.colors.clone()));
             }
         }
-
-        if self.living_commit(&label, drag.piece, data, |_| {}) {
+        if data.is_empty() {
+            self.status = empty.into();
+        } else if self.living_commit(&label, edit.piece, data, |_| {}) {
             self.status = label;
         }
     }
