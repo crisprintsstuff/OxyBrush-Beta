@@ -4097,8 +4097,8 @@ impl Editor {
         }
     }
 
-    /// Both contact force (Windows Ink) and separate pressure events (X11
-    /// and macOS) reach this path, including over the preferences window.
+    /// Both contact force (Windows Ink) and separate pressure events
+    /// (Linux and macOS) reach this path, including over the preferences window.
     pub(crate) fn observe_pressure(&mut self, pressure: f32) {
         if !self.pen_seen {
             log::info!("pen pressure is coming in (first reading {pressure:.3})");
@@ -26359,6 +26359,35 @@ mod tests {
         e.set_brush_pressure_curve(0, None);
         assert_eq!(e.pressure_curves(BrushKind::Draw)[0], LINEAR_PRESSURE_SHAPE);
         assert_eq!(draw.settings().pressure_curves[0], draw_strength, "a stroke keeps the shape it began with");
+    }
+
+    #[test]
+    fn tablet_pressure_changes_reach_the_current_sample_and_the_panel_readout() {
+        let mut e = with_living();
+        e.pressure_min = 0.0;
+        e.pressure_full = 1.0;
+        e.pressure_gamma = 1.0;
+        e.pointer = Some(Vec2::new(370.0, 300.0));
+        e.observe_pressure(0.25);
+        e.set_pointer_pressure(Some(0.25));
+        e.pointer_down(PointerButton::Primary);
+        for (x, pressure) in [(390.0, 0.5), (410.0, 0.875)] {
+            e.observe_pressure(pressure);
+            e.set_pointer_pressure(Some(pressure));
+            e.pointer_moved(Vec2::new(x, 300.0));
+        }
+        e.pointer_up();
+        assert_eq!(e.pressure_range, Some((0.25, 0.875)));
+        let recipe = e.living.strokes.last().unwrap().recipe.as_ref().unwrap();
+        let samples: Vec<_> = recipe
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                oxy_sculpt::RecipeEvent::Sample { sample, .. } => Some(sample.pressure),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(samples, [0.25, 0.5, 0.875]);
     }
 
     #[test]

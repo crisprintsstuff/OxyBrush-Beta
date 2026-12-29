@@ -26,7 +26,7 @@ use sctk::subcompositor::SubcompositorState;
 use crate::platform_impl::wayland::event_loop::sink::EventSink;
 use crate::platform_impl::wayland::output::MonitorHandle;
 use crate::platform_impl::wayland::seat::{
-    PointerConstraintsState, RelativePointerState, TextInputState, WinitPointerData,
+    PointerConstraintsState, RelativePointerState, TabletManager, TextInputState, WinitPointerData,
     WinitPointerDataExt, WinitSeatState,
 };
 use crate::platform_impl::wayland::types::kwin_blur::KWinBlurManager;
@@ -53,6 +53,7 @@ pub struct WinitState {
 
     /// The seat state responsible for all sorts of input.
     pub seat_state: SeatState,
+    pub tablet_manager: TabletManager,
 
     /// The shm for software buffers, such as cursors.
     pub shm: Shm,
@@ -143,9 +144,10 @@ impl WinitState {
 
         let seat_state = SeatState::new(globals, queue_handle);
 
+        let tablet_manager = TabletManager::new(globals, queue_handle);
         let mut seats = AHashMap::default();
         for seat in seat_state.seats() {
-            seats.insert(seat.id(), WinitSeatState::new());
+            seats.insert(seat.id(), WinitSeatState::new(&tablet_manager, &seat, queue_handle));
         }
 
         let (viewporter_state, fractional_scaling_manager) =
@@ -179,6 +181,7 @@ impl WinitState {
             kwin_blur_manager: KWinBlurManager::new(globals, queue_handle).ok(),
 
             seats,
+            tablet_manager,
             text_input_state: TextInputState::new(globals, queue_handle).ok(),
 
             relative_pointer: RelativePointerState::new(globals, queue_handle).ok(),
@@ -397,7 +400,7 @@ impl CompositorHandler for WinitState {
 }
 
 impl ProvidesRegistryState for WinitState {
-    sctk::registry_handlers![OutputState, SeatState];
+    sctk::registry_handlers![OutputState, SeatState, TabletManager];
 
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state

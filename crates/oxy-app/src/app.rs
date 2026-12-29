@@ -3571,7 +3571,15 @@ impl ApplicationHandler for App {
                         ElementState::Pressed if over_egui && self.editor.press_counts_as_touch(since) => {
                             self.pen_press = self.editor.pointer.map(PenPress::new);
                         }
-                        ElementState::Released => self.pen_press = None,
+                        ElementState::Released => {
+                            self.pen_press = None;
+                            // A tablet and mouse share the Linux pointer. Do not
+                            // carry the last pen sample into a quick mouse click.
+                            #[cfg(target_os = "linux")]
+                            {
+                                self.last_pressure = None;
+                            }
+                        }
                         _ => {}
                     }
                 }

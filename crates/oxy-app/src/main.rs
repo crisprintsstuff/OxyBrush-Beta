@@ -169,7 +169,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: oxybrush [PROJECT.oxb|MESH.obj|MESH.stl]... [--layout standard|compact|touch|workstation|focus|workspaces] [--backend x11|wayland] [--x11] [--set KEY=VALUE]... [--profile-navigation] [--screenshot OUT.png] [--demo] [--open-keymap [mmb|right-drag|pen]] [--link MANIFEST]\n\nPROJECT.oxb opens the project (a .oxylink.json next to it marks a document from OxyCharacter, which File > Send back to OxyCharacter returns to); a mesh file is imported\n--backend selects windowing backend on Linux (x11 or wayland)\n--x11 shortcut for --backend x11 (recommended for drawing tablets / pens under Wayland)\n--set changes a setting for this start, e.g. --set shelf=bottom (keys as in settings.txt)\n--profile-navigation includes dense navigation timings in Help > Copy performance report\n--open-keymap opens Settings > Keymap (add mmb for the middle-mouse preset)\n--link opens an *.oxylink.json link manifest in the running OxyBrush window, or starts one"
+                    "Usage: oxybrush [PROJECT.oxb|MESH.obj|MESH.stl]... [--layout standard|compact|touch|workstation|focus|workspaces] [--backend x11|wayland] [--x11] [--set KEY=VALUE]... [--profile-navigation] [--screenshot OUT.png] [--demo] [--open-keymap [mmb|right-drag|pen]] [--link MANIFEST]\n\nPROJECT.oxb opens the project (a .oxylink.json next to it marks a document from OxyCharacter, which File > Send back to OxyCharacter returns to); a mesh file is imported\n--backend selects windowing backend on Linux (x11 or wayland)\n--x11 shortcut for --backend x11 (fallback for compositors without tablet-v2)\n--set changes a setting for this start, e.g. --set shelf=bottom (keys as in settings.txt)\n--profile-navigation includes dense navigation timings in Help > Copy performance report\n--open-keymap opens Settings > Keymap (add mmb for the middle-mouse preset)\n--link opens an *.oxylink.json link manifest in the running OxyBrush window, or starts one"
                 );
                 return;
             }
@@ -306,10 +306,13 @@ fn main() {
             BackendChoice::Auto => {
                 if has_wayland && has_x11 {
                     if let Some(tablet_name) = detect_linux_tablet() {
-                        log::info!(
-                            "Detected graphics tablet ({tablet_name}). Defaulting to X11/XWayland backend for full pen/tablet support."
-                        );
-                        BackendChoice::X11
+                        if winit::platform::wayland::tablet_v2_available() {
+                            log::info!("Detected {tablet_name}, using native Wayland tablet input");
+                            BackendChoice::Wayland
+                        } else {
+                            log::info!("Detected {tablet_name} without Wayland tablet-v2, using X11/XWayland");
+                            BackendChoice::X11
+                        }
                     } else {
                         BackendChoice::Auto
                     }

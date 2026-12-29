@@ -79,7 +79,7 @@ debug = 0
 strip = true
 lto = "thin"
 
-# winit 0.30.13 with one change: a Windows Ink pen touching down with its
-# barrel button held is reported as the right mouse button (issue #59).
+# winit 0.30.13 with OxyBrush pen input patches for Windows Ink,
+# macOS, XInput2 and Wayland tablet-v2 (#59, #81, #480).
 [patch.crates-io]
 winit = { path = "third_party/winit" }

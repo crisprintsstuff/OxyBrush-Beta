@@ -6690,7 +6690,7 @@ fn settings_pen_tab(ui: &mut Ui, ed: &mut Editor) {
     #[cfg(target_os = "windows")]
     ui.weak("If the range stays flat, enable Windows Ink in your tablet driver.");
     #[cfg(target_os = "linux")]
-    ui.weak("For tablet pressure, start OxyBrush with --x11 (X11 or XWayland).");
+    ui.weak("If pressure stays flat, try --backend wayland or --x11 on restart.");
     ui.add_space(8.0);
     egui::Grid::new("pen_pressure_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Curve");

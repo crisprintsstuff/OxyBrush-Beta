@@ -10,6 +10,7 @@ use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_touch::WlTouch;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 use sctk::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
+use sctk::reexports::protocols::wp::tablet::zv2::client::zwp_tablet_seat_v2::ZwpTabletSeatV2;
 use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 
 use sctk::seat::pointer::{ThemeSpec, ThemedPointer};
@@ -20,12 +21,15 @@ use crate::keyboard::ModifiersState;
 use crate::platform_impl::wayland::state::WinitState;
 
 mod keyboard;
+mod pen_frame;
 mod pointer;
+mod tablet;
 mod text_input;
 mod touch;
 
 pub use pointer::relative_pointer::RelativePointerState;
 pub use pointer::{PointerConstraintsState, WinitPointerData, WinitPointerDataExt};
+pub use tablet::TabletManager;
 pub use text_input::{TextInputState, ZwpTextInputV3Ext};
 
 use keyboard::{KeyboardData, KeyboardState};
@@ -34,6 +38,8 @@ use touch::TouchPoint;
 
 #[derive(Debug, Default)]
 pub struct WinitSeatState {
+    tablet: Option<ZwpTabletSeatV2>,
+
     /// The pointer bound on the seat.
     pointer: Option<Arc<ThemedPointer<WinitPointerData>>>,
 
@@ -60,8 +66,9 @@ pub struct WinitSeatState {
 }
 
 impl WinitSeatState {
-    pub fn new() -> Self {
-        Default::default()
+    pub fn new(manager: &TabletManager, seat: &WlSeat, qh: &QueueHandle<WinitState>) -> Self {
+        let tablet = manager.tablets.as_ref().map(|m| m.get_tablet_seat(seat, qh, ()));
+        Self { tablet, ..Default::default() }
     }
 }
 
@@ -202,10 +209,10 @@ impl SeatHandler for WinitState {
     fn new_seat(
         &mut self,
         _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
+        queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
-        self.seats.insert(seat.id(), WinitSeatState::new());
+        self.seats.insert(seat.id(), WinitSeatState::new(&self.tablet_manager, &seat, queue_handle));
     }
 
     fn remove_seat(
@@ -214,7 +221,9 @@ impl SeatHandler for WinitState {
         _queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
-        let _ = self.seats.remove(&seat.id());
+        if let Some(tablet) = self.seats.remove(&seat.id()).and_then(|s| s.tablet) {
+            tablet.destroy();
+        }
         self.on_keyboard_destroy(&seat.id());
     }
 }

@@ -70,6 +70,8 @@
 
 ## Status at a glance
 
+Tablet input last updated 2026-12-29 for [native Wayland pens and X11 pressure timing](rfcs/0015-pen-gestures.md#linux-pen-delivery-480).
+
 UV editing last updated 2026-12-27 for Highlight matching seam, Compact UV toolbar, Proportional UV editing, UV shell visibility, Grow and shrink UV selection, Round UVs to pixels, UV transform pivots, Flip UVs, Constrain to Image Bounds, Live Unwrap, Advanced UV pinning, UV snapping, Advanced UV packing, Frame selected UVs, UV checks, Seams from Islands, Average Island Scale, fewer small shells after seam unwrap, Lightmap Pack, seam unwrap methods, Smart UV Project, Cube Projection, Sphere Projection, Cylinder Projection, Follow Active Quads, [Align and Straighten](rfcs/0067-texture-paint.md#align-and-straighten-uvs) and optional relaxation in the stitch preview.
 
 Shared SDF API last updated 2026-12-25 for [mesh smoothing](rfcs/0082-sdf-modeling.md#mesh-smoothing) and [Boolean color blending](rfcs/0082-sdf-modeling.md#boolean-color-blending) through SDFM v32.
@@ -177,8 +179,8 @@ Workspace, CI (Windows/Linux/macOS), wgpu matcap renderer, chunked mesh core, he
 - ✅ Per-piece mirror and radial settings with project persistence ([RFC 0087](rfcs/0087-piece-symmetry.md))
 - ✅ Brushes: Draw, Clay, Smooth, Inflate, Flatten, Amplify, Scene Project, Grab, Mask
 - ✅ Restore default settings for the selected brush or every brush from the Brush panel or Find Command.
-- **Tablet input (#480)**. Windows Ink falls back to the mapped screen pixel and distinguishes missing pressure from measured zero. Preferences shows the raw pressure range. Ugee UE16 hardware confirmation pending.
-- 🚧 **Pen pressure**: wired through winit touch/pen force; **not yet verified** with Windows Ink or Linux (libinput/Wayland tablet-v2) tablets. Needs alpha-tester feedback; may need a dedicated tablet input layer.
+- **Tablet input (#480)**. Windows Ink falls back to the mapped screen pixel and distinguishes missing pressure from measured zero. Native Wayland tablet-v2 and X11 deliver pressure before pen movement. Preferences shows the raw pressure range. Ugee UE16 hardware confirmation pending.
+- 🚧 **Pen pressure**: wired through winit touch, pen force and tablet events; **not yet verified** with Windows Ink or Linux (libinput/Wayland tablet-v2) tablets. Needs physical pen verification on Wayland and X11.
 
 ### Phase 2 — Topology and documents ✅ (first pass)
 - ✅ Brushes: Clay Strips, Pinch, Crease, Layer, Snake Hook (12 total); radial symmetry
@@ -400,7 +402,7 @@ and the two-cutout sheet to verify closed loops, preserved openings, and predict
 - Voxel remesh Preserve volume option prevents shrinkage and loss of silhouette mass over successive remeshes
 - Subdivision levels: changes above 1M triangles run in the background (the piece can't be edited or saved until they finish); remesh, decimate and single subdivide remove the levels (undo restores them)
 - Saving to network drives: the fallbacks were tested only with simulated failures, not on a real SMB share
-- Touch gestures (pinch, two-finger orbit and undo) and pen pressure are implemented but untested on real touchscreens and most tablets; Linux pen pressure relies on the tablet's pressure axis being labelled "Abs Pressure"
+- Touch gestures (pinch, two-finger orbit and undo) and pen pressure are implemented but untested on real touchscreens and most tablets; native Wayland requires tablet-v2 and X11 requires an “Abs Pressure” axis
 - Windows installer is not code-signed (SmartScreen warning)
 - Dynamic detail rebuilds the whole piece on each refine: smooth up to a few hundred thousand triangles, behind the brush around a million; Freehand strokes only; one row of thinner triangles where fine detail meets the untouched mesh
 - Curve Move: changing its reach with a curve open is slow on dense meshes (100–200 ms at 1.3M triangles); only one curve at a time, and an applied curve can't be edited again

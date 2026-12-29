@@ -64,3 +64,18 @@ normal full-strength stroke, while a measured zero remains zero.
 Show the range of pressure readings in Pen & tablet, even outside a sculpt
 stroke. This lets a user test the driver over the settings window without
 marking a model. Keep the readings in memory only.
+
+## Linux pen delivery (#480)
+
+A tablet-v2 pen has its own focus and can work without a mouse. Bind each
+Wayland seat, including seats added later. Keep each tool's surface, button
+state and pending samples separate. At the end of a frame, deliver contact
+pressure first, then the position in physical pixels, then button changes.
+Hover moves the cursor. Losing proximity or removing a tool releases held
+buttons. The two stylus buttons use the existing right and middle mappings.
+Pad shortcuts remain with the driver.
+
+XInput2 applies the labelled pressure before each corresponding motion and
+checks the tip-down packet for a first sample. The backend override still
+wins. When both displays are present and a tablet is detected, select
+Wayland if it offers tablet-v2 and otherwise retain the XWayland fallback.
