@@ -953,6 +953,7 @@ fn workflow_controls(ui: &mut Ui, ed: &mut Editor, busy: bool, compact: bool) {
         }
         Workspace::Paint => {
             ui.toggle_value(&mut ed.uv_view.open, "UV view");
+            ed.morph_uv_button(ui);
             crate::texture_paint::controls(ui, ed);
             if !ed.texture_paint {
                 if tips::button(ui, "Color Filter…", Cmd::ColorFilterWindow).clicked() {

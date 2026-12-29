@@ -16010,6 +16010,104 @@ mod tests {
     }
 
     #[test]
+    fn morph_uv_return_and_escape_leave_the_project_bit_exact() {
+        let mut ed = editor_with_uv_card();
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let seam: Vec<_> = mesh.triangles[0].iter().copied().filter(|v| mesh.triangles[3].contains(v)).collect();
+        assert!(mesh.set_uv_seam(seam.try_into().unwrap(), true));
+        assert!(mesh.swap_uv_pins(&mut vec![0, 9]));
+        mesh.positions[0].z = -0.0;
+        mesh.positions[1].z = 0.317;
+        mesh.update_after_move(&[0, 1]);
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        let snapshot = |ed: &Editor| {
+            let mesh = &ed.scene.active().mesh;
+            (
+                mesh.positions.iter().map(|v| v.to_array().map(f32::to_bits)).collect::<Vec<_>>(),
+                mesh.uvs().iter().flatten().map(|v| v.to_array().map(f32::to_bits)).collect::<Vec<_>>(),
+                mesh.triangles.clone(),
+                mesh.topology_version(),
+                mesh.edit_version(),
+                mesh.uv_version(),
+                ed.history.revision(),
+                ed.camera,
+                format::encode(&ed.scene_data()),
+            )
+        };
+        let before = snapshot(&ed);
+        for escape in [false, true] {
+            ed.open_morph_uv();
+            assert!(ed.morph_uv_open(), "{}", ed.status);
+            uv_frame(&mut ed, &ctx, vec![]);
+            click_uv_button(&mut ed, &ctx, "Wireframe");
+            assert!(snapshot(&ed) == before, "save during Morph UV must use the source");
+            if escape {
+                uv_frame(
+                    &mut ed,
+                    &ctx,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            } else {
+                click_uv_button(&mut ed, &ctx, "Return to 3D");
+            }
+            assert!(!ed.morph_uv_open());
+            uv_frame(&mut ed, &ctx, vec![]);
+            assert!(snapshot(&ed) == before);
+        }
+    }
+
+    #[test]
+    fn morph_uv_on_a_subdivided_piece_closes_when_the_active_piece_changes() {
+        let mut ed = editor_with_uv_card();
+        ed.add_level();
+        let original = ed.scene.active().id;
+        let mesh = ed.scene.active().mesh.to_data();
+        ed.uv_view.open = false;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.open_morph_uv();
+        assert!(ed.morph_uv_open(), "{}", ed.status);
+        ed.duplicate_active(None);
+        assert_ne!(ed.scene.active().id, original);
+        uv_frame(&mut ed, &ctx, vec![]);
+        assert!(!ed.morph_uv_open());
+        assert_eq!(ed.scene.get(original).unwrap().mesh.to_data(), mesh);
+        assert_eq!(ed.scene.active().mesh.to_data(), mesh);
+    }
+
+    #[test]
+    fn morph_uv_drops_stale_preview_without_restoring_over_new_data() {
+        let mut ed = editor_with_uv_card();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        let ctx = egui::Context::default();
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        ed.open_morph_uv();
+        assert!(ed.morph_uv_open());
+        let mesh = &mut ed.scene.active_mut().mesh;
+        let mut shifted = mesh.uvs().to_vec();
+        for corner in shifted.iter_mut().flatten() {
+            corner.x += 2.0;
+        }
+        assert!(mesh.swap_uvs(&mut shifted.clone()));
+        uv_frame(&mut ed, &ctx, vec![]);
+        assert!(!ed.morph_uv_open());
+        assert_eq!(ed.scene.active().mesh.uvs(), shifted);
+    }
+
+    #[test]
     fn uv_human_seam_suggestions_preview_mark_and_undo_only_the_focused_region() {
         let mut ed = editor_with_uv_card();
         ed.scene = Scene::new(Piece::new("Human", base_mesh(HUMAN_MALE)));

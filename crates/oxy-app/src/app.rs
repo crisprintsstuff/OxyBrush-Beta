@@ -3353,8 +3353,31 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if self.gfx.is_none() {
-            return;
+        let Some(g) = &mut self.gfx else { return };
+        // Morph UV owns navigation. Deliver pointer and key events only to
+        // egui, including tablet contacts and shortcuts normally handled
+        // before egui. File/quit dialogs must be able to take over.
+        if self.editor.morph_uv_open() {
+            match &event {
+                WindowEvent::CloseRequested | WindowEvent::DroppedFile(_) => self.editor.close_morph_uv(),
+                WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::PinchGesture { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Touch(_) => {
+                    if let WindowEvent::KeyboardInput { event: key, .. } = &event
+                        && key.state == ElementState::Released
+                    {
+                        note_held_key(&mut self.editor, key.physical_key, key.state);
+                    }
+                    if g.egui_state.on_window_event(&g.window, &event).repaint {
+                        g.window.request_redraw();
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         // Panel clicks can select another piece before the next redraw.
         // Finish a released stroke before the new input can change its target.

@@ -29,6 +29,7 @@ mod line;
 mod live;
 mod matching;
 mod merge;
+mod morph;
 mod packing;
 mod pins;
 mod pivot;
@@ -87,6 +88,7 @@ enum Toolbar {
 #[derive(Default)]
 pub(crate) struct UvView {
     toolbar: Toolbar,
+    morph: Option<morph::Preview>,
     pub open: bool,
     shown: bool,
     pane_rect: Option<Rect>,
@@ -2117,6 +2119,10 @@ impl Editor {
         } else if commit && self.uv_view.draft.is_some() {
             self.apply_layout(job_target);
         }
+        if self.morph_uv_open() {
+            self.show_morph_uv(ui.ctx());
+            return if self.uv_view.shown { self.uv_view.split_pane(ui, canvas).0 } else { canvas };
+        }
         if !self.uv_view.shown {
             self.uv_view.live_drag = None;
             self.uv_view.paint_on_model = false;
@@ -2259,6 +2265,10 @@ impl Editor {
         if !self.uv_view.shown || !self.uv_view_active() {
             return None;
         }
+        self.active_uv_source()
+    }
+
+    fn active_uv_source(&self) -> Option<Target> {
         let p = self.scene.try_active()?;
         Some(Target { document: self.id, piece: p.id, topology: p.mesh.topology_version(), uv: p.mesh.uv_version() })
     }
