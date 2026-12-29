@@ -46,8 +46,7 @@ even a single point or a partial border.
 
 In **Paint**, choose **Morph UV** to see the visible
 triangles of the active piece flattened into its committed UV layout.
-This first stage of [#450](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/450)
-is read only. Finish any pending UV edit first. The existing UV view
+Finish any pending UV edit first. The existing UV view
 limit of 500,000 triangles applies. A piece needs at least one visible
 triangle with nonzero UV area.
 
@@ -57,12 +56,23 @@ and overlaps exactly as authored. Overlapping triangles can cover one
 another. Draw both windings. Toggle **Wireframe** or **Checker**, scroll
 to zoom, middle-drag to pan and use **Fit** to frame all visible shells.
 
-Keep the preview separate from the document, including during autosave.
-**Return to 3D** or **Esc** discards the flat mesh and its navigation
-state. Changing the source or leaving Paint also discards the preview.
-Never write back positions, UVs, pins or seams. Leave the camera, UV
-selection and undo history alone. Painting and sculpting on the flattened
-surface are future steps.
+Turn on **Vertex paint**, pick a color and adjust **Size** and **Strength**.
+Drag over vertices to paint. Detail depends on mesh density. On a coarse
+mesh, turn **Wireframe** back on to see where to aim. The brush respects
+vertex masks and skips hidden faces. Overlapping shells under the brush
+paint together. All UV copies of a seam vertex share its color. Use the
+strongest hit per vertex along the stroke to avoid darkening seams.
+
+During a drag, preview colors only on the flat mesh. On release, write
+the changed vertex colors to the original piece in one undo step. Use
+**Undo** and **Redo** in Vertex paint or the usual shortcuts in 3D.
+**Return to 3D** or **Esc** keeps completed strokes. Esc during a drag
+discards that unfinished stroke. Changing the source also drops the preview.
+
+Only the original mesh and its committed colors enter autosaves and
+`.oxb` files. Keep positions, UVs, pins, seams, texture images and the
+3D camera intact. Sculpting on the flat mesh remains open in
+[#450](https://github.com/crisprintsstuff/OxyBrush-Beta/issues/450).
 
 ### Highlight matching seam
 

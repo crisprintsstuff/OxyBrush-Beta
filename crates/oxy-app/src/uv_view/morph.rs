@@ -1,21 +1,27 @@
 //! Morph UV is a view of the committed layout. Never move or split vertices
 //! in the document, even temporarily (autosave can run with this view open).
+mod paint;
+
 use super::{EdgeEditor, Editor, Mesh, Target, UvTargetFormat};
-use bytemuck::{Pod, Zeroable};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Corner {
-    position: [f32; 3],
-    color: [u8; 4],
+fn rgba(color: Vec3) -> [u8; 4] {
+    (color.extend(1.0) * 255.0).round().to_array().map(|x| x as u8)
+}
+
+// Colors can change during a drag. Keep positions resident across strokes.
+#[derive(Clone)]
+struct Colors {
+    values: Vec<[u8; 4]>,
+    buffer: OnceLock<wgpu::Buffer>,
 }
 
 struct FlatMesh {
-    triangles: Vec<[Corner; 3]>,
+    positions: Vec<[f32; 3]>,
+    sources: Vec<u32>,
     bounds: [Vec2; 2],
     buffer: OnceLock<wgpu::Buffer>,
 }
@@ -27,7 +33,8 @@ impl FlatMesh {
         }
         let mut lo = Vec2::splat(f32::INFINITY);
         let mut hi = -lo;
-        let mut triangles = Vec::with_capacity(mesh.triangle_count());
+        let mut positions = Vec::with_capacity(mesh.triangle_count() * 3);
+        let mut sources = Vec::with_capacity(positions.capacity());
         let mut has_area = false;
         // Keep corner order, including mirrored and overlapping UVs. A single
         // mesh vertex can have a different position in each incident triangle.
@@ -40,21 +47,22 @@ impl FlatMesh {
                 return Err("Morph UV needs finite UV coordinates");
             }
             has_area |= area != 0.0;
-            triangles.push(std::array::from_fn(|i| {
-                let uv = mesh.uvs()[face][i];
+            sources.extend(mesh.triangles[face]);
+            for uv in [a, b, c] {
                 lo = lo.min(uv);
                 hi = hi.max(uv);
-                let color = mesh.color[mesh.triangles[face][i] as usize];
-                Corner {
-                    position: uv.extend(0.0).to_array(),
-                    color: (color.extend(1.0) * 255.0).round().to_array().map(|x| x as u8),
-                }
-            }));
+                positions.push(uv.extend(0.).to_array());
+            }
         }
         if !has_area || !(hi - lo).is_finite() {
             return Err("Morph UV needs a visible face with nonzero UV area");
         }
-        Ok(Self { triangles, bounds: [lo, hi], buffer: OnceLock::new() })
+        Ok(Self { positions, sources, bounds: [lo, hi], buffer: OnceLock::new() })
+    }
+
+    fn colors(&self, mesh: &Mesh) -> Arc<Colors> {
+        let values = self.sources.iter().map(|&v| rgba(mesh.color[v as usize])).collect();
+        Arc::new(Colors { values, buffer: OnceLock::new() })
     }
 }
 
@@ -63,6 +71,8 @@ pub(super) struct Preview {
     faces: u64,
     geometry: u64,
     mesh: Arc<FlatMesh>,
+    colors: Arc<Colors>,
+    paint: paint::Paint,
     navigation: EdgeEditor,
     wire: bool,
     checker: bool,
@@ -81,7 +91,7 @@ impl Editor {
         let ready = self.morph_uv_ready();
         let button = ui
             .add_enabled(ready.is_ok(), egui::Button::new("Morph UV"))
-            .on_hover_text("Preview the visible mesh flattened into its UV shells. Return to 3D with Esc.");
+            .on_hover_text("Inspect or paint vertex colors on the flattened UV shells. Return to 3D with Esc.");
         if let Err(reason) = ready {
             button.on_disabled_hover_text(reason);
         } else if button.clicked() {
@@ -119,6 +129,8 @@ impl Editor {
                     target,
                     faces: mesh.face_version(),
                     geometry: mesh.edit_version(),
+                    colors: flat.colors(mesh),
+                    paint: Default::default(),
                     mesh: Arc::new(flat),
                     navigation: EdgeEditor::default(),
                     wire: true,
@@ -137,7 +149,7 @@ impl Editor {
             && self.scene.try_active().is_some_and(|p| {
                 p.visible && p.mesh.face_version() == preview.faces && p.mesh.edit_version() == preview.geometry
             });
-        if current && !preview.show(ctx) {
+        if current && !self.job_blocks_active() && !preview.show(ctx, self) {
             self.uv_view.morph = Some(preview);
         } else {
             ctx.request_repaint();
@@ -146,7 +158,7 @@ impl Editor {
 }
 
 impl Preview {
-    fn show(&mut self, ctx: &egui::Context) -> bool {
+    fn show(&mut self, ctx: &egui::Context, ed: &mut Editor) -> bool {
         let modal = egui::Modal::new(egui::Id::unique("morph_uv")).show(ctx, |ui| {
             let size = (ctx.content_rect().size() - egui::Vec2::splat(56.0)).max(egui::vec2(180., 100.));
             ui.set_min_size(size);
@@ -156,7 +168,7 @@ impl Preview {
                 close = ui.button("Return to 3D").on_hover_text("Close Morph UV (Esc)").clicked();
                 ui.separator();
                 ui.heading("Morph UV");
-                ui.label("Read only");
+                self.paint_controls(ui, ed);
                 ui.separator();
                 if ui.button("Fit").clicked() {
                     self.navigation.fit();
@@ -167,16 +179,25 @@ impl Preview {
             });
             let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
             ui.painter().rect_filled(rect, 0., ui.visuals().extreme_bg_color);
-            if let Some(view) = self.navigation.view(&response, self.mesh.bounds, true) {
+            if let Some(view) = self.navigation.view(&response, self.mesh.bounds, self.paint.stroke.is_none()) {
+                self.paint_canvas(ed, &response, &view);
                 let center = view.uv(rect.center());
                 let scale = 2. * view.scale;
                 let draw = Draw {
                     mesh: self.mesh.clone(),
+                    colors: self.colors.clone(),
                     transform: [center.x, center.y, scale / rect.width(), scale / rect.height()],
                     wire: self.wire,
                     checker: self.checker,
                 };
                 ui.painter().add(Callback::new_paint_callback(rect, draw));
+                if self.paint.enabled
+                    && let Some(pos) = response.hover_pos()
+                {
+                    let painter = ui.painter_at(rect);
+                    painter.circle_stroke(pos, ed.brush_radius_pt, (2., egui::Color32::BLACK));
+                    painter.circle_stroke(pos, ed.brush_radius_pt, (1., egui::Color32::WHITE));
+                }
             }
             close
         });
@@ -184,10 +205,10 @@ impl Preview {
     }
 }
 
-// One immutable vertex upload per preview. Pan, zoom and display switches
-// only change the uniforms. Closing the preview releases the vertex buffer.
+// Pan, zoom and display switches only change the uniforms.
 struct Draw {
     mesh: Arc<FlatMesh>,
+    colors: Arc<Colors>,
     transform: [f32; 4],
     wire: bool,
     checker: bool,
@@ -209,11 +230,18 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vertex"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Corner>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
-                })],
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<[f32; 3]>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 4,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![1 => Unorm8x4],
+                    }),
+                ],
             },
             primitive: Default::default(),
             depth_stencil: None,
@@ -256,7 +284,14 @@ impl CallbackTrait for Draw {
         self.mesh.buffer.get_or_init(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Morph UV corners"),
-                contents: bytemuck::cast_slice(&self.mesh.triangles),
+                contents: bytemuck::cast_slice(&self.mesh.positions),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
+        self.colors.buffer.get_or_init(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Morph UV colors"),
+                contents: bytemuck::cast_slice(&self.colors.values),
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
@@ -270,14 +305,14 @@ impl CallbackTrait for Draw {
         pass.set_pipeline(&gpu.pipeline);
         pass.set_bind_group(0, &gpu.bindings, &[]);
         pass.set_vertex_buffer(0, self.mesh.buffer.get().unwrap().slice(..));
-        pass.draw(0..(self.mesh.triangles.len() * 3) as u32, 0..1);
+        pass.set_vertex_buffer(1, self.colors.buffer.get().unwrap().slice(..));
+        pass.draw(0..self.mesh.positions.len() as u32, 0..1);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
 
     #[test]
     fn morph_uv_flattens_visible_corners_without_welding_seams_or_flipping_tiles() {
@@ -293,15 +328,13 @@ mod tests {
         mesh.set_hidden(vec![false, false, true]);
         let flat = FlatMesh::new(&mesh).unwrap();
         assert_eq!(flat.bounds, [Vec2::new(0., -1.), Vec2::new(2., 1.)]);
-        assert_eq!(flat.triangles.len(), 2);
-        for (face, corners) in flat.triangles.iter().enumerate() {
+        let colors = flat.colors(&mesh);
+        assert_eq!(flat.positions.len(), 6);
+        for (face, corners) in flat.positions.as_chunks::<3>().0.iter().enumerate() {
             for (i, corner) in corners.iter().enumerate() {
-                assert_eq!(
-                    corner.position.map(f32::to_bits),
-                    mesh.uvs()[face][i].extend(0.).to_array().map(f32::to_bits)
-                );
+                assert_eq!(corner.map(f32::to_bits), mesh.uvs()[face][i].extend(0.).to_array().map(f32::to_bits));
                 if mesh.triangles[face][i] == shared {
-                    assert_eq!(corner.color, [255, 0, 0, 255]);
+                    assert_eq!(colors.values[3 * face + i], [255, 0, 0, 255]);
                 }
             }
         }

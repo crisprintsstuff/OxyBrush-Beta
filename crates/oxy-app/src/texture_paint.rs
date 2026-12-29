@@ -972,7 +972,7 @@ fn layer_mask_controls(ui: &mut egui::Ui, ed: &mut Editor, enabled: bool) {
     });
 }
 
-fn brush_rgb(ed: &Editor) -> [u8; 3] {
+pub(crate) fn brush_rgb(ed: &Editor) -> [u8; 3] {
     ed.paint_color.to_array().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 

@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
-- **Morph UV preview (#450).** In Paint, see the active piece flattened into its UV shells. Check the wireframe and vertex colors, then return to 3D with the original geometry and UVs intact. This first preview is read only.
+- **Morph UV (#450).** In Paint, inspect the flattened mesh with a wireframe or checker. Turn on **Vertex paint** to brush colors onto the UV shells and see them on the 3D piece. Each stroke undoes in one step. Projects retain the colors and the original geometry and UVs.
 
 - **Sculpt layer filters (#428).** Open **Tools → Deform → Layer** to clear, magnify or reduce sculpt detail across subdivision levels on the active layer. Each filter respects hidden points and the Use mask setting, preserves paint and takes one undo step.
 
