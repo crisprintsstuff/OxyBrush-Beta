@@ -82,6 +82,8 @@ pub enum NoRecipe {
     Transform,
     /// The additive correction made by a sculpt patch conflict painter.
     PatchResolution,
+    /// Fine-level edits to the contribution of coarser strokes.
+    LayerAdjustment,
     /// The original brush path precedes a change of skeletal pose.
     Reposed,
     /// A mirror copy, or one side of a stroke that was split.
@@ -108,6 +110,9 @@ impl NoRecipe {
             NoRecipe::PatchResolution => {
                 "This stroke stores painted patch choices. Use the layer strength to fade the patch."
             }
+            NoRecipe::LayerAdjustment => {
+                "This adjustment edits coarser strokes at a finer level. Fade it with its strength or the layer strength."
+            }
             NoRecipe::Reposed => {
                 "This stroke follows the skin in the new pose. Its strength and visibility are editable."
             }
@@ -127,6 +132,7 @@ impl NoRecipe {
             NoRecipe::Transform => 4,
             NoRecipe::PatchResolution => 5,
             NoRecipe::Reposed => 6,
+            NoRecipe::LayerAdjustment => 7,
             NoRecipe::BeforeThisVersion | NoRecipe::LivingOff => return None,
         };
         Some(vec![b'O', b'X', b'N', b'R', tag])
@@ -141,6 +147,7 @@ impl NoRecipe {
                 4 => Some(Self::Transform),
                 5 => Some(Self::PatchResolution),
                 6 => Some(Self::Reposed),
+                7 => Some(Self::LayerAdjustment),
                 _ => None,
             }
         } else {
@@ -228,6 +235,7 @@ impl LivingStroke {
     pub(crate) fn label(&self) -> &'static str {
         match self.no_recipe {
             Some(NoRecipe::Transform) => "Transform",
+            Some(NoRecipe::LayerAdjustment) => "Layer adjustment",
             Some(NoRecipe::PatchResolution) => "Patch resolution",
             _ => self.brush.label(),
         }
@@ -3765,6 +3773,72 @@ mod tests {
         e.export(&dir.join("m.obj"));
         assert!(!e.status.contains("shape keys"), "{}", e.status);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn subdivision_layer_brush_edits_detail_absent_from_coarse_projection_and_keeps_paint() {
+        use oxy_sculpt::{BrushSettings, Falloff, Stroke, StrokeSample, Symmetry};
+        let mut e = editor();
+        e.living_new_layer();
+        e.add_level();
+        let middle = e.scene.active().mesh.vertex_count();
+        e.add_level();
+        // A single painted point introduced two levels above the base.
+        let doc = &mut e.documents[e.active_document];
+        let piece = doc.scene.active_mut();
+        let mesh = &mut piece.mesh;
+        let order = piece.multires.as_ref().unwrap().level_indices(mesh);
+        let v = order.iter().position(|&i| i as usize >= middle).unwrap();
+        let index = order[v];
+        let base = mesh.positions[v];
+        let color = Vec3::new(0.25, 0.75, 0.5);
+        mesh.color = vec![Vec3::ONE; mesh.vertex_count()];
+        doc.history.begin_with("Painted detail", piece.id, mesh, true);
+        doc.history.touch(mesh, mesh.vertex_chunk(v as u32));
+        mesh.positions[v] += Vec3::Z * 0.125;
+        mesh.color[v] = color;
+        mesh.update_after_move(&[v as u32]);
+        doc.history.commit();
+        e.living_record(BrushKind::Draw, None);
+        e.step_level(-2);
+        assert_eq!(e.multires_level(), Some((0, 3)));
+        assert!(e.living.strokes[0].vertices.is_empty());
+        let coarse = positions(&e);
+        let apply = |e: &mut Editor| {
+            let settings =
+                BrushSettings { strength: 1.0, radius: 10.0, falloff: Falloff::Constant, ..Default::default() };
+            let sample = StrokeSample { position: Vec3::Z, normal: Vec3::Z, pressure: 1.0 };
+            e.begin_layer_brush(LayerBrush::Reduce, Stroke::new(settings, Symmetry::default(), false), sample);
+            e.pointer_up();
+        };
+        let entry = e.history.newest_id();
+        e.scene.active_mut().mesh.mask.fill(1.0);
+        apply(&mut e);
+        assert_eq!(e.history.newest_id(), entry);
+        e.scene.active_mut().mesh.mask.fill(0.0);
+        apply(&mut e);
+        assert_ne!(e.history.newest_id(), entry);
+        assert_eq!(positions(&e), coarse);
+        let check = |e: &Editor, amount: f32| {
+            let native = e.living.strokes[0].native.as_ref().unwrap();
+            assert_eq!(native.positions.parts().2, &[(index, Vec3::Z * amount)]);
+            assert_eq!(native.colors.as_ref().unwrap().parts().2, &[(index, color - Vec3::ONE)]);
+        };
+        check(&e, 0.0625);
+        e.undo();
+        check(&e, 0.125);
+        e.redo();
+        check(&e, 0.0625);
+        let bytes = oxy_doc::format::encode(&e.scene_data());
+        let mut f = editor();
+        f.replace_document(oxy_doc::Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap(), None);
+        check(&f, 0.0625);
+        f.step_level(2);
+        let piece = f.scene.active();
+        let order = piece.multires.as_ref().unwrap().level_indices(&piece.mesh);
+        let restored = order.iter().position(|&i| i == index).unwrap();
+        assert!(piece.mesh.positions[restored].distance(base + Vec3::Z * 0.0625) < 1e-5);
+        assert_eq!(piece.mesh.color[restored], color);
     }
 
     #[test]

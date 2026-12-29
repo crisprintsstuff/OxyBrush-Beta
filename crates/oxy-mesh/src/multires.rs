@@ -944,11 +944,21 @@ impl Multires {
 
     /// Capture the displayed mask as it was when the pose was requested.
     pub fn capture_pose_mask(&self, mesh: &Mesh) -> Option<PoseMask> {
-        if !self.is_bound_to(mesh) || mesh.mask.len() != self.level_vertex_count(self.active) {
+        if mesh.mask.len() != mesh.vertex_count() {
+            return None;
+        }
+        self.capture_level_weights(mesh, |vertex| mesh.mask[vertex])
+    }
+
+    /// Capture per-vertex weights in subdivision order without changing the
+    /// mesh mask. Use [PoseMask::at] to interpolate them on finer levels.
+    pub fn capture_level_weights(&self, mesh: &Mesh, weight: impl Fn(usize) -> f32) -> Option<PoseMask> {
+        if !self.is_bound_to(mesh) {
             return None;
         }
         let mut values = vec![0.0; mesh.vertex_count()];
-        for (source, &value) in self.level_indices(mesh).into_iter().zip(&mesh.mask) {
+        for (vertex, source) in self.level_indices(mesh).into_iter().enumerate() {
+            let value = weight(vertex);
             if value.is_nan() {
                 return None;
             }
@@ -3467,6 +3477,27 @@ mod tests {
         stack.apply_level_displacements(&mut coarse, &layer, 0.5).unwrap();
         let data = stack.set_level(&coarse, 1);
         assert_eq!(data.positions[order[vertex] as usize], before[order[vertex] as usize] + delta * 0.5);
+    }
+
+    #[test]
+    fn layer_brush_coverage_interpolates_in_level_order_without_replacing_mask() {
+        for scheme in [Scheme::Loop, Scheme::CatmullClark] {
+            let base = primitives::cube(1, 2.0);
+            let mut stack = Multires::new_with(&base, scheme, None);
+            let data = stack.add_level(&base);
+            let fine = rebuild(&mut stack, data);
+            let data = stack.set_level(&fine, 0);
+            let coarse = rebuild(&mut stack, data);
+            let order = stack.level_indices(&coarse);
+            let weights = stack.capture_level_weights(&coarse, |v| if order[v] == 0 { 1.0 } else { 0.0 }).unwrap();
+            let values = weights.at(&stack, 1);
+            assert_eq!(values[0], 1.0);
+            assert!(values[1..base.vertex_count()].iter().all(|&w| w == 0.0));
+            assert!(values[base.vertex_count()..].contains(&0.5));
+            assert!(coarse.mask.iter().all(|&w| w == 0.0));
+            assert!(stack.capture_level_weights(&fine, |_| 1.0).is_none());
+            assert!(stack.capture_level_weights(&coarse, |_| f32::NAN).is_none());
+        }
     }
 
     #[test]

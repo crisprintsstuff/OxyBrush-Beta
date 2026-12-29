@@ -1886,7 +1886,7 @@ fn settings_general_tab(ui: &mut Ui, ed: &mut Editor) {
         ui,
         &mut living,
         "Living strokes: keep strokes editable",
-        "On: every stroke you make is kept in the Strokes list (right panel, Layers > Strokes…), where you can fade, delete, group or solo it later without undoing what came after. Uses memory (see the budget below); a remesh or subdivision level change bakes the list. Off: strokes are final, as usual, and turning it off bakes the list.",
+        "Keep strokes in Layers → Strokes… so you can fade, delete, group or solo them later. Adding or switching subdivision levels keeps layers editable. Remeshing or turning off Living strokes bakes the list. See the memory budget below.",
     );
     if living != ed.living.enabled {
         ed.set_living_strokes(living);

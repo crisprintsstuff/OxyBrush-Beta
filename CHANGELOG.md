@@ -6,7 +6,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Added
 
-- **Sculpt layer brushes (#428).** Choose a layer in **Layers → Sculpt into**, then brush away detail with **Erase**, boost it with **Magnify** or soften it with **Reduce**. Each drag edits that layer alone and undoes in one step.
+- **Sculpt layer brushes (#428).** Choose a layer in **Layers → Sculpt into**, then brush away detail with **Erase**, boost it with **Magnify** or soften it with **Reduce**. Each drag edits that layer alone and undoes in one step. Edits carry across subdivision levels and stay editable after reopening. Brush at a finer level to add a local **Layer adjustment** to a coarse stroke.
 
 - **UV mapping for Surface Noise (#429).** Orient procedural patterns and imported alphas with the piece’s UV layout. Adjust scale, rotation and U/V offsets before applying.
 

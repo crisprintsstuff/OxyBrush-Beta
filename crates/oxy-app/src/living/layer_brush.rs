@@ -1,5 +1,6 @@
 //! Local geometry edits to an existing sculpt layer (RFC 0017).
 use super::{LivingStroke, Target};
+mod subdivision;
 use crate::editor::{Drag, Editor};
 use glam::Vec3;
 use oxy_doc::Piece;
@@ -52,6 +53,8 @@ pub struct LayerDrag {
     tool: LayerBrush,
     footprint: Stroke,
     previous: Option<StrokeSample>,
+    // A fine stroke can have no vertices in the displayed projection.
+    cover_finer: bool,
     points: HashMap<u32, Point>,
 }
 
@@ -81,11 +84,22 @@ impl LayerDrag {
                 pressure: start.pressure + (end.pressure - start.pressure) * t,
             };
             self.footprint.visit_round_dab(mesh, dab, |v, weight| {
-                if let Some(point) = self.points.get_mut(&v)
-                    && weight > point.weight
-                {
+                let point = if self.cover_finer {
+                    self.points.entry(v).or_insert_with(|| Point {
+                        original: mesh.positions[v as usize],
+                        displacement: Vec3::ZERO,
+                        weight: 0.0,
+                    })
+                } else if let Some(point) = self.points.get_mut(&v) {
+                    point
+                } else {
+                    return;
+                };
+                if weight > point.weight {
                     point.weight = weight;
-                    moved.push(v);
+                    if point.displacement != Vec3::ZERO {
+                        moved.push(v);
+                    }
                 }
             });
         }
@@ -136,10 +150,15 @@ impl Editor {
         // between the current mesh and a historical snapshot of the piece.
         let mesh = &self.scene.active().mesh;
         let mut points = HashMap::new();
+        let mut cover_finer = false;
         for s in self.living.strokes.iter().filter(|s| contributes(s, piece, group)) {
-            if s.native.is_some() {
-                self.status = "Layer brushes cannot edit strokes stored across subdivision levels".into();
-                return;
+            if let Some(native) = &s.native {
+                let Some(stack) = &self.scene.active().multires else {
+                    self.status = "Missing subdivision levels for this layer".into();
+                    return;
+                };
+                let (level, _, deltas) = native.positions.parts();
+                cover_finer |= level > stack.active() && !deltas.is_empty();
             }
             for (&v, &delta) in s.vertices.iter().zip(&s.deltas) {
                 if delta != Vec3::ZERO {
@@ -154,7 +173,7 @@ impl Editor {
                 }
             }
         }
-        if points.is_empty() {
+        if points.is_empty() && !cover_finer {
             self.status = "This layer has no visible sculpt detail".into();
             return;
         }
@@ -165,6 +184,7 @@ impl Editor {
             tool,
             footprint,
             previous: None,
+            cover_finer,
             points,
         });
         drag.sample(self.scene.active_mut(), Some(sample));
@@ -180,18 +200,28 @@ impl Editor {
         }
         let mut moved = Vec::new();
         for (&v, point) in &drag.points {
-            if point.weight > 0.0 {
+            if point.weight > 0.0 && point.displacement != Vec3::ZERO {
                 mesh.positions[v as usize] = point.original;
                 moved.push(v);
             }
         }
-        if moved.is_empty() {
+        if !moved.is_empty() {
+            mesh.update_after_move(&moved);
+            mesh.tighten_bounds();
+        } else if !drag.cover_finer || !drag.points.values().any(|p| p.weight > 0.0) {
             return;
         }
-        mesh.update_after_move(&moved);
-        mesh.tighten_bounds();
         if cancel || self.living.target != Some(Target::Group(drag.group)) || self.scene.active().id != drag.piece {
             self.status = "Layer brush cancelled".into();
+            return;
+        }
+        let label = format!("{} layer detail", drag.tool.label());
+        if self.living.strokes.iter().any(|s| contributes(s, drag.piece, drag.group) && s.native.is_some()) {
+            self.status = match self.commit_subdivision_brush(&drag, &label) {
+                Ok(true) => label,
+                Ok(false) => "No layer detail under the brush".into(),
+                Err(message) => message.into(),
+            };
             return;
         }
         let mut data = Vec::new();
@@ -209,7 +239,7 @@ impl Editor {
                 data.push((s.id, deltas, s.colors.clone()));
             }
         }
-        let label = format!("{} layer detail", drag.tool.label());
+
         if self.living_commit(&label, drag.piece, data, |_| {}) {
             self.status = label;
         }
