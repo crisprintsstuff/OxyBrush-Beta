@@ -117,6 +117,15 @@ pub(crate) fn first_clear_placement<T: AsRef<[[Vec2; 3]]>>(
     selected: &[bool],
     candidates: impl IntoIterator<Item = T>,
 ) -> Option<T> {
+    with_placement_check(original, selected, |clear| candidates.into_iter().find(|c| clear(c.as_ref())))
+}
+
+/// Reuse the stationary tree across trial fits without retaining it after the search.
+pub(crate) fn with_placement_check<T>(
+    original: &[[Vec2; 3]],
+    selected: &[bool],
+    search: impl FnOnce(&dyn Fn(&[[Vec2; 3]]) -> bool) -> T,
+) -> T {
     let mut obstacles: Vec<_> = original
         .iter()
         .zip(selected)
@@ -124,8 +133,7 @@ pub(crate) fn first_clear_placement<T: AsRef<[[Vec2; 3]]>>(
         .filter_map(|(i, (&uv, &selected))| if selected { None } else { Face::new(i, uv) })
         .collect();
     let tree = Node::build(&mut obstacles);
-    candidates.into_iter().find(|candidate| {
-        let proposed = candidate.as_ref();
+    search(&|proposed| {
         let mut budget = proposed.len().saturating_mul(64).max(1_000_000);
         proposed.iter().enumerate().all(|(i, &uv)| {
             Face::new(i, uv).is_some_and(|query| {

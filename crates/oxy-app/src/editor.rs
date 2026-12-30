@@ -16992,6 +16992,94 @@ mod tests {
     }
 
     #[test]
+    fn uv_partial_stitch_needs_preview_and_apply_and_keeps_pins_through_undo() {
+        let mut ed = editor_with_uv_card();
+        let positions = (0..12).map(|i| Vec3::new((i % 3) as f32, (i / 3) as f32, 0.)).collect();
+        let triangles = [0, 1, 3, 4, 6, 7].into_iter().flat_map(|a| [[a, a + 1, a + 4], [a, a + 4, a + 3]]).collect();
+        let mut data = Mesh::new(positions, triangles).to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|face| {
+                let right = face.iter().any(|&i| data.positions[i as usize].x == 2.);
+                face.map(|i| {
+                    let p = data.positions[i as usize].truncate();
+                    let offset = if !right {
+                        0.
+                    } else if p == Vec2::ONE {
+                        0.38
+                    } else {
+                        0.3
+                    };
+                    (p + Vec2::X * offset) * 0.3 + Vec2::new(0.15, 0.05)
+                })
+            })
+            .collect();
+        // Both copies of the bottom tip must stay apart. The other two
+        // edges can still meet, and previewing them must not edit the piece.
+        data.uv_pins = data
+            .triangles
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, &v)| (data.positions[v as usize] == Vec3::X).then_some(i as u32))
+            .collect();
+        ed.scene = Scene::new(Piece::new("Pinned border", Mesh::from_data(data)));
+        let original = ed.scene.active().mesh.to_data();
+        let mut seam: Vec<_> = original
+            .positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.x == 1. && p.y < 2.).then_some(i as u32))
+            .collect();
+        seam.sort_unstable();
+        let edge = seam.try_into().unwrap();
+        let ctx = egui::Context::default();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        let wait_for = |ed: &mut Editor, label: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !uv_frame(ed, &ctx, vec![]).iter().any(|shape| {
+                matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text.contains(label))
+            }) {
+                assert!(std::time::Instant::now() < deadline, "{label} missing, {}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        for apply in [false, true] {
+            ed.uv_view.select_test_border(edge);
+            click_uv_button(&mut ed, &ctx, "Stitch chain…");
+            wait_for(&mut ed, "Find shorter stitch…");
+            assert!(!ed.uv_draft_active());
+            click_uv_button(&mut ed, &ctx, "Find shorter stitch…");
+            wait_for(&mut ed, "Partial stitch · 2 of 3 edges");
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            if !apply {
+                assert_eq!(ed.scene.active().mesh.to_data(), original);
+            }
+        }
+        let after = ed.scene.active().mesh.to_data();
+        assert_ne!(after.uv, original.uv);
+        assert_eq!(after.uv_pins, original.uv_pins);
+        for &pin in &after.uv_pins {
+            let i = pin as usize;
+            let bits = |p: Vec2| p.to_array().map(f32::to_bits);
+            assert_eq!(bits(after.uv[i / 3][i % 3]), bits(original.uv[i / 3][i % 3]));
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+    }
+
+    #[test]
     fn uv_stitch_diagnostics_frame_and_dismiss_without_an_edit() {
         for pinned in [true, false] {
             let mut ed = uv_card_with_obstacle(!pinned);

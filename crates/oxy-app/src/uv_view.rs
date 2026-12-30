@@ -789,6 +789,9 @@ impl UvView {
                 if let DraftOperation::StitchChain { sides, .. } = &mut draft.operation
                     && let Some(old) = &self.draft
                 {
+                    if let DraftOperation::StitchChain { sides: previous, .. } = &old.operation {
+                        sides.original_count = previous.original_count;
+                    }
                     sides.last_stretch = Some(old.review.stretched.len());
                     draft.show_proposed = old.show_proposed;
                     draft.show_stretch = old.show_stretch;
@@ -1751,11 +1754,26 @@ impl UvView {
         }
         if let Some(issue) = &self.stitch_issue
             && let Some(layout) = self.draft.as_ref().map(|draft| &draft.layout).or(self.layout.as_ref())
-            && issue.controls(ui, layout, &mut self.edge_editor, self.draft.is_some())
         {
-            self.stitch_issue = None;
-            if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, .. }) = &mut self.draft {
-                sides.error = None;
+            if issue.controls(ui, layout, &mut self.edge_editor, self.draft.is_some()) {
+                self.stitch_issue = None;
+                if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, .. }) = &mut self.draft
+                {
+                    sides.error = None;
+                }
+            } else if issue.failure.can_shorten && self.draft.is_none() {
+                if issue.searched {
+                    ui.small("No safe shorter fit found. Try selecting a different run.");
+                } else if ui
+                    .add_enabled(can_check && can_mark && pending.is_none(), egui::Button::new("Find shorter stitch…"))
+                    .on_hover_text("Check parts of this border and preview a shorter join. The rest stays open.")
+                    .clicked()
+                {
+                    let selection = self.edge_editor.selection.keys().copied().collect();
+                    action = Some(LayoutAction::Preview(LayoutRequest::Edge(EdgeEdit::Preview(
+                        edges::StitchRequest::Shorter(selection),
+                    ))));
+                }
             }
         }
         let Some(layout) = self.draft.as_ref().map(|draft| &draft.layout).or(self.layout.as_ref()) else {
@@ -2496,6 +2514,9 @@ impl Editor {
                 LayoutRequest::Pack(..) => "Packing UV shells…",
                 LayoutRequest::AverageScale { .. } => "Averaging UV island scale…",
                 LayoutRequest::Edge(EdgeEdit::Cut(_)) => "Cutting UV islands…",
+                LayoutRequest::Edge(EdgeEdit::Preview(edges::StitchRequest::Shorter(_))) => {
+                    "Checking shorter stitches…"
+                }
                 LayoutRequest::Edge(EdgeEdit::Preview(_)) => "Fitting UV borders…",
                 LayoutRequest::Merge { .. } => "Merging UV points…",
                 LayoutRequest::Relax => "Relaxing UVs…",
@@ -2641,6 +2662,7 @@ impl Editor {
                         .map_err(|error| error.to_string()),
                     LayoutRequest::Edge(EdgeEdit::Preview(request)) => {
                         let mut settings = edges::JoinSettings::default();
+                        let searched = matches!(request, edges::StitchRequest::Shorter(_));
                         use uv_edit::StitchMode;
                         let fit = |edges: &[UvEdge], mode| {
                             uv_edit::preview_stitch(&positions, &triangles, &uvs, edges, &pins, mode).map(Arc::new)
@@ -2655,11 +2677,12 @@ impl Editor {
                                 fit(&border, StitchMode::Hold)
                             }
                             edges::StitchRequest::Chain(selection) => fit(&selection, StitchMode::Chain),
+                            edges::StitchRequest::Shorter(selection) => fit(&selection, StitchMode::SuggestChain),
                             edges::StitchRequest::Pair(pair) => fit(&pair, StitchMode::Pair),
                         };
                         preview
                             .map_err(|failure| {
-                                let issue = StitchIssue { target, selection: selection_revision, failure };
+                                let issue = StitchIssue { target, selection: selection_revision, failure, searched };
                                 let message = issue.message();
                                 stitch = Some(Box::new(issue));
                                 message
@@ -3065,6 +3088,9 @@ impl Editor {
             DraftOperation::FollowQuads { .. } => ("Follow Active Quads", "Applied the reference UV grid"),
             DraftOperation::SplitFaces { .. } => ("Split selected UV faces", "Split selected UV faces"),
             DraftOperation::Merge { .. } => ("Merge UV points", "Merged UV points"),
+            DraftOperation::StitchChain { ref sides, .. } if sides.original_count.is_some() => {
+                ("Stitch partial UV chain", "Stitched part of the UV border")
+            }
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),

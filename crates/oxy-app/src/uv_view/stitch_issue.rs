@@ -6,6 +6,7 @@ pub(super) struct StitchIssue {
     pub target: LayoutTarget,
     pub selection: u64,
     pub failure: StitchFailure,
+    pub searched: bool,
 }
 
 impl StitchIssue {

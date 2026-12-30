@@ -13,6 +13,7 @@ pub(super) enum EdgeEdit {
 pub(super) enum StitchRequest {
     Pair([UvEdge; 2]),
     Chain(Vec<UvEdge>),
+    Shorter(Vec<UvEdge>),
     Hold { border: Vec<UvEdge>, side: usize },
     Relax { fit: Arc<StitchPreview>, settings: JoinSettings },
 }
@@ -191,6 +192,7 @@ pub(super) struct StitchSides {
     pub held: Option<usize>,
     markers: [Vec2; 2],
     pub last_stretch: Option<usize>,
+    pub original_count: Option<usize>,
     pub error: Option<String>,
 }
 
@@ -219,11 +221,27 @@ impl StitchSides {
             centers.min_by(|a, b| a.distance_squared(center).total_cmp(&b.distance_squared(center))).unwrap()
         });
         let held = (!fit.relocated && !settings.both).then_some(settings.reference);
-        Self { fit, settings, fitted_stretch, held, markers, last_stretch: None, error: None }
+        Self {
+            original_count: fit.original_count,
+            fit,
+            settings,
+            fitted_stretch,
+            held,
+            markers,
+            last_stretch: None,
+            error: None,
+        }
     }
 
     pub fn controls(&self, ui: &mut Ui, enabled: bool, stretch: usize) -> Option<EdgeEdit> {
         let mut request = None;
+        if let Some(total) = self.original_count {
+            let count = self.fit.joined.edges.len();
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Partial stitch · {count} of {total} edges · {} left open", total - count),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             for (side, label) in ["Hold A", "Hold B"].into_iter().enumerate() {
                 let active = self.held == Some(side);
