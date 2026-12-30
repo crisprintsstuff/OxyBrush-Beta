@@ -16894,6 +16894,62 @@ mod tests {
     }
 
     #[test]
+    fn uv_stitch_diagnostics_frame_and_dismiss_without_an_edit() {
+        for pinned in [true, false] {
+            let mut ed = uv_card_with_obstacle(!pinned);
+            let mesh = &mut ed.scene.active_mut().mesh;
+            let edge: [u32; 2] = mesh
+                .positions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| (p.x == 0. && p.z == 0.).then_some(i as u32))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let pin = mesh.uvs().iter().flatten().position(|p| if pinned { p.x == 0.6 } else { p.x < 0.4 }).unwrap();
+            assert!(mesh.swap_uv_pins(&mut vec![pin as u32]));
+            let original = mesh.to_data();
+            let ctx = egui::Context::default();
+            ed.uv_view.open = true;
+            ed.show_panels = true;
+            uv_frame(&mut ed, &ctx, vec![]);
+            ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+            click_uv_button(&mut ed, &ctx, "UV edges");
+            ed.uv_view.select_test_border(edge);
+            click_uv_button(&mut ed, &ctx, if pinned { "Stitch…" } else { "Stitch chain…" });
+            let focus = if pinned { "Show pin" } else { "Show blocker" };
+            let visible = |ed: &mut Editor| {
+                uv_frame(ed, &ctx, vec![])
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == focus))
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !visible(&mut ed) {
+                assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            click_uv_button(&mut ed, &ctx, focus);
+            assert!(visible(&mut ed));
+            click_uv_button(&mut ed, &ctx, "Dismiss");
+            assert!(!visible(&mut ed));
+            assert_eq!(ed.uv_view.selection_count(), 1);
+            assert!(!ed.uv_draft_active());
+            assert!(!ed.can_undo());
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+
+            // A new pin revision must invalidate the location even if the selection stays put.
+            click_uv_button(&mut ed, &ctx, if pinned { "Stitch…" } else { "Stitch chain…" });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !visible(&mut ed) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut Vec::new()));
+            assert!(!visible(&mut ed));
+        }
+    }
+
+    #[test]
     fn uv_stitch_chain_previews_cancels_and_commits_one_reversible_step() {
         check_stitch_preview(false, None);
     }

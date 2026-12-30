@@ -24,7 +24,13 @@ pub fn stitch_chain(
     selection: &[UvEdge],
     pins: &[u32],
 ) -> Result<StitchedChain, UvEditError> {
-    fit_chain(positions, triangles, uvs, selection, pins, Fit::Fixed).map(|preview| preview.joined)
+    preview_stitch(positions, triangles, uvs, selection, pins, StitchMode::Fixed)
+        // Fixed fits historically report either kind as StitchOverlap.
+        .map_err(|failure| match failure.error {
+            UvEditError::StitchSelfOverlap => UvEditError::StitchOverlap,
+            other => other,
+        })
+        .map(|preview| preview.joined)
 }
 
 pub struct StitchPreview {
@@ -48,7 +54,7 @@ pub fn preview_stitch_chain(
     selection: &[UvEdge],
     pins: &[u32],
 ) -> Result<StitchPreview, UvEditError> {
-    fit_chain(positions, triangles, uvs, selection, pins, Fit::Chain)
+    preview_stitch(positions, triangles, uvs, selection, pins, StitchMode::Chain).map_err(|failure| failure.error)
 }
 
 /// Preview exactly one seam edge picked on the model, without following
@@ -60,7 +66,7 @@ pub fn preview_stitch_pair(
     pair: [UvEdge; 2],
     pins: &[u32],
 ) -> Result<StitchPreview, UvEditError> {
-    fit_chain(positions, triangles, uvs, &pair, pins, Fit::Pair)
+    preview_stitch(positions, triangles, uvs, &pair, pins, StitchMode::Pair).map_err(|failure| failure.error)
 }
 
 /// Hold the chosen side at its original coordinates. Fit exactly this run,
@@ -72,27 +78,49 @@ pub fn preview_stitch_fixed(
     border: &[UvEdge],
     pins: &[u32],
 ) -> Result<StitchPreview, UvEditError> {
-    fit_chain(positions, triangles, uvs, border, pins, Fit::Hold)
+    preview_stitch(positions, triangles, uvs, border, pins, StitchMode::Hold).map_err(|failure| failure.error)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fit {
+/// A rejected preview references the original mesh, never a partially welded layout.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StitchFailure {
+    pub error: UvEditError,
+    /// One disconnected or folded face, or two conflicting source triangles.
+    /// For overlap the moving face comes first.
+    pub faces: Vec<usize>,
+    /// A pin directly conflicting with a target (source face * 3 + corner).
+    pub pin: Option<u32>,
+}
+
+impl From<UvEditError> for StitchFailure {
+    fn from(error: UvEditError) -> Self {
+        Self { error, faces: Vec::new(), pin: None }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StitchMode {
+    /// Grow one edge into a chain, keeping the original reference fixed.
     Fixed,
+    /// Use only the specified edges and keep the reference fixed.
     Hold,
+    /// Allow relocation of an unpinned pair and grow a single seed.
     Chain,
+    /// Exactly the two copies of one edge picked in the viewport.
     Pair,
 }
 
-fn fit_chain(
+/// As the individual preview functions, with source locations for a rejected fit.
+pub fn preview_stitch(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
     uvs: &[[Vec2; 3]],
     selection: &[UvEdge],
     pins: &[u32],
-    mode: Fit,
-) -> Result<StitchPreview, UvEditError> {
+    mode: StitchMode,
+) -> Result<StitchPreview, StitchFailure> {
     if triangles.iter().flatten().any(|&v| v as usize >= positions.len()) {
-        return Err(UvEditError::InvalidLayout);
+        return Err(UvEditError::InvalidLayout.into());
     }
     let topology = Topology::new(triangles, uvs)?;
     let &seed = selection.first().ok_or(UvEditError::StitchSelection)?;
@@ -100,41 +128,49 @@ fn fit_chain(
     let islands = topology.islands(uvs, &HashSet::new());
     let (fixed, moving) = (islands[fixed.face], islands[opposite.face]);
     if fixed == moving {
-        return Err(UvEditError::StitchSelection);
+        return Err(UvEditError::StitchSelection.into());
     }
-    let paired = matches!(mode, Fit::Chain | Fit::Pair) && selection.contains(&UvEdge { face: opposite.face, ..seed });
-    if mode == Fit::Pair && !paired {
-        return Err(UvEditError::StitchSelection);
+    let paired = matches!(mode, StitchMode::Chain | StitchMode::Pair)
+        && selection.contains(&UvEdge { face: opposite.face, ..seed });
+    if mode == StitchMode::Pair && (!paired || selection.len() != 2) {
+        return Err(UvEditError::StitchSelection.into());
     }
     let (fans, mut pairs) = border_pairs(&topology, uvs, &islands, fixed, moving);
     // Count each source edge once, but require exactly the requested sides.
     // Dropping duplicate vertex keys alone would accept partial or mixed picks.
+    let invalid_side = |edge: &UvEdge| StitchFailure {
+        faces: topology.pair(*edge).map(|(side, _)| side.face).into_iter().collect(),
+        ..UvEditError::StitchSelection.into()
+    };
     let mut sides = HashMap::new();
     for edge in selection {
-        let &(a, b) = pairs.get(&edge.vertices).ok_or(UvEditError::StitchSelection)?;
+        let &(a, b) = pairs.get(&edge.vertices).ok_or_else(|| invalid_side(edge))?;
         let bit = if edge.face == a.face {
             1
         } else if paired && edge.face == b.face {
             2
         } else {
-            return Err(UvEditError::StitchSelection);
+            return Err(invalid_side(edge));
         };
         let mask = sides.entry(edge.vertices).or_insert(0);
         if *mask & bit != 0 {
-            return Err(UvEditError::StitchSelection);
+            return Err(invalid_side(edge));
         }
         *mask |= bit;
     }
-    if paired && sides.values().any(|&mask| mask != 3) {
-        return Err(UvEditError::StitchSelection);
+    if paired && let Some(edge) = selection.iter().find(|edge| sides[&edge.vertices] != 3) {
+        return Err(invalid_side(edge));
     }
-    let explicit = matches!(mode, Fit::Pair | Fit::Hold) || sides.len() > 1;
+    let explicit = matches!(mode, StitchMode::Pair | StitchMode::Hold) || sides.len() > 1;
     if explicit {
         pairs.retain(|edge, _| sides.contains_key(edge));
     }
     let edges = connected_edges(&pairs, &fans, seed.vertices);
-    if explicit && edges.len() != sides.len() {
-        return Err(UvEditError::StitchSelection);
+    if explicit
+        && edges.len() != sides.len()
+        && let Some(edge) = selection.iter().find(|edge| edges.binary_search(&edge.vertices).is_err())
+    {
+        return Err(invalid_side(edge));
     }
 
     let input = Join { positions, triangles, uvs, pins, topology: &topology, islands: &islands, fans: &fans };
@@ -190,16 +226,16 @@ fn fit_border(
     [fixed, moving]: [usize; 2],
     pairs: &BorderPairs,
     edges: &[[u32; 2]],
-    mode: Fit,
+    mode: StitchMode,
     explicit: bool,
-) -> Result<StitchPreview, UvEditError> {
+) -> Result<StitchPreview, StitchFailure> {
     let selected: Vec<_> = islands.iter().map(|&i| i == moving).collect();
     let mut targets = HashMap::new();
     for edge in edges {
         let (a, b) = pairs[edge];
         for (c, target) in b.corners.into_iter().zip(a.endpoints(uvs)) {
             if targets.insert(fans[3 * b.face + c], target).is_some_and(|old| old != target) {
-                return Err(UvEditError::StitchFold);
+                return Err(StitchFailure { faces: vec![b.face, a.face], ..UvEditError::StitchFold.into() });
             }
         }
     }
@@ -211,7 +247,7 @@ fn fit_border(
             has_pins = true;
             let point = uvs[index / 3][index % 3];
             if targets.insert(fan, point).is_some_and(|old| old != point) {
-                return Err(UvEditError::StitchPins);
+                return Err(StitchFailure { pin: Some(pin), ..UvEditError::StitchPins.into() });
             }
         }
     }
@@ -269,12 +305,20 @@ fn fit_border(
         }
     }
     if fits.is_empty() {
-        return Err(if has_pins { UvEditError::StitchPins } else { UvEditError::StitchFold });
+        let faces = selected
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &m)| m.then_some(i))
+            .zip(before.iter().zip(&fitted))
+            .find_map(|(face, (&old, &new))| (!valid_edit(old, new)).then_some(face));
+        let error = if has_pins { UvEditError::StitchPins } else { UvEditError::StitchFold };
+        return Err(StitchFailure { faces: faces.into_iter().collect(), ..error.into() });
     }
     let mut corners = uvs.to_vec();
-    let mut error = UvEditError::StitchOverlap;
-    let can_move =
-        matches!(mode, Fit::Chain | Fit::Pair) && !has_pins && !pins.iter().any(|&p| islands[p as usize / 3] == fixed);
+    let mut weld_conflict = None;
+    let can_move = matches!(mode, StitchMode::Chain | StitchMode::Pair)
+        && !has_pins
+        && !pins.iter().any(|&p| islands[p as usize / 3] == fixed);
     let pair: Vec<_> = islands.iter().map(|&id| id == fixed || id == moving).collect();
     let mut blocked = None;
     let mut try_fit = |candidate: &[[Vec2; 3]], blocked: &mut Option<Vec<[Vec2; 3]>>| {
@@ -289,8 +333,8 @@ fn fit_border(
             corners[i / 3][i % 3] = uvs[i / 3][i % 3];
         }
         // A coincident edge elsewhere could close a slit or join a third shell.
-        if !exact_join(topology, edges, uvs, &corners, &selected) {
-            error = UvEditError::StitchFold;
+        weld_conflict = conflicting_join(topology, edges, uvs, &corners, &selected);
+        if weld_conflict.is_some() {
             return false;
         }
         if clear_of_unselected_uvs(uvs, &selected, candidate) && clear_inside(candidate) {
@@ -300,8 +344,6 @@ fn fit_border(
             let joined: Vec<_> = corners.iter().zip(&pair).filter_map(|(&uv, &both)| both.then_some(uv)).collect();
             if clear_inside(&joined) {
                 *blocked = Some(corners.clone());
-            } else {
-                error = UvEditError::StitchSelfOverlap;
             }
         }
         false
@@ -319,15 +361,31 @@ fn fit_border(
     if fits.iter().any(|fit| try_fit(fit, &mut blocked)) {
         return Ok(finish(corners, false));
     }
-    if mode != Fit::Fixed && !has_pins && explicit && blocked.is_none() && valid(&fitted) {
+    if mode != StitchMode::Fixed && !has_pins && explicit && blocked.is_none() && valid(&fitted) {
         let sides = edges.iter().map(|e| pairs[e].0);
         let found = open_ends(sides, uvs, &fitted).any(|opened| blocked.is_none() && try_fit(&opened, &mut blocked));
         if found {
             return Ok(finish(corners, false));
         }
     }
-    let blocked = blocked.ok_or(error)?;
-    let corners = place_pair(&blocked, &pair, |trial| exact_join(topology, edges, uvs, trial, &pair))?;
+    // Only look up a witness once all safe alternatives have failed.
+    let obstruction = |trial: &[[Vec2; 3]]| {
+        let faces = crate::unwrap::first_moving_overlap(trial, &selected);
+        let error = if faces.is_some_and(|[_, other]| pair[other]) {
+            UvEditError::StitchSelfOverlap
+        } else {
+            UvEditError::StitchOverlap
+        };
+        StitchFailure { error, faces: faces.into_iter().flatten().collect(), pin: None }
+    };
+    let Some(blocked) = blocked else {
+        if let Some(faces) = weld_conflict {
+            return Err(StitchFailure { faces: faces.to_vec(), ..UvEditError::StitchFold.into() });
+        }
+        return Err(obstruction(&corners));
+    };
+    let corners = place_pair(&blocked, &pair, |trial| exact_join(topology, edges, uvs, trial, &pair))
+        .map_err(|_| obstruction(&blocked))?;
     Ok(finish(corners, true))
 }
 
@@ -456,13 +514,24 @@ pub(super) fn exact_join(
     corners: &[[Vec2; 3]],
     affected: &[bool],
 ) -> bool {
-    topology.edges.iter().all(|(edge, &(a, b))| {
-        let Some(b) = b else { return true };
+    conflicting_join(topology, edges, uvs, corners, affected).is_none()
+}
+
+fn conflicting_join(
+    topology: &Topology,
+    edges: &[[u32; 2]],
+    uvs: &[[Vec2; 3]],
+    corners: &[[Vec2; 3]],
+    affected: &[bool],
+) -> Option<[usize; 2]> {
+    topology.edges.iter().find_map(|(edge, &(a, b))| {
+        let b = b?;
         if !affected[a.face] && !affected[b.face] {
-            return true;
+            return None;
         }
         let shared = a.endpoints(corners) == b.endpoints(corners);
-        shared == (a.endpoints(uvs) == b.endpoints(uvs) || edges.binary_search(edge).is_ok())
+        let intended = a.endpoints(uvs) == b.endpoints(uvs) || edges.binary_search(edge).is_ok();
+        (shared != intended).then_some([a.face, b.face])
     })
 }
 
@@ -801,6 +870,10 @@ mod tests {
         assert_eq!(result.edges, [[1, 4], [4, 7]]);
         let (a, b) = Topology::new(&triangles, &uv).unwrap().pair(border[2]).unwrap();
         assert_ne!(a.endpoints(&result.corners), b.endpoints(&result.corners));
+        let gap =
+            preview_stitch(&positions, &triangles, &uv, &[border[0], border[2]], &[], StitchMode::Chain).err().unwrap();
+        assert_eq!(gap.error, UvEditError::StitchSelection);
+        assert_eq!(gap.faces, [border[2].face]);
         for invalid in [
             vec![],
             vec![border[0], border[2]],
@@ -847,6 +920,30 @@ mod tests {
         assert_eq!(connected_edges(&pairs, &fans, [0, 1]), [[0, 1]]);
         fans[9] = 4;
         assert_eq!(connected_edges(&pairs, &fans, [0, 1]), [[0, 1], [1, 2]]);
+    }
+
+    #[test]
+    fn stitch_diagnostics_locate_the_conflicting_pin_or_obstacle_only() {
+        let Strip { mut positions, mut triangles, mut uv, border } = strip();
+        // Two unrelated faces already overlap. Neither is in the path of the stitch.
+        for x in [8., 8., 1.1] {
+            let v = positions.len() as u32;
+            positions.extend([Vec3::ZERO, Vec3::X, Vec3::Y]);
+            triangles.push([v, v + 1, v + 2]);
+            uv.push([Vec2::new(x, 0.1), Vec2::new(x + 0.1, 0.1), Vec2::new(x, 0.2)]);
+        }
+        let diagnose =
+            |pins: &[u32], mode| preview_stitch(&positions, &triangles, &uv, &border, pins, mode).err().unwrap();
+        let pin = diagnose(&[0, 18, 36], StitchMode::Chain);
+        assert_eq!(pin.error, UvEditError::StitchPins);
+        assert_eq!(pin.pin, Some(18));
+        assert!(pin.faces.is_empty());
+        for mode in [StitchMode::Chain, StitchMode::Hold] {
+            let blocked = diagnose(&[0, 36, 42], mode);
+            assert_eq!(blocked.error, UvEditError::StitchOverlap);
+            assert_eq!(blocked.pin, None);
+            assert!(matches!(blocked.faces.as_slice(), [6..=11, 14]));
+        }
     }
 
     #[test]
@@ -910,6 +1007,9 @@ mod tests {
         for p in uv[6..].iter_mut().flatten() {
             p.x = 4. - p.x;
         }
+        let failure = preview_stitch(&positions, &triangles, &uv, &border, &[0], StitchMode::Hold).err().unwrap();
+        assert_eq!(failure.error, UvEditError::StitchSelfOverlap);
+        assert!(matches!(failure.faces.as_slice(), [6..=11, 0..=5]));
         assert!(matches!(
             preview_stitch_chain(&positions, &triangles, &uv, &border, &[]),
             Err(UvEditError::StitchSelfOverlap)
