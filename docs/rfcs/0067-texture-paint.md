@@ -900,6 +900,29 @@ indices. It ignores overlap between stationary faces. If it cannot verify
 a location, it gives advice without marking a guessed face. Discard stale
 locations when the selection, target mesh, pins or UV layout change.
 
+### Partial stitch suggestions
+
+If a continuous chain fails because of a pin, fold or overlap, choose
+**Find shorter stitch…**. The search runs in the background on request.
+A preview shows the edges that would join in cyan and reports how many
+would stay open. Check the held side, stretch and overlap. **Cancel**
+leaves the layout untouched. **Apply UV layout** commits one undo step.
+A failed search keeps the original diagnostic and selection.
+
+The editor checks the whole chain first. For a model pick it tries both
+directions. If the border has at least two edges and no branches,
+`StitchMode::SuggestChain` can try shorter sections. It follows matching
+UV corners on both sides, stopping at splits. A closed border starts at
+a consistent pair of corners. Each direction samples up to nine lengths,
+longest first. For each length it checks the ends and a section chosen
+by how far both borders face outwards. This bounded search can miss a
+fit. Select a specific run to try a different section.
+
+Each candidate goes through the same stitch checks as an explicit run.
+Only the requested edges in that section may weld. Pinned coordinates
+and unrelated shells stay fixed. The same relocation warning applies
+if the unpinned pair would move together.
+
 ### Relax after Stitch
 
 **Relax join** starts **Off**. In a Stitch or Stitch chain preview, choose

@@ -19,6 +19,7 @@ pub use pack::{PackOptions, PackedIslands, pack_islands, pack_islands_with_optio
 pub use review::{UnwrapReview, review_layout, stretch_count};
 pub(crate) use review::{
     check_overlaps, clear_of_unselected_uvs, first_clear_placement, first_moving_overlap, stretched_faces,
+    with_placement_check,
 };
 pub use suggest::{SeamSuggestions, suggest_group_seams};
 
