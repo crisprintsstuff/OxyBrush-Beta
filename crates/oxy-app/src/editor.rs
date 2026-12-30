@@ -16009,7 +16009,7 @@ mod tests {
         uv_frame(ed, ctx, vec![button(false)]);
     }
 
-    fn morph_paint_target(ed: &mut Editor, ctx: &egui::Context, vertex: Vec2) -> egui::Pos2 {
+    fn morph_brush_target(ed: &mut Editor, ctx: &egui::Context, vertex: Vec2, tool: &str) -> egui::Pos2 {
         ed.show_panels = true;
         ed.uv_view.open = false;
         ed.view.show_vertex_color = false;
@@ -16019,7 +16019,7 @@ mod tests {
         ed.open_morph_uv();
         assert!(ed.morph_uv_open(), "{}", ed.status);
         uv_frame(ed, ctx, vec![]);
-        click_uv_button(ed, ctx, "Vertex paint");
+        click_uv_button(ed, ctx, tool);
         uv_frame(ed, ctx, vec![]);
         let rect = uv_frame(ed, ctx, vec![])
             .iter()
@@ -16049,7 +16049,7 @@ mod tests {
         let ctx = egui::Context::default();
         let original = ed.scene.active().mesh.to_data();
         let original_colors = ed.scene.active().mesh.color.clone();
-        let pos = morph_paint_target(&mut ed, &ctx, target);
+        let pos = morph_brush_target(&mut ed, &ctx, target, "Vertex paint");
         let a = pos - egui::vec2(33., 0.);
         let b = pos + egui::vec2(33., 0.);
         uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(a)]);
@@ -16075,23 +16075,41 @@ mod tests {
             let v = painted.triangles[seam / 3][seam % 3] as usize;
             assert!(painted.color[v].abs_diff_eq(Vec3::new(1., 0.5, 0.5), 1e-5));
         }
+        check_morph_history(ed, ctx, original, painted, &format!("paint-{name}"));
+    }
+
+    fn check_morph_history(mut ed: Editor, ctx: egui::Context, original: MeshData, result: MeshData, name: &str) {
         click_uv_button(&mut ed, &ctx, "Undo");
         assert!(ed.scene.active().mesh.to_data() == original);
         click_uv_button(&mut ed, &ctx, "Redo");
-        assert!(ed.scene.active().mesh.to_data() == painted);
+        assert!(ed.scene.active().mesh.to_data() == result);
         click_uv_button(&mut ed, &ctx, "Return to 3D");
         assert!(!ed.morph_uv_open());
-        assert!(ed.scene.active().mesh.to_data() == painted);
+        assert!(ed.scene.active().mesh.to_data() == result);
         ed.undo();
         assert!(ed.scene.active().mesh.to_data() == original);
         ed.redo();
-        assert!(ed.scene.active().mesh.to_data() == painted);
-        let path = std::env::temp_dir().join(format!("oxy-morph-paint-{name}-{}.oxb", std::process::id()));
+        assert!(ed.scene.active().mesh.to_data() == result);
+        let path = std::env::temp_dir().join(format!("oxy-morph-{name}-{}.oxb", std::process::id()));
         assert!(ed.save(&path), "{}", ed.status);
+        let saved = format::decode(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.pieces[0].mesh == result, "stored geometry and attributes must match exactly");
         let mut reopened = editor();
         reopened.open(&path);
         std::fs::remove_file(path).unwrap();
-        assert!(reopened.scene.active().mesh.to_data() == painted, "{}", reopened.status);
+        // Sculpting can change the spatial chunk order on load. Check every
+        // position, triangle and UV against its exact file index.
+        let mesh = &reopened.scene.active().mesh;
+        assert_eq!(mesh.vertex_count(), result.positions.len());
+        assert_eq!(mesh.triangle_count(), result.triangles.len());
+        for (i, &v) in mesh.source_vertices().iter().enumerate() {
+            assert_eq!(mesh.positions[i], result.positions[v as usize]);
+        }
+        for (i, &t) in mesh.source_triangles().iter().enumerate() {
+            assert_eq!(mesh.triangles[i].map(|v| mesh.source_vertices()[v as usize]), result.triangles[t as usize]);
+            assert_eq!(mesh.uvs()[i], result.uv[t as usize]);
+        }
+        assert!(mesh.to_data() == Mesh::from_data(result).to_data(), "{}", reopened.status);
     }
 
     #[test]
@@ -16104,6 +16122,11 @@ mod tests {
     #[test]
     #[ignore = "set OXY_UV_MODEL to a local model with UVs"]
     fn morph_uv_paint_external_model_history_and_reopen() {
+        let (ed, target) = external_morph_model();
+        check_morph_paint_round_trip(ed, "external", target);
+    }
+
+    fn external_morph_model() -> (Editor, Vec2) {
         let path = std::path::PathBuf::from(std::env::var_os("OXY_UV_MODEL").unwrap());
         let (_, mesh) =
             oxy_io::import_pieces(&path).unwrap().into_iter().max_by_key(|(_, m)| m.triangle_count()).unwrap();
@@ -16116,7 +16139,82 @@ mod tests {
             .unwrap();
         let mut ed = editor_with_uv_card();
         ed.scene = Scene::new(Piece::new("Imported", mesh));
-        check_morph_paint_round_trip(ed, "external", target);
+        (ed, target)
+    }
+
+    fn check_morph_sculpt(mut ed: Editor, name: &str, target: Vec2, tool: &str) {
+        let ctx = egui::Context::default();
+        let original = ed.scene.active().mesh.to_data();
+        let normals = ed.scene.active().mesh.normals.clone();
+        let pos = morph_brush_target(&mut ed, &ctx, target, tool);
+        let a = pos - egui::vec2(33., 0.);
+        let b = pos + egui::vec2(33., 0.);
+        uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(a)]);
+        let start = std::time::Instant::now();
+        uv_frame(&mut ed, &ctx, vec![morph_button(a, true)]);
+        uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(b)]);
+        assert!(ed.scene.active().mesh.to_data() == original);
+        uv_frame(&mut ed, &ctx, vec![morph_button(b, false)]);
+        let elapsed = start.elapsed();
+        let result = ed.scene.active().mesh.to_data();
+        let sign = if tool == "Raise" { 1. } else { -1. };
+        let mut count = 0;
+        for ((&old, &new), &normal) in original.positions.iter().zip(&result.positions).zip(&normals) {
+            if new != old {
+                assert!(new.is_finite() && (new - old).dot(normal) * sign > 0.);
+                count += 1;
+            }
+        }
+        assert!(count > 0 && count < normals.len());
+        for &[a, b, c] in &result.triangles {
+            let normal = |points: &[Vec3]| {
+                let [a, b, c] = [a, b, c].map(|v| points[v as usize]);
+                (b - a).cross(c - a)
+            };
+            let old = normal(&original.positions);
+            if old.length_squared() > 0. {
+                assert!(normal(&result.positions).dot(old) > 0., "folded triangle");
+            }
+        }
+        eprintln!(
+            "{name} {tool}: {count}/{} vertices, {} triangles, stroke {elapsed:?}",
+            normals.len(),
+            result.triangles.len()
+        );
+        let mut expected = original.clone();
+        expected.positions.clone_from(&result.positions);
+        assert!(result == expected, "sculpt may change only positions");
+        if name == "card" {
+            assert_eq!(count, 1);
+            let seam = result.uv.iter().flatten().position(|uv| *uv == target).unwrap();
+            let v = result.triangles[seam / 3][seam % 3] as usize;
+            // 2-unit span at 0.2% height and 50% mask. One hit despite multiple UV copies.
+            let expected = original.positions[v] + normals[v] * (sign * 0.002);
+            assert!(result.positions[v].abs_diff_eq(expected, 1e-6));
+        }
+        check_morph_history(ed, ctx, original, result, &format!("sculpt-{name}-{tool}"));
+    }
+
+    #[test]
+    fn morph_uv_sculpts_shared_vertices_once_and_preserves_paint_pins_and_masks() {
+        for tool in ["Raise", "Carve"] {
+            let mut ed = editor_with_uv_card();
+            ed.set_living_strokes(true);
+            let mesh = &mut ed.scene.active_mut().mesh;
+            mesh.color.fill(Vec3::X);
+            mesh.mask.fill(0.5);
+            assert!(mesh.swap_uv_pins(&mut vec![0, 9]));
+            check_morph_sculpt(ed, "card", Vec2::new(0.4, 0.9), tool);
+        }
+    }
+
+    #[test]
+    #[ignore = "set OXY_UV_MODEL to a local model with UVs"]
+    fn morph_uv_sculpt_external_model_history_and_reopen() {
+        for tool in ["Raise", "Carve"] {
+            let (ed, target) = external_morph_model();
+            check_morph_sculpt(ed, "external", target, tool);
+        }
     }
 
     #[test]
@@ -16131,7 +16229,7 @@ mod tests {
         mesh.mask[vertices[1]] = 0.5;
         ed.scene = Scene::new(Piece::new("Overlapping shells", mesh));
         let ctx = egui::Context::default();
-        let pos = morph_paint_target(&mut ed, &ctx, target);
+        let pos = morph_brush_target(&mut ed, &ctx, target, "Vertex paint");
         uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(pos)]);
         uv_frame(&mut ed, &ctx, vec![morph_button(pos, true), morph_button(pos, false)]);
         let colors = &ed.scene.active().mesh.color;
@@ -16146,7 +16244,7 @@ mod tests {
         for masked in [true, false] {
             ed.scene.active_mut().mesh.mask.fill(if masked { 1. } else { 0. });
             let ctx = egui::Context::default();
-            let pos = morph_paint_target(&mut ed, &ctx, Vec2::new(0.4, 0.9));
+            let pos = morph_brush_target(&mut ed, &ctx, Vec2::new(0.4, 0.9), "Vertex paint");
             let before = ed.history.revision();
             uv_frame(&mut ed, &ctx, vec![egui::Event::PointerMoved(pos)]);
             uv_frame(&mut ed, &ctx, vec![morph_button(pos, true)]);

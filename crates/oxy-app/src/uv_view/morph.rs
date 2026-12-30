@@ -1,6 +1,6 @@
-//! Morph UV is a view of the committed layout. Never move or split vertices
-//! in the document, even temporarily (autosave can run with this view open).
-mod paint;
+//! Never flatten the document itself. Keep UV coordinates in the view and
+//! commit only the brush result to the original piece on release.
+mod brush;
 
 use super::{EdgeEditor, Editor, Mesh, Target, UvTargetFormat};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -12,10 +12,17 @@ fn rgba(color: Vec3) -> [u8; 4] {
     (color.extend(1.0) * 255.0).round().to_array().map(|x| x as u8)
 }
 
-// Colors can change during a drag. Keep positions resident across strokes.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Sample {
+    color: [u8; 4],
+    height: f32,
+}
+
+// Keep UV positions resident across both paint and sculpt strokes.
 #[derive(Clone)]
-struct Colors {
-    values: Vec<[u8; 4]>,
+struct Samples {
+    values: Vec<Sample>,
     buffer: OnceLock<wgpu::Buffer>,
 }
 
@@ -60,9 +67,16 @@ impl FlatMesh {
         Ok(Self { positions, sources, bounds: [lo, hi], buffer: OnceLock::new() })
     }
 
-    fn colors(&self, mesh: &Mesh) -> Arc<Colors> {
-        let values = self.sources.iter().map(|&v| rgba(mesh.color[v as usize])).collect();
-        Arc::new(Colors { values, buffer: OnceLock::new() })
+    fn samples(&self, mesh: &Mesh, relief: Option<&brush::Relief>) -> Arc<Samples> {
+        let values = self
+            .sources
+            .iter()
+            .map(|&v| {
+                let v = v as usize;
+                Sample { color: rgba(mesh.color[v]), height: relief.map_or(0., |r| r.height(v, mesh.positions[v])) }
+            })
+            .collect();
+        Arc::new(Samples { values, buffer: OnceLock::new() })
     }
 }
 
@@ -71,8 +85,8 @@ pub(super) struct Preview {
     faces: u64,
     geometry: u64,
     mesh: Arc<FlatMesh>,
-    colors: Arc<Colors>,
-    paint: paint::Paint,
+    samples: Arc<Samples>,
+    brush: brush::Brush,
     navigation: EdgeEditor,
     wire: bool,
     checker: bool,
@@ -91,7 +105,7 @@ impl Editor {
         let ready = self.morph_uv_ready();
         let button = ui
             .add_enabled(ready.is_ok(), egui::Button::new("Morph UV"))
-            .on_hover_text("Inspect or paint vertex colors on the flattened UV shells. Return to 3D with Esc.");
+            .on_hover_text("Inspect, paint or sculpt the flattened UV shells. Return to 3D with Esc.");
         if let Err(reason) = ready {
             button.on_disabled_hover_text(reason);
         } else if button.clicked() {
@@ -129,8 +143,8 @@ impl Editor {
                     target,
                     faces: mesh.face_version(),
                     geometry: mesh.edit_version(),
-                    colors: flat.colors(mesh),
-                    paint: Default::default(),
+                    samples: flat.samples(mesh, None),
+                    brush: Default::default(),
                     mesh: Arc::new(flat),
                     navigation: EdgeEditor::default(),
                     wire: true,
@@ -168,7 +182,7 @@ impl Preview {
                 close = ui.button("Return to 3D").on_hover_text("Close Morph UV (Esc)").clicked();
                 ui.separator();
                 ui.heading("Morph UV");
-                self.paint_controls(ui, ed);
+                self.brush_controls(ui, ed);
                 ui.separator();
                 if ui.button("Fit").clicked() {
                     self.navigation.fit();
@@ -179,19 +193,20 @@ impl Preview {
             });
             let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
             ui.painter().rect_filled(rect, 0., ui.visuals().extreme_bg_color);
-            if let Some(view) = self.navigation.view(&response, self.mesh.bounds, self.paint.stroke.is_none()) {
-                self.paint_canvas(ed, &response, &view);
+            if let Some(view) = self.navigation.view(&response, self.mesh.bounds, self.brush.stroke.is_none()) {
+                self.brush_canvas(ed, &response, &view);
                 let center = view.uv(rect.center());
                 let scale = 2. * view.scale;
                 let draw = Draw {
                     mesh: self.mesh.clone(),
-                    colors: self.colors.clone(),
+                    samples: self.samples.clone(),
                     transform: [center.x, center.y, scale / rect.width(), scale / rect.height()],
                     wire: self.wire,
                     checker: self.checker,
+                    sculpt: matches!(self.brush.tool, Some(brush::Tool::Raise | brush::Tool::Carve)),
                 };
                 ui.painter().add(Callback::new_paint_callback(rect, draw));
-                if self.paint.enabled
+                if self.brush.tool.is_some()
                     && let Some(pos) = response.hover_pos()
                 {
                     let painter = ui.painter_at(rect);
@@ -208,10 +223,11 @@ impl Preview {
 // Pan, zoom and display switches only change the uniforms.
 struct Draw {
     mesh: Arc<FlatMesh>,
-    colors: Arc<Colors>,
+    samples: Arc<Samples>,
     transform: [f32; 4],
     wire: bool,
     checker: bool,
+    sculpt: bool,
 }
 
 struct Renderer {
@@ -237,9 +253,9 @@ impl Renderer {
                         attributes: &wgpu::vertex_attr_array![0 => Float32x3],
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 4,
+                        array_stride: size_of::<Sample>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![1 => Unorm8x4],
+                        attributes: &wgpu::vertex_attr_array![1 => Unorm8x4, 2 => Float32],
                     }),
                 ],
             },
@@ -288,14 +304,19 @@ impl CallbackTrait for Draw {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
-        self.colors.buffer.get_or_init(|| {
+        self.samples.buffer.get_or_init(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Morph UV colors"),
-                contents: bytemuck::cast_slice(&self.colors.values),
+                label: Some("Morph UV samples"),
+                contents: bytemuck::cast_slice(&self.samples.values),
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
-        let style = [if self.wire { screen.pixels_per_point } else { 0. }, if self.checker { 1. } else { 0. }, 0., 0.];
+        let style = [
+            if self.wire { screen.pixels_per_point } else { 0. },
+            if self.checker { 1. } else { 0. },
+            if self.sculpt { 1. } else { 0. },
+            0.,
+        ];
         queue.write_buffer(&gpu.params, 0, bytemuck::cast_slice(&[self.transform, style]));
         Vec::new()
     }
@@ -305,7 +326,7 @@ impl CallbackTrait for Draw {
         pass.set_pipeline(&gpu.pipeline);
         pass.set_bind_group(0, &gpu.bindings, &[]);
         pass.set_vertex_buffer(0, self.mesh.buffer.get().unwrap().slice(..));
-        pass.set_vertex_buffer(1, self.colors.buffer.get().unwrap().slice(..));
+        pass.set_vertex_buffer(1, self.samples.buffer.get().unwrap().slice(..));
         pass.draw(0..self.mesh.positions.len() as u32, 0..1);
     }
 }
@@ -328,13 +349,13 @@ mod tests {
         mesh.set_hidden(vec![false, false, true]);
         let flat = FlatMesh::new(&mesh).unwrap();
         assert_eq!(flat.bounds, [Vec2::new(0., -1.), Vec2::new(2., 1.)]);
-        let colors = flat.colors(&mesh);
+        let samples = flat.samples(&mesh, None);
         assert_eq!(flat.positions.len(), 6);
         for (face, corners) in flat.positions.as_chunks::<3>().0.iter().enumerate() {
             for (i, corner) in corners.iter().enumerate() {
                 assert_eq!(corner.map(f32::to_bits), mesh.uvs()[face][i].extend(0.).to_array().map(f32::to_bits));
                 if mesh.triangles[face][i] == shared {
-                    assert_eq!(colors.values[3 * face + i], [255, 0, 0, 255]);
+                    assert_eq!(samples.values[3 * face + i].color, [255, 0, 0, 255]);
                 }
             }
         }
