@@ -3091,6 +3091,9 @@ impl Editor {
             DraftOperation::StitchChain { ref sides, .. } if sides.original_count.is_some() => {
                 ("Stitch partial UV chain", "Stitched part of the UV border")
             }
+            DraftOperation::StitchChain { ref sides, .. } if sides.same_shell => {
+                ("Stitch UV slit", "Closed a seam within one UV shell")
+            }
             DraftOperation::StitchChain { .. } => ("Stitch UV chain", "Stitched UV shells"),
             DraftOperation::Relax { .. } => ("Relax UVs", "Applied UV relaxation"),
             DraftOperation::RelaxSelected { .. } => ("Relax selected UVs", "Relaxed selected UVs"),

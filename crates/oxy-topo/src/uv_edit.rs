@@ -113,7 +113,7 @@ impl std::fmt::Display for UvEditError {
             Self::SplitGap => "Cannot open this seam safely. Extend the selection or try a different edge.",
             Self::SplitPins => "The split would move a pinned UV. Unpin it or change the selection.",
             Self::SplitPlacement => "Cannot safely separate these faces. Check for overlapping UVs or try a smaller patch.",
-            Self::StitchSelection => "Select a continuous seam between two shells. Pick one side or both matching sides along the entire run.",
+            Self::StitchSelection => "Select a continuous seam within one shell or between two shells. Pick one side or both matching sides along the entire run.",
             Self::StitchFold => "Stitching would fold the faces over the selected edge.",
             Self::StitchSelfOverlap => "Cannot verify a clean join inside the stitched shell. Try a shorter run or the opposite border.",
             Self::StitchOverlap => "No clear space for this stitch. Move nearby UVs or try the opposite border.",
@@ -353,14 +353,14 @@ fn place_detached(
         .collect()
 }
 
-/// Align a second island to the selected border while leaving the selected
-/// island fixed. The two sides match by source vertex, not UV proximity.
+/// Align the opposite island or close a single slit edge within one island.
+/// The selected side stays fixed. The two sides match by source vertex, not UV proximity.
 pub fn stitch(triangles: &[[u32; 3]], uvs: &[[Vec2; 3]], edge: UvEdge) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     let topology = Topology::new(triangles, uvs)?;
     let (fixed, moving) = topology.pair(edge).ok_or(UvEditError::StitchSelection)?;
     let islands = topology.islands(uvs, &HashSet::new());
     if islands[fixed.face] == islands[moving.face] {
-        return Err(UvEditError::StitchSelection);
+        return stitch_chain::stitch_slit_edge(&topology, uvs, edge);
     }
     let [a, b] = fixed.endpoints(uvs).map(|p| p.as_dvec2());
     let [c, d] = moving.endpoints(uvs).map(|p| p.as_dvec2());

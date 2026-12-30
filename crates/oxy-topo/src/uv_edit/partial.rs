@@ -277,6 +277,108 @@ mod tests {
     }
 
     #[test]
+    fn uv_stitch_slit_follows_both_fans_and_preserves_the_rest_of_the_shell() {
+        use crate::uv_edit::{StitchMode, preview_stitch};
+        let mut g = Grid::new();
+        // A triangle on the second edge comes first on the opposite side.
+        let mut sides = g.triangles.iter().enumerate().filter(|(_, t)| t.contains(&12) && t.contains(&17));
+        let (a, b) = (sides.next().unwrap().0, sides.next().unwrap().0);
+        g.triangles.swap(a, b);
+        g.uv.swap(a, b);
+        let run = [g.edge([7, 12]), g.edge([12, 17])];
+        let split = g.split(SplitSelection::Edges(&run), &[]).unwrap();
+        let uv = &split.corners;
+        let positions: Vec<_> = (0..25).map(|i| glam::Vec3::new((i % 5) as f32, (i / 5) as f32, 0.)).collect();
+        let solve =
+            |pick: &[UvEdge], pins: &[u32], mode| preview_stitch(&positions, &g.triangles, uv, pick, pins, mode);
+        let fit = solve(&run[..1], &[], StitchMode::Chain).unwrap();
+        assert_eq!(fit.joined.edges, split.borders);
+        // Welding only one edge would also close its unselected neighbor.
+        assert_eq!(solve(&run[..1], &[], StitchMode::Hold).err().unwrap().error, UvEditError::StitchFold);
+        let mut paired = fit.borders.concat();
+        let [a, b] = fit.borders.each_ref().map(|border| {
+            let f = border[0].face;
+            (3 * f + g.triangles[f].iter().position(|&v| v == 12).unwrap()) as u32
+        });
+        let point = |i: u32| uv[i as usize / 3][i as usize % 3];
+        let tip = g.corner(7);
+        for (held, moving) in [(a, b), (b, a)] {
+            let fixed = point(held);
+            let pins = [held, tip, g.corner(0)];
+            let result = solve(&paired, &pins, StitchMode::Chain).unwrap();
+            assert_eq!(result.joined.edges, split.borders);
+            assert!(!result.relocated);
+            let again = solve(&result.borders[0], &pins, StitchMode::Hold).unwrap();
+            assert_eq!(again.joined.corners, result.joined.corners);
+            for (i, &p) in result.joined.corners.iter().flatten().enumerate() {
+                let before = point(i as u32);
+                let expected = if g.triangles[i / 3][i % 3] == 12 && before == point(moving) { fixed } else { before };
+                assert_eq!(p.to_array().map(f32::to_bits), expected.to_array().map(f32::to_bits));
+            }
+            assert_eq!(check_overlaps(&result.joined.corners), (vec![], true));
+            paired.reverse();
+        }
+        let blocked = solve(&paired, &[a, b], StitchMode::Chain).err().unwrap();
+        assert_eq!(blocked.error, UvEditError::StitchPins);
+        assert!([Some(a), Some(b)].contains(&blocked.pin));
+        let mixed = [fit.borders[0][0], fit.borders[1][1]];
+        assert_eq!(solve(&mixed, &[], StitchMode::Chain).err().unwrap().error, UvEditError::StitchSelection);
+    }
+
+    #[test]
+    fn uv_stitch_shorter_slit_keeps_the_pinned_end_open() {
+        use crate::uv_edit::{StitchMode, preview_stitch};
+        let g = Grid::new();
+        let run = [g.edge([2, 7]), g.edge([7, 12]), g.edge([12, 17])];
+        let split = g.split(SplitSelection::Edges(&run), &[]).unwrap();
+        let pins: Vec<_> =
+            g.triangles.iter().flatten().enumerate().filter_map(|(i, &v)| (v == 2).then_some(i as u32)).collect();
+        let pos = vec![glam::Vec3::ZERO; 25];
+        let solve = |mode| preview_stitch(&pos, &g.triangles, &split.corners, &run[..1], &pins, mode);
+        let blocked = solve(StitchMode::Chain).err().unwrap();
+        assert_eq!(blocked.error, UvEditError::StitchPins);
+        assert!(blocked.can_shorten);
+        let fit = solve(StitchMode::SuggestChain).unwrap();
+        assert_eq!(fit.original_count, Some(3));
+        assert_eq!(fit.joined.edges, [[7, 12], [12, 17]]);
+        for pin in pins {
+            let i = pin as usize;
+            assert_eq!(fit.joined.corners[i / 3][i % 3], split.corners[i / 3][i % 3]);
+        }
+        assert_eq!(check_overlaps(&fit.joined.corners), (vec![], true));
+    }
+
+    #[test]
+    fn uv_stitch_single_slit_checks_pins_winding_and_nearby_uvs() {
+        use crate::uv_edit::{StitchMode, preview_stitch, stitch};
+        let mut g = Grid::new();
+        let e = g.edge([2, 7]);
+        let mut uv = g.split(SplitSelection::Edges(&[e]), &[]).unwrap().corners;
+        let mut pos = vec![glam::Vec3::ZERO; 25];
+        let fit = preview_stitch(&pos, &g.triangles, &uv, &[e], &[g.corner(7)], StitchMode::Hold).unwrap();
+        assert_eq!(fit.joined.edges, [[2, 7]]);
+        assert_eq!(stitch(&g.triangles, &uv, e).unwrap(), fit.joined.corners);
+        assert_eq!(stitch(&g.triangles, &fit.joined.corners, e), Err(UvEditError::StitchSelection));
+        let mut folded = uv.clone();
+        for (tri, face) in g.triangles.iter().zip(&mut folded) {
+            for (&v, p) in tri.iter().zip(face) {
+                if v == 2 && p.x < 0.5 {
+                    p.x = 0.8;
+                }
+            }
+        }
+        assert_eq!(stitch(&g.triangles, &folded, e), Err(UvEditError::StitchFold));
+        // A small island fits entirely in the gap but would be covered by the join.
+        pos.extend([glam::Vec3::Z; 3]);
+        g.triangles.push([25, 26, 27]);
+        uv.push([Vec2::new(0.499, 0.001), Vec2::new(0.501, 0.001), Vec2::new(0.5, 0.01)]);
+        assert_eq!(check_overlaps(&uv), (vec![], true));
+        let blocked = preview_stitch(&pos, &g.triangles, &uv, &[e], &[], StitchMode::Hold).err().unwrap();
+        assert_eq!(blocked.error, UvEditError::StitchOverlap);
+        assert_eq!(blocked.faces[1], uv.len() - 1);
+    }
+
+    #[test]
     fn uv_partial_chain_leaves_both_tips_and_all_other_uvs_fixed() {
         let g = Grid::new();
         let run = [g.edge([7, 12]), g.edge([12, 17])];

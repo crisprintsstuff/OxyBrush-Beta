@@ -16992,6 +16992,92 @@ mod tests {
     }
 
     #[test]
+    fn uv_stitch_within_one_shell_switches_sides_and_reopens_after_undo_redo() {
+        let mut ed = editor_with_uv_card();
+        let positions = (0..25).map(|i| Vec3::new((i % 5) as f32, (i / 5) as f32, 0.)).collect();
+        let triangles = (0..20).filter(|i| i % 5 != 4).flat_map(|a| [[a, a + 1, a + 6], [a, a + 6, a + 5]]).collect();
+        let mut data = Mesh::new(positions, triangles).to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|t| {
+                t.map(|i| {
+                    let p = data.positions[i as usize].truncate();
+                    let mut uv = p * 0.18 + Vec2::splat(0.08);
+                    if p == Vec2::splat(2.) {
+                        let left = t.iter().any(|&j| data.positions[j as usize].x < 2.);
+                        uv.x += if left { -0.012 } else { 0.012 };
+                    }
+                    uv
+                })
+            })
+            .collect();
+        data.uv_pins = vec![
+            data.triangles.iter().flatten().position(|&i| data.positions[i as usize] == Vec3::ZERO).unwrap() as u32,
+        ];
+        ed.scene = Scene::new(Piece::new("Slit", Mesh::from_data(data)));
+        let original = ed.scene.active().mesh.to_data();
+        let seam: Vec<_> = original
+            .positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.x == 2. && (1.0..=2.0).contains(&p.y)).then_some(i as u32))
+            .collect();
+        let edge = seam.try_into().unwrap();
+        let ctx = egui::Context::default();
+        ed.uv_view.open = true;
+        ed.show_panels = true;
+        uv_frame(&mut ed, &ctx, vec![]);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        let preview = |ed: &mut Editor, label: &str| {
+            click_uv_button(ed, &ctx, label);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let shapes = uv_frame(ed, &ctx, vec![]);
+                let shown = |label: &str| {
+                    shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label))
+                };
+                if shown("Apply UV layout") && shown("Same shell · Only split points move") {
+                    assert!(!shown("Relax join") && !shown("Both sides"));
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(ed.scene.active().mesh.to_data(), original);
+            assert!(!ed.can_undo());
+            ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec()
+        };
+        for apply in [false, true] {
+            ed.uv_view.select_test_border(edge);
+            let a = preview(&mut ed, "Stitch chain…");
+            let b = preview(&mut ed, "Hold B");
+            assert_ne!(a, b);
+            assert_eq!(preview(&mut ed, "Hold A"), a);
+            click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
+            assert_eq!(ed.scene.active().mesh.uvs(), if apply { &a } else { &original.uv });
+        }
+        let after = ed.scene.active().mesh.to_data();
+        assert_eq!(after.uv_pins, original.uv_pins);
+        for (i, &v) in original.triangles.iter().flatten().enumerate() {
+            if original.positions[v as usize].truncate() != Vec2::splat(2.) {
+                assert_eq!(
+                    original.uv[i / 3][i % 3].to_array().map(f32::to_bits),
+                    after.uv[i / 3][i % 3].to_array().map(f32::to_bits)
+                );
+            }
+        }
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+        let bytes = oxy_doc::format::encode(&ed.scene.to_data());
+        let reopened = Scene::from_data(oxy_doc::format::decode(&bytes).unwrap()).unwrap();
+        assert_eq!(reopened.active().mesh.to_data(), after);
+    }
+
+    #[test]
     fn uv_partial_stitch_needs_preview_and_apply_and_keeps_pins_through_undo() {
         let mut ed = editor_with_uv_card();
         let positions = (0..12).map(|i| Vec3::new((i % 3) as f32, (i / 3) as f32, 0.)).collect();
