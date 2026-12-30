@@ -850,7 +850,7 @@ in the base tile first, then space to the right of the occupied UVs.
 If rounding collapses a thin triangle or changes a weld, also try just
 left of the base tile. Compute each translation from the original fit.
 Pin either shell to prevent relocation. The fixed-side API remains available
-as `stitch_chain`. The editor uses `preview_stitch_chain` and reports
+as `stitch_chain`. The editor uses `preview_stitch` with `StitchMode::Chain` and reports
 whether the proposed join requires relocation.
 
 Check the final rounded coordinates again for overlap, orientation and
@@ -877,6 +877,28 @@ stretch, especially if every point is constrained. Cancel to try a shorter
 run or the other side. **Apply UV layout** records one Undo step. Other
 shells, stored seam marks, pin indices and texture pixels stay unchanged.
 A later unwrap that uses the marks can split the border again.
+
+### Stitch failure diagnostics
+
+If **Stitch…** or **Stitch chain…** fails, look for the highlighted pin
+or faces on the model and in the UV pane. The marks identify the source
+of the conflict on the current layout. The rejected coordinates are never
+applied. If **Hold A** or **Hold B** fails, keep the last valid preview.
+
+- **Show pin** zooms to a point that would have to move. Try holding its
+  shell fixed instead.
+- **Moving face** and **Show blocker** frame the proposed moving face and
+  the stationary face in its path. Try the opposite direction.
+- If two faces of the joined shell would overlap, inspect **Show face A**
+  and **Show face B** and try a shorter run. **Show face** locates a fold
+  or a disconnected part of the selection.
+- **Dismiss** clears the marks. Framing and dismissing leave UVs, pins,
+  selection and undo history intact.
+
+The preview worker reports one example using source triangle or corner
+indices. It ignores overlap between stationary faces. If it cannot verify
+a location, it gives advice without marking a guessed face. Discard stale
+locations when the selection, target mesh, pins or UV layout change.
 
 ### Relax after Stitch
 

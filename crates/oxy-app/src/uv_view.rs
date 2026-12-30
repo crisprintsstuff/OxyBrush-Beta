@@ -41,6 +41,8 @@ mod seam_mirror;
 mod seam_path;
 mod selection;
 mod snapping;
+mod stitch_issue;
+use stitch_issue::StitchIssue;
 mod wire;
 use edges::{EdgeEdit, EdgeEditor, edge_distance_sq};
 use island_transform::{IslandEditor, primary_release};
@@ -125,6 +127,7 @@ pub(crate) struct UvView {
     layout: Option<Layout>,
     pending: Option<(Target, JoinHandle<Layout>)>,
     layout_job: Option<LayoutJob>,
+    stitch_issue: Option<Box<StitchIssue>>,
     draft: Option<LayoutDraft>,
     next_draft: u64,
 }
@@ -200,7 +203,12 @@ struct LayoutJob {
     transform: Option<DAffine2>,
     commit: bool,
     preserve_selection: bool,
-    worker: JoinHandle<Result<LayoutDraft, String>>,
+    worker: JoinHandle<Result<LayoutDraft, LayoutFailure>>,
+}
+
+struct LayoutFailure {
+    message: String,
+    stitch: Option<Box<StitchIssue>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -764,6 +772,7 @@ impl UvView {
         {
             self.clear_islands();
         }
+        self.stitch_issue.take_if(|issue| Some(issue.target) != current || issue.selection != self.selection_revision);
         let job = self.layout_job.as_mut()?;
         if job.target != current {
             job.target = None;
@@ -809,7 +818,8 @@ impl UvView {
                 self.draft = Some(draft);
                 None
             }
-            Ok(Err(error)) => {
+            Ok(Err(LayoutFailure { message: error, stitch })) => {
+                self.stitch_issue = stitch.filter(|issue| issue.selection == self.selection_revision);
                 if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, .. }) = &mut self.draft
                 {
                     sides.error = Some(format!("Kept previous preview. {error}"));
@@ -1739,6 +1749,15 @@ impl UvView {
         if show_matches && let Some(mesh) = mesh {
             self.update_matching_seam(mesh);
         }
+        if let Some(issue) = &self.stitch_issue
+            && let Some(layout) = self.draft.as_ref().map(|draft| &draft.layout).or(self.layout.as_ref())
+            && issue.controls(ui, layout, &mut self.edge_editor, self.draft.is_some())
+        {
+            self.stitch_issue = None;
+            if let Some(LayoutDraft { operation: DraftOperation::StitchChain { sides, .. }, .. }) = &mut self.draft {
+                sides.error = None;
+            }
+        }
         let Some(layout) = self.draft.as_ref().map(|draft| &draft.layout).or(self.layout.as_ref()) else {
             ui.label(message);
             return action;
@@ -2034,6 +2053,9 @@ impl UvView {
                     }
                 }
             }
+        }
+        if let Some(issue) = &self.stitch_issue {
+            issue.paint(&painter, layout, &view);
         }
         if (editing_points || self.island_editor.show_cursor())
             && can_mark
@@ -2434,6 +2456,8 @@ impl Editor {
             self.status = "Updating UVs…".into();
         }
         let ctx = ctx.clone();
+        self.uv_view.stitch_issue = None;
+        let selection_revision = self.uv_view.selection_revision;
         self.uv_view.layout_job = Some(LayoutJob {
             target: Some(target),
             transform,
@@ -2507,6 +2531,7 @@ impl Editor {
                         error.to_string()
                     }
                 };
+                let mut stitch = None;
                 let result = match request {
                     LayoutRequest::UnwrapGroups(mode) => uv_edit::unwrap_face_groups_with_cuts(
                         &positions, &triangles, &groups, &seams, &uvs, &pins, extra,
@@ -2616,6 +2641,10 @@ impl Editor {
                         .map_err(|error| error.to_string()),
                     LayoutRequest::Edge(EdgeEdit::Preview(request)) => {
                         let mut settings = edges::JoinSettings::default();
+                        use uv_edit::StitchMode;
+                        let fit = |edges: &[UvEdge], mode| {
+                            uv_edit::preview_stitch(&positions, &triangles, &uvs, edges, &pins, mode).map(Arc::new)
+                        };
                         let preview = match request {
                             edges::StitchRequest::Relax { fit, settings: next } => {
                                 settings = next;
@@ -2623,26 +2652,22 @@ impl Editor {
                             }
                             edges::StitchRequest::Hold { border, side } => {
                                 settings.reference = side;
-                                uv_edit::preview_stitch_fixed(&positions, &triangles, &uvs, &border, &pins)
-                                    .map(Arc::new)
+                                fit(&border, StitchMode::Hold)
                             }
-                            edges::StitchRequest::Chain(selection) => {
-                                uv_edit::preview_stitch_chain(&positions, &triangles, &uvs, &selection, &pins)
-                                    .map(Arc::new)
-                            }
-                            edges::StitchRequest::Pair(pair) => {
-                                uv_edit::preview_stitch_pair(&positions, &triangles, &uvs, pair, &pins).map(Arc::new)
-                            }
+                            edges::StitchRequest::Chain(selection) => fit(&selection, StitchMode::Chain),
+                            edges::StitchRequest::Pair(pair) => fit(&pair, StitchMode::Pair),
                         };
                         preview
+                            .map_err(|failure| {
+                                let issue = StitchIssue { target, selection: selection_revision, failure };
+                                let message = issue.message();
+                                stitch = Some(Box::new(issue));
+                                message
+                            })
                             .and_then(|preview| {
-                                let corners = preview.relax_join(
-                                    &positions,
-                                    &triangles,
-                                    &pins,
-                                    settings.passes,
-                                    settings.both,
-                                )?;
+                                let corners = preview
+                                    .relax_join(&positions, &triangles, &pins, settings.passes, settings.both)
+                                    .map_err(|error| error.to_string())?;
                                 let previous_stretch = oxy_topo::unwrap::stretch_count(&positions, &triangles, &uvs);
                                 let fitted_stretch = (settings.passes > 0).then(|| {
                                     oxy_topo::unwrap::stretch_count(&positions, &triangles, &preview.joined.corners)
@@ -2669,7 +2694,6 @@ impl Editor {
                                     edges,
                                 ))
                             })
-                            .map_err(|error| error.to_string())
                     }
                     LayoutRequest::Merge { mode, selection, fans } => {
                         uv_edit::merge_points(&uvs, &fans, &selection, &pins, mode)
@@ -2896,13 +2920,14 @@ impl Editor {
                     }
                 });
                 ctx.request_repaint();
-                result
+                result.map_err(|message| LayoutFailure { message, stitch })
             }),
         });
     }
 
     pub(crate) fn cancel_unwrap(&mut self) {
         self.uv_view.live_drag = None;
+        self.uv_view.stitch_issue = None;
         let keeps_selection = self.uv_view.draft.take().map_or_else(
             || self.uv_view.layout_job.as_ref().is_some_and(|job| job.preserve_selection),
             |draft| {
@@ -3316,10 +3341,25 @@ impl Editor {
         let waypoints = self.active_seam_path().filter(|_| self.uv_view.seam_tool == SeamTool::Waypoints);
         let regions = self.region_data();
         let suggestions = self.suggested_seams();
-        if marks.is_empty() && draft.is_none() && selection.is_none() && waypoints.is_none() && regions.is_none() {
+        let issue = self
+            .uv_view
+            .stitch_issue
+            .as_ref()
+            .filter(|issue| {
+                Some(issue.target) == self.layout_target() && issue.selection == self.uv_view.selection_revision
+            })
+            .map(|issue| &issue.failure);
+        if issue.is_none()
+            && marks.is_empty()
+            && draft.is_none()
+            && selection.is_none()
+            && waypoints.is_none()
+            && regions.is_none()
+        {
             return false;
         }
         let mut version = DefaultHasher::new();
+        issue.map(|failure| (&failure.faces, failure.pin)).hash(&mut version);
         mesh.uv_seam_version().hash(&mut version);
         regions.map(|_| self.uv_view.regions.revision).hash(&mut version);
         suggestions.map(|_| self.uv_view.regions.focus).hash(&mut version);
@@ -3422,6 +3462,20 @@ impl Editor {
                                 }
                             }
                         }
+                    }
+                }
+            }
+            if let Some(failure) = issue {
+                for &face in &failure.faces {
+                    if !mesh.hidden()[face] {
+                        let [a, b, c] = mesh.triangles[face];
+                        lines.extend([[a, b], [b, c], [c, a]].map(|edge| line(edge, ModelingEdgeStyle::UvSuggestion)));
+                    }
+                }
+                if let Some(pin) = failure.pin {
+                    let i = pin as usize;
+                    if !mesh.hidden()[i / 3] {
+                        lines.push(line([mesh.triangles[i / 3][i % 3]; 2], ModelingEdgeStyle::UvLooseEnd));
                     }
                 }
             }

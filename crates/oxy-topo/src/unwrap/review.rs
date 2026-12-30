@@ -79,6 +79,32 @@ pub(super) fn recover_clear_faces(
     }
 }
 
+/// Find one witness in the rejected layout, retaining source face IDs.
+/// Never blame a pre-existing collision between two stationary faces.
+/// A budget stop is inconclusive, so it produces no highlight.
+pub(crate) fn first_moving_overlap(corners: &[[Vec2; 3]], moving: &[bool]) -> Option<[usize; 2]> {
+    let mut faces: Vec<_> = corners.iter().enumerate().filter_map(|(i, &uv)| Face::new(i, uv)).collect();
+    let tree = Node::build(&mut faces);
+    let mut budget = corners.len().saturating_mul(64).max(1_000_000);
+    for (i, &uv) in corners.iter().enumerate().filter(|(i, _)| moving[*i]) {
+        let Some(query) = Face::new(i, uv) else { continue };
+        let triangle = uv.map(|p| p.as_dvec2());
+        let mut hit = None;
+        if tree
+            .visit(query.bounds, &mut budget, &mut |other| {
+                if i != other.index && overlaps_area(triangle, corners[other.index].map(|p| p.as_dvec2())) {
+                    hit = Some([i, other.index]);
+                }
+                hit.is_some()
+            })
+            .is_break()
+        {
+            return hit;
+        }
+    }
+    None
+}
+
 /// Check a proposed placement against stationary triangles. Existing overlap
 /// between stationary faces does not count against the new placement.
 pub(crate) fn clear_of_unselected_uvs(original: &[[Vec2; 3]], selected: &[bool], proposed: &[[Vec2; 3]]) -> bool {

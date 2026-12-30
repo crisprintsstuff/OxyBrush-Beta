@@ -70,6 +70,8 @@
 
 ## Status at a glance
 
+UV stitch diagnostics last updated 2026-12-29 for [locating a rejected join](rfcs/0067-texture-paint.md#stitch-failure-diagnostics).
+
 Tablet input last updated 2026-12-29 for [native Wayland pens and X11 pressure timing](rfcs/0015-pen-gestures.md#linux-pen-delivery-480).
 
 UV editing last updated 2026-12-29 for Morph UV sculpting and painting, Highlight matching seam, Compact UV toolbar, Proportional UV editing, UV shell visibility, Grow and shrink UV selection, Round UVs to pixels, UV transform pivots, Flip UVs, Constrain to Image Bounds, Live Unwrap, Advanced UV pinning, UV snapping, Advanced UV packing, Frame selected UVs, UV checks, Seams from Islands, Average Island Scale, fewer small shells after seam unwrap, Lightmap Pack, seam unwrap methods, Smart UV Project, Cube Projection, Sphere Projection, Cylinder Projection, Follow Active Quads, [Align and Straighten](rfcs/0067-texture-paint.md#align-and-straighten-uvs) and optional relaxation in the stitch preview.
@@ -136,6 +138,7 @@ Shared SDF API last updated 2026-12-25 for [mesh smoothing](rfcs/0082-sdf-modeli
 | **Mirror seams** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#mirrored-seam-editing) Reflect UV seam edits about the piece’s symmetry centre and undo both sides together. |
 | **Relax selected UVs** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#relax-a-selected-region) Preview and relax a focused seam region or selected shells while holding borders and pins fixed. |
 | **Relax after Stitch** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#relax-after-stitch) Relax a narrow band on the moving side or both sides of a join. Compare stretch and overlap, preserve pins and undo the stitch and relaxation together. |
+| **Stitch failure diagnostics** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#stitch-failure-diagnostics) Inspect the pin or faces blocking a join and zoom to each one. Keep the selection and the last valid preview. |
 | **Stitch chain** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#stitch-a-uv-chain) Pick both sides on the model or one side in UVs. Preview a single edge, a matching border or a selected run. Hold A or B fixed and compare stretch before applying. Retry folded or stretched curves, open free ends and find room for a blocked pair without moving pins or unrelated shells. |
 | **Unwrap selected region** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#unwrap-a-selected-seam-region) Unwrap the focused faces across old island boundaries or create a first layout from all previewed regions. |
 | **Preview seam regions** | ✅ [RFC 0067](rfcs/0067-texture-paint.md#preview-seam-regions) Check connected faces and loose ends. Highlight failing regions, suggest short openings and mark the reviewed edges in one Undo step. Updated 2026-12-22. |
