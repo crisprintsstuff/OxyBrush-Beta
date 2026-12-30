@@ -22,7 +22,7 @@ impl StitchIssue {
                 "The pinned fit folds a face. Try a shorter run or hold the other side.".into()
             }
             UvEditError::StitchOverlap if !self.failure.faces.is_empty() => {
-                "Another shell blocks the moving face. Try the opposite border or make room around the blocker.".into()
+                "Other UVs block the moving face. Try the opposite border or make room around the blocker.".into()
             }
             UvEditError::StitchOverlap => {
                 "Couldn’t verify a clear fit. Try a shorter run or the opposite border.".into()
@@ -31,7 +31,7 @@ impl StitchIssue {
                 "Two faces in the join would overlap. Try a shorter run or the opposite border.".into()
             }
             UvEditError::StitchFold if self.failure.faces.len() == 2 => {
-                "The fit conflicts with another seam. Try a shorter run.".into()
+                "The fit would change another seam. Check the highlighted edges and adjust the run.".into()
             }
             UvEditError::StitchFold => "The fit would fold a face. Try a shorter run or the opposite border.".into(),
             _ => self.failure.error.to_string(),

@@ -1,4 +1,5 @@
-//! Join one continuous pair of shell borders in the existing UV layout.
+//! Join matching UV borders between shells or along a slit in one shell.
+mod slit;
 use super::{Bounds, GUTTER, Side, Tile, Topology, UvEdge, UvEditError, pins::stitch_seed, root, valid_edit};
 use crate::{
     unwrap::{check_overlaps, clear_of_unselected_uvs},
@@ -15,7 +16,7 @@ pub struct StitchedChain {
 
 /// Hold the selected side fixed. One edge grows along both matching border
 /// fans. Multiple edges specify an exact continuous run on the same side.
-/// Only the opposite island is fitted to the paired endpoints.
+/// Fit the opposite island or, within one shell, only the opposite split points.
 /// Pins are zero-based source corner indices (face * 3 + corner).
 pub fn stitch_chain(
     positions: &[Vec3],
@@ -135,15 +136,15 @@ pub fn preview_stitch(
     let (fixed, opposite) = topology.pair(seed).ok_or(UvEditError::StitchSelection)?;
     let islands = topology.islands(uvs, &HashSet::new());
     let (fixed, moving) = (islands[fixed.face], islands[opposite.face]);
-    if fixed == moving {
-        return Err(UvEditError::StitchSelection.into());
-    }
     let paired = matches!(mode, StitchMode::Chain | StitchMode::Pair)
         && selection.contains(&UvEdge { face: opposite.face, ..seed });
     if mode == StitchMode::Pair && (!paired || selection.len() != 2) {
         return Err(UvEditError::StitchSelection.into());
     }
     let (fans, mut pairs) = border_pairs(&topology, uvs, &islands, fixed, moving);
+    if fixed == moving {
+        slit::orient(&mut pairs, &fans, seed)?;
+    }
     // Count each source edge once, but require exactly the requested sides.
     // Dropping duplicate vertex keys alone would accept partial or mixed picks.
     let invalid_side = |edge: &UvEdge| StitchFailure {
@@ -321,8 +322,7 @@ fn shorter_fit(
     if best >= n - 1 {
         return None;
     }
-    let moving: Vec<_> = input.islands.iter().map(|&i| i == ids[1]).collect();
-    crate::unwrap::with_placement_check(input.uvs, &moving, |clear| {
+    let search = |clear: Option<Clearance<'_>>| {
         let scores = border_scores(pairs, path, input.uvs);
         let mut lengths = vec![n - 1, 3 * n / 4, n / 2, n / 4, n / 8, n / 16, 4, 2, 1];
         lengths.sort_unstable_by(|a, b| b.cmp(a));
@@ -336,13 +336,19 @@ fn shorter_fit(
             for start in starts {
                 let mut run = path[start..start + len].to_vec();
                 run.sort_unstable();
-                if let Ok(fit) = fit_border(input, ids, pairs, &run, StitchMode::Chain, true, Some(clear)) {
+                if let Ok(fit) = fit_border(input, ids, pairs, &run, StitchMode::Chain, true, clear) {
                     return Some(fit);
                 }
             }
         }
         None
-    })
+    };
+    if ids[0] == ids[1] {
+        // Slit trials each move a different set of faces inside the shell.
+        return search(None);
+    }
+    let moving: Vec<_> = input.islands.iter().map(|&i| i == ids[1]).collect();
+    crate::unwrap::with_placement_check(input.uvs, &moving, |clear| search(Some(clear)))
 }
 
 type Clearance<'a> = &'a dyn Fn(&[[Vec2; 3]]) -> bool;
@@ -356,6 +362,23 @@ fn fit_border(
     explicit: bool,
     trial: Option<Clearance<'_>>,
 ) -> Result<StitchPreview, StitchFailure> {
+    let finish = |corners, relocated| {
+        let mut borders = [Vec::with_capacity(edges.len()), Vec::with_capacity(edges.len())];
+        for &vertices in edges {
+            let (a, b) = pairs[&vertices];
+            borders[0].push(UvEdge { face: a.face, vertices });
+            borders[1].push(UvEdge { face: b.face, vertices });
+        }
+        StitchPreview {
+            joined: StitchedChain { corners, edges: edges.to_vec() },
+            borders,
+            relocated,
+            original_count: None,
+        }
+    };
+    if fixed == moving {
+        return slit::close(topology, uvs, fans, pairs, edges, pins).map(|corners| finish(corners, false));
+    }
     let selected: Vec<_> = islands.iter().map(|&i| i == moving).collect();
     let mut targets = HashMap::new();
     for edge in edges {
@@ -478,20 +501,6 @@ fn fit_border(
             }
         }
         false
-    };
-    let finish = |corners, relocated| {
-        let mut borders = [Vec::with_capacity(edges.len()), Vec::with_capacity(edges.len())];
-        for &vertices in edges {
-            let (a, b) = pairs[&vertices];
-            borders[0].push(UvEdge { face: a.face, vertices });
-            borders[1].push(UvEdge { face: b.face, vertices });
-        }
-        StitchPreview {
-            joined: StitchedChain { corners, edges: edges.to_vec() },
-            borders,
-            relocated,
-            original_count: None,
-        }
     };
     // Exhaust anchored fits before considering a change in placement.
     if fits.iter().any(|fit| try_fit(fit, &mut blocked)) {
@@ -742,6 +751,20 @@ fn translate_pair(corners: &mut [[Vec2; 3]], pair: &[bool], offset: DVec2) -> Re
         return Err(UvEditError::StitchOverlap);
     }
     Ok(())
+}
+
+pub(super) fn stitch_slit_edge(
+    topology: &Topology,
+    uvs: &[[Vec2; 3]],
+    edge: UvEdge,
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    let pair = topology.pair(edge).ok_or(UvEditError::StitchSelection)?;
+    if pair.0.endpoints(uvs) == pair.1.endpoints(uvs) {
+        return Err(UvEditError::StitchSelection);
+    }
+    let fans = super::partial::fans(topology, uvs, &Default::default());
+    slit::close(topology, uvs, &fans, &HashMap::from([(edge.vertices, pair)]), &[edge.vertices], &[])
+        .map_err(|e| e.error)
 }
 
 type BorderPairs = HashMap<[u32; 2], (Side, Side)>;

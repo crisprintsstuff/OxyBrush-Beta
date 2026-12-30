@@ -58,7 +58,7 @@ impl EdgeEditor {
             };
             if ui
                 .add_enabled(enabled && stitch.is_some(), egui::Button::new("Stitch…"))
-                .on_hover_text("Preview just this edge. Choose which shell stays fixed before applying.")
+                .on_hover_text("Preview just this edge. Choose which side stays fixed before applying.")
                 .on_disabled_hover_text("Select one seam edge on the model or one UV border edge")
                 .clicked()
             {
@@ -190,6 +190,7 @@ pub(super) struct StitchSides {
     settings: JoinSettings,
     fitted_stretch: Option<usize>,
     pub held: Option<usize>,
+    pub same_shell: bool,
     markers: [Vec2; 2],
     pub last_stretch: Option<usize>,
     pub original_count: Option<usize>,
@@ -208,9 +209,16 @@ impl StitchSides {
         if settings.reference == 1 {
             borders.swap(0, 1);
         }
+        let same_shell = islands[borders[0][0].face] == islands[borders[1][0].face];
         // Place each badge inside a real triangle near its shell's center.
         // A bounding-box center alone can land in a hole or on another shell.
         let markers = borders.map(|border| {
+            if same_shell {
+                // Both sides have the same shell center. Use the faces on
+                // opposite sides of one stitched edge to identify A and B.
+                let [a, b, c] = corners[border[0].face];
+                return (a + b + c) / 3.;
+            }
             let id = islands[border[0].face];
             let centers = islands
                 .iter()
@@ -222,6 +230,7 @@ impl StitchSides {
         });
         let held = (!fit.relocated && !settings.both).then_some(settings.reference);
         Self {
+            same_shell,
             original_count: fit.original_count,
             fit,
             settings,
@@ -247,7 +256,7 @@ impl StitchSides {
                 let active = self.held == Some(side);
                 if ui
                     .add_enabled(enabled, egui::Button::selectable(active, label))
-                    .on_hover_text("Keep this shell at its original UVs. Fit only the other shell.")
+                    .on_hover_text("Keep this side at its original UVs. Fit only the opposite side.")
                     .clicked()
                     && !active
                 {
@@ -256,7 +265,8 @@ impl StitchSides {
                     request = Some(EdgeEdit::Preview(StitchRequest::Hold { border, side }));
                 }
             }
-            if !self.fit.relocated
+            if !self.same_shell
+                && !self.fit.relocated
                 && ui
                     .add_enabled(enabled, egui::Button::selectable(self.settings.both, "Both sides"))
                     .on_hover_text(
@@ -278,20 +288,24 @@ impl StitchSides {
                 ui.small(format!("Previous stretch {count}"));
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Relax join").on_hover_text(
-                "Reduce stretch near the weld. Pins and held shells stay fixed. Changing the held side starts a new fit.",
-            );
-            for (label, passes) in [("Off", 0), ("Light", 4), ("Medium", 16), ("Strong", 64)] {
-                let active = self.settings.passes == passes;
-                if ui.add_enabled(enabled, egui::Button::selectable(active, label)).clicked() && !active {
-                    request = Some(EdgeEdit::Preview(StitchRequest::Relax {
-                        fit: self.fit.clone(),
-                        settings: JoinSettings { passes, both: passes != 0 && self.settings.both, ..self.settings },
-                    }));
+        if self.same_shell {
+            ui.small("Same shell · Only split points move");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Relax join").on_hover_text(
+                    "Reduce stretch near the weld. Pins and held shells stay fixed. Changing the held side starts a new fit.",
+                );
+                for (label, passes) in [("Off", 0), ("Light", 4), ("Medium", 16), ("Strong", 64)] {
+                    let active = self.settings.passes == passes;
+                    if ui.add_enabled(enabled, egui::Button::selectable(active, label)).clicked() && !active {
+                        request = Some(EdgeEdit::Preview(StitchRequest::Relax {
+                            fit: self.fit.clone(),
+                            settings: JoinSettings { passes, both: passes != 0 && self.settings.both, ..self.settings },
+                        }));
+                    }
                 }
-            }
-        });
+            });
+        }
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }

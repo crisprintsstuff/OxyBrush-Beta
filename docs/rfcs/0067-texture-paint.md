@@ -805,6 +805,30 @@ join before applying. Cut and Stitch each record
 one Undo step. Existing texture pixels stay in place and may appear on
 different parts of the model after an edit.
 
+### Stitch within one shell
+
+A split can leave the two sides connected around a tip. In **UV edges**,
+pick a side of the split in the UV pane or pick both copies on the model.
+**Stitch…** closes exactly one edge. **Stitch chain…** follows both matching
+sides to their tips. If one edge would also close an adjoining edge, use
+the chain to preview the whole slit. Shift-select a continuous section to
+limit the join.
+
+**Hold A** and **Hold B** choose which side stays put. The labels sit on
+the two faces beside the seam. A model pick can try the opposite hold if
+a pin or another constraint blocks the first. Only split points on the
+moving side can change. The preview leaves shared tips, pins and other UVs
+exactly where they are. It skips shell placement and **Relax join**.
+**Apply UV layout** commits the preview in one undo step. **Cancel**
+discards it.
+
+Match source edges by the two local sets of welded UV corners at each
+endpoint. Carry the selected side along the slit even when face indices
+alternate. Stop at a shared tip. Reject conflicts with pins, changes to
+other welds, flipped or collapsed triangles and overlaps involving any
+changed triangle. Closing a slit preserves the chosen side’s current UVs.
+Use Undo to restore the exact coordinates from before a split.
+
 ### Stitch a UV chain
 
 In **UV edges**, click a seam between two shells on the model. Both UV
