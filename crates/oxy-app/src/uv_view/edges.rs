@@ -22,6 +22,9 @@ pub(super) enum StitchRequest {
 pub(super) struct EdgeEditor {
     // The value records whether the edge is shared by two UV faces.
     pub(super) selection: BTreeMap<UvEdge, bool>,
+    // A partial join can leave a run on each side. A manual pick ends
+    // continuation, but choosing a run keeps the others for the next Apply.
+    pub(super) remaining: Vec<Vec<UvEdge>>,
     pan: Vec2,
     zoom: f32,
     fitted_bounds: Option<[Vec2; 2]>,
@@ -29,9 +32,35 @@ pub(super) struct EdgeEditor {
 }
 
 impl EdgeEditor {
+    fn selected_run(&self) -> Option<&[UvEdge]> {
+        self.remaining.iter().find(|run| run.len() == self.selection.len() && self.selected(run[0])).map(Vec::as_slice)
+    }
+
+    pub(super) fn continuation(&self) -> Option<StitchRequest> {
+        // Never grow a single remaining edge beyond the requested range.
+        Some(match self.selected_run()? {
+            [a, b] => StitchRequest::Pair([*a, *b]),
+            run => StitchRequest::Chain(run.to_vec()),
+        })
+    }
+
     pub(super) fn controls(&mut self, ui: &mut Ui, enabled: bool) -> Option<EdgeEdit> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
+            if !self.remaining.is_empty() {
+                if ui
+                    .add_enabled(enabled && self.selected_run().is_some(), egui::Button::new("Continue stitch…"))
+                    .on_hover_text("Preview only this open run. Pins stay fixed.")
+                    .on_disabled_hover_text("Choose a continuous run to preview.")
+                    .clicked()
+                {
+                    action = self.continuation().map(EdgeEdit::Preview);
+                }
+                let count = self.selection.len() / 2;
+                let noun = if count == 1 { "edge" } else { "edges" };
+                ui.small(format!("{count} open {noun} selected"));
+                return;
+            }
             let can_cut = !self.selection.is_empty() && self.selection.values().all(|&shared| shared);
             if ui
                 .add_enabled(enabled && can_cut, egui::Button::new("Cut"))
@@ -87,6 +116,7 @@ impl EdgeEditor {
 
     pub(super) fn clear(&mut self) {
         self.selection.clear();
+        self.remaining.clear();
     }
 
     pub(super) fn selection(&self) -> impl Iterator<Item = UvEdge> + '_ {
@@ -169,6 +199,40 @@ impl UvCanvas {
     }
 }
 
+impl super::UvView {
+    pub(super) fn select_remaining(&mut self, runs: Vec<Vec<UvEdge>>, focus: Option<usize>) {
+        let edges = runs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| focus.is_none_or(|selected| selected == *i))
+            .flat_map(|(_, run)| run.iter().map(|&edge| (edge, false)))
+            .collect();
+        self.select_hits(super::Hits { edges, ..Default::default() }, super::Modify::Replace);
+        self.edge_editor.remaining = runs;
+    }
+
+    pub(super) fn run_controls(&mut self, ui: &mut Ui, enabled: bool) {
+        if self.edge_editor.remaining.len() < 2 {
+            return;
+        }
+        let mut focus = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Select open run");
+            for (i, run) in self.edge_editor.remaining.iter().enumerate() {
+                let selected = self.edge_editor.selected_run() == Some(run.as_slice());
+                let label = format!("Run {} ({})", i + 1, run.len() / 2);
+                if ui.add_enabled(enabled, egui::Button::selectable(selected, label)).clicked() {
+                    focus = Some(i);
+                }
+            }
+        });
+        if focus.is_some() {
+            let runs = std::mem::take(&mut self.edge_editor.remaining);
+            self.select_remaining(runs, focus);
+        }
+    }
+}
+
 pub(super) fn edge_distance_sq([a, b]: [Pos2; 2], pointer: Pos2) -> f32 {
     let ab = b - a;
     let t = ((pointer - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
@@ -194,6 +258,7 @@ pub(super) struct StitchSides {
     markers: [Vec2; 2],
     pub last_stretch: Option<usize>,
     pub original_count: Option<usize>,
+    pub remaining: Vec<Vec<UvEdge>>,
     pub error: Option<String>,
 }
 
@@ -232,6 +297,7 @@ impl StitchSides {
         Self {
             same_shell,
             original_count: fit.original_count,
+            remaining: fit.remaining.clone(),
             fit,
             settings,
             fitted_stretch,

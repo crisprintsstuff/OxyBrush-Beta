@@ -17176,8 +17176,19 @@ mod tests {
             let bits = |p: Vec2| p.to_array().map(f32::to_bits);
             assert_eq!(bits(after.uv[i / 3][i % 3]), bits(original.uv[i / 3][i % 3]));
         }
+        // A one-edge seed grew into three. The remaining pair is
+        // selected on both sides. Continuing cannot bypass its pins.
+        wait_for(&mut ed, "Continue stitch…");
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        click_uv_button(&mut ed, &ctx, "Continue stitch…");
+        wait_for(&mut ed, "Show pin");
+        assert_eq!(ed.scene.active().mesh.to_data(), after);
+        assert!(!ed.uv_draft_active());
+        assert_eq!(ed.uv_view.selection_count(), 2);
         ed.undo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), original);
+        uv_frame(&mut ed, &ctx, vec![]);
+        assert_eq!(ed.uv_view.selection_count(), 0);
         assert!(!ed.can_undo());
         ed.redo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), after);

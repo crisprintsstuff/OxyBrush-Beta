@@ -951,6 +951,20 @@ Only the requested edges in that section may weld. Pinned coordinates
 and unrelated shells stay fixed. The same relocation warning applies
 if the unpinned pair would move together.
 
+### Continue Stitch
+
+After applying a partial stitch, select both UV copies of every remaining
+edge from the original run. Count source edges once. **Continue stitch…**
+previews exactly that selection, even when only one edge remains. If the
+join left two disconnected runs, select a run first. Keep the other run
+available after applying the next stitch. Each Apply records one Undo step.
+
+Carry the open runs through hold changes and relaxation. Track them by
+source face and edge, never by UV proximity. Respect the original chain
+limits, including explicit subranges and closed loops. Do not grow into
+adjacent seams, retry automatically or release pins. Cancel leaves the
+selection in place. A new manual selection replaces the continuation.
+
 ### Relax after Stitch
 
 **Relax join** starts **Off**. In a Stitch or Stitch chain preview, choose

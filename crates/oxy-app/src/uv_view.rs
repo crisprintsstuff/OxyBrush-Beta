@@ -787,10 +787,11 @@ impl UvView {
         match result {
             Ok(Ok(mut draft)) => {
                 if let DraftOperation::StitchChain { sides, .. } = &mut draft.operation
-                    && let Some(old) = &self.draft
+                    && let Some(old) = &mut self.draft
                 {
-                    if let DraftOperation::StitchChain { sides: previous, .. } = &old.operation {
+                    if let DraftOperation::StitchChain { sides: previous, .. } = &mut old.operation {
                         sides.original_count = previous.original_count;
+                        sides.remaining = std::mem::take(&mut previous.remaining);
                     }
                     sides.last_stretch = Some(old.review.stretched.len());
                     draft.show_proposed = old.show_proposed;
@@ -1537,9 +1538,13 @@ impl UvView {
         let editing_edges = self.component == Component::Edge && showing_components;
         let editing_faces = self.component == Component::Face && showing_components;
         let editing_points = self.component == Component::Point && showing_components;
+        let edges_enabled = can_mark && pending.is_none() && self.layout.is_some();
+        if edit && editing_edges {
+            self.run_controls(ui, edges_enabled);
+        }
         if edit
             && editing_edges
-            && let Some(edit) = self.edge_editor.controls(ui, can_mark && pending.is_none() && self.layout.is_some())
+            && let Some(edit) = self.edge_editor.controls(ui, edges_enabled)
         {
             action = Some(if matches!(edit, EdgeEdit::Preview(_) | EdgeEdit::Split(_)) {
                 LayoutAction::Preview(LayoutRequest::Edge(edit))
@@ -3043,6 +3048,16 @@ impl Editor {
                 | DraftOperation::UnwrapRegion { outside_base_tile: true, .. }
                 | DraftOperation::Transform { outside_base_tile: true, .. }
         );
+        let mut remaining = Vec::new();
+        if let DraftOperation::StitchChain { sides, .. } = &mut draft.operation {
+            remaining = std::mem::take(&mut sides.remaining);
+            let editor = &mut self.uv_view.edge_editor;
+            for run in std::mem::take(&mut editor.remaining) {
+                if !editor.selected(run[0]) {
+                    remaining.push(run);
+                }
+            }
+        }
         let mut flipped_faces = 0;
         let (label, status) = match draft.operation {
             DraftOperation::Align(AlignMode::Straighten) => ("Straighten UVs", "Straightened UV rows"),
@@ -3116,6 +3131,7 @@ impl Editor {
             }
         };
         self.uv_view.live_drag = None;
+        self.uv_view.edge_editor.remaining.clear();
         self.uv_view.target = Some(next_target);
         self.uv_view.basis = None;
         if keeps_selection {
@@ -3140,6 +3156,12 @@ impl Editor {
         self.history.record(label, step);
         self.uv_view.checker = true;
         self.status = status.into();
+        if !remaining.is_empty() {
+            let count = remaining.iter().map(Vec::len).sum::<usize>() / 2;
+            self.uv_view.select_remaining(remaining, None);
+            let noun = if count == 1 { "edge" } else { "edges" };
+            self.status.push_str(&format!(" · {count} open {noun} selected"));
+        }
         if flipped_faces == 1 {
             self.status.push_str(" · 1 UV triangle flipped");
         } else if flipped_faces > 1 {
@@ -4281,6 +4303,80 @@ mod tests {
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         ed.undo_scene();
         assert_eq!(ed.scene.active().mesh.to_data(), cut);
+    }
+
+    #[test]
+    fn uv_continue_stitch_previews_disjoint_runs_and_undoes_each_apply() {
+        // The middle is already joined. The two short slits left at
+        // opposite ends have to be stitched independently.
+        let positions = (0..12).map(|v| glam::Vec3::new((v % 3) as f32, (v / 3) as f32, 0.)).collect();
+        let triangles = [0, 1, 3, 4, 6, 7].into_iter().flat_map(|v| [[v, v + 1, v + 4], [v, v + 4, v + 3]]).collect();
+        let mut data = Mesh::new(positions, triangles).to_data();
+        data.uv = data
+            .triangles
+            .iter()
+            .map(|tri| {
+                let right = tri.iter().any(|&v| data.positions[v as usize].x == 2.);
+                tri.map(|v| {
+                    let mut p = data.positions[v as usize].truncate();
+                    if right && p.x == 1. && (p.y == 0. || p.y == 3.) {
+                        p.x += 0.1;
+                    }
+                    p / 3.
+                })
+            })
+            .collect();
+        let mut ed = paint_editor(Mesh::from_data(data));
+        let ctx = egui::Context::default();
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        ed.uv_view.set_component(Component::Edge);
+        let original = ed.scene.active().mesh.to_data();
+        let layout = ed.uv_view.layout.as_ref().unwrap();
+        let runs: Vec<Vec<_>> = [0., 3.]
+            .map(|y| {
+                layout
+                    .edges
+                    .iter()
+                    .filter(|e| {
+                        let [a, b] = e.vertices.map(|v| original.positions[v as usize]);
+                        !e.shared && a.x == 1. && b.x == 1. && (a.y == y || b.y == y)
+                    })
+                    .map(|e| e.key())
+                    .collect()
+            })
+            .into();
+        assert!(runs.iter().all(|run| run.len() == 2));
+        ed.uv_view.select_remaining(runs.clone(), None);
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        assert!(ed.uv_view.edge_editor.continuation().is_none());
+        ed.uv_view.select_remaining(runs.clone(), Some(1));
+        let retry = |ed: &mut Editor| {
+            let request = ed.uv_view.edge_editor.continuation().unwrap();
+            preview(ed, &ctx, LayoutRequest::Edge(EdgeEdit::Preview(request)));
+        };
+        retry(&mut ed);
+        ed.cancel_unwrap();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        assert!(!ed.can_undo());
+        retry(&mut ed);
+        assert!(ed.apply_unwrap());
+        let first = ed.scene.active().mesh.to_data();
+        assert_eq!(ed.uv_view.edge_editor.remaining, [runs[0].clone()]);
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        retry(&mut ed);
+        assert!(ed.apply_unwrap());
+        let second = ed.scene.active().mesh.to_data();
+        assert_ne!(first.uv, second.uv);
+        assert!(ed.uv_view.edge_editor.remaining.is_empty());
+        assert_eq!(ed.uv_view.selection_count(), 0);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), first);
+        ed.undo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), original);
+        ed.redo_scene();
+        ed.redo_scene();
+        assert_eq!(ed.scene.active().mesh.to_data(), second);
     }
 
     #[test]
