@@ -265,8 +265,7 @@ impl StitchSides {
                     request = Some(EdgeEdit::Preview(StitchRequest::Hold { border, side }));
                 }
             }
-            if !self.same_shell
-                && !self.fit.relocated
+            if !self.fit.relocated
                 && ui
                     .add_enabled(enabled, egui::Button::selectable(self.settings.both, "Both sides"))
                     .on_hover_text(
@@ -289,23 +288,26 @@ impl StitchSides {
             }
         });
         if self.same_shell {
-            ui.small("Same shell · Only split points move");
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Relax join").on_hover_text(
-                    "Reduce stretch near the weld. Pins and held shells stay fixed. Changing the held side starts a new fit.",
-                );
-                for (label, passes) in [("Off", 0), ("Light", 4), ("Medium", 16), ("Strong", 64)] {
-                    let active = self.settings.passes == passes;
-                    if ui.add_enabled(enabled, egui::Button::selectable(active, label)).clicked() && !active {
-                        request = Some(EdgeEdit::Preview(StitchRequest::Relax {
-                            fit: self.fit.clone(),
-                            settings: JoinSettings { passes, both: passes != 0 && self.settings.both, ..self.settings },
-                        }));
-                    }
-                }
+            ui.small(if self.settings.passes == 0 {
+                "Same shell · Only split points move"
+            } else if self.settings.both {
+                "Same shell · Relaxing both sides"
+            } else {
+                "Same shell · Relaxing the moving side"
             });
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Relax join").on_hover_text("Ease stretch near the weld. Pins and the held side stay fixed.");
+            for (label, passes) in [("Off", 0), ("Light", 4), ("Medium", 16), ("Strong", 64)] {
+                let active = self.settings.passes == passes;
+                if ui.add_enabled(enabled, egui::Button::selectable(active, label)).clicked() && !active {
+                    request = Some(EdgeEdit::Preview(StitchRequest::Relax {
+                        fit: self.fit.clone(),
+                        settings: JoinSettings { passes, both: passes != 0 && self.settings.both, ..self.settings },
+                    }));
+                }
+            }
+        });
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }

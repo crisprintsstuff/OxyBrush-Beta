@@ -12,7 +12,7 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Sculpt layer brushes (#428).** Choose a layer in **Layers → Sculpt into**, then brush away detail with **Erase**, boost it with **Magnify** or soften it with **Reduce**. Each drag edits that layer alone and undoes in one step. Edits carry across subdivision levels and stay editable after reopening. Brush at a finer level to add a local **Layer adjustment** to a coarse stroke.
 
-- **Stitch within one UV shell.** Close a split edge or a continuous slit with **Stitch…** or **Stitch chain…**. Preview either side held fixed. Only matching split points can move. Pins and surrounding UVs stay in place.
+- **Stitch within one UV shell.** Close a split edge or a continuous slit with **Stitch…** or **Stitch chain…**. Preview either side held fixed. By default, only matching split points move. Enable **Relax join** to ease stretch on the moving side or choose **Both sides** to relax across the weld. Pins and unrelated UVs stay fixed.
 
 - **Partial UV stitches.** When a full chain fails, choose **Find shorter stitch…** to look for a shorter join. Check the highlighted edges and the number left open before applying. Pins and unrelated shells stay fixed.
 

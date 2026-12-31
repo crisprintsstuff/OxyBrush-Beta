@@ -6,7 +6,7 @@ use std::collections::{HashSet, VecDeque};
 
 impl StitchPreview {
     /// Relax from this exact fit. Zero returns the original stitch. The
-    /// first shell stays fixed unless the caller explicitly releases it
+    /// first side stays fixed unless the caller explicitly releases it
     /// with `both_sides` or both shells already had to be translated.
     pub fn relax_join(
         &self,
@@ -22,18 +22,22 @@ impl StitchPreview {
         }
         let topology = Topology::new(triangles, uv)?;
         let welds: HashSet<_> = self.joined.edges.iter().copied().collect();
-        // Walk across welded UV edges only. Using source vertices here
-        // would leak through seams and disconnected fans at a shared tip.
+        // A slit can be walked around at either tip. Grow both fronts
+        // together, seeding the held side first so it wins distance ties.
+        // Only the moving front belongs to the relax patch unless the
+        // caller released the hold. Separate shells never meet this way.
         let mut band = vec![false; uv.len()];
+        let mut seen = vec![false; uv.len()];
         let mut queue = VecDeque::new();
-        for &edge in &self.borders[1] {
-            let (a, b) = topology.pair(edge).ok_or(UvEditError::StitchSelection)?;
-            if !welds.contains(&edge.vertices) || a.endpoints(uv) != b.endpoints(uv) {
-                return Err(UvEditError::StitchSelection);
-            }
-            for face in [a.face, b.face].into_iter().take(if both_sides || self.relocated { 2 } else { 1 }) {
-                if !std::mem::replace(&mut band[face], true) {
-                    queue.push_back((face, 0));
+        for (side, border) in self.borders.iter().enumerate() {
+            for &edge in border {
+                let (a, b) = topology.pair(edge).ok_or(UvEditError::StitchSelection)?;
+                if !welds.contains(&edge.vertices) || a.endpoints(uv) != b.endpoints(uv) {
+                    return Err(UvEditError::StitchSelection);
+                }
+                if !std::mem::replace(&mut seen[a.face], true) {
+                    band[a.face] = side == 1 || both_sides || self.relocated;
+                    queue.push_back((a.face, 0));
                 }
             }
         }
@@ -49,10 +53,11 @@ impl StitchPreview {
                     continue;
                 }
                 if let Some((a, b)) = topology.pair(super::UvEdge { face, vertices })
-                    && !band[b.face]
+                    && !seen[b.face]
                     && a.endpoints(uv) == b.endpoints(uv)
                 {
-                    band[b.face] = true;
+                    seen[b.face] = true;
+                    band[b.face] = band[face];
                     queue.push_back((b.face, depth + 1));
                 }
             }
@@ -165,6 +170,75 @@ mod tests {
                     let (a, b) = Topology::new(&triangles, result).unwrap().pair(edge).unwrap();
                     assert_eq!(a.endpoints(result), b.endpoints(result));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn uv_relax_slit_stops_at_the_held_side_even_around_the_tips() {
+        // Two triangles per cell. A vertical slit in the middle of a
+        // single chart leaves short paths around both ends.
+        let width = 33_u32;
+        let center = 16 * width + 16;
+        let positions: Vec<_> =
+            (0..width * width).map(|i| Vec3::new((i % width) as f32, (i / width) as f32, 0.)).collect();
+        let triangles: Vec<_> = (0..width * (width - 1))
+            .filter(|i| i % width != width - 1)
+            .flat_map(|i| [[i, i + 1, i + width + 1], [i, i + width + 1, i + width]])
+            .collect();
+        let uv: Vec<_> = triangles
+            .iter()
+            .map(|tri| {
+                let left = tri.iter().any(|i| i % width < 16);
+                tri.map(|v| {
+                    let mut p = positions[v as usize].truncate();
+                    if v == center {
+                        p.x += if left { -0.36 } else { 0.36 };
+                    } else if v.abs_diff(center) == 1 || v == center + 10 {
+                        p.y += 0.45;
+                    }
+                    p
+                })
+            })
+            .collect();
+        let seed = [center - width, center];
+        let face = triangles.iter().position(|tri| seed.iter().all(|v| tri.contains(v))).unwrap();
+        let fit =
+            crate::uv_edit::preview_stitch_chain(&positions, &triangles, &uv, &[UvEdge { face, vertices: seed }], &[])
+                .unwrap();
+        assert_eq!(fit.joined.edges.len(), 2);
+        let bits = |p: Vec2| p.to_array().map(f32::to_bits);
+        for border in &fit.borders {
+            let preview = preview_stitch_fixed(&positions, &triangles, &uv, border, &[]).unwrap();
+            let base = &preview.joined.corners;
+            let held_left = triangles[border[0].face].iter().any(|i| i % width < 16);
+            let pin = triangles.iter().flatten().position(|&v| v == center - 1).unwrap() as u32;
+            for both in [false, true] {
+                let pins = if both { vec![pin] } else { vec![] };
+                let result = preview.relax_join(&positions, &triangles, &pins, 16, both).unwrap();
+                assert_ne!(&result, base);
+                let mut adjusted = false;
+                for (i, (&v, (&old, &new))) in
+                    triangles.iter().flatten().zip(base.iter().flatten().zip(result.iter().flatten())).enumerate()
+                {
+                    let held = if held_left { v == center - 1 } else { v == center + 1 };
+                    if (!both && (held || v == center)) || (both && v == center - 1) || v == center + 10 {
+                        assert_eq!(bits(old), bits(new), "corner {i}");
+                    }
+                    if (both && v == center) || (!both && v.abs_diff(center) == 1 && !held) {
+                        adjusted |= old != new;
+                    }
+                }
+                assert!(adjusted);
+                assert_eq!(check_overlaps(&result), (vec![], true));
+                assert!(result.iter().zip(base).all(|(&a, &b)| valid_edit(b, a)));
+                assert!(
+                    Topology::new(&triangles, &result)
+                        .unwrap()
+                        .islands(&result, &HashSet::new())
+                        .iter()
+                        .all(|&id| id == 0)
+                );
             }
         }
     }
