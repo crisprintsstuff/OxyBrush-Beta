@@ -43,6 +43,9 @@ pub struct StitchPreview {
     pub relocated: bool,
     /// Full edge count when SuggestChain recovered only part of the border.
     pub original_count: Option<usize>,
+    /// Open runs left by a partial fit. Each source edge contributes its
+    /// two UV copies consecutively, suitable for a paired pick on the model.
+    pub remaining: Vec<Vec<UvEdge>>,
 }
 
 /// Prefer the same anchored result as [`stitch_chain`]. If another shell
@@ -240,6 +243,7 @@ pub fn preview_stitch(
         }
         if let Some(mut preview) = partial {
             preview.original_count = Some(edges.len());
+            preview.remaining = remaining_runs(pairs, &fans, &edges, &preview.joined.edges);
             return Ok(preview);
         }
     }
@@ -277,6 +281,35 @@ fn ordered_border(pairs: &BorderPairs, fans: &[usize], edges: &[[u32; 2]]) -> Op
         at = next;
     }
     Some(path)
+}
+
+// Removing a continuous section leaves at most two runs. Reuse paired
+// fan connectivity so a closed loop stays one run across its ordering cut.
+// The full candidate map can include other seams between the same shells.
+fn remaining_runs(
+    mut pairs: BorderPairs,
+    fans: &[usize],
+    requested: &[[u32; 2]],
+    joined: &[[u32; 2]],
+) -> Vec<Vec<UvEdge>> {
+    pairs.retain(|edge, _| requested.binary_search(edge).is_ok() && joined.binary_search(edge).is_err());
+    let mut runs = Vec::new();
+    for &seed in requested {
+        if !pairs.contains_key(&seed) {
+            continue;
+        }
+        let mut run = Vec::new();
+        for vertices in connected_edges(&pairs, fans, seed) {
+            let (a, b) = pairs.remove(&vertices).unwrap();
+            // A paired preview may have tried both holds. Use a stable
+            // face order independent of which direction was tried last.
+            let mut faces = [a.face, b.face];
+            faces.sort_unstable();
+            run.extend(faces.map(|face| UvEdge { face, vertices }));
+        }
+        runs.push(run);
+    }
+    runs
 }
 
 // Favor stretches that face outwards on BOTH charts. An interior turn can
@@ -374,6 +407,7 @@ fn fit_border(
             borders,
             relocated,
             original_count: None,
+            remaining: Vec::new(),
         }
     };
     if fixed == moving {
@@ -1088,6 +1122,30 @@ mod tests {
     }
 
     #[test]
+    fn stitch_remaining_runs_respect_gaps_loop_closure_and_explicit_ends() {
+        let side = |face| Side { face, corners: [0, 1], opposite: 2 };
+        let keys = [[0, 1], [1, 2], [2, 3], [3, 4]];
+        let pairs: BorderPairs =
+            keys.into_iter().enumerate().map(|(i, edge)| (edge, (side(2 * i), side(2 * i + 1)))).collect();
+        let mut fans: Vec<_> = (0..24).collect();
+        for i in 1..4 {
+            for offset in [0, 3] {
+                fans[6 * i + offset] = 6 * (i - 1) + offset + 1;
+            }
+        }
+        let open = remaining_runs(pairs.clone(), &fans, &keys[..3], &keys[1..2]);
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0][0].vertices, keys[0]);
+        assert_eq!(open[1][0].vertices, keys[2]);
+        assert!(open.iter().all(|run| run.len() == 2));
+        fans[19] = fans[0];
+        fans[22] = fans[3];
+        let closed = remaining_runs(pairs, &fans, &keys, &keys[1..3]);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].len(), 4);
+    }
+
+    #[test]
     fn partial_stitch_suggests_an_exact_run_without_releasing_pins() {
         let Strip { mut positions, mut triangles, mut uv, border } = strip();
         positions.extend([Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y]);
@@ -1110,6 +1168,7 @@ mod tests {
         for selection in [&border[..1], &border, &paired] {
             let preview = solve(selection, StitchMode::SuggestChain).unwrap();
             assert_eq!(preview.original_count, Some(3));
+            assert_eq!(preview.remaining, [vec![paired[0], paired[3]]]);
             assert!(!preview.relocated);
             assert_eq!(preview.joined.edges, [[4, 7], [7, 10]]);
             let after = preview.joined.corners;
@@ -1126,6 +1185,7 @@ mod tests {
             |selection: &[UvEdge], mode| preview_stitch(&positions, &triangles, &uv, selection, &[18, 35], mode);
         let partial = single(&border[..2], StitchMode::SuggestChain).unwrap();
         assert_eq!(partial.original_count, Some(2));
+        assert_eq!(partial.remaining, [vec![paired[0], paired[3]]]);
         assert_eq!(partial.borders[0], [border[1]]);
         assert_eq!(partial.joined.edges, [[4, 7]]);
     }
@@ -1136,6 +1196,7 @@ mod tests {
         let solve = |selection: &[UvEdge], mode| preview_stitch(&positions, &triangles, &uv, selection, &[], mode);
         let expected = solve(&border, StitchMode::Chain).unwrap();
         let actual = solve(&border, StitchMode::SuggestChain).unwrap();
+        assert!(actual.remaining.is_empty());
         assert_eq!(actual.joined.corners, expected.joined.corners);
         assert_eq!(actual.joined.edges, expected.joined.edges);
         let gap = solve(&[border[0], border[2]], StitchMode::SuggestChain).err().unwrap();

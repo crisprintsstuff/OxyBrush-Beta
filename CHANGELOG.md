@@ -14,6 +14,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Stitch within one UV shell.** Close a split edge or a continuous slit with **Stitch…** or **Stitch chain…**. Preview either side held fixed. By default, only matching split points move. Enable **Relax join** to ease stretch on the moving side or choose **Both sides** to relax across the weld. Pins and unrelated UVs stay fixed.
 
+- **Continue Stitch.** Applying a partial stitch selects both copies of the remaining open edges. Choose a run if needed, then use **Continue stitch…** to preview the next join. Each Apply takes one undo step.
+
 - **Partial UV stitches.** When a full chain fails, choose **Find shorter stitch…** to look for a shorter join. Check the highlighted edges and the number left open before applying. Pins and unrelated shells stay fixed.
 
 - **Stitch failure diagnostics.** When a UV stitch fails, inspect a blocking pin, folded face or overlapping pair on the model and in the UV editor. Zoom to each location without changing the selection or moving any UVs.

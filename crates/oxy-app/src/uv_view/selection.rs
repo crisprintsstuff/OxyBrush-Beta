@@ -314,6 +314,7 @@ impl UvView {
             }
         }
         if change == Modify::Replace || before != self.selection_count() || previous != self.active_face {
+            self.edge_editor.remaining.clear();
             self.basis = None;
             self.refresh_faces();
             self.selection_revision = self.selection_revision.wrapping_add(1);
