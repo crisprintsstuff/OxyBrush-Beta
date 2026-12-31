@@ -17013,7 +17013,8 @@ mod tests {
             })
             .collect();
         data.uv_pins = vec![
-            data.triangles.iter().flatten().position(|&i| data.positions[i as usize] == Vec3::ZERO).unwrap() as u32,
+            data.triangles.iter().flatten().position(|&i| data.positions[i as usize] == Vec3::new(1., 2., 0.)).unwrap()
+                as u32,
         ];
         ed.scene = Scene::new(Piece::new("Slit", Mesh::from_data(data)));
         let original = ed.scene.active().mesh.to_data();
@@ -17038,8 +17039,8 @@ mod tests {
                 let shown = |label: &str| {
                     shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label))
                 };
-                if shown("Apply UV layout") && shown("Same shell · Only split points move") {
-                    assert!(!shown("Relax join") && !shown("Both sides"));
+                if shown("Apply UV layout") {
+                    assert!(shown("Relax join") && shown("Both sides"));
                     break;
                 }
                 assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
@@ -17052,16 +17053,33 @@ mod tests {
         for apply in [false, true] {
             ed.uv_view.select_test_border(edge);
             let a = preview(&mut ed, "Stitch chain…");
+            for (i, &v) in original.triangles.iter().flatten().enumerate() {
+                if original.positions[v as usize].truncate() != Vec2::splat(2.) {
+                    assert_eq!(
+                        original.uv[i / 3][i % 3].to_array().map(f32::to_bits),
+                        a[i / 3][i % 3].to_array().map(f32::to_bits)
+                    );
+                }
+            }
+            let medium = preview(&mut ed, "Both sides");
+            assert_ne!(medium, a);
+            let _ = preview(&mut ed, "Strong");
+            assert_eq!(preview(&mut ed, "Off"), a);
             let b = preview(&mut ed, "Hold B");
             assert_ne!(a, b);
             assert_eq!(preview(&mut ed, "Hold A"), a);
+            let light = preview(&mut ed, "Light");
+            assert_ne!(light, a);
+            let _ = preview(&mut ed, "Both sides");
+            let relaxed = preview(&mut ed, "Medium");
+            assert_eq!(relaxed, medium);
             click_uv_button(&mut ed, &ctx, if apply { "Apply UV layout" } else { "Cancel" });
-            assert_eq!(ed.scene.active().mesh.uvs(), if apply { &a } else { &original.uv });
+            assert_eq!(ed.scene.active().mesh.uvs(), if apply { &relaxed } else { &original.uv });
         }
         let after = ed.scene.active().mesh.to_data();
         assert_eq!(after.uv_pins, original.uv_pins);
         for (i, &v) in original.triangles.iter().flatten().enumerate() {
-            if original.positions[v as usize].truncate() != Vec2::splat(2.) {
+            if original.positions[v as usize] == Vec3::new(1., 2., 0.) {
                 assert_eq!(
                     original.uv[i / 3][i % 3].to_array().map(f32::to_bits),
                     after.uv[i / 3][i % 3].to_array().map(f32::to_bits)

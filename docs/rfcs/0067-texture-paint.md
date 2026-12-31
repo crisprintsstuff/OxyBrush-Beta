@@ -816,9 +816,13 @@ limit the join.
 
 **Hold A** and **Hold B** choose which side stays put. The labels sit on
 the two faces beside the seam. A model pick can try the opposite hold if
-a pin or another constraint blocks the first. Only split points on the
-moving side can change. The preview leaves shared tips, pins and other UVs
-exactly where they are. It skips shell placement and **Relax join**.
+a pin or another constraint blocks the first. With **Relax join** off, only split points on
+the moving side can change. This fit skips shell placement and leaves
+shared tips, pins and all other UVs exactly where they are.
+
+Choose **Light**, **Medium** or **Strong** to ease stretch around the closed
+slit. The held side and the weld stay fixed. Choose **Both sides** to
+relax across the weld as well. **Off** restores the exact fitted slit.
 **Apply UV layout** commits the preview in one undo step. **Cancel**
 discards it.
 
@@ -950,7 +954,7 @@ if the unpinned pair would move together.
 ### Relax after Stitch
 
 **Relax join** starts **Off**. In a Stitch or Stitch chain preview, choose
-**Light**, **Medium** or **Strong** to relax near the weld. A held shell
+**Light**, **Medium** or **Strong** to relax near the weld. A held side
 stays fixed. Choose **Both sides** to release the hold and let the welded
 points move as a unit. This starts at Medium if relaxation was off. If
 the fit already moves both shells together, choose a strength directly.
@@ -958,8 +962,11 @@ the fit already moves both shells together, choose a strength directly.
 a fresh fit with relaxation off.
 
 The worker starts each adjustment from the same fit. Walk up to 12
-triangle edges from the joined faces along UV connectivity. Keep pins,
-the perimeter of that band and all other UVs fixed. Run at most 4, 16 or
+triangle edges from the joined faces along UV connectivity. When holding a
+side, start from both borders without crossing the new weld. Only relax
+faces strictly closer to the moving border. This prevents the selection
+from wrapping around a slit tip onto the held side of the same shell.
+Keep pins, the perimeter of that band and all other UVs fixed. Run at most 4, 16 or
 64 passes of the island relax solver. Check the rounded UVs for flips,
 unintended seam changes and overlaps with both moving and stationary
 faces. Keep the previous preview if checks are incomplete, the number of
