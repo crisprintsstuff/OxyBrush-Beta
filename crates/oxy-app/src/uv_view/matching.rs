@@ -1,5 +1,5 @@
-//! Highlight the other UV copies without adding them to the edit selection.
-use super::{Component, HashSet, Layout, Mesh, Target, UvView, Wire};
+//! Match UV seam copies for highlighting and explicit selection.
+use super::{Component, HashSet, Hits, Layout, Mesh, Modify, Target, UvEdge, UvView, Wire};
 use egui::{Color32, Pos2, Rect, Stroke};
 
 pub(super) const COLOR: Color32 = Color32::from_rgb(205, 151, 255);
@@ -8,10 +8,42 @@ pub(super) const COLOR: Color32 = Color32::from_rgb(205, 151, 255);
 pub(super) struct Overlay {
     key: Option<(Target, u64, u64)>,
     points: HashSet<u32>,
-    edges: Vec<[u32; 2]>,
+    edges: Vec<(UvEdge, [u32; 2])>,
 }
 
 impl UvView {
+    pub(super) fn matching_menu(&mut self, ui: &mut egui::Ui, mesh: Option<&Mesh>) {
+        // The overlay is optional. Refresh the same matches on demand even
+        // when the user has turned off the violet markers.
+        let available = mesh.is_some_and(|mesh| {
+            if self.selection_count() == 0 || !matches!(self.component, Component::Point | Component::Edge) {
+                return false;
+            }
+            self.update_matching_seam(mesh);
+            self.layout.as_ref().is_some_and(|layout| self.matching.has_visible(layout))
+        });
+        if ui
+            .add_enabled(available, egui::Button::new("Select matching seam"))
+            .on_hover_text("Add visible copies of the selected UV points or the opposite border edges")
+            .on_disabled_hover_text("Select a UV point or border edge with an unselected visible copy")
+            .clicked()
+        {
+            self.select_matching_seam();
+            ui.close();
+        }
+    }
+
+    fn select_matching_seam(&mut self) {
+        // select_hits filters temporarily hidden shells and updates the
+        // selection basis, pivot and overlays just like a Shift-click.
+        let hits = Hits {
+            points: self.matching.points.iter().copied().collect(),
+            edges: self.matching.edges.iter().map(|&(edge, _)| (edge, false)).collect(),
+            ..Default::default()
+        };
+        self.select_hits(hits, Modify::Add);
+    }
+
     pub(super) fn update_matching_seam(&mut self, mesh: &Mesh) {
         let (Some(layout), Some(target)) = (&self.layout, self.target) else { return };
         let key = (target, self.selection_revision, mesh.face_version());
@@ -51,7 +83,7 @@ impl UvView {
                         && let Some(edge) = layout.owned_edges(face, false).find(|e| e.vertices == key.vertices)
                         && !self.edge_editor.selected(edge.key())
                     {
-                        matches.edges.push(edge.fans(layout));
+                        matches.edges.push((edge.key(), edge.fans(layout)));
                     }
                 }
             }
@@ -62,11 +94,16 @@ impl UvView {
 }
 
 impl Overlay {
-    // Cache only fan IDs. Reproject through the current pan, zoom and live
+    fn has_visible(&self, layout: &Layout) -> bool {
+        self.points.iter().any(|&fan| layout.visible(fan as usize / 3))
+            || self.edges.iter().any(|(edge, _)| layout.visible(edge.face))
+    }
+
+    // Reproject through the current pan, zoom and live
     // transform, and apply temporary shell visibility on every draw.
     pub(super) fn draw(&self, wire: &mut Wire, layout: &Layout, clip: Rect, screen: impl Fn(usize) -> Pos2) {
-        for &pair in &self.edges {
-            if !layout.visible(pair[0] as usize / 3) {
+        for &(edge, pair) in &self.edges {
+            if !layout.visible(edge.face) {
                 continue;
             }
             let ends = pair.map(|fan| screen(fan as usize));
@@ -90,10 +127,7 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uv_view::{
-        Hits, Modify,
-        tests::{frame, paint_editor},
-    };
+    use crate::uv_view::tests::{frame, paint_editor};
     use glam::{Vec2, Vec3};
 
     #[test]
@@ -133,5 +167,22 @@ mod tests {
         view.select_hits(pick(0), Modify::Remove);
         view.update_matching_seam(mesh);
         assert_eq!(view.matching.points, HashSet::from([0, third]));
+
+        // Shell isolation is temporary and does not invalidate the cached
+        // candidates. Only the currently visible ones can be added.
+        view.hide_shells(true);
+        assert!(!view.matching.has_visible(view.layout.as_ref().unwrap()));
+        let layout = view.layout.as_mut().unwrap();
+        layout.hidden[layout.islands[0] as usize] = false;
+        assert!(view.matching.has_visible(layout));
+        view.select_matching_seam();
+        assert_eq!(view.points, HashSet::from([0, second]));
+        view.layout.as_mut().unwrap().hidden.clear();
+        view.update_matching_seam(mesh);
+        view.select_matching_seam();
+        assert_eq!(view.points, HashSet::from([0, second, third]));
+        view.update_matching_seam(mesh);
+        assert!(!view.matching.has_visible(view.layout.as_ref().unwrap()));
+        assert!(!ed.can_undo());
     }
 }

@@ -99,6 +99,16 @@ with a midpoint dot identifies the opposite edge, including along a selected
 border run. Turn this overlay off under **Select… → Highlight matching seam**.
 It starts on and belongs to the view.
 
+Choose **Select… → Select matching seam** to add all visible matches to
+the selection. This works even with highlights off. In point mode a junction
+can add several copies. In edge mode a border run can add its entire
+opposite run. Hidden shells and hidden mesh faces stay excluded. If no
+visible matches remain, the command is disabled.
+
+Selection alone leaves UVs, pins, seams and undo history untouched.
+Use **Frame selected** to see both sides, then preview a merge or stitch.
+Review the stitch direction before applying.
+
 Match by source vertex IDs and UV connectivity. Coincident positions alone
 cannot match. An edge needs exactly two incident faces and separate UV
 sides. Skip open rims, continuous edges and ambiguous non-manifold edges.

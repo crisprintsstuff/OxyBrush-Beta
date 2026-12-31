@@ -1323,7 +1323,7 @@ impl UvView {
         assert!(self.ready(target).is_some(), "the UV worker should prepare the active layout");
     }
 
-    fn toolbar_controls(&mut self, ui: &mut Ui) {
+    fn toolbar_controls(&mut self, ui: &mut Ui, mesh: Option<&Mesh>) {
         ui.menu_button("Select…", |ui| {
             for (label, grow) in [("Grow", true), ("Shrink", false)] {
                 if ui
@@ -1339,6 +1339,7 @@ impl UvView {
                 }
             }
             ui.separator();
+            self.matching_menu(ui, mesh);
             let mut show = !self.hide_matching_seam;
             if ui
                 .checkbox(&mut show, egui::RichText::new("Highlight matching seam").color(matching::COLOR))
@@ -1401,7 +1402,7 @@ impl UvView {
         let showing_components = self.draft.is_none() && (self.layout_job.is_none() || pending.is_some());
         ui.horizontal_wrapped(|ui| {
             if showing_components && self.seam_tool == SeamTool::Inspect && !self.regions.enabled && self.layout.is_some() {
-                ui.add_enabled_ui(pending.is_none(), |ui| self.toolbar_controls(ui));
+                ui.add_enabled_ui(pending.is_none(), |ui| self.toolbar_controls(ui, mesh));
                 if matches!(self.toolbar, Toolbar::Edit | Toolbar::Layout) {
                     return;
                 }

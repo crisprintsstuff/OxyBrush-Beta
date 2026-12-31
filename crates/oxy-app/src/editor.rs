@@ -17595,7 +17595,8 @@ mod tests {
         uv_frame(&mut ed, &ctx, vec![]);
         ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
         click_uv_button(&mut ed, &ctx, "UV edges");
-        ed.uv_view.select_test_border(seam.try_into().unwrap());
+        let edge = seam.try_into().unwrap();
+        ed.uv_view.select_test_border(edge);
         let markers = |ed: &mut Editor| {
             let mut counts = (0, 0);
             for shape in uv_frame(ed, &ctx, vec![]) {
@@ -17624,6 +17625,29 @@ mod tests {
         assert_eq!(ed.uv_view.selection_count(), 2);
         select(&mut ed, "Highlight matching seam");
         assert_eq!(markers(&mut ed), (0, 0));
+        assert_eq!(ed.uv_view.selection_count(), 2);
+
+        // A hidden overlay must not disable the explicit command. Switching
+        // back from shells restores both endpoints on both sides.
+        select(&mut ed, "Select matching seam");
+        assert_eq!(ed.uv_view.selection_count(), 4);
+        click_uv_button(&mut ed, &ctx, "UV shells");
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        click_uv_button(&mut ed, &ctx, "UV points");
+        assert_eq!(ed.uv_view.selection_count(), 4);
+
+        click_uv_button(&mut ed, &ctx, "UV edges");
+        ed.uv_view.select_test_border(edge);
+        select(&mut ed, "Select matching seam");
+        assert_eq!(ed.uv_view.selection_count(), 2);
+        click_uv_button(&mut ed, &ctx, "Stitch…");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ed.uv_draft_active() {
+            assert!(std::time::Instant::now() < deadline, "{}", ed.status);
+            uv_frame(&mut ed, &ctx, vec![]);
+            std::thread::yield_now();
+        }
+        click_uv_button(&mut ed, &ctx, "Cancel");
         assert_eq!(ed.uv_view.selection_count(), 2);
         assert_eq!(ed.scene.active().mesh.to_data(), original);
         assert!(!ed.can_undo());
