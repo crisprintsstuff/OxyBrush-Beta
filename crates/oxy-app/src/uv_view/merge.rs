@@ -5,6 +5,55 @@ use oxy_topo::uv_edit::MergeMode;
 
 use super::edges::UvCanvas;
 
+pub(super) struct Preview {
+    mode: MergeMode,
+    pub targets: Vec<Vec2>,
+    pub outside_base_tile: bool,
+}
+
+impl Preview {
+    // The selection contains one corner per UV fan. Several fans may land
+    // together without becoming welded, so mark each destination only once.
+    pub(super) fn new(mode: MergeMode, selection: &[u32], before: &[[Vec2; 3]], after: &[[Vec2; 3]]) -> Self {
+        let mut targets: Vec<_> = selection
+            .iter()
+            .filter_map(|&id| {
+                let i = id as usize;
+                let point = after.as_flattened()[i];
+                (point != before.as_flattened()[i]).then_some(point)
+            })
+            .collect();
+        targets.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+        targets.dedup();
+        let outside_base_tile = targets.iter().any(|p| !p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all());
+        Self { mode, targets, outside_base_tile }
+    }
+
+    pub(super) fn summary(&self, ui: &mut Ui) {
+        let count = self.targets.len();
+        let label = match self.mode {
+            MergeMode::AtCenter => "Merge at center",
+            MergeMode::AtCursor(_) => "Merge at cursor",
+            MergeMode::ByDistance(_) => "Merge by distance",
+        };
+        let noun = if count == 1 { "target" } else { "targets" };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            ui.colored_label(super::PROPOSED_COLOR, format!("{count} {noun}"))
+                .on_hover_text("Cyan dots mark where selected points will move. Pins stay fixed.");
+        });
+        if self.outside_base_tile {
+            ui.colored_label(ui.visuals().warn_fg_color, "A merge target is outside the base tile.");
+        }
+    }
+}
+
+pub(super) fn overlap_label(before: Option<usize>, after: usize, complete: bool) -> String {
+    let before = before.map_or_else(|| "?".to_owned(), |n| n.to_string());
+    let after = if complete { after.to_string() } else { "?".to_owned() };
+    format!("Overlap ({before} to {after})")
+}
+
 pub(super) struct MergeTools {
     pub(super) cursor: Vec2,
     distance: f32,
@@ -35,7 +84,7 @@ impl MergeTools {
                 ),
             ] {
                 if ui
-                    .add_enabled(count >= 2, egui::Button::new(label))
+                    .add_enabled(count >= 2, egui::Button::new(format!("{label}…")))
                     .on_hover_text(hint)
                     .on_disabled_hover_text("Select two or more UV points")
                     .clicked()
@@ -80,5 +129,76 @@ impl MergeTools {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uv_view::{
+        Component, DraftOperation, LayoutRequest,
+        tests::{frame, paint_editor, preview},
+    };
+
+    #[test]
+    fn uv_merge_preview_warns_before_a_pinned_merge_and_rejects_stale_pins() {
+        // The first triangle would stretch across the small third triangle
+        // to reach the pinned corner of the second one.
+        let a = Vec2::new(0.4, 0.4);
+        let pin = Vec2::new(0.8, 0.4);
+        let positions = [
+            Vec2::ZERO,
+            Vec2::new(0.4, 0.),
+            a,
+            pin,
+            Vec2::new(1., 0.4),
+            Vec2::new(1., 0.9),
+            Vec2::new(0.64, 0.3),
+            Vec2::new(0.66, 0.3),
+            Vec2::new(0.64, 0.31),
+        ]
+        .into_iter()
+        .map(|p| p.extend(0.))
+        .collect();
+        let mut data = oxy_mesh::Mesh::new(positions, vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]]).to_data();
+        data.uv = data.triangles.iter().map(|face| face.map(|i| data.positions[i as usize].truncate())).collect();
+        let id = |p| data.uv.as_flattened().iter().position(|&v| v == p).unwrap() as u32;
+        let selection = vec![id(a), id(pin)];
+        data.uv_pins = vec![id(pin)];
+        let mut ed = paint_editor(oxy_mesh::Mesh::from_data(data));
+        let ctx = egui::Context::default();
+        frame(&mut ed, &ctx);
+        ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
+        ed.uv_view.set_component(Component::Point);
+        ed.uv_view.points.extend(&selection);
+        let before = ed.scene.active().mesh.to_data();
+        let fans = ed.uv_view.layout.as_ref().unwrap().fans.clone();
+        preview(&mut ed, &ctx, LayoutRequest::Merge { mode: MergeMode::AtCenter, selection: selection.clone(), fans });
+        let draft = ed.uv_view.draft.as_ref().unwrap();
+        let DraftOperation::Merge { previous_stretch, previous_overlap, preview, .. } = &draft.operation else {
+            unreachable!()
+        };
+        assert_eq!((*previous_stretch, *previous_overlap), (0, Some(0)));
+        assert_eq!(preview.targets, [pin]);
+        assert_eq!(draft.review.stretched.len(), 1);
+        assert!(draft.review.overlap_complete);
+        assert_eq!(draft.review.overlapping.len(), 2);
+        for (i, (&old, &new)) in before.uv.iter().flatten().zip(draft.layout.corners.iter().flatten()).enumerate() {
+            let expected = if i == selection[0] as usize { pin } else { old };
+            assert_eq!(new.to_array().map(f32::to_bits), expected.to_array().map(f32::to_bits));
+        }
+        assert_eq!(ed.scene.active().mesh.to_data(), before);
+        assert!(ed.scene.active_mut().mesh.swap_uv_pins(&mut vec![]));
+        assert!(!ed.apply_unwrap());
+        frame(&mut ed, &ctx);
+        assert!(!ed.uv_draft_active());
+        assert!(!ed.can_undo());
+        assert_eq!(ed.scene.active().mesh.uvs(), before.uv);
+    }
+
+    #[test]
+    fn uv_merge_incomplete_overlap_counts_are_not_reported_as_clear() {
+        assert_eq!(overlap_label(None, 2, true), "Overlap (? to 2)");
+        assert_eq!(overlap_label(Some(1), 0, false), "Overlap (1 to ?)");
     }
 }

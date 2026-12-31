@@ -169,7 +169,10 @@ impl LayoutDraft {
     fn locks_selection(&self) -> bool {
         matches!(
             self.operation,
-            DraftOperation::Transform { .. } | DraftOperation::IslandSeams(_) | DraftOperation::Pack(Some(_))
+            DraftOperation::Transform { .. }
+                | DraftOperation::Merge { .. }
+                | DraftOperation::IslandSeams(_)
+                | DraftOperation::Pack(Some(_))
         )
     }
 
@@ -315,7 +318,7 @@ enum DraftOperation {
     Cut { outside_base_tile: bool },
     SplitComponents { extension: Option<[u32; 2]> },
     SplitFaces { patches: usize, outside_base_tile: bool },
-    Merge { outside_base_tile: bool },
+    Merge { preview: merge::Preview, previous_stretch: usize, previous_overlap: Option<usize> },
     StitchChain { previous_stretch: usize, outside_base_tile: bool, sides: Box<edges::StitchSides> },
     Relax { previous_stretch: usize },
     RelaxSelected { previous_stretch: usize, faces: usize },
@@ -1177,6 +1180,7 @@ impl UvView {
         }
         if let Some(draft) = &self.draft {
             match draft.operation {
+                DraftOperation::Merge { ref preview, .. } => preview.summary(ui),
                 DraftOperation::StitchChain { outside_base_tile, ref sides, .. } => {
                     if let Some(edit) =
                         sides.controls(ui, enabled && self.layout_job.is_none(), draft.review.stretched.len())
@@ -1590,7 +1594,7 @@ impl UvView {
                 && let Some(mode) =
                     ui.add_enabled_ui(pending.is_none(), |ui| self.merge.controls(ui, self.points.len())).inner
             {
-                action = Some(LayoutAction::Edit(LayoutRequest::Merge {
+                action = Some(LayoutAction::Preview(LayoutRequest::Merge {
                     mode,
                     selection: self.points.iter().copied().collect(),
                     fans: layout.fans.clone(),
@@ -1703,6 +1707,9 @@ impl UvView {
                 }
                 let stretch = draft.review.stretched.len();
                 let stretch_label = match draft.operation {
+                    DraftOperation::Merge { previous_stretch, .. } => {
+                        format!("Stretch ({previous_stretch} to {stretch})")
+                    }
                     DraftOperation::AverageScale { previous_stretch, .. }
                     | DraftOperation::Relax { previous_stretch }
                     | DraftOperation::ProjectPiece { previous_stretch, .. }
@@ -1729,6 +1736,9 @@ impl UvView {
                     );
                 let overlap = draft.review.overlapping.len();
                 let overlap_label = match draft.operation {
+                    DraftOperation::Merge { previous_overlap, .. } => {
+                        merge::overlap_label(previous_overlap, overlap, draft.review.overlap_complete)
+                    }
                     DraftOperation::AverageScale { previous_overlap: Some(before), .. } => {
                         format!("Overlap ({before} → {overlap})")
                     }
@@ -1737,7 +1747,23 @@ impl UvView {
                 ui.checkbox(&mut draft.show_overlap, egui::RichText::new(overlap_label).color(OVERLAP_COLOR))
                     .on_hover_text("Highlight UV triangles that share area with another triangle");
             });
-            if !draft.review.overlap_complete {
+            if let DraftOperation::Merge { previous_stretch, previous_overlap, .. } = draft.operation {
+                let stretch = draft.review.stretched.len() > previous_stretch;
+                let overlap = previous_overlap.is_some_and(|n| draft.review.overlapping.len() > n);
+                if stretch || overlap {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        match (stretch, overlap) {
+                            (true, true) => "More triangles would stretch and overlap.",
+                            (true, false) => "More triangles would stretch.",
+                            _ => "More triangles would overlap.",
+                        },
+                    );
+                }
+            }
+            if !draft.review.overlap_complete
+                || matches!(draft.operation, DraftOperation::Merge { previous_overlap: None, .. })
+            {
                 ui.small("Overlap check reached its search limit. Some overlaps may still be present.");
             }
         }
@@ -2043,6 +2069,16 @@ impl UvView {
             self.matching.draw(&mut wire, layout, response.rect.expand(7.0), |i| {
                 screen(transformed_point(layout.corners[i / 3][i % 3], i / 3, i % 3))
             });
+        }
+        if let Some(LayoutDraft { operation: DraftOperation::Merge { preview, .. }, .. }) = &self.draft {
+            let clip = response.rect.expand(5.);
+            for &target in &preview.targets {
+                let pos = screen(target);
+                if clip.contains(pos) {
+                    picks.point(pos, 4.5, Color32::BLACK);
+                    picks.point(pos, 3.2, PROPOSED_COLOR);
+                }
+            }
         }
         wire.append(picks);
         wire.paint(&painter, layout.edges.len());
@@ -2442,7 +2478,7 @@ impl Editor {
             || commit
                 && (transform.is_some()
                     || (!source_islands.is_empty() && !matches!(request, LayoutRequest::AverageScale { .. }))
-                    || matches!(request, LayoutRequest::Align(..) | LayoutRequest::Merge { .. }))
+                    || matches!(request, LayoutRequest::Align(..)))
         {
             Vec::new()
         } else {
@@ -2523,7 +2559,7 @@ impl Editor {
                     "Checking shorter stitches…"
                 }
                 LayoutRequest::Edge(EdgeEdit::Preview(_)) => "Fitting UV borders…",
-                LayoutRequest::Merge { .. } => "Merging UV points…",
+                LayoutRequest::Merge { .. } => "Checking UV merge…",
                 LayoutRequest::Relax => "Relaxing UVs…",
                 LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => "Relaxing selected UVs…",
                 LayoutRequest::ReunwrapIsland(_) => "Re-unwrapping island…",
@@ -2726,11 +2762,13 @@ impl Editor {
                     LayoutRequest::Merge { mode, selection, fans } => {
                         uv_edit::merge_points(&uvs, &fans, &selection, &pins, mode)
                             .map(|corners| {
-                                let outside_base_tile =
-                                    corners.iter().flatten().zip(uvs.iter().flatten()).any(|(p, old)| {
-                                        p != old && (!p.cmpge(Vec2::ZERO).all() || !p.cmple(Vec2::ONE).all())
-                                    });
-                                (DraftOperation::Merge { outside_base_tile }, corners, Vec::new())
+                                let before = oxy_topo::unwrap::review_layout(&positions, &triangles, &uvs);
+                                let operation = DraftOperation::Merge {
+                                    preview: merge::Preview::new(mode, &selection, &uvs, &corners),
+                                    previous_stretch: before.stretched.len(),
+                                    previous_overlap: before.overlap_complete.then_some(before.overlapping.len()),
+                                };
+                                (operation, corners, Vec::new())
                             })
                             .map_err(|error| error.to_string())
                     }
@@ -2962,6 +3000,7 @@ impl Editor {
                 matches!(
                     draft.operation,
                     DraftOperation::Transform { .. }
+                        | DraftOperation::Merge { .. }
                         | DraftOperation::IslandSeams(_)
                         | DraftOperation::Pack(_)
                         | DraftOperation::AverageScale { .. }
@@ -3038,7 +3077,7 @@ impl Editor {
                 | DraftOperation::Unwrap { outside_base_tile: true }
                 | DraftOperation::ProjectPiece { outside_base_tile: true, .. }
                 | DraftOperation::UnwrapGroups { outside_base_tile: true, .. }
-                | DraftOperation::Merge { outside_base_tile: true }
+                | DraftOperation::Merge { preview: merge::Preview { outside_base_tile: true, .. }, .. }
                 | DraftOperation::FollowQuads { outside_base_tile: true, .. }
                 | DraftOperation::SplitFaces { outside_base_tile: true, .. }
                 | DraftOperation::Cut { outside_base_tile: true }

@@ -18374,13 +18374,34 @@ mod tests {
                 assert_eq!(ed.uv_view.selection_count(), 2);
                 assert!(!ed.can_undo());
             }
-            click_uv_button(&mut ed, &ctx, label);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !ed.can_undo() {
-                assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
-                uv_frame(&mut ed, &ctx, vec![]);
-                std::thread::yield_now();
-            }
+            let count = ed.uv_view.selection_count();
+            let preview = |ed: &mut Editor| {
+                click_uv_button(ed, &ctx, &format!("{label}…"));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ed.uv_draft_active() {
+                    assert!(std::time::Instant::now() < deadline, "{label} {}", ed.status);
+                    uv_frame(ed, &ctx, vec![]);
+                    std::thread::yield_now();
+                }
+                let shapes = uv_frame(ed, &ctx, vec![]);
+                for metric in ["Stretch (", "Overlap ("] {
+                    assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                        if t.galley.job.text.starts_with(metric) && t.galley.job.text.contains(" to "))));
+                }
+                assert_eq!(ed.scene.active().mesh.to_data(), before);
+                assert!(!ed.can_undo());
+                ed.uv_view.inspection(ed.uv_target().unwrap()).unwrap().draft.unwrap().corners.to_vec()
+            };
+            let shown = preview(&mut ed);
+            assert_ne!(shown, before.uv);
+            click_uv_button(&mut ed, &ctx, "Cancel");
+            assert!(!ed.uv_draft_active());
+            assert_eq!(ed.uv_view.selection_count(), count);
+            assert_eq!(ed.scene.active().mesh.to_data(), before);
+            assert!(!ed.can_undo());
+            assert_eq!(preview(&mut ed), shown);
+            click_uv_button(&mut ed, &ctx, "Apply UV layout");
+            assert_eq!(ed.scene.active().mesh.uvs(), shown);
             assert_eq!(ed.uv_view.selection_count(), 2, "{label}");
             let after = ed.scene.active().mesh.to_data();
             let mut top = None;

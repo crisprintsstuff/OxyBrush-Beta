@@ -1148,14 +1148,25 @@ In **Inspect > UV points**, select two or more points. Picking a seam
 vertex on the model selects its corresponding UV copies. Switch from
 **UV edges** to **UV points** to work with the selected endpoints.
 
-- **At center** uses the mean of the selected points. Each connected UV
+- **At center…** uses the mean of the selected points. Each connected UV
   point counts once, independent of how many faces share it.
-- **At cursor** uses the crosshair. Right-click in the UV canvas to place
+- **At cursor…** uses the crosshair. Right-click in the UV canvas to place
   it without changing the selection, or enter U and V directly.
-- **By distance** groups only selected points within the UV distance of
+- **By distance…** groups only selected points within the UV distance of
   a seed. Visit points in corner order and choose the nearest existing
   seed within range. This keeps a chain of close neighbors from bridging
   a wider gap. Each group uses its own mean. Singletons stay put.
+
+Each mode opens a preview in the UV pane and on the model. Cyan dots mark
+the destinations of points that would move. A distance group with only one
+point has no marker. Compare stretch and overlap counts for the whole
+layout and toggle their highlights before applying. Counts are triangles,
+not pairs of faces. If either overlap search reaches its limit, treat the
+result as incomplete. An increase is a warning and does not block Apply.
+
+**Apply UV layout** commits the displayed coordinates in one Undo step.
+**Cancel** keeps the original UVs and point selection. To try another mode,
+cursor position or distance, cancel and preview again.
 
 A pin anchors its group. Conflicting pins, a conflicting cursor target,
 or any collapsed or flipped triangle cancel the entire edit. Unselected
