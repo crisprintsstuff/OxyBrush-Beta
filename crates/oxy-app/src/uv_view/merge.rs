@@ -1,12 +1,38 @@
 //! Point merge controls and a UV-space cursor independent of the mouse.
 use egui::{Color32, DragValue, Painter, PointerButton, Response, Stroke, Ui, vec2};
 use glam::Vec2;
-use oxy_topo::uv_edit::MergeMode;
+use oxy_topo::uv_edit::{self, MergeMode, UvEditError};
 
 use super::edges::UvCanvas;
 
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Standard(MergeMode),
+    Matching,
+}
+
+impl Mode {
+    pub(super) fn apply(
+        self,
+        triangles: &[[u32; 3]],
+        uvs: &[[Vec2; 3]],
+        fans: &[u32],
+        selection: &[u32],
+        pins: &[u32],
+    ) -> Result<Vec<[Vec2; 3]>, String> {
+        match self {
+            Self::Standard(mode) => uv_edit::merge_points(uvs, fans, selection, pins, mode).map_err(|e| e.to_string()),
+            Self::Matching => uv_edit::merge_matching_points(triangles, uvs, fans, selection, pins).map_err(|e| match e {
+                UvEditError::NoMerge => "No separated copies selected. Try Select… > Select matching seam.".into(),
+                UvEditError::MergeFold => "Merging these copies would collapse or flip a UV triangle. Try fewer points or align the borders with Stitch.".into(),
+                _ => e.to_string(),
+            }),
+        }
+    }
+}
+
 pub(super) struct Preview {
-    mode: MergeMode,
+    mode: Mode,
     pub targets: Vec<Vec2>,
     pub outside_base_tile: bool,
 }
@@ -14,7 +40,7 @@ pub(super) struct Preview {
 impl Preview {
     // The selection contains one corner per UV fan. Several fans may land
     // together without becoming welded, so mark each destination only once.
-    pub(super) fn new(mode: MergeMode, selection: &[u32], before: &[[Vec2; 3]], after: &[[Vec2; 3]]) -> Self {
+    pub(super) fn new(mode: Mode, selection: &[u32], before: &[[Vec2; 3]], after: &[[Vec2; 3]]) -> Self {
         let mut targets: Vec<_> = selection
             .iter()
             .filter_map(|&id| {
@@ -32,9 +58,10 @@ impl Preview {
     pub(super) fn summary(&self, ui: &mut Ui) {
         let count = self.targets.len();
         let label = match self.mode {
-            MergeMode::AtCenter => "Merge at center",
-            MergeMode::AtCursor(_) => "Merge at cursor",
-            MergeMode::ByDistance(_) => "Merge by distance",
+            Mode::Matching => "Merge matching points",
+            Mode::Standard(MergeMode::AtCenter) => "Merge at center",
+            Mode::Standard(MergeMode::AtCursor(_)) => "Merge at cursor",
+            Mode::Standard(MergeMode::ByDistance(_)) => "Merge by distance",
         };
         let noun = if count == 1 { "target" } else { "targets" };
         ui.horizontal_wrapped(|ui| {
@@ -66,21 +93,30 @@ impl Default for MergeTools {
 }
 
 impl MergeTools {
-    pub(super) fn controls(&mut self, ui: &mut Ui, count: usize) -> Option<MergeMode> {
+    pub(super) fn controls(&mut self, ui: &mut Ui, count: usize) -> Option<Mode> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.label("Merge");
             for (label, mode, hint) in [
-                ("At center", MergeMode::AtCenter, "Merge selected points at their mean or a pinned point"),
+                (
+                    "At center",
+                    Mode::Standard(MergeMode::AtCenter),
+                    "Merge selected points at their mean or a pinned point",
+                ),
                 (
                     "At cursor",
-                    MergeMode::AtCursor(self.cursor),
+                    Mode::Standard(MergeMode::AtCursor(self.cursor)),
                     "Right-click in the UV pane to place the cursor, then merge here",
                 ),
                 (
                     "By distance",
-                    MergeMode::ByDistance(self.distance),
+                    Mode::Standard(MergeMode::ByDistance(self.distance)),
                     "Merge nearby selected points in groups. Distance is in UV units.",
+                ),
+                (
+                    "Merge matching",
+                    Mode::Matching,
+                    "Merge selected copies of each mesh vertex at their own center or pinned point",
                 ),
             ] {
                 if ui
@@ -173,7 +209,11 @@ mod tests {
         ed.uv_view.points.extend(&selection);
         let before = ed.scene.active().mesh.to_data();
         let fans = ed.uv_view.layout.as_ref().unwrap().fans.clone();
-        preview(&mut ed, &ctx, LayoutRequest::Merge { mode: MergeMode::AtCenter, selection: selection.clone(), fans });
+        preview(
+            &mut ed,
+            &ctx,
+            LayoutRequest::Merge { mode: Mode::Standard(MergeMode::AtCenter), selection: selection.clone(), fans },
+        );
         let draft = ed.uv_view.draft.as_ref().unwrap();
         let DraftOperation::Merge { previous_stretch, previous_overlap, preview, .. } = &draft.operation else {
             unreachable!()

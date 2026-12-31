@@ -18342,7 +18342,7 @@ mod tests {
     #[test]
     fn uv_merge_from_model_picks_preserves_other_corners_and_round_trips() {
         use egui::Event;
-        for label in ["At center", "At cursor", "By distance"] {
+        for label in ["At center", "At cursor", "By distance", "Merge matching"] {
             let mut ed = editor_with_uv_card();
             ed.canvas = [31., 55., 540., 440.];
             ed.show_panels = true;
@@ -18373,7 +18373,8 @@ mod tests {
             };
             pick(&mut ed, 0.79, false);
             assert_eq!(ed.uv_view.selection_count(), 2);
-            if label == "By distance" {
+            let both_ends = matches!(label, "By distance" | "Merge matching");
+            if both_ends {
                 pick(&mut ed, -0.79, true);
                 assert_eq!(ed.uv_view.selection_count(), 4);
             }
@@ -18430,7 +18431,7 @@ mod tests {
             let after = ed.scene.active().mesh.to_data();
             let mut top = None;
             for (p, q) in before.uv.iter().flatten().zip(after.uv.iter().flatten()) {
-                if p.x == 0. || p.x == 1. || (p.y < 0.5 && label != "By distance") {
+                if p.x == 0. || p.x == 1. || (p.y < 0.5 && !both_ends) {
                     assert_eq!(p, q);
                 } else {
                     if label == "At cursor" {

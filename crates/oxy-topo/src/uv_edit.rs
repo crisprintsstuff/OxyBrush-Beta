@@ -25,7 +25,7 @@ pub use average::{AveragedIslands, IslandScaleStats, average_island_scale};
 pub use face_groups::{GroupUnwrap, unwrap_face_groups};
 pub use follow::{FollowedQuads, QuadSelection, follow_active_quads};
 pub use live::LiveUnwrap;
-pub use merge::{MergeMode, merge_points};
+pub use merge::{MergeMode, merge_matching_points, merge_points};
 pub use partial::{ComponentSplit, SplitSelection, SplitSelection as ComponentSelection, split_components};
 pub use projection::{
     CylinderProjection, Projection, ProjectionAxis as CylinderAxis, ProjectionAxis, SphereProjection,
