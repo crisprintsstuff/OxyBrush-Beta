@@ -76,6 +76,8 @@ Tablet input last updated 2026-12-29 for [native Wayland pens and X11 pressure t
 
 UV editing last updated 2027-01-01 for difficult UV borders, Align and merge UV borders, Merge matching UVs, Select matching seam, UV merge preview, Continue Stitch, Relax join within one shell, Morph UV sculpting and painting, Highlight matching seam, Compact UV toolbar, Proportional UV editing, UV shell visibility, Grow and shrink UV selection, Round UVs to pixels, UV transform pivots, Flip UVs, Constrain to Image Bounds, Live Unwrap, Advanced UV pinning, UV snapping, Advanced UV packing, Frame selected UVs, UV checks, Seams from Islands, Average Island Scale, fewer small shells after seam unwrap, Lightmap Pack, seam unwrap methods, Smart UV Project, Cube Projection, Sphere Projection, Cylinder Projection, Follow Active Quads, [Align and Straighten](rfcs/0067-texture-paint.md#align-and-straighten-uvs) and optional relaxation in the stitch preview.
 
+OxyRemesh last updated 2027-01-01 for [closed cage pairing](rfcs/0044-auto-retopology.md#balance-triangle-pairs-on-closed-cages).
+
 Shared SDF API last updated 2026-12-25 for [mesh smoothing](rfcs/0082-sdf-modeling.md#mesh-smoothing) and [Boolean color blending](rfcs/0082-sdf-modeling.md#boolean-color-blending) through SDFM v32.
 
 | | |
@@ -90,7 +92,7 @@ Shared SDF API last updated 2026-12-25 for [mesh smoothing](rfcs/0082-sdf-modeli
 | **Morph UV** | ✅ [Flatten, sculpt relief, paint vertex colors and return to 3D](rfcs/0067-texture-paint.md#morph-uv) with undo and project persistence (#450). |
 | **UV winding check** | ✅ [Details](rfcs/0067-texture-paint.md#inspect-uv-winding) Find local changes in UV orientation separately from mirrored shells and select matching faces on the model and in UV view. |
 | **Voxel Remesh spacing** | ✅ [RFC 0050](rfcs/0050-remesh-density-preview.md#fixed-voxel-spacing-365) Keep cubic voxel spacing when a piece is scaled. **Fit to piece** resets the reference. |
-| **OxyRemesh junction clusters** | ✅ [Details](rfcs/0044-auto-retopology.md#inspect-junction-clusters) Filter out isolated junctions and compare cluster counts and sizes across preview targets. |
+| **OxyRemesh junction clusters** | ✅ [Details](rfcs/0044-auto-retopology.md#inspect-junction-clusters) Compare cluster counts and sizes across preview targets. Closed cage pairing can now remove adjacent three-way and five-way junctions. |
 | **OxyForm anatomy** | ✅ [RFC 0090](rfcs/0090-gnm-shape.md#oxyform-and-anatomical-controls) Adjust standing height, limb proportions, shoulder and hip width and build on the Google GNM Body template. Reopen the saved identity with the same archive. |
 | **GNM pose presets** | ✅ [RFC 0090](rfcs/0090-gnm-shape.md#pose-presets) Recall full or partial poses, mirror in either direction and blend without changing identity or expression. |
 | **GNM presets** | ✅ [RFC 0090](rfcs/0090-gnm-shape.md#identity-and-expression-presets) Save and blend local identity and expression presets independently or randomize a few controls without changing the pose. |

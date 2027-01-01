@@ -215,7 +215,10 @@ fn pair_faces(cage: &Mesh, normals: &[Vec3], directions: &[Option<Vec3>], sharp_
         }
     }
     candidates.sort_unstable_by(|a, b| b.quality.total_cmp(&a.quality).then_with(|| a.faces.cmp(&b.faces)));
-    let matches = match_faces(cage.triangle_count(), &candidates);
+    let mut matches = match_faces(cage.triangle_count(), &candidates);
+    if incident.is_empty() && matches.contains(&None) {
+        balance_pairs(cage, &candidates, &mut matches);
+    }
     let used_guides = matches.iter().flatten().any(|&pair| candidates[pair].guided);
     if (!directions.is_empty() && !used_guides) || matches.iter().all(Option::is_none) {
         return None;
@@ -283,6 +286,55 @@ fn match_faces(count: usize, candidates: &[Pair]) -> Vec<Option<usize>> {
         }
     }
     matched
+}
+
+/// A leftover triangle can trade places with a neighboring quad. The two
+/// possible diagonals share one endpoint, so only two degrees change. Restore
+/// a three-way corner and remove one edge from a five-way corner without
+/// changing the budget or crossing a crease. Keep the entire guide band fixed.
+fn balance_pairs(cage: &Mesh, candidates: &[Pair], matched: &mut [Option<usize>]) {
+    // On a closed triangle fan, incident triangle count equals edge degree.
+    // Each paired diagonal removes one edge from both of its endpoints.
+    let mut degree = vec![0i32; cage.vertex_count()];
+    for (face, tri) in cage.triangles.iter().enumerate() {
+        for &v in tri {
+            degree[v as usize] += 1;
+        }
+        if let Some(id) = matched[face] {
+            let pair = &candidates[id];
+            if pair.faces[0] == face {
+                let [a, _, b, _] = pair.corners;
+                degree[a as usize] -= 1;
+                degree[b as usize] -= 1;
+            }
+        }
+    }
+
+    // Candidates are already ordered by decreasing quality. Only accept a
+    // close alternative, so fixing a pole cannot justify a skinny quad.
+    for (id, next) in candidates.iter().enumerate() {
+        let [a, b] = next.faces;
+        let old = match (matched[a], matched[b]) {
+            (None, Some(old)) | (Some(old), None) => &candidates[old],
+            _ => continue,
+        };
+        if next.guided || old.guided || next.quality + 0.04 < old.quality {
+            continue;
+        }
+        let [x, _, y, _] = old.corners;
+        let [u, _, v, _] = next.corners;
+        let restored = if x == u || x == v { y } else { x } as usize;
+        let removed = if u == x || u == y { v } else { u } as usize;
+        if degree[restored] == 3 && degree[removed] == 5 {
+            degree[restored] = 4;
+            degree[removed] = 4;
+            for face in old.faces {
+                matched[face] = None;
+            }
+            matched[a] = Some(id);
+            matched[b] = Some(id);
+        }
+    }
 }
 
 /// Carry a nearby pin along the cage's edges. This keeps a hint on its
@@ -408,6 +460,43 @@ mod tests {
     use crate::sdf_model::{self, BrushOperation, BrushStroke, ChiselProfile, Operation, Primitive, Shape};
     use glam::Vec3;
     use oxy_mesh::Mesh;
+
+    #[test]
+    fn trading_an_unpaired_triangle_regularizes_two_corners_without_losing_a_quad() {
+        use super::{Pair, balance_pairs, match_faces};
+
+        // A pentagonal bipyramid has degree five at each tip and four on
+        // the belt. Pairing across the belt drops both endpoints to three.
+        let mut positions = vec![Vec3::Z, -Vec3::Z];
+        let mut faces = Vec::new();
+        for i in 0..5 {
+            let (y, x) = (std::f32::consts::TAU * i as f32 / 5.0).sin_cos();
+            positions.push(Vec3::new(x, y, 0.0));
+            let (a, b) = (2 + i, 2 + (i + 1) % 5);
+            faces.extend([[0, a, b], [1, b, a]]);
+        }
+        let mesh = Mesh::new(positions, faces);
+        let vertex = |v| mesh.source_vertices().iter().position(|&i| i == v).unwrap() as u32;
+        let face = |corners: [u32; 3]| {
+            mesh.triangles.iter().position(|tri| corners.iter().all(|&v| tri.contains(&vertex(v)))).unwrap()
+        };
+        let top = face([0, 2, 3]);
+        let bottom = face([1, 3, 2]);
+        let neighbor = face([0, 3, 4]);
+        let trade = |guided, quality| {
+            let candidates = [
+                Pair { faces: [top, bottom], corners: [2, 1, 3, 0].map(vertex), quality: 0.6, guided },
+                Pair { faces: [top, neighbor], corners: [3, 4, 0, 2].map(vertex), quality, guided: false },
+            ];
+            let mut pairs = match_faces(mesh.triangle_count(), &candidates);
+            balance_pairs(&mesh, &candidates, &mut pairs);
+            assert_eq!(pairs.iter().flatten().count(), 2);
+            [pairs[top], pairs[bottom], pairs[neighbor]]
+        };
+        assert_eq!(trade(false, 0.59), [Some(1), None, Some(1)]);
+        assert_eq!(trade(true, 0.59), [Some(0), Some(0), None]);
+        assert_eq!(trade(false, 0.4), [Some(0), Some(0), None]);
+    }
 
     fn baked_sphere(strokes: &[BrushStroke]) -> Mesh {
         let sphere = Primitive::new(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Operation::Add);
