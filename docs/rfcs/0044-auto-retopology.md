@@ -495,6 +495,17 @@ fit, the preview can use the boundary of the surrounding cage directly.
 It inserts the guide inside that boundary and uses transition triangles
 where the two sides have different spacing. Subdivision turns those
 triangles into quads and keeps the center row on the surface trace.
+If all supported triangulations fail, split the patch boundary at the
+vertices nearest the guide ends. On each side a dynamic program advances
+one boundary edge or one guide edge at a time. It minimizes the sum of
+squared longest edge divided by oriented double area weighted by vertex
+normals. Each step must preserve winding in the flat chart and on the
+surface, and span at most four coarse edge lengths. The search uses at
+most 129 guide points and work proportional to the boundary length times
+the guide point count. Pair compatible steps into convex quads, keeping
+the boundary and guide edges visible. Reject an incomplete side or a
+patch that fails the face budget, topology or source coverage checks.
+
 Dense projection shares the center row's movement with adjacent vertices
 and recovers the surrounding cage and creases in separate passes. Every
 pass checks triangle orientation and keeps the locked row in place.

@@ -373,7 +373,7 @@ fn nearby_directions(graph: &Graph, pins: HashMap<usize, Vec3>, reach: f32, roun
     field
 }
 
-fn pair_quality(
+pub(super) fn pair_quality(
     positions: &[Vec3],
     normals: &[Vec3],
     guides: &[Option<Vec3>],
