@@ -34,6 +34,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **OxyRemesh dense refinement.** OxyRemesh adds whole rows to closed quad strips when the face target allows. This reduces clusters of irregular vertices while preserving the source surface, corner UVs and marked seams.
+
 - **OxyRemesh.** When rebuilding a closed cage, OxyRemesh can now pair a leftover triangle with a different neighbor to keep two more rows regular. The change preserves the number of faces and leaves guided pairs alone.
 
 ### Fixed

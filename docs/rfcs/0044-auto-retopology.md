@@ -307,14 +307,32 @@ repairing the input or running Voxel Remesh on a copy for a closed rebuild.
 At a target that can be reached by splitting the authored faces once,
 OxyRemesh can refine a closed quad mesh directly when field and voxel
 recovery fail. It can also refine separate closed islands in the same
-piece before a single-cage solve drops them. An authored quad produces
-four quads when kept together or six when its original triangles are
-split separately. OxyRemesh uses the requested target and local density
-to choose how many pairs to keep. The new triangles lie on the original
-surface, including across warped quads. Each new triangle inherits
-interpolated corner UVs from its source triangle. UV discontinuities and
-seam markings continue along the split edges. This route retains the
-source edge directions and is available without flow guides or pole attractors.
+piece before a single-cage solve drops them. This route is available
+without flow guides or pole attractors.
+
+### Refine closed strips
+
+Start with a 2×2 grid per authored quad and three quads per standalone
+triangle. Where the target allows, first split the two triangles of a
+folded quad separately if their normals differ by at least 90°. This
+keeps the bend on an exposed edge.
+
+Trace each row through opposite edges of the remaining quads. Prefer
+closed strips with higher average demand, measured by area and local
+density. Adding a row makes a 3×2 or 2×3 grid, with a 3×3 grid where
+strips cross. Charge every crossing against the face target. Skip a
+strip if it ends at a triangle, needs to divide a marked edge into
+thirds, passes through a quad with a marked diagonal, or leaves a
+negative or odd budget. Spend any remaining pairs of faces on individual
+splits in the areas of highest demand. A mesh with few complete strips
+can still show three-way junctions from these splits.
+
+Share edge points across the strip. On a rectangular grid the original
+diagonal passes through the two interior points and follows the edge
+between them. This can leave a slight zigzag in a row. It keeps each
+new triangle on one source triangle even across a warped quad. Sample
+corner UVs on each side independently to preserve discontinuities.
+Marked seams retain their midpoint splits.
 
 When a piece has several closed islands and needs a new cage, OxyRemesh
 shares the target across the islands by surface area, with a minimum for
