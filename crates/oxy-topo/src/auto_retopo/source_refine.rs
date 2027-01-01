@@ -5,7 +5,10 @@ use glam::Vec2;
 use oxy_mesh::Mesh;
 use std::collections::HashMap;
 
+mod strips;
+
 struct Quad {
+    grid: [usize; 2],
     corners: [u32; 4],
     triangles: [u32; 2],
     demand: f32,
@@ -22,8 +25,9 @@ pub(super) fn pair_budget(source: &Mesh, options: &AutoRetopoOptions) -> Option<
         return None;
     }
 
-    // A triangle refines to three quads. Keeping an authored pair together
-    // gives four quads instead of six, so each pair adjusts the total by two.
+    // Express the target in units of two extra quads, the cost of
+    // splitting the two triangles separately instead of a 2x2 grid.
+    // Whole strips can then use this budget before individual splits.
     let triangle_quads = source.triangle_count().checked_mul(3)?;
     let target = options.target_faces.max(4) as usize;
     let pairs = triangle_quads.saturating_sub(target).div_ceil(2).min(diagonals.len()).min(source.triangle_count() / 2);
@@ -61,17 +65,33 @@ pub(super) fn refine(source: &Mesh, sizing: &Sizing<'_>, pairs: usize) -> Option
         // Prefer keeping four quads on small faces and use six where there
         // is more area or the requested local density is higher.
         let rate = corners.iter().map(|&v| frequency.get(v as usize).copied().unwrap_or(1.0)).sum::<f32>() * 0.25;
-        quads.push(Quad { corners, triangles: [first, second], demand: area * rate * rate });
-    }
-    if pairs < quads.len() {
-        quads.select_nth_unstable_by(pairs, |a, b| {
-            a.demand.total_cmp(&b.demand).then_with(|| a.corners.cmp(&b.corners))
-        });
-        quads.truncate(pairs);
+        quads.push(Quad { grid: [2, 2], corners, triangles: [first, second], demand: area * rate * rate });
     }
     quads.sort_unstable_by_key(|quad| quad.corners);
+    // Spend the first available splits on folds. Hiding a right angle
+    // (or worse) inside a child quad would leave it doubled back on itself.
+    let mut splits = quads.len() - pairs;
+    quads.retain(|quad| {
+        if splits > 0 {
+            let [a, b] = quad.triangles.map(|face| source.face_normal_unnormalized(face));
+            if a.dot(b) <= 0.0 {
+                splits -= 1;
+                return false;
+            }
+        }
+        true
+    });
+    let remaining = strips::plan(source, &mut quads, splits);
+    let grids: Vec<_> = quads.extract_if(.., |q| q.grid != [2, 2]).collect();
+    if remaining > 0 {
+        let keep = quads.len() - remaining;
+        quads
+            .select_nth_unstable_by(keep, |a, b| a.demand.total_cmp(&b.demand).then_with(|| a.corners.cmp(&b.corners)));
+        quads.truncate(keep);
+        quads.sort_unstable_by_key(|quad| quad.corners);
+    }
     occupied.fill(false);
-    for quad in &quads {
+    for quad in quads.iter().chain(&grids) {
         for triangle in quad.triangles {
             occupied[triangle as usize] = true;
         }
@@ -88,8 +108,11 @@ pub(super) fn refine(source: &Mesh, sizing: &Sizing<'_>, pairs: usize) -> Option
         (face.as_slice(), (a + b + c) / 3.0)
     });
     let mut midpoints = HashMap::new();
-    let (mut data, diagonals) =
-        split_polygons(&source.positions, quad_faces.chain(triangle_faces), &mut midpoints).ok()?;
+    let (mut data, mut diagonals) = if quads.is_empty() && !occupied.contains(&false) {
+        (super::mesh_data_from(source.positions.clone(), Vec::new()), Default::default())
+    } else {
+        split_polygons(&source.positions, quad_faces.chain(triangle_faces), &mut midpoints).ok()?
+    };
     if source.has_uvs() {
         data.uv.reserve(data.triangles.len());
         for quad in &quads {
@@ -101,6 +124,21 @@ pub(super) fn refine(source: &Mesh, sizing: &Sizing<'_>, pairs: usize) -> Option
                 split_uvs(&[[a, b, center], [b, c, center], [c, a, center]], &mut data.uv);
             }
         }
+    }
+    if !grids.is_empty() {
+        let mut output = strips::Grids {
+            data: &mut data,
+            diagonals: &mut diagonals,
+            midpoints: &mut midpoints,
+            thirds: HashMap::new(),
+        };
+        for quad in &grids {
+            output.append(source, quad);
+        }
+        data.mask.resize(data.positions.len(), 0.);
+        data.color.resize(data.positions.len(), oxy_mesh::WHITE);
+        data.groups.resize(data.triangles.len(), 0);
+        data.hidden.resize(data.triangles.len(), false);
     }
     if !source.uv_seams().is_empty() {
         // The diagonal of a paired quad is split at its face point rather
@@ -172,6 +210,44 @@ mod tests {
     }
 
     #[test]
+    fn closed_strip_adds_a_row_without_new_junctions() {
+        let source = primitives::quad_sphere(4, 1.0);
+        source.set_ngon_edges(Default::default());
+        // A strip across four cube sides contains 16 original quads.
+        let target_faces = (4 * source.quad_count() + 2 * 16) as u32;
+        let opts = AutoRetopoOptions { target_faces, ..Default::default() };
+        let sizing = Sizing::new(&source, true, source.surface_area(), &opts);
+        let result = refine(&source, &sizing, pair_budget(&source, &opts).unwrap()).unwrap();
+        assert_eq!(result.quad_and_triangle_counts(), (target_faces as usize, 0));
+        assert!(crate::check_watertight(&result));
+        let irregular = (0..result.vertex_count() as u32).filter(|&i| result.polygon_neighbors(i).len() != 4).count();
+        assert_eq!(irregular, 8, "only the original cube corners should interrupt rows");
+    }
+
+    #[test]
+    fn partial_budgets_and_blocked_strips_preserve_topology() {
+        let mut source = primitives::quad_sphere(2, 1.0);
+        source.set_ngon_edges(Default::default());
+        for blocked in [false, true] {
+            if blocked {
+                for edge in source.quad_diagonals() {
+                    assert!(source.set_uv_seam(edge, true));
+                }
+            }
+            let opts = AutoRetopoOptions::default();
+            let sizing = Sizing::new(&source, true, source.surface_area(), &opts);
+            let n = source.quad_count();
+            for extra in 0..=n {
+                let out = refine(&source, &sizing, n - extra).unwrap();
+                assert_eq!(out.quad_and_triangle_counts(), (4 * n + 2 * extra, 0));
+                assert!(crate::check_watertight(&out));
+                assert_eq!(closed_euler(&out), closed_euler(&source));
+                assert_eq!(out.uv_seams().len(), 2 * source.uv_seams().len());
+            }
+        }
+    }
+
+    #[test]
     fn dense_refinement_keeps_both_closed_islands_and_their_warped_surface() {
         let source = warped_islands();
         let target_faces = 5 * source.quad_count() as u32;
@@ -225,8 +301,10 @@ mod tests {
             assert_eq!(result.method, AutoRetopoMethod::SourceRefinement);
             let mesh = &result.mesh;
             assert_eq!(mesh.uvs().len(), mesh.triangle_count());
-            for (&face, &uv) in mesh.triangles.iter().zip(mesh.uvs()) {
+            for (i, (&face, &uv)) in mesh.triangles.iter().zip(mesh.uvs()).enumerate() {
                 let source_face = (uv[0].x / 4.0).floor() as usize;
+                let child_normal = mesh.face_normal_unnormalized(i as u32);
+                assert!(child_normal.dot(source.face_normal_unnormalized(source_face as u32)) > 0.0);
                 let [a, b, c] = source.triangles[source_face].map(|v| source.positions[v as usize]);
                 for (vertex, uv) in face.into_iter().zip(uv) {
                     assert_eq!((uv.x / 4.0).floor() as usize, source_face);
