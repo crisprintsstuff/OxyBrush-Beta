@@ -8,6 +8,8 @@ use oxy_mesh::retopo::edge_key;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation, handles::FixedVertexHandle};
 use std::collections::{BTreeSet, HashMap};
 
+mod ordered;
+
 /// Keep the cage boundary fixed and insert the guide as an interior edge
 /// chain. Triangles accommodate unequal rails and become quads when refined.
 pub(super) fn fit(
@@ -25,17 +27,23 @@ pub(super) fn fit(
             project(&rays, source, point.position, point.normal, spacing)
         })
         .collect::<Option<Vec<_>>>()?;
+    let mut boundaries = Vec::new();
     for factor in [1.15, 1.65, 2.15, 2.65] {
         let Some(cycle) = boundary(cage, guide, spacing * factor, spacing) else { continue };
         for clearance in [0.55, 0.4, 0.7] {
             let dimensions =
-                Dimensions { spacing, support_gap: clearance * spacing, target_faces: options.target_faces };
+                Dimensions { spacing, support_gap: Some(clearance * spacing), target_faces: options.target_faces };
             if let Some(result) = stitch(source, cage, &cycle, guide, &row, dimensions) {
                 return Some(result);
             }
         }
+        boundaries.push(cycle);
     }
-    None
+
+    // Preserve successful fits with interior cage samples. Only when all
+    // fail, try spanning the two sides directly in guide order.
+    let dimensions = Dimensions { spacing, support_gap: None, target_faces: options.target_faces };
+    boundaries.iter().find_map(|cycle| stitch(source, cage, cycle, guide, &row, dimensions))
 }
 
 fn boundary(cage: &Mesh, guide: &Guide, reach: f32, spacing: f32) -> Option<Vec<u32>> {
@@ -138,9 +146,10 @@ fn contains(polygon: &[Vec2], p: Vec2) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
 struct Dimensions {
     spacing: f32,
-    support_gap: f32,
+    support_gap: Option<f32>,
     target_faces: u32,
 }
 
@@ -155,7 +164,7 @@ fn stitch(
     let Dimensions { spacing, support_gap, target_faces } = dimensions;
     let inside = chart_faces(cage, cycle, true)?;
     let patch: Vec<_> = cage.triangles.iter().zip(&inside).filter_map(|(&face, &keep)| keep.then_some(face)).collect();
-    let coords = flatten(cage, &patch, cycle, guide, spacing);
+    let mut coords = flatten(cage, &patch, cycle, guide, spacing);
     let polygon: Vec<_> = cycle.iter().map(|&v| coords[v as usize].truncate()).collect();
     let lookup = SurfaceLookup::new(&cage.positions, &patch)?;
     let row_coords = row
@@ -175,9 +184,53 @@ fn stitch(
     if row_coords.iter().any(|&p| !contains(&polygon, p)) {
         return None;
     }
+    coords.extend(row_coords.iter().map(|p| p.extend(0.0)));
+    let (transition, paired) = if let Some(support_gap) = support_gap {
+        let mut transition = supported_faces(cage, &patch, cycle, &row_ids, &coords, guide, support_gap)?;
+        if !repair_lifted_triangles(&mut transition, &positions, &normals, &coords, &row_ids, spacing) {
+            return None;
+        }
+        (transition, oxy_mesh::EdgeSet::new())
+    } else {
+        ordered::triangulate(cycle, &row_ids, &positions, &normals, &coords, spacing)?
+    };
+    let (mut triangles, mut diagonals) = outside_mesh(cage, &inside);
+    let inserted_faces = transition.len();
+    triangles.extend(transition);
+    // One subdivision makes three quads per triangle or four per
+    // paired quad. Each hidden diagonal saves two output quads.
+    let old = inside.iter().filter(|&&face| face).count() * 2;
+    let new = inserted_faces * 3 - paired.len() * 2;
+    diagonals.extend(paired);
+    if new.abs_diff(old) > ((target_faces as usize / 20).max(6) * 4) {
+        return None;
+    }
+    let vertex_count = positions.len();
+    let mesh = mesh_from_triangles_and_diagonals(mesh_data_from(positions, triangles), diagonals);
+    if !crate::check_watertight(&mesh)
+        || closed_euler(&mesh) != closed_euler(cage)
+        || !covers_source_samples(source, &mesh, 2.0 * spacing)
+    {
+        return None;
+    }
+    let row = locked_loop::remap_cycle(&mesh, &row_ids, vertex_count)?;
+    row.windows(2).all(|edge| mesh.polygon_neighbors(edge[0]).contains(&edge[1])).then_some((mesh, row))
+}
+
+fn supported_faces(
+    cage: &Mesh,
+    patch: &[[u32; 3]],
+    cycle: &[u32],
+    row_ids: &[u32],
+    coords: &[Vec3],
+    guide: &Guide,
+    support_gap: f32,
+) -> Option<Vec<[u32; 3]>> {
+    let polygon: Vec<_> = cycle.iter().map(|&v| coords[v as usize].truncate()).collect();
     let mut chart = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
-    let mut vertices = Vec::with_capacity(cycle.len() + row.len());
-    for (p, &vertex) in polygon.iter().chain(&row_coords).zip(cycle.iter().chain(&row_ids)) {
+    let mut vertices = Vec::with_capacity(cycle.len() + row_ids.len());
+    for &vertex in cycle.iter().chain(row_ids) {
+        let p = coords[vertex as usize];
         let handle = chart.insert(Point2::new(f64::from(p.x), f64::from(p.y))).ok()?;
         if handle.index() != vertices.len() {
             return None;
@@ -208,7 +261,7 @@ fn stitch(
             return None;
         }
     }
-    for a in cycle.len()..cycle.len() + row.len() - 1 {
+    for a in cycle.len()..cycle.len() + row_ids.len() - 1 {
         if !add_edge(&mut chart, a, a + 1) {
             return None;
         }
@@ -220,31 +273,7 @@ fn stitch(
             transition.push(face.vertices().map(|v| vertices[v.fix().index()]));
         }
     }
-    let mut coords = coords;
-    coords.extend(row_coords.iter().map(|p| p.extend(0.0)));
-    if !repair_lifted_triangles(&mut transition, &positions, &normals, &coords, &row_ids, spacing) {
-        return None;
-    }
-    let (mut triangles, diagonals) = outside_mesh(cage, &inside);
-    let inserted_faces = transition.len();
-    triangles.extend(transition);
-    // One subdivision makes three quads per inserted triangle and four
-    // per removed quad. Keep the change within the coarse face budget.
-    let old = inside.iter().filter(|&&face| face).count() * 2;
-    let new = inserted_faces * 3;
-    if new.abs_diff(old) > ((target_faces as usize / 20).max(6) * 4) {
-        return None;
-    }
-    let vertex_count = positions.len();
-    let mesh = mesh_from_triangles_and_diagonals(mesh_data_from(positions, triangles), diagonals);
-    if !crate::check_watertight(&mesh)
-        || closed_euler(&mesh) != closed_euler(cage)
-        || !covers_source_samples(source, &mesh, 2.0 * spacing)
-    {
-        return None;
-    }
-    let row = locked_loop::remap_cycle(&mesh, &row_ids, vertex_count)?;
-    row.windows(2).all(|edge| mesh.polygon_neighbors(edge[0]).contains(&edge[1])).then_some((mesh, row))
+    Some(transition)
 }
 
 // A triangulation chosen in the plane can lift across a crease in 3D.
