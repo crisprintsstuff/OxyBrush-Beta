@@ -29,6 +29,33 @@ pub fn merge_points(
     pins: &[u32],
     mode: MergeMode,
 ) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    merge_groups(uvs, fans, selection, pins, mode, None)
+}
+
+/// Merge selected UV fans independently at each source vertex. Unselected
+/// copies and vertices with only one selected fan stay fixed. Each group
+/// uses its own center or pinned position, regardless of UV distance.
+pub fn merge_matching_points(
+    triangles: &[[u32; 3]],
+    uvs: &[[Vec2; 3]],
+    fans: &[u32],
+    selection: &[u32],
+    pins: &[u32],
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
+    if triangles.len() != uvs.len() {
+        return Err(UvEditError::InvalidLayout);
+    }
+    merge_groups(uvs, fans, selection, pins, MergeMode::AtCenter, Some(triangles.as_flattened()))
+}
+
+fn merge_groups(
+    uvs: &[[Vec2; 3]],
+    fans: &[u32],
+    selection: &[u32],
+    pins: &[u32],
+    mode: MergeMode,
+    vertices: Option<&[u32]>,
+) -> Result<Vec<[Vec2; 3]>, UvEditError> {
     let points = uvs.as_flattened();
     if fans.len() != points.len() {
         return Err(UvEditError::InvalidLayout);
@@ -47,6 +74,7 @@ pub fn merge_points(
         _ => None,
     };
     let mut cells = HashMap::new();
+    let mut vertex_groups = HashMap::new();
     let mut groups = vec![];
     let mut membership = HashMap::with_capacity(ids.len());
     for id in ids {
@@ -54,11 +82,14 @@ pub fn merge_points(
         if !point.is_finite() || fans[id as usize] != id {
             return Err(UvEditError::InvalidLayout);
         }
-        let index = match mode {
-            MergeMode::ByDistance(d) if d.is_finite() && d > 0. => {
+        let index = match (mode, vertices) {
+            (MergeMode::AtCenter, Some(vertices)) => {
+                *vertex_groups.entry(vertices[id as usize]).or_insert(groups.len())
+            }
+            (MergeMode::ByDistance(d), _) if d.is_finite() && d > 0. => {
                 nearest_seed(&mut cells, point.as_dvec2(), f64::from(d), groups.len())
             }
-            MergeMode::ByDistance(_) => return Err(UvEditError::MergeTarget),
+            (MergeMode::ByDistance(_), _) => return Err(UvEditError::MergeTarget),
             _ => 0,
         };
         if index == groups.len() {
@@ -79,7 +110,7 @@ pub fn merge_points(
         for (corner, p) in tri.iter_mut().enumerate() {
             let id = fans[3 * face + corner];
             let Some(&index) = membership.get(&id) else { continue };
-            if *p != points[id as usize] {
+            if *p != points[id as usize] || vertices.is_some_and(|v| v[3 * face + corner] != v[id as usize]) {
                 return Err(UvEditError::InvalidLayout);
             }
             let group = &groups[index];
@@ -137,6 +168,61 @@ mod tests {
             [[Vec2::ZERO, a, c], [Vec2::ZERO, c, Vec2::Y], [b, Vec2::X, Vec2::ONE], [b, Vec2::ONE, d]],
             [0, 1, 2, 0, 2, 5, 6, 7, 8, 6, 8, 11],
         )
+    }
+
+    const TRIANGLES: [[u32; 3]; 4] = [[0, 1, 2], [0, 2, 3], [1, 4, 5], [1, 5, 2]];
+
+    #[test]
+    fn matching_merges_each_endpoint_once_and_respects_independent_pins() {
+        let (uv, fans) = card();
+        let merge = |pins: &[u32]| merge_matching_points(&TRIANGLES, &uv, &fans, &[11, 6, 4, 9, 1, 0], pins);
+        let mut expected = uv;
+        for i in [1, 6, 9, 2, 4, 11] {
+            expected.as_flattened_mut()[i].x = 0.5;
+        }
+        assert_eq!(merge(&[]).unwrap(), expected);
+        for i in [1, 6, 9] {
+            expected.as_flattened_mut()[i] = uv[3][0];
+        }
+        assert_eq!(merge(&[9]).unwrap(), expected);
+        for i in [2, 4, 11] {
+            expected.as_flattened_mut()[i] = uv[1][1];
+        }
+        assert_eq!(merge(&[9, 4]).unwrap(), expected);
+        assert_eq!(merge(&[9, 2, 11]), Err(UvEditError::MergePins));
+    }
+
+    #[test]
+    fn matching_uses_only_selected_copies_even_at_stacked_junctions() {
+        let triangles = [[0, 1, 2], [0, 3, 4], [0, 5, 6], [7, 8, 9]];
+        let fans = std::array::from_fn::<_, 12, _>(|i| i as u32);
+        let uv = [0., 0.25, 0.5, 0.].map(|x| [Vec2::X * x, Vec2::X, Vec2::Y]);
+        let merge = |ids: &[u32]| merge_matching_points(&triangles, &uv, &fans, ids, &[]);
+        let mut expected = uv;
+        for i in [0, 1] {
+            expected[i][0].x = 0.125;
+        }
+        assert_eq!(merge(&[0, 3, 9]).unwrap(), expected);
+        for tri in &mut expected[..3] {
+            tri[0].x = 0.25;
+        }
+        assert_eq!(merge(&[6, 0, 3, 9]).unwrap(), expected);
+        assert_eq!(merge(&[0, 9]), Err(UvEditError::NoMerge));
+    }
+
+    #[test]
+    fn matching_rejects_folds_and_inconsistent_source_data() {
+        let (mut uv, fans) = card();
+        let merge = |tris: &[[u32; 3]], uv: &[[Vec2; 3]]| merge_matching_points(tris, uv, &fans, &[1, 6, 2, 11], &[]);
+        assert_eq!(merge(&TRIANGLES[..3], &uv), Err(UvEditError::InvalidLayout));
+        let mut inconsistent = TRIANGLES;
+        inconsistent[3][0] = 10;
+        assert_eq!(merge(&inconsistent, &uv), Err(UvEditError::InvalidLayout));
+        // Put the right shell to the left so the midpoint crosses both outer borders.
+        for p in uv[2..].iter_mut().flatten() {
+            p.x -= 2.;
+        }
+        assert_eq!(merge(&TRIANGLES, &uv), Err(UvEditError::MergeFold));
     }
 
     #[test]

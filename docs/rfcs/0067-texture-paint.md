@@ -1166,6 +1166,16 @@ vertex on the model selects its corresponding UV copies. Switch from
   a seed. Visit points in corner order and choose the nearest existing
   seed within range. This keeps a chain of close neighbors from bridging
   a wider gap. Each group uses its own mean. Singletons stay put.
+- **Merge matching…** groups selected UV copies by mesh vertex. For
+  example, select a border in **UV edges**, use **Select… → Select matching
+  seam**, then switch to **UV points**. Both ends of each edge can now
+  meet their own counterparts in one preview. Each selected copy counts
+  once at a junction. A pin anchors only the group it belongs to. A lone
+  selected copy stays put even if other copies exist outside the selection.
+
+Use **Stitch…** to align distant shells first. Merge matching moves only
+the selected points. If any group would flip or collapse a triangle or
+move a pin, the entire operation stops.
 
 Each mode opens a preview in the UV pane and on the model. Cyan dots mark
 the destinations of points that would move. A distance group with only one

@@ -14,6 +14,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **Stitch within one UV shell.** Close a split edge or a continuous slit with **Stitch…** or **Stitch chain…**. Preview either side held fixed. By default, only matching split points move. Enable **Relax join** to ease stretch on the moving side or choose **Both sides** to relax across the weld. Pins and unrelated UVs stay fixed.
 
+- **Merge matching UVs.** Close several small gaps in one preview. Each mesh vertex gets its own merge target, so nearby points from unrelated shells stay separate. A pin holds only its own group in place.
+
 - **Select matching seam.** In UV view, add the other visible copies of selected points or border edges in one step. Preview a merge or stitch when ready.
 
 - **UV merge preview.** Check where selected UV points will land on the layout and how the texture will look on the model. Compare stretch and overlap before applying a merge. Cancel keeps the original selection.

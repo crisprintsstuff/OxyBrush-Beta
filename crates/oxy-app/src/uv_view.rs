@@ -259,7 +259,7 @@ enum LayoutRequest {
     IslandSeams(Option<Vec<u32>>),
     AverageScale { selected: Option<Vec<u32>>, pack: bool },
     Edge(EdgeEdit),
-    Merge { mode: uv_edit::MergeMode, selection: Vec<u32>, fans: Vec<u32> },
+    Merge { mode: merge::Mode, selection: Vec<u32>, fans: Vec<u32> },
     Relax,
     RelaxRegion,
     RelaxShells(Vec<u32>),
@@ -2761,17 +2761,15 @@ impl Editor {
                             })
                     }
                     LayoutRequest::Merge { mode, selection, fans } => {
-                        uv_edit::merge_points(&uvs, &fans, &selection, &pins, mode)
-                            .map(|corners| {
-                                let before = oxy_topo::unwrap::review_layout(&positions, &triangles, &uvs);
-                                let operation = DraftOperation::Merge {
-                                    preview: merge::Preview::new(mode, &selection, &uvs, &corners),
-                                    previous_stretch: before.stretched.len(),
-                                    previous_overlap: before.overlap_complete.then_some(before.overlapping.len()),
-                                };
-                                (operation, corners, Vec::new())
-                            })
-                            .map_err(|error| error.to_string())
+                        mode.apply(&triangles, &uvs, &fans, &selection, &pins).map(|corners| {
+                            let before = oxy_topo::unwrap::review_layout(&positions, &triangles, &uvs);
+                            let operation = DraftOperation::Merge {
+                                preview: merge::Preview::new(mode, &selection, &uvs, &corners),
+                                previous_stretch: before.stretched.len(),
+                                previous_overlap: before.overlap_complete.then_some(before.overlapping.len()),
+                            };
+                            (operation, corners, Vec::new())
+                        })
                     }
                     LayoutRequest::RelaxRegion | LayoutRequest::RelaxShells(_) => {
                         uv_edit::relax_selected(&positions, &triangles, &uvs, &selected_faces, &pins, &seams)
