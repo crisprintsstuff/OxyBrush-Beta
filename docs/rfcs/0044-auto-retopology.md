@@ -601,6 +601,22 @@ Any implementation uses OxyBrush's clean-room and pure Rust rules.
   Any MIQP solver in OxyRemesh follows the pure Rust requirement.
 - QuadriFlow remains a research option alongside Phase 4
 
+### Balance triangle pairs on closed cages
+
+After matching triangles, look for a leftover triangle next to a quad.
+Changing which two triangles form the quad exchanges one hidden diagonal
+for another. Both diagonals share a vertex. Restore the other endpoint of
+the old diagonal only when it has three neighbors and the corresponding
+endpoint of the new diagonal has five. This gives both vertices four
+neighbors without moving cage vertices or changing the number of faces.
+
+Visit the existing candidates once in descending quality order. Both
+pairings must pass the convexity and crease checks, neither can carry
+a guide, and the replacement may lose at most 0.04 on the combined
+shape and flatness score. Update the two degrees immediately so later
+exchanges see the current cage. Skip open cages because a rim vertex can
+have three neighbors in a regular grid.
+
 ### Inspect junction clusters
 
 In the OxyRemesh result preview, enable **Show junctions → Clusters only** to hide isolated irregular vertices. A cluster contains at least two interior three-way or five-plus junctions. Link them across a polygon edge or along a row through one regular interior midpoint when the direction changes by at most 30°. This accounts for edge subdivision. Do not cross an open border or a triangulation diagonal.

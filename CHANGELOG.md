@@ -28,6 +28,10 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 - **UV mapping for Surface Noise (#429).** Orient procedural patterns and imported alphas with the piece’s UV layout. Adjust scale, rotation and U/V offsets before applying.
 
+### Changed
+
+- **OxyRemesh.** When rebuilding a closed cage, OxyRemesh can now pair a leftover triangle with a different neighbor to keep two more rows regular. The change preserves the number of faces and leaves guided pairs alone.
+
 ### Fixed
 
 - **Voxel Remesh (#365).** Scaling a piece now keeps the voxel size fixed. A larger piece gets more cells and the preview shows square spacing on all three axes. Choose **Fit to piece** to set a new reference size.
