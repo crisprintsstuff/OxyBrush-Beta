@@ -891,6 +891,21 @@ Pin either shell to prevent relocation. The fixed-side API remains available
 as `stitch_chain`. The editor uses `preview_stitch` with `StitchMode::Chain` and reports
 whether the proposed join requires relocation.
 
+For one paired edge, **Stitch…** and **Align and merge…** have one more
+option when both directions fail and translation cannot clear the overlap.
+The preview can open the two shell outlines around the selected edge,
+then relax their interiors and place them together. Check the outlines
+and stretch when the preview warns that both shells will move. **Hold A**,
+**Hold B** or a pin on either shell prevents this adjustment.
+
+This search runs only on separate shells with at most 16,384 triangles
+combined. It contracts angles around the edge midpoint and tests several
+radial scales. The fit restores the combined UV area to within 0.01% and
+limits the change in relative linear texel density between shells to a
+factor of 1.5. Local texel density can change. Reject a fit that increases
+the count of triangles with more than 2:1 directional stretch. Keep the
+original failure diagnostic if no safe fit is found.
+
 Check the final rounded coordinates again for overlap, orientation and
 the exact requested welds. Reject unsafe results and incomplete collision
 checks. If the pair is outside the tile, **Pack all** can arrange the
