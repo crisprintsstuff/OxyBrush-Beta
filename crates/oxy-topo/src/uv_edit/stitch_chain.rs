@@ -1,4 +1,5 @@
 //! Join matching UV borders between shells or along a slit in one shell.
+mod opening;
 mod slit;
 use super::{Bounds, GUTTER, Side, Tile, Topology, UvEdge, UvEditError, pins::stitch_seed, root, valid_edit};
 use crate::{
@@ -39,7 +40,7 @@ pub struct StitchPreview {
     /// Exact original copies of the welded edges, reference side first.
     /// Pass either run to preview_stitch_fixed with the original UV layout.
     pub borders: [Vec<UvEdge>; 2],
-    /// Both shells were translated together to avoid unrelated UVs.
+    /// Both shells moved. A paired edge can also open both charts to clear a collision.
     pub relocated: bool,
     /// Full edge count when SuggestChain recovered only part of the border.
     pub original_count: Option<usize>,
@@ -216,6 +217,16 @@ pub fn preview_stitch(
             return Ok(other);
         }
         reverse(&mut pairs);
+    }
+    // Keep every successful anchored or translated fit. Only a paired
+    // single edge has two free shells and an unambiguous common axis.
+    if mode == StitchMode::Pair
+        && fixed != moving
+        && let Err(failure) = &first
+        && matches!(failure.error, UvEditError::StitchOverlap | UvEditError::StitchSelfOverlap)
+        && let Some(preview) = opening::fit(&input, seed.vertices, pairs[&seed.vertices])
+    {
+        return Ok(preview);
     }
     if mode == StitchMode::Chain
         && edges.len() > 1
@@ -994,6 +1005,62 @@ mod tests {
             assert_eq!(hold(&b.borders[1], &[]).unwrap().joined.corners, a.joined.corners);
             // The opposite shell cannot move its pinned seam endpoint.
             assert!(matches!(hold(&a.borders[1], &[1]), Err(UvEditError::StitchPins)));
+        }
+    }
+
+    #[test]
+    fn uv_stitch_pair_opens_wrapped_shells_without_touching_a_pinned_neighbor() {
+        // The wings on the right cross when the two copies of 0–1
+        // coincide. Neither direction clears with an ordinary end shear.
+        let triangles = [[0, 1, 2], [1, 3, 2], [1, 0, 4], [1, 4, 5], [6, 7, 8]];
+        let positions =
+            [[-1., 0.], [1., 0.], [0., 1.], [3., -0.5], [0., -1.], [3., 0.5], [7., 7.], [7.5, 7.], [7., 7.5]]
+                .map(|[x, y]| Vec3::new(x, y, 0.));
+        let pair = [0, 2].map(|face| UvEdge { face, vertices: [0, 1] });
+        for sign in [1., -1.] {
+            let mut uv =
+                triangles.map(|tri| tri.map(|v| positions[v as usize].truncate() * Vec2::new(0.1, sign * 0.1)));
+            for face in &mut uv[2..4] {
+                for p in face {
+                    *p += Vec2::splat(0.5);
+                }
+            }
+            let fixed = |edge| preview_stitch_fixed(&positions, &triangles, &uv, &[edge], &[12]);
+            assert!(fixed(pair[0]).is_err() && fixed(pair[1]).is_err());
+            let preview = |pins: &[u32]| preview_stitch_pair(&positions, &triangles, &uv, pair, pins);
+            for pin in [0, 6] {
+                assert!(preview(&[pin, 12]).is_err());
+            }
+            // An interior pin can itself constrain a valid ordinary fit.
+            // Either reject or keep that pin exact without moving both shells.
+            for pin in [2, 8] {
+                if let Ok(fit) = preview(&[pin, 12]) {
+                    assert!(!fit.relocated);
+                    let i = pin as usize;
+                    let bits = |p: Vec2| p.to_array().map(f32::to_bits);
+                    assert_eq!(bits(fit.joined.corners.as_flattened()[i]), bits(uv.as_flattened()[i]));
+                }
+            }
+            let result = preview(&[12]).unwrap();
+            assert!(result.relocated);
+            assert_eq!(result.joined.edges, [[0, 1]]);
+            let after = &result.joined.corners;
+            assert_eq!(after[0][0], after[2][1]);
+            assert_eq!(after[0][1], after[2][0]);
+            assert_eq!(after[4].map(|p| p.to_array().map(f32::to_bits)), uv[4].map(|p| p.to_array().map(f32::to_bits)));
+            assert!(uv.iter().zip(after).all(|(&a, &b)| valid_edit(a, b)));
+            let area =
+                |faces: &[[Vec2; 3]]| faces[..4].iter().map(|&f| super::super::signed_area(f).abs()).sum::<f64>();
+            assert!((area(after) / area(&uv) - 1.).abs() < 1e-4);
+            let review = crate::unwrap::review_layout(&positions, &triangles, after);
+            assert!(review.overlap_complete && review.overlapping.is_empty() && review.stretched.is_empty());
+            assert_eq!(preview(&[12]).unwrap().joined.corners, *after);
+
+            // An inside-out shell puts both faces on the same side of the weld.
+            for p in uv[2..4].iter_mut().flatten() {
+                p.y = 1. - p.y;
+            }
+            assert!(preview_stitch_pair(&positions, &triangles, &uv, pair, &[12]).is_err());
         }
     }
 

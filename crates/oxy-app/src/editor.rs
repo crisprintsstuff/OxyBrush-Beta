@@ -17317,7 +17317,7 @@ mod tests {
                 uv_frame(&mut ed, &ctx, vec![]);
             }
             let warned = uv_frame(&mut ed, &ctx, vec![]).iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("Both shells will move"))
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("Both shells will move. Check their outlines and stretch."))
             });
             assert_eq!(warned, blocked);
             if blocked && button.is_some() {

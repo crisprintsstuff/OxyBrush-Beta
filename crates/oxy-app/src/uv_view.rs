@@ -1190,7 +1190,7 @@ impl UvView {
                     }
                     if sides.fit.relocated {
                         ui.label(
-                            egui::RichText::new("Both shells will move together to avoid nearby UVs.")
+                            egui::RichText::new("Both shells will move. Check their outlines and stretch.")
                                 .color(ui.visuals().warn_fg_color),
                         );
                     } else if sides.held.is_none() {
