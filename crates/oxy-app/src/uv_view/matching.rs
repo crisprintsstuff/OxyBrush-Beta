@@ -93,6 +93,62 @@ impl UvView {
     }
 }
 
+/// Recover only complete, explicitly selected pairs of border edges. The
+/// stitch worker checks connectivity, manifoldness and the safety of the fit.
+pub(super) fn matching_border(
+    layout: &Layout,
+    mesh: &Mesh,
+    points: &HashSet<u32>,
+) -> Result<super::edges::StitchRequest, &'static str> {
+    use super::edges::StitchRequest;
+    const GUIDE: &str = "Select both ends of a seam on both shells. Use Select matching seam to add the other side.";
+    let mut counts = super::HashMap::new();
+    for &id in points {
+        *counts.entry(layout.vertex(mesh, id)).or_insert(0usize) += 1;
+    }
+    if counts.values().any(|&n| n > 2) {
+        return Err("Select only two copies of each point at a junction.");
+    }
+    if counts.len() < 2 || counts.values().any(|&n| n != 2) {
+        return Err(GUIDE);
+    }
+
+    // Border edges precede shared edges in the layout. Group by source
+    // vertex IDs, never by proximity in the packed tile.
+    let mut sides = std::collections::BTreeMap::new();
+    for edge in layout.edges.iter().take_while(|e| !e.shared) {
+        if layout.visible(edge.face)
+            && !mesh.hidden()[edge.face]
+            && edge.fans(layout).iter().all(|p| points.contains(p))
+        {
+            sides.entry(edge.vertices).or_insert_with(Vec::new).push(edge);
+        }
+    }
+    let mut covered = HashSet::new();
+    let mut border = Vec::new();
+    for pair in sides.values() {
+        let [a, b] = pair.as_slice() else {
+            return Err("Select a single continuous seam with both sides visible.");
+        };
+        let left = a.fans(layout);
+        let right = b.fans(layout);
+        if left.iter().any(|id| right.contains(id)) {
+            return Err("Select separate copies on both sides of the seam.");
+        }
+        covered.extend(left);
+        covered.extend(right);
+        border.extend([a.key(), b.key()]);
+    }
+    if covered.len() != points.len() {
+        return Err(GUIDE);
+    }
+    // Chain mode grows a single edge. A point selection must never do that.
+    Ok(match border.as_slice() {
+        [a, b] => StitchRequest::Pair([*a, *b]),
+        _ => StitchRequest::Chain(border),
+    })
+}
+
 impl Overlay {
     fn has_visible(&self, layout: &Layout) -> bool {
         self.points.iter().any(|&fan| layout.visible(fan as usize / 3))
@@ -129,6 +185,55 @@ mod tests {
     use super::*;
     use crate::uv_view::tests::{frame, paint_editor};
     use glam::{Vec2, Vec3};
+
+    #[test]
+    fn uv_matching_border_requires_complete_pairs_and_respects_the_selected_range() {
+        use super::super::edges::StitchRequest;
+        use oxy_topo::uv_edit::{StitchMode, preview_stitch};
+
+        // Two strips sharing a three-edge seam. The second shell is
+        // rotated a quarter turn and packed away from the first.
+        let positions = (0..12).map(|v| Vec3::new((v % 3) as f32, (v / 3) as f32, 0.)).collect();
+        let triangles = [0, 1, 3, 4, 6, 7].into_iter().flat_map(|v| [[v, v + 1, v + 4], [v, v + 4, v + 3]]).collect();
+        let mesh = Mesh::new(positions, triangles);
+        let uv: Vec<_> = mesh
+            .triangles
+            .iter()
+            .map(|tri| {
+                let right = tri.iter().any(|&v| mesh.positions[v as usize].x == 2.);
+                tri.map(|v| {
+                    let p = mesh.positions[v as usize].truncate();
+                    if right { Vec2::new(7. - p.y, p.x) / 8. } else { p / 8. }
+                })
+            })
+            .collect();
+        let mut layout = Layout::build(mesh.triangles.clone(), uv.clone());
+        // Mesh construction reorders vertices for locality.
+        let seam_vertex = |row: u32| mesh.positions.iter().position(|p| p.x == 1. && p.y == row as f32).unwrap() as u32;
+        let select = |rows: &[u32]| {
+            rows.iter().flat_map(|&row| layout.vertex_fans(&mesh, seam_vertex(row))).collect::<HashSet<_>>()
+        };
+        let border = |rows: &[u32]| matching_border(&layout, &mesh, &select(rows));
+        assert!(border(&[0]).is_err());
+        assert!(border(&[0, 2]).is_err());
+        assert!(border(&[0, 1, 3]).is_err());
+        assert!(matches!(border(&[0, 1]), Ok(StitchRequest::Pair(_))));
+        let Ok(StitchRequest::Chain(edges)) = border(&[0, 1, 2, 3]) else { panic!("expected a paired chain") };
+        assert_eq!(edges.len(), 6);
+        let fit = preview_stitch(&mesh.positions, &mesh.triangles, &uv, &edges, &[0], StitchMode::Chain).unwrap();
+        assert_eq!(fit.joined.edges.len(), 3);
+        assert_eq!(fit.joined.corners[0], uv[0]);
+        let review = oxy_topo::unwrap::review_layout(&mesh.positions, &mesh.triangles, &fit.joined.corners);
+        assert!(review.overlap_complete && review.overlapping.is_empty());
+
+        let mut partial = select(&[0, 1, 2]);
+        partial.remove(&layout.vertex_fans(&mesh, seam_vertex(0)).next().unwrap());
+        assert!(matching_border(&layout, &mesh, &partial).is_err());
+        let both = select(&[0, 1]);
+        layout.hidden = vec![false; mesh.triangles.len() + 1];
+        layout.hidden[layout.islands[0] as usize] = true;
+        assert!(matching_border(&layout, &mesh, &both).is_err());
+    }
 
     #[test]
     fn matching_seam_uses_vertex_ids_at_junctions_and_ignores_nonmanifold_edges() {

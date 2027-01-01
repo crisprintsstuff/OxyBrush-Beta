@@ -17266,7 +17266,13 @@ mod tests {
         check_stitch_preview(true, Some("Stitch chain…"));
     }
 
-    fn check_stitch_preview(blocked: bool, model_button: Option<&str>) {
+    #[test]
+    fn uv_align_matching_points_previews_before_moving_shells() {
+        check_stitch_preview(false, Some("Align and merge…"));
+        check_stitch_preview(true, Some("Align and merge…"));
+    }
+
+    fn check_stitch_preview(blocked: bool, button: Option<&str>) {
         let mut ed = uv_card_with_obstacle(blocked);
         let mesh = &mut ed.scene.active_mut().mesh;
         let seam: Vec<_> = mesh
@@ -17287,15 +17293,23 @@ mod tests {
         uv_frame(&mut ed, &ctx, vec![]);
         ed.uv_view.finish_test_layout(ed.uv_target().unwrap());
         click_uv_button(&mut ed, &ctx, "UV edges");
+        let align = button == Some("Align and merge…");
         for apply in [false, true] {
-            if model_button.is_some() {
+            if align && apply {
+                // Cancel kept the four point copies selected.
+                assert_eq!(ed.uv_view.selection_count(), 4);
+            } else if button.is_some() {
                 let point = ed.camera.project(Vec3::new(0., -0.4, 0.), ed.canvas_size()).unwrap();
                 assert!(ed.pick_uv_component(point));
                 assert_eq!(ed.uv_view.selection_count(), 2);
+                if align {
+                    click_uv_button(&mut ed, &ctx, "UV points");
+                    assert_eq!(ed.uv_view.selection_count(), 4);
+                }
             } else {
                 ed.uv_view.select_test_border(edge);
             }
-            click_uv_button(&mut ed, &ctx, model_button.unwrap_or("Stitch chain…"));
+            click_uv_button(&mut ed, &ctx, button.unwrap_or("Stitch chain…"));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !ed.uv_draft_active() {
                 assert!(std::time::Instant::now() < deadline, "{}", ed.status);
@@ -17306,7 +17320,7 @@ mod tests {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("Both shells will move"))
             });
             assert_eq!(warned, blocked);
-            if blocked && model_button.is_some() {
+            if blocked && button.is_some() {
                 // The obstacle blocks an anchored fit. The safe relocated
                 // preview must still be available for either Cancel or Apply.
                 click_uv_button(&mut ed, &ctx, "Hold A");

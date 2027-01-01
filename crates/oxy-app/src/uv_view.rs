@@ -232,6 +232,7 @@ impl GroupCuts {
 }
 
 enum LayoutAction {
+    SelectionHint(&'static str),
     FrameSelected,
     MarkSuggested,
     Waypoint(seam_path::Action),
@@ -1580,15 +1581,35 @@ impl UvView {
             && showing_components
             && let Some(layout) = &self.layout
         {
-            if editing_points
-                && !show_regions
-                && ui
-                    .add_enabled(pending.is_none() && !self.points.is_empty(), egui::Button::new("Split points…"))
-                    .on_hover_text("Preview separate UV copies for each polygon at the selected points")
-                    .on_disabled_hover_text("Select shared UV points")
-                    .clicked()
-            {
-                action = Some(LayoutAction::Preview(LayoutRequest::SplitPoints(self.points.iter().copied().collect())));
+            if editing_points && !show_regions {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(pending.is_none() && !self.points.is_empty(), egui::Button::new("Split points…"))
+                        .on_hover_text("Preview separate UV copies for each polygon at the selected points")
+                        .on_disabled_hover_text("Select shared UV points")
+                        .clicked()
+                    {
+                        action = Some(LayoutAction::Preview(LayoutRequest::SplitPoints(
+                            self.points.iter().copied().collect(),
+                        )));
+                    }
+                    if ui
+                        .add_enabled(pending.is_none() && self.points.len() >= 4, egui::Button::new("Align and merge…"))
+                        .on_hover_text(
+                            "Fit whole shells before joining the selected seam. Preview the result before applying.",
+                        )
+                        .on_disabled_hover_text(
+                            "Select both endpoints on both shells. Use Select matching seam to add the other side.",
+                        )
+                        .clicked()
+                        && let Some(mesh) = mesh
+                    {
+                        action = Some(match matching::matching_border(layout, mesh, &self.points) {
+                            Ok(request) => LayoutAction::Preview(LayoutRequest::Edge(EdgeEdit::Preview(request))),
+                            Err(hint) => LayoutAction::SelectionHint(hint),
+                        });
+                    }
+                });
             }
             if editing_points
                 && !show_regions
@@ -1793,7 +1814,7 @@ impl UvView {
                 {
                     sides.error = None;
                 }
-            } else if issue.failure.can_shorten && self.draft.is_none() {
+            } else if issue.failure.can_shorten && self.draft.is_none() && self.component == Component::Edge {
                 if issue.searched {
                     ui.small("No safe shorter fit found. Try selecting a different run.");
                 } else if ui
@@ -2250,6 +2271,7 @@ impl Editor {
         let has_textures = piece
             .is_some_and(|p| p.render_textures.base_color.is_some() || p.render_textures.metallic_roughness.is_some());
         match self.uv_view.panel(&mut pane_ui, message, mark_target, has_textures, piece.map(|p| &p.mesh)) {
+            Some(LayoutAction::SelectionHint(hint)) => self.status = hint.into(),
             Some(LayoutAction::FrameSelected) => {
                 self.frame_uv_selection();
                 ui.ctx().request_repaint();

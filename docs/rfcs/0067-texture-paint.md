@@ -1173,7 +1173,7 @@ vertex on the model selects its corresponding UV copies. Switch from
   once at a junction. A pin anchors only the group it belongs to. A lone
   selected copy stays put even if other copies exist outside the selection.
 
-Use **Stitch…** to align distant shells first. Merge matching moves only
+Merge matching moves only
 the selected points. If any group would flip or collapse a triangle or
 move a pin, the entire operation stops.
 
@@ -1183,6 +1183,19 @@ point has no marker. Compare stretch and overlap counts for the whole
 layout and toggle their highlights before applying. Counts are triangles,
 not pairs of faces. If either overlap search reaches its limit, treat the
 result as incomplete. An increase is a warning and does not block Apply.
+
+For distant shells, use **Align and merge…** in **UV points**. Pick both
+ends of an edge or a continuous row of border points, then use **Select…
+→ Select matching seam** to add their copies. Keep exactly two copies of
+each vertex selected. One pair alone cannot determine rotation.
+
+The [Stitch preview](#stitch-a-uv-chain) fits the shells to the selected
+border. A single edge stays a single edge. Check the highlighted sides,
+stretch and overlap. A warning appears if both shells need to move to find
+space. Pins and unrelated shells stay fixed. Choose **Hold A** or **Hold B**
+to try a specific anchor. If the fit fails, adjust the selection or move
+the shells. **Cancel** keeps the point selection. **Apply UV layout**
+commits one undoable edit and leaves marked seams intact.
 
 **Apply UV layout** commits the displayed coordinates in one Undo step.
 **Cancel** keeps the original UVs and point selection. To try another mode,
